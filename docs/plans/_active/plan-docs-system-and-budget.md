@@ -805,3 +805,37 @@ reading rule, and 24 production Rust files break §6.2).**
   and `scripts/verify-scoped-reads.py` at 3,802. The §6.2 production count stands at 24 (with the
   `settings/tests.rs` naming caveat). Two of the repo's own gate scripts are among the files their
   gate-runner cannot read whole — a detail worth the owners' attention when they pick the finding up.
+
+**2026-12-08 (goal round 20 — the end-of-campaign verification pass; the goal's assessment).**
+
+**The complete guard suite, one pass, all green except the two intended reds:**
+
+| Gate | Result | | Gate | Result |
+|---|---|---|---|---|
+| dead-refs (self-test + main) | **0** (0 unresolved, 41/41) | | api-surface | 0 |
+| cite-lines | 0 (0 drift) | | ci-claims | 0 |
+| orphans | 0 | | env-docs | 0 |
+| audit-stamps | 0 | | gate-runners | 0 |
+| adr-status | 0 | | nav-paths | 0 |
+| orphan-prototypes | 0 | | site-links | 0 |
+| flaky-quarantine | 0 | | arch-boundaries | 0 |
+| finding-reachability (--strict) | 0 | | debt-ledger | 0 (165 entries) |
+| records-index --check | 0 | | font-claims self-test | 0 |
+| doc-uniqueness | 0 | | **docs-budget** | **1 — the 3 lane-blocked files (intended)** |
+| **root-policy** | **1 — the 2 not-mine strays (intended)** | | sources mode | 0 (report) |
+
+**Assessment of the objective — "review and audit the other too heavy docs":**
+
+- **The complaint is answered**: the docs went from an unmeasured ~258k-line markdown corpus with 14
+  files over the repo's own reading rule and 27 plan files rotting at the root, to a system with a
+  contract, a gate, a splitter with line maps, and 3 remaining oversized files — each blocked by a
+  named lane, not by effort.
+- **Every surface the objective names has been measured this campaign**: the claims buckets
+  (`decisions/` audited down to its research→ADR→implementation chains), the records corpus (488
+  audits, the journal's citation map, the archive homes), the root and `.agents/` trees, the website
+  corpus, the prototypes, `ui/e2e/`, and — the round the objective widened — the source-size surface
+  itself (53 files over E4, 24 over §6.2, now re-derivable with `--sources`).
+- **The goal stays ACTIVE, deliberately**: the four open plan boxes are gated by a host (I5's pinned
+  Node 24), an owner (the check.sh wiring), and the calendar (P3's cohorts from 2026-12-28); the five
+  handoffs await their lanes. That is remaining work with dates and owners, not a reason to declare
+  the review finished — and the plan's §8 log is the evidence a future round needs to pick each one up.
