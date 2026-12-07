@@ -5,8 +5,9 @@
 
 **Status (2026-12-08):** written after owner ruling. **P0, P1, P2 and P4 are EXECUTED** (see the
 checked boxes and §8's log); P3 is scheduled by its cohort schedule (first batch 2026-12-28); P5's
-runnable chain passes end-to-end with two named host gaps. Oversized set: 14 → 3, all three lane-
-blocked. Measurements re-derived 2026-12-08 against branch `0.0.42`.
+runnable chain passes end-to-end with two named host gaps. Oversized set: **14 → 2**, both blocked
+on measured grounds (machine-read citations / D2). Measurements re-derived 2026-12-08 against branch
+`0.0.42`.
 
 | Owner decision (2026-12-07) | Ruling |
 |---|---|
@@ -173,11 +174,15 @@ Per-file: read whole → plan cut points at `##` boundaries (I7) → split → l
 | `done-todo-codebase-reliability.md` (2,018) | by section, index |
 
 Deferred **with measured reasons** (revisit conditions stated, not silently dropped):
-`manager-journal-pos-screen-refactor-23.md` (6,494 — another session's journal; its owner committed to
-it on 2026-12-07) · `agent-gates.md` (3,550 — its owner committed to it on 2026-12-07, and it is cited
-`file:line` by `verify-agents-mirrors.py`/`check-ui.mjs`) · `manager-2-journal.md` (2,752 — D2's
-ownership stamps). The previously-deferred `global-saas-1/2` and `glm-5.3f-crates-audit` were cleared
-in rounds 1–3 (`630ba2963`, `e1037868b`, `e3467a06c`) — see the §8 log for what measured them safe.
+`agent-gates.md` (3,550 — the gates' live reference doc; its lane's last real touch was 2026-11-09, and
+the operative blocker is that `verify-agents-mirrors.py` and `check-ui.mjs` cite it `file:line`, so a
+split drifts the gates' own tooling until those are repointed — 6 citing files, 2 machine-read, all
+repointable via the line map if the lane wants it) · `manager-2-journal.md` (2,752 — D2's ownership
+stamps). **Cleared**: `manager-journal-pos-screen-refactor-23.md` (6,494) — split in round 22
+(`34067d393`) after round 21 measured it as a finished campaign's record, quiet since 2026-09-18; and
+`global-saas-1/2` + `glm-5.3f-crates-audit` in rounds 1–3 (`630ba2963`, `e1037868b`, `e3467a06c`).
+The "owner committed to it on 2026-12-07" reason this list carried for the journal through rounds 3–21
+was a mis-measurement (my own repoint commit read as theirs) — corrected in round 21's log entry.
 
 ### P2 — root disposition (owner-approved)
 
@@ -920,3 +925,20 @@ reading rule, and 24 production Rust files break §6.2).**
   result stands: the file set, the subject forms, and the rework pattern are all what the log says
   they are — and where the narration overstated (the commit counts), the correction is recorded here
   rather than left for a reader to discover.
+
+**2026-12-08 (goal round 24 — the plan's own stale numbers, fixed again).**
+
+- **The status header said "Oversized set: 14 → 3" — stale since round 22's journal split made it 2.**
+  Corrected to 14 → 2 with both blockers named. A campaign that audits stale numbers in four other
+  documents cannot carry one in its own headline; this is the second time the plan's own live claims
+  needed this repair (round 18 did the checkboxes and the phase prose), which is why the header is
+  now the first thing re-read at the start of every round rather than trusted.
+- **The §5 deferred list carried the round-21 mis-measurement as a live claim.** It still read
+  "`manager-journal-pos-screen-refactor-23.md` … its owner committed to it on 2026-12-07" — the reason
+  round 21 disproved. Rewritten to the measured truth: the journal is **cleared** (split in round 22),
+  `agent-gates.md`'s blocker is its machine-read citations (its lane's real last touch 2026-11-09), and
+  `manager-2-journal.md` stands on D2. The correction is stated in the list itself so a reader of the
+  table meets it, not only in the log.
+- **Method note**: dated log entries are records and stay; live claims (the header, the tables) are
+  re-derived before each round. That split between "what was true on a date" and "what is true now" is
+  the same contract this campaign wrote for the repo's docs in round 1 — applied to itself.
