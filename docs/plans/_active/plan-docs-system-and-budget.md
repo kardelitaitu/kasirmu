@@ -49,7 +49,7 @@ Three defects, in descending order of cost. All three regrow unless a checker wa
 | `docs/operations/agent-gates.md` | **3,550** | claim | DEFER — §6.1 (AGENTS.md cites it) |
 | `docs/records/campaigns/manager-2-journal.md` | **2,752** | record | DEFER — prior plan's deferral still stands (D2) |
 | `docs/plans/_done/done-todo-tablet-provisioned-workspaces-invisible-to-picker.md` (root) | **2,687** | in-flight | split — P1, then move in P2 |
-| `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md` | **2,221** | record | DEFER — live citations from lane-active files (see §8, 2026-12-07) |
+| `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md` | **2,221** | record | **split — DONE** (`e3467a06c`); the citation blocker dissolved on measurement — see §8 |
 | `docs/plans/_done/done-todo-codebase-reliability.md` | **2,018** | in-flight | split — P1 |
 | `docs/records/audits/setup/setup-state-of-the-art.md` | **2,187** | record | split — P1 *(added 2026-12-07: the budget checker's first run found this row the plan's hand count missed)* |
 
@@ -167,10 +167,11 @@ Per-file: read whole → plan cut points at `##` boundaries (I7) → split → l
 | `done-todo-codebase-reliability.md` (2,018) | by section, index |
 
 Deferred **with measured reasons** (revisit conditions stated, not silently dropped):
-`manager-journal-pos-screen-refactor-23.md` (6,494 — another session's journal, §6.1) ·
-`agent-gates.md` (3,550 — live claim cited verbatim by AGENTS.md §2; split needs the gate owner's
-ruling on section numbering) · `manager-2-journal.md` (2,752 — D2 and the prior plan's deferral) ·
-`global-saas-1/2.md` (3,845/3,621 — archived already; P3 renames them, a split would split a tombstone).
+`manager-journal-pos-screen-refactor-23.md` (6,494 — another session's journal; its owner committed to
+it on 2026-12-07) · `agent-gates.md` (3,550 — its owner committed to it on 2026-12-07, and it is cited
+`file:line` by `verify-agents-mirrors.py`/`check-ui.mjs`) · `manager-2-journal.md` (2,752 — D2's
+ownership stamps). The previously-deferred `global-saas-1/2` and `glm-5.3f-crates-audit` were cleared
+in rounds 1–3 (`630ba2963`, `e1037868b`, `e3467a06c`) — see the §8 log for what measured them safe.
 
 ### P2 — root disposition (owner-approved)
 
@@ -358,4 +359,24 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
 - **AGENTS.md §7.4's *"renames happen in place at the repo root"* is stale in one respect** (plans now
   live under `docs/plans/`). Flagged again for the docs-auditor lane — AGENTS.md was amended twice today
   by its owner (the macOS host move), so it is actively maintained and not this plan's file to edit.
+
+**2026-12-07 (goal round 3 — the GLM audit split; acceptance baseline).**
+
+- **`glm-5.3f-crates-audit.md` SPLIT (`e3467a06c`) — the citation blocker dissolved on measurement.**
+  Every citation into it was classified before acting: the only `docs/`-path citation with a line number
+  (`agent-gates.md:491`) carries a `dead-ref: ok` suppression — check-cite-lines reports suppressed
+  citations as *"a decision, not a gap"*; the rest are `.agents/` or code comments, the same class the
+  JOURNAL split deliberately left resolving through its index line map. Byte conservation holds except
+  the one footer line the splitter adds to `records/audits/` parts (check-audit-stamps' requirement).
+  **Oversized set: 14 → 3.**
+- **Acceptance baseline (§7 chain, runnable parts, 2026-12-07):** budget FAIL on the 3 deferred ·
+  check-dead-refs **cannot run** (py3.9, no tomllib) · adr-status 0 · records `--check` 0 · cite-lines 0
+  drift · orphans 0 · audit-stamps 0 · root md = the 8 sanctioned names + the other lane's untracked
+  `todo-pricing-model.md`.
+- **The raw `find` count vs the checker reconciled:** `find` sees 4 oversized, the checker 3 — the
+  fourth is the allowlisted findings register (2,103 lines, the live append surface). The checker is
+  right; the acceptance line reads *"3 non-allowlisted + 0 un-allowlisted"*, not *"0"*.
+- **The remaining 3 are blocked on measurement, not on effort:** `manager-journal-pos-screen-refactor-23`
+  (6,494) and `agent-gates.md` (3,550) — owners committed to both on 2026-12-07;
+  `manager-2-journal.md` (2,752) — D2. Nothing is actionable until those lanes go quiet.
 
