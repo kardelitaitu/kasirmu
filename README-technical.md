@@ -37,7 +37,7 @@ Modern POS systems often suffer from vendor lock-in, expensive subscriptions, cl
 - **Modular by design** — Independent modules for inventory, CRM, reporting, etc.
 - **Secure by default** — Encrypted `.kasirpkg` snapshots (whole-file `.db` backups are unencrypted), PAN masking, platform keychains
 - **Hardware abstraction** — Vendor-independent drivers for printers, scanners, displays, payment terminals, scales
-- **Enterprise-grade code quality** — **9,532** Rust `#[test]` functions (**11,283** counting `#[tokio::test]` too) and **819** front-end test files, both re-measured 2026-10-11 over the tracked tree (`git ls-files '*.rs'`; `ls ui/src/**/*.test.* | wc -l`). Re-derive both — they move with every slice, and **quote the scope**: a bare recursive grep from a dev checkout reads 98 higher because it sweeps the gitignored `scratch/` directory, whose files are not shipped. The front-end base is `ui/src/**/*.test.*` and it excludes `.spec.*` entirely (0 live there; the 104 Playwright specs are under `ui/e2e/`). Strict Clippy runs in CI (`dev-ci.yml#cargo-clippy`, `cargo clippy --workspace --all-targets -- -D warnings`) AND locally in `scripts/check.sh`; typed Money; transactional DB. The Vitest **case** total is not measured — it exists only in a run, and none is recorded here.
+- **Enterprise-grade code quality** — Rust test attributes: `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l`; front-end test files: `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`. Both measured over the tracked tree — **re-derive rather than quoting a figure** (this line carried 9,532/11,283/819 hand-stated from 2026-10-11 until the 2026-12-08 count-drift sweep; a bare recursive grep reads higher because it sweeps the gitignored `scratch/`). Re-derive both — they move with every slice, and **quote the scope**: a bare recursive grep from a dev checkout reads 98 higher because it sweeps the gitignored `scratch/` directory, whose files are not shipped. The front-end base is `ui/src/**/*.test.*` and it excludes `.spec.*` entirely (0 live there; the 104 Playwright specs are under `ui/e2e/`). Strict Clippy runs in CI (`dev-ci.yml#cargo-clippy`, `cargo clippy --workspace --all-targets -- -D warnings`) AND locally in `scripts/check.sh`; typed Money; transactional DB. The Vitest **case** total is not measured — it exists only in a run, and none is recorded here.
 
 ---
 
@@ -230,7 +230,7 @@ See [docs/guides/developer/QUICKSTART.md](./docs/guides/developer/QUICKSTART.md)
 | `npm run build:mobile` | Mobile production build |
 | `npm run typecheck` | TypeScript validation |
 | `npm run lint` | ESLint + jsx-a11y |
-| `npm run test` | Vitest — 819 test files under `ui/src` (**On the two test-count bases** below) |
+| `npm run test` | Vitest — test files under `ui/src`: `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l` (**On the two test-count bases** below) |
 | `npm run e2e` | Full E2E suite: Docker → Vite → Playwright → cleanup |
 | `npm run e2e:headed` | E2E with browser visible |
 | `npm run e2e:api` | API integration tests only |
@@ -246,8 +246,8 @@ See [docs/guides/developer/QUICKSTART.md](./docs/guides/developer/QUICKSTART.md)
 |---|---|
 | `cargo fmt --all` | Format Rust code (CI checks it: the `Cargo fmt check` step in `dev-ci.yml` runs `cargo fmt --all -- --check` — cited by step name, not line number, because lines move) |
 | `cargo clippy --all-targets --all-features -- -D warnings` | Lint — CI runs the `--workspace --all-targets` lane, `--all-features` is local-only (**Clippy** below) |
-| `cargo test --workspace` | Run tests — 9,532 `#[test]` fns, 11,283 with `#[tokio::test]` (**Test count** below) |
-| `cargo test -p kasirmu-core --test integration` | Run consolidated core integration test suite (547 tests across 25 modules in 1 binary; e.g. `--test integration audit::` for scoped runs) |
+| `cargo test --workspace` | Run tests — count the attributes with `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l` (**Test count** below) |
+| `cargo test -p kasirmu-core --test integration` | Run consolidated core integration test suite (1 binary; module count: `grep -c '^mod ' crates/kasirmu-core/tests/integration/main.rs`; the test count exists only in a run — e.g. `--test integration audit::` for scoped runs) |
 | `cargo test -p kasirmu-core --lib` | Fast unit iteration for `kasirmu-core` (skips integration binary) |
 | `bash scripts/check.sh` | The FULL local matrix (Rust + UI + migrations), run by hand — **not** what `git push` runs (**What a push runs** below) |
 | `bash scripts/coverage.sh` | Rust + UI coverage reports |
