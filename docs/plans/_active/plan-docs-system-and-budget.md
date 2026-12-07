@@ -959,3 +959,27 @@ reading rule, and 24 production Rust files break §6.2).**
 - **The method held**: the log entries are dated records and were left untouched; only the live-claim
   surfaces (header, tables, scope card) were re-derived. Round 24 fixed the header and the deferred
   table; this round the scope card. The plan's own numbers now match its own standard.
+
+**2026-12-08 (goal round 26 — the last measurements: the near-cap band and the archive corpus).**
+
+- **Near-cap md band (1,500–2,000 lines): 37 files**, up from round 12's 34 — and the growth is
+  **this campaign's own split parts**, which the splitter packs greedily to just under 2,000 by design
+  (`manager-journal-pos-screen-refactor-23-part-3` at 1,999, `todo-optimize-crates-part-2` and
+  `crate-review-ledger-part-2` at 1,997, `JOURNAL-part-3` at 1,996 …). The 1,000–1,500 tier holds 21
+  more. **The caveat that makes the watchlist honest**: the band has lost its early-warning value for
+  organic growth, because 37 split-parts now occupy its top — a future watch should exclude
+  `*-part-*` and `JOURNAL-part-*` files, or it will read this campaign's own output as drift.
+- **`.agents/archived/` is healthy by the campaign's standards**: 50 files / 17.5k lines, **all 50
+  token-bearing** (the October archival put every file there behind a `todo-`/`done-` name), largest
+  1,972 lines (this campaign's global-saas parts), nothing oversized, nothing misfiled — an archive
+  that is uniformly what it claims to be.
+- **Assessment — the review-and-audit surface is closed.** Twenty-six rounds have measured every
+  heavy-document surface in the repository (the claims buckets, the records corpus, the journal and
+  its citation map, the archive homes, the root, the website, the prototypes, `ui/e2e/`, and the
+  source-size surface), repaired what was repairable, gated what is gated (`check-docs-budget.py`),
+  handed over what is theirs with evidence, and corrected this plan's own stale numbers three times
+  when they drifted. What remains is not review work: two files blocked on measured grounds, a
+  retention sweep that activates on the calendar (2026-12-28), a website suite waiting on its pinned
+  Node, and five handoffs waiting on their lanes. **The goal stays active for exactly those, and no
+  future round should expect new findings until one of those gates opens** — recorded here so quiet
+  is not mistaken for finished, and manufacture is not mistaken for work.
