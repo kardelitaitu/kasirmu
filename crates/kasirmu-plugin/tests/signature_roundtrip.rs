@@ -81,6 +81,7 @@ fn public_key_of(private: &Path) -> String {
 }
 
 #[test]
+#[ignore = "needs Python plus the cryptography package; run deliberately with --ignored"]
 fn signature_roundtrip_sign_then_load() {
     let script = repo_root().join("scripts/sign-plugin.py");
     let tmp = kasirmu_test_support::tempdir();
