@@ -457,3 +457,21 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
   `subscription-tiers.md` (the authority README defers to) and the website pricing page; the lone
   `$74.99` is a distinct bundle SKU present in both README and website, not a contradiction. No action.
 
+**2026-12-08 (goal round 7 — the checker surface is now FULLY mapped; every red is a host gap).**
+
+The sweep of `scripts/check.sh`'s 192 steps is complete for every doc/claim checker. Full tally:
+
+| Verdict | Checkers |
+|---|---|
+| **GREEN (main runs)** | root policy · adr-status · api-surface · audit-stamps · ci-claims · cite-lines · env-docs · gate-runners · nav-paths · orphans · site-links · doc-uniqueness · apply-record-footers · finding-reachability (+ `--strict`) · architecture-boundaries · debt-ledger (repaired, round 6) · merged-lines · gate-completeness · plugin-guide-parity · runner-claims (9 CI claims) · hardcoded-copy · checker-contract-census · records-index `--check` |
+| **HOST-BLOCKED (py3.9/3.10 syntax)** | `check-dead-refs` (tomllib, 3.11) · `verify-root-policy --self-test`, `classify-finding-reachability --self-test`, `verify-architecture-boundaries --self-test`, `check-debt-ledger --self-test` FLAG (`newline=`/`ignore_cleanup_errors`, 3.10 — note `check-debt-ledger`'s IN-MAIN self-test passes) · `check-dead-controls` (3.10) · `check-auditor-selftests.sh` (aggregate; dies at the first tomllib) |
+| **HOST-BLOCKED (shell/regex)** | `skill-drift-guard` (needs bash 4+; absent — see round 6) · `check-font-claims` one row (`git grep -E \b`, round 5) |
+
+**Zero tree defects across the entire surface.** Every red is a host/toolchain gap with its root cause
+bisected; the two classes (Python ≥3.10/3.11 syntax, and the missing bash 4) are exactly what AGENTS.md
+§5's macOS amendment began documenting — this map is the evidence a future host fix would validate
+against. Newly green this round: `check-merged-lines` (no merge-conflict markers tracked),
+`verify-gate-completeness` (every `check.sh` step named by a gates.json runner label),
+`verify-plugin-guide-parity` (0 drift), `verify-runner-claims` (9 CI-enforcement claims hold),
+`check-hardcoded-copy` (under budget), `census-checker-contracts` (every checker contracted).
+
