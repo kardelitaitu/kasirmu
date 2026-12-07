@@ -256,6 +256,15 @@ htmlcov/
 # ui/ or any Rust crate; intentionally untracked so it is never shipped.
 /references/midtrans-nodejs-client/
 /references/midtrans-php/
+
+# ── Local dev-machine migration kit (NOT repo content) ──
+# kasirmu-mac-patch/ is the Apple Silicon setup kit: the 42-file .mac-patch, the
+# baseline benchmark scripts and the M4 Pro 48 GB results. It is applied by hand
+# on a new machine (see its README-MAC-SETUP.md); no build, CI job or gate reads
+# it, and the files it patches are committed on their own. Ignored so the
+# untracked kit stops appearing in `git status`, which on a branch several
+# agents commit to in parallel is a coordination primitive, not just tidiness.
+/kasirmu-mac-patch/
 ui-coder-19-journal.md
 ui-coder-20-journal.md
 ui-coder-21-journal.md
