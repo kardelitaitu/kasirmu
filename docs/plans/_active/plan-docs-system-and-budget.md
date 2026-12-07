@@ -724,3 +724,34 @@ Measured 2026-12-08 against the tree, claim vs. reality:
   conflict, only ownership — and the product page's four commands already print in its own §2.
 - **Deferred-file recency re-checked**: the two large journals/`agent-gates.md` still carry their
   owners' 2026-12-07 commits; `manager-2-journal.md` untouched since 2026-10-13 (D2). Nothing changed.
+
+**2026-12-08 (goal round 17 — the heaviness is not only in docs: 48 source files break the whole-file
+reading rule, and 24 production Rust files break §6.2).**
+
+- **`ui/e2e/` audited**: 105 specs / 14,377 lines, and its README is a model of the genre — audit-
+  stamped, and it documents the suite's port-ownership contract (own 1421, never adopt or kill 1420,
+  fail loudly rather than attach) with the shared-checkout reasoning spelled out. `verify-flaky-
+  quarantine` is green under python3.12 (0 entries, none expired; 10-rung self-test) — its py3.9
+  failure is the same `X | None` annotation family, not a defect.
+- **THE FINDING — the whole-file reading rule (AGENTS.md E4) is broken far beyond the docs surface.**
+  Measured across every tracked source type, **48 files exceed 2,000 lines**: `.tsx` 19 (largest
+  `nodeTopologyEditorSweepsAndExport.test.tsx` 3,766 · `PosScreenCoreFlow.test.tsx` 3,260 ·
+  `PaymentModalSaleFlow.test.tsx` 3,089) · `.rs` 23 (largest `kasirmu-core/src/db/sales_tests.rs`
+  **5,729**) · `.ts` 2 (`screenExtraction.test.ts` 3,996 · `themeTokenCompliance.test.ts` 3,666) ·
+  `.go` 1 (`handler_test.go` 4,646) · `.css` 3 (largest `RetailPosScreen.css` 3,435). This plan's
+  budget checker policed `.md` by design — the docs complaint — so this surface was never measured
+  until now.
+- **And the stricter rule is worse**: AGENTS.md §6.2 requires production `.rs` files **under 1,000
+  lines** (preferably <600) — **24 violate it**, every one also over 600: `apps/desktop-tauri/src/
+  lib.rs` 1,927 · `platform/core/src/settings/tests.rs` 1,919 (a test file by name; the
+  `*_tests.rs` filter misses it, so the true production count is 23) · `apps/mobile-tauri/src/
+  lib.rs` 1,523 · `apps/cloud-server/src/sync_store/conflicts.rs` 1,366 ·
+  `crates/kasirmu-bridge/src/hardware.rs` 1,301. §6.2 is **agent-enforced with no gate** (AGENTS.md's
+  own table says so) — which is why 24 violations persist silently, the same unenforced-rule shape as
+  the count-drift finding in round 15.
+- **The systemic reading, recorded for the owners**: two rules (E4 and §6.2) exist without gates, so
+  they drift exactly like the hand-stated counts did. The instruments that would close them — a
+  source-size budget beside the md one, and a §6.2 gate — belong to the lanes that own the code, and
+  building either is a scope decision this plan does not make unilaterally. What this round
+  contributes is the measurement: 48 + 24, named, with the caveat above, so the next audit starts from
+  evidence rather than assumption.
