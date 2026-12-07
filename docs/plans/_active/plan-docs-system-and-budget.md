@@ -839,3 +839,31 @@ reading rule, and 24 production Rust files break §6.2).**
   Node 24), an owner (the check.sh wiring), and the calendar (P3's cohorts from 2026-12-28); the five
   handoffs await their lanes. That is remaining work with dates and owners, not a reason to declare
   the review finished — and the plan's §8 log is the evidence a future round needs to pick each one up.
+
+**2026-12-08 (goal round 21 — a mis-measurement in THIS plan's own log, corrected).**
+
+- **Correction, stated plainly**: rounds 3, 6, 14 and 16 of this log recorded that
+  `manager-journal-pos-screen-refactor-23.md` and `agent-gates.md` "were touched by their OWNERS on
+  2026-12-07". **That was my own commit misread as theirs** — `ded55d5a3` (the P2 repoint) is the most
+  recent commit on both files. `git log --skip=1` gives the owners' real last touches:
+  **pos-screen journal: 2026-09-18** · **agent-gates.md: 2026-11-09**. The deferral for the journal was
+  therefore recorded for the wrong reason, and the honest one is stronger:
+- **The pos-screen journal is a COMPLETED campaign's record and splittable.** Its own header cites
+  version `0.0.37` (September) and its tail is a closing metrics block — *"116 commits, 66 claims
+  corrected, 1 permission widening caught before shipping"*. At 6,494 lines it is the **largest file in
+  the repository** and the repo's clearest E4 violation. The precedent is the repo's own: the October
+  JOURNAL.md split, under which this file qualifies on every ground (over cap, order-preserving parts,
+  line map; only 2 external line citations to carry). It is NOT under the prior plan's D2 protection
+  (that covers `manager-2-journal* only). **Recorded as a split handoff for the manager lane rather
+  than done here**: `.agents/planning/` is their tree, and a 6.5k-line intervention in another lane's
+  journal is a scope decision for them — but the measurement that blocked it for four rounds was
+  wrong, and now the decision rests on the true facts.
+- **agent-gates.md's deferral stands on its real ground**: its owner's genuine last touch is 2026-11-09
+  (four weeks quiet, not "yesterday"), and the operative blocker is the machine-read citations —
+  `verify-agents-mirrors.py` and `check-ui.mjs` cite it `file:line`, so a split drifts the gates' own
+  tooling until those are repointed. Recorded with that reason.
+- **The `--sources` instrument is verified against an independent method**: 53 files over E4 and 24
+  over §6.2 by both the checker's mode and a separate count built from `git ls-files` with direct
+  reads (no shared code path). An instrument that disagreed with an independent count would be worse
+  than none; it agrees exactly, including the largest two (`sales_tests.rs` 5,729 ·
+  `verify-ipc-parity.py` 5,389).
