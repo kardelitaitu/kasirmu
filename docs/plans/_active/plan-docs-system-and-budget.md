@@ -1131,3 +1131,21 @@ citation or broke a claim would surface here even if the light check stayed gree
 **2026-12-08 (goal round 48 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
 
 **2026-12-08 (goal round 49 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
+
+**2026-12-08 (goal round 50 — full-suite watch, all green; the 50-round mark).**
+
+The full suite at the cadence's tenth-round mark: dead-refs 0 (py3.9) · cite-lines 0 · orphans 0 ·
+audit-stamps 0 · adr-status 0 · api-surface 0 · ci-claims 0 · env-docs 0 · gate-runners 0 · nav-paths
+0 · site-links 0 · orphan-prototypes 0 · flaky-quarantine 0 · arch-boundaries 0 ·
+finding-reachability 0 · debt-ledger 0 · records-index 0 · font-claims self-test 0 · doc-uniqueness 0 ·
+near-cap 5/13 · sources 53/24 — the only two reds the intended ones (docs-budget's 2 blocked files,
+root-policy's 2 strays). Branch commits in the window: 2, both this campaign's own.
+
+**The 50-round mark, stated plainly**: rounds 1–26 built and measured the system; rounds 27–42 held
+the watch through the lanes' night; round 31 caught the lanes acting on the findings and corrected
+this plan's own round-8 error; rounds 43–50 established the light/full cadence and have held every
+gate since. Over that span: oversized 14 → 2, root plan sprawl 27 files → 1, the register 12,920 →
+2,103, three of this campaign's own errors corrected in the log (round 8's findings, round 21's
+mis-measurement, round 23's inflated counts), and two host gaps closed by the lanes. The remaining
+work is unchanged and gated: two blocked files, the P3 cohorts from 2026-12-28, the website's Node-24
+call, and the handoffs.
