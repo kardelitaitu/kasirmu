@@ -188,6 +188,24 @@ in rounds 1–3 (`630ba2963`, `e1037868b`, `e3467a06c`) — see the §8 log for 
       audit, and any audit the findings file marks closed).
 - [ ] Journal, campaigns, and open findings are **not** swept — they are the live record set.
 
+**The P3 cohort schedule (measured 2026-12-08) — the sweep is a dated task, not a someday.** B3 needs
+*closed + stamped + >90 days*; the stamp dates partition the audits corpus into four cohorts, and each
+becomes eligible on a computable day:
+
+| Cohort (stamp date) | Files | B3-eligible on | Note |
+|---|---:|---|---|
+| 2026-09-29 | 39 | **2026-12-28** | the oldest closures — the first sweep batch |
+| 2026-10-11 | 1 | 2027-01-09 | |
+| 2026-10-16 | 2 | 2027-01-14 | |
+| 2026-10-18 | 101 | 2027-01-16 | the micro-record batches; each records one closed investigation, so all 101 arrive together |
+| unstamped | 347 | **never, under B3 as written** | no stamp = no closure date; see the round-1/12 finding |
+
+The 347 unstamped files (round 12 re-measured; round 1's 345 + the 2 parts my round-3 GLM split added)
+are structurally all RECORDS — a sweep for open checkboxes found **0 plan-like** files among them. They
+are invisible to B3 by construction, which is itself the finding: the retention rule can only ever
+retire stamped evidence, so the corpus's unstamped 71% accretes indefinitely unless a stamping policy
+exists. That policy is the docs-auditor lane's to write, not this plan's to invent.
+
 ### P4 — the map
 
 - [ ] Rewrite `docs/README.md`: the four contracts (§2), the budget rules, where new docs go, and
@@ -597,4 +615,23 @@ repaired).**
 - **Node-24 for the website question: not available on this host** (fnm carries only 26.14 + system),
   so the website red stays classified as measured — the pinned version is absent, and the website
   lane's decision stands.
+
+**2026-12-08 (goal round 12 — four confirmations; the P3 sweep is now a dated, enumerated task).**
+
+- **The website red's root cause is now airtight**: CI pins **Node 24** in four jobs
+  (`dev-ci.yml` lines 224/708/815/1869), `.nvmrc` says 24, and this host's fnm carries only 26.14 —
+  the suite is green in its pinned environment and red here purely by version. That is as far as
+  classification can go without a Node 24 install, which is the website lane's call to make.
+- **The unstamped-audit structural sweep: 347 files, 0 plan-like, all record-like.** A search for open
+  `- [ ]` checkboxes across the whole set found none — these are genuine dated records, not misfiled
+  plans. The +2 against round 1's count is explained: my round-3 GLM split added two parts, which
+  inherit the no-stamp state by construction (the splitter carries footers, not stamps).
+- **Near-cap regrowth scan (1,500–2,000 lines): 34 files**, largest non-part: `operations/runbook.md`
+  at 1,856 — the live runbook grows with every deployment change and is the next file to watch;
+  recorded so the round that crosses 2,000 has a prior. No file is over cap.
+- **The P3 schedule is now written** (see §5 P3): four cohorts with computed eligibility dates —
+  the first batch (39 files stamped 2026-09-29) becomes sweepable on **2026-12-28**, and the
+  micro-record cohort (101 files) on 2027-01-16. B3 cannot ever touch the 347 unstamped files,
+  because the rule keys on a closure date they do not have — recorded as the finding it is: the
+  retention rule only retires stamped evidence, so a stamping policy is the missing instrument.
 
