@@ -1013,3 +1013,17 @@ opened; nothing new to report, which is the expected state, not a finding.**
 - **The instrument matters because the cap alone is not enough**: by the time a file trips the gate it
   is already unreadable under E4; the watchlist is what makes the approach visible. Anyone can now run
   `python3 scripts/check-docs-budget.py --near-cap` and see the same five names.
+
+**2026-12-08 (goal round 29 — the watch ran clean, and the watch caught this campaign's own file).**
+
+- **Standing watch**: dead-refs 0 · cite-lines 0 · orphans 0 · audit-stamps 0 · records-index 0 ·
+  docs-budget FAIL on the same 2 blocked files · root-policy the same 2 not-mine strays · near-cap
+  mode's first repeat: 5 approaching (unchanged). Branch commits in the window: **2, both this
+  campaign's own** — no lane activity, no gate opened.
+- **The mid band grew 12 → 13, and the new entrant is this plan file**: 1,015 lines, up from 945 at
+  round 25 — the §8 execution log's own growth, caught by the instrument built two rounds ago. At the
+  current ~20 lines per round it has roughly 25 rounds of headroom before the 1,500 watch band, and
+  the eventual disposition is already precedented: split the log by period with a line map (the
+  JOURNAL.md mechanism), exactly as this campaign has done eleven times for other documents. Recorded
+  as an organic-growth watch item beside `CHANGELOG.md` and the runbook — the honest reading of a
+  watchlist that works is that it eventually names its own author.
