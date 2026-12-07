@@ -1079,3 +1079,9 @@ one cheap call for branch commits and target recency — and the full suite runs
 check shows movement (as it did in round 31, when the lanes' four-commit burst surfaced). A null
 round now costs one call instead of a suite, which is the right economy for a watch whose expected
 state is "nothing changed."
+
+**2026-12-08 (goal round 34 — standing watch, null).**
+
+Light check: one commit in the window (this campaign's own) · every gated and handoff target
+unchanged (`detect.sh`'s 01:02 is the round-31 lane fix, holding) · dead-refs 0 under py3.9 · budget
+FAIL on the same 2 blocked files. No gate opened; nothing new.
