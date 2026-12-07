@@ -1065,3 +1065,17 @@ timestamp (`check-font-claims.mjs` at 02:07) was identified precisely: it is **t
 notes.md-rename repoint (`09183b2f8`), not lane action — the same class of misreading round 21
 corrected for the journal, caught here before it could enter the record. No gate has opened; nothing
 new to report, which is the expected state.
+
+**2026-12-08 (goal round 33 — standing watch, null; the cadence settled).**
+
+Light check (new commits → target recency → instruments), escalating to the full suite only on change:
+one commit in the window, this campaign's own; every handoff and gated target unchanged
+(`check-font-claims.mjs` 02:07 is our repoint · `stats.json` 10-19 · `stats.ps1` 09-25 · `README.md`
+and `agent-gates.md`' fresh timestamps are our P2 repoints · `manager-2-journal.md` 10-13 under D2);
+budget red on the same 2 blocked files · dead-refs 0 under py3.9. No gate opened; nothing new.
+
+**Cadence note for future rounds**: with the surface fully covered, the watch is light-check-first —
+one cheap call for branch commits and target recency — and the full suite runs only when the light
+check shows movement (as it did in round 31, when the lanes' four-commit burst surfaced). A null
+round now costs one call instead of a suite, which is the right economy for a watch whose expected
+state is "nothing changed."
