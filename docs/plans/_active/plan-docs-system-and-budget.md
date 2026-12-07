@@ -784,3 +784,24 @@ reading rule, and 24 production Rust files break §6.2).**
   recorded commit and the guard output that earned it (I2 against round 8's dead-refs run, I7 against
   the citation verifications, the P2 boxes against their commits and `ls *.md`). A status line is a
   claim like any other, and this plan holds its own to the standard it applies elsewhere.
+
+**2026-12-08 (goal round 19 — the handoff follow-up, and the round-17 measurement became an instrument).**
+
+- **Handoff follow-up, measured: no lane has acted on any of the five findings yet.** The only commits
+  since 2026-12-08 01:00 touching the finding targets (`check-font-claims.mjs`, `stats.json`,
+  `stats.ps1`, `README.md`, `ARCHITECTURE.md`, the two largest source files) are **this campaign's
+  own**. Recorded as a fact with timestamps, not a complaint — the findings are hours old and the
+  lanes work on their own cadence; the point of the follow-up is that the handoffs are still open,
+  not that the owners are slow.
+- **`check-docs-budget.py --sources` added** (`scripts/check-docs-budget.py`): a report-only mode that
+  re-derives the two unenforced size rules — AGENTS.md E4's whole-file reading cap over any tracked
+  file, and §6.2's production-.rs cap — listing the top 10 of each with the naming caveat.
+  Informational by construction (exit 0 on both Pythons), because both rules belong to the codebase's
+  lanes and this gate does not assert them; what it does is make the surface re-derivable by anyone,
+  at any time, instead of a one-time measurement in a log.
+- **The instrument immediately refined the finding it instruments: 53 files over E4, not 48.** Round
+  17 scanned ts/tsx/rs/go/css; the mode's `.py`/`.mjs` sweep adds **`scripts/verify-ipc-parity.py` at
+  5,389 lines — the repository's second-largest file, and a checker that cannot run on this host** —
+  and `scripts/verify-scoped-reads.py` at 3,802. The §6.2 production count stands at 24 (with the
+  `settings/tests.rs` naming caveat). Two of the repo's own gate scripts are among the files their
+  gate-runner cannot read whole — a detail worth the owners' attention when they pick the finding up.
