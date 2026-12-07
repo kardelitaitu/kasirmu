@@ -619,6 +619,12 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Six shipped plans still sit in docs/plans/_active/, and nothing grades it](findings/2026-10-24-shipped-plans-still-active.md) | — |
 | ui | [The tablet shell registers 27 fewer IPC commands than the shared UI calls](findings/2026-10-24-tablet-shell-registers-27-fewer-commands.md) | — |
 | general | [Audit Closed Findings — Archive](findings/audit-closed-findings.md) | — |
+| general | [audit-open-findings-rounds-part-1](findings/audit-open-findings-rounds-part-1.md) | — |
+| general | [audit-open-findings-rounds-part-2](findings/audit-open-findings-rounds-part-2.md) | — |
+| general | [audit-open-findings-rounds-part-3](findings/audit-open-findings-rounds-part-3.md) | — |
+| general | [audit-open-findings-rounds-part-4](findings/audit-open-findings-rounds-part-4.md) | — |
+| general | [audit-open-findings-rounds-part-5](findings/audit-open-findings-rounds-part-5.md) | — |
+| general | [audit-open-findings-rounds-part-6](findings/audit-open-findings-rounds-part-6.md) | — |
 | general | [Audit Open Findings — Consolidated](findings/audit-open-findings.md) | — |
 | general | [Engineering Journal - part 1 of 8](journal/JOURNAL-part-1.md) | — |
 | general | [Engineering Journal - part 2 of 8](journal/JOURNAL-part-2.md) | — |

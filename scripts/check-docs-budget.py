@@ -14,6 +14,12 @@ from pathlib import Path
 CAP = 2000
 ALLOWLIST = {
     # dated, with reason — an entry is a promise to fix, not a waiver
+    # 2026-12-07: the live open-findings register. Its first 2,086 lines are pinned by
+    # six documents' file:line citations (max cited line 1650), so the register cannot be
+    # split or shortened without a citation migration (P2). Its 10,833-line round-correction
+    # stream was swept to audit-open-findings-rounds-part-1..6.md the same day, cutting this
+    # file from 12,920 to 2,103 lines. Revisit when the citing set is repointed.
+    "docs/records/findings/audit-open-findings.md": "2026-12-07: live append surface, line-pinned by 6 docs; 10.8k-line stream swept to parts",
 }
 STAMP = re.compile(r"<!--\s*Audit stamp:\s*(\d{4})-(\d{2})-(\d{2})")
 CLOSED = re.compile(r"all\s+\d+\s+findings?\s+closed|FULLY\s+CLOSED|status:\s*ACCURATE", re.I)
