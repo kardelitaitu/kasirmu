@@ -995,3 +995,21 @@ still last touched 2026-11-09 (its 12-07 timestamp is this campaign's repoint), 
 untouched since 2026-10-13, and no handoff target has moved since round 19's follow-up
 (`check-font-claims.mjs`'s 12-08 timestamp is likewise this campaign's repoint). **No gate has
 opened; nothing new to report, which is the expected state, not a finding.**
+
+**2026-12-08 (goal round 28 — the round-26 caveat made structural; the watchlist is now an instrument).**
+
+- **`check-docs-budget.py --near-cap` added** (report-only, exit 0 on both Pythons): the early-warning
+  bands below the gate, with **split parts excluded by construction** — the round-26 caveat raised
+  because this campaign's own parts pack greedily to just under 2,000 and would otherwise occupy the
+  whole band and read as drift. The exclusion is in the code with its reason in the docstring, not in
+  a reader's memory.
+- **The organic watchlist, measured**: 5 files approaching the cap —
+  `todo-audit-and-analytics-deferred-index.md` 1,858 (this campaign's rename target, stable) ·
+  **`docs/operations/runbook.md` 1,856** (flagged in round 12; grows with every deployment change) ·
+  **`CHANGELOG.md` 1,778** — *a new observation this round*: the release history grows with every
+  release and will organically cross 2,000 at some point; it is now on the watch beside the runbook ·
+  `done-todo-android-4gb-optimization-audit.md` 1,716 · `multi-location-inventory.md` 1,700. The next
+  wave (1,000–1,500) holds 12 organic files.
+- **The instrument matters because the cap alone is not enough**: by the time a file trips the gate it
+  is already unreadable under E4; the watchlist is what makes the approach visible. Anyone can now run
+  `python3 scripts/check-docs-budget.py --near-cap` and see the same five names.
