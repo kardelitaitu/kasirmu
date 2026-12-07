@@ -1218,3 +1218,5 @@ silence. The remaining work is unchanged and gated: two blocked files, the P3 co
 2026-12-28, the website's Node-24 call, and the handoffs.
 
 **2026-12-08 (goal round 71 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
+
+**2026-12-08 (goal round 72 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
