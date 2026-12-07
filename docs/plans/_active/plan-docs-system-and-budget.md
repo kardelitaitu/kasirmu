@@ -1027,3 +1027,31 @@ opened; nothing new to report, which is the expected state, not a finding.**
   JOURNAL.md mechanism), exactly as this campaign has done eleven times for other documents. Recorded
   as an organic-growth watch item beside `CHANGELOG.md` and the runbook — the honest reading of a
   watchlist that works is that it eventually names its own author.
+
+**2026-12-08 (goal round 31 — the watch caught the lanes acting, and caught my own round-8 error).**
+
+- **The lanes acted on the findings, tonight, in a four-commit burst at 00:55–01:02** — which this
+  campaign's round-19 follow-up missed because it checked the wrong file list (the artifacts, not the
+  skills/AGENTS surfaces). The watch's file-list-blind spot is now itself recorded: a follow-up that
+  names specific files misses the lanes that fix a CLASS.
+- **The campaign's biggest recorded host gap is CLOSED**: `fb65f8e35` ("read workspace packages without
+  tomllib on python 3.9") makes `check-dead-refs.py` run under this host's stock python3 — verified
+  both ways: main exits 0 (0 unresolved references, same result as 3.12) **and the self-test passes
+  41/41 under 3.9**. Rounds 5–8's "cannot run on this host" entry is retired for this checker. The
+  other five py3.9-blocked self-tests (the `ignore_cleanup_errors`/`newline=` family) remain, measured
+  and named.
+- **The drift guard's crash became a clean refusal** (`e4771a707`): on this host's missing
+  `/usr/bin/bash` it no longer dies confusingly, and under Homebrew bash it now reports
+  *"No drift detected. All skills are in sync."* — exit 0, no findings.
+- **CORRECTION to this plan's own round-8 entry — its "5 real findings" were matcher false positives,
+  and my characterization of them was wrong.** The skills lane fixed the matcher (`fda852629` portable
+  awk word boundaries, `7ada717b5` token-anchored version-lock), and the re-measurement shows why the
+  guard now reads clean: figma-bridge:17 **already documented** its `docs/book` hit as "a dated note";
+  the `tokens.css` mention is a stamp quoting the pointers it fixed; the `0.0.41` mentions are dated
+  measurement notes ("against the running app on branch 0.0.41. Measured this pass"). Round 8 verified
+  that the literal strings existed and that `docs/book` is not a file, without reading each hit's
+  context — the exact discipline this campaign enforces everywhere else, violated once, here corrected.
+  **The lesson is round 5's mirror: a checker's FINDING deserves the same skepticism as its silence.**
+- **Watch result, for the record**: all core gates hold (dead-refs 0 under BOTH pythons now · cite-lines
+  0 · budget the same 2 blocked files · root-policy the same 2 strays · near-cap 5/13), and the
+  handoff targets moved: the font-claims and skills surfaces were the ones acted on.
