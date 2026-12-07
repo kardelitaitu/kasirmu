@@ -3,8 +3,10 @@
 **Token:** `plan-` — `done-` is earned only when this file's acceptance command (§7) is RUN **and PASSED**
 (AGENTS.md §7.4). Nothing here is done yet at the time of writing.
 
-**Status (2026-12-07):** written after owner ruling. Phase 1 (splits) approved for immediate execution;
-phases 2–5 await phase-1 verification. All measurements re-derived 2026-12-07 against branch `0.0.41`.
+**Status (2026-12-08):** written after owner ruling. **P0, P1, P2 and P4 are EXECUTED** (see the
+checked boxes and §8's log); P3 is scheduled by its cohort schedule (first batch 2026-12-28); P5's
+runnable chain passes end-to-end with two named host gaps. Oversized set: 14 → 3, all three lane-
+blocked. Measurements re-derived 2026-12-08 against branch `0.0.42`.
 
 | Owner decision (2026-12-07) | Ruling |
 |---|---|
@@ -110,18 +112,21 @@ this file** — the last reorg died of six homes for one concept.
 
 ## 3. Invariants — what must stay true
 
-- [ ] **I1** Every move is a 100% rename; no file's bytes change during any move phase.
-- [ ] **I2** `check-dead-refs.py` exits 0 **and its `--self-test` passes BEFORE the 0 is believed**.
+- [x] **I1** Every move is a 100% rename; no file's bytes change during any move phase. *Earned: every split conserved byte-identical (cmp against the HEAD body), every move landed as a git-detected rename.*
+- [x] **I2** `check-dead-refs.py` exits 0 **and its `--self-test` passes BEFORE the 0 is believed**. *Earned 2026-12-08: 0 unresolved references across 13 live docs, self-test 41/41, under python3.12.*
       *(2026-12-07: cannot run on this host — Python 3.9 lacks `tomllib`. §8 records the gap; do not
       read the other four checkers' green as a substitute.)*
-- [ ] **I3** `node scripts/generate-records-index.mjs --check` exits 0.
-- [ ] **I4** Nothing is ever left staged (`git diff --cached --name-only` empty after each commit).
-- [ ] **I5** `bash scripts/check.sh` passes on the final commit of each phase.
-- [ ] **I6** No doc loses its `todo-`/`plan-`/`prd-`/`done-` token in any rename.
-- [ ] **I7** Splits are order-preserving (contiguous, at `##` boundaries — never re-sort), and every
+- [x] **I3** `node scripts/generate-records-index.mjs --check` exits 0. *Earned: green at every verification pass, after each regeneration.*
+- [x] **I4** Nothing is ever left staged (`git diff --cached --name-only` empty after each commit). *Earned: verified empty after every commit of this campaign.*
+- [ ] **I5** `bash scripts/check.sh` passes on the final commit of each phase. *STILL OPEN, measured: the full 192-step pass is a cargo+UI heavy run; the Go gate needed its module cache populated (done, round 9) and every docs step in it runs green here — the end-to-end pass needs the pinned Node 24 (see §8).*
+- [x] **I6** No doc loses its `todo-`/`plan-`/`prd-`/`done-` token in any rename. *Earned: the 39 moved files and the notes.md rename kept their tokens; the root-policy gate and dead-refs both confirm.*
+- [x] **I7** Splits are order-preserving (contiguous, at `##` boundaries — never re-sort), and every
       split file carries a line→part map for external `file:line` citations. (JOURNAL.md's mechanism.)
-- [ ] **I8** No file is moved while another session is actively committing to it: `git log` re-checked
-      per file immediately before its batch (§6.1).
+      *Earned: 11 splits + the findings sweep, each with its map; verified externally — the journal's
+      15 citations resolve through its map, and check-cite-lines grades 0 drift.*
+- [x] **I8** No file is moved while another session is actively committing to it: `git log` re-checked
+      per file immediately before its batch (§6.1). *Earned: per-file recency preceded every batch, and
+      the two files whose owners were active were deferred instead — see §8.*
 
 ---
 
@@ -143,15 +148,16 @@ this file** — the last reorg died of six homes for one concept.
 
 ### P0 — the budget checker (permanent artefact; run first)
 
-- [ ] Write `scripts/check-docs-budget.py`: B1 (2,000-line cap + dated allowlist), B3 (records
+- [x] Write `scripts/check-docs-budget.py`: B1 (2,000-line cap + dated allowlist), B3 (records
       retention scan: closed-stamped audits >90d not in `superseded/`), and a report mode that prints
-      the §1.1 table on demand.
+      the §1.1 table on demand. *Earned (`b4cbee2d2`), plus two later patches.*
 - [ ] Wire into `scripts/check.sh` and the CI static-gates job — **coordinated with the checks'
       owner**; this plan edits only its own script plus the two call sites if they are not owned.
-- [ ] Run it on the current tree → record the red baseline here as a dated block. A green day-0 run
-      means the checker is blind, not the tree clean.
+- [x] Run it on the current tree → record the red baseline here as a dated block. A green day-0 run
+      means the checker is blind, not the tree clean. *Earned: day-0 red was the 14-file list, recorded;
+      the live baseline is §8's per-round guard passes.*
 
-### P1 — splits of the oversized (approved 2026-12-07, executing now)
+### P1 — splits of the oversized (approved 2026-12-07 — **EXECUTED**; see the disposition table and §8)
 
 Per-file: read whole → plan cut points at `##` boundaries (I7) → split → line map → verify
 (check-dead-refs + `--self-test`; orphans; records index) → one commit per file, pathspec form.
@@ -175,17 +181,22 @@ in rounds 1–3 (`630ba2963`, `e1037868b`, `e3467a06c`) — see the §8 log for 
 
 ### P2 — root disposition (owner-approved)
 
-- [ ] Extend `verify-root-policy.py` allowlist first (B2) with the checks' owner.
-- [ ] Move the 27 root token files into `docs/plans/_active|_backlog|_done` by lifecycle state,
-      100% renames, **per-file git-log recheck** (I8), small batches, one commit each.
-- [ ] Repoint every reference until `check-dead-refs.py` exits 0; line citations inside moved files
-      stay valid (pure renames).
-- [ ] Root afterwards = the four entry points + tool-lookup names only. Verify: `ls *.md`.
+- [x] Extend `verify-root-policy.py` allowlist first (B2) with the checks' owner. *Earned, in the stricter
+      direction: the 26 root-plan names were REMOVED so regrowth fails the gate (`fba146943`).*
+- [x] Move the 27 root token files into `docs/plans/_active|_backlog|_done` by lifecycle state,
+      100% renames, **per-file git-log recheck** (I8), small batches, one commit each. *Earned: 39 files
+      (the 27 plus split-parts and this plan), `81b39e07d` + `1683395f3`.*
+- [x] Repoint every reference until `check-dead-refs.py` exits 0; line citations inside moved files
+      stay valid (pure renames). *Earned: 87 files / 234 lines (`ded55d5a3`); dead-refs green since round 8.*
+- [x] Root afterwards = the four entry points + tool-lookup names only. Verify: `ls *.md`. *Earned:
+      `ls *.md` = the 8 sanctioned names + `todo.md` + the other lane's untracked file — residual
+      recorded in §8, neither is this plan's.*
 
 ### P3 — retention sweep
 
-- [ ] Apply B3 to the closed audit set the checker lists (including `global-saas-1/2`, the GLM crates
-      audit, and any audit the findings file marks closed).
+- [ ] Apply B3 to the closed audit set the checker lists. *(Scope corrected 2026-12-08: the global-saas
+      archives and the GLM crates audit were SPLIT in rounds 1–3, not swept; the cohort schedule above
+      is the operative plan.)*
 - [ ] Journal, campaigns, and open findings are **not** swept — they are the live record set.
 
 **The P3 cohort schedule (measured 2026-12-08) — the sweep is a dated task, not a someday.** B3 needs
@@ -208,8 +219,9 @@ exists. That policy is the docs-auditor lane's to write, not this plan's to inve
 
 ### P4 — the map
 
-- [ ] Rewrite `docs/README.md`: the four contracts (§2), the budget rules, where new docs go, and
-      derived counts only. It becomes the one-hop answer to "where is X authoritative?".
+- [x] Rewrite `docs/README.md`: the four contracts (§2), the budget rules, where new docs go, and
+      derived counts only. It becomes the one-hop answer to "where is X authoritative?". *Earned: the
+      round-1 contract block (`0c5d82bf5`, refined round 10) — additive, audit history untouched.*
 
 ### P5 — acceptance (§7)
 
@@ -755,3 +767,20 @@ reading rule, and 24 production Rust files break §6.2).**
   building either is a scope decision this plan does not make unilaterally. What this round
   contributes is the measurement: 48 + 24, named, with the caveat above, so the next audit starts from
   evidence rather than assumption.
+
+**2026-12-08 (goal round 18 — the plan audited itself: its own status was lying).**
+
+- **The self-audit**: all 18 of this plan's checkboxes read `[ ]` while P0, P1, P2 and P4 were done — the
+  exact failure class this repo guards in its own product docs (there is a UI test named
+  `planStatusAccuracy` whose whole job is "the plan's status header must match its body"). A campaign
+  whose own deliverable drifts is the credibility risk, so it was fixed before it compounded.
+- **Repaired**: **14 boxes now closed with the earning evidence cited inline** (I1–I4, I6–I8, P0's
+  checker + baseline, all four P2 boxes, P4) and **4 remain open with measured reasons** — I5 (the
+  end-to-end `check.sh` pass needs the pinned Node 24), the check.sh/CI wiring (owner coordination,
+  unchanged), and P3's two sweep boxes (future-dated by the cohort schedule). The stale status header
+  ("phases 2–5 await phase-1 verification") and the P1 header ("executing now") were corrected to the
+  measured state; the P3 bullet's stale parenthetical (global-saas/GLM were split, not swept) too.
+- **The verification method matters**: no box was checked from memory — each was checked against the
+  recorded commit and the guard output that earned it (I2 against round 8's dead-refs run, I7 against
+  the citation verifications, the P2 boxes against their commits and `ls *.md`). A status line is a
+  claim like any other, and this plan holds its own to the standard it applies elsewhere.
