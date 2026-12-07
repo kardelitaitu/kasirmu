@@ -55,7 +55,7 @@
 | **Automated test suite** | **11,263 Rust `#[test]`/`#[tokio::test]` attributes** and **821 frontend test files** | [`README-technical.md`](./README-technical.md) |
 | **Test code volume** | **549,832 lines of test code** across Rust `*_tests.rs` / `tests/`, `ui/src/**/*.test.ts(x)`, `ui/e2e/` specs and `website/src/**/*.test.ts(x)` — **41.5%** of tracked `.rs`/`.ts(x)` lines (re-derived 2026-10-19; the commands are in §4) | [`README-technical.md`](./README-technical.md) |
 | **Development model** | **Solo developer — 95% of code authored and verified with AI** | [Section 4 below](#4-engineering-scale--the-ai-native-development-model) |
-| **Current release** | **v0.0.41** (phases 1–7 of the 20-phase roadmap delivered) | [Status below](#6-20-phase-strategic-platform-roadmap) |
+| **Current release** | **v0.0.42** (phases 1–7 of the 20-phase roadmap delivered) | [Status below](#6-20-phase-strategic-platform-roadmap) |
 
 ---
 
@@ -324,7 +324,7 @@ The kasir.mu platform is architected around a structured 20-phase master roadmap
 | **19** | **Embedded Merchant Micro-Financing** | Cash-flow underwriting scoring, revenue-based working capital financing integration for MSMEs | **Expected Q3 2028** |
 | **20** | **Global Emerging Markets Mesh** | Regional Southeast Asia expansion (Philippines, Vietnam, Thailand), multi-currency mesh, local tax engines | **Expected Q4 2028** |
 
-### Transparent gap disclosure (v0.0.41 current state)
+### Transparent gap disclosure (v0.0.42 current state)
 
 We believe in radical transparency:
 - **Platform readiness (Windows-only production today):** As of today, the **Windows 10/11 desktop application is the only working production-ready build**. The Android tablet APK (`apps/mobile-tauri`) and Linux builds are in active development (application shell and UI are scaffolded, with physical device testing and hardware binding currently in progress).

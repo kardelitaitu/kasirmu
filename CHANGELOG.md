@@ -40,6 +40,12 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 > dated entries that mention `docs/releases/release-process.md` are release-time records left as
 > written. Re-base a pointer by prepending `records/` when a file must resolve.
 
+## [0.0.42] — 2026-12-07
+
+Release notes: see docs/records/releases/CHANGELOG-0.0.42.md (reviewed before tagging).
+
+---
+
 ## [0.0.41] — 2026-10-02
 
 Release notes: see docs/releases/CHANGELOG-0.0.41.md (reviewed before tagging).
