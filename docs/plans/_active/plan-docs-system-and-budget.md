@@ -1105,3 +1105,17 @@ dead-refs 0 under py3.9 · budget FAIL on the same 2 blocked files. No gate open
 **2026-12-08 (goal round 41 — standing watch, null).** All gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked); only this campaign's commits in the window; no gate opened.
 
 **2026-12-08 (goal round 42 — standing watch, null).** All gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked); only this campaign's commits in the window; no gate opened.
+
+**2026-12-08 (goal round 43 — periodic FULL-suite watch; all green).**
+
+The full suite (all 20 runnable checkers, not the light check's three): dead-refs 0 (py3.9) ·
+cite-lines 0 · orphans 0 · audit-stamps 0 · adr-status 0 · api-surface 0 · ci-claims 0 · env-docs 0 ·
+gate-runners 0 · nav-paths 0 · site-links 0 · orphan-prototypes 0 · flaky-quarantine 0 ·
+arch-boundaries 0 · finding-reachability 0 · debt-ledger 0 · records-index 0 · font-claims self-test 0 ·
+doc-uniqueness 0 · near-cap 5/13 — with the only two reds the intended ones (docs-budget's 2 blocked
+files, root-policy's 2 strays). Branch commits in the window: 2, both this campaign's own.
+
+**Cadence established**: the light check runs every round; the FULL suite runs every tenth (this is
+the first), so the gates the light check doesn't touch — the citation, stamp, api-surface, ci-claims,
+site-links, and the rest — get re-verified at a tenth of the cost. A lane's move that drifted a
+citation or broke a claim would surface here even if the light check stayed green.
