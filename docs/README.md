@@ -11,6 +11,27 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 > organized by function, not author. The [records index](./records/README.md)
 > is the single entry point for ADRs, audits, and system analyses.
 
+> **The documentation system — added 2026-12-07** ([plan and rationale](./plans/_active/plan-docs-system-and-budget.md)).
+> Every tracked `.md` in this repository is exactly one of four classes, and the class decides who
+> may edit it and how:
+>
+> | Class | Home | Contract |
+> |---|---|---|
+> | **CLAIMS** — must be true | `architecture/` `guides/` `operations/` `security/` `legal/` `decisions/` | every count derived by command, never hand-restated |
+> | **IN FLIGHT** — owned work | `plans/{_active,_backlog,_done}/`, `specs/` | carries a lifecycle token; `done-` only when its acceptance ran and passed |
+> | **RECORDS** — dated evidence | `records/{audits,findings,snapshots,benchmarks,releases,journal,campaigns,superseded}/` | append-mostly; never edited for accuracy |
+> | **GENERATED** — never hand-edited | `records/README.md`, `src/` | regenerate, don't edit |
+>
+> **Budgets — enforced by `scripts/check-docs-budget.py` and `scripts/verify-root-policy.py`.** No
+> tracked `.md` over 2,000 lines without a dated allowlist entry (AGENTS.md E4); no plan file at the
+> repo root (the root-plan names were **removed** from the root-policy allowlist on purpose, so
+> regrowth fails the gate); a closed, stamped record older than 90 days moves to
+> `records/superseded/` with a date-prefixed 100% rename.
+>
+> **Where new docs go:** a claim → its subject directory · a plan → `plans/` with a token · dated
+> evidence → the matching `records/` subfolder — then run
+> `node scripts/generate-records-index.mjs` and keep `--check` green.
+
 ## Directory overview
 
 | Directory | Purpose | Key files |
@@ -75,7 +96,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
   highest `adr63`. Fixing the number would have been the third restatement of a value that goes
   stale on every ADR; the derivation commands above are the fix.)
 - **Spec phases:** `workspace-settings-phase-<N>-<slug>.md` in `specs/`
-- **Audit findings:** tracked in [`records/audit-open-findings.md`](./records/findings/audit-open-findings.md)
+- **Audit findings:** tracked in [`records/findings/audit-open-findings.md`](./records/findings/audit-open-findings.md)
 
 ### The records index is generated, and nothing enforces its freshness
 
