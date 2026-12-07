@@ -1,0 +1,235 @@
+# plan-docs-system-and-budget.md — make docs/ a system, not a pile
+
+**Token:** `plan-` — `done-` is earned only when this file's acceptance command (§7) is RUN **and PASSED**
+(AGENTS.md §7.4). Nothing here is done yet at the time of writing.
+
+**Status (2026-12-07):** written after owner ruling. Phase 1 (splits) approved for immediate execution;
+phases 2–5 await phase-1 verification. All measurements re-derived 2026-12-07 against branch `0.0.41`.
+
+| Owner decision (2026-12-07) | Ruling |
+|---|---|
+| Root plan sprawl | Move the 27 root plan/todo/done/manager files into `docs/plans/_active|_backlog|_done`, tokens intact |
+| This plan's filename | `plan-docs-system-and-budget.md` |
+| Execution | Phase 1 (oversized-file splits) starts immediately; the rest after verification |
+
+---
+
+## 0. Scope card
+
+| | |
+|---|---|
+| **Goal** | Make "can I act on this?" answerable from the path — **and keep it answered**. The last plan (`todo-docs-restructure.md`, done 2026-10-02) fixed the *layout*; this one fixes the *weight and the regrowth*. |
+| **Not the goal** | A prettier tree. Topic reorganisation was rejected there and stays rejected (§10 of that plan). |
+| **Measured now** | docs/ **799 files / ~164k lines** · .agents/ **110 files / ~51k lines** · root **35 md / ~34k lines**, of which **27 are token files** · **10+ files over the 2,000-line E4 cap**, worst **12,920** |
+| **Batches** | 6 phases (P0–P5), each independently committable and revertible |
+| **Blast radius** | Enumerable below — every move is a 100% rename; no claim bytes change |
+
+Re-derive any figure with the commands in §1 (they are the same commands `scripts/check-docs-budget.py`
+will run — see P0). **Do not restate counts by hand** in any doc this plan touches; replace them with
+derivation commands, per the repo's established pattern and `docs/README.md`'s §A5 correction.
+
+---
+
+## 1. What is actually wrong (measured 2026-12-07)
+
+Three defects, in descending order of cost. All three regrow unless a checker watches them.
+
+**1.1 — Weight violates the repo's own reading rule.** AGENTS.md E4: *read whole files, one call,
+≤2,000 lines*. Measured over `docs`, `.agents` and the root:
+
+| File | Lines | Class | Disposition (§5) |
+|---|---:|---|---|
+| `docs/records/findings/audit-open-findings.md` | **12,920** | record | split — P1 (subject to §6.1) |
+| `todo-optimize-crates.md` (root) | **9,289** | in-flight | split — P1, then move in P2 |
+| `.agents/reviews/crate-review-ledger-24-09-26.md` | **7,149** | record | split by crate — P1 |
+| `.agents/planning/manager-journal-pos-screen-refactor-23.md` | **6,494** | record | DEFER — §6.1 (other sessions' journal) |
+| `done-todo-restaurant-pos-reliability.md` (root) | **5,957** | in-flight | split by phase — P1, then move in P2 |
+| `docs/plans/_backlog/0.0.36-backlog.md` | **4,572** | in-flight | split by theme — P1 |
+| `.agents/archived/done-todo-global-saas-1.md` | **3,845** | record | archive rename — P3, not split |
+| `docs/operations/agent-gates.md` | **3,550** | claim | DEFER — §6.1 (AGENTS.md cites it) |
+| `docs/records/campaigns/manager-2-journal.md` | **2,752** | record | DEFER — prior plan's deferral still stands (D2) |
+| `done-todo-tablet-provisioned-workspaces-invisible-to-picker.md` (root) | **2,687** | in-flight | split — P1, then move in P2 |
+| `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md` | **2,221** | record | archive rename — P3 |
+| `docs/plans/_done/done-todo-codebase-reliability.md` | **2,018** | in-flight | split — P1 |
+
+The journal is already compliant (8 parts, max 1,996 lines each + a 55-line index) — that split is the
+proof this approach works in this repo, and its line-map mechanism is adopted wholesale here (I7).
+
+```bash
+# the whole oversized set, any time:
+find docs .agents -maxdepth 3 -name '*.md' -exec wc -l {} + | sort -rn | awk '$1 > 2000 && $2 != "total"'
+```
+
+**1.2 — Records have no retention rule.** `records/` is 555 files / 97k lines — ~60% of docs/.
+Nothing in the tree ages anything out: "finished" is expressed only by *which subfolder* a record sits
+in, and nothing ever moves a closed audit into `superseded/`. A 2026-07 audit whose findings are all
+closed is read with the same authority as today's.
+
+**1.3 — Root sprawl, and it regenerates.** 27 token files at the root (~34k lines). The prior plan
+deliberately left them ("the owner's working files"), but `verify-root-policy.py` exists and the set
+keeps growing: `todo-pricing-model.md` appeared **between two measurements on 2026-12-07** — the root
+is the path of least resistance for every lane, so the allowlist must be enforced, not just tidied.
+
+**1.4 — No budget, so all three regrow.** Nothing fails when a doc crosses 2,000 lines, when a record
+is misfiled, or when a root file appears. P0 fixes this first: the checker is the plan's only
+permanent artefact; every phase after it is a one-time burn-down.
+
+---
+
+## 2. Target contracts — four classes, one home each, stated once
+
+`docs/README.md` (rewritten in P4) states these in one place. Every md file in the repo is exactly
+one of:
+
+| Class | Home | Contract | Who edits |
+|---|---|---|---|
+| **CLAIMS** — must be true | `docs/architecture guides operations security legal decisions/` | Reviewed against code; counts derived by command, never hand-restated; ≤1,000 lines each | Doc owners + auditors |
+| **IN FLIGHT** — owned work | `docs/plans/{_active,_backlog,_done}`, `docs/specs/` | Carries a lifecycle token (`todo-`/`plan-`/`prd-`/`done-`); `done-` only when its acceptance ran and passed | The owning lane |
+| **RECORDS** — dated evidence | `docs/records/{audits,findings,snapshots,benchmarks,releases,journal,campaigns,superseded}` | Never edited for accuracy; append-mostly; closed+stamped and >90 days → `superseded/` | Whoever ran the audit |
+| **GENERATED** — never hand-edited | `docs/records/README.md`, `docs/src/` | Output of a generator; regenerate, don't edit | Nobody, directly |
+
+The closed class set matters as much as the homes: **no new `records/` subfolder without a ruling in
+this file** — the last reorg died of six homes for one concept.
+
+### Budget rules (the teeth)
+
+- **B1** — No tracked md over 2,000 lines unless the checker's dated allowlist names it. (Aligns docs
+  with E4 instead of contradicting it.)
+- **B2** — The root md set is the allowlist in `verify-root-policy.py`: tool-lookup names
+  (`Cargo.toml`, `rust-toolchain.toml`, `stats.json`, …), the four human entry points (`README.md`,
+  `README-technical.md`, `ARCHITECTURE.md`, `AGENTS.md`), and **no plan files** — those live under
+  `docs/plans/`. Extending that script is coordinated with its owner; this plan may not edit it.
+- **B3** — `records/` retention: an audit with every finding closed, older than 90 days, gets a
+  100% rename into `records/superseded/<date>-<name>.md` (date = its own stamp's date). Deletion is
+  still rejected — stamps are audit history (prior plan A4's trade, unchanged).
+- **B4** — Every count in a CLAIM cites the command that derives it, or is absent.
+- **B5** — A new doc registers in `docs/README.md` (the map) or it does not exist.
+
+---
+
+## 3. Invariants — what must stay true
+
+- [ ] **I1** Every move is a 100% rename; no file's bytes change during any move phase.
+- [ ] **I2** `check-dead-refs.py` exits 0 **and its `--self-test` passes BEFORE the 0 is believed**.
+- [ ] **I3** `node scripts/generate-records-index.mjs --check` exits 0.
+- [ ] **I4** Nothing is ever left staged (`git diff --cached --name-only` empty after each commit).
+- [ ] **I5** `bash scripts/check.sh` passes on the final commit of each phase.
+- [ ] **I6** No doc loses its `todo-`/`plan-`/`prd-`/`done-` token in any rename.
+- [ ] **I7** Splits are order-preserving (contiguous, at `##` boundaries — never re-sort), and every
+      split file carries a line→part map for external `file:line` citations. (JOURNAL.md's mechanism.)
+- [ ] **I8** No file is moved while another session is actively committing to it: `git log` re-checked
+      per file immediately before its batch (§6.1).
+
+---
+
+## 4. DO NOT TOUCH (standing constraints)
+
+- **D1** `docs/src/` + `docs/book.toml` + `scripts/build-docs.{sh,ps1}` — generated mdBook source.
+- **D2** `docs/records/campaigns/manager-2-journal.md` and `manager-2-journal-posscreen.md` — their
+      own ownership stamps forbid tidying them; they move together or not at all, and never in one
+      batch with each other.
+- **D3** `.agents/skills/**` — `skill-drift-guard`'s scope.
+- **D4** `docs/records/README.md` — generator output.
+- **D5** Audit stamps inside any file are never rewritten; corrections append dated blocks.
+- **D6** `CHANGELOG.md` and dated release records are historical — no renumbering/reordering for
+  tidiness (prior plan A3's withdrawn suggestion, still withdrawn).
+
+---
+
+## 5. Phases
+
+### P0 — the budget checker (permanent artefact; run first)
+
+- [ ] Write `scripts/check-docs-budget.py`: B1 (2,000-line cap + dated allowlist), B3 (records
+      retention scan: closed-stamped audits >90d not in `superseded/`), and a report mode that prints
+      the §1.1 table on demand.
+- [ ] Wire into `scripts/check.sh` and the CI static-gates job — **coordinated with the checks'
+      owner**; this plan edits only its own script plus the two call sites if they are not owned.
+- [ ] Run it on the current tree → record the red baseline here as a dated block. A green day-0 run
+      means the checker is blind, not the tree clean.
+
+### P1 — splits of the oversized (approved 2026-12-07, executing now)
+
+Per-file: read whole → plan cut points at `##` boundaries (I7) → split → line map → verify
+(check-dead-refs + `--self-test`; orphans; records index) → one commit per file, pathspec form.
+
+| Target | Cut rule |
+|---|---|
+| `audit-open-findings.md` (12,920) | index + open findings by domain; already-closed half stays until P3 sweeps it — see §6.1 |
+| `todo-optimize-crates.md` (9,289) | by crate/topic, index keeps every `##` heading with its part map |
+| `crate-review-ledger-24-09-26.md` (7,149) | by crate, one file per reviewed crate + index |
+| `done-todo-restaurant-pos-reliability.md` (5,957) | by phase, order preserved |
+| `0.0.36-backlog.md` (4,572) | by theme (R36-NN groups stay intact, never renumbered) |
+| `done-todo-tablet-provisioned-…` (2,687) | by section, index |
+| `done-todo-codebase-reliability.md` (2,018) | by section, index |
+
+Deferred **with measured reasons** (revisit conditions stated, not silently dropped):
+`manager-journal-pos-screen-refactor-23.md` (6,494 — another session's journal, §6.1) ·
+`agent-gates.md` (3,550 — live claim cited verbatim by AGENTS.md §2; split needs the gate owner's
+ruling on section numbering) · `manager-2-journal.md` (2,752 — D2 and the prior plan's deferral) ·
+`global-saas-1/2.md` (3,845/3,621 — archived already; P3 renames them, a split would split a tombstone).
+
+### P2 — root disposition (owner-approved)
+
+- [ ] Extend `verify-root-policy.py` allowlist first (B2) with the checks' owner.
+- [ ] Move the 27 root token files into `docs/plans/_active|_backlog|_done` by lifecycle state,
+      100% renames, **per-file git-log recheck** (I8), small batches, one commit each.
+- [ ] Repoint every reference until `check-dead-refs.py` exits 0; line citations inside moved files
+      stay valid (pure renames).
+- [ ] Root afterwards = the four entry points + tool-lookup names only. Verify: `ls *.md`.
+
+### P3 — retention sweep
+
+- [ ] Apply B3 to the closed audit set the checker lists (including `global-saas-1/2`, the GLM crates
+      audit, and any audit the findings file marks closed).
+- [ ] Journal, campaigns, and open findings are **not** swept — they are the live record set.
+
+### P4 — the map
+
+- [ ] Rewrite `docs/README.md`: the four contracts (§2), the budget rules, where new docs go, and
+      derived counts only. It becomes the one-hop answer to "where is X authoritative?".
+
+### P5 — acceptance (§7)
+
+---
+
+## 6. Risks
+
+**6.1 — The shared branch.** This is the dominant risk. Root files regenerate (§1.3's same-day
+measurement). Every batch re-runs `git log --oneline -3 -- <file>` immediately before moving, and a
+file touched by another session within its active window is deferred with the reason recorded here —
+exactly how the prior plan handled `notes.md`. Never edit another session's uncommitted file to
+suit a docs change.
+
+**6.2 — Citations.** `audit-open-findings.md` alone is cited by AGENTS.md and multiple audits.
+Splits carry line maps (I7); a `file:line` citation resolves through the map until repointed.
+
+**6.3 — Generated files.** `generate-records-index.mjs` output and `docs/src/` move by changing the
+generator's output path (owner decision), never by hand-editing the artefact.
+
+**6.4 — Performance of the checker.** `check-docs-budget.py` walks md only; the §1 commands run in
+seconds. If it joins `check.sh`, it must stay under ~5s or it belongs in CI alone.
+
+---
+
+## 7. Acceptance — one command chain, run last
+
+`done-` is earned only when this runs AND passes, in full, on the final commit (AGENTS.md §7.4):
+
+```bash
+python3 scripts/check-docs-budget.py --baseline P1   # B1/B3 green, or every red is a dated allowlist entry
+python3 scripts/check-dead-refs.py --self-test && python3 scripts/check-dead-refs.py
+python3 scripts/check-adr-status.py
+node scripts/generate-records-index.mjs --check
+find docs .agents -maxdepth 3 -name '*.md' -exec wc -l {} + | sort -rn | awk '$1 > 2000 && $2 != "total"' | wc -l   # expect 0
+ls *.md                                                     # expect the four entry points only (after P2)
+bash scripts/check.sh
+git diff --cached --name-only                              # expect empty
+```
+
+---
+
+## 8. Phase-1 execution log (appended as batches land)
+
+*(none yet)*
+
