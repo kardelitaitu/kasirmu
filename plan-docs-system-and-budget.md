@@ -39,7 +39,7 @@ Three defects, in descending order of cost. All three regrow unless a checker wa
 
 | File | Lines | Class | Disposition (§5) |
 |---|---:|---|---|
-| `docs/records/findings/audit-open-findings.md` | **12,920** | record | split — P1 (subject to §6.1) |
+| `docs/records/findings/audit-open-findings.md` | **12,920** | record | **swept — DONE** (`726fb948f`): stream to 6 parts, register now 2,103, allowlisted |
 | `todo-optimize-crates.md` (root) | **9,289** | in-flight | split — P1, then move in P2 |
 | `.agents/reviews/crate-review-ledger-24-09-26.md` | **7,149** | record | split by crate — P1 |
 | `.agents/planning/manager-journal-pos-screen-refactor-23.md` | **6,494** | record | DEFER — §6.1 (other sessions' journal) |
@@ -234,6 +234,8 @@ git diff --cached --name-only                              # expect empty
 
 ## 8. Phase-1 execution log (appended as batches land)
 
+*(log entries below, newest last)*
+
 **2026-12-07 — P1 executed, 7 of 7 hand-listed files split; budget 14 → 7 oversized.**
 
 Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2` tools ·
@@ -263,4 +265,24 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
   (index + named live part, closed sectors swept to dated archive) once its lane confirms.
 - **P0 wiring not done**: `check-docs-budget.py` runs standalone (red baseline = the 7 deferred
   files); the `scripts/check.sh` / CI call sites await the checks' owner (§5 P0).
+
+**2026-12-07 (later) — the flagship: `audit-open-findings.md` swept, commit `726fb948f`. P1 complete.**
+
+- Disposition is a **sweep, not a split** — measured first: the file is a 2,086-line live register
+  (sectors + "How to close these" + footer) followed by a **10,833-line append-only stream** of
+  `### Dated correction` round entries. Six documents cite the register `file:line` (max cited line
+  1650), so the register's first 2,086 lines are **line-pinned**: sweeping the stream breaks zero
+  citations, while splitting or moving sectors would drift six of them.
+- The stream now lives in `audit-open-findings-rounds-part-1..6.md` — **pure byte slices, no line
+  added or removed**, cut at `###` boundaries (1,935/1,938/1,943/1,950/1,933/1,134). The register
+  carries a pointer block with the original-line → part map (I7's mechanism) and states that new
+  rounds still append to the register, with a later P3 sweep moving them out — the append surface is
+  unchanged, so the next round's workflow is not disturbed.
+- **Register 12,920 → 2,103 lines.** It is allowlisted in `check-docs-budget.py` with a dated entry
+  and revisit condition (repoint the citing set, P2) — B1's instrument, used as designed.
+- Checkers after: `check-cite-lines` **226 graded / 0 drift** · `check-orphans` 0 ·
+  `check-audit-stamps` 0 · records index regenerated, `--check` exit 0 (562 records) ·
+  `check-docs-budget` red on exactly the six deferred files.
+- **P1 status: 8 of 8 targets done** (7 splits + this sweep). Remaining oversized set = the six
+  deferred files, each with a recorded reason in §5; P2–P5 unchanged.
 
