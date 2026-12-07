@@ -1119,3 +1119,5 @@ files, root-policy's 2 strays). Branch commits in the window: 2, both this campa
 the first), so the gates the light check doesn't touch — the citation, stamp, api-surface, ci-claims,
 site-links, and the rest — get re-verified at a tenth of the cost. A lane's move that drifted a
 citation or broke a claim would surface here even if the light check stayed green.
+
+**2026-12-08 (goal round 44 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
