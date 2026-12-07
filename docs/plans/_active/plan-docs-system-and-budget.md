@@ -660,3 +660,29 @@ headline stats).**
 - **HTML distribution, measured for the record**: prototypes 2 files / 4.9k lines · website 21 / 7.0k ·
   ui 14 / 2.3k · docs 0 (the mdBook portal is md, not html).
 
+**2026-12-08 (goal round 14 — the stats finding closed to root cause; it is a methodology defect).**
+
+- **The generator counts UNTRACKED content, by construction.** `stats.ps1` is root-safe (it derives
+  `$projectRoot` from its own path — the multi-root hypothesis is out) and walks
+  `Get-ChildItem -Path $projectRoot -File -Recurse` minus its own exclude lists. Measured: the
+  artifact's total (**7,268 files**) exceeds the tracked set (**5,604 today**, 5,422 when the README
+  aside was written) by **1,664 files**. So the "1,584.8k lines / 7,268 files" headline README.md
+  presents as the codebase size is an on-disk count that includes gitignored files its exclude list
+  does not name.
+- **The HTML row (1,213 files / 102,691 lines) matches NO observable population**: tracked HTML is
+  **6** files / 5,441 lines; ignored build output is 31 / 8.7k (`ui/dist` 12, `website/dist` 19 — and
+  two of those trees are this campaign's own builds, which did not exist in October);
+  `node_modules` holds 28 / 3.6k. Total HTML anywhere on this machine: **~65 files**. There were no
+  tracked deletions since the row was written — but an **ignored tree deleted since October is
+  invisible to git**, which is the evidence-consistent explanation: the row counted generated output
+  that has since been cleaned up, and the artifact went stale in a way no git command can see.
+- **What this means for the headline**: every figure in README's per-language table inherits the same
+  fragility — any change to an ignored tree silently rewrites the "codebase size", and the README's
+  own stamp records a prior incident of exactly this shape (a stale `stats.json` snapshot quoted for
+  weeks). The durable fix is the stats lane's: count `git ls-files` (tracked) or label the figure
+  on-disk-including-generated. Until then the badge is a number nobody can re-derive on a changed
+  machine — the C30 failure the repo already named once.
+- **Not repaired here**: the generator needs PowerShell, which this host does not have, and
+  re-deriving a headline number without running its generator is the sin this plan exists to catch.
+  Evidence complete, owner named.
+
