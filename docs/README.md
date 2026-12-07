@@ -18,6 +18,13 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 > | Class | Home | Contract |
 > |---|---|---|
 > | **CLAIMS** — must be true | `architecture/` `guides/` `operations/` `security/` `legal/` `decisions/` | every count derived by command, never hand-restated |
+>
+> `decisions/` is the one hybrid home, by its own README's taxonomy: 35 `adrNN` decisions that are
+> eternal claims, beside 4 research notes and 14 phased-implementation docs that are dated
+> investigations — their strength is their date, so read them as records wearing a claim's address.
+> Verified coherent 2026-12-08: the research → ADR → implementation chain holds (`crdt-sync-research`
+> → `adr for CRDT delta sync` → `platform/sync/src/{conflict.rs,crdt/,daemon.rs}`), and an exploration
+> that never shipped (`voice-controlled-checkout`) is correctly still a research note, not a claim.
 > | **IN FLIGHT** — owned work | `plans/{_active,_backlog,_done}/`, `specs/` | carries a lifecycle token; `done-` only when its acceptance ran and passed |
 > | **RECORDS** — dated evidence | `records/{audits,findings,snapshots,benchmarks,releases,journal,campaigns,superseded}/` | append-mostly; never edited for accuracy |
 > | **GENERATED** — never hand-edited | `records/README.md`, `src/` | regenerate, don't edit |
