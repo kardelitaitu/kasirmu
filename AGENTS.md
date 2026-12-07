@@ -252,7 +252,7 @@ still builds and ships Windows installers.
 
 | Concern | macOS (current) | Windows (legacy) |
 |---|---|---|
-| Running `scripts/*.sh` | `bash scripts/check.sh` — `/usr/bin/bash` is **3.2**, so no `mapfile`, `declare -A` or `${x^^}`. The hooks are written to that floor; keep them there. One tracked script is the exception: `.agents/skills/skill-drift-guard/scripts/detect.sh` uses `declare -A` and dies on 3.2 (`declare: -A: invalid option`) — run it with Homebrew `bash`. | Git's bash **by full path**; bare `bash` is WSL and hangs (§5.0) |
+| Running `scripts/*.sh` | `bash scripts/check.sh` — `/usr/bin/bash` is **3.2**, so no `mapfile`, `declare -A` or `${x^^}`. The hooks are written to that floor; keep them there. One tracked script is the exception: `.agents/skills/skill-drift-guard/scripts/detect.sh` uses `declare -A`, so it re-execs into `/opt/homebrew/bin/bash` when that exists and otherwise refuses with the `brew install bash` line (exit 2) instead of dying on 3.2. | Git's bash **by full path**; bare `bash` is WSL and hangs (§5.0) |
 | Env vars | `export NAME=…` in `~/.zshrc`, then a new login shell (§4) | `$env:NAME` / HKCU (§4) |
 | `python3` for gate scripts | needs **≥ 3.12** — this machine's system `python3` is 3.9.6 and cannot parse `scripts/verify-ipc-parity.py` | whatever `python`/`python3` resolves to |
 | `sccache` | **required**: `.cargo/config.toml` sets `rustc-wrapper = "sccache"`, so a missing binary fails every cargo command | same |
@@ -261,7 +261,7 @@ still builds and ships Windows installers.
 
 ### 5.0 Windows legacy — the WSL trap (does not apply on macOS)
 
-> 🛑 **On Windows, run shell scripts through Git's bash by full path** — `& 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/wtree-guard.sh check'`. Bare `bash` resolves to WSL there and hangs until killed; under WSL, `npx vitest` also crashes against Windows-built `ui/node_modules`. A `bash` call that times out with no output is a shell-resolution problem, not a broken script. On macOS `bash` is `/usr/bin/bash` and `bash scripts/x.sh` is the correct call — none of this applies.
+> 🛑 **On Windows, run shell scripts through Git's bash by full path** — `& 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/wtree-guard.sh check'`. Bare `bash` resolves to WSL there and hangs until killed; under WSL, `npx vitest` also crashes against Windows-built `ui/node_modules`. A `bash` call that times out with no output is a shell-resolution problem, not a broken script. On macOS `bash` is `/usr/bin/bash`, so prefixing any script path with `bash` is the correct call — none of this applies.
 
 ### 5.1 UI & front-end (TypeScript / ESLint / Vite)
 

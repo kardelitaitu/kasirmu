@@ -335,6 +335,25 @@ audit_footer_check_in_file() {
   done < <(grep -E "$FOOTER_RE" "$file" 2>/dev/null)
 }
 
+# ── Shell floor: stated, not assumed ───────────────────────────────────────
+# Everything above this point is bash-3.2 compatible on purpose. The FINDINGS map
+# below is not: associative arrays are bash 4+, and macOS ships /usr/bin/bash
+# 3.2, where the first use dies with `declare: -A: invalid option` — a crash that
+# reads like a broken script rather than a shell floor. Measured 2026-12-07 on
+# the macOS dev machine. Re-exec into a 4+ shell when one is installed; otherwise
+# refuse with the install line, the same fail-closed shape as verify-ps-syntax.py.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+  for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+    if [ -x "$candidate" ] && "$candidate" -c '[ "${BASH_VERSINFO[0]}" -ge 4 ]' 2>/dev/null; then
+      exec "$candidate" "$0" "$@"
+    fi
+  done
+  printf '%s\n' \
+    "detect.sh: REFUSED — needs bash 4+ for associative arrays; this shell is ${BASH_VERSION:-unknown}." \
+    "Install one with 'brew install bash' and re-run, or call /opt/homebrew/bin/bash directly." >&2
+  exit 2
+fi
+
 # Findings: associative array of category -> lines
 declare -A FINDINGS
 for cat in paths crates api versions golden refs fluent audit-date audit-format doc-audit \
