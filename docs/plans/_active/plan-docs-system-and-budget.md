@@ -983,3 +983,15 @@ reading rule, and 24 production Rust files break §6.2).**
   Node, and five handoffs waiting on their lanes. **The goal stays active for exactly those, and no
   future round should expect new findings until one of those gates opens** — recorded here so quiet
   is not mistaken for finished, and manufacture is not mistaken for work.
+
+**2026-12-08 (goal round 27 — standing watch; no gate has opened).**
+
+The watch round-26 assigned to future rounds, run and recorded so the next one can diff against it:
+dead-refs 0 · cite-lines 0 · orphans 0 · audit-stamps 0 · records-index 0 · sources 0 · docs-budget
+FAIL on the same 2 blocked files · root-policy the same 2 not-mine strays (`.DS_Store`,
+`todo-pricing-model.md`). Branch commits since the round-26 log commit (04:19): **3, all this
+campaign's own** — no other lane has committed in the window. Gate checks: `agent-gates.md`'s owner
+still last touched 2026-11-09 (its 12-07 timestamp is this campaign's repoint), `manager-2-journal.md`
+untouched since 2026-10-13, and no handoff target has moved since round 19's follow-up
+(`check-font-claims.mjs`'s 12-08 timestamp is likewise this campaign's repoint). **No gate has
+opened; nothing new to report, which is the expected state, not a finding.**
