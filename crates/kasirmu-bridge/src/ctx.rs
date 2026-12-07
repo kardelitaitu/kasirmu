@@ -141,7 +141,8 @@ const ACCOUNT_REVALIDATION_WINDOW: Duration = Duration::from_secs(30);
 /// a new field would change the struct both shells construct. Keyed by the
 /// identity DB's `Arc` identity so the same token string used against a
 /// DIFFERENT identity DB never inherits another database's window.
-type AccountRevalidation = HashMap<(usize, String), (String, Instant)>;
+type AccountRevalidation =
+    HashMap<(usize, String), (String, Instant, std::sync::Weak<Mutex<Connection>>)>;
 
 /// The revalidation side map behind [`ACCOUNT_REVALIDATION_WINDOW`].
 static ACCOUNT_REVALIDATION: LazyLock<StdMutex<AccountRevalidation>> =
@@ -277,8 +278,11 @@ impl<'a> BridgeCtx<'a> {
                 .unwrap_or_else(|e| e.into_inner());
             match cache.get(&key) {
                 // Already re-read inside the window for this exact user.
-                Some((user_id, checked_at))
+                Some((user_id, checked_at, cached_db))
                     if user_id == &session.user_id
+                        && cached_db
+                            .upgrade()
+                            .is_some_and(|db| Arc::ptr_eq(&db, self.db))
                         && now.duration_since(*checked_at) < revalidation_window() =>
                 {
                     return Ok(());
@@ -286,7 +290,7 @@ impl<'a> BridgeCtx<'a> {
                 // First resolve of this token against this DB: start the window
                 // instead of spending a query on the hot path.
                 None => {
-                    cache.insert(key, (session.user_id.clone(), now));
+                    cache.insert(key, (session.user_id.clone(), now, Arc::downgrade(self.db)));
                     return Ok(());
                 }
                 // Window elapsed, or the token now names a different user.
@@ -327,11 +331,12 @@ impl<'a> BridgeCtx<'a> {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if account_is_live {
-            cache.insert(key, (session.user_id.clone(), now));
+            cache.insert(key, (session.user_id.clone(), now, Arc::downgrade(self.db)));
             // Bound the map: an entry not refreshed within the window belongs to
             // a token that is no longer being resolved against this DB.
-            cache.retain(|_, (_, checked_at)| {
-                now.duration_since(*checked_at) < revalidation_window()
+            cache.retain(|_, (_, checked_at, cached_db)| {
+                cached_db.upgrade().is_some()
+                    && now.duration_since(*checked_at) < revalidation_window()
             });
             return Ok(());
         }
