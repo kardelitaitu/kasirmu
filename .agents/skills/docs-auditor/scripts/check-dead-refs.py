@@ -137,8 +137,10 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import re
+import subprocess
 import sys
 import pathlib
 from urllib.parse import unquote
@@ -526,6 +528,69 @@ EVIDENCE_LEAD_RE = re.compile(
 
 
 
+_WORKSPACE_CACHE = {}
+
+
+def _toml_reader():
+    """The TOML module to read manifests with, or None when the host has neither.
+
+    `tomllib` is 3.11+; `tomli` is the same API for older interpreters. The macOS
+    development machine's system `python3` is 3.9 and has both absent, which is why
+    workspace_packages() also has a cargo fallback.
+    """
+    try:
+        import tomllib  # type: ignore[import-not-found]
+
+        return tomllib
+    except ModuleNotFoundError:
+        pass
+    try:
+        import tomli  # type: ignore[import-not-found]
+
+        return tomli
+    except ModuleNotFoundError:
+        return None
+
+
+def _workspace_packages_via_cargo(base):
+    """Package names from `cargo metadata --no-deps`.
+
+    The fallback for a host without tomllib/tomli. `--no-deps` resolves the
+    workspace without building anything, so a member that does not compile is still
+    listed — the property the manifest path was chosen for. Returns None when cargo
+    is missing or the directory is not a workspace, which is the same "no workspace"
+    answer a fixture tree gets from the manifest path.
+    """
+    manifest = base / "Cargo.toml"
+    if not manifest.is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "cargo",
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--manifest-path",
+                str(manifest),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        meta = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    names = {pkg.get("name") for pkg in meta.get("packages", []) if pkg.get("name")}
+    return names or None
+
+
 def workspace_packages(root=None):
     """The set of package names "cargo -p <name>" would accept in this tree.
 
@@ -533,12 +598,23 @@ def workspace_packages(root=None):
     work with a fixture tree and because a manifest read is honest about a member that
     does not yet compile. Returns None when the workspace root is not found, so a caller
     can tell "no packages" (alarming) from "no workspace" (a fixture that never had one).
+
+    On a host with neither `tomllib` nor `tomli` (macOS system `python3` 3.9) it falls
+    back to `cargo metadata --no-deps`, which answers the same question without building
+    and answers None for a fixture tree too.
     """
-    import tomllib
     base = pathlib.Path(root) if root is not None else ROOT
+    cache_key = str(base)
+    if cache_key in _WORKSPACE_CACHE:
+        return _WORKSPACE_CACHE[cache_key]
+    toml = _toml_reader()
+    if toml is None:
+        names = _workspace_packages_via_cargo(base)
+        _WORKSPACE_CACHE[cache_key] = names
+        return names
     try:
         with (base / "Cargo.toml").open("rb") as fh:
-            ws = tomllib.load(fh).get("workspace", {})
+            ws = toml.load(fh).get("workspace", {})
     except (OSError, ValueError):
         return None
     names = set()
@@ -554,7 +630,7 @@ def workspace_packages(root=None):
                 continue
             try:
                 with pkg.open("rb") as fh:
-                    name = tomllib.load(fh).get("package", {}).get("name")
+                    name = toml.load(fh).get("package", {}).get("name")
             except (OSError, ValueError):
                 continue
             if name:
