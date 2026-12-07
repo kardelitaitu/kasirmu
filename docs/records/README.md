@@ -122,6 +122,8 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | ui | [Retail POS UX Audit — 2026-07-29](audits/2026-07-29-retail-pos-ux-audit.md) | — |
 | sync | [Unify Auth & Sync to Northflank](audits/2026-08-15-unify-auth-and-sync.md) | Archived (2026-08-31) — implemented; live procedure is docs/operations/runbook.md |
 | architecture | [GLM-5.3 Tauri App Review — Journal](audits/2026-08-30-glm-5.3-tauri-app-review.md) | Archived (2026-08-31) — all 11 sectors reviewed; 53 findings remediated |
+| general | [kasir.mu Full Crate Audit — GLM 5.3-Flash (RSA)](audits/2026-08-31-glm-5.3f-crates-audit-part-1.md) | — |
+| general | [2026-08-31-glm-5.3f-crates-audit-part-2](audits/2026-08-31-glm-5.3f-crates-audit-part-2.md) | — |
 | architecture | [kasir.mu Full Crate Audit — GLM 5.3-Flash (RSA)](audits/2026-08-31-glm-5.3f-crates-audit.md) | Archived (2026-08-31) — campaign fully closed (sections 1–46), no open findings |
 | general | [api-reference.md — Full Audit (anchor-by-anchor, full audit mode)](audits/2026-09-28-api-reference-audit.md) | — |
 | general | [docs/ Folder Audit — 2026-09-28](audits/2026-09-28-docs-audit.md) | — |
