@@ -1085,3 +1085,8 @@ state is "nothing changed."
 Light check: one commit in the window (this campaign's own) · every gated and handoff target
 unchanged (`detect.sh`'s 01:02 is the round-31 lane fix, holding) · dead-refs 0 under py3.9 · budget
 FAIL on the same 2 blocked files. No gate opened; nothing new.
+
+**2026-12-08 (goal round 35 — standing watch, null).**
+
+Light check: both window commits are this campaign's own · dead-refs 0 under py3.9 · budget FAIL on
+the same 2 blocked files · root-policy the same 2 strays. No gate opened; nothing new.
