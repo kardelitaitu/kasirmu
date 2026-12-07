@@ -29,7 +29,39 @@ This guide gets kasir.mu building and running on your machine in under 15 minute
 
 ---
 
-## Quick setup (Windows)
+## Quick setup (macOS — current dev machine)
+
+`scripts/setup-dev.ps1` is PowerShell-only, so macOS has no single-command twin yet.
+Run these in order from the checkout root; every step is idempotent.
+
+```bash
+# 1. Tauri's macOS prerequisite (skip if Xcode Command Line Tools are installed)
+xcode-select --install
+
+# 2. The toolchain this repo actually reads
+rustup show                        # installs the rust-toolchain.toml pin + rustfmt/clippy
+brew install sccache               # required: .cargo/config.toml sets rustc-wrapper = "sccache"
+nvm install && nvm use             # match .nvmrc (Node 24); npm 11+ for allowScripts
+brew install python@3.12           # system python3 is 3.9.6; gate scripts need 3.12 syntax
+cargo install tauri-cli --locked   # provides `cargo tauri` (or use the prebuilt release zip)
+
+# 3. Gates, dependencies, env file
+git config core.hooksPath .githooks
+cd ui && npm ci --no-audit --no-fund && cd ..
+cp .env.example .env               # then fill the names listed in AGENTS.md §4
+
+# 4. Does it compile?
+cargo check --workspace --all-targets
+```
+
+> Measured on the macOS dev machine 2026-12-07: `rustc` 1.98.1 matches the pin, `sccache`
+> is at `/opt/homebrew/bin/sccache`, Node is v26.14.0 (`.nvmrc` says 24 — pick one), system
+> `python3` is 3.9.6, `cargo-tauri` and `cargo-nextest` are absent, and
+> `rustup target list --installed` is `aarch64-apple-darwin` only, so no Android build is
+> possible yet. The block is a recipe, not a receipt — it was not run end to end as one
+> command.
+
+## Quick setup (Windows — legacy dev box)
 
 Run the automated setup script from the workspace root:
 
@@ -48,7 +80,8 @@ own `.DESCRIPTION` header still lists six and omits idempotency):
 6. demo data seed (if the CLI subcommand is available)
 7. `cargo check --workspace --all-features` excluding the two app crates
 
-> **Note:** The setup script is Windows-only. Linux/macOS users follow the manual steps below.
+> **Note:** The setup script is Windows-only. On macOS use the recipe above; on Linux
+> follow the manual steps below.
 
 ## Clone and build (manual)
 
@@ -195,7 +228,10 @@ step is inserted above them.
 ```bash
 bash scripts/check.sh   # several minutes on a clean tree; faster on a focused subset or after `cargo build`
 
-> 🛑 **On Windows, `bash <script>` means WSL, not Git Bash.** `C:\Windows\System32\bash.exe`
+> ✅ **On macOS run it exactly as written** — `bash scripts/check.sh`. There is no WSL on
+> this machine and no wrapper to route around.
+>
+> 🛑 **On Windows (legacy), `bash <script>` means WSL, not Git Bash.** `C:\Windows\System32\bash.exe`
 > is WSL's bash; where a distro isn't running it **hangs without output** until something
 > kills it — it does not fail, which makes it look like the script is broken. Use Git's
 > bash by full path:
@@ -204,8 +240,8 @@ bash scripts/check.sh   # several minutes on a clean tree; faster on a focused s
 > & 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/check.sh'
 > ```
 >
-> This applies to every `bash …` line below. `AGENTS.md` §Running CLI Tools on Windows
-> records the same trap costing two agents, in two opposite-looking ways (a silent hang,
+> This applies to every `bash …` line below **on Windows**. `AGENTS.md` §5.0 records the
+> same trap costing two agents, in two opposite-looking ways (a silent hang,
 > or a red i18n gate that is not the repo's fault, because WSL runs the Linux node against
 > a Windows-built `ui/node_modules`).
 ```

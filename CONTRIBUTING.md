@@ -180,9 +180,10 @@ Reports land in `coverage/{rust,ui}/index.html`.
 > whether every registered IPC command has a `_scoped` twin. It has nothing to do with test
 > coverage and produces no artifact.
 
-> ⚠️ **On this Windows workstation, run these through Git's bash by full path.** Bare `bash`
-> resolves to `C:\Windows\System32\bash.exe` (WSL), which can hang instead of failing — see
-> "Running CLI Tools on Windows" in `AGENTS.md`. Use
+> ⚠️ **Windows only.** On the macOS dev machine these are plain `bash scripts/…` calls —
+> there is no WSL. On the legacy Windows box, run them through Git's bash by full path: bare
+> `bash` resolves to `C:\Windows\System32\bash.exe` (WSL), which can hang instead of
+> failing — see §5.0 in `AGENTS.md`. Use
 > `& 'C:\Program Files\Git\bin\bash.exe' scripts/coverage.sh` rather than assuming a timeout
 > means the script is broken. The same applies to `scripts/reset-dev-pg.sh` and `detect.sh`
 > below; the `pwsh` line for `reset-dev-pg.ps1` is the Windows-native alternative and is
@@ -250,8 +251,9 @@ schedule for you.** It used to be the nightly `flaky-detect` job, which lived in
 `.bak` file, so no scheduled workflow exists at all — `dev-ci.yml` triggers on
 `pull_request` targeting `main` plus `workflow_dispatch`, `release.yml` on `v*`
 tags, and neither declares a schedule. `scripts/gates.json` records the gate as
-`nightly-flaky-detect`, status `retired`, no `ci` block. Run it by hand: from
-Git bash on Windows, `& 'C:\Program Files\Git\bin\bash.exe' scripts/report-flaky.sh --runs 5`.
+`nightly-flaky-detect`, status `retired`, no `ci` block. Run it by hand:
+`bash scripts/report-flaky.sh --runs 5` (on the legacy Windows box, through Git's bash by
+full path: `& 'C:\Program Files\Git\bin\bash.exe' scripts/report-flaky.sh --runs 5`).
 
 Quarantining a test is a **documented, temporary, enforced** action — it is
 not a permanent exclusion:

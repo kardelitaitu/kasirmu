@@ -75,6 +75,18 @@
      not a reader. The lesson is the file's own E3/F rule in a new place — trace the
      name to its reader, not to the document that proposed it. -->
 
+<!-- Amendment 2026-12-07 (BK): the development host moved to macOS (Apple Silicon),
+     so §4 and §5 are re-framed host-first: macOS is the CURRENT machine, Windows is the
+     LEGACY dev box and stays in the file because release.yml still builds and ships the
+     Windows installers. No rule changed where it is host-neutral; the shell spellings,
+     the setup entry points and the WSL warnings gained a host scope. The
+     Git-bash-by-full-path rule is NOT deleted — it is true on Windows and false on
+     macOS, where bare `bash` is /usr/bin/bash 3.2. Measured on this machine
+     2026-12-07: `sccache` at /opt/homebrew/bin/sccache (required, because
+     .cargo/config.toml sets `rustc-wrapper = "sccache"`), system `python3` 3.9.6,
+     which cannot parse scripts/verify-ipc-parity.py (3.12 f-string rule), and
+     `rustup target list --installed` = aarch64-apple-darwin only (no Android target). -->
+
 ## 0. Quick card — read this first
 
 Every value measured 2026-09-27 on branch `0.0.42`. Do not probe to orient (E3); if a
@@ -166,7 +178,7 @@ not a pre-commit step (removed 2026-09-13); formatting is check-only via pre-pus
 | **Pushing** | **NEVER run `git push` without an explicit direct order.** | Even after all checks pass, wait for the user to say "push". |
 | **Working Tree Reset** | **NEVER run `git clean -x…` (or any `-x` variant) in this checkout.** `-x` means *also delete ignored files*, and `.env` — the source of truth for every credential in §4 — is ignored. | Measured 2026-10-27: `git clean -xdn` names **82** removable entries including `.env` and live agent scratch under `.agents/`; `git clean -dn` **without `-x`** names **0** and touches nothing. The whole hazard is the one flag. `git clean -xdf` is routine "reset the tree" advice and there is **no `pre-clean` hook** in git 2.50 to catch it, `clean.requireForce` only refuses the force-less form nobody types. Full measurement and what is unrecoverable: [`GH-CLEAN-01`](docs/records/findings/audit-open-findings.md). |
 | **Version Lock** | **Version is locked at `0.0.42`. NEVER modify version numbers.** | `Cargo.toml`, `package.json`, `tauri.conf.json`, etc. |
-| **File Paths** | **ALWAYS use forward slashes (`/`) in path arguments on Windows. NEVER hardcode the checkout root** — resolve via `git rev-parse --show-toplevel` or script-relative (`$PSScriptRoot` / `__file__` / `import.meta.url`). | Escaping bugs; multi-root worktree layout. |
+| **File Paths** | **ALWAYS use forward slashes (`/`) in path arguments (all hosts — on Windows they avoid escaping bugs). NEVER hardcode the checkout root** — resolve via `git rev-parse --show-toplevel` or script-relative (`$PSScriptRoot` / `__file__` / `import.meta.url`). | Escaping bugs; multi-root worktree layout. |
 | **File Reading** | **ALWAYS read whole files in ONE call (≤ 2,000 lines). Never chunk-read.** | Roundtrips are the scarce resource, not context (E4). |
 | **Discovery** | **ALWAYS use `codebase-memory-mcp` first; fallback order Grep/Glob → ONE Explore subagent (E5).** | Graph discovery saves requests; the fallback keeps the mandate actionable when the tool is absent. |
 | **Currency** | **ALWAYS use `Money` struct (`i64` minor units). NEVER use float.** | Monetary values must never be `f32`/`f64`. Agent-enforced; no gate. |
@@ -174,9 +186,11 @@ not a pre-commit step (removed 2026-09-13); formatting is check-only via pre-pus
 
 ## 4. Global environment variables (mixed prefixes — read the list)
 
-API keys live as **user-scope Windows environment variables** (HKCU\Environment;
-survive reboots, visible in every NEW PowerShell session — the session that set them
-must be reopened). Source of truth: the gitignored `.env` at the repo root.
+The source of truth is the gitignored `.env` at the repo root; the shell is how it
+reaches a process. **macOS (current dev machine):** `export NAME=…` in `~/.zshrc` and
+open a new login shell. **Windows (legacy dev box):** **user-scope environment
+variables** (HKCU\Environment) — they survive reboots and appear only in a NEW
+PowerShell session, so the session that set them must be reopened.
 
 **There is no single prefix.** The rename to `KASIRMU_*` is mid-migration: the deploy
 tooling in this repo reads the **bare** names (`CLOUDFLARE_API_TOKEN`,
@@ -184,15 +198,16 @@ tooling in this repo reads the **bare** names (`CLOUDFLARE_API_TOKEN`,
 encryption has moved to `KASIRMU_MASTER_KEY` with `OZ_MASTER_KEY` still read as a
 legacy alias. Copy the names below verbatim; do not normalise them to one prefix.
 
-```powershell
+```bash
+# Same NAMES on both hosts; only the syntax differs (Windows form: last block in §4).
 # Deploy tooling: the BARE names. scripts/wrangler-deploy.sh reads these
 # (:52-53) and exits 1 without them (:67-70); .github/workflows/website.yml
 # reads the same two from secrets. The KASIRMU_CLOUDFLARE_* / KASIRMU_NORTHFLANK_*
 # spellings this file used to list have ZERO readers anywhere in the repo
 # (verified 2026-10-19: `git grep -n KASIRMU_CLOUDFLARE_API_TOKEN -- scripts apps
 # .github website` returns nothing) -- setting them makes the deploy fail closed.
-$env:CLOUDFLARE_API_TOKEN                 # Cloudflare Workers deploy token
-$env:CLOUDFLARE_ACCOUNT_ID                # Cloudflare account id
+export CLOUDFLARE_API_TOKEN="<token>"      # Cloudflare Workers deploy token
+export CLOUDFLARE_ACCOUNT_ID="<account>"   # Cloudflare account id
 # The four below are the SERVER's names. Setting a KASIRMU_ spelling of one of
 # these does nothing -- the server reads OZ_ and falls back to its default.
 # VERIFIED FAIL DIRECTION (2026-10-19), because this note previously said
@@ -203,22 +218,50 @@ $env:CLOUDFLARE_ACCOUNT_ID                # Cloudflare account id
 #   OZ_LICENSE_PRIVATE_KEY -> fails CLOSED (license server log.Fatal)
 # Proof: apps/cloud-server/src/config.rs:442-459, apps/license-server/main.go:75-78.
 # KASIRMU_MASTER_KEY below IS correct: kasirmu-crypto reads it.
-$env:OZ_ADMIN_KEY                        # admin dashboard API key
-$env:OZ_API_SECRET                       # JWT signing secret
-$env:OZ_ENFORCE_PLANS                    # plan gating flag
-$env:OZ_LICENSE_PRIVATE_KEY              # RSA license signing key (PEM, multiline)
-$env:KASIRMU_MASTER_KEY                  # at-rest master key (64 hex); OZ_MASTER_KEY is the legacy alias, still read
+export OZ_ADMIN_KEY="<key>"               # admin dashboard API key
+export OZ_API_SECRET="<secret>"           # JWT signing secret
+export OZ_ENFORCE_PLANS="true"            # plan gating flag
+export OZ_LICENSE_PRIVATE_KEY="<pem>"     # RSA license signing key (PEM, multiline)
+export KASIRMU_MASTER_KEY="<64 hex>"      # at-rest master key; OZ_MASTER_KEY is the legacy alias, still read
+```
+
+Windows (legacy dev box) — the same seven names, PowerShell spelling:
+
+```powershell
+$env:CLOUDFLARE_API_TOKEN
+$env:CLOUDFLARE_ACCOUNT_ID
+$env:OZ_ADMIN_KEY
+$env:OZ_API_SECRET
+$env:OZ_ENFORCE_PLANS
+$env:OZ_LICENSE_PRIVATE_KEY
+$env:KASIRMU_MASTER_KEY
 ```
 
 - Use them in commands instead of hardcoding secrets (example: the website deploy
   reads `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` — the bare names, not a
   `KASIRMU_*` pair — then `npm run deploy` from `website/`).
 - Update `.env` → variables by re-running the save step (same names/prefix); never commit `.env`.
-- ⚠️ Plaintext in the user registry — local-dev convenience, not a secrets manager.
+- ⚠️ Plaintext on both hosts — the Windows user registry and macOS `.env`/`~/.zshrc`
+  alike. Local-dev convenience, not a secrets manager.
 
-## 5. Running CLI tools on Windows
+## 5. Running CLI tools — macOS (current) and Windows (legacy)
 
-> 🛑 **Run shell scripts through Git's bash by full path** — `& 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/wtree-guard.sh check'`. Bare `bash` resolves to WSL here and hangs until killed; under WSL, `npx vitest` also crashes against Windows-built `ui/node_modules`. A `bash` call that times out with no output is a shell-resolution problem, not a broken script.
+The development machine is macOS (Apple Silicon). Everything below splits by host only
+where the host actually differs; the Windows column is kept because the release pipeline
+still builds and ships Windows installers.
+
+| Concern | macOS (current) | Windows (legacy) |
+|---|---|---|
+| Running `scripts/*.sh` | `bash scripts/check.sh` — `/usr/bin/bash` is **3.2**, so no `mapfile`, `declare -A` or `${x^^}`. The hooks are written to that floor; keep them there. One tracked script is the exception: `.agents/skills/skill-drift-guard/scripts/detect.sh` uses `declare -A` and dies on 3.2 (`declare: -A: invalid option`) — run it with Homebrew `bash`. | Git's bash **by full path**; bare `bash` is WSL and hangs (§5.0) |
+| Env vars | `export NAME=…` in `~/.zshrc`, then a new login shell (§4) | `$env:NAME` / HKCU (§4) |
+| `python3` for gate scripts | needs **≥ 3.12** — this machine's system `python3` is 3.9.6 and cannot parse `scripts/verify-ipc-parity.py` | whatever `python`/`python3` resolves to |
+| `sccache` | **required**: `.cargo/config.toml` sets `rustc-wrapper = "sccache"`, so a missing binary fails every cargo command | same |
+| Hooks | `git config core.hooksPath .githooks` | same |
+| Android builds | `rustup target add aarch64-linux-android` + SDK/NDK — absent on this machine | per `apps/mobile-tauri` setup |
+
+### 5.0 Windows legacy — the WSL trap (does not apply on macOS)
+
+> 🛑 **On Windows, run shell scripts through Git's bash by full path** — `& 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/wtree-guard.sh check'`. Bare `bash` resolves to WSL there and hangs until killed; under WSL, `npx vitest` also crashes against Windows-built `ui/node_modules`. A `bash` call that times out with no output is a shell-resolution problem, not a broken script. On macOS `bash` is `/usr/bin/bash` and `bash scripts/x.sh` is the correct call — none of this applies.
 
 ### 5.1 UI & front-end (TypeScript / ESLint / Vite)
 
@@ -289,8 +332,9 @@ $env:KASIRMU_MASTER_KEY                  # at-rest master key (64 hex); OZ_MASTE
   `route: '<route>'`, across `ui/src` — and never trust a truncated hit list, since
   `ui/src/__tests__/` sorts before `ui/src/features/`.
 - **⚠️ A `:!` pathspec built by inline string concatenation silently matches nothing**
-  in PowerShell argument position. Build exclusion pathspecs as their own variable and
-  sanity-check any zero-reference dead-code claim with one unfiltered `git grep`.
+  in PowerShell argument position (Windows legacy). Build exclusion pathspecs as their
+  own variable on every host — the quoting lesson outlives the shell — and sanity-check
+  any zero-reference dead-code claim with one unfiltered `git grep`.
 - **Accessibility:** ARIA labels on components; pass `eslint-plugin-jsx-a11y`.
 - **Localization:** all user-visible strings via `@fluent/react`; no hardcoded English.
 
@@ -304,8 +348,9 @@ $env:KASIRMU_MASTER_KEY                  # at-rest master key (64 hex); OZ_MASTE
   `crates/kasirmu-core/migrations/20260813_init.pg.sql`. Pre-commit step 5 and
   `dev-ci.yml#static-gates` fail on drift.
 - **Postgres drift:** when modifying PG schemas, re-sync the shared dev container with
-  `scripts/reset-dev-pg.sh` — run through Git's bash by full path (§5); bare `bash`
-  resolves to WSL here and hangs.
+  `scripts/reset-dev-pg.sh` — `bash scripts/reset-dev-pg.sh` on macOS; on the legacy
+  Windows box run it through Git's bash by full path (§5.0) or use
+  `pwsh scripts/reset-dev-pg.ps1`.
 
 ## 7. Git & Commit Policy
 
