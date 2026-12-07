@@ -45,11 +45,11 @@ Three defects, in descending order of cost. All three regrow unless a checker wa
 | `.agents/planning/manager-journal-pos-screen-refactor-23.md` | **6,494** | record | DEFER — §6.1 (other sessions' journal) |
 | `docs/plans/_done/done-todo-restaurant-pos-reliability.md` (root) | **5,957** | in-flight | split by phase — P1, then move in P2 |
 | `docs/plans/_backlog/0.0.36-backlog.md` | **4,572** | in-flight | split by theme — P1 |
-| `.agents/archived/done-todo-global-saas-1.md` | **3,845** | record | archive rename — P3, not split |
+| `.agents/archived/done-todo-global-saas-1.md` | **3,845** | record | **split — DONE** (`630ba2963`); the P3 rename was not due (69d < 90d) |
 | `docs/operations/agent-gates.md` | **3,550** | claim | DEFER — §6.1 (AGENTS.md cites it) |
 | `docs/records/campaigns/manager-2-journal.md` | **2,752** | record | DEFER — prior plan's deferral still stands (D2) |
 | `docs/plans/_done/done-todo-tablet-provisioned-workspaces-invisible-to-picker.md` (root) | **2,687** | in-flight | split — P1, then move in P2 |
-| `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md` | **2,221** | record | archive rename — P3 |
+| `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md` | **2,221** | record | DEFER — live citations from lane-active files (see §8, 2026-12-07) |
 | `docs/plans/_done/done-todo-codebase-reliability.md` | **2,018** | in-flight | split — P1 |
 | `docs/records/audits/setup/setup-state-of-the-art.md` | **2,187** | record | split — P1 *(added 2026-12-07: the budget checker's first run found this row the plan's hand count missed)* |
 
@@ -310,4 +310,28 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
   open Q1 — *"should live plans move to `_active/`?"* — closed with the owner's ruling. AGENTS.md
   §7.4's *"renames happen in place at the repo root"* is now stale in that one respect: flagged for
   the docs-auditor lane, NOT edited by this plan (another lane's contract file).
+
+**2026-12-07 (P3 measured, P4 done, two more splits — goal round 1).**
+
+- **P3's sweep is EMPTY today — measured, not skipped.** The rule is *closed + stamped + >90 days*.
+  Every stamped audit's newest stamp is 2026-09-29 (39 files), 2026-10-11 (1), 2026-10-16 (2),
+  2026-10-18 (101) — the oldest closure is **69 days** old, so the rule first bites **~2026-12-28**.
+  Sweeping early would retire live evidence; the sweep stays scheduled, not performed.
+- **The bigger finding from the same inventory: 345 of 488 audit files (71%) carry NO audit stamp** —
+  tolerated today by check-audit-stamps' baseline (*footer but no stamp: 351*). Stamping them is an
+  auditor's act, not a mechanical one: recorded here for the docs-auditor lane, not done by this plan.
+- **Deferred set re-checked against git (2026-12-07):** `manager-journal-pos-screen-refactor-23.md`
+  (6,494) and `docs/operations/agent-gates.md` (3,550) were touched by their OWNERS today — the
+  deferral stands and strengthens (`agent-gates.md` is cited `file:line` by
+  `verify-agents-mirrors.py` and `check-ui.mjs`, so a split would drift script citations).
+  `global-saas-1/2` (3,845/3,621) were quiet since 2026-10-07 with **zero line citations** → split
+  now (`630ba2963`, `e1037868b`); **oversized set: 14 → 4**. `glm-5.3f-crates-audit.md` (2,221) stays
+  deferred: live citations into it from a lane-active file (`agent-gates.md:491`) and the review
+  ledger; splitting would force edits to files their owners touched today. `manager-2-journal.md`
+  (2,752) stands on D2.
+- **P4 done**: `docs/README.md` gained the four-class contract table, the budget rules and the
+  where-new-docs-go map (dated 2026-12-07, additive — audit history untouched); its misleading display
+  text `records/audit-open-findings.md` fixed to `records/findings/...`.
+- **AGENTS.md §5 now documents this host's Python 3.9.6** (gate scripts need ≥3.12), so the two checker
+  gaps recorded above are a known machine condition, not this plan's error.
 
