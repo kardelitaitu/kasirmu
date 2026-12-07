@@ -252,9 +252,9 @@ still builds and ships Windows installers.
 
 | Concern | macOS (current) | Windows (legacy) |
 |---|---|---|
-| Running `scripts/*.sh` | `bash scripts/check.sh` — `/usr/bin/bash` is **3.2**, so no `mapfile`, `declare -A` or `${x^^}`. The hooks are written to that floor; keep them there. One tracked script is the exception: `.agents/skills/skill-drift-guard/scripts/detect.sh` uses `declare -A`, so it re-execs into `/opt/homebrew/bin/bash` when that exists and otherwise refuses with the `brew install bash` line (exit 2) instead of dying on 3.2. | Git's bash **by full path**; bare `bash` is WSL and hangs (§5.0) |
+| Running `scripts/*.sh` | `bash scripts/check.sh` — `/usr/bin/bash` is **3.2**, so no `mapfile`, `declare -A` or `${x^^}`. The hooks are written to that floor; keep them there. One tracked script is the exception: `.agents/skills/skill-drift-guard/scripts/detect.sh` uses `declare -A`, so it re-execs into `/opt/homebrew/bin/bash` when that exists and otherwise refuses with the `brew install bash` line (exit 2) instead of dying on 3.2. Homebrew bash is installed here (5.3.20), so the guard runs. | Git's bash **by full path**; bare `bash` is WSL and hangs (§5.0) |
 | Env vars | `export NAME=…` in `~/.zshrc`, then a new login shell (§4) | `$env:NAME` / HKCU (§4) |
-| `python3` for gate scripts | needs **≥ 3.12** — this machine's system `python3` is 3.9.6 and cannot parse `scripts/verify-ipc-parity.py` | whatever `python`/`python3` resolves to |
+| `python3` for gate scripts | needs **≥ 3.12**: installed as `python3.12` (3.12.16, Homebrew) — the system `python3` stays 3.9.6 and cannot parse `scripts/verify-ipc-parity.py`, so call `python3.12` explicitly. Checks that only need 3.9 (e.g. `check-dead-refs.py`, which falls back to `cargo metadata`) run under either. | whatever `python`/`python3` resolves to |
 | `sccache` | **required**: `.cargo/config.toml` sets `rustc-wrapper = "sccache"`, so a missing binary fails every cargo command | same |
 | Hooks | `git config core.hooksPath .githooks` | same |
 | Android builds | `rustup target add aarch64-linux-android` + SDK/NDK — absent on this machine | per `apps/mobile-tauri` setup |
