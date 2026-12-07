@@ -482,7 +482,7 @@ kasir.mu/
 │
 ├─ ARCHITECTURE.md    This file
 ├─ AGENTS.md           AI agent configuration
-└─ Cargo.toml          Workspace definition — 40 packages resolve from the glob members (17 crates, 14 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29
+└─ Cargo.toml          Workspace definition — 41 packages resolve from the glob members (18 crates, 14 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29, and 40/17 until `kasirmu-test-support` landed on 2026-10-22 (`5541127d0`) — the counts move whenever a crate lands, which is why the command, not the number, is the contract
 ```
 
 ---
