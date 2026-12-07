@@ -164,6 +164,6 @@ shape if this is ever revisited — as is a domain crate between `foundation` an
 - `scripts/verify-architecture-boundaries.py` — `RULES`, `core_edge_kinds`, `add_months`, `MAX_TERM_MONTHS`
 - `scripts/architecture-boundaries-baseline.json` — the eight entries
 - `scripts/__tests__/verify-architecture-boundaries.test.mjs`
-- `manager-codebase-review-checklist.md` — item C26 and the D3 correction
+- `docs/plans/_active/manager-codebase-review-checklist.md` — item C26 and the D3 correction
 
 > last audited 11-10-26 by docs-auditor

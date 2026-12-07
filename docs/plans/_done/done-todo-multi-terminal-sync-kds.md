@@ -10,7 +10,7 @@
      `tests/reconnect_snapshot_tests.rs`). The file carries the `done-` prefix, so the filename and the
      stamp disagreed; the FILENAME is the correct half. The original status line is preserved above
      as the reading it was. Re-derive: `git cat-file -t 7fe413920 cb8df83d0` and
-     `grep -c '^- \[x\]' done-todo-multi-terminal-sync-kds.md`.
+     `grep -c '^- \[x\]' docs/plans/_done/done-todo-multi-terminal-sync-kds.md`.
      tracks:
        - Track 2: Offline Multi-Terminal Sync & Conflict Resolution (CRDT / SQLite WAL replication)
        - Track 3: Restaurant Floor Management & KDS Live Firing

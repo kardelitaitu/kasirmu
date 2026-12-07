@@ -432,7 +432,7 @@ test-runner-labels.py (invoked by check.sh and dev-ci.yml), and test-wal-dirty-s
 — invoked by NOTHING in the tracked tree (git grep over scripts, .github, .githooks,
 crates, apps, ui, docs returned zero references).
 
-The investigation: its docstring cites todo-beta-testing-january-2027.md Phase 2.1, and
+The investigation: its docstring cites docs/plans/_active/todo-beta-testing-january-2027.md Phase 2.1, and
 the roadmap line is explicit — "[x] Process-Kill Simulation: ... (scripts/test-wal-dirty-
 shutdown.py, b852a47fd, live Android SIGKILL verified)" — a TICKED, one-time roadmap
 acceptance, not a recurring gate and not a checker's self-test. The rot risk was not the

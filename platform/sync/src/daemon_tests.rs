@@ -26,7 +26,7 @@ fn setup_db() -> DbConnection {
 /// Wait for a daemon condition by polling `status()`, not by sleeping a
 /// multiple of the tick.
 ///
-/// O-T05 (`todo-optimize-crates.md:1158`). Every daemon test slept a fixed
+/// O-T05 (`docs/plans/_active/todo-optimize-crates.md:1158`). Every daemon test slept a fixed
 /// 500 ms after `start()` and 200 ms after `stop()` against a daemon whose
 /// tick is 100 ms — a 5x floor paid on each of the seven start/stop pairs,
 /// ~5.0 s of the 16.6 s stated sleep floor `platform/sync` contributes to the

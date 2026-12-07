@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-check todo-optimize-crates.md against commits that claim to close entries.
+"""Cross-check docs/plans/_active/todo-optimize-crates.md against commits that claim to close entries.
 
 WHY THIS EXISTS
 ---------------
@@ -52,7 +52,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-LEDGER = REPO / "todo-optimize-crates.md"
+LEDGER = REPO / "docs/plans/_active/todo-optimize-crates.md"
 
 ID_RE = re.compile(r"\bO-[HMLT]\d+\b")
 CLOSING_VERBS = ("resolve", "fix", "close", "finish")
@@ -496,7 +496,7 @@ def _shell_ladder_body() -> int:
     """r228: the root contract, graded on fixture repositories through main.
 
     Each rung's fixture is a throwaway git repo holding a miniature
-    todo-optimize-crates.md and (where the rung needs one) a closing commit
+    docs/plans/_active/todo-optimize-crates.md and (where the rung needs one) a closing commit
     written with inline -c identity, so no global git config is trusted. The
     five report arms (table, dead refs, missing sections, unknown sections,
     gutted bodies) each get a rung that fires exactly that arm; rung 7 is the
@@ -520,7 +520,7 @@ def _shell_ladder_body() -> int:
     def mkrepo(tmp, journal=None, commits=()):
         base = Path(tempfile.mkdtemp(dir=tmp, prefix="mini%d_" % next(rung_n)))
         if journal is not None:
-            (base / "todo-optimize-crates.md").write_text(
+            (base / "docs/plans/_active/todo-optimize-crates.md").write_text(
                 journal, encoding="utf-8", newline="\n")
         for msg in commits:
             _sp.run(["git", "init", "-q"], cwd=base, capture_output=True)
@@ -608,7 +608,7 @@ def _shell_ladder_body() -> int:
         # rung 7: no journal in the fixture tree at all
         root = mkrepo(tmp)
         rc, said = run(root)
-        if rc != 1 or "todo-optimize-crates.md not found" not in said:
+        if rc != 1 or "docs/plans/_active/todo-optimize-crates.md not found" not in said:
             print("  x rung 7: a root without the journal must refuse rc 1 "
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
@@ -647,12 +647,12 @@ def main(argv=None, root=None) -> int:
         root = Path(root).resolve()
     else:
         root = REPO
-    ledger = root / "todo-optimize-crates.md"
+    ledger = root / "docs/plans/_active/todo-optimize-crates.md"
 
     try:
         text = ledger.read_text(encoding="utf-8")
     except FileNotFoundError:
-        print("check-debt-ledger: todo-optimize-crates.md not found")
+        print("check-debt-ledger: docs/plans/_active/todo-optimize-crates.md not found")
         return 1
 
     defined = defined_entries(text)

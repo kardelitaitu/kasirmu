@@ -1035,7 +1035,7 @@ def self_test():
                       ".agents/management-journal/tablet-mockdispatcher-row.md",
                       "- `cargo test -p oz-core registration_gate` \u2192 exit 101, "
                       "`running 7 tests`, `6 passed; 1", PKGS) == [] and
-                  bad_package_claims("manager-codebase-review-checklist.md",
+                  bad_package_claims("docs/plans/_active/manager-codebase-review-checklist.md",
                                      "a `cargo test -p oz-core` form that prints "
                                      "\"package ID specification did not match any "
                                      "packages\"", PKGS) == []))

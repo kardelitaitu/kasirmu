@@ -22,7 +22,7 @@ questions are ANSWERED — see §8, with §8.4 superseded by §10. **S2c's order
 `-prev` — the "park the new key" ordering this file originally carried cannot satisfy the
 slice's own crash-safety gate. See §6 S2c.**
 **Branch:** `0.0.40` (do not create or switch branches).
-**Checklist item:** C1 (`manager-codebase-review-checklist.md`), slices S2b and S2c.
+**Checklist item:** C1 (`docs/plans/_active/manager-codebase-review-checklist.md`), slices S2b and S2c.
 **Owner decision:** D1, **ruled** — option D (per-install key in the OS keychain,
 branch-tolerant reader, re-encrypt on write).
 **Precondition:** the branch-tolerant reader. **DONE** — verified this pass:

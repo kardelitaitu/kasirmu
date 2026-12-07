@@ -49,7 +49,7 @@ pub enum CircuitState {
 /// `u64` shifts by >= 64 and traps in any build with overflow checks, which the
 /// workspace sets for `release` too (`Cargo.toml` `[profile.release]
 /// overflow-checks = true`). The ledger measured the multiply as the real
-/// overflow (`todo-optimize-crates.md:1172`) — `initial_backoff_ms * 2^n` leaves
+/// overflow (`docs/plans/_active/todo-optimize-crates.md:1172`) — `initial_backoff_ms * 2^n` leaves
 /// `u64` around attempt 58 at the 100 ms default — but the shift is the same
 /// arithmetic in a second place, so both are clamped here rather than reasoned
 /// about separately.
@@ -508,7 +508,7 @@ impl ResilientProcessor {
     ///
     /// The arithmetic is saturating in both directions on purpose. `1u64 <<
     /// (attempt - 1)` traps for `attempt >= 65`, and `initial * 2^n` leaves `u64`
-    /// around attempt 58 at the 100 ms default (`todo-optimize-crates.md:1172`).
+    /// around attempt 58 at the 100 ms default (`docs/plans/_active/todo-optimize-crates.md:1172`).
     /// [`MAX_RETRIES`] already keeps `attempt` at 8 or below on any config, but a
     /// panic in the retry path is the worst possible failure mode and costs one
     /// `saturating_mul` to make unreachable twice over rather than once.

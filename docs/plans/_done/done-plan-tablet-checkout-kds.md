@@ -10,7 +10,7 @@
 
 ## 0. Why this audit exists
 
-`done-plan-tablet-homescreen-settings.md` (renamed 2026-10-08 after its acceptance ran) covered two surfaces — the homescreen and
+`docs/plans/_done/done-plan-tablet-homescreen-settings.md` (renamed 2026-10-08 after its acceptance ran) covered two surfaces — the homescreen and
 the settings hub. The screen a merchant actually lives on (checkout) and the
 screen a kitchen actually lives on (KDS) had never been checked against the
 tablet's IPC surface. This is that check.

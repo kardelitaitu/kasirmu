@@ -418,7 +418,7 @@
 - `cargo test -p kasirmu-bridge diagnostics` (10 passed) verifying path traversal rejection, redaction of JWT/secrets, and PII sanitization.
 
 ### Day 7 · Beta Candidate Full Acceptance Dry Run — ✅ 2026-11-14
-- `cargo check -p kasirmu-app -p kasirmu-mobile` (0 errors), UI lint/typecheck clean, and beta roadmap reconciled in `todo-beta-testing-january-2027.md`.
+- `cargo check -p kasirmu-app -p kasirmu-mobile` (0 errors), UI lint/typecheck clean, and beta roadmap reconciled in `docs/plans/_active/todo-beta-testing-january-2027.md`.
 
 </details>
 
@@ -522,7 +522,7 @@
 
 ### 14. v0.0.41 Code Freeze Declaration & Bug Triage Workflow — ✅ 2026-11-13
 - Formally declared v0.0.41 code freeze in `docs/operations/freeze-declaration-0.0.41.md`.
-- Published bug report template in `.github/ISSUE_TEMPLATE/bug_report.md` and updated `plan-next-30-days.md`. Committed `fa5927e98`.
+- Published bug report template in `.github/ISSUE_TEMPLATE/bug_report.md` and updated `docs/plans/_active/plan-next-30-days.md`. Committed `fa5927e98`.
 
 </details>
 

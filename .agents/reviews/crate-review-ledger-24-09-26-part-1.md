@@ -1683,7 +1683,7 @@ format string.
 **Context that lowers the urgency of all three:** the file, syslog and eventlog
 sinks are inert — no caller outside the crate, and `kasirmu-cli` installs no
 subscriber at all. Already documented at `docs/guides/product/ROADMAP.md:236-254`,
-`manager-codebase-review.md:450` and `docs/operations/runbook.md:766`. LOG-1..3
+`docs/plans/_active/manager-codebase-review.md:450` and `docs/operations/runbook.md:766`. LOG-1..3
 are therefore documentation debt on unreachable code.
 
 **Hypotheses probed and dropped — do not re-raise.** (1) `MessageVisitor::record_debug`
@@ -1737,7 +1737,7 @@ does not bound `rate_bps` looks like a money bug. It is not: `rate_bps` is
 validated downstream in `kasirmu-core/src/db/sales_tax.rs:136-142` against
 `MAX_TAX_RATE_BPS`, returning `CoreError::Validation`, and that path is pinned by
 `crates/kasirmu-core/src/db/sales_tests.rs:4809+`. This is the C13 remediation
-recorded in `manager-codebase-review-checklist.md:65`. No defect.
+recorded in `docs/plans/_active/manager-codebase-review-checklist.md:65`. No defect.
 
 All probes were run by temporarily appending a test to `src/lib_tests.rs` and
 were reverted; `git status --porcelain -- crates/kasirmu-lua` was empty
@@ -1772,7 +1772,7 @@ than a zero-size image, and there is no `unsafe` anywhere.
 
 **Context.** `kasirmu-media` has **zero dependents** — no crate in the workspace
 names it (`git grep kasirmu-media` over `*.toml`/`*.rs` hits only its own files
-plus `deny.toml`), matching the INERT entry at `manager-codebase-review.md:452`.
+plus `deny.toml`), matching the INERT entry at `docs/plans/_active/manager-codebase-review.md:452`.
 The storage backends are documented PLANNED stubs returning `NotImplemented`
 everywhere, and `MediaPipeline::process` ignores both `owner_key` and its
 storage backend. So MED-A and MED-B are real defects in implemented code that

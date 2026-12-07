@@ -2,7 +2,7 @@
 //!
 //! Provides available and total disk capacity measurement for the volume
 //! containing a database or application directory, and checks against the
-//! critical 500 MB threshold (todo-beta-testing-january-2027.md §2.2).
+//! critical 500 MB threshold (docs/plans/_active/todo-beta-testing-january-2027.md §2.2).
 //!
 //! Key items:
 //! - [`DiskSpace`] — available and total bytes on the checked volume.

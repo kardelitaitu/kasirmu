@@ -1,7 +1,7 @@
 <!-- Audit stamp: 2026-11-13 · dev · status: ACCURATE · version lock: 0.0.41 -->
 # v0.0.41 Code Freeze Declaration & Bug Triage Policy
 
-This document formally declares the code and scope freeze for **kasir.mu v0.0.41** as required by `plan-next-30-days.md` §4.4, in preparation for merchant pilot deployments and January 2027 beta trials.
+This document formally declares the code and scope freeze for **kasir.mu v0.0.41** as required by `docs/plans/_active/plan-next-30-days.md` §4.4, in preparation for merchant pilot deployments and January 2027 beta trials.
 
 ---
 

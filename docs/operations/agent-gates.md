@@ -1547,7 +1547,7 @@ symbol the checker can grade, so naming it converted both to OK.
 
 *Six name prose and can never be graded* — a doc-comment span in `auth.rs`, a `//!` module
 invariant in `recovery.rs`, a bullet in a dated audit record, a range in
-`manager-codebase-review-decisions.md`. Each got the `dead-ref: ok:` pragma **with the reason
+`docs/plans/_active/manager-codebase-review-decisions.md`. Each got the `dead-ref: ok:` pragma **with the reason
 inline**, so a future reader learns why it is ungradeable rather than assuming it was overlooked.
 
 **And the pragma's scope had to be learned the hard way.** The first attempt put a four-line HTML

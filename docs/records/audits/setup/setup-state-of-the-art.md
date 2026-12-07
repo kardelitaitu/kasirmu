@@ -10,7 +10,7 @@
 ---
 
 **Index — this file was split into 2 parts on 2026-12-07**
-(plan-docs-system-and-budget.md, P1/I7). Bodies are verbatim and order-preserving;
+(docs/plans/_active/plan-docs-system-and-budget.md, P1/I7). Bodies are verbatim and order-preserving;
 external `file:line` citations resolve through this map (original line → part, offset
 into the part = original line − part's first original line + 1).
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check-docs-budget.py — docs budget rules B1/B3 (plan-docs-system-and-budget.md P0).
+"""check-docs-budget.py — docs budget rules B1/B3 (docs/plans/_active/plan-docs-system-and-budget.md P0).
 
 B1: no tracked md over 2000 lines (AGENTS.md E4) unless allowlisted below.
 B3: closed+stamped records older than 90 days not living under records/superseded/.

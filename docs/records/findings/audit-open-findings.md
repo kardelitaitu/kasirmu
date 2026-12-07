@@ -2084,7 +2084,7 @@ it, then flip its status in this file.
 > (`ded4686776`, `ded468677`) — both verified again here.
 
 
-> **Round-correction stream archived 2026-12-07** (plan-docs-system-and-budget.md, P1).
+> **Round-correction stream archived 2026-12-07** (docs/plans/_active/plan-docs-system-and-budget.md, P1).
 > The 10833-line append-only stream of '### Dated correction' entries that followed
 > this section now lives in audit-open-findings-rounds-part-1..6.md beside this file —
 > byte-identical slices, order-preserving, no line added or removed. Map of original register

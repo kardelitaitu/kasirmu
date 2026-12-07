@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""docs-split.py — order-preserving splitter for oversized markdown (plan-docs-system-and-budget.md P1/I7).
+"""docs-split.py — order-preserving splitter for oversized markdown (docs/plans/_active/plan-docs-system-and-budget.md P1/I7).
 
 Cuts ONLY at heading boundaries, never reorders, and turns the original file into
 an index carrying a line map so existing `file:line` citations resolve.
@@ -81,7 +81,7 @@ def main():
         preamble = "\n".join(lines[:preamble_len]) + "\n"
         table = ["", "---", "",
                  f"**Index — this file was split into {len(parts)} parts on 2026-12-07**",
-                 "(plan-docs-system-and-budget.md, P1/I7). Bodies are verbatim and order-preserving;",
+                 "(docs/plans/_active/plan-docs-system-and-budget.md, P1/I7). Bodies are verbatim and order-preserving;",
                  "external `file:line` citations resolve through this map (original line → part, offset",
                  "into the part = original line − part's first original line + 1).", "",
                  "| Part | Original lines | Sections |", "|---|---|---|"]

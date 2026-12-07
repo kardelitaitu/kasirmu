@@ -110,7 +110,7 @@ kept apart here only because rule W1 forbids two boxes sharing a file in a wave.
 | `:110` | Fix the profile-dishonest fixtures | same two lines | The both-profile idiom already exists at `crates/oz-core/src/db/audit_security_tests.rs` and `crates/oz-bridge/src/subscription_tests.rs` |
 | `:111` | Decide `sync_tests.rs` cfg | same two lines | Ridged into the fixture campaign, not this programme's call |
 | `:154` | Per-domain wire audit | `todo-refactor-kasirmu-app-agents-3.md:113-123` ("Phase 3.3: Tablet Client Command Sharing") | My earlier draft's A-boxes all live there |
-| `:156` | Share the DTOs, one domain per commit | agents-3 `:117` + `todo-review-type.md:127` ("## Item 3 — Finish the headless seam, then kill DTO drift") | Two rivals claim the seam; a third must not start it |
+| `:156` | Share the DTOs, one domain per commit | agents-3 `:117` + `docs/plans/_active/todo-review-type.md:127` ("## Item 3 — Finish the headless seam, then kill DTO drift") | Two rivals claim the seam; a third must not start it |
 | `:157` | `AppState` -> `BridgeCtx` | agents-3 `:113-123` | Also spans `apps/desktop-client/**`, owned by no fence here |
 | `:203` | Fold the duplicate rank table | already paid — measured | `WorkspaceHome.tsx:13` imports `ROLE_HIERARCHY` from `@/utils/role`; no second table in the file. Only `:204` is live |
 | `:207` | Implement the scope axes | `todo-tools.md:443` (open as an owner ruling) + the `docs/plans/notes.md:1301` pending list | Its premise is half-false: `enum ScopeType { Organization, ... }` exists (`crates/oz-core/src/db/assignments.rs`) and `crates/oz-core/migrations/20260916_role_assignment_scopes.sql` is on disk |

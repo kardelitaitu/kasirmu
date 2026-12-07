@@ -1,7 +1,7 @@
 # Android In-App Self-Updater Specification & Architecture (Method 2)
 
 **Project:** `kasirmu`  
-**Document:** `done-todo-android-updater.md` (the `done-` prefix has been earned; the draft status below is kept verbatim as the dated reading)  
+**Document:** `docs/plans/_done/done-todo-android-updater.md` (the `done-` prefix has been earned; the draft status below is kept verbatim as the dated reading)  
 <!-- Re-verified 2026-10-14 (docs-auditor). The 20 unchecked boxes below were stale, not
 pending. Every work item they name EXISTS in the tree and the gate the plan names passes:
 

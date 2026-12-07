@@ -1,4 +1,4 @@
-# todo-docs-restructure.md — split `docs/` into claims and records
+# docs/plans/_active/todo-docs-restructure.md — split `docs/` into claims and records
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 3 minor) · Fresh full audit of the plan that MADE the docs/ records restructure, checked against what actually happened. The moves it claims all verify: `docs/audits/` is gone, its 14 files are under `records/audits/` (44 today), and `docs/archived/` is a real tombstone holding only README.md. Its own §8a acceptance was RE-RUN and recorded: steps 1, 2 and 4 pass unchanged, step 3's three h4 promotions held, step 5 passes but the record count has grown 102 -> 122, and step 6 still fails at step 01 on 33 root-policy findings that are all other sessions' scratch — the same verdict its §11 reached. REPAIRED/ADDED: (1) §6q's tombstone-class figures re-measured (58/33/17 -> 60/36/21) with the additions explained as this plan's own §1/A4 text plus later audit notes — verdict unchanged, still not a backlog; (2) the root-plan-doc count corrected in both places it is quoted (8 -> 9, `todo-restaurant-pos-reliability.md` landing 2026-10-12 after this file's last edit); (3) a dated §8a re-run table, and a note that `todo-restaurant-pos-reliability.md` is now flagged as a stray root file of exactly the class `ROOT_FILE_ALLOWLIST` lists by name — a one-line fix for its owner, since this plan may not edit a script. **The plan's own documentation work is complete; its acceptance gate cannot pass in this dirty tree, and those are different things.** NOT re-measured: the per-move verification sections' own dated readings. No footer — this corpus does not use one. -->
 
@@ -357,7 +357,7 @@ other*. Executed as four commits: 26 files, then each journal alone, plus one re
 **Removing the directory outright turned the gate red — and that was the useful signal.** Three
 docs still referenced `docs/archived/`: `docs/README.md` (its own audit stamp),
 `docs/observability/logging-2026-07-20.md` (an audit stamp), and
-**`manager-codebase-review-checklist.md`** — another session's actively-growing file (line 1092),
+**`docs/plans/_active/manager-codebase-review-checklist.md`** — another session's actively-growing file (line 1092),
 which is not mine to edit. Rather than either leaving a red gate or editing someone else's working
 file, `docs/archived/README.md` was added as a **tombstone**: it names where each group went and
 explains why the folder was retired. All three references resolve through it, the gate is green,
@@ -792,7 +792,7 @@ fine — three false-positive classes, all of which a human reader clears instan
 **Hit rate: 2 real defects in 74 candidates.** `ARCHITECTURE.md:460` claimed the workspace had
 **39** packages (*"17 crates, 14 modules, 4 platform dirs, foundation, 3 apps"*). `cargo metadata
 --no-deps` reports **40** — `platform/instance-guard` landed on 2026-09-29 and nothing updated it.
-Same figure twice in the root plan `todo-optimize-crates.md`. Both fixed with the derivation inline,
+Same figure twice in the root plan `docs/plans/_active/todo-optimize-crates.md`. Both fixed with the derivation inline,
 so they cannot rot the same way twice. (`df5f299bb`.)
 
 **Conclusion: this is a diagnostic, not a backlog.** Treating 74 candidates as 74 defects would be
@@ -876,7 +876,7 @@ The other 30 breaking links are in `docs/records/README.md` and are **regenerate
 
 ## 8. Acceptance
 
-The command that must be RUN and PASSED before this file may be renamed `done-todo-docs-restructure.md`:
+The command that must be RUN and PASSED before this file may be renamed `docs/plans/_active/todo-docs-restructure.md`:
 
 ```powershell
 $py = (Get-Command python3 -ErrorAction SilentlyContinue) ? 'python3' : 'python'
@@ -902,7 +902,7 @@ was attempted. Fixed first, then run.)*
 |---|---|---|
 | 1 | `check-dead-refs.py --self-test` | **PASS** — 41 cases, unchanged |
 | 2 | `check-dead-refs.py` | **PASS** — 0 unresolved across 13 live docs |
-| 3 | `check-orphans.py` | **PASS** — the three h4 skips in `plan-c1-install-key-s2b-s2c.md` were promoted in `fddbf72de` and stayed fixed |
+| 3 | `check-orphans.py` | **PASS** — the three h4 skips in `docs/plans/_active/plan-c1-install-key-s2b-s2c.md` were promoted in `fddbf72de` and stayed fixed |
 | 4 | `check-adr-status.py` | **PASS** — 0 drift across 59 rows |
 | 5 | `generate-records-index.mjs --check` | **PASS** — but the record count has grown **102 → 122** |
 | 6 | `scripts/check.sh` | still **FAIL** at step 01 — see below |
@@ -981,7 +981,7 @@ script, and the file is not mine.**
 | 6 | `scripts/check.sh` | FAIL — exit 1, aborts at step 01 in 1.3s |
 
 **Step 3 — one cause was mine to clear, and I did: `fddbf72de`.** It had two parts:
-- **3 pre-existing findings** in `plan-c1-install-key-s2b-s2c.md` (h2→h4 skips at :167, :193, :237).
+- **3 pre-existing findings** in `docs/plans/_active/plan-c1-install-key-s2b-s2c.md` (h2→h4 skips at :167, :193, :237).
   Triaged per the skill's own rule — *judge before fixing* — and they were genuine, not intentional
   appendices: each `####` had a **bold paragraph** for a parent rather than a real heading, so the
   file had exactly three h4s and all three were orphans. Promoted them to `###` — the skill's
@@ -1003,10 +1003,10 @@ are genuinely clutter on someone's machine. Not mine to delete, and not mine to 
 allowlisting scratch would make a gate permanently approve of junk.
 
 **Step 6 aborts at step 01, `verify-root-policy.py`: 7 stray root files.** One of the original eight
-**was mine** — `todo-docs-restructure.md` itself. That allowlist is **names-not-patterns** (*"adding
+**was mine** — `docs/plans/_active/todo-docs-restructure.md` itself. That allowlist is **names-not-patterns** (*"adding
 one is a decision"*) and already carries nine plan docs, so the correct fix was to name this one
 beside them: **`0aa3528ca`, 8 findings to 7.** The seven left are `todo-android-updater.md`
-and `todo-beta-testing-january-2027.md` (pre-existing root plan docs), plus `SENTINEL_STASH.txt`,
+and `docs/plans/_active/todo-beta-testing-january-2027.md` (pre-existing root plan docs), plus `SENTINEL_STASH.txt`,
 `ser.txt`, `kasir.db` and `kasir.pre-migration.bak` (another session's scratch and local
 artifacts). **Those belong deleted or gitignored, not allowlisted** — allowlisting scratch would
 make a gate permanently approve of junk.
@@ -1022,7 +1022,7 @@ deleted), flagged by the root policy. Renamed to **`README-technical.md`** and c
 relationship twice without measuring it — the same error this plan has repeatedly corrected
 elsewhere.**
 
-**So this file stays `todo-docs-restructure.md`.** §7.4: `done-` is earned only when the acceptance
+**So this file stays `docs/plans/_active/todo-docs-restructure.md`.** §7.4: `done-` is earned only when the acceptance
 command is RUN **and PASSED**. It ran, and it did not pass. What blocks it is a pre-existing heading
 structure, a concurrent session's uncommitted deletion, and five root files that are not a docs
 problem at all.
@@ -1256,7 +1256,7 @@ wc -l docs/plans/_backlog/0.0.36-backlog.md
 3. **`docs/coverage/` and `docs/src/`** — both settled 2026-10-02: `docs/coverage/` moved to
    `records/benchmarks/coverage-report-2026-07-20.md` (`82186f28e`), and `docs/src/` is generated
    (D1, leave it).
-4. ~~Allowlist `todo-android-updater.md` and `todo-beta-testing-january-2027.md`.~~ **DONE `e0d36b831`.**
+4. ~~Allowlist `todo-android-updater.md` and `docs/plans/_active/todo-beta-testing-january-2027.md`.~~ **DONE `e0d36b831`.**
    I twice framed this as *"your call, the file says adding one is a decision"*. **I was quoting the
    wrong half of that sentence.** The policy says: *"A new root file is a conscious policy
    decision: **extend the list in the same commit that adds the file**."* The decision to put these at
