@@ -520,6 +520,12 @@ def _shell_ladder_body() -> int:
     def mkrepo(tmp, journal=None, commits=()):
         base = Path(tempfile.mkdtemp(dir=tmp, prefix="mini%d_" % next(rung_n)))
         if journal is not None:
+            # The parent must exist before the write. This fixture never made it, and the
+            # bug was invisible for as long as the checker ran under a Python whose
+            # Path.write_text had no `newline=` kwarg: the TypeError fired at call time,
+            # before open(), so the FileNotFoundError behind it never surfaced. First
+            # visible 2026-12-08 when the suite ran under python3.12.
+            (base / "docs/plans/_active").mkdir(parents=True, exist_ok=True)
             (base / "docs/plans/_active/todo-optimize-crates.md").write_text(
                 journal, encoding="utf-8", newline="\n")
         for msg in commits:
