@@ -708,3 +708,19 @@ Measured 2026-12-08 against the tree, claim vs. reality:
   instrument**: a script that greps the root docs for count claims and fails when the derived value
   disagrees. Proposed here for whichever lane owns the gates; NOT built this round — it needs an
   owner's scope decision (which docs, which figures, which tolerance), which is not mine to make.
+
+**2026-12-08 (goal round 16 — the count-drift sweep reaches `ARCHITECTURE.md`, repaired with provenance).**
+
+- **`ARCHITECTURE.md`'s package count corrected**: **41 packages / 18 crates** against the stale 40/17 —
+  the +1 is `kasirmu-test-support`, which landed **2026-10-22** (`5541127d0`), three days after the
+  doc's 2026-10-19 reading. Corrected in the file's own in-line convention (it already tracked one
+  prior correction: "this said 39/4 until `platform/instance-guard` landed"), with the commit named so
+  the change is legible, and with the file's closing point made explicit — the command, not the
+  number, is the contract.
+- **Verified and left alone**: `modules/` is still 14 (line 407 stands), and line 710's ADR count is a
+  *dated* statement ("As of 2026-10-19 there are 79 ADRs") — dated readings are records, not claims,
+  and the repo's policy keeps them. `README.md`'s test-volume figures stay on the docs-auditor
+  lane's list from round 15: the file's last real edit was 2026-10-19, so there is no coordination
+  conflict, only ownership — and the product page's four commands already print in its own §2.
+- **Deferred-file recency re-checked**: the two large journals/`agent-gates.md` still carry their
+  owners' 2026-12-07 commits; `manager-2-journal.md` untouched since 2026-10-13 (D2). Nothing changed.
