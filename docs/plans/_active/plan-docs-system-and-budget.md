@@ -686,3 +686,25 @@ headline stats).**
   re-deriving a headline number without running its generator is the sin this plan exists to catch.
   Evidence complete, owner named.
 
+**2026-12-08 (goal round 15 — the count-drift sweep: every derivable figure in the root entry docs is
+stale except one).**
+
+Measured 2026-12-08 against the tree, claim vs. reality:
+
+| `README-technical.md` | 819 UI test files / 9,532 / 11,283 rust attrs / 547 tests | 828 UI test files / 11,654 rust attrs | converted to derivation commands (commit below) — the file's own stated remedy |
+| `README.md` | 549,832 test-code lines (41.5%) / 821 UI test files / 11,263 rust tests | 587,400 test-code lines / 828 UI test files / 11,654 rust attrs | NOT repaired here — product page, docs-auditor lane; four commands printed in its own §2 |
+| `ARCHITECTURE.md` | 40 workspace packages / 79 ADRs + 2 archived / 14 modules | 41 packages / 83 decision files (35 adrNN) / 14 modules | NOT repaired here — its counts sit in the live body; derivation commands already printed beside the 40-package claim |
+
+- **Method**: every count that a cheap command can derive was derived; each root doc's own convention
+  ("quote the command AND its scope, not the figure" — README-technical's own words) is the remedy.
+- **`README-technical.md` repaired** (its three summary surfaces converted to derivation commands,
+  the stale figures named in the edit so the change is legible). `README.md` and `ARCHITECTURE.md`
+  are recorded for their lanes with the exact commands — the product page's four test-volume commands
+  already print in its §2, and ARCHITECTURE.md already prints its own package-count command, so both
+  need the same substitution, not a new number from this plan.
+- **The systemic reading**: these figures were all re-derived 2026-10-11/19 and drifted within weeks,
+  because nothing in the tree checks a hand-stated count. The repo already named this class once (C30:
+  "a number nobody can re-derive is what C30 exists to remove"). **A count-drift checker is the missing
+  instrument**: a script that greps the root docs for count claims and fails when the derived value
+  disagrees. Proposed here for whichever lane owns the gates; NOT built this round — it needs an
+  owner's scope decision (which docs, which figures, which tolerance), which is not mine to make.
