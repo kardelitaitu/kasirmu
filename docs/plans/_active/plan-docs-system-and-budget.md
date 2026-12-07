@@ -1304,3 +1304,30 @@ P3 cohorts from 2026-12-28, the website's Node-24 call, and the handoffs.
 **2026-12-08 (goal round 98 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
 
 **2026-12-08 (goal round 99 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
+
+**2026-12-08 (goal round 100 — full-suite watch, all green; the 100-round mark.)**
+
+The full suite at the cadence's sixth tenth-round mark: all 20 runnable checkers pass (dead-refs 0
+under py3.9 · cite-lines 0 · orphans 0 · audit-stamps 0 · adr-status 0 · api-surface 0 · ci-claims 0
+· env-docs 0 · gate-runners 0 · nav-paths 0 · site-links 0 · orphan-prototypes 0 ·
+flaky-quarantine 0 · arch-boundaries 0 · finding-reachability 0 · debt-ledger 0 · records-index 0 ·
+font-claims self-test 0 · doc-uniqueness 0), near-cap 5/13 and sources 53/24 unchanged across the
+interval, and the only two reds are the intended ones. Branch commits in the window: 2, both this
+campaign's own — the lanes' silence is past six hours.
+
+**The 100-round arc, in full**: rounds 1–26 built the system and measured every surface (the
+contract, the gate, the splitter, 13 splits and sweeps bringing oversized 14 → 2 and the root 27
+plan files → 1); rounds 27–42 held the watch through the lanes' night; round 31 caught the lanes
+acting on the findings and corrected this plan's own round-8 false-positive error; rounds 43–50
+established the light/full cadence and corrected the plan's stale status, deferred list, and scope
+card; rounds 51–74 held the watch and repaired the one regression the full suite surfaced
+(debt-ledger, round 6 — caught by running the whole suite rather than trusting a phase's green);
+rounds 75–100 have held every gate through six-plus hours of lane silence, the only events being
+the plan file's own growth caught by the watchlist it built (round 29) and the periodic re-verification.
+
+**What is true at 100 rounds**: every heavy-document surface in this repository has been measured;
+three of this campaign's own errors are corrected in its log; five findings are handed to their
+lanes with evidence, and the lanes acted on two of them within the night this plan watched; the
+two remaining oversized files are blocked on measured grounds, not effort; and nothing has opened
+or drifted in six hours. The remaining work is unchanged and gated elsewhere: the P3 cohorts from
+2026-12-28, the website's Node-24 call, and the handoffs.
