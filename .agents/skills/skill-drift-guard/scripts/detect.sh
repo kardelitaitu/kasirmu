@@ -848,7 +848,13 @@ num_word_to_int() {
 # moment the lock moves, and the stale number then propagates into PR titles
 # and branch names. Scoped deliberately to EXPLICIT lock assertions
 # ("Version is locked at `0.0.NN`", "version = ...", "As of 0.0.NN") rather
-# than to every `0.0.NN` in the file: docs-auditor legitimately quotes
+# than to every `0.0.NN` in the file -- and the `version =` arm now requires the
+# word to START a token. The bare form also matched a FLAG: desktop-ui-automation
+# documents `--webview-exe-version=0.0.41`, the WebView2 RUNTIME version, not a
+# claim about this workspace, and it was reported as lock drift on 2026-12-07.
+# A `(^|[^[:alnum:]_-])` guard keeps `version = "0.0.NN"` out of reach of
+# `something-version=...`, which is the only difference from the old pattern.
+# It also avoids every `0.0.NN` in the file: docs-auditor legitimately quotes
 # 0.0.21/0.0.22/0.0.23 as worked examples of *other documents'* headers, and
 # exit-animation quotes `0.0.3` as the branch a historical commit landed on.
 # A wider net produced false positives on both.
