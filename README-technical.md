@@ -158,9 +158,13 @@ kasir.mu/
 ├─ prototypes/               # ← dev/              (KDS PWA prototype: kds-pwa/, app.js, sw.js…)
 │
 ├─ docs/                     # 12 subdirs (`ls -d docs/*/ | wc -l`), PLUS:
-│   └─ plans/                #   NO CHANGE — the root .md files are the owner's working files
-│                              #   and stay at the root. Includes this file and
-│                              #   DSH.md, which is also a root-name tool contract
+│   └─ plans/                #   _active/ _backlog/ _done/ — the owner's root plan docs MOVED HERE
+│                              #   on 2026-12-07 (plan-docs-system-and-budget.md, P2, owner ruling),
+│                              #   lifecycle tokens intact. Root regrowth is now GATED: the
+│                              #   verify-root-policy.py allowlist had the moved names removed on
+│                              #   purpose, so a plan file dropped back at the root fails the gate.
+│                              #   todo.md stays at the root as the owner's working todo; this file
+│                              #   and DSH.md stay as root-name tool contracts.
 │
 ├─ website/                  # unchanged (separate Cloudflare deploy; tracked-file count removed
 │                             #   2026-09-23, C30 — it cannot be re-derived without git, and a
@@ -171,8 +175,11 @@ kasir.mu/
 ├─ .github/workflows/        # live workflows — never quote a count, run `ls .github/workflows/*.yml`
 │   └─ attic/                # ← the retired *.yml.bak files
 │
-└─ <root files>              # see §5 of docs/plans/_done/done-todo-project-folder-restructure.md — only what a tool looks up BY NAME at the project root,
-                              # plus the four human entry points
+└─ <root files>              # only what a tool looks up BY NAME at the project root, plus the four
+                              # human entry points (README.md, README-technical.md, ARCHITECTURE.md,
+                              # AGENTS.md) and the owner's todo.md — enforced by
+                              # scripts/verify-root-policy.py, whose allowlist no longer names any
+                              # plan file (the names were removed when the plans moved, 2026-12-07)
 ```
 
 > **Why this shape.** The five-tier Rust workspace (`foundation/` → `platform/` → `modules/` → `crates/` → `apps/`) is sound and deliberately structured; `Cargo.toml` documents the glob-vs-explicit member split and it should be left alone. What was *not* sound: the UI had two competing shared component libraries, `ui/src/frontend/` was a half-built scaffold whose name described nothing, the repo root had accumulated files that belong in directories, and the architecture docs described a tree that no longer exists. Full context: [`done-todo-project-folder-restructure.md`](./docs/plans/_done/done-todo-project-folder-restructure.md) — 13 phases, principles, accepted and declined designs.
