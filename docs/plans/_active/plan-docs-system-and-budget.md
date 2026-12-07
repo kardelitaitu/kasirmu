@@ -335,3 +335,27 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
 - **AGENTS.md §5 now documents this host's Python 3.9.6** (gate scripts need ≥3.12), so the two checker
   gaps recorded above are a known machine condition, not this plan's error.
 
+**2026-12-07 (goal round 2 — two hypotheses tested, one stale entry doc repaired).**
+
+- **Hypothesis tested and DISCARDED: "the records index is blind to the audits."** `docs/README.md` calls
+  `records/README.md` *"the single entry point for ADRs, audits, and system analyses"*, and the generator
+  prints "0 audits". Measured: the index links **488 of the 488** audit files — the audits are listed as
+  records, and "0 audits" is only the dead section header the repo deliberately keeps and documents. No
+  defect; the claim holds. Recorded because the cheap assumption was wrong.
+- **notes.md rename re-DEFERRED with a NEW measured reason.** The prior plan scoped it when *zero* files
+  referenced notes.md; today **37 do**, and several cite `docs/plans/notes.md` — a path that has never
+  existed (the file is `docs/plans/_active/notes.md`). Those dead citations sit mostly in frozen commit
+  ledgers and in two manager journals **touched by their owners on 2026-12-07** — repointing them would
+  edit actively-edited lanes' files or falsify commit history. The rename's cost changed, so the blocker
+  changed with it. Not done, and the reason is now the reference set rather than coordination.
+- **Repaired my own P2 staleness — `README-technical.md`** (`c25347109`): its Repository Structure tree
+  still said the root plan files "stay at the root" (the 2026-10-02 restructure's decision, superseded by
+  yesterday's owner ruling). The `plans/` and `<root files>` notes now describe the moved layout, the
+  gated root, and what legitimately remains. Quiet since 2026-10-17, no other lane active.
+- **Guards re-verified at round end (no regrowth):** budget 4 oversized (the deferred set) · root policy
+  2 strays (`.DS_Store`, the other lane's untracked `todo-pricing-model.md`) · cite-lines 0 drift ·
+  orphans 0 · audit-stamps 0 · records `--check` 0.
+- **AGENTS.md §7.4's *"renames happen in place at the repo root"* is stale in one respect** (plans now
+  live under `docs/plans/`). Flagged again for the docs-auditor lane — AGENTS.md was amended twice today
+  by its owner (the macOS host move), so it is actively maintained and not this plan's file to edit.
+
