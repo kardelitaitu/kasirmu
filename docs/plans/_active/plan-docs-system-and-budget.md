@@ -565,3 +565,36 @@ repaired).**
   the three lane-blocked files remain oversized, every other row DONE. `.agents/reviews/` after the
   round-3 ledger split: largest remaining file 815 lines, all under cap, all token-bearing.
 
+**2026-12-08 (goal round 11 — the 2026-10-02 plan's A2 item EXECUTED: `notes.md` renamed).**
+
+- **`docs/plans/_active/notes.md` → `todo-audit-and-analytics-deferred-index.md` (`09183b2f8`,
+  git-detected rename, 10 files).** The prior plan scoped this rename in October and parked it for
+  coordination; my round-2 re-deferral then used an inflated cost (37 referencing files). **Re-measured
+  precisely: the true repoint cost was 8 files / 14 citations** — the 37 conflated three forms:
+  8 correct-form citations (`docs/plans/_active/notes.md`), 14 citations of a path that has NEVER
+  existed (`docs/plans/notes.md` — already dead at HEAD, tolerated by check-dead-refs as dated
+  records), and 38 prose/bare mentions. Owner quiet 25 days; the 8 carriers' last real edits Oct–Nov.
+- **The H1 was retitled IN PLACE** ("Analytics cards — deferred items needing visual confirmation" →
+  "Deferred items index — analytics and UI surfaces pending a human look"), preserving the 1,858-line
+  count exactly, because **16 files cite this document by line number**. The rename's rationale lives
+  here and in the commit message, not in new file lines — a rename that shifts lines is a rename that
+  breaks its own citation set.
+- **The 14 never-existed-path citations were deliberately NOT repointed**: dead before this plan
+  arrived, tolerated by class, and repointing them would mean editing 14 other-lane files for a defect
+  this plan did not create. Recorded so the next auditor does not re-derive the question.
+- **The file now carries a lifecycle token**, so `check-dead-refs` exempts it as a plan rather than
+  auditing a 1,858-line owner index as a live claim — the exemption the prior plan's A2 existed to earn.
+- **Two of my own invocation errors this round, recorded because both briefly looked like defects:**
+  I ran `check-font-claims.mjs` with `python3` (it is Node) and `check-auditor-selftests.sh` with
+  `python3` (it is `sh`) — the second time this session I have made this class of mistake. Each
+  "failure" was my wrong interpreter; under the right one both are green (font self-test 14 cases).
+  The lesson is the extension before the interpreter, and it is now in the plan so the next round
+  does not repeat it.
+- **My own `check-docs-budget.py` patched for a real robustness gap**: it crashed on a tracked file
+  deleted in the worktree but not yet committed (`git ls-files` names paths the worktree no longer
+  has — exactly this rename's mid-flight state). It now skips them; a transient rename must not redden
+  the budget gate.
+- **Node-24 for the website question: not available on this host** (fnm carries only 26.14 + system),
+  so the website red stays classified as measured — the pinned version is absent, and the website
+  lane's decision stands.
+
