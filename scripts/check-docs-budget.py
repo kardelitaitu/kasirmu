@@ -112,7 +112,46 @@ def sources_report():
     print("   platform/core/src/settings/tests.rs — counts as production here, by design)")
     return 0
 
+def _is_part(name: str) -> bool:
+    return "-part-" in name
+
+def near_cap_report():
+    """Report-only: the early-warning bands BELOW the gate.
+
+    The gate fires at 2,000; these bands exist so a file approaching it is visible
+    before it trips. Split parts are excluded by construction — this campaign's own
+    parts pack greedily to just under 2,000 and would otherwise occupy the whole
+    band and read as drift (the round-26 caveat, made structural). Informational
+    like --sources: the cap is the gate; these bands are the watchlist.
+    """
+    near, mid = [], []
+    for p in tracked_md():
+        try:
+            n = len(p.read_text(encoding="utf-8").splitlines())
+        except (UnicodeDecodeError, OSError):
+            continue
+        if _is_part(p.name):
+            continue
+        if 1500 < n < CAP:
+            near.append((n, str(p)))
+        elif 1000 < n <= 1500:
+            mid.append((n, str(p)))
+    near.sort(reverse=True)
+    mid.sort(reverse=True)
+    print("near-cap watchlist (informational; split parts excluded by design)")
+    print(f"  approaching the cap (1500-{CAP} lines): {len(near)} file(s)")
+    for n, f in near:
+        print(f"    {n:>5}  {f}")
+    print(f"  next wave (1000-1500 lines): {len(mid)} file(s)")
+    for n, f in mid[:8]:
+        print(f"    {n:>5}  {f}")
+    if len(mid) > 8:
+        print(f"    ... and {len(mid) - 8} more")
+    return 0
+
 if __name__ == "__main__":
     if "--sources" in sys.argv:
         sys.exit(sources_report())
+    if "--near-cap" in sys.argv:
+        sys.exit(near_cap_report())
     sys.exit(main())
