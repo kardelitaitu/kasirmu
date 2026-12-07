@@ -23,7 +23,7 @@ on measured grounds (machine-read citations / D2). Measurements re-derived 2026-
 |---|---|
 | **Goal** | Make "can I act on this?" answerable from the path — **and keep it answered**. The last plan (`docs/plans/_active/todo-docs-restructure.md`, done 2026-10-02) fixed the *layout*; this one fixes the *weight and the regrowth*. |
 | **Not the goal** | A prettier tree. Topic reorganisation was rejected there and stays rejected (§10 of that plan). |
-| **Measured now** | docs/ **799 files / ~164k lines** · .agents/ **110 files / ~51k lines** · root **35 md / ~34k lines**, of which **27 are token files** · **10+ files over the 2,000-line E4 cap**, worst **12,920** |
+| **Measured now** | *(re-derived 2026-12-08; the round-1 baseline of 2026-12-07 was 799/164k · 110/51k · 35 md/34k with 27 token files · 10+ oversized, worst 12,920 — the root line is this campaign's work, the docs/ growth is the lanes' plus this campaign's split parts)* docs/ **852 files / 203.9k lines** · .agents/ **122 files / 50.6k lines** · root **9 md files / 4,775 lines, of which 1 token file** · **2 oversized files**, both blocked on measured grounds |
 | **Batches** | 6 phases (P0–P5), each independently committable and revertible |
 | **Blast radius** | Enumerable below — every move is a 100% rename; no claim bytes change |
 
@@ -942,3 +942,20 @@ reading rule, and 24 production Rust files break §6.2).**
 - **Method note**: dated log entries are records and stay; live claims (the header, the tables) are
   re-derived before each round. That split between "what was true on a date" and "what is true now" is
   the same contract this campaign wrote for the repo's docs in round 1 — applied to itself.
+
+**2026-12-08 (goal round 25 — the plan's internal references and its scope card, re-derived).**
+
+- **Cross-reference audit of this plan (945 lines, 26 edits)**: every internal `§N` reference resolves
+  except one bare `§10` at line 25 — which names its target in prose ("§10 of that plan", the prior
+  plan) and so is unambiguous in context; recorded here rather than churned. The external
+  `§6.2`/`§7.2`/`§7.4`/`§6.1` citations are AGENTS.md's sections, as their context states.
+- **The scope card's "Measured now" row was a round-1 snapshot in a live-claim surface** — the same
+  stale-number class this campaign has spent five rounds auditing in other documents. Re-derived
+  2026-12-08: docs/ 852 files / 203.9k lines · .agents/ 122 / 50.6k · **root 9 md files / 4,775 lines
+  with 1 token file** · 2 oversized. The round-1 baseline is kept in the row so the delta reads as
+  evidence: the root went 35 files/~34k lines with 27 token files to 9/4.8k with 1 — that line is this
+  campaign's structural work; the docs/ growth is the lanes' own commits plus this campaign's split
+  parts.
+- **The method held**: the log entries are dated records and were left untouched; only the live-claim
+  surfaces (header, tables, scope card) were re-derived. Round 24 fixed the header and the deferred
+  table; this round the scope card. The plan's own numbers now match its own standard.
