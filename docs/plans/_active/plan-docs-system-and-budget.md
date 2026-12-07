@@ -512,3 +512,35 @@ against. Newly green this round: `check-merged-lines` (no merge-conflict markers
   conditions it recorded were fixed the next day. The durable lesson is the one this plan already
   carried: a red is a fact about a host, and "cannot run here" must be re-measured, never inherited.
 
+**2026-12-08 (goal round 9 — the §7 acceptance chain ran verbatim; the Go gate's blocker was host
+state and is now cleared).**
+
+- **The plan's own acceptance chain (§7) now runs end to end**, one command per rung:
+  `check-docs-budget` FAIL on the 3 deferred (expected) · **`check-dead-refs --self-test` + main:
+  0 unresolved references** — the I2 rung that has been unreachable since P1, green at last ·
+  `check-adr-status` 0 · records-index `--check` 0 · raw oversized count 4 = the 3 non-allowlisted +
+  the allowlisted register (the reconciled criterion) · root md = the 8 sanctioned names + `todo.md` +
+  the other lane's untracked `todo-pricing-model.md` · nothing staged.
+- **`check.sh`'s only blocker on this host was HOST STATE, now cleared.** It died at step one:
+  `go-env.sh` could not find a Go module cache — Go 1.27.4 is installed (Homebrew) but
+  `~/go/pkg/mod` had never been populated (the Go lane — the license-server — has never been built
+  here), and the script's contract is to fail loud when nothing is found. Ran the documented remedy
+  (`go mod download` in `apps/license-server`): `go-env.sh` now sources cleanly (`GOMODCACHE` via its
+  HOME branch) and `go vet ./...` exits 0. A full 192-step `check.sh` run is a cargo+UI heavy pass and
+  remains out of this audit's scope — the docs-relevant subset is green.
+- **One portability wart recorded for the go-env owner** (not fixed — their script): the HOME branch
+  sets `GOCACHE=$HOME/AppData/Local/go-build`, a Windows-shaped path on macOS. Harmless (go creates
+  the directory) but wrong-shaped; the AGENTS.md §5 host migration did not reach this file.
+- **The website red is now classified precisely**: `.nvmrc` pins **Node 24**, this host runs
+  **26.14** (both package engines say `>=22`, so it is permitted, not broken). The 150/1568 failures
+  are the pinned-version difference, and the build/link-checker stay blocked behind it until someone
+  runs the suite under Node 24 or the suite is made version-agnostic. Website lane's call.
+- **Deferred-file recency re-verified (2026-12-08):** `manager-journal-pos-screen-refactor-23.md` and
+  `agent-gates.md` both took owner commits on 2026-12-07; `manager-2-journal.md` untouched since
+  2026-10-13 (D2 anyway). Deferrals re-confirmed with fresh timestamps, not inherited.
+- **Sample review of the unstamped-audit corpus** (the heaviest records bucket, 345 files): four
+  sampled files are genuine, well-formed dated records — dated `**Scope:**`/`**Verdict:**` entries with
+  measurable results ("186 stale path citations repaired across 18 files; check-dead-refs exits 0
+  before and after"). No dead weight found in the sample; the corpus's volume is its nature as a
+  dated-evidence store.
+
