@@ -1331,3 +1331,5 @@ lanes with evidence, and the lanes acted on two of them within the night this pl
 two remaining oversized files are blocked on measured grounds, not effort; and nothing has opened
 or drifted in six hours. The remaining work is unchanged and gated elsewhere: the P3 cohorts from
 2026-12-28, the website's Node-24 call, and the handoffs.
+
+**2026-12-08 (goal round 101 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
