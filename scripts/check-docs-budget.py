@@ -73,5 +73,46 @@ def main():
     print("check-docs-budget: OK")
     return 0
 
+SOURCE_EXTS = (".ts", ".tsx", ".rs", ".go", ".css", ".py", ".mjs", ".js")
+
+def sources_report():
+    """Report-only: the size surfaces BEYOND the .md set this gate polices.
+
+    AGENTS.md E4 is a whole-file reading rule over ANY file ("read whole files, one call,
+    up to 2,000 lines"), and AGENTS.md §6.2 caps production .rs at 1,000 lines. Neither
+    has a gate — which is why 48 + 24 violations were found drifting silently in the
+    2026-12-08 sweep. This mode makes that surface re-derivable by anyone, at any time,
+    without asserting a gate the code lanes have not agreed to.
+
+    Informational by construction: it exits 0 even when files are over, because the
+    rules it measures belong to the codebase's lanes, not to this docs gate.
+    """
+    over_e4 = []
+    over_62 = []
+    for ext in SOURCE_EXTS:
+        out = subprocess.run(["git", "ls-files", "*" + ext], capture_output=True, text=True, check=True).stdout
+        for rel in [x for x in out.splitlines() if x]:
+            p = Path(rel)
+            try:
+                n = len(p.read_text(encoding="utf-8").splitlines())
+            except (OSError, UnicodeDecodeError):
+                continue
+            if n > CAP:
+                over_e4.append((n, rel))
+            if ext == ".rs" and n > 1000 and not rel.endswith("_tests.rs") and "/tests/" not in rel:
+                over_62.append((n, rel))
+    print("source-size report (informational; the rules measured belong to the code lanes)")
+    print(f"  E4 whole-file reading rule (> {CAP} lines, any tracked file): {len(over_e4)} file(s)")
+    for n, f in sorted(over_e4, reverse=True)[:10]:
+        print(f"    {n:>6}  {f}")
+    print(f"  6.2 production .rs (> 1000 lines): {len(over_62)} file(s)")
+    for n, f in sorted(over_62, reverse=True)[:10]:
+        print(f"    {n:>6}  {f}")
+    print("  (top 10 per list; a test file named without the _tests.rs suffix — e.g.")
+    print("   platform/core/src/settings/tests.rs — counts as production here, by design)")
+    return 0
+
 if __name__ == "__main__":
+    if "--sources" in sys.argv:
+        sys.exit(sources_report())
     sys.exit(main())
