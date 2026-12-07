@@ -475,3 +475,40 @@ against. Newly green this round: `check-merged-lines` (no merge-conflict markers
 `verify-plugin-guide-parity` (0 drift), `verify-runner-claims` (9 CI-enforcement claims hold),
 `check-hardcoded-copy` (under budget), `census-checker-contracts` (every checker contracted).
 
+**2026-12-08 (goal round 8 — the host was fixed mid-campaign; the "host-blocked" map from rounds
+5–7 is RETIRED, and the two invariants it hid are now verified).**
+
+- **AGENTS.md was amended again on 2026-12-08** (§5): this host NOW has `python3.12` (3.12.16,
+  Homebrew — "call it explicitly") and Homebrew bash 5.3.20. Both were absent when rounds 5–7 ran, so
+  every "host-blocked" entry in that map described a missing toolchain, not a permanent condition.
+  **Re-run under the fixed host, the whole blocked set is GREEN:**
+  - **`check-dead-refs.py`: exit 0 — 0 unresolved references across 13 live docs, 0 stale cargo package
+    names, self-test 41/41.** This is the I2 invariant this plan has leaned on since P1 without being
+    able to run; **the entire reference migration (87 repointed files, 15 journal citations, every
+    split's line maps) is now machine-verified**, not merely grep-verified.
+  - `verify-root-policy.py --self-test` 0 · `classify-finding-reachability.py --self-test` 0 ·
+    `check-dead-controls.py` 0 · `verify-ipc-parity.py` 0 · `check-auditor-selftests.sh` 0 (my earlier
+    "blocked" reading of the aggregate was my own error — it is a shell script invoked with `sh`, and
+    it runs 5 checker self-tests clean: 8+6+14+15 cases).
+- **`skill-drift-guard` runs and reports 5 REAL findings** (`skill-drift-report.md`, exit 5): four
+  skills cite paths that do not exist (figma-bridge + deploy-cloudflare → `docs/book`; docs-auditor →
+  `ui/src/styles/tokens.css`; deploy-cloudflare twice) and `desktop-ui-automation` claims the stale
+  **0.0.41** version lock against the workspace's 0.0.42. These are the skills' owners' lane (D3) —
+  listed here with their content so the owners can act; this plan does not edit skills.
+- **A latent fixture bug, fixed (`e4eca7066`)**: `check-debt-ledger.py --self-test` crashed with
+  `FileNotFoundError` in its own `mkrepo` fixture — it wrote the mini ledger without creating
+  `docs/plans/_active/`. Invisible for as long as the checker ran under Python 3.9: the
+  `write_text(newline=…)` TypeError fired at call time, before `open()`, masking it. Both Pythons now
+  report "DEBT-LEDGER SHELL LADDER OK (8 cases)" and the main run stays green.
+- **Two checker defects remain, both in their own lanes, neither mine to fix:**
+  `verify-architecture-boundaries.py --self-test` rung 4 ("a matching baseline entry must track rc 0")
+  fails against its own fixture; and the **website test suite is red on this host — 150 failed /
+  1418 passed (1568), 10 files** — visible failure `localStorage` undefined despite the file's
+  `@vitest-environment jsdom` pragma, jsdom installed, and the environment loading: a
+  vitest/jsdom/Node-26 interop failure (this host runs Node 26.14; CI's older Node is presumably
+  green). Consequence: the website build cannot produce `dist`, so `check-links.mjs` main stays
+  unverifiable on this host — its self-test (19/19) passes.
+- **Record-correction, stated plainly:** rounds 5–7's "HOST-BLOCKED" table is now RETIRED — the
+  conditions it recorded were fixed the next day. The durable lesson is the one this plan already
+  carried: a red is a fact about a host, and "cannot run here" must be re-measured, never inherited.
+
