@@ -894,3 +894,29 @@ reading rule, and 24 production Rust files break §6.2).**
   while their lanes are active; a *finished* campaign's record, quiet for three months, protected by
   nothing, and blocking the repo's own reading law, is work this campaign should do — with the
   grounds written down so the manager lane can audit the decision, not just its result.
+
+**2026-12-08 (goal round 23 — the commit-level self-audit, and a corrected count).**
+
+- **The campaign's own commit set, audited**: of the **72 branch commits** in the window since
+  2026-12-07 16:40, **30 touch this campaign's files directly** (the split commits touch their targets,
+  not the plan, so the marker-based count undercounts — the true campaign total is ~50, the remainder
+  being other lanes' work in the same shared checkout). Every one uses a conventional subject
+  (28 `docs`, 1 `feat`, 1 `chore` across the marker set; the split commits are `docs(plans)`,
+  `docs(records)`, `fix(scripts)`, `feat(scripts)`, `chore(scripts)`, `test(ui)`, `docs(readme)`,
+  `docs(arch)`, `docs:` — all legal types per AGENTS.md §7.2).
+- **A corrected claim from earlier rounds**: the per-round "N commits today" figures were
+  `git log --since | wc -l` — the **branch** count, which includes other lanes' commits on this shared
+  checkout. They were never the campaign's own count. The honest numbers: **~50 campaign commits**,
+  99 distinct files, of which the only ones outside the expected prefixes (docs/, scripts/, the root
+  entry docs, ui tests, .agents/) are the **16 files of the documented P2 repoint set** — Rust and
+  topology comments, `dev-ci.yml`, `todo.md`, a website page — all cited a moved plan path and were
+  repointed in `ded55d5a3`. No collateral, no out-of-scope edit.
+- **No rework beyond the expected**: the plan file carries 25 commits (the §8 log appends), the budget
+  checker 5 (its evolution: B1/B3, the audit-footer handoff, the deleted-tracked skip, the sources
+  mode), the splitter 3 (the footer patch, the dynamic date, the append-protocol fix); three moved
+  plan files show 3 touches each (move + citation repoints). Nothing was amended, reverted, or
+  re-branched — `git status` clean throughout, nothing staged at any commit.
+- **The standard**: an audit campaign's own diff is evidence like any other, and it gets audited. The
+  result stands: the file set, the subject forms, and the rework pattern are all what the log says
+  they are — and where the narration overstated (the commit counts), the correction is recorded here
+  rather than left for a reader to discover.
