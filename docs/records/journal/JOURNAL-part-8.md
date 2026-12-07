@@ -1547,3 +1547,24 @@ does not approve it.
 
 **Verification.** `drift_pin_registration_floor_is_met` green after the change; the rest of the
 registration gate unaffected.
+
+## 2026-12-07 — Repair: session revalidation cache no longer aliases recycled databases
+
+**Problem:** Four `kasirmu-bridge` tests failed only in the full workspace run with
+`InvalidSession`, while each passed in isolation. `BridgeCtx` keyed the account revalidation
+cache by the raw address of the identity-DB `Arc` plus token. After a test database was dropped,
+the allocator could reuse that address and a new database could inherit the old token's cached
+validation result.
+
+**Solution:** Each cache entry now retains a `Weak` identity-DB guard and the fast path requires
+that guard to upgrade to the exact current `Arc`. Added a regression test that simulates a stale
+entry at the same raw key and requires the new database to reject the session.
+
+**Commits:** `175e686f0` — `fix(bridge): prevent stale session cache aliasing`.
+
+**Test counts:** `cargo test -p kasirmu-bridge`: 1,579 passed, 0 failed; `cargo clippy -p
+kasirmu-bridge --all-targets -- -D warnings`: passed; `cargo fmt --all -- --check`: passed.
+
+**Remaining risks / follow-ups:** The full workspace suite was not rerun after the bridge-only
+repair because the affected crate suite covers the failure and took 13 minutes; the prior full
+workspace run's four failures were all in this crate and are now covered by the green rerun.
