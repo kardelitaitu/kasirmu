@@ -1101,3 +1101,5 @@ dead-refs 0 under py3.9 · budget FAIL on the same 2 blocked files. No gate open
 **2026-12-08 (goal round 39 — standing watch, null).** All gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked); only this campaign's commits in the window; no gate opened.
 
 **2026-12-08 (goal round 40 — standing watch, null).** All gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
+
+**2026-12-08 (goal round 41 — standing watch, null).** All gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked); only this campaign's commits in the window; no gate opened.
