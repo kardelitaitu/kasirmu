@@ -9,7 +9,7 @@ must never be swept into my commits - audit every commit with `git show --name-o
 
 ---
 
-**Index — this file was split into 4 parts on 2026-12-07**
+**Index — this file was split into 4 parts on 2026-12-08**
 (docs/plans/_active/plan-docs-system-and-budget.md, P1/I7). Bodies are verbatim and order-preserving;
 external `file:line` citations resolve through this map (original line → part, offset
 into the part = original line − part's first original line + 1).
@@ -22,3 +22,9 @@ into the part = original line − part's first original line + 1).
 | [part-4](./manager-journal-pos-screen-refactor-23-part-4.md) | 5129–6494 | 131 |
 
 Preamble (original lines 1–8) is kept in this index above.
+
+**If this campaign resumes, append new entries to the LAST part** (part-4 today), preserving the
+order; when that part would cross 2,000 lines, create part-5 and add its row above — the same
+mechanism the engineering journal's index uses. The two external line citations this file carried
+(`screenExtraction.test.ts` at original 4276 → part-3:1147, `todo-review-type.md` at original 5797 →
+part-4:669) were repointed in the same commit (`34067d393`) and land on the cited content.

@@ -80,7 +80,7 @@ def main():
         # index: original preamble verbatim (bytes preserved) + line map
         preamble = "\n".join(lines[:preamble_len]) + "\n"
         table = ["", "---", "",
-                 f"**Index — this file was split into {len(parts)} parts on 2026-12-07**",
+                 f"**Index — this file was split into {len(parts)} parts on {date.today().strftime('%Y-%m-%d')}**",
                  "(docs/plans/_active/plan-docs-system-and-budget.md, P1/I7). Bodies are verbatim and order-preserving;",
                  "external `file:line` citations resolve through this map (original line → part, offset",
                  "into the part = original line − part's first original line + 1).", "",
