@@ -1055,3 +1055,13 @@ opened; nothing new to report, which is the expected state, not a finding.**
 - **Watch result, for the record**: all core gates hold (dead-refs 0 under BOTH pythons now · cite-lines
   0 · budget the same 2 blocked files · root-policy the same 2 strays · near-cap 5/13), and the
   handoff targets moved: the font-claims and skills surfaces were the ones acted on.
+
+**2026-12-08 (goal round 32 — standing watch; null).**
+
+Watch: dead-refs 0 (py3.9, holding the round-31 fix) · cite-lines 0 · orphans 0 · docs-budget FAIL on
+the same 2 blocked files · root-policy the same 2 strays · near-cap steady at 5/13 across rounds
+28–32. Branch commits in the window: **1, this campaign's own**. The one handoff target with a fresh
+timestamp (`check-font-claims.mjs` at 02:07) was identified precisely: it is **this campaign's own**
+notes.md-rename repoint (`09183b2f8`), not lane action — the same class of misreading round 21
+corrected for the journal, caught here before it could enter the record. No gate has opened; nothing
+new to report, which is the expected state.
