@@ -11,9 +11,13 @@ lifecycle rule below is enforced by tooling, not by convention anyone can see.
 
 | Folder | Meaning | Files |
 |---|---|---|
-| [`_active/`](./_active/) | Being worked right now | 14 |
-| [`_backlog/`](./_backlog/) | Recognised, not started | 2 |
-| [`_done/`](./_done/) | Finished; acceptance command passed | 16 |
+| [`_active/`](./_active/) | Being worked right now | 18 |
+| [`_backlog/`](./_backlog/) | Recognised, not started | 7 |
+| [`_done/`](./_done/) | Finished; acceptance command passed | 60 |
+
+*(Counts re-derived 2026-12-07 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — the
+hand-written numbers this table carried before were stale, which is the drift the table exists to
+prevent. Re-derive rather than restating them.)*
 
 **A plan moves `_active` → `_done`, never `_active` → `_backlog`.** `_backlog` is for work that
 has never started; `_done` is for work that finished.
@@ -44,12 +48,18 @@ Two consequences worth knowing:
 
 ## Where live plans live
 
-**Live plans sit at the repo root**, not in this folder — `todo-*.md` and `plan-*.md` at the
-repository root, per AGENTS.md §7.4 (*"Renames happen in place at the repo root"*). Completed ones are
-collected here, which is why `_done/` holds `done-*` files that were once root-level.
+**Q1 is answered (owner ruling 2026-12-07): live plans live HERE, in `_active/`.** The 39 root-level
+plan docs — every token-bearing `todo-`/`plan-`/`done-` file plus the manager review set — moved
+into `_active/` and `_done/` with their tokens intact (`81b39e07d`, `1683395f3`; plan and
+rationale in `_active/plan-docs-system-and-budget.md`, P2). Root regrowth is now *gated*:
+`scripts/verify-root-policy.py`'s allowlist had the moved names **removed** on purpose, so a plan
+file dropped back at the root fails the gate instead of joining the pile.
 
-That split is currently unresolved and tracked in `todo-docs-restructure.md` §10 Q1: whether live
-plans should move to `_active/` too. Until it is answered, **a root `todo-*.md` is correct**.
+The earlier state — live plans at the root, only completed ones collected here — is kept as the dated
+record it was: AGENTS.md §7.4 still says *"renames happen in place at the repo root"*, and that
+sentence is now stale in that one respect. The AGENTS.md owner (docs-auditor lane) owns the fix; this
+page does not rewrite another lane's contract file. `todo.md`, the owner's working todo, stays at the
+root deliberately (allowlisted 2026-11-09).
 
 ## Related
 
