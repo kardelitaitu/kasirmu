@@ -635,3 +635,28 @@ repaired).**
   because the rule keys on a closure date they do not have — recorded as the finding it is: the
   retention rule only retires stamped evidence, so a stamping policy is the missing instrument.
 
+**2026-12-08 (goal round 13 — prototypes audited; a NEW irreconcilable figure found in the repo's
+headline stats).**
+
+- **No other lane has touched this plan's files** (all commits on them since 01:00 are ours), and the
+  three deferred files' recency is unchanged — the deferral reasons stand without re-measuring them
+  again.
+- **The prototypes surface is audited and clean**: `scripts/check-orphan-prototype-files.py` — green
+  under `python3.12` (*"0 orphan(s) among 10 deployed file(s)"*, self-test OK). It would have been
+  recorded as host-blocked had the py3.9 lesson not been learned in round 8: the same
+  `ignore_cleanup_errors` family. The surface itself is 10 files / ~7k lines (the KDS PWA prototype
+  and `design-language.html`) — the repo's ~103k "HTML lines" headline does not come from here.
+- **NEW FINDING — the headline stats artifact cannot be reconciled against the tree.**
+  `stats.json` (the generator output README.md's per-language table quotes) carries
+  `html: {files: 1213, lines: 102691}`. The tree holds **6 tracked HTML files / 5,441 lines**, and
+  `git log --diff-filter=D --since=2026-10-19 -- '*.html'` shows **zero deletions** since the row was
+  written — so the row did not go stale by deletion; it counted something the tracked tree has never
+  held (gitignored build output is the likely candidate; the generator's docstring says it excludes
+  generated trees, so either the exclusion list or the run differed). **The generator
+  (`scripts/stats.ps1`, PowerShell) cannot run on this host — no `pwsh`** — so the reconciliation
+  needs the stats' owner on a Windows box or a pwsh-equipped one. Recorded as a finding for that
+  lane with the exact evidence; not repaired here, because re-deriving a headline number without
+  being able to run its generator would be the exact sin this plan exists to catch.
+- **HTML distribution, measured for the record**: prototypes 2 files / 4.9k lines · website 21 / 7.0k ·
+  ui 14 / 2.3k · docs 0 (the mdBook portal is md, not html).
+
