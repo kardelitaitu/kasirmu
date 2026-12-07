@@ -1093,3 +1093,5 @@ the same 2 blocked files · root-policy the same 2 strays. No gate opened; nothi
 
 **2026-12-08 (goal round 36 — standing watch, null).** Both window commits are this campaign's own ·
 dead-refs 0 under py3.9 · budget FAIL on the same 2 blocked files. No gate opened; nothing new.
+
+**2026-12-08 (goal round 37 — standing watch, null).** All gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
