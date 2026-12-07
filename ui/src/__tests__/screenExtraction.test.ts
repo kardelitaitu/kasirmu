@@ -3346,7 +3346,7 @@ const EXTERNAL_CLASS_LEDGER: { entry: string; value: string; reason: string }[] 
 //     Registering one of these would buy a green over markup no user can reach.
 //
 // This split is not new here — it is recorded in
-// .agents/planning/manager-journal-pos-screen-refactor-23.md:4276 ("THE NINE
+// .agents/planning/manager-journal-pos-screen-refactor-23-part-3.md:1147 ("THE NINE
 // NO-MOUNT SHEETS ... Possible dead CSS, not a missing registration") and :4425
 // ("roughly 20 of the 28 leave by registration, and the other 8 leave only by
 // deletion or by deciding a never-rendered component should mount"), where a prior
