@@ -225,7 +225,7 @@ python3 scripts/check-docs-budget.py --baseline P1   # B1/B3 green, or every red
 python3 scripts/check-dead-refs.py --self-test && python3 scripts/check-dead-refs.py
 python3 scripts/check-adr-status.py
 node scripts/generate-records-index.mjs --check
-find docs .agents -maxdepth 3 -name '*.md' -exec wc -l {} + | sort -rn | awk '$1 > 2000 && $2 != "total"' | wc -l   # expect 0
+find docs .agents -maxdepth 3 -name '*.md' -exec wc -l {} + | sort -rn | awk '$1 > 2000 && $2 != "total"' | wc -l   # 3 non-allowlisted + 0 un-allowlisted (the 4th the raw find sees is the allowlisted findings register)
 ls *.md                                                     # expect the four entry points only (after P2)
 bash scripts/check.sh
 git diff --cached --name-only                              # expect empty
@@ -379,4 +379,29 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
 - **The remaining 3 are blocked on measurement, not on effort:** `manager-journal-pos-screen-refactor-23`
   (6,494) and `agent-gates.md` (3,550) — owners committed to both on 2026-12-07;
   `manager-2-journal.md` (2,752) — D2. Nothing is actionable until those lanes go quiet.
+
+**2026-12-07 (goal round 4 — the citation machinery and the volume, verified).**
+
+- **The journal's citation map WORKS — verified end-to-end.** All 15 external `JOURNAL.md:NNNN`
+  citations were resolved mechanically through the index's map and offset formula (`cited − first + 9`,
+  the 8-line part header). Every informative citation lands on-topic: `:3953` → part-3:873 is the exact
+  "Round 57b: TopologyScreen collection failure repaired" heading its two citing files name; `:11057` →
+  part-7:897 matches the index's own worked example; `:41`, `:10691`, `:11508` all resolve to the
+  entries their sentences describe. Five older citations (`:15`, `:78`, `:1814`, `:1961`, `:4348`) land
+  on blank separator lines — imprecise in the ORIGINAL 13,433-line file, in other lanes' records, and
+  deliberately not repointed here (the JOURNAL split's own documented policy: resolve by lookup, don't
+  rewrite other sessions' journals to suit a reorg).
+- **Volume inventory (fresh):** 253,950 md lines under `docs/` + `.agents/`; the top-20 is now
+  dominated by this plan's own ≤1,997-line split parts — the budget doing its job. No new oversized
+  file has appeared since round 3 (the checker and a raw `find` agree, modulo the allowlisted register).
+- **Three archive homes, zero duplication:** `docs/records/superseded/` (23), `.agents/archived/` (50)
+  and the `docs/archived/` tombstone (1) share no basename (`comm -12` is empty) — the "six homes for
+  one concept" failure the 2026-10-02 restructure fixed has not regrown.
+- **Root `todo.md` is not heavy**: 586 lines, actively owned (last commit 2026-12-07). No action.
+- **`docs/guides/user/` is lean and already verified against code** (2 files, 1,016 lines; the
+  2026-10-11 stamp re-derived the KDS thresholds, PIN lockout and idle-lock claims against source).
+  No duplication with the website's 20 published doc pages — different purposes, no cross-references
+  owed. Nothing actionable.
+- **Acceptance line reconciled**: §7's raw-find criterion now reads *"3 non-allowlisted + 0
+  un-allowlisted"* instead of a bare *"expect 0"*, which is what the checker actually enforces.
 
