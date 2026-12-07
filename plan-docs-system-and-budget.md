@@ -51,6 +51,7 @@ Three defects, in descending order of cost. All three regrow unless a checker wa
 | `done-todo-tablet-provisioned-workspaces-invisible-to-picker.md` (root) | **2,687** | in-flight | split — P1, then move in P2 |
 | `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md` | **2,221** | record | archive rename — P3 |
 | `docs/plans/_done/done-todo-codebase-reliability.md` | **2,018** | in-flight | split — P1 |
+| `docs/records/audits/setup/setup-state-of-the-art.md` | **2,187** | record | split — P1 *(added 2026-12-07: the budget checker's first run found this row the plan's hand count missed)* |
 
 The journal is already compliant (8 parts, max 1,996 lines each + a 55-line index) — that split is the
 proof this approach works in this repo, and its line-map mechanism is adopted wholesale here (I7).
@@ -111,6 +112,8 @@ this file** — the last reorg died of six homes for one concept.
 
 - [ ] **I1** Every move is a 100% rename; no file's bytes change during any move phase.
 - [ ] **I2** `check-dead-refs.py` exits 0 **and its `--self-test` passes BEFORE the 0 is believed**.
+      *(2026-12-07: cannot run on this host — Python 3.9 lacks `tomllib`. §8 records the gap; do not
+      read the other four checkers' green as a substitute.)*
 - [ ] **I3** `node scripts/generate-records-index.mjs --check` exits 0.
 - [ ] **I4** Nothing is ever left staged (`git diff --cached --name-only` empty after each commit).
 - [ ] **I5** `bash scripts/check.sh` passes on the final commit of each phase.
@@ -155,7 +158,7 @@ Per-file: read whole → plan cut points at `##` boundaries (I7) → split → l
 
 | Target | Cut rule |
 |---|---|
-| `audit-open-findings.md` (12,920) | index + open findings by domain; already-closed half stays until P3 sweeps it — see §6.1 |
+| `audit-open-findings.md` (12,920) | sector split: index + live sectors; fully-closed sectors to dated archive — **DEFERRED, see log** |
 | `todo-optimize-crates.md` (9,289) | by crate/topic, index keeps every `##` heading with its part map |
 | `crate-review-ledger-24-09-26.md` (7,149) | by crate, one file per reviewed crate + index |
 | `done-todo-restaurant-pos-reliability.md` (5,957) | by phase, order preserved |
@@ -231,5 +234,33 @@ git diff --cached --name-only                              # expect empty
 
 ## 8. Phase-1 execution log (appended as batches land)
 
-*(none yet)*
+**2026-12-07 — P1 executed, 7 of 7 hand-listed files split; budget 14 → 7 oversized.**
+
+Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2` tools ·
+`fcda27def` todo-optimize-crates (6 parts + index) · `ffce270c5` crate-review-ledger (4) ·
+`f3629b90a` restaurant-pos-reliability (4) · `726444fc3` 0.0.36-backlog (4) ·
+`45689c3f5` tablet-provisioned-workspaces (2) · `e8aacc7cc` codebase-reliability (1) ·
+`c42436296` setup-state-of-the-art (2, + regenerated records index).
+
+- **Conservation verified per file**: every part body concatenates byte-identical to the HEAD body
+  (cmp after `git show HEAD:<file> | tail -n +<preamble+1>`); preamble bytes preserved in each index.
+- **Checker results** (docs-auditor scripts): `check-cite-lines` 227 graded / **0 drift** ·
+  `check-audit-stamps` exit 0 · `check-orphans` exit 0 · `check-adr-status` 0 findings ·
+  `generate-records-index.mjs --check` exit 0 (regenerated; 556 records).
+- **Two reds the splits caused, both fixed in-batch**: one citation drifted
+  (`ci-pipeline.md:7` → `0.0.36-backlog.md:3690`, inside a *superseded* stamp — annotated
+  `dead-ref: ok:` with the part-3:1362 resolution, per the file's own convention of leaving
+  historical pointers unrewritten); two `records/audits/` files lacked the required audit footer
+  (splitter now auto-footers audit-record parts — `scripts/docs-split.py` patched).
+- **ENVIRONMENT BLOCKER (recorded, not worked around)**: `check-dead-refs.py` needs Python ≥3.11
+  (`tomllib`); this host has only 3.9, so the checker cannot run here and I2's re-reference check is
+  **unverified for this batch**. The path/index edits were limited to the two cases above, and
+  `check-orphans` + `check-cite-lines` (which do run) found nothing else, but the honest status is
+  *unverified*, not *verified*. Fix belongs with whoever owns the Python toolchain.
+- **`audit-open-findings.md` DEFERRED with reason**: it is the load-bearing open-findings register,
+  append-mostly by design, last touched 2026-11-14 by another lane's round commits. A mechanical split
+  would change how the next round appends. Revisit with a disposition that keeps appends working
+  (index + named live part, closed sectors swept to dated archive) once its lane confirms.
+- **P0 wiring not done**: `check-docs-budget.py` runs standalone (red baseline = the 7 deferred
+  files); the `scripts/check.sh` / CI call sites await the checks' owner (§5 P0).
 
