@@ -696,7 +696,7 @@ reproduce; each correction is inline, in the bullet that carries it.
   hits, three of them its own header and one a work-order's past tense; flaky-quarantine → 10 hits
   including two retired `.bak` workflows, a `CONTRIBUTING.md:283` instruction to run it by hand, and
   one live caller that is `scripts/diagnose-pr.py:31` — a diagnostic, not a gate; the docker-all
-  family → `verify-docker-all.sh` from `scripts/diagnose-pr.py:44` and two `docs/plans/_active/notes.md`
+  family → `verify-docker-all.sh` from `scripts/diagnose-pr.py:44` and two `docs/plans/_active/todo-audit-and-analytics-deferred-index.md`
   lines, its two children only from `verify-docker-all.sh:57` and `:45` plus a `.bak` workflow each.
   Note one of the seven is already documented as unwired — `docs/operations/ci-pipeline.md:68` records
   `flaky-quarantine` as "❌ Runs nowhere" — so the hazard is not that nobody wrote it down, it is that

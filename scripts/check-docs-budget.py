@@ -38,6 +38,11 @@ def main():
             n = len(p.read_text(encoding="utf-8").splitlines())
         except UnicodeDecodeError:
             continue
+        except FileNotFoundError:
+            # A tracked file deleted in the working tree but not yet committed (a rename
+            # mid-flight, this repo's shared-index state). git ls-files still names it;
+            # reading it would crash the whole scan on a transient condition.
+            continue
         if n > CAP and str(p) not in ALLOWLIST:
             oversized.append((n, str(p)))
     stale = []

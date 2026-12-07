@@ -15,7 +15,7 @@ acceptance gate is blocked by files that are not documentation.**
 
 **The three open items, all blocked with measured reasons — none is a documentation defect:**
 
-1. **`docs/plans/_active/notes.md` rename** — blocked by **coordination**. Another session has
+1. **`docs/plans/_active/todo-audit-and-analytics-deferred-index.md` rename** — blocked by **coordination**. Another session has
    committed to this file and its directory **three times today** (`2c54d9774` touches it). The
    rename itself is cheap — zero files reference it by name. §4 A2.
 2. **`records/campaigns/manager-2-journal.md` split** — blocked by **judgement**: ownership
@@ -62,7 +62,7 @@ This opened as **four** files; the work has since cleared two of them, so the me
 | `docs/records/journal/JOURNAL.md` | 6 KB | **55** | no | was 1,338 KB / 13,433 lines — **split** (§4 A1); what remains is the index |
 | `docs/records/campaigns/manager-2-journal.md` | 690 KB | 2,752 | **yes** | ⏸ deferred with measured reasons (§4 A1) |
 | `docs/plans/_backlog/0.0.36-backlog.md` | 294 KB | **4,560** | **yes** | open — never in any batch (§4 A2 covers `notes.md` only) |
-| `docs/plans/_active/notes.md` | 343 KB | 1,821 | **no** | open, but **not an E4 violation** — the problem is its name and stale H1, not its length (§4 A2) |
+| `docs/plans/_active/todo-audit-and-analytics-deferred-index.md` | 343 KB | 1,821 | **no** | open, but **not an E4 violation** — the problem is its name and stale H1, not its length (§4 A2) |
 
 > **Both counts here were wrong when first written**, in opposite directions. `notes.md` was
 > listed as an E4 violation on its 343 KB size without anyone counting its lines — it is under
@@ -176,7 +176,7 @@ Independent of the reorg. Four small commits, all reversible, none needing the �
   governs: it and `manager-2-journal-posscreen.md` move to `records/campaigns/` **together in Phase B,
   and never in the same batch as each other.**
 
-### A2 — Resolve `docs/plans/_active/notes.md` · **BLOCKED — and the reason is sharper than it looked**
+### A2 — Resolve `docs/plans/_active/todo-audit-and-analytics-deferred-index.md` · **BLOCKED — and the reason is sharper than it looked**
 
 > **Re-checked 2026-10-02, after two prior rounds deferred this as *"§7.4 puts plan filenames in ask
 > first."* That is the general rule and it is true, but it is not the decisive fact.** The file is
@@ -1097,7 +1097,7 @@ literal `grep` for the name only proves the *name* is absent, not the file.
 **Two live prose claims fixed** (`6d9cca67a`):
 
 - `scripts/check-font-claims.mjs` credits its claims to `docs/plans/notes.md`; the file is now
-  `docs/plans/_active/notes.md`.
+  `docs/plans/_active/todo-audit-and-analytics-deferred-index.md`.
 - `scripts/check-testid.mjs` says it implements `docs/plans/todo-testid-checker-spec.md`; the
   file is now `docs/plans/_done/done-testid-checker-spec.md` — **renamed without the `todo-`
   token**, because §7.4 earns `done-` by running the acceptance command. Worth knowing before

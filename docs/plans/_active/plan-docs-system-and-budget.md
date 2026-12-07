@@ -345,7 +345,7 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
   defect; the claim holds. Recorded because the cheap assumption was wrong.
 - **notes.md rename re-DEFERRED with a NEW measured reason.** The prior plan scoped it when *zero* files
   referenced notes.md; today **37 do**, and several cite `docs/plans/notes.md` — a path that has never
-  existed (the file is `docs/plans/_active/notes.md`). Those dead citations sit mostly in frozen commit
+  existed (the file is `docs/plans/_active/todo-audit-and-analytics-deferred-index.md`). Those dead citations sit mostly in frozen commit
   ledgers and in two manager journals **touched by their owners on 2026-12-07** — repointing them would
   edit actively-edited lanes' files or falsify commit history. The rename's cost changed, so the blocker
   changed with it. Not done, and the reason is now the reference set rather than coordination.

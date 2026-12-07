@@ -18,7 +18,7 @@ disposition of R10's other three invariants (one convention, two struck).
 ## Context
 
 **1. R10 made the four Item-7 invariants a graded contract.** The ruling
-(`docs/plans/_active/notes.md:1558`) is: "The four Item-7 invariants become a graded contract, and their
+(`docs/plans/_active/todo-audit-and-analytics-deferred-index.md:1558`) is: "The four Item-7 invariants become a graded contract, and their
 home is `scripts/verify-architecture-boundaries.py`'s RULES dict." The four are: DTOs carry data never
 presentation; every business rule sits at a choke point; **events cross the seam through `EventSink`**; a new
 shell needs only a `BridgeCtx`, a command registration and a locale reader. R10 asks for the shape *"a rule
@@ -169,7 +169,7 @@ checkout cannot link Rust), and the runtime behaviour of the seam.
 - `crates/kasirmu-bridge/src/ctx.rs` — `trait EventSink` (:57), `BridgeCtx::emitter` (:96)
 - `apps/desktop-tauri/src/commands/authz.rs` — `struct TauriEventSink` (:31)
 - `platform/startup/src/event_handlers.rs` — `set_settings_emit_fn` (:577)
-- `docs/plans/_active/notes.md:1558` — the R10 ruling; `:1560-1565` — the census addendum
+- `docs/plans/_active/todo-audit-and-analytics-deferred-index.md:1558` — the R10 ruling; `:1560-1565` — the census addendum
   (the disposition D6 re-measures), `:1573` — the ten-item disposal table
 - ADR-61 — the tier/named-rule precedent; ADR-62 — the module seam taxonomy; ADR #49 / #53 — the headless
   bridge and the UI-vocabulary rule this one sits beside

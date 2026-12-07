@@ -10,7 +10,7 @@ status: ACCEPTED — Option 1 (Cart-Level State Persistence)
 **Status:** ACCEPTED — Option 1 (Cart-Level State Persistence)  
 **Date:** 2026-11-10 (Adopted 2026-11-13)  
 **Recorded against:** branch `0.0.41`  
-**Related:** ADR-63 (event sink seam), `docs/plans/_active/notes.md` (coursing gap finding), `crates/kasirmu-bridge/src/pos/cart.rs`, `ui/src/features/sales/usePosState.ts`.  
+**Related:** ADR-63 (event sink seam), `docs/plans/_active/todo-audit-and-analytics-deferred-index.md` (coursing gap finding), `crates/kasirmu-bridge/src/pos/cart.rs`, `ui/src/features/sales/usePosState.ts`.  
 **Tags:** pos, kitchen, kds, coursing, events  
 
 ---
