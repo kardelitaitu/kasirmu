@@ -500,7 +500,15 @@ if should_run paths; then
           #
           # `\y` (awk word boundary) rather than a `[^a-zA-Z]|$` alternation: the
           # trailing `$` anchor is fragile across the shell/awk quoting layers.
-          deadmark = "\\y(old|gone|untracked|dead|superseded|deprecated|removed|note)\\y"
+          # PORTABLE BOUNDARIES, not `\y`. `\y` is a GNU-awk operator: BSD awk (the
+          # /usr/bin/awk on macOS) reads it as a literal `y`, so the marker never
+          # matched and this whole exemption silently stopped firing on the macOS
+          # dev host -- measured 2026-12-07, where the guard suite failed 9 of its
+          # 40 cases (all in this rule) while the same tests pass on CI gawk. An
+          # explicit non-word class is understood by BSD awk, mawk and gawk alike.
+          # (No apostrophes in this block: it lives inside the single-quoted awk
+          # program, and one would end it -- measured on the first attempt.)
+          deadmark = "(^|[^A-Za-z0-9_])(old|gone|untracked|dead|superseded|deprecated|removed|note)([^A-Za-z0-9_]|$)"
           if (before ~ deadmark || after ~ deadmark || before ~ /not build/ || after ~ /not build/) continue
           print NR "\t" tok
         }
@@ -857,7 +865,7 @@ if should_run version-lock; then
           [ "$claimed" = "$locked" ] && continue
           FINDINGS[version-lock]+="${skill}: claims version ${claimed}, workspace is locked at ${locked}"$'\n'
         done < <(strip_skill_comments "$skill" \
-          | grep -inE 'version (is )?locked|locked at|version[[:space:]]*=|as of 0\.0\.|workspace version' 2>/dev/null \
+          | grep -inE 'version (is )?locked|locked at|(^|[^[:alnum:]_-])version[[:space:]]*=|as of 0\.0\.|workspace version' 2>/dev/null \
           | grep -oE '0\.0\.[0-9]+' | sort -u)
       done < <(find "$DRIFT_ROOT/.agents/skills" -name SKILL.md 2>/dev/null)
     fi
