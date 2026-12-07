@@ -1,4 +1,4 @@
-# plan-docs-system-and-budget.md — make docs/ a system, not a pile
+# docs/plans/_active/plan-docs-system-and-budget.md — make docs/ a system, not a pile
 
 **Token:** `plan-` — `done-` is earned only when this file's acceptance command (§7) is RUN **and PASSED**
 (AGENTS.md §7.4). Nothing here is done yet at the time of writing.
@@ -9,7 +9,7 @@ phases 2–5 await phase-1 verification. All measurements re-derived 2026-12-07 
 | Owner decision (2026-12-07) | Ruling |
 |---|---|
 | Root plan sprawl | Move the 27 root plan/todo/done/manager files into `docs/plans/_active|_backlog|_done`, tokens intact |
-| This plan's filename | `plan-docs-system-and-budget.md` |
+| This plan's filename | `docs/plans/_active/plan-docs-system-and-budget.md` |
 | Execution | Phase 1 (oversized-file splits) starts immediately; the rest after verification |
 
 ---
@@ -18,7 +18,7 @@ phases 2–5 await phase-1 verification. All measurements re-derived 2026-12-07 
 
 | | |
 |---|---|
-| **Goal** | Make "can I act on this?" answerable from the path — **and keep it answered**. The last plan (`todo-docs-restructure.md`, done 2026-10-02) fixed the *layout*; this one fixes the *weight and the regrowth*. |
+| **Goal** | Make "can I act on this?" answerable from the path — **and keep it answered**. The last plan (`docs/plans/_active/todo-docs-restructure.md`, done 2026-10-02) fixed the *layout*; this one fixes the *weight and the regrowth*. |
 | **Not the goal** | A prettier tree. Topic reorganisation was rejected there and stays rejected (§10 of that plan). |
 | **Measured now** | docs/ **799 files / ~164k lines** · .agents/ **110 files / ~51k lines** · root **35 md / ~34k lines**, of which **27 are token files** · **10+ files over the 2,000-line E4 cap**, worst **12,920** |
 | **Batches** | 6 phases (P0–P5), each independently committable and revertible |
@@ -40,15 +40,15 @@ Three defects, in descending order of cost. All three regrow unless a checker wa
 | File | Lines | Class | Disposition (§5) |
 |---|---:|---|---|
 | `docs/records/findings/audit-open-findings.md` | **12,920** | record | **swept — DONE** (`726fb948f`): stream to 6 parts, register now 2,103, allowlisted |
-| `todo-optimize-crates.md` (root) | **9,289** | in-flight | split — P1, then move in P2 |
+| `docs/plans/_active/todo-optimize-crates.md` (root) | **9,289** | in-flight | split — P1, then move in P2 |
 | `.agents/reviews/crate-review-ledger-24-09-26.md` | **7,149** | record | split by crate — P1 |
 | `.agents/planning/manager-journal-pos-screen-refactor-23.md` | **6,494** | record | DEFER — §6.1 (other sessions' journal) |
-| `done-todo-restaurant-pos-reliability.md` (root) | **5,957** | in-flight | split by phase — P1, then move in P2 |
+| `docs/plans/_done/done-todo-restaurant-pos-reliability.md` (root) | **5,957** | in-flight | split by phase — P1, then move in P2 |
 | `docs/plans/_backlog/0.0.36-backlog.md` | **4,572** | in-flight | split by theme — P1 |
 | `.agents/archived/done-todo-global-saas-1.md` | **3,845** | record | archive rename — P3, not split |
 | `docs/operations/agent-gates.md` | **3,550** | claim | DEFER — §6.1 (AGENTS.md cites it) |
 | `docs/records/campaigns/manager-2-journal.md` | **2,752** | record | DEFER — prior plan's deferral still stands (D2) |
-| `done-todo-tablet-provisioned-workspaces-invisible-to-picker.md` (root) | **2,687** | in-flight | split — P1, then move in P2 |
+| `docs/plans/_done/done-todo-tablet-provisioned-workspaces-invisible-to-picker.md` (root) | **2,687** | in-flight | split — P1, then move in P2 |
 | `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md` | **2,221** | record | archive rename — P3 |
 | `docs/plans/_done/done-todo-codebase-reliability.md` | **2,018** | in-flight | split — P1 |
 | `docs/records/audits/setup/setup-state-of-the-art.md` | **2,187** | record | split — P1 *(added 2026-12-07: the budget checker's first run found this row the plan's hand count missed)* |
@@ -159,9 +159,9 @@ Per-file: read whole → plan cut points at `##` boundaries (I7) → split → l
 | Target | Cut rule |
 |---|---|
 | `audit-open-findings.md` (12,920) | sector split: index + live sectors; fully-closed sectors to dated archive — **DEFERRED, see log** |
-| `todo-optimize-crates.md` (9,289) | by crate/topic, index keeps every `##` heading with its part map |
+| `docs/plans/_active/todo-optimize-crates.md` (9,289) | by crate/topic, index keeps every `##` heading with its part map |
 | `crate-review-ledger-24-09-26.md` (7,149) | by crate, one file per reviewed crate + index |
-| `done-todo-restaurant-pos-reliability.md` (5,957) | by phase, order preserved |
+| `docs/plans/_done/done-todo-restaurant-pos-reliability.md` (5,957) | by phase, order preserved |
 | `0.0.36-backlog.md` (4,572) | by theme (R36-NN groups stay intact, never renumbered) |
 | `done-todo-tablet-provisioned-…` (2,687) | by section, index |
 | `done-todo-codebase-reliability.md` (2,018) | by section, index |
@@ -285,4 +285,29 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
   `check-docs-budget` red on exactly the six deferred files.
 - **P1 status: 8 of 8 targets done** (7 splits + this sweep). Remaining oversized set = the six
   deferred files, each with a recorded reason in §5; P2–P5 unchanged.
+
+**2026-12-07 (later still) — P2 executed: root disposition done (`81b39e07d` + `1683395f3`).**
+
+- **39 root plan files moved with tokens intact** — 16 to `_active/`, 23 to `_done/`, all
+  100% renames (I1). `todo.md` STAYS at the root deliberately (allowlisted 2026-11-09, still the
+  owner's working todo). `todo-pricing-model.md` **DEFERRED**: untracked, another session's
+  uncommitted plan file — §7.4 forbids moving it (the prior plan's `notes.md` rule).
+- **References: 87 files / 234 lines re-pointed.** Bare root-relative literals (the repo's dominant
+  citation style — Rust comments, scripts, CI, docs, `.agents/` journals) plus genuine `../`
+  tokens; markdown link LABELS left intact so display text still names the file. Verified:
+  `check-cite-lines` **226 graded / 0 drift**.
+- **Two UI guards broke on the P1 split, not the move**: `planStatusAccuracy` and
+  `evidenceAnchorResolves` extract the restaurant plan's body, which the split moved into parts.
+  Fixed by reading the LOGICAL document (index + parts, order-preserving) — the line-map mechanism
+  in test form. 19/19 tests pass across the five affected files.
+- **Root policy after**: only `.DS_Store` (machine junk, gitignored) and the deferred
+  `todo-pricing-model.md` — neither is this plan's. The allowlist had the 26 root-plan names
+  **removed on purpose**, so a plan file dropped back at the root now fails the gate (B2's teeth).
+- **Residual environment gaps recorded, not hidden**: `verify-root-policy.py --self-test` fails on
+  Python 3.9 (`tempfile.TemporaryDirectory(ignore_cleanup_errors=…)` needs 3.10+) — same gap class
+  as `check-dead-refs.py`/`tomllib`; pre-existing, not caused by the allowlist edit.
+- `docs/plans/README.md`: counts re-derived (18/7/60, replacing stale hand-written numbers) and its
+  open Q1 — *"should live plans move to `_active/`?"* — closed with the owner's ruling. AGENTS.md
+  §7.4's *"renames happen in place at the repo root"* is now stale in that one respect: flagged for
+  the docs-auditor lane, NOT edited by this plan (another lane's contract file).
 
