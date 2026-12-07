@@ -69,7 +69,7 @@ async fn staff_role_cannot_view_analytics() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = get_staff_analytics_scoped(
@@ -94,7 +94,7 @@ async fn owner_views_staff_analytics_with_display_names() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let rows = get_staff_analytics_scoped(
@@ -118,7 +118,7 @@ async fn analytics_rejects_invalid_session() {
     let state = AppState::for_test();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = get_staff_analytics_scoped(

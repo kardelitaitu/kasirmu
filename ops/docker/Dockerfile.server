@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # ── kasir.mu Cloud Server ──────────────────────────────────────────────
 #
 # Multi-stage Dockerfile that builds the headless cloud-sync binary
@@ -178,8 +179,13 @@ COPY platform/ platform/
 COPY modules/ modules/
 COPY apps/ apps/
 
-# Build for real.
-RUN cargo build --package kasirmu-cloud --release
+# Build for real (BuildKit cache mounts reuse registry + target artifacts across
+# OrbStack / Docker rebuilds instead of recompiling all 881 crates from scratch).
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/build/target,sharing=locked \
+    cargo build --package kasirmu-cloud --release \
+    && cp /build/target/release/kasirmu-cloud /usr/local/bin/kasirmu-cloud
 
 # ── Stage 2: Runtime ────────────────────────────────────────────────
 # debian:bookworm-slim tag — multi-arch index digest. The "refreshed 2026-09-17"
@@ -215,7 +221,7 @@ RUN groupadd --system ozpos && \
 
 WORKDIR /app
 
-COPY --from=builder /build/target/release/kasirmu-cloud /app/kasirmu-cloud
+COPY --from=builder /usr/local/bin/kasirmu-cloud /app/kasirmu-cloud
 COPY scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh
 

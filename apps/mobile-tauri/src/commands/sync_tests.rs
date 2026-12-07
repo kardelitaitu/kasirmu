@@ -559,7 +559,7 @@ async fn sync_run_scoped_plan_required_keeps_store_items_pending() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Settings and the queued item go through the STORE db, which is the queue the scoped
@@ -682,7 +682,7 @@ async fn sync_run_scoped_marks_store_queue_and_leaves_global_untouched() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Configure sync + enqueue the pending item through the STORE db —
@@ -824,7 +824,7 @@ async fn sync_pull_applies_the_snapshot_to_the_store_not_the_global_db() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Configure sync through the STORE db — the same db Phase 1 reads.

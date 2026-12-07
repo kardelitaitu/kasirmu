@@ -76,7 +76,7 @@ async fn list_workspaces_rejects_forged_or_missing_ticket() {
     let (state, _dir) = picker_state();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     for ticket in [
@@ -105,7 +105,7 @@ async fn list_workspaces_rejects_expired_ticket() {
     let (state, _dir) = picker_state();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let expired = sign_ticket_for(&app.state(), "user-owner", -1);
@@ -118,7 +118,7 @@ async fn list_workspaces_rejects_unknown_user_even_with_valid_signature() {
     let (state, _dir) = picker_state();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let ghost = sign_ticket_for(&app.state(), "user-deleted", 300);
@@ -131,7 +131,7 @@ async fn list_workspaces_uses_real_role_not_claimed_role() {
     let (state, _dir) = picker_state();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let owner_ticket = sign_ticket_for(&app.state(), "user-owner", 300);
@@ -186,7 +186,7 @@ async fn scoped_assignment_filters_picker_workspace_list() {
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let ticket = sign_ticket_for(&app.state(), "user-owner", 300);
     let rows = list_workspaces(app.state(), ticket, "store-a".into())
@@ -239,7 +239,7 @@ async fn scoped_assignment_branch_dimension_denies_out_of_scope_store() {
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let ticket = sign_ticket_for(&app.state(), "user-owner", 300);
     let in_scope = list_workspaces(app.state(), ticket.clone(), "store-a".into())
@@ -265,7 +265,7 @@ async fn list_workspaces_inactive_user_is_denied() {
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let ticket = sign_ticket_for(&app.state(), "user-owner", 300);
@@ -278,7 +278,7 @@ async fn list_workspace_screens_requires_valid_ticket() {
     let (state, _dir) = picker_state();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let denied = list_workspace_screens(
@@ -301,7 +301,7 @@ async fn list_all_workspaces_scoped_rejects_invalid_session() {
     let (state, _dir) = picker_state();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = list_all_workspaces_scoped("invalid-session".into(), app.state()).await;
@@ -322,7 +322,7 @@ async fn resolve_boot_store_returns_primary_store() {
     let _ = store;
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let resolution = resolve_boot_store(app.state(), None).await.unwrap();
@@ -507,7 +507,7 @@ async fn resolve_boot_store_refuses_when_the_preflight_binding_read_errors() {
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = resolve_boot_store(app.state(), Some("tablet-1".into())).await;
@@ -531,7 +531,7 @@ async fn resolve_boot_store_unbound_terminal_still_resolves_to_primary() {
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let resolution = resolve_boot_store(app.state(), Some("tablet-9".into()))

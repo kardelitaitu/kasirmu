@@ -42,7 +42,7 @@ fn update_args(id: &str, name: &str) -> UpdateCustomerScopedArgs {
 async fn scoped_customer_command_rejects_invalid_session() {
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test())
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result =
@@ -86,7 +86,7 @@ async fn scoped_customer_command_denies_user_without_permission() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result =
@@ -130,7 +130,7 @@ async fn list_customers_scoped_denies_user_without_view_permission() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = list_customers_scoped("kitchen-token".into(), app.state()).await;
@@ -164,7 +164,7 @@ async fn scoped_customer_write_command_targets_only_the_session_store() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Create a customer ONLY in store A's database.
@@ -495,7 +495,7 @@ fn seed_customer_in_store(store_db: &rusqlite::Connection, id: &str, name: &str)
 async fn search_customers_scoped_rejects_invalid_session() {
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test())
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let result = search_customers_scoped(
         "missing-token".into(),
@@ -535,7 +535,7 @@ async fn search_customers_scoped_is_bounded_and_store_isolated() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     {
@@ -598,7 +598,7 @@ async fn get_customer_history_scoped_returns_profile_loyalty_and_sales() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Seed the store inside a scoped block so the `MutexGuard` from
@@ -663,7 +663,7 @@ async fn get_customer_history_scoped_unknown_customer_is_not_found() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = get_customer_history_scoped(
@@ -704,7 +704,7 @@ async fn delete_customer_scoped_is_blocked_by_loyalty_and_sales_references() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Seed the customer plus BOTH reference kinds in store-a.
@@ -768,7 +768,7 @@ async fn delete_customer_scoped_succeeds_without_references() {
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     {
@@ -838,7 +838,7 @@ async fn get_customer_scoped_denies_user_without_view_permission() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = get_customer_scoped("cust-1".into(), "kitchen-token".into(), app.state()).await;
@@ -906,7 +906,7 @@ async fn get_customer_scoped_denies_view_holder_out_of_scope() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = get_customer_scoped("cust-1".into(), "scoped-token".into(), app.state()).await;

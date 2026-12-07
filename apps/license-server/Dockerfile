@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Dockerfile — kasir.mu License Server (PocketBase + Custom Go Hooks)
 # ADR #9 Phase 3: Northflank deployment artifact
 #
@@ -26,9 +27,13 @@ RUN go mod download
 # Copy all source files (.dockerignore excludes test files).
 COPY . .
 
-RUN CGO_ENABLED=1 go build -o /pb/pocketbase -ldflags="-s -w" .
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=1 go build -o /pb/pocketbase -ldflags="-s -w" .
 # P8-4: Build standalone healthcheck binary (no curl dependency in runtime).
-RUN CGO_ENABLED=0 go build -o /pb/healthcheck -ldflags="-s -w" healthcheck.go
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -o /pb/healthcheck -ldflags="-s -w" healthcheck.go
 
 # ── Stage 2: Runtime ──────────────────────────────────────────────────
 # alpine:3.22 tag — multi-arch index digest (refreshed 2026-08-03). Bumped

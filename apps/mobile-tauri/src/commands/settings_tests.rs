@@ -905,7 +905,7 @@ fn pref(key: &str, value: &str) -> UserPrefEntry {
 async fn scoped_user_preferences_rejects_invalid_token() {
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test())
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let read = get_user_preferences_scoped("missing-token".into(), app.state()).await;
@@ -932,7 +932,7 @@ async fn scoped_user_preferences_roundtrip_targets_session_store_and_user() {
     seed_session(&mut state, "other-user-token", "store-a", "cashier-b");
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // The restaurant-menu hamburger configuration for cashier-a in
@@ -1795,7 +1795,7 @@ fn owner_app(state: AppState) -> tauri::App<tauri::test::MockRuntime> {
     );
     tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap()
 }
 
@@ -1945,7 +1945,7 @@ async fn set_settings_scoped_denies_a_session_without_settings_edit() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = set_settings_scoped(
@@ -2018,7 +2018,7 @@ fn one_grant_app() -> tauri::App<tauri::test::MockRuntime> {
     );
     tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap()
 }
 
@@ -2172,7 +2172,7 @@ async fn set_setting_refuses_the_hard_coded_updater_actor_and_writes_nothing() {
     let state = store_state(conn);
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = set_setting(

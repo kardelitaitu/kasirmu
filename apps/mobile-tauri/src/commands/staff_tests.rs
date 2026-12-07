@@ -284,7 +284,7 @@ async fn bootstrap_owner_mints_verifiable_picker_ticket() {
     let conn = migrations::fresh_db();
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = bootstrap_owner(
@@ -371,7 +371,7 @@ fn complete_profile_args() -> ProfileArgs {
 fn build_app(state: AppState) -> tauri::App<tauri::test::MockRuntime> {
     tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap()
 }
 

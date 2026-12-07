@@ -76,7 +76,7 @@ fn create_args(id: &str) -> CreateCategoryArgs {
 async fn scoped_category_command_rejects_invalid_session() {
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test())
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result =
@@ -117,7 +117,7 @@ async fn scoped_category_command_denies_user_without_permission() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result =

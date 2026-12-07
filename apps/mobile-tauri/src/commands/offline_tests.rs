@@ -397,7 +397,7 @@ async fn retry_offline_sync_scoped_pushes_critical_before_an_earlier_low_item() 
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Settings and the queue go through the STORE db — the queue the scoped push
@@ -568,7 +568,7 @@ async fn retry_offline_sync_scoped_records_a_push_failure_without_marking_synced
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     {
@@ -693,7 +693,7 @@ async fn offline_queue_status_summary_scoped_reads_the_session_store() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let summary = offline_queue_status_summary_scoped("summary-token".into(), app.state())
@@ -713,7 +713,7 @@ async fn offline_queue_status_summary_scoped_rejects_an_unknown_session() {
     let state = AppState::for_test_with_conn(conn);
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     assert!(
         offline_queue_status_summary_scoped("ghost-token".into(), app.state())

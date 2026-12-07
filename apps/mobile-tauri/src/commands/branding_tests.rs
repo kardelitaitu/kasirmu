@@ -50,7 +50,7 @@ async fn scoped_brand_logo_round_trips_through_the_store_db() {
     let (state, _dir) = branding_state();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     set_brand_logo_path_scoped("tok".into(), "/logo.png".into(), app.state())

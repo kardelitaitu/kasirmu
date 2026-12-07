@@ -121,7 +121,7 @@ fn promotions_app(
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     (app, temp)
 }
@@ -280,7 +280,7 @@ async fn scoped_promotion_write_gates_before_it_opens_the_store() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = create_promotion_scoped(

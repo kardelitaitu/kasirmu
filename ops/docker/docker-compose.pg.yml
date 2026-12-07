@@ -42,6 +42,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+      - /var/run/postgresql
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID]
     security_opt:

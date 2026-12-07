@@ -250,23 +250,25 @@ overflow-checks = true
 # lto and panic must be set at the workspace level when we're
 # closer to release.
 [profile.release.package.kasirmu-app]
-codegen-units = 1
+codegen-units = 16
 opt-level = "s"
 strip = true
 
 # kasirmu-mobile (Tauri mobile shell) — optimized for mobile binary size.
+# Uses 16 codegen-units so LLVM parallelizes across Apple Silicon cores;
+# workspace-level `lto = "thin"` still optimizes across CGUs at link time.
 [profile.release.package.kasirmu-mobile]
-codegen-units = 1
+codegen-units = 16
 opt-level = "s"
 strip = true
 
 [profile.release.package.kasirmu-bridge]
-codegen-units = 1
+codegen-units = 16
 opt-level = "s"
 strip = true
 
 [profile.release.package.kasirmu-core]
-codegen-units = 1
+codegen-units = 16
 opt-level = "s"
 strip = true
 
@@ -282,6 +284,12 @@ codegen-units = 256
 debug = "line-tables-only"
 overflow-checks = false
 split-debuginfo = "off"  # Skip DWARF splitting for faster linking on Windows
+
+# Strip DWARF debug info from third-party dependencies in dev builds while
+# keeping `line-tables-only` on workspace crates (cuts target/ size, linker
+# RAM, and link time on macOS/Apple Silicon).
+[profile.dev.package."*"]
+debug = 0
 
 # Cryptographic and compression crates optimized for speed in tests and dev mode
 [profile.dev.package.argon2]
@@ -309,7 +317,9 @@ opt-level = 3
 inherits = "dev"
 strip = "symbols"
 debug = 0
-codegen-units = 16
+# 256 codegen units parallelizes LLVM codegen across Apple Silicon cores and
+# reduces peak per-crate memory during `cargo test --workspace` compilation.
+codegen-units = 256
 
 
 # A01: foundation tests are runtime-trivial (0.1s for 475 tests);

@@ -199,7 +199,7 @@ async fn seed_default_roles_scoped_is_reachable_and_gated_on_the_tablet() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let denied = seed_default_roles_scoped("cashier-token".into(), app.state()).await;
