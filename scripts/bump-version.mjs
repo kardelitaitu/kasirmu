@@ -28,9 +28,10 @@
  * `--root <dir>` points the same logic at a mirror tree, which is how this script
  * is tested without touching a locked release version.
  *
- * DELIBERATELY NOT COVERED: `crates/kasirmu-test-support/Cargo.toml` carries its
- * own independent `version`. The PowerShell original did not touch it either;
- * align it by hand if you want it to track a release.
+ * `crates/kasirmu-test-support/Cargo.toml` is covered even though the PowerShell
+ * original skipped it: the crate is not a workspace member, so its own `version`
+ * does not follow `[workspace.package]` and lagged a release behind the last time
+ * it was left out. It is optional — a checkout without it still bumps.
  *
  * DROPPED 2026-12-07 with the port — these four patterns matched nothing because
  * the surfaces now render the live version instead of a literal:
@@ -171,6 +172,16 @@ function buildOps({ cur, next, root }) {
 
   // ── Rust / Tauri / UI manifests ──────────────────────────────────────────
   add('Cargo.toml', `version = "${cur}"`, `version = "${next}"`);
+
+  // `kasirmu-test-support` is not a workspace member, so it carries its own
+  // `version` and would otherwise stay at the previous release. The line's
+  // column alignment is preserved by rebuilding it from the file itself rather
+  // than from the workspace's spacing.
+  const testSupportFile = 'crates/kasirmu-test-support/Cargo.toml';
+  if (existsSync(join(root, testSupportFile))) {
+    const own = /^version(\s*)=\s*"([^"]+)"/m.exec(readFile(root, testSupportFile));
+    if (own) add(testSupportFile, own[0], `version${own[1]}= "${next}"`);
+  }
   add('apps/desktop-tauri/tauri.conf.json', `"version": "${cur}",`, `"version": "${next}",`);
   add('apps/mobile-tauri/tauri.conf.json', `"version": "${cur}",`, `"version": "${next}",`);
   add('ui/package.json', `"version": "${cur}",`, `"version": "${next}",`);
