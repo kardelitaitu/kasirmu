@@ -649,8 +649,24 @@ def main(argv=None, root=None) -> int:
         root = REPO
     ledger = root / "docs/plans/_active/todo-optimize-crates.md"
 
+    # The plan was split into an index plus ordered parts on 2026-12-07
+    # (plan-docs-system-and-budget.md, P1/I7). A checker that reads only the index
+    # grades a fragment — it would see zero of the 165 entries and report a clean
+    # ledger over a dead scan, the exact failure this file's own header warns about.
+    # Read the LOGICAL document: the index, then every <stem>-part-N.md sibling in
+    # numeric order. An un-split ledger (the self-test's fixture, any other plan)
+    # takes the same path with no parts found.
+    def _part_key(p: Path) -> int:
+        m = re.search(r"part-(\d+)\b", p.name)
+        return int(m.group(1)) if m else 0
+
+    parts = sorted(ledger.parent.glob(ledger.stem + "-part-*.md"), key=_part_key)
+
     try:
-        text = ledger.read_text(encoding="utf-8")
+        text = "\n".join(
+            [ledger.read_text(encoding="utf-8")]
+            + [p.read_text(encoding="utf-8") for p in parts]
+        )
     except FileNotFoundError:
         print("check-debt-ledger: docs/plans/_active/todo-optimize-crates.md not found")
         return 1
