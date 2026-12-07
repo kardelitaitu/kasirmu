@@ -430,3 +430,30 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
 - **Conclusion: the docs-checker suite reports ZERO tree defects.** Every remaining red is a
   host/toolchain gap, each with its root cause bisected and its owning lane named.
 
+**2026-12-08 (goal round 6 — the full suite found a regression THIS plan caused, now repaired).**
+
+- **Running the whole suite (not just the docs-auditor set) caught my own P1 breakage.**
+  `check-debt-ledger.py` — wired into `scripts/check.sh` as steps "debt ledger"/"debt ledger self-test"
+  — went RED with *"the file holds 0 / 0"* and *"87 entries closed by a commit with no section"*. Cause:
+  it reads `docs/plans/_active/todo-optimize-crates.md`, which the P1 split turned into a 222-line
+  index, so it graded a fragment — zero of the 165 entries — the exact dead-scan failure that checker's
+  own header warns about. **Fixed (`1466354bb`) with the same logical-document pattern as the P2 UI
+  guards**: read the index plus every `<stem>-part-N.md` sibling in numeric order (un-split ledgers and
+  the self-test fixture take the same path with no parts found). Now: *"OK - 165 entries defined, 122
+  sections, every closing commit has its section."* The lesson recorded: **an earlier phase' green is
+  not evidence a later phase is clean** — the regression was invisible to the docs-auditor set and only
+  the full-suite run surfaced it.
+- **Two more checkers run green where their `--self-test` FLAG mode is host-blocked**:
+  `classify-finding-reachability.py` (main + `--strict` exit 0) and `verify-architecture-boundaries.py`
+  (main exit 0) both die in `--self-test` with `write_text(newline=…)` — Python 3.10+ syntax on this
+  host's 3.9.6. Note the asymmetry for anyone running `scripts/check.sh` on macOS: their MAIN runs work;
+  only the self-test steps fail. Same family as the `TemporaryDirectory(ignore_cleanup_errors=…)` gap
+  in `verify-root-policy.py --self-test`.
+- **`skill-drift-guard` cannot run on this host at all**: AGENTS.md §5 says to run it with Homebrew
+  bash, and there is no Homebrew bash here — and §5's claim that "/usr/bin/bash is 3.2" is itself stale:
+  **`/usr/bin/bash` does not exist on this machine** (the harness shell is `/bin/sh`). Recorded for the
+  AGENTS.md owner.
+- **Cross-document pricing claims verified**: README.md's headline tiers ($4.99/$9.99/$39.99, Free) match
+  `subscription-tiers.md` (the authority README defers to) and the website pricing page; the lone
+  `$74.99` is a distinct bundle SKU present in both README and website, not a contradiction. No action.
+
