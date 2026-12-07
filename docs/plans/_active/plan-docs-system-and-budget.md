@@ -405,3 +405,28 @@ Commits (one per file, pathspec form, nothing left staged after any): `b4cbee2d2
 - **Acceptance line reconciled**: §7's raw-find criterion now reads *"3 non-allowlisted + 0
   un-allowlisted"* instead of a bare *"expect 0"*, which is what the checker actually enforces.
 
+**2026-12-07 (goal round 5 — the FULL docs-checker suite executed; every red diagnosed to a root cause).**
+
+- **Suite run: 11 of 12 docs-auditor python checkers exit 0** — including five never run in this
+  campaign before: `check-api-surface` CLEAN (doc and registries agree) · `check-ci-claims` 0 findings
+  across 24 live jobs in 5 workflows · `check-env-docs` all 38 code-read variables named in a doc ·
+  `check-gate-runners` every required gate names a reachable runner · `check-site-links` all 68
+  content docs resolve to routes — plus `verify-doc-uniqueness` (no duplicate authoritative documents)
+  and `apply-record-footers` (baseline matches the offender set).
+- **Red 1 — `check-dead-refs.py`: cannot run on this host** (py3.9, no `tomllib`; AGENTS.md §5 documents
+  the ≥3.12 requirement). Known, recorded, not a docs defect.
+- **Red 2 — `check-font-claims.mjs` row "ch sizing sites": a HOST-PORTABILITY defect in the checker,
+  not in the tree.** Isolated by bisection: `git grep -E '[0-9]ch'` FINDS the sites; the checker's
+  `[0-9](\.[0-9]+)?ch\b` finds zero because `` is not honored by `git grep -E` on this host's regex
+  backend (git 2.56.1, macOS) — `git grep -P` matches, GNU grep matches, and the Linux CI runner is
+  green. The tree is correct: exactly **6** `ch` sizing sites, all `max-width` (verified with
+  `grep -rnE '[0-9]+ch' ui/src --include='*.css'`). Remedy for the font lane: drop the `` (or use
+  `[0-9]ch` / `-P`). Recorded, not edited — their checker, and it is wired into `scripts/check.sh`
+  steps "font-claims" and "font-claims self-test", which are therefore host-blocked on any macOS
+  checkout of this repo.
+- **A third red was a missing local build and is now settled**: the checker refuses to read
+  `ui/dist/assets` when absent (*"refusing to print zeros for a pipeline that was not read"*) — after
+  `npm run build` (3.34s) both build-artifact rows went green and the checker reports 15 of 16.
+- **Conclusion: the docs-checker suite reports ZERO tree defects.** Every remaining red is a
+  host/toolchain gap, each with its root cause bisected and its owning lane named.
+
