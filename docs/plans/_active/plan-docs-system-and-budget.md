@@ -544,3 +544,24 @@ state and is now cleared).**
   before and after"). No dead weight found in the sample; the corpus's volume is its nature as a
   dated-evidence store.
 
+**2026-12-08 (goal round 10 — `decisions/` audited; one imprecision in this plan's own README block
+repaired).**
+
+- **`docs/decisions/` — the biggest claims bucket (86 files, 26.3k lines) — is structurally healthy.**
+  Largest file 1,700 lines (under the E4 cap); 35 `adrNN` decisions, 4 research notes, 14 phased
+  implementation docs, 2 status files — the taxonomy `decisions/README.md` documents and the counts its
+  derivation commands return.
+- **The corpus is COHERENT, verified on a sample chain:** `2026-07-20-crdt-sync-research.md` →
+  `2026-07-10-crdt-delta-ledger-offline-sync.md` (the ADR it produced) → shipped code
+  (`platform/sync/src/{conflict.rs,crdt/,daemon.rs}`). And the negative case holds too:
+  `voice-controlled-checkout-research` has no implementation anywhere in `platform/`/`crates/`/
+  `modules/` — an exploration that never shipped, correctly still a research note rather than a claim.
+- **Repaired an imprecision this plan introduced** (round 1's P4 block called `decisions/` a pure CLAIMS
+  home): `docs/README.md`'s contract table now names `decisions/` the hybrid it is — eternal `adrNN`
+  claims beside dated research/phase records "wearing a claim's address", with the verified chain as
+  the evidence. A taxonomy that mislabels its own dated evidence is the failure mode this whole plan
+  exists to catch, so it was fixed in this plan's own text first.
+- **Plan self-consistency checked**: the §1.1 disposition table and the live budget agree — exactly
+  the three lane-blocked files remain oversized, every other row DONE. `.agents/reviews/` after the
+  round-3 ledger split: largest remaining file 815 lines, all under cap, all token-bearing.
+
