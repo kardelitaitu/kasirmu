@@ -722,7 +722,13 @@ describe('useKdsOffline', () => {
 
   describe('OFF-08 persistence-failure visibility', () => {
     it('surfaces storageUnavailable when localStorage writes fail', async () => {
-      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      // Spy on the storage OBJECT the hook writes through, not on
+      // `Storage.prototype`: under Node 25/26 the global `localStorage` is
+      // undefined without `--localstorage-file`, so test-setup.ts installs a
+      // plain-object memory store. A prototype spy intercepts nothing there and
+      // this case silently stopped injecting its failure (measured 2026-12-07).
+      // `vi.spyOn` on the instance works for both that store and jsdom's Storage.
+      const setItemSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
         throw new Error('QuotaExceededError');
       });
       try {
