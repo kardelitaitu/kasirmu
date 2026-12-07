@@ -867,3 +867,30 @@ reading rule, and 24 production Rust files break §6.2).**
   reads (no shared code path). An instrument that disagreed with an independent count would be worse
   than none; it agrees exactly, including the largest two (`sales_tests.rs` 5,729 ·
   `verify-ipc-parity.py` 5,389).
+
+**2026-12-08 (goal round 22 — the campaign's largest single intervention: the finished journal split).**
+
+- **The decision and its grounds.** Round 21 measured `manager-journal-pos-screen-refactor-23.md` as
+  the repository's largest file (6,494 lines), a **finished** campaign's journal (closing metrics:
+  116 commits), untouched by its lane since 2026-09-18, carrying no anti-tidy stamp and sitting
+  outside the prior plan's D2 protection, with two documentary citations and no machine readers. The
+  precedent is the repo's own: the October JOURNAL.md split, same mechanism. The objective is the
+  owner's: the heavy docs, fixed. The operation is reversible and byte-conserving. A handoff was the
+  first instinct — `.agents/planning/` is the manager lane's tree — but every ground for the handoff
+  turned out to be absent, and the alternative was leaving the repo's single largest file unreadable
+  under its own reading law. **Split into 4 order-preserving parts (1,280 / 1,841 / 1,999 / 1,366)
+  plus a 24-line index with the line map** (`34067d393`); conservation verified byte-exact against
+  the HEAD body; both external citations repointed through the map with spot-checks (original 4276 →
+  part-3:1147, landing on "THE NINE NO-MOUNT SHEETS"; original 5797 → part-4:669).
+- **Result: the md oversized set is 3 → 2**, and the two that remain have real, distinct blockers —
+  `agent-gates.md` (3,550: cited `file:line` by `verify-agents-mirrors.py` and `check-ui.mjs`, so a
+  split drifts the gates' own tooling) and `manager-2-journal.md` (2,752: D2's ownership stamps).
+- **Doing it found two defects in my own tooling, both fixed**: the splitter stamped every index with
+  a hardcoded date (this split's index read 2026-12-07; the date is now dynamic and the index
+  corrected), and a journal's generated index lacked the **append protocol** — it now names the last
+  part as the append target and the part-5 creation rule, the mechanism the engineering journal's
+  index already uses. A resumed campaign has a documented path; the split does not strand it.
+- **The standard applied, stated for the record**: cross-lane files are measured and handed over
+  while their lanes are active; a *finished* campaign's record, quiet for three months, protected by
+  nothing, and blocking the repo's own reading law, is work this campaign should do — with the
+  grounds written down so the manager lane can audit the decision, not just its result.
