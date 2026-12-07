@@ -182,7 +182,7 @@ describe('SessionLockScreen rendering', () => {
   // Regression guard for the reported bug: the browser dev-mock answered the
   // `version` command with a literal that drifted from the app (it said 0.0.9
   // while the app shipped 0.0.37), so the lock screen showed a stale version
-  // in dev. It must derive from package.json, which bump-version.ps1 updates.
+  // in dev. It must derive from package.json, which bump-version.mjs updates.
   // The handler moved from tauri-api.ts into handlers/system.ts with the
   // dev-mock extraction (T6); the guard follows its subject, not its history.
   it('dev-mock derives its version from package.json rather than a literal', () => {

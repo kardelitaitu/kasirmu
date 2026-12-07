@@ -1611,7 +1611,7 @@ step "cbm hook guard" "bash scripts/test-cbm-hook.sh" bash scripts/test-cbm-hook
 # ── AGENTS.md mirror truthfulness ──────────────────────────────────────────
 # Root AGENTS.md is the only copy of the agent rules today: .agents/management/AGENTS.md
 # was deleted 2026-09-24 (5ec0ca164) and .prime/AGENTS.md went with the .prime/ tree on
-# 08-09-26, so the verifier's MIRRORS list holds one path and bump-version.ps1 no longer
+# 08-09-26, so the verifier's MIRRORS list holds one path and bump-version.mjs no longer
 # syncs a second one. Twice in 0.0.36 a mirror stated something the repo contradicted:
 # `.agents/AGENTS.md` said Go had no CI backstop after dev-ci.yml#static-gates
 # started running it, and root AGENTS.md said dev-ci runs on push when it has no

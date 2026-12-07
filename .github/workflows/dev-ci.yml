@@ -925,7 +925,7 @@ jobs:
       # tells agents what is and is not enforced is load-bearing. Twice in this
       # release a mirror stated something the repo contradicted -- `.agents` said
       # Go had no CI backstop after `13f2a1dc` added one, and root said dev-ci
-      # "runs on every PR and push" when it has no push trigger. `bump-version.ps1`
+      # "runs on every PR and push" when it has no push trigger. `bump-version.mjs`
       # syncs the mirrors' *version* lines and nothing syncs their *claims*, so
       # this is the sync that was missing.
       #

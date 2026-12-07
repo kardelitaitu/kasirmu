@@ -46,7 +46,7 @@ export default function SessionLockScreen({
   // The footer used to render a literal `v0.0.34`, which was two releases stale
   // by the time anyone looked. Same approach as LicenseActivationScreen: start
   // empty and fill from the `version` command, which is `env!("CARGO_PKG_VERSION")`
-  // at compile time, so `bump-version.ps1` moves this string with the app.
+  // at compile time, so `bump-version.mjs` moves this string with the app.
   const [appVersion, setAppVersion] = useState('');
   const pinWrapRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
