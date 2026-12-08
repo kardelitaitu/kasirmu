@@ -822,6 +822,76 @@ Four skills and the api-reference page were still telling the reader to run `pyt
 scripts/...`; the live command lines now say `python3.12` (the 136 remaining occurrences are in
 `docs/records/`, `docs/plans/` and `.agents/archived/` — dated records, left as written).
 
+## Batch 22 — the endpoint map twice, and three pages describing a CI shape that moved
+
+Four repairs, all of them the same failure mode in different clothes: a sentence that was TRUE
+when someone wrote it and had not been re-derived since. None of these documents was wrong about
+its subject; each was wrong about a neighbour it names.
+
+**`docs/guides/developer/EXTENDING.md` — 1 major, 1 minor (`1aea564f7`).** §3.2's endpoint table
+had no row for any of the three ADR-66 topology routes, though all three are live in the router
+and all three are declared in `crates/kasirmu-api/src/spec/paths.rs`. Found by the check the
+section itself recommends — diffing `grep -oE '"/api/[^"]+"' crates/kasirmu-api/src/lib.rs`
+against the table's rows — which is worth naming as a pattern: the cheap re-derivation command was
+already written down next to the claim it would have falsified. This is the **second** occurrence
+of the class in that section (the `memos` routes drifted the same way in 2026-09), so the note
+under the table now records the repeat instead of the single incident. The three rows were written
+from the handlers rather than from the spec, which is how the gates came out right: Pro+ via
+`check_tenant_multi_store_eligibility`, a 503 kill switch, shadow mode returning an empty pull
+list rather than an error, and a 409 that carries `current_revision`.
+Minor: §2.1 named `https://license.ozpos.my.id` as THE production origin. `LICENSE_API_URL` is
+`https://license.kasir.mu`; both names answer (probed this pass — HTTP 200 on `/api/v1/health` for
+each), and the runbook already calls one canonical and the other an alias. A page that names the
+retired name as canonical is a page that will send a new integration at the name that eventually
+stops.
+
+**`crates/kasirmu-api/README.md` — 1 major (`32a71494d`).** The same three missing routes, in the
+crate's own README, which is the copy a contributor reads first. The arithmetic is now stated by
+counting: **30 `route()` literals**, four of which carry two methods, so the table must hold 34
+rows — it held 31. This is the useful half of the finding: the page already had a counting check,
+it had simply been satisfied against the pre-topology tree. Two prose tables in one repository,
+both maintained by hand, both missing the same three routes, is the argument for counting rather
+than reading.
+
+**`docs/guides/developer/QUICKSTART.md` — 1 major, 1 minor (`c0367e1f3`).** The CI section said
+*"CI's `cargo-check` job runs fmt → check, and that is all. Its two steps are `Cargo fmt check`
+then `Cargo check workspace`."* That described the workflow accurately until `7d0bcc41f`
+(2026-09-24) split `static-gates` into parallel jobs and pulled `cargo fmt` out into its own
+`rust-fmt` job — seventeen days before this page was stamped ACCURATE. A first contributor
+diagnosing a red PR from this page would look in the wrong job. Rewritten as a three-job table
+with display names and exact commands, plus a note naming the split commit.
+Minor: *"Formatting is still enforced — check-only, and after the commit. `cargo fmt --all --
+--check` runs in CI, in `pre-push`, …"* overstated the push half. In `scripts/run-pre-push.py`
+the workspace-wide check is **advisory** (`ADVISORY_FMT_LABEL`), reported and never counted; the
+enforcing copy is the diff-scoped `rustfmt --check --edition 2024`. `AGENTS.md` §5.2 already said
+this correctly, so two documents disagreed and the page lost.
+
+**`docs/guides/platform/linux-launch-test.md` — 1 major, 1 minor (`5a40f5d37`).** §Log Capture
+opened with *"Tauri logs output to `stderr` by default. Capture it on launch: `./kasirmu-app 2>
+launch-log.txt`."* Wrong in both eras it could describe: since 2026-09-29 the desktop shell writes
+a rolling file sink at `app_log_dir()` — `~/.local/share/mu.kasir.app/logs/` on Linux, hourly
+`kasirmu.YYYY-MM-DD-HH`, 30 days kept — and before that it called `try_init`, which writes to
+**stdout**, so `2>` captured nothing then either. This is the same defect as
+`windows-launch-test.md`'s wrong root, corrected on 2026-12-08: the two twins failed
+independently, in the same section, on the same question. A launch-test guide that sends an
+operator to an empty file is worse than one with no log section, because the empty file reads as
+evidence that the app logged nothing.
+Minor: §Test Data Seeding contradicted itself inside one blockquote — nine lines after declaring
+"there is no `seed` subcommand … the verb for Option B is `init-db`", it listed "and `seed` for
+default settings and feature flags (`cli.rs:39`)", citing a `#[derive]` attribute line. Measured:
+`Migrate` (`:42`), `InitDb` (`:44`), nothing named `seed`. Corrected, and the contradiction is
+named rather than silently deleted, because that whole section is a chain of dated corrections and
+a quiet edit would hide how the error survived two passes.
+
+### What these four share
+
+Every one of them is a claim about a **neighbour** rather than about the page's own subject: which
+job runs which command, which directory holds the log, which routes exist in a table three
+sections away, which CLI verb the other option uses. The page's own prose was right each time.
+That is the shape that survives an audit focused on the subject — and it is why the cheap
+re-derivation commands matter more than another careful reading: `grep -c` for a job list, `ls`
+for a log directory, a route-literal diff for an endpoint map.
+
 ## Repairs, per file
 
 `git show --stat 05833cfe4` is the authoritative list; the shape is 30 files, +135/−132.
