@@ -3,7 +3,7 @@ title: Mode Offline-First
 description: Bagaimana kasir.mu tetap berjalan tanpa koneksi sama sekali.
 category: guides
 order: 7
-updated: "2026-08-16"
+updated: "2026-12-08"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · First audit stamp on this page (its en twin carries none either). Verified against the tree: the offline-first flow diagram's claims are the implemented model — every mutation writes to the local SQLite database first and queues for cloud (crates/kasirmu-core/src/db/offline/, platform/sync); the queue item states pending/synced/failed are the real ones (ui/src/features/offline/OfflineQueueScreen.tsx:91,127); the queue screen is manager-gated exactly as the page says (ui/src/features/offline/register.tsx:8-15 requiredRole: 'manager'; label nav-offline-queue); "Sinkron Semua" and per-item delete/retry are real (:337-339); remote items quarantined after repeated pull-apply failures and requeue-able is SYNC-11 and is what the quarantine section renders (:133-160,632-637); cloud sync is a paid feature (SubscriptionTier::supports_cloud_sync(), crates/kasirmu-core/src/subscription/tier.rs:209-214 — false on Free) and the page's "antrean offline tetap bekerja persis sama" holds because the queue is local. Last-write-wins / deterministic merge matches the shipped conflict policy. · NOT re-measured: a live two-register convergence run (needs two running instances) and the rendered SVG diagram. -->
@@ -70,7 +70,12 @@ diantrekan ulang setelah penyebabnya diperbaiki.
 
 Karena setiap register bekerja dengan data lokalnya sendiri dan penggabungan
 berbasis urutan, konflik jarang terjadi dan terselesaikan secara
-deterministik — perubahan terbaru yang menang untuk setiap catatan. Konflik
+deterministik, **per jenis catatan** dan bukan dengan satu aturan global: catatan katalog,
+staf, dan pajak memakai `version` yang lebih baru; status penjualan mengikuti urutan
+prioritas tetap (penjualan yang selesai tidak dibatalkan oleh suntingan setelahnya); dan
+mutasi stok **digabung** alih-alih ditimpa, sehingga dua register yang masing-masing
+menjual unit terakhir berakhir dengan minus satu, bukan dengan salah satu hitungan menang.
+Konflik
 yang terselesaikan muncul sebagai jumlah di layar antrean, agar Anda tahu itu
 telah terjadi.
 
@@ -82,4 +87,35 @@ persis sama — transaksi aman secara lokal dan mengalir begitu Anda
 meningkatkan paket. Lihat [Sinkron Cloud](../cloud-sync/) untuk apa saja yang
 tersinkron dan cara memeriksa statusnya.
 
-> last audited 11-10-26 by docs-auditor
+### Diverifikasi ulang 2026-12-08 — prioritasnya masih tepat, satu kalimat ringkasan terlalu sederhana
+
+Diturunkan ulang di HEAD. Tingkat prioritas yang disebut halaman ini persis enums-nya: `SyncPriority`
+di `crates/kasirmu-core/src/offline.rs:15` adalah `Critical` (penjualan, void — "harus menyebar
+sebelum apa pun"), `Normal` (pembuatan produk, penyesuaian stok, inventaris), dan `Low` (pengaturan,
+branding, metadata mendesak rendah), dan `order_for_push` di `:219` mengurutkan lewat
+`compare_for_push` di `:239` dengan kunci `(priority, created_at, id)` — jadi "penjualan dan void,
+lalu perubahan stok, lalu pengaturan, tertua lebih dulu dalam tiap tingkat" tepat, dan kasus
+`offline_tests.rs:151` mengunci perilaku itu.
+
+Masih tepat juga: `DEFAULT_SYNC_INTERVAL` 30 detik (`platform/sync/src/daemon.rs:35`) dan daemon
+benar-benar dijalankan sebagai `platform_startup::spawn_daemon("sync daemon", …)`
+(`apps/desktop-tauri/src/lib.rs:468`); layar antrean dijaga peran manajer
+(`ui/src/features/offline/register.tsx:8`); `offline-queue-sync-all` tombol nyata
+(`shared-ui/locales/offline.ftl:7`); empat penghitung — pending, synced, failed, conflicts — plus
+last-synced dan oldest-pending dideklarasikan di `offline.ftl:11-25`; penghapusan lewat
+`deleteOfflineItemScoped` dan pull terkarantina lewat `requeueRemoteFailureScoped`
+(`ui/src/features/offline/OfflineQueueScreen.tsx:9,13`); dan `supports_cloud_sync()` bernilai false
+pada Free dan OneTime (`crates/kasirmu-core/src/subscription/tier.rs:209-214`).
+
+**Satu koreksi.** Bagian *Konflik* meringkas seluruh penggabungan sebagai "perubahan terbaru yang
+menang untuk setiap catatan". Giliran 2026-10-19 menyebutnya ambigu dan membiarkannya; diukur
+terhadap `platform/sync/src/conflict.rs` kalimat itu bukan ambigu melainkan **sebagian salah**, tepat
+pada arah yang penting bagi pedagang: tabel dispatch modul itu sendiri (`:10-17`) mengirim `stock.*`
+ke **CRDT merge**, bukan ke aturan penulis-terakhir mana pun, dan `sale.*` ke penyelesai presedensi
+status (`resolve_sale_lww` di `:123`) alih-alih ke timestamp. Hanya katalog/staf/pajak
+(`resolve_version_lww` di `:85`) dan fallback yang tidak cocok (`resolve_lww` di `:59`, created-at)
+yang penulis-terakhir-menang. Pembaca yang memercayai kalimat lama akan mengira salah satu dari dua
+hitungan stok yang berkonflik bertahan; kenyataannya keduanya bergabung. Paragrafnya kini menyebut
+ketiga perilaku itu tanpa menyebut kode.
+
+> last audited 08-12-26 by docs-auditor
