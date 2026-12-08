@@ -121,8 +121,8 @@ machine enforces:
 | 5 | "Common pitfalls" section at the end | no |
 | 6 | Footer `> last audited <DD-MM-YY> by <who>` | **yes** — `detect.sh` Check 9 (shape + real calendar date + within 30 days) |
 
-Measured on 08-09-26, 4 of the 13 skills have no "When to use" heading and 2 have no
-"Common pitfalls", so the list above is a target, not a description of the corpus. If
+Measured 2026-12-08 (`ls -d .agents/skills/*/ | wc -l` = 24, every SKILL.md carrying an explicit trigger section),
+11 of the 24 have no "Common pitfalls" heading, so the list above is a target, not a description of the corpus. If
 you add a skill, matching items 1–5 is still the right thing to do — just do not assume
 CI will tell you.
 
@@ -278,11 +278,11 @@ not a permanent exclusion:
    are `changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `rust-doc`, `fuzz-typecheck`,
    `coverage-floors`, `cargo-nextest`, `release-bridge-test`, `ui-test`, `i18n`,
    `ci-docs-drift`, `static-gates`, `go-gate`, `ipc-parity`, `release-readiness`, `northflank-deploy`, and
-   none of its 62 `static-gates` steps is it (the 28 this line carried was correct when
-   written on 08-09-26 and the job has grown since; re-count with
-   `grep -c '^      - name: ' <(sed -n '/^  static-gates:/,/^  go-gate:/p' .github/workflows/dev-ci.yml)`). Re-measure either claim with
-   `grep -ci flaky .github/workflows/dev-ci.yml`, which returns **0**, and
-   `check.sh` does not call it either. The script itself exists and works — run by hand it prints `PASS:
+   none of its 101 `static-gates` steps is it (the 28 on 08-09-26 and the 62 on 11-10-26
+   were each correct when measured — the job keeps growing; re-count with
+   `sed -n '/^  static-gates:/,/^  go-gate:/p' .github/workflows/dev-ci.yml | grep -c '^      - name: '`). Re-measure either claim with
+   `grep -ci flaky .github/workflows/dev-ci.yml`, which returns **1** — a comment at :1264
+   naming the retry-rescue shape, not a job — and `check.sh` does not call it either. The script itself exists and works — run by hand it prints `PASS:
    quarantine manifest valid (0 entries, none expired)` — but nothing invokes it,
    and `scripts/gates.json` records the gate as **retired** with no CI runner.
    **The consequence is the part to internalise:** an expired quarantine entry
@@ -322,4 +322,4 @@ By contributing, you agree that your contributions will be licensed under the sa
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
