@@ -3,7 +3,7 @@ title: Licensing & Plans
 description: Plans, the free-forever tier, expiry, and the grace period.
 category: reference
 order: 1
-updated: "2026-10-01"
+updated: "2026-12-08"
 ---
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings (0 major, 0 minor, 0 ambiguous) · Second pass over this page; its 2026-10-08 stamp is merged below as original evidence. Re-derived every number in the plan matrix against the tier implementation rather than inheriting the prior reading: crates/kasirmu-core/src/subscription/tier.rs. VERIFIED ROW BY ROW — Locations (max_locations :85-93: Free/OneTime/Plus 1, Pro 2, Premium 5, Enterprise None=unlimited) matches the matrix exactly, including the Plus column reading 1; Registers/location (max_pos_instances :102-110: 1/2/5/None/None); Warehouses (max_warehouses :123-131: Some(0) below Premium, unlimited Premium+) matches "No|No|No|Unlimited|Unlimited"; Staff (max_staff_users :134-143: 1/5/20/50/None); Sales history (sales_history_days :176-184: 90/365/1825/None/None = 3 months/1 year/5 years/unlimited); grace windows (offline_grace_days :279-287: Free+OneTime 7, Plus 14, Pro 14, Premium 30, Enterprise 60) match the prose exactly. Tier lineup free/plus/pro/premium/enterprise matches the SubscriptionTier enum (:20-30, with OneTime explicitly deprecated for DB back-compat). The QRIS split the 2026-10-08 stamp repaired still holds: supports_qris (:217-222) is false on Free/OneTime, true Plus-up, so "Static only" on Free with the static/dynamic footnote is correct. Nav pointer "Settings → License & Subscription" matches the app's own label (ui/src/features/settings/SettingsNavTree.tsx:54, resolved string settings.ftl:217). The grace-vs-lock narrative is consistent with SubscriptionLifecycleState (crates/kasirmu-core/src/subscription.rs:899-919: Grace = "operational entitlements continue; grace never grants new access", Expired = locked) and the read-only enforcement is real at crates/kasirmu-core/src/db/offline/enqueue.rs:198. The 6-digit recovery code + 24h rotation cooldown are real (apps/license-server/activate.go:56,73). NOT re-measured: a live activation handshake, the Paddle checkout, and whether every row behaves as the table says on a running tenant of each tier — those need a running system, the same limit the 2026-10-08 stamp recorded. No repair was needed; the stamp and footer are refreshed.
 
@@ -81,4 +81,26 @@ until, max locations and POS instances, tenant ID, and allowed workspace types.
 The website's account page shows the same from your browser, with machine
 management. See [License Activation](../activation/).
 
-> last audited 11-10-26 by docs-auditor
+**Re-verified 2026-12-08 — the matrix is still exact, the stamp's coordinates are not.** Every
+row of the table and both prose windows were re-derived against
+`crates/kasirmu-core/src/subscription/tier.rs` on 2026-12-08 and every value still holds:
+`max_locations` (:85-92) gives 1/1/2/5/None; `max_pos_instances` (:104-111) gives 1/2/5/None/None;
+`max_warehouses` (:124-129) gives `Some(0)` below Premium and `None` above, matching "No/No/No/
+Unlimited/Unlimited"; `max_staff_users` (:134-142) gives 1/5/20/50/None; `sales_history_days`
+(:173-180) gives 90/365/1825/None/None, i.e. 3 months / 1 year / 5 years / unlimited;
+`supports_qris` (:217-222) is false on Free and OneTime; `supports_cloud_sync` (:209-214) is false on
+Free and OneTime; `supports_lua_engine` (:233-238) is true only from Premium up; and
+`offline_grace_days` (:279-286) gives 7/14/14/30/60, which is the prose's "Free and One-Time 7 days,
+Plus 14, Pro 14, Premium 30, Enterprise 60" exactly.
+
+**Why this note exists.** The 2026-10-11 stamp above cites `max_locations` at `:85-93`,
+`max_pos_instances` at `:102-110`, `max_warehouses` at `:123-131`, `max_staff_users` at `:134-143`,
+`sales_history_days` at `:176-184` and `offline_grace_days` at `:279-287`. Three of those six are
+wrong today, and the Indonesian twin's stamp — dated the same 2026-10-11 day, over the same file —
+records a *different* set for the same functions (`max_locations` `:96-104`, `max_staff_users`
+`:132-144`, `sales_history_days` `:173-179`). Two stamps cannot both have re-derived the same file on
+the same day and disagree about where its functions live; at least one was inherited rather than
+measured. That is the point worth keeping, and it is why the coordinate list above is written once,
+here, as the current reading: follow this one.
+
+> last audited 08-12-26 by docs-auditor
