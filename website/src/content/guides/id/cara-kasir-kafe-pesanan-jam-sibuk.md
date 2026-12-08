@@ -41,7 +41,9 @@ Kasir dapat menyelesaikan pembayaran orang pertama via uang tunai, lalu orang ke
 ### 3. Gantikan Kertas Bon dengan Kitchen Display System (KDS)
 Di era modern, tiket kertas di dapur dan meja bar seduh sudah usang dan menimbulkan sampah. Gunakan layar tablet khusus yang menampilkan antrean pesanan secara digital:
 - **Pembaruan Real-Time:** Begitu kasir menekan tombol kirim di mesin kasir depan, layar KDS di meja dapur langsung menampilkan tiket pesanan baru lengkap dengan waktu tunggu dalam menit.
-- **Warna Indikator Waktu:** Tiket yang belum selesai dalam 10 menit otomatis berubah warna menjadi kuning atau merah untuk memperingatkan staf dapur bahwa pesanan sudah terlalu lama.
+- **Warna Indikator Waktu:** Tiket berubah kuning pada menit ke-5 dan merah pada menit ke-10,
+  memperingatkan staf dapur bahwa pesanan sudah terlalu lama. Kedua ambang itu nilai bawaan dan
+  bisa diubah di Pengaturan → KDS (`ui/src/features/kds/kdsSettingsModel.ts:31-32`).
 - **Ketuk untuk Selesai (Bump Ticket):** Barista cukup mengetuk layar tablet saat kopi siap disajikan, memberi tahu pramusaji untuk segera mengantar minuman ke meja pelanggan.
 
 ## Keandalan Kasir Saat Koneksi Internet Kafe Padam

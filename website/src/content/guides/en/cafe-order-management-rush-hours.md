@@ -41,7 +41,9 @@ The cashier settles guest one with physical cash, guest two with an instant digi
 ### 3. Replace Paper Tickets with a Kitchen Display System (KDS)
 Paper order slips are noisy, environmentally wasteful, and easily lost. Modern coffee shops mount digital tablet screens above the barista station and food preparation lines:
 - **Instant Order Dispatch:** The second a cashier taps submit at the counter, the KDS tablet renders the order ticket with bold modifiers and elapsed waiting timers.
-- **Color-Coded Status Alerts:** Orders waiting longer than 8 minutes shift color from green to amber or red, alerting baristas to prioritize delayed drinks.
+- **Color-Coded Status Alerts:** Tickets turn amber at 5 minutes and red at 10, alerting baristas to
+  prioritize delayed drinks. Both thresholds are defaults, not fixed rules — they are editable in
+  Settings → KDS (`ui/src/features/kds/kdsSettingsModel.ts:31-32`).
 - **Single-Tap Bump Controls:** Baristas simply tap a finished ticket to dismiss it, instantly signaling food runners or notifying customer-facing pickup boards.
 
 ## Uninterrupted Cafe Operations During Wi-Fi Blackouts
