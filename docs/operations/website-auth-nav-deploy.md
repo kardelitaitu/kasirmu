@@ -1,5 +1,7 @@
 # Deploying the website auth-nav fix
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE (0 findings) · Every claim re-derived: both named commits resolve with their quoted subjects (`257a4978b` "perf(website): one session probe per view, and no first-load label flip", `8045046e6` "test(website): pin the disclosure rebind to after-swap alone"); `deploy-website.bat`, `scripts/wrangler-deploy.sh` and `website/scripts/verify-deploy.mjs` exist; the script's `--message`/`--tag`/`--skip-build` flags, its default message `"Coding Agent — ${GIT_SHA} (${GIT_BRANCH})"` (`:76`), the Node >= 22.6 floor (`:88`) and its `SKIP_VERIFY`-gated `node scripts/verify-deploy.mjs` call (`:130-132`) all match; the batch file pins `KASIRMU_NODEDIR`, `NVM_SYMLINK`, `C:\nvm4w\nodejs` and the 22.6 floor (`:42-44`, `:98`); `verify-deploy.mjs` derives one origin per route in `wrangler.toml` (`:36-43`) and its header carries the same 2026-09-23 522/~19.5 s incident the doc cites; `.nvmrc`-driven Node >= 22.6 matches; `SESSION_PATH = '/__oz/session'` (`website/worker.ts:70`), `SIGNED_IN_COOKIE = 'oz_signed_in'` (`:108`) and `signedInHintHeader` (`:111`) are as named; the `is:inline` script and its `oz_signed_in=1` regex are at `website/src/components/Header.astro:486-488`; `astro:after-swap` is the sole rebind listener at `website/src/lib/header-nav.ts:260`; `hasSession` is re-exported from `website/src/components/paddle.ts:207` and gates checkout at `CheckoutButton.tsx:106` with exactly `if (!(await hasSession()))`; and both pin tests exist — `website/src/__tests__/worker.test.ts:637` reads the constant out of `worker.ts` and asserts `Header.astro` spells it identically, `header-auth-nav.test.ts:83` asserts the after-swap listener. `prebuild` → `scripts/prebuild.mjs` phase 3 runs `npx vitest run` (`:113-117`) and `build:fast` bypasses it, as the doc warns. Nothing required an edit. -->
+
 How to ship the pre-paint signed-in hint, and prove the cookie actually
 survived the Cloudflare edge.
 
@@ -168,3 +170,5 @@ itself a wrong-build risk.
 `if (!(await hasSession()))`. That is why the fix removed a redundant probe
 instead of caching the result — a cached `true` there is a checkout bypass,
 whereas one fewer call has no failure mode.
+
+> last audited 08-12-26 by docs-auditor
