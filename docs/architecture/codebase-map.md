@@ -4,7 +4,12 @@
      tables by hand: a component row exists because a manifest exists. Prose changes
      belong in this script's MAP_HEADER, then regenerate. -->
 
-**Class:** CLAIMS (a derived map, not dated evidence). Budget: under 400 lines.
+**Class:** GENERATED — never hand-edited. `docs/README.md`'s four-class contract puts
+this file in the GENERATED class beside `records/README.md`: every row exists because a
+manifest exists, and the prose above lives in `MAP_HEADER` in the generator. Freshness is
+checked, not assumed: `python3 scripts/verify-component-docs.py --check` exits 1 when the
+file on disk differs from the generator's output, and both `scripts/check.sh` and
+`dev-ci.yml#static-gates` run it. Budget: under 400 lines.
 
 ## The five tiers
 

@@ -41,6 +41,7 @@ Usage, from the repo root:
     python3 scripts/verify-component-docs.py
     python3 scripts/verify-component-docs.py --map
     python3 scripts/verify-component-docs.py --write   # regenerate the map doc
+    python3 scripts/verify-component-docs.py --check   # is the map doc fresh?
     python3 scripts/verify-component-docs.py --strict  # allowlisted gaps count too
     python3 scripts/verify-component-docs.py --self-test
 """
@@ -277,7 +278,12 @@ MAP_HEADER = """\
      tables by hand: a component row exists because a manifest exists. Prose changes
      belong in this script's MAP_HEADER, then regenerate. -->
 
-**Class:** CLAIMS (a derived map, not dated evidence). Budget: under 400 lines.
+**Class:** GENERATED — never hand-edited. `docs/README.md`'s four-class contract puts
+this file in the GENERATED class beside `records/README.md`: every row exists because a
+manifest exists, and the prose above lives in `MAP_HEADER` in the generator. Freshness is
+checked, not assumed: `python3 scripts/verify-component-docs.py --check` exits 1 when the
+file on disk differs from the generator's output, and both `scripts/check.sh` and
+`dev-ci.yml#static-gates` run it. Budget: under 400 lines.
 
 ## The five tiers
 
@@ -316,6 +322,24 @@ the shape of the workspace rather than its third-party surface.
 def render_map(root: Path) -> str:
     """The whole map document: fixed header plus the derived tables."""
     return MAP_HEADER + "\n".join(map_lines(root)) + "\n"
+
+
+def check_map_fresh(root: Path) -> list[str]:
+    """Findings when the committed map differs from what the generator renders now.
+
+    The map is a GENERATED document (docs/README.md's four-class contract), so the
+    only honest check is a byte comparison against a fresh render — not a review of
+    the file's content. A missing file is the same defect, not a separate one.
+    """
+    target = root / MAP_PATH
+    if not target.is_file():
+        return [f"missing generated map: {MAP_PATH.as_posix()} - run "
+                f"`python3 scripts/verify-component-docs.py --write`"]
+    if target.read_text(encoding="utf-8") != render_map(root):
+        return [f"stale generated map: {MAP_PATH.as_posix()} differs from the generator "
+                f"- run `python3 scripts/verify-component-docs.py --write` and commit the "
+                f"result (never edit it by hand)"]
+    return []
 
 
 def self_test() -> int:
@@ -489,12 +513,35 @@ def _shell_ladder_body() -> int:
                   f"said={said[-300:]})", file=sys.stderr)
             return 1
         shell += 1
+
+        # rung 6 -- --write then --check: a freshly generated map must be FRESH. This is
+        # the pair a GENERATED document is graded by; a --check that read the file it
+        # wrote (or wrote nothing) would pass here for the wrong reason.
+        run(base, ("--write",))
+        rc, said = run(base, ("--check",))
+        if rc != 0 or "is fresh" not in said:
+            print(f"  x rung 6: a just-generated map must be fresh (rc={rc} "
+                  f"said={said[-300:]})", file=sys.stderr)
+            return 1
+        shell += 1
+
+        # rung 7 -- a hand edit must be caught. Without this rung --check would be
+        # decoration: it passes on any tree where the map was generated once.
+        target = base / MAP_PATH
+        target.write_text(target.read_text(encoding="utf-8") + "\nhand edit\n",
+                          encoding="utf-8")
+        rc, said = run(base, ("--check",))
+        if rc != 1 or "stale generated map" not in said:
+            print(f"  x rung 7: a hand-edited map must be reported stale (rc={rc} "
+                  f"said={said[-300:]})", file=sys.stderr)
+            return 1
+        shell += 1
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"LADDER OK ({shell} shell rungs through main(): verdict, clean arm, --map, "
-          f"nested --self-test, --strict)")
+          f"nested --self-test, --strict, --write+--check, stale catch)")
     return 0
 
 
@@ -511,6 +558,16 @@ def main(argv: list[str] | None = None, root: str | Path | None = None,
     if "--map" in argv:
         for line in map_lines(base):
             print(line)
+        return 0
+
+    if "--check" in argv:
+        findings = check_map_fresh(base)
+        if findings:
+            print(f"verify-component-docs: {len(findings)} finding(s):")
+            for finding in findings:
+                print(f"  - {finding}")
+            return 1
+        print(f"verify-component-docs: {MAP_PATH.as_posix()} is fresh")
         return 0
 
     # --strict grades the allowlisted gaps too, so a plan whose burndown is stalled

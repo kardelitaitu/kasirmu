@@ -1713,6 +1713,9 @@ jobs:
         run: python3 scripts/verify-component-docs.py
       - name: Component docs self-test
         run: python3 scripts/verify-component-docs.py --self-test
+      # The map is a GENERATED document; freshness is a byte comparison, not a review.
+      - name: Codebase map freshness
+        run: python3 scripts/verify-component-docs.py --check
       # Doc uniqueness: 0.1s, standard library only, guards conflicting-authority doc copies.
       - name: Doc uniqueness
         run: python3 scripts/verify-doc-uniqueness.py

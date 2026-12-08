@@ -302,7 +302,8 @@
         "job": "static-gates",
         "steps": [
           "Component docs",
-          "Component docs self-test"
+          "Component docs self-test",
+          "Codebase map freshness"
         ]
       },
       "label": "Component docs (every workspace member has a README)",
@@ -311,7 +312,8 @@
       "runners": {
         "check.sh": [
           "component docs",
-          "component docs self-test"
+          "component docs self-test",
+          "codebase map freshness"
         ]
       }
     },

@@ -126,6 +126,9 @@ step "root policy self-test" "python3 scripts/verify-root-policy.py --self-test"
 # this run stays green so the gate is green on day one, per round 109's rule.
 step "component docs" "python3 scripts/verify-component-docs.py" python3 scripts/verify-component-docs.py
 step "component docs self-test" "python3 scripts/verify-component-docs.py --self-test" python3 scripts/verify-component-docs.py --self-test
+# The map is GENERATED, so freshness is a byte comparison against a fresh render -- a
+# hand edit must fail here rather than be reviewed as a claim.
+step "codebase map freshness" "python3 scripts/verify-component-docs.py --check" python3 scripts/verify-component-docs.py --check
 
 # ── Rust (mirrors CI `cargo-check` + `cargo-nextest` jobs) ──────────────────────────────────────────
 step "cargo fmt" "cargo fmt --all -- --check" cargo fmt --all -- --check

@@ -55,8 +55,12 @@ Nothing fails when the README is absent, so the next crate repeats the gap.
 
 ## 2. Target contract
 
-One new **CLAIMS** document — `docs/architecture/codebase-map.md` — plus one **README per
-component**. Both follow one template, so a reader learns the shape once:
+One new **GENERATED** document — `docs/architecture/codebase-map.md` — plus one
+**README per component**. The map is the only generated doc outside `records/` and
+`src/`, so `docs/README.md`'s contract table names it in the GENERATED class. Its
+content is a byte-for-byte render of this repository's manifests, which is why it is
+generated rather than written: a hand-edited copy would be a set of claims nobody
+re-derives. The READMEs follow one template, so a reader learns the shape once:
 
 | Section | Content |
 |---|---|
@@ -75,8 +79,11 @@ component**. Both follow one template, so a reader learns the shape once:
   allowlist entry must go in the same commit. This is what stops the allowlist from
   becoming a permanent exemption list.
 - **C3** — Each component README stays under 150 lines. The map stays under 400.
-- **C4** — The map's crate rows are derived (`--map`), never hand-counted. Prose around
-  them may be written; the row set may not.
+- **C4** — The map is GENERATED and never hand-edited. Regenerate with `--write`; the
+  prose header lives in the generator's `MAP_HEADER`. **Freshness is checked**: `--check`
+  renders the document and compares it byte-for-byte against the file on disk, exiting 1
+  naming the fix. It runs in `scripts/check.sh` and in `dev-ci.yml#static-gates`, and the
+  checker's own ladder proves both directions (a fresh render passes, a hand edit fails).
 
 ---
 
@@ -131,6 +138,9 @@ to record in this plan, not a paragraph to invent.
       exit 1; `--strict` grades the allowlisted gaps too; `--self-test`; fixture ladder.
 - [x] Wire into `scripts/check.sh` and `scripts/gates.json`.
 - [x] Wire into `dev-ci.yml#static-gates` next to the root-policy pair.
+- [x] `--check`: the map is GENERATED, so freshness is a byte comparison against a fresh
+      render (not a review). Wired as its own step in `check.sh` and CI, and proved both
+      ways in the ladder.
 - [ ] Remove each allowlist entry in the same commit that adds its README (C2).
 
 ### P3 — onboarding path (**EXECUTED 2026-12-08**)
@@ -185,6 +195,18 @@ rung stays green in `check.sh` because a gate that starts red gets disabled, and
 ---
 
 ## 8. Log
+
+**2026-12-08 — the map's class settled: GENERATED.**
+
+- The file's header said CLAIMS while `docs/README.md` said GENERATED. The disagreement
+  was real and the question behind it was "how do we know it is still right?". Answer:
+  make it generated and check freshness, rather than claiming a review.
+- **Header, `docs/README.md`, and this plan now all say GENERATED.** `docs/README.md`'s
+  contract table names the file in the GENERATED row, beside `records/README.md` and
+  `src/`, because those are the only homes a generated doc may have.
+- **Freshness is checked, not promised:** `--check` renders the document and compares it
+  byte-for-byte to the file on disk. Steps in `check.sh` and CI; two new ladder rungs
+  prove a fresh render passes and a one-line hand edit fails.
 
 **2026-12-08 — P3 and P4.**
 
