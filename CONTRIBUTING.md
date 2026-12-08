@@ -16,6 +16,7 @@ This guide covers how to contribute effectively. The full project conventions li
 |----------|---------------|
 | [`AGENTS.md`](./AGENTS.md) | Project-wide coding standards (Rust, Tauri, UI, testing, Git) |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Directory layout and module responsibilities |
+| [`docs/architecture/codebase-map.md`](./docs/architecture/codebase-map.md) | Every workspace component: purpose, dependency edges, and its own README |
 | [`ROADMAP.md`](./docs/guides/product/ROADMAP.md) | Phased milestones |
 | [`WHITEPAPER.md`](./docs/guides/product/WHITEPAPER.md) | Design rationale, tech choices, database strategy |
 | [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md) | First-time local setup and build |

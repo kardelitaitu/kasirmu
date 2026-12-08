@@ -184,6 +184,14 @@ kasir.mu/
                               # plan file (the names were removed when the plans moved, 2026-12-07)
 ```
 
+> **Per-component docs.** The tree above says where things are; it does not say what
+> each one does. [`docs/architecture/codebase-map.md`](./docs/architecture/codebase-map.md)
+> lists every workspace member with its manifest purpose and its internal dependency
+> edges (generated — `python3 scripts/verify-component-docs.py --write`), and every
+> component directory carries a `README.md` with its public surface, invariants and the
+> command that tests it. `python3 scripts/verify-component-docs.py` fails when one is
+> missing.
+>
 > **Why this shape.** The five-tier Rust workspace (`foundation/` → `platform/` → `modules/` → `crates/` → `apps/`) is sound and deliberately structured; `Cargo.toml` documents the glob-vs-explicit member split and it should be left alone. What was *not* sound: the UI had two competing shared component libraries, `ui/src/frontend/` was a half-built scaffold whose name described nothing, the repo root had accumulated files that belong in directories, and the architecture docs described a tree that no longer exists. Full context: [`done-todo-project-folder-restructure.md`](./docs/plans/_done/done-todo-project-folder-restructure.md) — 13 phases, principles, accepted and declined designs.
 
 ---

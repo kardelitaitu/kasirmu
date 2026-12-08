@@ -131,11 +131,12 @@ to record in this plan, not a paragraph to invent.
 - [x] Wire into `dev-ci.yml#static-gates` next to the root-policy pair.
 - [ ] Remove each allowlist entry in the same commit that adds its README (C2).
 
-### P3 — onboarding path (open)
+### P3 — onboarding path (**EXECUTED 2026-12-08**)
 
-- [ ] Link the map from `README-technical.md` (one line, in the Repository Structure
-      section) and from `docs/README.md`'s `architecture/` row.
-- [ ] Make sure `docs/guides/developer/QUICKSTART.md` reaches the map in one hop.
+- [x] Linked from `README-technical.md` (Repository Structure), `QUICKSTART.md` (first
+      paragraph) and `CONTRIBUTING.md` (quick links). `docs/README.md`'s `architecture/`
+      row was updated in P0.
+- [x] One hop from QUICKSTART to the map, and from the map to each component README.
 
 ### P4 — truth pass (open, separate commit)
 

@@ -22,6 +22,8 @@
 
 This guide gets kasir.mu building and running on your machine in under 15 minutes. It's aimed at first-time contributors — for the deeper project conventions, see `CONTRIBUTING.md`, `AGENTS.md`, and the skills under `.agents/skills/`.
 
+**Looking for a component?** [`docs/architecture/codebase-map.md`](../../architecture/codebase-map.md) lists every workspace member with its purpose and dependency edges. Each component directory has its own `README.md` with its public surface, invariants and test command — start there before reading source.
+
 ---
 
 ## Prerequisites
