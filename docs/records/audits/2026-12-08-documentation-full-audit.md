@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). -->
 
 ## TL;DR
 
@@ -222,6 +222,37 @@ With this batch every live document in scope carries a stamp: 6 in `docs/archite
 `website/src/content/docs/{en,id}`, all 24 marketing guides, and the root set.
 
 Commit: `fe96f919c`.
+
+## Batch 9 — the two operations docs that had no stamp
+
+These two were the only files under `docs/operations/` without an `<!-- Audit stamp -->` block,
+and both carried a `> last audited 08-12-26` footer anyway. That footer was the thing this record
+warns about in its TL;DR: a stamp is not evidence. Both documents had claims that the tree
+contradicts.
+
+| Document | What was wrong | What the tree says |
+|---|---|---|
+| `docs/operations/how-to-tell-a-gate-can-fail.md` | `check-font-claims.mjs` has "**16 rows**, each `if (!probe.ran) exit 2`" | **15** `check()` rows, and only **7** of them are liveness guards; the other eight assert an exact count |
+| same | `check-unified-routes.mjs` — "three census guards, **each** printing \"the parser drifted\"" | the count is right, the shared string is not: the guards at `scripts/check-unified-routes.mjs:341` and `:345` say it, the third at `:358` reports an empty Caddyfile `handle` block list in its own words |
+| same | scoped gates have "corpus floors (`< 50` / `< 150`)" | coverage passes **two** floors per shell — a twin floor of 1 and a registered-command floor of 50 (`run_shell`, `scripts/verify-scoped-coverage.sh:431-432`); the "< 50" reading dropped the twin floor, which is the one that catches a dead twin scan |
+| `docs/operations/matrix-timing.md` | the file said its conclusion **twice**, in two consecutive paragraphs ("static half" / "static middle") | an edit left both; the duplicate is gone and the survivor carries the later caveat |
+| same | no host scope at all | every number was measured on an AMD Ryzen 9 7950X under branch `0.0.41` on 2026-10-23; the development host moved to macOS Apple Silicon on 2026-12-07 and nothing here was re-measured |
+
+The gate-method document is the interesting one, because it is the page that tells the next
+auditor how to check whether a checker can fail — and three of the entries in its own
+"checked and cleared" table had drifted. The method is sound; the table is a snapshot. It is now
+stamped as one.
+
+Re-verified while there, and left alone because they hold: `verify-shell-syntax.py --self-test`
+is a real step (`scripts/check.sh:1202`), the replay-fork pair is wired at `scripts/check.sh:808`
+with its self-test at `:813`, `check-query-plans.py` really does run the Rust proof before
+grading, `check-scratch-leaks.py` really refuses on `detector_still_sees_a_call()`, and
+`check-debt-ledger.py` really does cross-check history — its helper shells out to
+`git log --format=%h\x01%s -n 4000`, so emptying either side is caught by the other. On the
+timing page, `scripts/check.sh` still carries **230** `step` invocations (226 distinct labels),
+matching the "230 today" the page claims.
+
+Commit: `6188d0ac4`.
 
 ## Repairs, per file
 
