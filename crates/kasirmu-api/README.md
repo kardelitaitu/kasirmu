@@ -1,6 +1,7 @@
 # kasirmu-api
 
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit; the 2026-09-08 body is merged below as original evidence. THE ROUTE TABLE STILL RECONCILES EXACTLY, re-derived by counting rather than by eye: `crates/kasirmu-api/src/lib.rs` registers **27** `route()` literals across its public and protected sub-routers (health, tokens, terminals, tenants/{id}/plan, settings, openapi.json, products, products/{sku}, products/{sku}/stock, categories, tax-rates, exchange-rates x4 forms, tenants/me/plan, users, memos x3, sales x3 forms, images x5 forms) and the page's table carries **31** rows — 31 = 27 + 4, because /api/v1/settings, /api/v1/products, /api/v1/exchange-rates and /api/v1/images each hold two method rows for one literal. Every row maps back to a literal; the three memos routes added by the 2026-09-07 cloud-read ruling are present as the 2026-09-08 pass recorded. VERIFIED UNCHANGED: the OZ_API_PORT default 3099 and OZ_DB_PATH default kasir.db claims, the AppState/CORS notes, and the §OpenAPI split description (spec::base_spec + spec::local_spec, with the cloud-only paths merged on top). NOT re-measured: any live HTTP round-trip, the bearerAuth security-coverage walk, and the cloud-server guard tests that police the split. · Superseded 2026-09-08 body follows as plain quoted text:
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major) · Supersedes the 2026-10-11 stamp below, kept verbatim. THE ROUTE TABLE NOW RECONCILES AGAIN, and it did not before: the three ADR-66 topology routes were live in `crates/kasirmu-api/src/lib.rs` and declared in `crates/kasirmu-api/src/spec/paths.rs` while this table had no row for any of them. Re-derived by counting, not by eye: 30 `route()` literals, 4 of which carry two methods (settings, products, images, exchange-rates) so the table must hold 34 rows; it held 31. Now 34. Every row maps back to a literal. The Auth column for the new rows comes from the handlers: `check_tenant_multi_store_eligibility` (`crates/kasirmu-api/src/routes/topology.rs:311`) gates both writes at Pro+, `is_topology_web_authoring_disabled` (`crates/kasirmu-api/src/routes/topology.rs:271`) is the 503 kill switch, and `is_topology_shadow_mode_active` (`crates/kasirmu-api/src/routes/topology.rs:290`) makes `pull` return an empty list instead of an error. VERIFIED UNCHANGED: the OZ_API_PORT 3099 / OZ_DB_PATH kasir.db defaults, the AppState/CORS notes, the footnote ladder, and the §OpenAPI split description. NOT RE-MEASURED: any live HTTP round-trip, the bearerAuth security-coverage walk, and the cloud-server guard tests that police the split. · Superseded 2026-10-11 body follows verbatim:
+Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit; the 2026-09-08 body is merged below as original evidence. THE ROUTE TABLE STILL RECONCILES EXACTLY, re-derived by counting rather than by eye: `crates/kasirmu-api/src/lib.rs` registers **27** `route()` literals across its public and protected sub-routers (health, tokens, terminals, tenants/{id}/plan, settings, openapi.json, products, products/{sku}, products/{sku}/stock, categories, tax-rates, exchange-rates x4 forms, tenants/me/plan, users, memos x3, sales x3 forms, images x5 forms) and the page's table carries **31** rows — 31 = 27 + 4, because /api/v1/settings, /api/v1/products, /api/v1/exchange-rates and /api/v1/images each hold two method rows for one literal. Every row maps back to a literal; the three memos routes added by the 2026-09-07 cloud-read ruling are present as the 2026-09-08 pass recorded. VERIFIED UNCHANGED: the OZ_API_PORT default 3099 and OZ_DB_PATH default kasir.db claims, the AppState/CORS notes, and the §OpenAPI split description (spec::base_spec + spec::local_spec, with the cloud-only paths merged on top). NOT re-measured: any live HTTP round-trip, the bearerAuth security-coverage walk, and the cloud-server guard tests that police the split. · Superseded 2026-09-08 body follows as plain quoted text:
 
 Audit stamp: 2026-09-08 · DSH · status: ACCURATE after repair (2 findings) · SUPERSEDES the 2026-09-03 stamp, whose work stands: the route table was re-repaired and its Auth column corrected against the handlers, and the local-API notes it added are still accurate. Two gaps since: the three /api/v1/memos/* routes from the 2026-09-07 cloud-read ruling were absent, and GET /api/openapi.json was never in the table at all even though it is a public, no-auth route this crate serves and docs/guides/developer/EXTENDING.md §2.3 documents it. Reconciled by counting, not by eye: the crate registers 27 route() literals; the table now has 31 rows covering all 27 literals — 31 = 27 + 4, because /api/v1/settings, /api/v1/products, /api/v1/exchange-rates and /api/v1/images each carry two rows for their two methods, and every row maps back to a real literal. A third footnote records require_tenant_write, the tenant-scoped sibling of the operator-write gate, which is NOT the same rule - it does not exclude the desktop path outright. Re-verified: OZ_API_PORT default 3099 and OZ_DB_PATH default kasir.db match lib.rs, and the AppState/CORS notes in §State hold. -->
 
@@ -55,6 +56,9 @@ Listens on `OZ_API_PORT` (default `3099`). DB path from `OZ_DB_PATH` (default `k
 | POST | `/api/v1/memos/sync` | JWT³ | Desktop pushes its COMPLETE memo state; server reconciles by upsert + delete-by-omission. `tenant_id` comes from the claims, never the body |
 | GET | `/api/v1/memos/active` | JWT | Memos a terminal should currently display (`?terminal_id=`); same DTO as the desktop command so the banner consumes one type everywhere |
 | POST | `/api/v1/memos/{memo_id}/ack` | JWT (terminal only) | Acknowledge a memo. An admin-minted token has no terminal identity and cannot ack |
+| POST | `/api/v1/topology/plan` | JWT + Pro⁴ | Validate a desired-state topology graph and return a diff preview; writes nothing |
+| POST | `/api/v1/topology/publish` | JWT + Pro⁴ | Append an HMAC-SHA256-signed revision under optimistic concurrency (409 on a stale `base_revision`) |
+| GET | `/api/v1/topology/revisions/pull` | JWT | Terminal replication watermark (`?branch_id=&since_revision=&limit=`, limit clamped 1–100) |
 
 ¹ `X-Admin-Key` header required when the server has an admin key configured (`OZ_ADMIN_KEY` on the cloud server; the per-install secret on the desktop local API); open in dev mode.
   Docker deploys: `ops/docker/docker-compose.yml` hard-requires `OZ_ADMIN_KEY` (`:?` fail-fast at parse time, matching `OZ_API_SECRET`) — unset now means no stack, not an open mint.
@@ -62,11 +66,20 @@ Listens on `OZ_API_PORT` (default `3099`). DB path from `OZ_DB_PATH` (default `k
 must never mutate master data. Sales writes are exempt (terminals sell).
 ³ `require_tenant_write`: tenant-scoped sibling of ² — a non-terminal caller needs the
 admin key when one is configured, but the desktop path is not excluded outright.
+⁴ ADR-66: the tenant must be Pro or above — below that the handler answers 403
+`plan_gate_exceeded`, not a read-tier denial. An admin kill switch turns both write
+routes into 503 `kill_switch_active`; while shadow mode is on, `pull` returns an empty
+revision list rather than an error.
 GETs on JWT routes are additionally gated by read-tier permissions (spec 0047).
 The three `memos` routes were added by the 2026-09-07 cloud-read ruling and were absent
 from this table until 08-09-26 — the same four-day gap that hit docs/guides/developer/EXTENDING.md
 §3.2. `spec/paths.rs` declared them throughout, so the machine-readable contract stayed
 current and only the prose tables drifted.
+
+The three `topology` routes (ADR-66) then repeated the pattern exactly: live in `lib.rs`,
+declared in `spec/paths.rs`, absent from both prose tables until 2026-12-09. Two
+occurrences of one class in three months is the argument for the counting check below
+rather than for another careful reading.
 Full contract, auth model, and recipes: [docs/guides/developer/EXTENDING.md](../../docs/guides/developer/EXTENDING.md).
 
 ```bash
@@ -88,4 +101,4 @@ curl http://localhost:3099/api/v1/products \
 
 This crate owns the machine-readable contract: `spec::base_spec()` builds the OpenAPI 3.1 document for every route above (all operations tagged `x-oz-scope: "both"`), and `spec::local_spec(port)` adds the loopback server info the desktop app serves at `GET /api/openapi.json`. `apps/cloud-server/src/openapi.rs` merges its cloud-only paths (`x-oz-scope: "cloud"`: sync, webhooks, docs UI, host health/metrics) on top. Drift is policed by the cloud-server guard tests in both directions, including `$ref` resolution across the split.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor
