@@ -554,6 +554,20 @@ async function startDocker() {
       `E2E_CLOUD_PORT=3098 npm run e2e`
     );
   }
+  // Redis completes the trio: all three published ports are now movable, so a
+  // local stack can never again block the suite the way the memory stack did.
+  const E2E_REDIS_PORT = Number(process.env.E2E_REDIS_PORT || 6379);
+  if (!Number.isInteger(E2E_REDIS_PORT) || E2E_REDIS_PORT < 1 || E2E_REDIS_PORT > 65535) {
+    console.error(`E2E_REDIS_PORT must be a TCP port number (got "${process.env.E2E_REDIS_PORT}").`);
+    process.exit(3);
+  }
+  process.env.E2E_REDIS_PORT = String(E2E_REDIS_PORT);
+  if (await portInUse(E2E_REDIS_PORT)) {
+    throw new Error(
+      `Redis host port ${E2E_REDIS_PORT} is already in use by another process, so ` +
+      `the E2E stack cannot be published. Pick a free port: E2E_REDIS_PORT=6390 npm run e2e`
+    );
+  }
   log('Docker', 'Starting E2E services...');
   // Pre-flight: compose auto-reads the repo-root .env and dies with a
   // terse "key cannot contain a space" on a poisoned line (2026-08-31
