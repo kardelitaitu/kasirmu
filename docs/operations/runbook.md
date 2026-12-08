@@ -1452,8 +1452,9 @@ incident-documented for the first of them at `init_script_re_applies_after_a_lat
 
 All four files are present in `crates/kasirmu-core/migrations/`. The reasoning is the SQL's
 own: each is a one-shot data/rename migration whose script **consumes the state it transforms**
-— `20260831` drops the `earn_multiplier` column it converted FROM, `20260906` renames six tables,
-and `20260911`/`20260913` drop and recreate `memos`/`memo_recipients`. The forward-only contract (DB-03, `crates/kasirmu-core/src/migrations.rs:20-37`) <!-- dead-ref: ok: verified 2026-10-19; cites the migrations.rs doc header band, not a symbol definition -->
+— `20260831` drops the `earn_multiplier` column it converted FROM; `20260906` renames two tables
+(`store_profiles`, `user_store_access`) and four columns; `20260911` rebuilds both `memos` and
+`memo_recipients`; and `20260913` rebuilds `memos` a second time to drop its `location_id`. The forward-only contract (DB-03, `crates/kasirmu-core/src/migrations.rs:20-37`) <!-- dead-ref: ok: verified 2026-10-19; cites the migrations.rs doc header band, not a symbol definition -->
 already assigns that class to *backup-plus-forward-repair* rather than to re-apply.
 
 **This is why an operator must not start an upgrade without the snapshot.** A migration that
@@ -1865,4 +1866,36 @@ the swap directly, which is why the app must be closed.
 > the LAN PSK tolerance, `:644-656` is the sync-wakeup loop — which reads as a contradiction
 > of the sentence rather than a moved citation.
 
-> last audited 11-10-26 by docs-auditor
+### 12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired
+
+A full re-derivation of 1,868 lines in one pass is not what this was. The sections that decide
+whether an operator acts correctly during an incident were re-derived from source; the rest was
+read, not re-measured. What that means concretely:
+
+- **Repaired, §10.2.** The four one-shot migrations were described by a sentence that miscounted
+  two of them. "`20260906` renames six tables" — the migration renames **two** tables
+  (`ALTER TABLE store_profiles RENAME TO locations` and `user_store_access` →
+  `user_location_access`) and **four** columns; six *renames*, not six tables.
+- **Repaired, §10.2.** "`20260911`/`20260913` drop and recreate `memos`/`memo_recipients`" paired
+  each file with one table and got the second pair backwards. `20260911` rebuilds **both**
+  `memos` and `memo_recipients`; `20260913` rebuilds `memos` again, and the definition it writes
+  carries no `location_id` — which is the "successor drops it" the table row asserts.
+- **Verified true, §1–§2.** All thirteen metric names exist in the server's source;
+  `rate_limit.rs:17-20` matches the four documented buckets; `/health`, `/api/health` and
+  `/api/v1/health` are all routed, and it is `/api/v1/health` the compose healthcheck curls.
+- **Verified true, §7.** `RETENTION_DAYS` is 90 (`apps/cloud-server/src/prune.rs:20`); the compose
+  service is `pos-cloud-server` with **no** `container_name`; the log cap is `max-size: "10m"` ×
+  `max-file: "5"` per service, i.e. the 50 MB the §7 heading claims.
+- **Spot-checked, §8.** The env table's compose claim holds — `OZ_ADMIN_KEY` and `OZ_API_SECRET`
+  are `${VAR:?…}` in the compose file, so it does fail at parse time; `OZ_DB_POOL_SIZE` really
+  defaults to 8; `OZ_HEALTH_*_MAX_FAILS` are read by the healthcheck script, not the Go service,
+  exactly as the "do not set" note says.
+- **Verified true, §11.4.** `CandidateVerdict` still has those four variants, and the wire names
+  are still spelled out rather than derived from `Debug`.
+- **NOT re-measured:** §3–§6, the live Northflank environment behind §8.5–§8.8, the Cloudflare
+  token state behind §9, and §10.1/§10.3/§10.4 and §11.1–§11.3/§11.5–§11.9, which were read for
+  internal consistency only. A green citation check is a floor: this file grades 63/63 with 28
+  explicit `dead-ref: ok:` suppressions, and none of that catches a wrong NUMBER, which is how
+  both §10.2 defects survived four prior stamps.
+
+> last audited 09-12-26 by docs-auditor
