@@ -1,3 +1,5 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (3 findings) · Numbers re-derived 2026-12-08 against the tracked tree at branch `0.0.42`; every stamp below kept verbatim. · MAJOR 1 (P1-1, §2 item 8): the Lua bullet claimed merchant rules are "hot-reloaded at runtime, eliminating the traditional 3–6 month wait for vendor app-store binary updates". Traced to the code: `apps/desktop-tauri/src/state.rs:125-132` says the watcher "no longer reloads anything: it only sets `plugin_change_refused`" and "The change is NEVER applied to the live manager"; `docs/guides/developer/plugin-guide.md:279` step 6 is "Restart kasir.mu to load the plugin". Rewritten to loaded-at-startup with the refusal stated, and the `plugins/` directory named. · MAJOR 2 (P2-9, §Engineering-overview row, §2 item 4, §4 ASCII art, §9): test counts were mutually inconsistent with the other root docs. Re-measured with the commands the page already prints: `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l` → **11,654** (9,827 `#[test]` + 1,827 `#[tokio::test]`), and `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l` → **828** frontend test files; the Playwright count under `ui/e2e/` is **105**, not 104. Every placement now reads the same numbers and each keeps its command. · MAJOR 3 (P1-4, §7 4-step setup): step 4 ran `cd apps/desktop-tauri && cargo tauri dev` with no caveat, and that command fails at its own pre-dev step — `apps/desktop-tauri/tauri.conf.json:7` sets `beforeDevCommand: "npm run dev --prefix ../ui"`, resolving to a directory that does not exist (one level up, not two), while `frontendDist` is `../../ui/dist` at :10. Gained the same warning/workaround block `ARCHITECTURE.md` § Build & Run and `README-technical.md` § Quick Start now carry, pointing at `docs/guides/developer/QUICKSTART.md:108-144` for the ENOENT proof. · VERIFIED AND LEFT ALONE: `Cargo.toml:37` `version = "0.0.42"` and the §6 table's phases 1–7 Completed / 8–20 Expected both still hold (Phase 7 — Zero-Compute Cloud & Edge Reliability, `docs/guides/product/ROADMAP.md`); §7's "CI pins 24, `.github/workflows/dev-ci.yml:224`" still lands on `node-version: '24'` (re-derived; four occurrences, 224/708/815/1869); coverage 73.9 / 99.4 / 83.8 still match `scripts/coverage-floors.json`; the Tests badge's "11,200+ rust / 800+ ui" is satisfied by 11,654 / 828. · NOT re-measured (not machine-derivable here): `stats.json` rows, the 1-core benchmark, the 20-phase dates, prices. -->
+
 # kasir.mu — the POS that keeps selling when the internet doesn't
 
 <!-- Audit stamp: 2026-10-19 · docs-auditor · status: ACCURATE AFTER REPAIR (6 major, 2 minor) · Numbers re-derived 2026-10-19 against the tracked tree at branch 0.0.41; every stamp below kept verbatim. · MAJOR: (1) §4's per-language table, the Engineering-overview size row, the Code Size badge and §4's intro all quoted a superseded `stats.json` snapshot (1,505,939 / 6,781). Re-read the committed `stats.json` (`totalLines` 1,584,760, `totalFiles` 7,268, last written by `4a5713cf5`) and rewrote every row from it; the 13 rows now sum EXACTLY to 7,268 / 1,584,760. `scripts/stats.ps1` was re-run to confirm the shape and then `git checkout -- stats.json`, restoring the byte-identical committed blob, so no generated file is left modified. The old "1,516,791 lines / 5,133 tracked files" aside was a working-tree reading of a dirty shared checkout: `git ls-files | wc -l` is 5,422, so the aside now states only that. (2) Rust test attributes 11,283 -> 11,263 and bare `#[test]` 9,532 -> 9,535 (`git grep -hE '#[(test|tokio::test)]' -- '*.rs' | wc -l`). (3) Frontend test files 819 -> 821 (`git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`; zero `.spec.*`, the 104 Playwright specs live under `ui/e2e/`). (4) Test-code volume 545,209 -> 549,832 lines (285,329 + 241,430 + 14,243 + 19,216; all four commands run). (5) The "36.2% of the codebase" gloss: 549,832 is 34.7% of `stats.json`'s hand-written subset and 35.2% of all tracked lines, and 41.5% of the code that is NOT markdown/css/html — the page called a ~35% share 36%, so both placements now name 41.5% with its exact denominator. (6) §4's ASCII art said "1.51M+ lines" and §8 said "1.34M+", contradicting §4's own table; both now follow the table (1.58M+). · MINOR: §2's Test-code-volume line was SPLICED — it ended mid-command at `grep -E '^ui/src/.*\.test\.(ts|tsx)` and jumped straight to item 5, cutting off the first of its "four commands"; the truncation is removed and all four are restored. The same line's "re-derived 2026-10-15" attribution and §8's "dated estimate, not re-derived by any script" gloss now cite the 2026-10-19 measurement. · VERIFIED AND LEFT ALONE: every path the page cites resolves (17 checked, incl. `README-technical.md`, `docs/architecture/`, `crates/kasirmu-hal/src/drivers/mock.rs`, `ui/src/features/kds/`, `apps/mobile-tauri`); the Tests badge's "11,200+ rust" is satisfied by 11,263 (its "/ 740+ ui" was raised to "800+" to match the 821 the table now states); coverage 73.9% / 99.4% / 83.8% still match `scripts/coverage-floors.json` `_measured`; §6's phases 1-7 Completed / 8-20 Expected and the "phases 1-7 of the 20-phase roadmap" claim hold; §2's "Eight automated pre-commit gates" matches exactly the eight `# ──` headings of `.githooks/pre-commit` (27, 100, 143, 159, 177, 197, 240, 267); "CI pins 24, `dev-ci.yml:224`" still lands on `node-version: '24'`; Go 106 files matches `find apps/license-server -name '*.go' | wc -l`. · NOT re-measured (not machine-derivable): the tier table, the 1-core benchmark figures, the 20-phase dates, the prices. Ambiguous, unchanged: "14 modular business domains" (16 entries under `modules/`, 17 crates under `crates/`, no registry defines "domain"). | Stamps superseded by this one follow: Audit stamp 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (2 major, 1 minor) · Supersedes the 2026-10-08 stamp, kept verbatim below. Repaired this pass, all against the live tree rather than a prior stamp: (1) test counts, which move with every slice — **11,078** `#[test]`/`#[tokio::test]` attributes → **11,248** and **654** front-end test files → **749** (`git ls-files '*.rs'` regex count over all tracked `.rs`; `Get-ChildItem -Recurse ui/src -Filter *.test.*`), corrected in the Tests badge, both §Engineering-overview rows, §2 item 4, §4 and §9; (2) the code-size figures, which the page quotes from `stats.json` but presents as current — `stats.json` is a 2026-10-02 snapshot (`git ls-files` → 4,845 files / 1,341,980 lines today) and is not auto-regenerated, so both placements now say so and the ASCII art's "1.33M+" → "1.34M+"; (3) the "10,000+ bilingual localization entries" gloss on the `.ftl` row, which no script derives and which the 54-file corpus does not support — replaced with what the corpus is (bilingual en/id bundles). The ">508,000 lines of test code" figure is left as written and flagged as a dated estimate in both places it appears, since nothing in the tree computes it. Verified and left alone: every one of the 13 in-page links resolves; the §4 per-language table still sums exactly to 5,730 files / 1,250,487 lines; the tier table and the "2 months free" yearly figures match `docs/guides/user/subscription-tiers.md`; §6's phase statuses match `docs/guides/product/ROADMAP.md` (phases 1–7 completed, 8–20 Expected); the "phases 1–7 of the 20-phase roadmap" claim is correct. · Repaired against branch `0.0.41` at `ea89612c3`. -->
@@ -52,7 +54,7 @@
 | **Local database** | SQLite (rusqlite WAL mode) on each terminal; zero server round-trips during checkout | [`docs/architecture/`](./docs/architecture/) |
 | **Cloud database** | PostgreSQL sync receiver with asynchronous outbox delta replication | [`crates/kasirmu-core/`](./crates/kasirmu-core/) |
 | **Test coverage** | **73.9% measured Rust workspace line coverage** (99.4% in `foundation`, 83.8% in `kasirmu-core`) | [`scripts/coverage-floors.json`](./scripts/coverage-floors.json) |
-| **Automated test suite** | **11,263 Rust `#[test]`/`#[tokio::test]` attributes** and **821 frontend test files** | [`README-technical.md`](./README-technical.md) |
+| **Automated test suite** | **11,654 Rust `#[test]`/`#[tokio::test]` attributes** and **828 frontend test files** | [`README-technical.md`](./README-technical.md) |
 | **Test code volume** | **549,832 lines of test code** across Rust `*_tests.rs` / `tests/`, `ui/src/**/*.test.ts(x)`, `ui/e2e/` specs and `website/src/**/*.test.ts(x)` — **41.5%** of tracked `.rs`/`.ts(x)` lines (re-derived 2026-10-19; the commands are in §4) | [`README-technical.md`](./README-technical.md) |
 | **Development model** | **Solo developer — 95% of code authored and verified with AI** | [Section 4 below](#4-engineering-scale--the-ai-native-development-model) |
 | **Current release** | **v0.0.42** (phases 1–7 of the 20-phase roadmap delivered) | [Status below](#6-20-phase-strategic-platform-roadmap) |
@@ -164,8 +166,8 @@ A point-of-sale system sits directly between a merchant and their revenue. It ca
 3. **Transactional ACID guarantees:** Every inventory movement, refund, and shift closure executes within an explicit `rusqlite` database transaction. Write-ahead logging (WAL) prevents corruption even if power is cut mid-transaction.
 4. **Tested like mission-critical software:**
    - **73.9% measured Rust workspace line coverage** (reaching **99.4%** in `foundation` and **83.8%** in `kasirmu-core`).
-   - **11,263 Rust unit and integration test functions** (`#[test]` / `#[tokio::test]`) across the tracked tree — **9,535** `#[test]` alone (re-measured 2026-10-19 with `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l`, which reads the tracked tree only).
-   - **821 frontend test files** in Vitest (`.test.*` under `ui/src`, of which 0 are `.spec.*`; re-derive with `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`). The 104 Playwright specs live under `ui/e2e/` and are not in that count.
+   - **11,654 Rust unit and integration test functions** (`#[test]` / `#[tokio::test]`) across the tracked tree — **9,827** `#[test]` plus **1,827** `#[tokio::test]` (re-measured 2026-12-08 with `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l`, which reads the tracked tree only).
+   - **828 frontend test files** in Vitest (`.test.*` under `ui/src`, of which 0 are `.spec.*`; re-measured 2026-12-08 with `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`). The 105 Playwright specs live under `ui/e2e/` and are not in that count.
    - **549,832 lines of test code — 41.5%** of every tracked `.rs` / `.ts` / `.tsx` line; the rest of the codebase is not test code. Re-derived 2026-10-19 (four commands, summed): `git ls-files '*.rs' | grep -E '(_tests\.rs$|/tests/)' | xargs cat | wc -l` → 285,329 · `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | xargs cat | wc -l` → 241,430 · `git ls-files 'ui/e2e/**' | grep -E '\.spec\.' | xargs cat | wc -l` → 14,243 · `git ls-files 'website/src/**' | grep -E '\.test\.(ts|tsx)$' | xargs cat | wc -l` → 19,216.
 5. **Universal Hardware Abstraction Layer (HAL):** Vendor-independent driver traits for printers, scanners, cash drawers, scales, customer displays, and payment terminals—backed by mock implementations that allow 100% CI testing without physical hardware.
 6. **Deterministic offline conflict resolution:**
@@ -177,7 +179,7 @@ A point-of-sale system sits directly between a merchant and their revenue. It ca
    - **PAN masking & zero plaintext cards:** Strict PCI-DSS alignment ensures customer payment card numbers are masked at the edge and never stored plaintext on terminal disks.
    - **Platform keychains:** API tokens and cryptographic keys are anchored directly into OS secure enclaves (Windows Credential Manager / Android KeyStore).
 8. **Embedded Lua rule engine (`mlua`):**
-   - Sandboxed dynamic pricing, happy hours, tiered volume discounts, and local tax rules are hot-reloaded at runtime, eliminating the traditional 3–6 month wait for vendor app-store binary updates.
+   - Sandboxed dynamic pricing, happy hours, tiered volume discounts, and local tax rules are **loaded at startup**, not hot-reloaded: they come from the `plugins/` directory (app-data-dir relative), and an on-disk change to a `.lua` file is **refused (and logged) until restart** — it is never applied to the live plugin manager.
 
 ---
 
@@ -212,7 +214,7 @@ The entire platform was architected, engineered, and maintained by a **solo deve
    ┌────────────────────────────────────────────────────────┐
    │         Autonomous AI Engineering Agents               │
    │  • 1.58M+ lines of verified code                       │
-   │  • 11,263 automated Rust tests                        │
+   │  • 11,654 automated Rust tests                        │
    │  • Cross-platform desktop (Windows/Linux) & tablet     │
    │  • 14 modular business domains & HAL hardware drivers  │
    └────────────────────────────────────────────────────────┘
@@ -358,6 +360,26 @@ cd ui && npm ci --no-audit --no-fund && cd ..
 cd apps/desktop-tauri && cargo tauri dev
 ```
 
+> ⚠️ **Step 4 currently fails at its own pre-dev step — known, do not report it.**
+> `apps/desktop-tauri/tauri.conf.json` sets `beforeDevCommand` to
+> `npm run dev --prefix ../ui`, which from `apps/desktop-tauri` resolves to
+> `apps/ui` — a directory that does not exist (`frontendDist` is `../../ui/dist`
+> from the same depth, so the config disagrees with itself). Until both configs
+> agree with their own `frontendDist`, blank the hook and start Vite yourself:
+>
+> ```bash
+> # terminal 1 — from apps/desktop-tauri
+> npm run dev --prefix ../../ui
+>
+> # terminal 2 — from apps/desktop-tauri
+> cargo tauri dev --config '{"build":{"beforeDevCommand":""}}' --no-dev-server-wait
+> ```
+>
+> `--no-dev-server-wait` alone is **not** the answer — it stops the CLI waiting
+> for Vite but still runs `beforeDevCommand`. Full evidence, the same defect in
+> `apps/mobile-tauri`, and the probe that proves the path:
+> [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
+
 For full architecture deep-dives, verified commands, and CI gate reproduction, see [`README-technical.md`](./README-technical.md) and [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
 
 ---
@@ -383,7 +405,7 @@ For comprehensive technical, financial, and market documentation, see:
 ### For developers & contributors
 - **Explore verified architecture:** Inspect the engineering specification in [`README-technical.md`](./README-technical.md).
 - **Run locally:** Follow the quickstart instructions above or in [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
-- **Inspect automated tests:** Run `cargo test --workspace` (11,263 test functions) or Vitest (821 frontend test files).
+- **Inspect automated tests:** Run `cargo test --workspace` (11,654 test functions) or Vitest (828 frontend test files).
 
 ### For investors & commercial partners
 - **Schedule a Demonstration:** Contact **support@kasir.mu** to review live benchmarks, edge synchronization, and the visual node topology canvas.
@@ -405,4 +427,4 @@ See [LICENSE](./LICENSE) for formal terms and conditions.
 
 ---
 
-> last audited 19-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
