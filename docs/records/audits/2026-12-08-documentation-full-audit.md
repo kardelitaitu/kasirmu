@@ -1035,6 +1035,56 @@ double-encoded UTF-8 em dash on its first `//!` line. Cosmetic, invisible to eve
 un-type-checkable off an Android host — so it goes to the open-findings register rather than into
 a code edit from this lane.
 
+## Batch 26 — the cite gate could not see 32 pages, and the crate README it was hiding
+
+Commits `c8512fb38`, `fbe9d47cc`.
+
+**The gate's scope was the finding.** `check-cite-lines.py` built its corpus from
+`LIVE_ROOTS` (six root files) plus `LIVE_DIRS` (`docs/architecture`, `docs/security`,
+`docs/operations`, `docs/guides`). Every per-crate and per-module README — 32 tracked pages under
+`crates/`, `modules/`, `platform/`, `foundation/` and `apps/` — was outside it, so 42 citations in
+the pages a contributor reads FIRST were graded by nothing. A `--file` run on one of them reported
+"0 citation(s)", which reads like a pass and was a blind spot: the same failure the extension list
+had in Batch 20, one level up. Widened to those five directories; graded set 385 → **427**,
+still 0 drifted, self-test 8/8.
+
+**What the widened gate found, in order of seriousness:**
+
+- `crates/kasirmu-core/README.md` — the module table was missing `receivable`, a declared module
+  (`src/lib.rs:197`) holding the whole Piutang / Kasbon domain (`Receivable` `:91`,
+  `ReceivablePayment` `:152`, `ReceivableStatus` `:24`, `NewReceivable` `:175`,
+  `ReceivableAgingReport` `:237`), while its mirror `payable` had a row. The page's own two-count
+  paragraph could not catch this: it reconciles ROWS against `pub mod` lines, and both sides had
+  drifted together, so 72/74 and 73/75 both "balanced". **A self-consistent identity is not a
+  correct one** — the identity checks the page against itself, not against the tree.
+  Fixed: row added, heading 72 → 73, rows 74 → 75, `#[cfg` citation `lib.rs:289` → `:291`.
+  Same page, minor: the integration-suite count 25 → 26 (`query_plan_probe`, added by
+  `f49038c50`, asserts a query plan and so fails on a table scan rather than on a wrong value).
+- `apps/desktop-tauri/README.md` — the `barcode:scanned`/`barcode:error` emit was cited at
+  `crates/kasirmu-bridge/src/hardware.rs:1009`/`:1011`/`:982`/`:1016`; `:1009` is now
+  `pub fn ids_for_mode`. Real emits: `:1163`, `:1168`, scanner-error arm `:1134`. The 2026-10-19
+  pass had re-measured these very coordinates and still cited the wrong lines.
+- `modules/sales/README.md` and `modules/settings/README.md` — **false DRIFTED**, both. The
+  coordinates (`platform/startup/src/lib.rs:129` and `:127`) are exactly right
+  (`k.register(Box::new(modules_sales::SalesModule::new()))?` and the settings twin). The lines were
+  unanchored, so the checker graded `:129` against `init_module_system` (which lives at `:122`) and
+  `:127` against `SettingsRepository` (not in that file at all). Fixed by naming the registered
+  symbol on the line. Third occurrence of this shape in the campaign — a correct number graded
+  against a neighbour's symbol reads exactly like a stale citation and is not one.
+- `modules/settings/README.md`, one real minor: the MSL-5 paragraph's published self-check
+  (`git grep -n "SettingsService" -- .`) now returns nothing outside the crate, so a reader takes
+  the sentence as wrong. Measured and stated: `SettingsRepository` has exactly one hit outside the
+  crate and it is a doc comment (`crates/kasirmu-core/src/db/mod.rs:210`); `SettingsService` has
+  none.
+- `apps/license-server/DEPLOY.md` — the healthcheck citation was correct but unanchored
+  (`apps/unified/healthcheck.sh:62`/`:100`); the shell line is now quoted on the citation line.
+
+**Method note.** Two of the four findings were false alarms and both were of the same kind, which
+means the anchoring rule needs saying once more in the skill: a citation is graded against the
+nearest backticked token ON ITS OWN LINE, so a line that names a function *near* the coordinate but
+not *at* it will fail while being right. Naming the symbol the coordinate points at is not
+decoration — it is the assertion.
+
 ## Repairs, per file
 
 `git show --stat 05833cfe4` is the authoritative list; the shape is 30 files, +135/−132.
