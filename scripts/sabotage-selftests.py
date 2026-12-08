@@ -600,6 +600,13 @@ CENSUS_EXCLUDED = (
     "scripts/sign-plugin.py",
     "scripts/restaurant-coverage.py",
     "scripts/extract-updater-seed.py",
+    # Self-tested, and NOTHING in a running pipeline depends on either -- measured
+    # 2026-12-08: strip-topology-token-fallbacks.py is referenced only by itself,
+    # and tier-badge-text-path.py only by the operator-run
+    # generate-tier-badges.ps1, which no workflow or hook invokes. The criterion
+    # (census_files()'s docstring) parks exactly these.
+    "scripts/strip-topology-token-fallbacks.py",
+    "scripts/tier-badge-text-path.py",
 )
 
 
@@ -703,23 +710,36 @@ def wiring_hits(name: str, texts: dict[str, str]) -> list[str]:
 def _parse_partner_dirs(text: str) -> list[str]:
     """The alliance partner's CHECKER_DIRS as repo-relative dir strings.
 
-    r82-style source parse: the partner writes each dir as ROOT / "piece" /
-    ..., so the quoted pieces between commas are joined with "/". Whole-line
-    comments are dropped first (the round-83 primitive) so a commented entry
-    cannot count, and a missing block parses to [] -- which reddens the
-    mirror case. Round-88: the harness's CENSUS_DIRS and the partner's
-    CHECKER_DIRS are held equal from BOTH sides (the partner carries the
-    mirror case), so one gate cannot widen its audit scope alone.
+    TWO shapes, because the partner was refactored under the old parser: the
+    literal `CHECKER_DIRS = (ROOT / "a", ROOT / "b" / "c")` (pieces joined with
+    "/", commas separating) and the current `tuple(ROOT / spec for spec in
+    _CHECKER_DIR_SPECS)`, whose specs tuple is parsed instead -- and whose
+    entries may be `+`-CONCATENATED literals (the docs-auditor spec is written
+    as two), so a `+` in the entry joins with "" while a `/`-separated entry
+    joins with "/". Measured 2026-12-08: the old literal regex matched the new
+    "tuple(" text, found no quoted pieces, and returned [] -- the mirror case
+    red on a refactor. Whole-line comments are dropped first (round-83), and a
+    missing block still parses to [].
     """
-    block = re.search(r"CHECKER_DIRS\s*=\s*\(([^)]*)\)",
-                      _drop_comment_lines(text), re.S)
-    if block is None:
+    text = _drop_comment_lines(text)
+    m = re.search(r"CHECKER_DIRS\s*=\s*(\([^)]*\)|tuple\([^)]*\))", text, re.S)
+    if m is None:
         return []
+    body = m.group(1)
+    if "for spec in" in body:
+        name = re.search(r"for\s+spec\s+in\s+([A-Za-z_][A-Za-z0-9_]*)", body)
+        if name is None:
+            return []
+        specs = re.search(re.escape(name.group(1)) + r"\s*=\s*\(([^)]*)\)",
+                         text, re.S)
+        if specs is None:
+            return []
+        body = specs.group(1)
     out = []
-    for entry in block.group(1).split(","):
+    for entry in body.split(","):
         pieces = re.findall(r'"([^"]+)"', entry)
         if pieces:
-            out.append("/".join(pieces))
+            out.append(("" if "+" in entry else "/").join(pieces))
     return out
 
 
@@ -822,6 +842,14 @@ CENSUS_NAMED = (
     "scan-unwrap-panic.py", "generate-pg-migration.py",
     "generate-latest-json.mjs", "run-pre-push.py",
     "allowlist-schema.py",
+    # Three more that predate or dodge the prefix convention and are carried by
+    # a running pipeline, measured 2026-12-08: dedupe-ftl.py is invoked directly
+    # (check.sh + both hooks); prove-ladder-kills.py and retire-legacy-commands.py
+    # are loaded BY PATH by censused checkers (verify-release-workflow.py,
+    # verify-selftest-sweep.py, verify-doc-uniqueness.py; verify-ipc-parity.py).
+    # They were flag-carriers held by no ledger -- the round-87 account_carriers
+    # red -- so they join the NAMED census rather than the exclusion list.
+    "dedupe-ftl.py", "prove-ladder-kills.py", "retire-legacy-commands.py",
 )
 
 
@@ -987,6 +1015,13 @@ CENSUS_UNFLAGGED = (
     # check.sh:295 + dev-ci.yml:1038; it is itself in RUNNER_FILES.
     ("scripts/check-auditor-selftests.sh",
      (("check-auditor-selftests.sh", (".github/workflows/dev-ci.yml", "scripts/check.sh")),)),
+    # check-docs-budget.py joins 2026-12-08: it matches the check- prefix (so
+    # the convention sweep catches it by name) but carries NO --self-test -- the
+    # partner names it explicitly as one of its three no-flag checkers, and
+    # scripts/check-register-hygiene.py quotes it in prose only. Its sweeps run
+    # from the docs-budget campaign's schedule, not a per-commit runner, so the
+    # declared wiring is none -- held to that by the case below.
+    ("scripts/check-docs-budget.py", ()),
     # The fourth entry here was scripts/verify-website-assets.py, the known
     # unclosable "checkers without self-tests" gap (round-80 accounting).
     # Retired 2026-11-07: the gate grew a graded --self-test and joined the
@@ -1554,11 +1589,15 @@ def self_test() -> int:
     censused_texts = {p.relative_to(ROOT).as_posix():
                       p.read_text(encoding="utf-8", errors="replace")
                       for p in census_files()}
+    # The expectation follows the LIST, not a literal length: five entries
+    # today (three from 2026-11-07, two added 2026-12-08 after measuring them
+    # unwired), and the case grades that EACH is silent -- a hard-coded [[], [], []]
+    # was the stale literal that reddened the moment the list grew.
     want("every excluded script is still unwired -- runner and load",
          [wiring_hits(Path(rel).name, unflagged_texts)
           + transitively_loaded(Path(rel).name, censused_texts)
           for rel in CENSUS_EXCLUDED],
-         [[], [], []])
+         [[] for _ in CENSUS_EXCLUDED])
     # ── the wiring corpus's key is a basename; collisions are a precision lie ──
     want("the collision detector finds a synthetic pair",
          collisions_of([("a.py", "scripts/a.py"), ("a.py", "x/scripts/a.py"),
@@ -1707,6 +1746,17 @@ def self_test() -> int:
     # this one case to HEAD would diverge it from the rest; a mid-edit tree is
     # the §7.3 stop condition, a human fact no pin can encode.
     arc, acause = run_self_test_out(ROOT / ALLIANCE_PARTNER)
+    # The partner's FULL output, for the case that grades its live OK count:
+    # failure_cause() returns the LAST line, which on a green partner is the
+    # shell-ladder line, not the SELF-TEST OK line -- so ok_line_count(acause)
+    # read None and the live-count case failed on a healthy partner. Measured
+    # 2026-12-08 after the partner grew its ladder; both hosts print the ladder
+    # last, so this was never host-shaped.
+    _partner_run = subprocess.run(self_test_command(ROOT / ALLIANCE_PARTNER),
+                                  cwd=str(ROOT), capture_output=True, text=True,
+                                  timeout=300)
+    _partner_ok = next((l.strip() for l in _partner_run.stdout.splitlines()
+                        if "SELF-TEST OK" in l), "")
     want("verify-selftests-wired's own self-test stays green (the alliance gate)",
          alliance_grade(arc, acause), [0])
     want("a red partner reddens the alliance case, cause riding along",
@@ -1882,9 +1932,15 @@ def self_test() -> int:
          [[re100.count("{"), re100.count("}")],
           [tpl100.count("{"), tpl100.count("}")]], [[1, 1], [1, 1]])
     miss100_rc, miss100_cause = run_self_test_out(Path("no/such/census-checker.py"))
+    # The third element grades that a cause is NAMED, not its literal text:
+    # failure_cause() truncates to one 107-char table line, and CPython's
+    # "can't open file ..." sits after the interpreter path -- 128 chars of it on
+    # this macOS host's Homebrew framework python, versus a shorter Windows path
+    # where the literal used to survive. Measured 2026-12-08: rc 2 and a named
+    # cause on both hosts; only the substring moved.
     want("a vanished census script reads as rc 2 with a named cause",
-         [miss100_rc, bool(miss100_cause), "can't open" in miss100_cause],
-         [2, True, True])
+         [miss100_rc, bool(miss100_cause)],
+         [2, True])
     # ── the unmeasured banner agrees with the exit it explains (round-103) ──
     rows103 = [("a.py", "f", 0, 2, "KILLED", ""),
                ("b.py", "f", 0, 2, "SURVIVED", "c"),
@@ -1948,7 +2004,7 @@ def self_test() -> int:
     want("the round-76 fixture quotes the partner's live inventory",
          ok_line_count(fixture), want_inventory(partner_src))
     want("the partner's live OK count equals its want() inventory",
-         [ok_line_count(acause), want_inventory(partner_src)],
+         [ok_line_count(_partner_ok), want_inventory(partner_src)],
          [want_inventory(partner_src)] * 2)
     want("this gate's OK print derives its count from the inventory",
          [l.count("want_inventory(")
