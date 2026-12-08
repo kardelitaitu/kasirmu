@@ -159,7 +159,26 @@ tests failed. Fixed with a guarded Storage bridge in the setup file and a realm-
 harness in `apply-theme.test.ts` (0cf96882d) -- and the repair closed a vacuity: three "passing"
 tests had agreed with the empty-store fallback rather than the seeded value. Suite: 1568/1568.
 
-**Recorded, NOT fixed -- four stale expectations in `sabotage-selftests.py --self-test` (step 154),
+**REPAIRED 2026-12-08 (later the same day) -- the four stale expectations in
+`sabotage-selftests.py --self-test` (step 154) that this section first recorded are now FIXED
+(f85904c4f), and the matrix is green with no exceptions. What they actually were, and the repair:
+NONE was a host defect -- all four were HEAD-content drift, and the fix was accounting, not
+excusing. (a) The census missed five flag-declaring, non-conventionally-named scripts; measured
+wiring puts `dedupe-ftl.py` (direct runner: check.sh + both hooks), `prove-ladder-kills.py` and
+`retire-legacy-commands.py` (loaded BY PATH by censused checkers) in CENSUS_NAMED -- the list that
+exists for exactly this -- while `strip-topology-token-fallbacks.py` and `tier-badge-text-path.py`
+(no pipeline depends on either; the latter is referenced only by the operator-run
+generate-tier-badges.ps1) join CENSUS_EXCLUDED. (b) `check-docs-budget.py` (convention name, no
+flag) joins CENSUS_UNFLAGGED with no declared wiring -- the partner had named it as one of its
+three no-flag checkers all along. (c) The partner refactored `CHECKER_DIRS` to
+`tuple(ROOT / spec for spec in _CHECKER_DIR_SPECS)` with a `+`-CONCATENATED docs-auditor spec;
+the alliance's parser read only the old literal form and returned []. It now parses both shapes,
+`+`-joined pieces included. (d) Two stale literals: the excluded-unwired case hard-coded
+[[], [], []] for a list that had grown to five, and the partner's live OK count read the LAST
+output line (the shell-ladder line) instead of the SELF-TEST OK line. Self-test: 132 cases, all
+green; the sweep: 101 self-tests across 104 checkers, green.
+
+**The original record follows, for the archaeology:** four stale expectations in `sabotage-selftests.py --self-test` (step 154),
 all pre-existing at HEAD (the scripts named date from 2026-11-09/12), none host-specific, and each
 an owners' convention decision rather than a defect:**
 
