@@ -139,6 +139,25 @@ if (!process.env.LICENSE_SERVER_URL) {
   process.env.LICENSE_SERVER_URL = `http://localhost:${E2E_LICENSE_PORT}`;
 }
 
+/* ── E2E cloud-server HOST port ─────────────────────────────────────────
+ * Same shape and reason as the license port above. The compose file gained
+ * E2E_CLOUD_PORT on 2026-12-08 so a local stack holding 3099 cannot block the
+ * suite -- which makes the HOST side movable, which means the URL the specs
+ * dial must move WITH it: ui/e2e/api.spec.ts reads CLOUD_SERVER_URL and
+ * otherwise defaults to localhost:3099. An override without this derivation
+ * leaves the specs talking to whatever foreign stack still holds 3099 -- the
+ * adoption defect the port guard below exists to prevent, one layer out.
+ */
+const E2E_CLOUD_PORT = Number(process.env.E2E_CLOUD_PORT || 3099);
+if (!Number.isInteger(E2E_CLOUD_PORT) || E2E_CLOUD_PORT < 1 || E2E_CLOUD_PORT > 65535) {
+  console.error(`E2E_CLOUD_PORT must be a TCP port number (got "${process.env.E2E_CLOUD_PORT}").`);
+  process.exit(3);
+}
+process.env.E2E_CLOUD_PORT = String(E2E_CLOUD_PORT);
+if (!process.env.CLOUD_SERVER_URL) {
+  process.env.CLOUD_SERVER_URL = `http://localhost:${E2E_CLOUD_PORT}`;
+}
+
 /* ── ANSI helpers ───────────────────────────────────────────────────── */
 const GREEN  = '\x1b[32m';
 const RED    = '\x1b[31m';
@@ -523,6 +542,16 @@ async function startDocker() {
       `License-server host port ${E2E_LICENSE_PORT} is already in use by another ` +
       `process, so the E2E stack cannot be published. Pick a free port: ` +
       `E2E_LICENSE_PORT=8090 npm run e2e`
+    );
+  }
+  // The same guard for the cloud port, whose override landed 2026-12-08: an
+  // occupied 3099 fails `compose up` the same way, and without this check the
+  // failure would arrive after the image build.
+  if (await portInUse(E2E_CLOUD_PORT)) {
+    throw new Error(
+      `Cloud-server host port ${E2E_CLOUD_PORT} is already in use by another ` +
+      `process, so the E2E stack cannot be published. Pick a free port: ` +
+      `E2E_CLOUD_PORT=3098 npm run e2e`
     );
   }
   log('Docker', 'Starting E2E services...');
