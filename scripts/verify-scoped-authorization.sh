@@ -77,7 +77,13 @@ get_active_shift_scoped"
 # a checker like this usually breaks.
 read -r -d '' AWK_PROG <<'AWK' || true
 
-  BEGIN { n = split(LISTED, tmp, "\n"); for (i = 1; i <= n; i++) listed[tmp[i]] = 1 }
+  # LISTED arrives PIPE-separated, flattened at the call boundary: SELF_SCOPED is
+  # one name per line as shell source, and a multi-line awk -v value is a portability
+  # defect -- BWK awk (the macOS /usr/bin/awk) refuses it outright ("awk: newline in
+  # string ... at source line 1", the program never loads) while GNU awk on CI accepts
+  # it. Measured 2026-12-08: every self-test case returned empty and the gate aborted
+  # with CLASSIFIER WENT DEAF on the dev host while CI stayed green.
+  BEGIN { n = split(LISTED, tmp, "|"); for (i = 1; i <= n; i++) if (tmp[i] != "") listed[tmp[i]] = 1 }
 
   # A new top-level fn closes the previous one. The `_scoped` test comes FIRST:
   # the signature line of the fn being tracked also matches the generic
@@ -146,7 +152,8 @@ run_classifier() {
   # argument IS the program, so a file passed before it (d3dc89c38 put "$@"
   # before "$AWK_PROG") becomes the program and the scan dies with a syntax
   # error -- which non-strict mode then masked as a plain exit 0.
-  awk -v PERM="$PERM" -v STORE="$STORE" -v LISTED="$SELF_SCOPED" "$AWK_PROG" "$@"
+  awk -v PERM="$PERM" -v STORE="$STORE" \
+      -v LISTED="$(printf '%s' "$SELF_SCOPED" | tr '\n' '|' | sed 's/|$//')" "$AWK_PROG" "$@"
 }
 
 # ── Self-test ────────────────────────────────────────────────────────────────
