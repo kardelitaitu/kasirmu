@@ -8,15 +8,24 @@
 # nothing.)
 set -e
 
-# Locate Python portably. Git Bash on Windows ships `python` (not
-# `python3`), while WSL/Linux have `python3` — hardcoding either breaks
+# Locate Python portably, preferring a MODERN one. The gates need >= 3.10
+# syntax (PEP 604 unions in annotations) and most of them >= 3.12 outright
+# (AGENTS.md section 5), but a bare `python3` is 3.9 on the current macOS dev
+# host -- measured 2026-12-08: verify-bundle-parity.py crashed at import with
+# "unsupported operand type(s) for |" and the commit aborted with a MISLEADING
+# "missing from .ftl bundles" message. Git Bash on Windows ships `python`
+# (not `python3`), while WSL/Linux have `python3` — hardcoding either breaks.
 # the bundle-parity / FTL-dedupe gates for the other environment.
 PYTHON=""
-if command -v python3 >/dev/null 2>&1; then
-    PYTHON="python3"
-elif command -v python >/dev/null 2>&1; then
-    PYTHON="python"
-fi
+# Newest first: the versioned spellings only exist where they were installed
+# (Homebrew on macOS, pyenv, CI images), and the unversioned names stay as the
+# portable fallback. First one on PATH wins.
+for candidate in python3.13 python3.12 python3.11 python3.10 python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        PYTHON="$candidate"
+        break
+    fi
+done
 
 if [ -z "$PYTHON" ]; then
     echo "error: python3/python not found — install Python or add it to PATH. Aborting commit." >&2
