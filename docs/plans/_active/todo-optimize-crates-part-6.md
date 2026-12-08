@@ -108,7 +108,9 @@ finding until proven otherwise — the same rule §11CG applied to the probe's o
 
 ---
 
-## §11ZC — census round 36: the full local matrix ran for the first time in months (2026-12-08)
+**O-M101 · gates — the plan's full-acceptance item had never actually run: `bash scripts/check.sh` (218 steps) is what §4.1 prescribed, and its logged evidence was `npm run check:all` (the UI gates) — nine gate defects and one real tree defect were hiding in the unrun matrix** — resolved in §11ZC.
+
+## §11ZC — O-M101: the full local matrix ran for the first time in months (2026-12-08)
 
 **The plan's own Week-4 item (`plan-next-30-days.md` §4.1) prescribed `bash scripts/check.sh`; its
 logged evidence was `npm run check:all` only. The matrix has 218 steps; this round graded it in
@@ -189,4 +191,4 @@ website vitest   -> 1568 passed (from 10 files / 150 tests failed)
 go test -short   -> ok 129s on the pinned 1.25.0 toolchain
 ```
 
-### Ledger: 166 defined, 166 closed, 0 open.
+### Ledger: 167 defined, 167 closed, 0 open.
