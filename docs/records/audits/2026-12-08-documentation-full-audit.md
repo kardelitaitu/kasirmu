@@ -892,6 +892,73 @@ That is the shape that survives an audit focused on the subject — and it is wh
 re-derivation commands matter more than another careful reading: `grep -c` for a job list, `ls`
 for a log directory, a route-literal diff for an endpoint map.
 
+## Batch 23 — the containment step an operator would run at 03:00, and two documents that needed nothing
+
+**`docs/security/INCIDENT_RESPONSE.md` — 1 major, 2 minor (`d77675609`, +40/−7).** The one page in
+this corpus where a wrong instruction has a real-world cost, and the wrong instruction was the
+first containment step.
+
+§5.1 said: *"Revoke all API keys for the affected tenant(s) via license server
+`POST /api/v1/license/status` with `revoke: true`."* That endpoint cannot do it, for two
+independent reasons, and both are visible in one file. It authenticates with the **tenant's own**
+`Authorization: Bearer <api_key>` (`apps/license-server/status.go:52`), which is the credential an
+incident is trying to retire — so an operator without it cannot call it, and an attacker holding
+it can. And its `revoke: true` arm stamps `revoked_at` on the single machine whose `machine_id`
+the body names (`apps/license-server/status.go:129`): a self-service device deactivation, not
+tenant-wide revocation. It returns success either way. A responder who ran it during a P1 would
+read `{"status": "..."}` and conclude containment had begun.
+
+The step now names the routes that do the job — `POST /api/v1/admin/tenants/{id}/revoke`
+(`handleAdminRevoke`, `apps/license-server/admin_dashboard.go:347`) and, for one stolen device,
+`POST /api/v1/admin/tenants/{id}/devices/{deviceId}/revoke` (`handleAdminRevokeDevice`,
+`apps/license-server/admin_tenant_lifecycle.go:384`), both behind `adminAuth`
+(`apps/license-server/admin_dashboard.go:64`) — and keeps the old call, named as a trap rather
+than deleted. Deleting it would leave the next reader to rediscover it by its plausible-sounding
+name; naming it is what stops the second reading.
+
+Step 5 changed too: *"Generate new API keys and distribute out-of-band"* described something
+nobody can do. The stored key is a bcrypt hash (`verifyAPIKey`,
+`apps/license-server/activate.go:459`) and the plaintext exists only in the activation response at
+mint time, so rotation runs through the tenant's recovery code (`rotateAPIKey`,
+`apps/license-server/activate.go:328`), throttled to one per tenant per 24 h. The step now says
+what a responder can actually drive.
+
+Two minors. Three PCI-checklist citations were stale, and the `cargo audit` pair cited a blank
+line (`:89`) and a table separator (`:136`) where the rows really sit at `:95` and `:142`; the
+10.7.1 reference (`:111`, twice) is at `:117`, and none of them carried the `docs/security/`
+directory. And §4.7 Closure step 3 archived the incident report into `docs/incidents/` — a
+directory that does not exist — with no warning, while §4.2 step 5 prescribes the same directory
+and marks it ⚠️ missing. **The warning was written once and not carried to the step a responder
+reaches after the incident**, which is the same failure as a deferral note ageing into a false
+alarm: a caveat has to travel with the claim, not sit next to one instance of it.
+
+**`docs/guides/product/WHITEPAPER.md` — 0 findings, stamped (`f1120acb7`).** Re-derived rather
+than inherited, because a whitepaper is the one document its readers will never check. All the
+technical half holds: 18 crates under `crates/` plus the workspace's own `foundation` and
+`qris-core`, five `platform-*`, fourteen `modules-*`; `kasirmu-media` exists and is still wired to
+nothing outside itself; six `#[async_trait]` HAL traits plus `DriverRegistry`; minSdk 26 twice; the
+Redis sentence falsifiable down to `apps/cloud-server/Cargo.toml:50` and still true, with a real
+`ConnectionManager`/`SETEX` client in `apps/cloud-server/src/redis_backend.rs`; and no
+`apps/*/gen/apple` directory and no iOS workflow, exactly as the iOS sentence says.
+
+One near-miss worth recording: `foundation` reads like a crate only an ADR proposes — ADR-67 D3
+names `foundation/src/topology.rs` as a future home that does not exist — and the temptation was to
+strike it from the exception list. It is real (`foundation/Cargo.toml:2`, listed as a workspace
+member). One `grep` settled it; "repairing" it would have deleted a true sentence. **That is now
+the second near-miss this campaign has recorded in the same direction** — the first was the feature
+grant that grants *beyond* tier. Both were caught by re-deriving before editing, which remains the
+only defence against a plausible correction.
+
+### What Batch 22 and 23 have in common
+
+Batch 22's four findings were all claims about a neighbour. Batch 23's major is the same shape in
+its most expensive form: the neighbour was a *different endpoint with a similar name*, and the
+document was right about the licence server's existence while wrong about which of its routes
+revokes a tenant. Neither the 2026-09-29 structural pass nor the 2026-10-11 full read caught it,
+because both asked whether the licence server exists and whether the contact block was stale —
+questions the answer "yes, and no" satisfies. The question that finds this class is not *does the
+system have X* but *what exactly does the command you just told me to type do*.
+
 ## Repairs, per file
 
 `git show --stat 05833cfe4` is the authoritative list; the shape is 30 files, +135/−132.
