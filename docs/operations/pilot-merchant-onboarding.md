@@ -16,7 +16,7 @@
   the offline gate covers account linking only, that `provision_device` cannot fail for want of a
   connection, and that the submit button is deliberately not gated.
   FINDING 3 — Android floor read as a requirement. The APK's floor is `minSdk = 26` (Android 8.0)
-  in `build.gradle.kts` (`apps/mobile-tauri/gen/android/app/build.gradle.kts:35`); "Android 10+" is
+  in the scaffold's `minSdk` (`apps/mobile-tauri/gen/android/app/build.gradle.kts:35`); "Android 10+" is
   a recommendation, not the build floor.
   FINDING 4 — merge cite off by 18 lines. It pointed at
   `ui/src/features/tables/TableManagementScreen.tsx:2794`, which is inside the destination

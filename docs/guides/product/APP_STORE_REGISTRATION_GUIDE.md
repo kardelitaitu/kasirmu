@@ -94,7 +94,7 @@ The repository has five live workflows (`android.yml`, `dev-ci.yml`, `docker-dig
   manifests, attests provenance and publishes the GitHub Release. Its jobs are `release-validate`,
   `release-build` and `release-publish`. It was restored desktop-only by `3b10ea3a2` on 2026-09-04
   after `23c963303` had retired it; mobile was never part of the restoration — the file's own header
-  says so at `.github/workflows/release.yml:24`.
+  names `android.yml.bak` as never part of this file (`.github/workflows/release.yml:24`).
 - **Android Automated Build — RESTORED 2026-09-22.** `.github/workflows/android.yml#android-build`
   builds the aarch64 APK on a `v*` tag or on `workflow_dispatch`, and uploads it as a workflow
   artifact. (History, because it explains the shape: the workflow was retired to `.bak` by

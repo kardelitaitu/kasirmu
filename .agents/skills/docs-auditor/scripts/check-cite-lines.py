@@ -67,7 +67,7 @@ import sys
 # path:N — the file extension list is deliberately explicit. A bare `docs/x:12`
 # is usually a heading number, not a line citation.
 CITE = re.compile(
-    r"`([A-Za-z0-9_/.-]+\.(?:rs|ts|tsx|sql|py|mjs|sh|go|css|json|ftl|toml|md)):(\d+)(?:-(\d+))?`")
+    r"`([A-Za-z0-9_/.-]+\.(?:rs|ts|tsx|sql|py|mjs|sh|go|css|json|ftl|toml|md|yml|yaml|kts|mts|js|astro)):(\d+)(?:-(\d+))?`")
 
 # A symbol is a backticked token or a bare snake_case/camelCase identifier.
 BACKTICK = re.compile(r"`([^`\n]+)`")
