@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · P2-11b + P3-14b: (1) the Privacy Policy URL example said https://ozpos.id/privacy, the one remaining ozpos.id reference in the tree; the policy is published at kasir.mu/privacy per docs/legal/id/templates/privacy-policy.md:6 and the publish step in docs/legal/id/checklist.md. Changed to https://kasir.mu/privacy, naming the legal template as the source. (2) the Microsoft Store artifact was named kasir.mu_0.0.41_x64_en-US.msi with a stale literal lock; templatised to kasir.mu_<version>_x64_en-US.msi, citing the workspace lock 0.0.42 at apps/desktop-tauri/tauri.conf.json:4. Prior marker kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 6 minor) · First pass over this external-service guide, and the scope is declared rather than performed: nothing in this tree can confirm what Apple or Google currently require. What WAS checkable is the guide's internal dependencies, and six had drifted. (1) The Microsoft Store output artifact was named `oz-pos_0.0.25_x64_en-US.msi` — the desktop bundle takes its name from `productName: "kasir.mu"` in `apps/desktop-tauri/tauri.conf.json` and its version from the workspace lock `0.0.41`. (2) The Google Play APK was named `oz-pos-tablet-arm64-v8a.apk` and (3) the AAB `oz-pos-tablet.aab` — the mobile applicationId is `mu.kasir.mobile` (`apps/mobile-tauri/tauri.conf.json`, `gen/android/app/build.gradle.kts:34`). (4)(5) The keystore/alias example and (6) the release-notes version `0.0.25` all named the retired brand and version. Also repaired: the two `dev-ci.yml` line citations for the northflank gate had drifted during the file's growth — `northflank-deploy` is at `:1582` (cited `:742`) and its `if:` at `:1672` (cited `:793`). VERIFIED CORRECT AND LEFT ALONE: `android.yml#android-build` is genuinely live and builds the aarch64 APK on `v*`/dispatch (the guide's 2026-09-22 restoration note is accurate); `.github/workflows/release.yml:24` really does say mobile is "Never part of this file"; the keystore secret names (`ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`) are the ones the workflow reads; `dev-ci.yml` really does declare a `push: branches: [main]` trigger and the deploy really is gated on `github.ref == 'refs/heads/main'`. NOT re-measured: Apple's and Google's current submission requirements, fees and market claims, all of which live outside the tree.
 
 · Prior marker retained below, verbatim ·
@@ -26,7 +27,7 @@ From your workspace root, run Tauri's Windows bundler:
 cd apps/desktop-tauri
 cargo tauri build --bundles msi,nsis
 ```
-- **Output Artifacts**: `apps/desktop-tauri/target/release/bundle/msi/kasir.mu_0.0.41_x64_en-US.msi` and `.exe` (NSIS). (The bundle takes its name from `productName` in `apps/desktop-tauri/tauri.conf.json` — `kasir.mu`, not the retired `oz-pos` — and its version from the workspace lock `0.0.41`. Re-derived 2026-10-11: this line said `oz-pos_0.0.25`.)
+- **Output Artifacts**: `apps/desktop-tauri/target/release/bundle/msi/kasir.mu_<version>_x64_en-US.msi` and `.exe` (NSIS). (The bundle takes its name from `productName` in `apps/desktop-tauri/tauri.conf.json` — `kasir.mu`, not the retired `oz-pos` — and `<version>` from the workspace lock: `"version"` is `0.0.42` at `apps/desktop-tauri/tauri.conf.json:4`. Re-derived 2026-10-11 this line said `oz-pos_0.0.25`; re-derived 2026-12-08 to templatise `<version>` so the artifact name tracks the lock rather than a stale literal.)
 
 ### Step 3: Create App Submission on Partner Center
 1. Log into Partner Center → **Apps and Services** → **Windows & Xbox**.
@@ -34,7 +35,7 @@ cargo tauri build --bundles msi,nsis
 3. Fill in the **Store Listing**:
    - **Title & Description**: Highlighting local-first SQLite offline reliability, QRIS, and multi-store capabilities.
    - **App Icons & Screenshots**: 512×512px PNG logo + 1920×1080px desktop screenshots.
-   - **Privacy Policy URL**: Link to your privacy policy page (e.g., `https://ozpos.id/privacy`).
+   - **Privacy Policy URL**: `https://kasir.mu/privacy` — the published location of the policy drafted in `docs/legal/id/templates/privacy-policy.md` (publish step in `docs/legal/id/checklist.md`).
    - **IARC Age Rating**: Complete the short 5-minute IARC questionnaire (free).
 4. **Upload Package**: Upload your `.msi` or `.msix` file.
 5. Click **Submit to the Store**. Certification review takes **1 to 3 business days**.
@@ -120,4 +121,4 @@ Only two GitHub Actions workflows are live, and **neither produces a mobile arti
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
