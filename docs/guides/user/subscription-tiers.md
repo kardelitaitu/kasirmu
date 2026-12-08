@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · P2-10b: the Sync & Cloud row Cloud sync (PostgreSQL outbox) (:331) presents Free ✗ / paid ✓ as if enforced, but the server-side plan gate reads OZ_ENFORCE_PLANS as an ordinary env_bool at apps/cloud-server/src/config.rs:225 whose default is off, and startup warns rather than refusing (Warned, not refused, config.rs:452) — so a free/no-plan tenant is NOT rejected unless the flag is set. Added an advisory note under the Sync & Cloud table stating the row is advisory until OZ_ENFORCE_PLANS is set, and a §8 source-map row for apps/cloud-server/src/config.rs / OZ_ENFORCE_PLANS recording the default-off switch. Prior marker kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 2 minor) · Re-audit of the repository's largest user-facing document, and the pass concentrated on the §8 source map — the block a reader uses to find where each tier rule is enforced. TWO FINDINGS, both in that map. (1) The Market/pricing-plan row, and a second citation at §1, pointed at `docs/guides/BUSINESS_PLAN.md`; the file is at `docs/guides/product/BUSINESS_PLAN.md`, so a reader following either link landed nowhere. Repaired in both places. (2) The client-side-quota row cited `crates/kasirmu-core/src/subscription.rs` for the `SubscriptionTier` enum. That file still EXISTS but no longer holds the enum — the module split and the enum now lives in `crates/kasirmu-core/src/subscription/tier.rs` (`pub enum SubscriptionTier` at `:20`). This is the 'a stale citation that names a REAL file is more dangerous than a dead path' trap, since a grep finds the file and stops. Repaired with the new location and a note that the old file survives as a partial. One candidate repair was REVERTED after re-derivation: `payload_feature_grant` was left pointing at `subscription.rs` because that is where it actually is (`:677`) — the module split did not move it. VERIFIED CORRECT AND LEFT ALONE: every other path in the §8 map resolves (the archived ADR #5 and #23 files, ADR #39, the four website components, `pb_schema.json`, `renew.go`, both live pricing files); the 5-tier lineup and its quotas match the live `website/src/content/pricing/en.ts` (five tier keys) and `apps/license-server/paddle_webhook.go` (`tierQuotas`, with the 2026-09-29 owner ruling that `warehouse` is Premium-and-up and is enforced through `SubscriptionTier::max_warehouses()` at `subscription/tier.rs:124`, not a wire field); the KDS-enforcement footnote's claim that the code cites this table is consistent with `QuotaDimension` in `downgrade.rs`. NOT re-measured: the §11 financial model, unit economics and market sizing.
 
 · Prior marker retained below, verbatim ·
@@ -332,6 +333,13 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 | Multi-location dashboard | ✗ | ✗ | ✓ | ✓ | ✓ |
 | CSV / data export | ✓ | ✓ | ✓ | ✓ | ✓ |
 
+> **Cloud sync is advisory until `OZ_ENFORCE_PLANS` is set** (`apps/cloud-server/src/config.rs:225`).
+> The gate is an ordinary `env_bool` (`config.rs:427`) that **defaults off**, so with the flag
+> unset the sync plan gate is OPEN and a free/no-plan tenant is **warned, not refused** rather
+> than rejected: startup logs that `OZ_ENFORCE_PLANS` is not enabled while `OZ_PRODUCTION=1`
+> (`config.rs:452`). This table is therefore authoritative about the default tier boundaries,
+> not yet about what a running server enforces.
+
 ### Business Logic
 
 | Feature | Free | Plus | Pro | Premium | Enterprise |
@@ -530,6 +538,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 | `website/src/content/pricing/{en,id}.ts` | Live pricing pages | **DONE (2026-08-17)** — free/plus/pro/premium/enterprise, new USD & IDR prices, annual default + "2 months free", ⭐ Pro badge, full §3 matrix |
 | `apps/license-server` `PADDLE_PRICE_TIERS` (env) | Live billing map | **DONE (2026-08-31)** — all six sandbox prices catalogued (Plus/Pro/Premium × monthly/yearly, see `docs/operations/go-live-checklist.md`); bundle + Pro A/B variant still placeholder |
 | `apps/license-server` `MIDTRANS_PRICE_TIERS` (env) | Midtrans billing map | Fixed IDR amounts mapped to tier + period + optional bundle; cross-checked against webhook `gross_amount` and `custom_field1`–`custom_field4` (ADR #39 Dev 2–4) |
+| `apps/cloud-server/src/config.rs` → `OZ_ENFORCE_PLANS` (env) | Cloud sync plan-gate switch | Reads `OZ_ENFORCE_PLANS` as an ordinary `env_bool` (`apps/cloud-server/src/config.rs:225`) that **defaults off** (`config.rs:427`), gating the Cloud sync row above: unset → the sync plan gate is OPEN and a free/no-plan tenant is warned (`warn_plan_gating_disabled`), not refused, so enforcement is opt-in |
 
 ---
 
@@ -929,4 +938,4 @@ Target: >100% (growth from existing customers)
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
