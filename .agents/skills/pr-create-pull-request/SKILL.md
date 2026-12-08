@@ -135,7 +135,7 @@ A curated chronological list of the most impactful commits from the 50–100 com
 Checklist of local test suites and verification gates passed:
 - [x] Rust unit / integration tests: `cargo test -p <crate>`
 - [x] UI unit / typecheck: `npm run typecheck`, `npm run test`
-- [x] Localization parity: `bash scripts/lint-i18n.sh` & `python scripts/verify-bundle-parity.py`
+- [x] Localization parity: `bash scripts/lint-i18n.sh` & `python3.12 scripts/verify-bundle-parity.py`
 - [x] Formatting: `cargo fmt --all -- --check`
 
 ## Files Changed

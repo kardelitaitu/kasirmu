@@ -53,13 +53,16 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > `registered   desktop=500 tablet=428 distinct=519` (was 453/322/478). The paragraph is kept
 > as written because it is a dated record, but its coordinates are historical, not live.
 >
-> The two sets overlapped completely **as at 08-09-26** — all 454 registered commands were
-> listed then; they are again (2026-12-08: every registered command has a row, count note below) — and the
-> arithmetic still closes:
-> 547 documented minus 93 that are not wired (86 + 7 below) = 454, and 454 + 0
-> registered-but-undocumented = 454 registered. The identity held for the old numbers
-> too, and that is the point of writing it as an equation: after each repair it either
-> still closes, or it tells you the arithmetic was never checked.
+> The two sets overlap completely, and the arithmetic closes — but on **different numbers
+> than the ones this paragraph used to quote**, so it is restated as measured 2026-12-09:
+> **527 documented module rows = 527 distinct registered commands + 0 registered-but-undocumented**,
+> with the 93-entry "not wired" bucket now **empty** (86 listed-but-unregistered and 7
+> listed-but-not-commands both reached 0 by 2026-10-27, the seven having moved out to the
+> non-command table at the foot of the page). The old identity — `547 − 93 = 454` — was
+> written when both buckets were populated; it stopped closing when they emptied, which is
+> the equation doing the job it was written for. Re-derive both sides before quoting either:
+> `check-api-surface.py` prints the registered side, `grep -cE '^- \*\*\`'` on this page
+> prints the documented side, and they must be equal.
 > **A correction recorded:** an earlier header asserted a "55-entry gap" and then presented a four-class table summing to 154 underneath
 > it, which cannot both be true — 55 is a difference of set sizes while 154 is a count of
 > discrepancies in four directions, and the two were being read as one number. Stating the
@@ -77,7 +80,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > Reproduce every number above with
 >
 > ```bash
-> python .agents/skills/docs-auditor/scripts/check-api-surface.py   # exit 0 since 2026-09-29
+> python3.12 .agents/skills/docs-auditor/scripts/check-api-surface.py   # exit 0 since 2026-09-29
 > ```
 >
 > It parses `generate_handler![...]` in each `lib.rs` for the registered set, every
@@ -1007,7 +1010,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 
 Everything removed from the module sections above is here. None of these names can be
 invoked today; each line says what to call instead or where the real function lives.
-Re-derive the whole set with `python .agents/skills/docs-auditor/scripts/check-api-surface.py --full`.
+Re-derive the whole set with `python3.12 .agents/skills/docs-auditor/scripts/check-api-surface.py --full`.
 
 ### Retired unscoped twins (90 names)
 

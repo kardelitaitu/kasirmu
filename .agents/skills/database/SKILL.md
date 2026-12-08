@@ -392,8 +392,8 @@ Fast, targeted:
 
 ```bash
 cargo test -p kasirmu-core migrations
-python scripts/verify-migration-column-types.py
-python scripts/generate-pg-migration.py --check
+python3.12 scripts/verify-migration-column-types.py
+python3.12 scripts/generate-pg-migration.py --check
 ```
 
 Before pushing (these are also pre-commit and pre-push gates):

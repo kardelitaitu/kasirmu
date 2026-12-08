@@ -34,7 +34,7 @@ kasir.mu uses Tauri v2 to bridge Rust and a React/TypeScript front-end. The IPC 
 | 4 | **Every command is `async fn` and returns `Result<T, AppError>`.** | Errors are typed on both sides; no stringified blobs. |
 | 5 | **Every command takes its dependencies via `tauri::State<...>`.** | No globals, no thread-locals. |
 | 6 | **Multi-store commands ship a `*_scoped` variant** that resolves the store from the session token (ADR #7 Data Scope Guard). Register and call the scoped form; the unscoped form is deprecated and largely unregistered at HEAD. | Tenant isolation is enforced at the command boundary, not in the UI. |
-| 7 | **A command only ONE shell registers is a parity gap, and only `python scripts/verify-ipc-parity.py` can see it.** | `ui/` is shared by both shells, so a screen the tablet mounts can call a command only the desktop registered. The registration ratchet sweeps just the names a shell already registers, so a command that was never registered produces no row and no red. |
+| 7 | **A command only ONE shell registers is a parity gap, and only `python3.12 scripts/verify-ipc-parity.py` can see it.** | `ui/` is shared by both shells, so a screen the tablet mounts can call a command only the desktop registered. The registration ratchet sweeps just the names a shell already registers, so a command that was never registered produces no row and no red. |
 
 ---
 
@@ -281,7 +281,7 @@ export const onBarcodeScanned = (
 
 - [ ] Rust: define `*Args` and `*Result` types in `commands/<feature>.rs`.
 - [ ] Rust: write the `#[tauri::command] async fn` taking `State<'_, AppState>`.
-- [ ] Rust: register the command in `lib.rs`'s `invoke_handler!` list — in **both** `apps/desktop-tauri` and `apps/mobile-tauri`, or allowlist the shell that lacks it in `scripts/ipc-parity-allowlist.json` with its reason. Then run `python scripts/verify-ipc-parity.py`.
+- [ ] Rust: register the command in `lib.rs`'s `invoke_handler!` list — in **both** `apps/desktop-tauri` and `apps/mobile-tauri`, or allowlist the shell that lacks it in `scripts/ipc-parity-allowlist.json` with its reason. Then run `python3.12 scripts/verify-ipc-parity.py`.
 - [ ] TS: define `*Args` and `*Result` interfaces in `ui/src/api/<feature>.ts`.
 - [ ] TS: write the `invoke<>('cmd_name', { args })` wrapper.
 - [ ] TS: create a hook in `ui/src/features/<feature>/` that calls the wrapper.
@@ -301,7 +301,7 @@ export const onBarcodeScanned = (
 5. **Reusing a domain type from `kasirmu-core` directly in a command's `*Result`** without wrapping. Tauri serializes via JSON, and internal fields may include `i64` IDs that the JS side can't represent. Wrap with a serializable `Id(String)` or similar.
 6. **`State<'_, T>` borrowing across an `await`** — fine on the outer `async fn`, but if you call helper functions, pass `&T` from the state, not the `State` guard.
 7. **Returning raw `Money.minor_units` into the UI without a renderer.** The number is correct but `123456` cents reads as "123,456" in the UI. Render through the front-end's `formatMoney` helper (`ui/src/types/domain.ts`).
-8. **Registering a command in one shell only.** `ui/` is shared, so a screen the tablet mounts can invoke a command only the desktop registered; the invoke then rejects at runtime, and if the caller swallows the rejection (`.catch()`) it fails *silently* — which is how the avatar read shipped broken on the tablet while every other gate stayed green. The registration ratchet cannot see it, because it sweeps only the names a shell already registers. `python scripts/verify-ipc-parity.py` is the only instrument that walks the UI's invoke sites: run it after adding any command. Adding the missing shim is usually ledger-neutral — when the bridge module's own file names a permission, the sweep reads a shim that delegates to it as gated.
+8. **Registering a command in one shell only.** `ui/` is shared, so a screen the tablet mounts can invoke a command only the desktop registered; the invoke then rejects at runtime, and if the caller swallows the rejection (`.catch()`) it fails *silently* — which is how the avatar read shipped broken on the tablet while every other gate stayed green. The registration ratchet cannot see it, because it sweeps only the names a shell already registers. `python3.12 scripts/verify-ipc-parity.py` is the only instrument that walks the UI's invoke sites: run it after adding any command. Adding the missing shim is usually ledger-neutral — when the bridge module's own file names a permission, the sweep reads a shim that delegates to it as gated.
 
 ---
 
