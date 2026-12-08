@@ -120,6 +120,13 @@ total_start=$(date +%s)
 step "root policy" "python3 scripts/verify-root-policy.py" python3 scripts/verify-root-policy.py
 step "root policy self-test" "python3 scripts/verify-root-policy.py --self-test" python3 scripts/verify-root-policy.py --self-test
 
+# Component docs gate (2026-12-08): every workspace member carries a README.md, and a
+# dated allowlist entry is only valid while the README is still missing (the burndown
+# list). `--strict` is the plan's acceptance arm -- it grades the allowlisted gaps too;
+# this run stays green so the gate is green on day one, per round 109's rule.
+step "component docs" "python3 scripts/verify-component-docs.py" python3 scripts/verify-component-docs.py
+step "component docs self-test" "python3 scripts/verify-component-docs.py --self-test" python3 scripts/verify-component-docs.py --self-test
+
 # ── Rust (mirrors CI `cargo-check` + `cargo-nextest` jobs) ──────────────────────────────────────────
 step "cargo fmt" "cargo fmt --all -- --check" cargo fmt --all -- --check
 

@@ -1,0 +1,199 @@
+# docs/plans/_active/todo-codebase-docs.md — document the components, not just the process
+
+**Token:** `todo-` — `done-` is earned only when this plan's acceptance command (§6) is
+**RUN** and **PASSED** (AGENTS.md §7.4).
+
+**Status (2026-12-08):** written today. P0 and P2 are started in this same change; P1 and
+P3 are open.
+
+---
+
+## 0. Scope card
+
+| | |
+|---|---|
+| **Goal** | A new developer can find out what each component does, what it depends on, and how to test it, without reading its source. |
+| **Not the goal** | A reorganisation of `docs/`. That is `plan-docs-system-and-budget.md`'s job and it is still active. This plan adds **component-level** docs and one gate for them. |
+| **Measured 2026-12-08** | 43 workspace members (root `Cargo.toml` `members`: `crates/*`, `modules/*`, `platform/*`, `foundation`, three `apps/`). **17 component directories have no `README.md`**, including `crates/kasirmu-bridge` (174 `.rs` files). |
+| **What is already good** | `README-technical.md` (350 lines, every figure with its derivation command), root `ARCHITECTURE.md` (777), `CONTRIBUTING.md`, `AGENTS.md`, and `docs/`'s four-class contract + budget gates. |
+| **Blast radius** | New files only, plus one line in `docs/README.md`, one step in `scripts/check.sh`, one row in `scripts/gates.json`, two steps in `dev-ci.yml`. No existing doc's claims are rewritten. |
+
+---
+
+## 1. What is actually wrong (measured 2026-12-08)
+
+**1.1 — The components are undocumented at their own path.** A reader who lands in
+`crates/kasirmu-bridge/` has 174 Rust files and no page that says what the crate is for.
+The same is true for 16 other directories. The first count in this plan said 15: it was a
+hand-probed list and it missed `foundation` and `crates/kasirmu-crypto`, which the
+derivation command below found on its first run. That is the argument for C4.
+
+```bash
+# re-derive the gap:
+python3 scripts/verify-component-docs.py
+```
+
+| Tier | Missing README | Rust files |
+|---|---|---:|
+| `foundation/` | `foundation` | — |
+| `crates/` | `kasirmu-bridge`, `-crypto`, `-lan`, `-local-api`, `-media`, `-notification`, `-plugin`, `-test-support` | 174 in bridge alone |
+| `platform/` | `core`, `kernel`, `startup`, `instance-guard` | 77 |
+| `apps/` | `cloud-server`, `mobile-tauri`, `license-server` (Go), `unified` | 195 |
+
+**1.2 — Nothing describes the tier order.** `README-technical.md` has a directory tree.
+No single page says which tier may depend on which, and the dependency edges are only in
+the manifests. A new crate can therefore be placed in the wrong tier without any doc
+contradicting it.
+
+**1.3 — The gap regrows.** A crate is created with two edits (root
+`[workspace.dependencies]` + `scripts/new-module.sh`), and neither creates a `README.md`.
+Nothing fails when the README is absent, so the next crate repeats the gap.
+
+---
+
+## 2. Target contract
+
+One new **CLAIMS** document — `docs/architecture/codebase-map.md` — plus one **README per
+component**. Both follow one template, so a reader learns the shape once:
+
+| Section | Content |
+|---|---|
+| Purpose | One paragraph: what this component is responsible for, and what it is not. |
+| Public surface | The types, traits and entry points other crates use. |
+| Invariants | Rules a change must not break (money as `i64`, transactions, `unsafe` policy). |
+| How to test | The narrowest command that proves the component still works. |
+| Related | The doc that owns the surrounding subject. |
+
+**Budget rules:**
+
+- **C1** — Every workspace member carries a `README.md`. Enforced by
+  `scripts/verify-component-docs.py`; a member without one fails the gate unless a dated
+  allowlist entry names it *and* the promise that removes it.
+- **C2** — A stale allowlist entry is a finding too: once a component gets its README, its
+  allowlist entry must go in the same commit. This is what stops the allowlist from
+  becoming a permanent exemption list.
+- **C3** — Each component README stays under 150 lines. The map stays under 400.
+- **C4** — The map's crate rows are derived (`--map`), never hand-counted. Prose around
+  them may be written; the row set may not.
+
+---
+
+## 3. Invariants
+
+- **I1** No existing doc's claim changes. New docs only, plus additive links.
+- **I2** `python3.12 scripts/check-dead-refs.py` exits 0 after each phase.
+- **I3** `python3 scripts/check-docs-budget.py` stays green (the ≤2,000-line rule).
+- **I4** Nothing is left staged (AGENTS.md §7.3).
+- **I5** Every new doc is registered in `docs/README.md` (its rule B5).
+
+---
+
+## 4. DO NOT TOUCH
+
+- **D1** `docs/src/` + `docs/book.toml` (generated mdBook source).
+- **D2** `docs/records/**` — dated evidence, never edited for accuracy.
+- **D3** `.agents/skills/**` — owned by `skill-drift-guard`'s scope.
+- **D4** Any audit stamp. Corrections append dated blocks.
+
+---
+
+## 5. Phases
+
+### P0 — the map (started 2026-12-08)
+
+- [x] `scripts/verify-component-docs.py` — derives the member list from the root
+      `Cargo.toml` globs, reads each manifest's `description`, and prints the map with
+      `--map`.
+- [x] `docs/architecture/codebase-map.md` — the five tiers, the 43 members, the dependency
+      direction, and where to start reading.
+- [ ] Keep the map current as tiers change (the `--map` output is the source).
+
+### P1 — the 15 missing READMEs (open)
+
+In tier order, one commit per tier. Template from §2. Order:
+
+1. `foundation` + `crates/` — `kasirmu-bridge` first (largest, least documented), then
+   `kasirmu-crypto`, `-plugin`, `-lan`, `-local-api`, `-media`, `-notification`,
+   `-test-support`.
+2. `platform/` — `core`, `kernel`, `startup`, `instance-guard`.
+3. `apps/` — `cloud-server`, `mobile-tauri`, `license-server`, `unified`.
+
+A component's README is written from its manifest, its `lib.rs` module doc, and its
+public surface — not from memory. If a component has no clear purpose, that is a finding
+to record in this plan, not a paragraph to invent.
+
+### P2 — the gate (started 2026-12-08)
+
+- [x] `scripts/verify-component-docs.py`: missing README → exit 1; stale allowlist entry →
+      exit 1; `--strict` grades the allowlisted gaps too; `--self-test`; fixture ladder.
+- [x] Wire into `scripts/check.sh` and `scripts/gates.json`.
+- [x] Wire into `dev-ci.yml#static-gates` next to the root-policy pair.
+- [ ] Remove each allowlist entry in the same commit that adds its README (C2).
+
+### P3 — onboarding path (open)
+
+- [ ] Link the map from `README-technical.md` (one line, in the Repository Structure
+      section) and from `docs/README.md`'s `architecture/` row.
+- [ ] Make sure `docs/guides/developer/QUICKSTART.md` reaches the map in one hop.
+
+### P4 — truth pass (open, separate commit)
+
+- [ ] Spot-check the hand-written half of `ARCHITECTURE.md` against code (the layer
+      diagram and the module list). Repairs are dated corrections, not rewrites.
+
+---
+
+## 6. Acceptance
+
+`done-` is earned only when this chain runs AND passes on the final commit:
+
+```bash
+python3 scripts/verify-component-docs.py --strict   # every component documented, no dated waiver left
+python3 scripts/verify-component-docs.py            # the gate as check.sh runs it: green, 0 stale entries
+python3 scripts/verify-component-docs.py --self-test
+python3.12 scripts/check-dead-refs.py               # 0 unresolved references
+python3 scripts/check-docs-budget.py                # green, or every red is a dated allowlist entry
+git diff --cached --name-only                       # empty
+```
+
+The `--strict` rung cannot pass while P1 is open: it names the 17 allowlisted components.
+That is the point — the plan is done when `ALLOWLIST` in the checker is empty. The default
+rung stays green in `check.sh` because a gate that starts red gets disabled, and the stale
+-entry rule (C2) keeps the waiver list shrinking rather than settling.
+
+---
+
+## 7. Risks
+
+- **7.1 — Invented purpose.** A README written from a crate's name rather than its code
+  states a claim no one verified. Mitigation: every README names the file it was derived
+  from (`lib.rs` module doc / manifest), and P4 spot-checks a sample.
+- **7.2 — Shared branch.** Another session may be writing in the same tier. Check
+  `git log --oneline -3 -- <dir>` before writing into a directory someone else touched
+  today.
+- **7.3 — The gate's own maintenance.** A new checker must satisfy
+  `census-checker-contracts.py`'s four parts (self-test, ladder, root parameter, wired) or
+  it becomes an un-contracted row. This one has all four from the start.
+
+---
+
+## 8. Log
+
+**2026-12-08 — plan written; P0 and P2 started.**
+
+- Measured the gap: 17 of 43 components have no README. Largest undocumented crate is
+  `kasirmu-bridge` at 174 `.rs` files. The first hand-probed count said 15; the
+  derivation command found `foundation` and `kasirmu-crypto`, which the probe missed.
+- Chose to make the gate part of the checker (C1/C2). The day-0 run is GREEN (round 109's
+  rule: a new gate that starts red gets disabled) and prints the deferred count; the
+  plan's acceptance uses `--strict`, which grades the allowlisted gaps and exits 1 until
+  P1 closes them.
+- Wired: `scripts/check.sh` (two steps after root policy), `scripts/gates.json`
+  (`component-docs`), `dev-ci.yml#static-gates` (two steps). Registered the generated
+  map in `docs/README.md`'s `architecture/` row.
+- The map is GENERATED (`--write`) rather than hand-pasted, so its 43 rows cannot drift
+  from the manifests. Its prose lives in the script's `MAP_HEADER`.
+- `python3` on this host is 3.9.6, so the checker avoids `tomllib` and the 3.10-only
+  `TemporaryDirectory(ignore_cleanup_errors=…)`: the manifests are read line-shaped and
+  fixtures use `mkdtemp`. Without that the `check.sh` step would die on the step's own
+  interpreter.
