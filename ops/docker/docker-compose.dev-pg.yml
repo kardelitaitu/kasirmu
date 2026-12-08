@@ -1,0 +1,37 @@
+# ── kasir.mu dev PostgreSQL for the PG test lane ──────────────────────
+#
+# The container `scripts/reset-dev-pg.sh` drives (oz-pg-test-15432, port
+# 15432) used to exist only as a hand-typed `docker run` line in that
+# script's header -- nothing in the repo recreated it, so after a reboot the
+# PG lane was dead with no documented way back.
+#
+#   docker compose -p oz-pg-test -f ops/docker/docker-compose.dev-pg.yml up -d
+#   bash scripts/reset-dev-pg.sh          # then load the committed PG_INIT
+#
+# This is a THROWAWAY test database, on loopback only. It is deliberately
+# NOT the enterprise profile: ops/docker/docker-compose.pg.yml is the
+# production-shaped stack and publishes no host port (DOCKER-07), which is
+# why it cannot stand in for this lane.
+#
+# Port override: OZ_TEST_PG_PORT (must match OZ_TEST_PG_URL if you change it).
+
+services:
+  dev-pg:
+    image: postgres:17-alpine
+    container_name: oz-pg-test-15432
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:${OZ_TEST_PG_PORT:-15432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
