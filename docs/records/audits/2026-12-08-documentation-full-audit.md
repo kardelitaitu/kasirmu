@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). -->
 
 ## TL;DR
 
@@ -140,6 +140,44 @@ The research page's §5 prices are the reason the "nothing here is auditable" re
 market-research page that ends in a positioning table about this product has falsifiable content in
 its last section. The lesson is narrow and worth keeping — **audit the whole page, not the section
 that looks like its subject.**
+
+## Batch 7 — the guides Batch 3 had cleared
+
+Batch 3 closed five marketing guides as "audited with no repair needed": the cafe, grocery,
+sales-report, offline-app and hardware pages. Three of those five carried real defects. The
+difference was not a later code change — it was a second pass that traced each claim to the code
+path behind it instead of reading the page for plausibility. The withdrawal is recorded here so
+that the Batch 3 sentence above is not read as a clearance.
+
+| Document | What was wrong | What the tree says |
+|---|---|---|
+| `guides/en/cafe-order-management-rush-hours.md` + ID twin `id/cara-kasir-kafe-pesanan-jam-sibuk.md` | kitchen-display colour thresholds "longer than 8 minutes" (EN) and 10 (ID) | amber at 5, red at 10 — `yellowThresholdMin` (`ui/src/features/kds/kdsSettingsModel.ts:31`), `redThresholdMin` (`:32`), mirrored by `yellowAtSec`/`redAtSec` (`ui/src/features/kds/hooks/useTicketSla.ts:18-19`), editable in `WorkspaceKdsSettings.tsx:270` |
+| `guides/en/how-to-create-daily-store-sales-report.md` + ID twin `id/cara-membuat-laporan-penjualan-toko.md` | till formula `Opening Float + Cash Sales − Petty Cash` | `let expected_cash = shift.opening_balance_minor + total_cash + receivable_cash - cash_refunds - total_payouts;` (`crates/kasirmu-core/src/db/shifts.rs:324-326`) — the doc omitted receivable cash and cash refunds; variance at `:327` |
+| same pair | "every order void, price override, item cancellation, and refund" is audited | the override only logs — `tracing::info!(%cart_id, %line_id, new_price_minor, "line price overridden");` (`crates/kasirmu-bridge/src/pos/cart.rs:389`) — and no line-cancel action exists in `ACTION_FLUENT_IDS` (`ui/src/features/audit/auditCatalog.ts:11-16`) |
+| `guides/en/pos-app-without-internet.md` + ID twin `id/aplikasi-kasir-tanpa-internet.md` | "Encrypted Cloud Backups: periodic transactional snapshots upload securely offsite" | no such route: backups are local snapshots — `default_backup_path` (`crates/kasirmu-bridge/src/data/helpers.rs:32`), `create_backup` (`apps/desktop-tauri/src/commands/data.rs:43`), `backup` (`crates/kasirmu-core/src/db/mod.rs:308`); the cloud routes (`push_handler`, `apps/cloud-server/src/sync_api.rs:383`) move records, never database files |
+
+Held up under the same pass, and now stamped: `grocery-store-inventory-management.md` /
+`cara-mengelola-stok-toko.md` and `pos-hardware-requirements-small-shops.md` /
+`perangkat-kasir-toko.md`. The hardware page's ESC/POS and HID claims are all backed by
+`crates/kasirmu-hal/src/drivers/` (`bt_android_printer.rs:1`, `usb_printer.rs:10`,
+`tcp_printer.rs:20`), the HID scanner discovery loop at `UsbHidBarcodeScanner` (`crates/kasirmu-hal/src/registry.rs:305`), the
+drawer kick at `drivers/drawer.rs:43`, and the ~58 mm paper width at `drivers/receipt.rs:47`.
+
+Also in this batch: the QRIS pair's Indonesian twin, `guides/id/cara-pakai-qris-di-kasir.md`, was
+re-read line by line and stamped VERIFIED with one wording tightened — "antrean terisolasi" (an
+isolated queue) describes a structure the code does not have; a pending electronic payment is a
+queued sale finalisation replayed when the gateway confirms.
+
+All ten guide files gained an `<!-- Audit stamp -->` block after the front matter and a
+`> last audited 08-12-26 by docs-auditor` footer, which
+`website/src/plugins/rehype-strip-audit-footer.mjs` removes from the built site.
+Commits: `5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`.
+
+Deliberately NOT repaired, recorded so a later pass does not "fix" them into something else:
+the grocery page's "pre-configured reorder points" (the threshold is a query parameter with a
+default, not a stored per-SKU column — `modules/inventory/src/repository.rs:148`), the ID
+sales-report page's "manual discounts are audited" (only voids are), and every price, RAM floor,
+battery and vendor-model claim on the hardware page (generic ESC/POS, no vendor whitelist).
 
 ## Repairs, per file
 
