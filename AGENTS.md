@@ -40,7 +40,8 @@
 
 <!-- Audit 2026-10-11 (docs-auditor, full audit): status ACCURATE — 0 findings, no
      edit made to any rule. Every truth anchor re-verified against the tree: §0's version
-     lock (Cargo.toml `version = "0.0.41"`, branch `0.0.41`), §2's eight step names
+     lock (Cargo.toml `version = "0.0.41"`, branch `0.0.41` — both readings are now
+     `0.0.42`; this stamp records what that pass measured, not the current lock), §2's eight step names
      (exact match to `.githooks/pre-commit`'s eight `# ──` section headings, and
      `scripts/verify-agents-mirrors.py` re-run → exit 0, "every policed mirror (1)
      agrees with the repo"), §4's eleven env-var spellings (each traced to its reader:
@@ -68,7 +69,7 @@
      server knobs. A SECOND falsehood in the same block was corrected with it: "which
      fails open" was asserted of all four OZ_ names, but only OZ_ENFORCE_PLANS fails
      open — OZ_ADMIN_KEY and OZ_API_SECRET return Err from validate_production
-     (config.rs:442-459) and OZ_LICENSE_PRIVATE_KEY is a log.Fatal
+     (config.rs:481-497) and OZ_LICENSE_PRIVATE_KEY is a log.Fatal
      (apps/license-server/main.go:75-78), i.e. fail closed. Both defects share a cause
      worth naming: the claim was written from the migration's INTENT (the rename plan
      lists these KASIRMU_ names) rather than from what the tooling reads, and a plan is
@@ -102,7 +103,7 @@ value smells stale, refresh via §7.5 folded into a call you already need.
 | UI work | All npm scripts from inside `ui/`. Never bare `tsc`/`eslint` (§5). |
 | Rust work | `cargo check -p <crate>` for iteration. Clippy/workspace tests: pre-push only (§5). |
 | Secrets | user-scope env vars (§4) — mixed `KASIRMU_*` / `OZ_*` prefixes, copy the name verbatim. Never hardcode; never commit `.env`. |
-| Plan docs | Filename keeps the `todo-`/`plan-`/`prd-` token. `done-` is earned only when the file's acceptance command ran and passed (§7.4). |
+| Plan docs | Filename keeps the `todo-`/`plan-`/`prd-` token. The tracked plan corpus lives under `docs/plans/` (`_active/`, `_backlog/`, `_done/`) — moved out of the root 2026-12-07 (`ded55d5a3`), which keeps only the owner's `todo.md`. `done-` is earned only when the file's acceptance command ran and passed (§7.4). |
 | Paths | Forward slashes in tool args. Never hardcode the checkout root — resolve with `git rev-parse --show-toplevel`. |
 | Money / DB | `Money` (`i64` minor units), never float. SQLite writes only inside a rusqlite transaction. |
 
@@ -216,7 +217,7 @@ export CLOUDFLARE_ACCOUNT_ID="<account>"   # Cloudflare account id
 #   OZ_ADMIN_KEY        -> fails CLOSED (validate_production Err under OZ_PRODUCTION=1)
 #   OZ_API_SECRET       -> fails CLOSED (same)
 #   OZ_LICENSE_PRIVATE_KEY -> fails CLOSED (license server log.Fatal)
-# Proof: apps/cloud-server/src/config.rs:442-459, apps/license-server/main.go:75-78.
+# Proof: apps/cloud-server/src/config.rs:481-497, apps/license-server/main.go:75-78.
 # KASIRMU_MASTER_KEY below IS correct: kasirmu-crypto reads it.
 export OZ_ADMIN_KEY="<key>"               # admin dashboard API key
 export OZ_API_SECRET="<secret>"           # JWT signing secret
@@ -298,7 +299,9 @@ still builds and ships Windows installers.
   warnings — CI's `dev-ci.yml#cargo-clippy` job runs `--workspace --all-targets`
   and fails on any warning, but it does **not** pass `--all-features`, so that
   lane is yours alone);
-  then full workspace tests.
+  then full workspace tests. All four are agent-run — `.githooks/pre-push` itself
+  runs only `cargo check --workspace` and a diff-scoped `rustfmt --check`
+  (`scripts/run-pre-push.py:431,:184`).
 
 ## 6. Architecture & coding standards
 
@@ -409,7 +412,10 @@ when `c5fee807` landed with it and could not be amended; the list in
 ### 7.4 Plan-doc naming is a checker token, not just a convention
 - **`done-todo-*` is earned ONLY when that file's own acceptance command was RUN and
   PASSED.** Anything else stays `todo-`. Parked/superseded states belong in a dated
-  header line, never the filename. Renames happen in place at the repo root.
+  header line, never the filename. Renames happen in place, wherever the file lives —
+  the tracked plan corpus moved from the root to `docs/plans/` on 2026-12-07
+  (`ded55d5a3`), and the root now holds only the owner's `todo.md`, so a rename at the
+  root is the exception `verify-root-policy.py` flags, not the rule.
 - **A tool reads the name:**
   `.agents/skills/docs-auditor/scripts/check-dead-refs.py` exempts any doc whose name
   contains `todo-`, `plan-`, or `prd-` — keep the token wherever the file lives.
@@ -434,7 +440,7 @@ git config --get core.hooksPath      # gates enabled? (expect: .githooks)
 git rev-parse --show-toplevel        # repo root
 ```
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
 >
 > roundtrip-economy rewrite; prior stamp 08-09-26. The line above IS the audit footer and is
 > shape-checked by the skill drift guard, so it stays exactly `> last audited DD-MM-YY by <name>`:
