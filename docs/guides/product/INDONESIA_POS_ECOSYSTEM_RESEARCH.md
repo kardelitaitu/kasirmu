@@ -5,6 +5,22 @@
 > **Cross-Reference:** Relates directly to [`BUSINESS_PLAN.md`](./BUSINESS_PLAN.md), [`WHITEPAPER.md`](./WHITEPAPER.md), and [`README.md`](../../../README.md).
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE (0 findings) · First audit of this page, which is a MARKET-RESEARCH document rather than a claim about this repository — its subject is the Indonesian POS market, not the kasirmu codebase, so the only auditable parts are its internal references. VERIFIED: all three cross-references resolve from this file's own directory — `./BUSINESS_PLAN.md` and `./WHITEPAPER.md` are both live under `docs/guides/product/`, and `../../../README.md` is the repository README. The page names ZERO repository paths, so there is nothing else a docs-vs-code audit can falsify. · AMBIGUOUS BY SCOPE, and deliberately not reviewed: every market figure (the ~$562M 2025 valuation, the ~$999M 2031 projection, the ~10.1% CAGR, the 1.9M paid endpoints, the 58% cloud share, the >39M QRIS merchants), every competitor share estimate (Moka 20-25%, Majoo 15-20%, Pawoon 10-12%), every financial benchmark in §2, and every architectural observation in §3. These are third-party industry claims whose source is named in the header (Gemini Spark, October 2026) and whose correctness is verifiable only against those sources, not against this tree. An audit stamp on this page records that its links resolve and its scope is unchanged — it is NOT an endorsement of any market number, and a reader should not treat it as one. · NOT re-measured: anything outside this repository. · No audit footer added: this page has no footer and the file's own convention is a header blockquote plus section prose. -->
+<!-- Amendment 2026-12-08 · docs-auditor · status: THE 2026-10-11 STAMP UNDER-CLAIMED · That stamp
+     said the page "names ZERO repository paths, so there is nothing else a docs-vs-code audit can
+     falsify". False for §5, which makes falsifiable claims about this product: the tier prices, the
+     storage engine, the runtime, the installer size. VERIFIED this pass: the four tiers the page
+     lists are the server's own price map — `TierPriceUSD`
+     (`apps/license-server/admin_stats.go:38-45`) reads free 0, plus 4.99, pro 9.99, premium 39.99
+     (and enterprise 99.99, which the page does not name); "Local SQLite with ACID WAL mode" holds
+     where the database is opened — `journal_mode` (`crates/kasirmu-api/src/lib.rs:476`) and
+     `journal_mode` (`crates/kasirmu-cli/src/commands/mod.rs:81`). NOT re-measured and not
+     falsifiable from this tree: the 30–50 MB RAM and <15 MB installer figures (release artifacts,
+     absent from the checkout), the "under 1% of gross revenue" claim (a business measurement), and
+     every market figure in §1–§4, whose source is named in the header and which the page does not
+     attribute to this repository. A footer is now present for checker consistency; the 2026-10-11
+     stamp's reason for omitting one was a convention choice, not a finding, and that text is left
+     as written. -->
+
 ---
 
 ## 1. Market Landscape & Estimated Market Share
@@ -122,3 +138,5 @@ This market data illuminates why **kasir.mu's architectural approach creates a d
 | **Hardware Lock-in** | Proprietary Android smart POS (Sunmi/iMin) leases costing $300–$600 | **$0 Hardware CapEx (BYOD):** Runs on existing Windows laptops, budget Android, or Linux |
 | **Runtime Efficiency** | Electron desktop / heavy Java runtimes (500 MB–1 GB RAM) | **Native Rust + Tauri v2:** 30–50 MB RAM, <15 MB installer |
 | **Offline Reliability** | "Offline mode" as degraded fallback; fails when session expires | **Edge-native by design:** Local SQLite with ACID WAL mode; zero server round-trips during checkout |
+
+> last audited 08-12-26 by docs-auditor
