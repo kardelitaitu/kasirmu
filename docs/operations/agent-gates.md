@@ -77,7 +77,7 @@ population. Measured 2026-10-27: **826 collected, 826 on disk, 0 missing, 0 extr
 A wrong comparison here is worse than no comparison: it either invents a gap nobody has or
 hides a real one. Both failure modes were live in the same ten minutes.
 
-## The 7 pre-commit steps (source: `.githooks/pre-commit`)
+## The 8 pre-commit steps (source: `.githooks/pre-commit`)
 
 1. **Line-ending normalization** — strips CR from staged text files (working tree + index). Skips `*.bat`/`*.cmd` (working tree stays CRLF for cmd.exe) and real binaries. CI stand-in only: `dev-ci.yml` runs `scripts/test-eol-guard.sh` (a fixture self-test, not a live CRLF check).
 2. **Bundle parity** — `scripts/verify-bundle-parity.py --staged-only` with all `--include-*` flags, over staged files in `features`, `components`, `app`, `theme`, `registries`, `contexts`, `hooks` (the hook's `--scan-dirs` list, which also matches the checker's own docstring). Eight surfaces checked against `.ftl`/`.id.ftl`. CI: `dev-ci.yml#i18n` via `scripts/lint-i18n.sh`.
@@ -89,13 +89,13 @@ hides a real one. Both failure modes were live in the same ten minutes.
 
 Setup (opt-in per clone, not versioned): `git config core.hooksPath .githooks`.
 Removed 2026-09-13: the `cargo fmt --all` pre-commit step (reformatted other agents' in-flight files). Format is check-only now: `cargo fmt --all -- --check` in pre-push, `dev-ci.yml#cargo-check`, `scripts/check.sh`, `scripts/release.sh`.
-Amended 2026-10-09: the eighth pre-commit step is **Rust format (staged)** —
-`rustfmt --check --edition 2024` over `git diff --cached --name-only
---diff-filter=ACM -- '*.rs'`. Check-only (never `-w`), so it cannot rewrite
-another agent's in-flight file, and scoped to the files the committer owns, so
-drift stops landing instead of being discovered at push time. Missing rustfmt
-aborts the commit with the install hint; CI keeps the workspace-wide check as
-the backstop. Per-step: seconds on a commit that stages one crate.
+8. **Rust format (staged)** — `rustfmt --check --edition 2024` over `git diff --cached
+--name-only --diff-filter=ACM -- '*.rs'`. Check-only (never `-w`), so it cannot rewrite
+another agent's in-flight file, and scoped to the files the committer owns, so drift stops
+landing instead of being discovered at push time. Missing rustfmt aborts the commit with
+the install hint; CI keeps the workspace-wide check as the backstop. Per-step: seconds on
+a commit that stages one crate. (Added 2026-10-09 — the eighth step; it never auto-formats,
+which is why the workspace-wide `cargo fmt` check became advisory at the same time.)
 
 Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --all -- --check` is now ADVISORY — it reports drift but no longer fails the push. The pre-push verdict is diff-scoped: `rustfmt --check --edition 2024 <the push's own .rs files>` (chunked, 25 per task), with the file list handed over by the hook as `--rust-files`. Rationale: the workspace check was red at HEAD almost every day from other lanes' hunks (8 hunks / 6 files on 2026-10-08), which failed every Rust-touching push for drift it did not introduce. `dev-ci.yml#cargo-check`, `scripts/check.sh` and `scripts/release.sh` keep the workspace-wide check as-is.
 
