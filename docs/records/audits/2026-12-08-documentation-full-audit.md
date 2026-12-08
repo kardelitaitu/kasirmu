@@ -50,30 +50,34 @@ had their footer re-dated to `08-12-26`.
 
 ## Verification
 
-Ten of the eleven docs gates exit 0 after the repairs:
+All eleven docs gates exit 0 after the repairs:
 
-`check-orphans` (0/0/0) · `check-audit-stamps` (no footer under-reports its own audit; every
-audit record has a footer) · `check-cite-lines` (no graded citation on the wrong line; 4
-ungraded, 72 pragma-suppressed) · `check-nav-paths` · `check-api-surface` (0
-listed-not-defined, 0 registered-not-listed) · `check-gate-runners` · `check-env-docs`
-(38/38 code-read variables named) · `check-ci-claims` (0 findings, 24 live jobs / 5 workflows)
-· `check-adr-status` (0 drift) · `check-site-links` (68 docs);
-plus `scripts/verify-agents-mirrors.py`, `scripts/verify-root-policy.py`, the records-index
-generator and `skill-drift-guard` `detect.sh` (0 findings).
+`check-orphans` (0/0/0) · `check-dead-refs` (0 unresolved references in 13 live docs; 0 stale
+package names in live docs; 1 stale name kept as a record under a supersession stamp) ·
+`check-audit-stamps` (no footer under-reports its own audit; every audit record has a footer) ·
+`check-cite-lines` (no graded citation on the wrong line; 4 ungraded, 72 pragma-suppressed) ·
+`check-nav-paths` · `check-api-surface` (0 listed-not-defined, 0 registered-not-listed) ·
+`check-gate-runners` · `check-env-docs` (38/38 code-read variables named) · `check-ci-claims`
+(0 findings, 24 live jobs / 5 workflows) · `check-adr-status` (0 drift) · `check-site-links`
+(68 docs); plus `scripts/verify-agents-mirrors.py`, `scripts/verify-root-policy.py`, the
+records-index generator and `skill-drift-guard` `detect.sh` (0 findings).
 
-**The eleventh gate, `check-dead-refs`, exits 1 — and the repair is not this audit's to make.**
-It reports one unresolved reference: `todo.md:538` still points at
-`docs/plans/_active/plan-next-30-days.md`, which commit `b26ee7168` (the commit immediately
-before this audit's first repair commit) archived to `docs/plans/_done/done-plan-next-30-days.md`.
-The sentence is a past-tense record of an earlier commit, `todo.md` is the owner's root plan
-file, and the archival landed after this audit began, so the pointer is reported here rather
-than rewritten. Its other counters are clean: 0 stale cargo package names in live docs, and 1
-stale name kept as a record under a supersession stamp. One correction against an earlier draft
-of this section: it claimed twelve gates and named `check-docs-budget`, which is a checker
-proposed in `docs/plans/_active/plan-docs-system-and-budget.md` (`:152`, ticked there as
-written) that does **not** exist in `.agents/skills/docs-auditor/scripts/` — the directory holds
-eleven `check-*.py` files and an `apply-record-footers.py`. A gate that is not on disk cannot
-have been run.
+Two corrections against an earlier draft of this section, both found by re-running the gates
+instead of trusting the draft:
+
+1. **It claimed twelve gates and named `check-docs-budget`.** No such checker exists —
+   `.agents/skills/docs-auditor/scripts/` holds eleven `check-*.py` files plus
+   `apply-record-footers.py`. `check-docs-budget.py` is *proposed* in
+   `docs/plans/_active/plan-docs-system-and-budget.md` (`:152`, ticked there as written) and was
+   never landed. A gate that is not on disk cannot have been run, and a green line naming it is
+   worse than no line.
+2. **`check-dead-refs` was red when the draft was written**, on `todo.md:538`: the sentence
+   recorded that `fa5927e98` "updated `docs/plans/_active/plan-next-30-days.md`", but
+   `b26ee7168` had since archived that file to `docs/plans/_done/done-plan-next-30-days.md`.
+   The sentence was true when written and the path had gone stale, so it was repointed rather
+   than deleted — the record now names the current home and says where the file lived at the
+   time. Same shape as the `notes.md` correction already in that file: keep the history, fix
+   the pointer.
 
 ## Lessons (each cost a round trip; all three are cheap to avoid next time)
 
