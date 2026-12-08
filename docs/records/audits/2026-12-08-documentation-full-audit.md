@@ -993,6 +993,48 @@ not the citation, it is the enumeration: run the `grep` that produces the number
 to the word. The runbook's §10.2 heading counts four and is right; its prose counted renames as
 tables and is corrected.
 
+## Batch 25 — two READMEs whose "Status" and driver tables had drifted in opposite directions
+
+Targets: `crates/kasirmu-payment/README.md` and `crates/kasirmu-hal/README.md`. Commits
+`582616556`, `f6bd7a2fd`, `2b410f983`.
+
+**Payment README — a true sentence that had stopped being the right reading.** It said "EMV
+terminal adapter not yet implemented", and the previous stamp verified it and passed, because it
+is true of that crate: there is no `drivers/edc.rs` in `kasirmu-payment`. What the page never
+said is where the device class went. Since `ad908e96` the EDC trait and drivers live in
+`kasirmu-hal` (`kasirmu_hal::EdcTerminal`, `kasirmu_hal::drivers::edc`), the shells resolve a
+terminal from the HAL registry, and they **fail closed** when none is configured — which replaced
+an armed `MockEdcTerminal` that could report an approval with no terminal present. A reader of the
+README concluded "no card-present support"; the truth is "the support exists and refuses", and the
+difference is the direction the old sentence hid.
+
+The same page also omitted the crate's most load-bearing caveat, which `src/lib.rs` states in as
+many words: nothing in `apps/*-tauri` constructs a `PaymentRequest` or calls `authorize`, so a
+defect in this crate is latent rather than a live money-path outage. Both facts are now in the
+README, with the module doc's authorship of them named.
+
+Minor, same file: the test count had been replaced 136 → 187 by the previous pass and is 192 now
+(138 + 54). The number is now two dated readings beside the re-derive command.
+
+**HAL README — a missing row, which no citation check can find.** The 2026-10-11 pass reported 0
+findings and verified 26 paths, and every one of those 26 still resolves. The gap was a path the
+page did not name: `drivers/bt_android_printer.rs` is real (ESC/POS over an Android
+`BluetoothSocket`), is wired in production from `bootstrap.rs:354` through
+`register_bt_android_printer` (`registry.rs:497`), and appeared nowhere in the page. Added with
+its `cfg` scope stated, `transport` now names `bt_android` and `apk_signature`, and the
+id-contract paragraph gained the third case it lacked — a MAC address, because Android has no
+`/dev/rfcomm*`.
+
+**Method note.** The missing row was found by diffing `ls drivers/*.rs` against the table, not by
+checking the table's own citations. A path verifier grades what a page CLAIMS; it is silent about
+what the page omits. That is the second omission-shaped finding this campaign has had in three
+rounds, after the expired "not wired" trio.
+
+**Filed, not fixed** (`2b410f983`): `crates/kasirmu-hal/src/transport/bt_android.rs` carries a
+double-encoded UTF-8 em dash on its first `//!` line. Cosmetic, invisible to every gate, and
+un-type-checkable off an Android host — so it goes to the open-findings register rather than into
+a code edit from this lane.
+
 ## Repairs, per file
 
 `git show --stat 05833cfe4` is the authoritative list; the shape is 30 files, +135/−132.
