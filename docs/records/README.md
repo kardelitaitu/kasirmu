@@ -280,6 +280,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Four real defects found by reading, three fixed — 2026-10-19](audits/2026-10-19-ui-behavioural-defect-hunt.md) | — |
 | release | [UI comment citations: 223 → 4, and the four that remain are correct — 2026-10-19](audits/2026-10-19-ui-comment-citation-sweep.md) | — |
 | release | [A green citation gate that could not see two dead citations — 2026-10-19](audits/2026-10-19-ungraded-citations-and-a-guard-that-measured-the-wrong-process.md) | — |
+| general | [Documentation Full Audit — 2026-12-08](audits/2026-12-08-documentation-full-audit.md) | — |
 | general | [49 of the 50 "modified" paths are phantoms, and one is real (round 289)](audits/49-of-50-modified-paths-are-phantoms.md) | — |
 | theming | [Shadow Banding Audit — Task List](audits/TODO-shadow-audit.md) | — |
 | general | [The acceptance spec's clip rule, validated against a probe that lacked it (round 271)](audits/acceptance-clip-rule-validated.md) | — |
