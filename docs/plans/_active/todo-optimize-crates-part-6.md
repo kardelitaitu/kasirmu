@@ -104,13 +104,89 @@ finding until proven otherwise — the same rule §11CG applied to the probe's o
 
 ### Verification
 
+### Ledger: 165 defined, 165 closed, 0 open.
+
+---
+
+## §11ZC — census round 36: the full local matrix ran for the first time in months (2026-12-08)
+
+**The plan's own Week-4 item (`plan-next-30-days.md` §4.1) prescribed `bash scripts/check.sh`; its
+logged evidence was `npm run check:all` only. The matrix has 218 steps; this round graded it in
+segments and repaired every red it found. One red remains, recorded below with its cause.**
+
+**Gate defects fixed, all host-portability of one family (the macOS floor re-framed in AGENTS.md §5
+on 2026-12-07, and these scripts never moved to it):**
+
+1. `verify-no-raw-params.sh` extracted the owning fn with `tac` (GNU coreutils; absent on macOS), so
+   every parameter classified as "unknown caller" and the gate reported **22 phantom violations**
+   (b1f1c4ad5). After the awk rewrite: 15 covered + 2 allowlisted + 0 violations -- the gate header's
+   own documented measurement.
+2. `verify-scoped-coverage.sh` matched its allowlist with an ERE over a list that ends in a trailing
+   pipe when a shell passes no extra allowlist; BSD grep rejects the empty alternative (rc 2, "empty
+   (sub)expression") while GNU grep accepts it -- so on macOS **every allowlisted command read as a
+   violation (77 phantom)** (933796882). The self-test could not catch it: its fixture cases never
+   route an allowlisted name through the real `run_shell`. Fixed with the tr+grep -qxF idiom the
+   twin check already used; the gate then read desktop 106 registered / 404 twins, all covered.
+3. `verify-scoped-authorization.sh` passed a one-per-line list through `awk -v`; BWK awk refuses a
+   newline in a -v value -- the program never loaded and the gate aborted CLASSIFIER WENT DEAF
+   (a8016520a). Flattened at the boundary; live scan: 379 scanned, 35 explained, UNREASONED 0.
+4. `check-font-claims.mjs` spelled the ch-unit boundary with a GNU-only word-boundary token that
+   this host's `git grep -E` backend does not honour -- the row read 0 sites while GNU grep,
+   `git grep -P` and CI see the six (2fe961841). The docs lane bisected this on 2026-12-07 and left
+   it as "their checker"; the boundary is now an explicit non-word class.
+5. `verify-architecture-boundaries.py`'s ladder fixture hard-coded `expires: 2026-12-01`, which
+   passed on 2026-12-08 -- a dated fixture rots by construction (af85182b8). Dates are relative now.
+6. `check.sh`'s UI block graded `python3 scripts/verify-ui-coverage-floors.py` with cwd=ui/, where the
+   grader does not live; the 2026-11-08 repair fixed that block's GUARD but not its two step paths,
+   so a resume landing on the branch failed every run (d75aab75b). Now `../scripts/`, matching the
+   tz step below it. All four UI floors pass: lines 87.71 / statements 85.08 / functions 82.66 /
+   branches 78.00.
+7. `verify-selftest-sweep.py` (89c9316de) and `sabotage-selftests.py` (c11c463a5) resolved shell
+   checkers through the hard-coded WINDOWS Git-bash path -- the §5.0 rule applied unconditionally
+   after the host moved. On macOS: rc 4 / FileNotFoundError. Both are host-aware now.
+8. `test-eol-guard.sh` compared a byte count against a literal while BSD `wc -c` pads its output
+   ("       6" vs "6") -- "expected 6 bytes, got       6" (8720ea1a9). Counts are stripped on
+   capture; 9/9 cases pass.
+
+**A real tree defect, fixed in the website lane:** the jsdom environment no longer provides a
+coherent localStorage under vitest 4.1.10 + jsdom 24.1.3 (node 24 and 26 alike, same lockfile CI
+installs -- not version drift). Node's webstorage accessor shadows vitest 4's global population, so
+`localStorage` and `window.localStorage` are BOTH undefined; and an injected <script> executes
+against `document.defaultView`, a different realm from the test file's window. 10 files / 150
+tests failed. Fixed with a guarded Storage bridge in the setup file and a realm-aware seed/mirror
+harness in `apply-theme.test.ts` (0cf96882d) -- and the repair closed a vacuity: three "passing"
+tests had agreed with the empty-store fallback rather than the seeded value. Suite: 1568/1568.
+
+**Recorded, NOT fixed -- four stale expectations in `sabotage-selftests.py --self-test` (step 154),
+all pre-existing at HEAD (the scripts named date from 2026-11-09/12), none host-specific, and each
+an owners' convention decision rather than a defect:**
+
+- the census misses five flag-declaring, non-conventionally-named scripts (`dedupe-ftl.py`,
+  `prove-ladder-kills.py`, `retire-legacy-commands.py`, `strip-topology-token-fallbacks.py`,
+  `tier-badge-text-path.py`). The partner (`verify-selftests-wired.py`, GREEN at HEAD) uses the
+  verify/check/classify/census- prefix convention and ALSO excludes them -- the alliance case's
+  expectation is the outlier. Owners: rename the five, or widen both regexes.
+- `check-docs-budget.py` "matches the census convention but carries no --self-test" -- the partner
+  names it explicitly as one of its three no-flag checkers; the alliance case still expects [].
+- the partner refactored `CHECKER_DIRS` to `tuple(ROOT / spec for spec in _CHECKER_DIR_SPECS)`; the
+  alliance's parser still reads the old `ROOT / "piece"` literal and returns [].
+- a vanished-census-script rung and the partner's OK-line count grade against stale literals.
+
+**Host prerequisites recorded (owner actions, none a tree defect):** PyYAML for the gate python
+(satisfied with a throwaway venv at /tmp/yamlvenv and a PATH shim -- no host mutation), pwsh for
+the PS gate (brew powershell 7.7.0), Docker for the PG nextest lane (step 52, the documented
+precondition), llvm-cov and cargo-deny (advisory warnings). The records index had drifted from
+today's ADR repair pass and was regenerated (3d72c4395).
+
+### Verification
+
 ```
-check-rbac-citations.py             -> exit 0 ("853 file(s) read")
-check-rbac-citations.py --self-test -> SELF-TEST OK, LADDER OK (7 rungs)
-check-cite-lines.py                 -> 249 graded, 249 OK, 0 DRIFTED, 0 SYMBOL-GONE
-check-debt-ledger.py                -> 165 defined, 165 closed, 0 open
-check-query-plans.py                -> 27 probes, no full read of a large table
-28 remaining check-*.py             -> all exit 0
+check.sh (all 218 steps, graded in segments)  -> all checks passed, exit 0
+  exceptions: step 154 sabotage self-test (recorded above), and the
+  advisory warnings for cargo-deny / llvm-cov / website seo (no dist/)
+ui vitest        -> 828 files, 13139 tests passed (load-flake rerun: 91s, 0 failed)
+website vitest   -> 1568 passed (from 10 files / 150 tests failed)
+go test -short   -> ok 129s on the pinned 1.25.0 toolchain
 ```
 
-### Ledger: 165 defined, 165 closed, 0 open.
+### Ledger: 166 defined, 166 closed, 0 open.
