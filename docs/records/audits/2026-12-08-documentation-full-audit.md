@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. -->
 
 ## TL;DR
 
@@ -61,6 +61,42 @@ written from a *plan* or an *intent*, never from the tooling that runs.
 Two of these are the same defect the file's own §4 correction records: **a plan is not a
 reader.** `NORTHFLANK_SERVICE_URL` and the `KASIRMU_CLOUDFLARE_*` pair were named in migration
 plans, and the docs copied the plan instead of grepping the reader.
+
+## Batch 3 — the marketing guides and the LAN module doc
+
+Scope: the twelve translated marketing guides under `website/src/content/guides/{en,id}/` (eleven
+of twelve had never been audited) plus `crates/kasirmu-lan/src/lib.rs`. Two read-only subagents
+proposed findings and the lead re-derived every one against the tree before any edit, as in
+Batches 1–2.
+
+| Document | What was wrong | What the tree says |
+|---|---|---|
+| `guides/en/pos-system-costs-small-shops.md`, `pos-software-comparison-2026.md`, `guides/id/biaya-aplikasi-kasir-toko.md`, `id/perbandingan-aplikasi-kasir-2026.md`, `pages/[locale]/perbandingan.astro` | Plus at $3.50/mo, $7/mo, ~$35/yr; Rp490.000/yr | **$4.99 / $9.99 / $49.99; Rp500.000** (`website/src/content/pricing/{en,id}.ts`; commit `30b51eff5`) |
+| `guides/en/free-pos-app-without-limits.md` + ID twin | "an unlimited product catalog, and full reporting access" on the free plan | catalogue capped at **200** (`crates/kasirmu-core/src/subscription/tier.rs:147-151`; `enforce_product_quota` → `QuotaError::ProductLimit`, `crates/kasirmu-core/src/db/products_crud.rs:241-252`, `:409`); Free has no analytics (`tier.rs:258-272`) and 90 days of history (`:173-180`) |
+| `guides/en/calculate-daily-business-profit.md` + ID twin | "Negative-Margin Safeguards: prevents staff from applying discounts below recorded wholesale cost" | no below-cost floor exists: `crates/kasirmu-bridge/src/pos/cart.rs:61-66` validates only `0..=100`, the `SALES_DISCOUNT` permission gates WHO may discount, `git grep -rniE 'below_cost|min_price|floor_price|max_discount|discount_limit' -- ui/src crates apps` returns nothing, and `crates/kasirmu-reporting/src/margin.rs:59-63` treats a negative margin as the normal outcome |
+| `guides/en/pos-data-sync-power-outage.md` + ID twin | sale sync described as rows in an `outbox` table going `pending` → `synced`; "strict monotonic order" | the sale queue is **`offline_queue`** (`crates/kasirmu-core/migrations/20260813_init.sql:353-357`); `outbox` is the email/webhook outbox whose CHECK excludes `synced` (`20260902_outbox.sql:3,18`); transmission is keyed `(priority, created_at, id)` (`crates/kasirmu-core/src/offline.rs:240-241`), proved by `offline_tests.rs:151` |
+| `guides/en/how-to-accept-qris-at-pos.md` + ID twin | "dedicated reference tracking and dual-entry reconciliation tools"; the ID twin claimed a bank-reference column | no such field: the `qris_manual` tender (`ui/src/features/sales/PaymentModal.tsx:83`) shows the location's static payload (`useLocalPaymentRails.ts:261-267`) and books a QRIS tender; reconciliation is the end-of-day totals-by-method (`ui/src/features/sales/EodReportScreen.tsx:367`, `:541`) |
+| `crates/kasirmu-lan/src/lib.rs` | "**Who consumes it.** Nothing shipped. No client in either shell dials this server: `apps/mobile-tauri` carries no `kasirmu-lan` dependency" | false since `7fe413920`: both shells declare the dependency (`apps/mobile-tauri/Cargo.toml:46`, `apps/desktop-tauri/Cargo.toml:46`) and `apps/mobile-tauri/src/lib.rs:869` calls `kasirmu_lan::start_lan_client`, holding the handle in `LAN_CLIENT_HANDLE` (`:84`) |
+| `docs/operations/ipc-failure-diagnostics.md` | the `Command <name> not found` row said `python scripts/verify-ipc-parity.py` | this host has no `python` and `/usr/bin/python3` is 3.9.6; it runs as **`python3.12`** (exit 0) |
+
+The first two false claims survived unstamped for the reason this record keeps naming: they were
+written from the marketing intent ("unlimited", "safeguards") rather than from the quota and
+discount code. The LAN one is a distinct shape worth recording — it had been *reconciled* rather
+than checked. `docs/plans/_active/manager-codebase-review-checklist.md:477` harmonised the module
+doc with decision D6 on the premise that no client existed; a later commit (`7fe413920`) invalidated
+the premise and touched no documentation, so the reconciled text became the stale one. A retire
+review reading it would have concluded a live transport had no consumer.
+
+Audited with no repair needed: `cafe-order-management-rush-hours.md`,
+`grocery-store-inventory-management.md`, `how-to-create-daily-store-sales-report.md`,
+`pos-app-without-internet.md`, `pos-hardware-requirements-small-shops.md`.
+
+Deliberate non-finding, recorded so it is not "fixed" later: dynamic QRIS is marketed on every plan
+(`website/src/content/pricing/en.ts:181`) while `crates/kasirmu-core/src/subscription/tier.rs`'s
+`supports_qris()` returns false for Free/OneTime — an owner ruling documented at
+`website/src/content/pricing/en.ts:155-185`, with enforcement deliberately not yet moved.
+
+Commits: `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`, `53055f6aa`.
 
 ## Repairs, per file
 
