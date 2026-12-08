@@ -101,3 +101,12 @@ into the part = original line − part's first original line + 1).
 | [part-2](./done-todo-tablet-provisioned-workspaces-invisible-to-picker-part-2.md) | 2036–2687 | 42 |
 
 Preamble (original lines 1–89) is kept in this index above.
+
+> **Prefix provenance, recorded 2026-12-08 (docs-auditor).** The `done-` on this filename came from
+> `c22fb6421` (2026-10-05, *"fix(core): guard local provisioning subscription and wire notes into
+> kds"*, `R099`) — the fix commit that carried the rename; `1683395f3` (2026-12-07) relocated it and
+> `45689c3f5` (2026-12-07) split it into the two parts indexed above. **No ARCHIVED-NOT-EARNED note
+> is written here, because this file records its acceptance**: the 2026-10-05 stamp at :22 reads
+> *"status: COMPLETE · all defects resolved, Step 5b guard landed and test passing"*, and the
+> 2026-10-11 re-verification inside that stamp closes the two claims that had gone stale. The
+> provenance is recorded so the filename's origin is explicit either way.

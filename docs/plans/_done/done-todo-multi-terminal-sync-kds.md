@@ -203,3 +203,12 @@ This master plan bridges the peer-to-peer gap over the audited `kasirmu-lan` tra
 - **INV-4 (Device-Keyed Bounded Buffering)**: Reconnection buffers must be keyed by `device_id` (surviving ephemeral port re-binds) and capped at 1,024 events/peer and 8,192 total.
 - **INV-5 (Fail-Open Station Filtering)**: If station filtering metadata is missing or corrupted, events fail open (broadcast to all) to ensure kitchen tickets are never lost.
 - **INV-6 (Single-Line Commits)**: All commits follow `<type>(<area>): <description>` with explicit pathspecs and zero untracked leaks.
+
+> **Prefix provenance, recorded 2026-12-08 (docs-auditor).** The `done-` on this filename came from
+> `3d8354e02` (2026-10-07, *"docs(lan): earn done status for multi-terminal sync and kds live firing
+> plan"*, `C100`), and `1683395f3` (2026-12-07) later relocated it here. **No ARCHIVED-NOT-EARNED
+> note is written here — a docs-auditor pass on 2026-10-11 already ruled this prefix earned**: the
+> stamp at :3-:14 records *"THE BODY IS COMPLETE AND THE STAMP'S STATUS WAS NOT UPDATED ... 43
+> `- [x]` boxes and ZERO `- [ ]` ... the FILENAME is the correct half"*, with the phase commits
+> (`7fe413920`, `cb8df83d0`) resolving and the named artefacts on disk. Writing a NOT-EARNED note
+> here would contradict that dated ruling.

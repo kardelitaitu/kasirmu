@@ -129,3 +129,13 @@ The scope spans four core pillars:
    - `open_cash_drawer_scoped` with default arguments successfully kicks the drawer when a default receipt printer (Bluetooth, TCP, or USB) is configured.
    - Saving printer settings in Settings immediately updates the active printer without restarting the app.
    - Bluetooth permission checks and pairing list gracefully handle denial on Android API 31+.
+
+> **Prefix provenance, recorded 2026-12-08 (docs-auditor).** The `done-` on this filename came from
+> `a5495937f` (2026-10-06, *"docs(pos): mark android hardware thermal printing plan as done"*) — a
+> filename classification, not an acceptance run — and `1683395f3` (2026-12-07, *"docs(plans): move
+> completed root plan files into _done/"*) later relocated it here. **No ARCHIVED-NOT-EARNED note is
+> written here, because this file records its work as done**: the 2026-10-11 stamp reports all four
+> phases completed with `77af354e8` resolving. The same stamp is explicit that the acceptance
+> suites' live pass state was never re-measured (*"this checkout cannot link Rust"*), so the `done-`
+> rests on a completion claim rather than on a recorded acceptance run — that distinction is recorded
+> here rather than resolved by a note.

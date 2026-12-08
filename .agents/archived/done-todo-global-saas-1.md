@@ -29,3 +29,13 @@ into the part = original line − part's first original line + 1).
 | [part-2](./done-todo-global-saas-1-part-2.md) | 1990–3845 | 68 |
 
 Preamble (original lines 1–17) is kept in this index above.
+
+> **ARCHIVED, NOT EARNED — recorded 2026-12-08 so the prefix is not read as a passed acceptance.**
+> Nothing in this file records an acceptance: what sits above is an index only — the body was split
+> into `done-todo-global-saas-1-part-1.md` / `-part-2.md` on 2026-12-07 — and it carries no phase
+> box, no command and no test count. **The `done-` prefix on the filename is not this plan's
+> acceptance** — `d21cac53a` (2026-09-13, *"docs: rename completed todo files with 'done-' prefix"*)
+> renamed the completed-todo corpus in one batch (`todo-global-saas-1.md` →
+> `done-todo-global-saas-1.md`, `R100`), and `c503f1454` (2026-09-14, *"chore(agents): archive 3
+> finished global-saas plans into .agents/archived"*) then moved it here. A batch rename cannot have
+> run each file's own acceptance, so the prefix records an archival classification, not a pass.

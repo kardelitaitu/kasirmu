@@ -228,3 +228,13 @@ A dev build, with an **empty** store database or unmounted catalog, must not per
 > 3. Demo/dev catalogues must be provisioned as real rows into SQLite via database seed scripts
 >    (`provisioning.rs`), ensuring `products`, `stock_summary`, and tax configurations are mutually
 >    consistent before a cashier reaches checkout.
+
+> **Prefix provenance, recorded 2026-12-08 (docs-auditor).** The `done-` on this filename came from
+> `c49fa1dbf` (2026-10-10, *"fix(pos): prevent demo fixture catalog fallback to POS carts"*, `R098`) —
+> the fix commit that carried the rename — and `1683395f3` (2026-12-07) later relocated it here. **No
+> ARCHIVED-NOT-EARNED note is written here, because this file records its acceptance**: the header at
+> :3 states *"status: DONE — Option 2 implemented across useProducts.ts and RetailPosScreen.tsx;
+> verified by npm run test -- src/__tests__/useProducts.test.tsx"*, and `cab6da015` (2026-10-11,
+> *"docs(plans): mark recipe authoring and product model plans completed after acceptance
+> verification"*) closed the family. The provenance is recorded so the filename's origin is explicit
+> either way.
