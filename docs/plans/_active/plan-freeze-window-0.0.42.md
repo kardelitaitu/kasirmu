@@ -77,13 +77,33 @@ runs a single test. The knobs exist — `E2E_LICENSE_PORT` (`scripts/run-e2e.mjs
 **default**.
 
 - **Change:** pick defaults that do not collide with the product compose stack, or make the
-  runner detect the collision and re-pick. The pre-flight already knows how to refuse
-  (`:540`, `:550`, `:565`); it needs to stop being the only outcome.
+  runner detect the collision and re-pick. The pre-flight already knew how to refuse
+  (`:540`, `:550`, `:565`); it needed to stop being the only outcome.
 - **Acceptance:** `cd ui && npm run e2e` passes **with no environment variables set** on a
   host running the product stack, and the collision-refusal path still fires when a port is
   genuinely held by a foreign process (proven by holding one deliberately).
 - **Risk:** this is the runner the plan's acceptance command depends on. Land it early in
   the window, not on 2026-12-30.
+
+**LANDED 2026-12-08.** The rule is intent ordering, not a bigger port list: a busy
+**default** is the runner's own guess and is re-guessed (next free port, logged, URL
+re-derived); a busy port the caller **named** in `E2E_*_PORT` is an instruction and still
+refuses loudly. `pickPublishedPort` / `resolvePublishedPort` in `scripts/run-e2e.mjs`,
+with the intent captured in `EXPLICIT_PUBLISHED_PORTS` **before** the values are exported
+back into `process.env` — without that capture every port looks caller-supplied and the
+re-guess never fires (observed: the first attempt still refused on 8080).
+
+Evidence, measured on this host with the `kasirmu-memory` stack holding 8080 and 3099:
+
+- **No variables:** `cd ui && npm run e2e` → `License-server host port 8080 is busy —
+  publishing on 8081`, `Cloud-server host port 3099 is busy — publishing on 3100`,
+  **612 passed / 48 skipped / 0 failed** in 7.5m, exit 0.
+- **Explicit busy port:** `E2E_LICENSE_PORT=8080 npm run e2e` → refuses in seconds,
+  `0 tests executed`, exit non-zero. The guard survived the change instead of being
+  replaced by it.
+- **Unit tests:** `node --test scripts/__tests__/run-e2e.test.mjs` → **33 pass / 0 fail**
+  (5 new, covering re-guess, explicit refusal, a run of occupied ports, and the
+  window-exhausted fallback that lets the refusal speak).
 
 ### 3.4 Tablet timing — the one item that cannot be closed from this host
 
@@ -167,4 +187,7 @@ not when the checklist above is full.
 
 ### Pre-window (2026-12-08 → 12-14)
 - Plan written 2026-12-08, the same day the freeze was declared and the predecessor was
-  archived. No work items started.
+  archived.
+- **§3.3 landed 2026-12-08** — E2E published-port defaults are no longer hostile; full
+  suite green with no environment variables set (612/0/48). See §3.3 for the evidence and
+  the intent-ordering rule.

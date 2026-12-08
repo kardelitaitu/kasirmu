@@ -16,7 +16,7 @@ import { resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { platform } from 'os';
-import { dockerPlan } from '../run-e2e.mjs';
+import { dockerPlan, pickPublishedPort } from '../run-e2e.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = resolve(__dirname, '..');
@@ -292,5 +292,41 @@ describe('Playwright command construction', () => {
       return p.startsWith('e2e/') ? p : `e2e/${p}`;
     });
     assert.deepStrictEqual(result, ['e2e/auth.spec.ts', 'e2e/sale.spec.ts', 'e2e/settings.spec.ts']);
+  });
+});
+
+describe('pickPublishedPort() — a busy DEFAULT moves, a busy ORDER does not', () => {
+  // Measured 2026-12-08: the product compose stack holds 8080 / 3099 / 6379, so
+  // `npm run e2e` with no variables aborted on a port having executed zero
+  // tests. The knobs existed but the defaults were unsurvivable, which turns a
+  // gate into something you must remember three variables to run.
+  //
+  // The rule is intent ordering, and it is the point of this block: a DEFAULT
+  // is the runner's guess and a colliding guess is re-guessed; a port the
+  // caller NAMED is an instruction and still fails loudly, because silently
+  // moving it would test something other than what was asked for.
+  const busy = (held) => (port) => Promise.resolve(held.includes(port));
+
+  it('leaves a free port alone, whatever the caller said', async () => {
+    assert.strictEqual(await pickPublishedPort(8080, false, busy([])), 8080);
+    assert.strictEqual(await pickPublishedPort(8080, true, busy([])), 8080);
+  });
+
+  it('re-guesses a busy DEFAULT to the next free port', async () => {
+    assert.strictEqual(await pickPublishedPort(8080, false, busy([8080])), 8081);
+  });
+
+  it('skips a run of occupied ports instead of returning the next one blindly', async () => {
+    assert.strictEqual(await pickPublishedPort(8080, false, busy([8080, 8081, 8082])), 8083);
+  });
+
+  it('REFUSES to move a port the caller named explicitly', async () => {
+    // Same input as the re-guess case above; only intent differs.
+    assert.strictEqual(await pickPublishedPort(8080, true, busy([8080])), 8080);
+  });
+
+  it('returns the requested port when the whole window is taken, so the refusal speaks', async () => {
+    const all = Array.from({ length: 51 }, (_, i) => 8080 + i);
+    assert.strictEqual(await pickPublishedPort(8080, false, busy(all)), 8080);
   });
 });

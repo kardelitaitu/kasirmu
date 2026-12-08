@@ -17,14 +17,23 @@
  *   cd ui && npm run e2e -- e2e/auth.spec.ts  # single spec
  *   cd ui && npm run e2e -- --project=desktop # one Playwright project only
  *   cd ui && npm run e2e -- --build         # rebuild stale E2E images first
- *   cd ui && E2E_LICENSE_PORT=8090 npm run e2e   # publish the license server on 8090
- *                                             (use when 8080 is already taken)
+ *   cd ui && E2E_LICENSE_PORT=8090 npm run e2e   # PIN the license server's host port
+ *                                             (a busy DEFAULT moves by itself)
  *
  * Server isolation: the runner starts its OWN Vite dev server on its own
  * port (E2E_PORT, default 1421 — NOT the Tauri devUrl port 1420) and kills
  * only the PID it spawned. It never probes-for/reuses a server it did not
  * start and never kills by port, so a sibling session's `npm run dev` on
  * 1420 can be neither adopted nor terminated by an E2E run.
+ *
+ * Published host ports: the stack publishes three (license 8080, cloud 3099,
+ * redis 6379 by default) and a developer host very often runs the PRODUCT
+ * stack, which holds exactly that trio — so the DEFAULTS were a trap: the
+ * suite aborted on a port before running a single test, and the fix was three
+ * variables to remember. A busy DEFAULT is now re-guessed (next free port,
+ * logged, URLs re-derived); a busy port the caller named in an E2E_*_PORT is
+ * still a hard refusal, because silently moving a port someone asked for
+ * would test something other than what they asked for.
  *
  * Docker absent: a run that needs the backend (the default, and --api-only)
  * is a SETUP failure — exit 3, zero tests executed — and never a "skipping"
@@ -87,6 +96,19 @@ const BUILD = args.includes('--build');
 const PROJECT = args.find(a => a.startsWith('--project=')) ?? '';
 const SPEC_FILES = args.filter(a => !a.startsWith('-'));
 
+/* ── Which published ports the CALLER named ─────────────────────────────
+ * Captured here, before the values below are exported back into process.env
+ * for compose and Playwright. That export is what makes this necessary: once
+ * E2E_LICENSE_PORT is written into the environment, every port looks
+ * caller-supplied, and the busy-default re-guess (pickPublishedPort) would
+ * never fire. This set is the only record of intent.
+ */
+const EXPLICIT_PUBLISHED_PORTS = new Set(
+  ['E2E_LICENSE_PORT', 'E2E_CLOUD_PORT', 'E2E_REDIS_PORT'].filter(
+    (name) => process.env[name] !== undefined && process.env[name] !== '',
+  ),
+);
+
 /* ── E2E dev-server port (isolation) ────────────────────────────────────
  * The suite owns its own port so it can never adopt or kill a Vite server
  * that belongs to another session. Port 1420 is the Tauri desktop devUrl
@@ -135,6 +157,9 @@ if (!Number.isInteger(E2E_LICENSE_PORT) || E2E_LICENSE_PORT < 1 || E2E_LICENSE_P
 // publishing side, and the Playwright process, whose api.spec.ts reads
 // LICENSE_SERVER_URL. execSync/spawn both inherit process.env.
 process.env.E2E_LICENSE_PORT = String(E2E_LICENSE_PORT);
+// Whether THIS runner derived the URL (rename it if the published port moves);
+// a URL the caller supplied is theirs and is never rewritten.
+const LICENSE_SERVER_URL_OWNED = !process.env.LICENSE_SERVER_URL;
 if (!process.env.LICENSE_SERVER_URL) {
   process.env.LICENSE_SERVER_URL = `http://localhost:${E2E_LICENSE_PORT}`;
 }
@@ -154,6 +179,7 @@ if (!Number.isInteger(E2E_CLOUD_PORT) || E2E_CLOUD_PORT < 1 || E2E_CLOUD_PORT > 
   process.exit(3);
 }
 process.env.E2E_CLOUD_PORT = String(E2E_CLOUD_PORT);
+const CLOUD_SERVER_URL_OWNED = !process.env.CLOUD_SERVER_URL;
 if (!process.env.CLOUD_SERVER_URL) {
   process.env.CLOUD_SERVER_URL = `http://localhost:${E2E_CLOUD_PORT}`;
 }
@@ -230,6 +256,50 @@ function portInUse(port) {
   });
   return Promise.all([probe('127.0.0.1'), probe('::1')]).then(r => r.some(Boolean));
 }
+
+/**
+ * Re-guess a published host port when the DEFAULT collides with a listener.
+ *
+ * Measured 2026-12-08: a developer host running the product compose stack
+ * (`ops/docker/docker-compose.yml`, which publishes 8080 / 3099 / 6379) holds
+ * exactly the trio the E2E stack wants, so `npm run e2e` with no variables
+ * aborted on a port and executed zero tests. The ports were parameterizable
+ * but the defaults were not survivable, which made a documented knob the only
+ * way through — and a gate you must remember three variables to run is a gate
+ * that quietly stops running.
+ *
+ * Intent ordering is the whole rule: an explicit E2E_*_PORT is an instruction
+ * and a busy explicit port still fails loudly (the caller is told the remedy),
+ * while a default is the runner's guess and a colliding guess is simply
+ * re-guessed. Returns `requested` unchanged when the caller was explicit or
+ * nothing free is found in range, so the existing refusal path still speaks.
+ */
+async function pickPublishedPort(requested, explicit, probe = portInUse) {
+  if (!(await probe(requested))) return requested;
+  if (explicit) return requested;
+  for (let port = requested + 1; port <= requested + 50 && port < 65535; port++) {
+    if (!(await probe(port))) return port;
+  }
+  return requested;
+}
+
+/**
+ * Resolve one published port, announcing the move when a default is re-guessed.
+ * Returns the port to publish; the caller derives URLs from it.
+ */
+async function resolvePublishedPort(requested, envName, label) {
+  const port = await pickPublishedPort(requested, EXPLICIT_PUBLISHED_PORTS.has(envName));
+  if (port !== requested) {
+    process.env[envName] = String(port);
+    log(
+      'Docker',
+      `${label} host port ${requested} is busy — publishing on ${port} instead ` +
+      `(pin it with ${envName}=${port}).`,
+    );
+  }
+  return port;
+}
+
 /**
  * Refuse to run when the E2E port is already taken.
  *
@@ -299,7 +369,7 @@ function dockerPlan({ noDocker, uiOnly, available }) {
   return uiOnly ? 'unavailable-ui-only' : 'unavailable-fatal';
 }
 
-export { dockerPlan };
+export { dockerPlan, pickPublishedPort };
 
 /* ── E2E image freshness guard ─────────────────────────────────────── */
 
@@ -531,41 +601,48 @@ function dumpContainerLogs() {
 
 /** Start Docker E2E services. */
 async function startDocker() {
-  // Refuse before `compose up` when the published license port is taken.
-  // Compose's own message names the endpoint and the port but not the cause
-  // or the remedy, and on a cold machine it arrives after a multi-minute
-  // image build. Checked here so the failure costs seconds and says what to
-  // do. --no-docker never reaches this function, so a caller supplying its
-  // own servers is unaffected.
-  if (await portInUse(E2E_LICENSE_PORT)) {
+  // Resolve the three published host ports before `compose up`. A busy DEFAULT
+  // is re-guessed (resolvePublishedPort) because the product stack holds all
+  // three; a busy port the caller NAMED still refuses here, with the remedy,
+  // in seconds rather than after a multi-minute image build. --no-docker never
+  // reaches this function, so a caller supplying its own servers is unaffected.
+  const licensePort = await resolvePublishedPort(E2E_LICENSE_PORT, 'E2E_LICENSE_PORT', 'License-server');
+  const cloudPort = await resolvePublishedPort(E2E_CLOUD_PORT, 'E2E_CLOUD_PORT', 'Cloud-server');
+  // The specs dial a URL, not a port, so a moved port must move its URL too —
+  // unless the caller supplied the URL, which is then theirs to keep.
+  if (licensePort !== E2E_LICENSE_PORT && LICENSE_SERVER_URL_OWNED) {
+    process.env.LICENSE_SERVER_URL = `http://localhost:${licensePort}`;
+  }
+  if (cloudPort !== E2E_CLOUD_PORT && CLOUD_SERVER_URL_OWNED) {
+    process.env.CLOUD_SERVER_URL = `http://localhost:${cloudPort}`;
+  }
+  if (await portInUse(licensePort)) {
     throw new Error(
-      `License-server host port ${E2E_LICENSE_PORT} is already in use by another ` +
+      `License-server host port ${licensePort} is already in use by another ` +
       `process, so the E2E stack cannot be published. Pick a free port: ` +
-      `E2E_LICENSE_PORT=8090 npm run e2e`
+      `E2E_LICENSE_PORT=${licensePort + 1} npm run e2e`
     );
   }
-  // The same guard for the cloud port, whose override landed 2026-12-08: an
-  // occupied 3099 fails `compose up` the same way, and without this check the
-  // failure would arrive after the image build.
-  if (await portInUse(E2E_CLOUD_PORT)) {
+  if (await portInUse(cloudPort)) {
     throw new Error(
-      `Cloud-server host port ${E2E_CLOUD_PORT} is already in use by another ` +
+      `Cloud-server host port ${cloudPort} is already in use by another ` +
       `process, so the E2E stack cannot be published. Pick a free port: ` +
-      `E2E_CLOUD_PORT=3098 npm run e2e`
+      `E2E_CLOUD_PORT=${cloudPort + 1} npm run e2e`
     );
   }
-  // Redis completes the trio: all three published ports are now movable, so a
+  // Redis completes the trio: all three published ports are movable, so a
   // local stack can never again block the suite the way the memory stack did.
-  const E2E_REDIS_PORT = Number(process.env.E2E_REDIS_PORT || 6379);
-  if (!Number.isInteger(E2E_REDIS_PORT) || E2E_REDIS_PORT < 1 || E2E_REDIS_PORT > 65535) {
+  const requestedRedisPort = Number(process.env.E2E_REDIS_PORT || 6379);
+  if (!Number.isInteger(requestedRedisPort) || requestedRedisPort < 1 || requestedRedisPort > 65535) {
     console.error(`E2E_REDIS_PORT must be a TCP port number (got "${process.env.E2E_REDIS_PORT}").`);
     process.exit(3);
   }
+  const E2E_REDIS_PORT = await resolvePublishedPort(requestedRedisPort, 'E2E_REDIS_PORT', 'Redis');
   process.env.E2E_REDIS_PORT = String(E2E_REDIS_PORT);
   if (await portInUse(E2E_REDIS_PORT)) {
     throw new Error(
       `Redis host port ${E2E_REDIS_PORT} is already in use by another process, so ` +
-      `the E2E stack cannot be published. Pick a free port: E2E_REDIS_PORT=6390 npm run e2e`
+      `the E2E stack cannot be published. Pick a free port: E2E_REDIS_PORT=${E2E_REDIS_PORT + 1} npm run e2e`
     );
   }
   log('Docker', 'Starting E2E services...');
