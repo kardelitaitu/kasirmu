@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). -->
 
 ## TL;DR
 
@@ -178,6 +178,50 @@ the grocery page's "pre-configured reorder points" (the threshold is a query par
 default, not a stored per-SKU column — `modules/inventory/src/repository.rs:148`), the ID
 sales-report page's "manual discounts are audited" (only voids are), and every price, RAM floor,
 battery and vendor-model claim on the hardware page (generic ESC/POS, no vendor whitelist).
+
+## Batch 8 — the four guides that carry prices
+
+The last four marketing guides were the ones with money in them, which is why they were left for
+last and why three of the four had defects that survive a normal read. Every figure below was
+recomputed rather than compared.
+
+| Document | What was wrong | What the tree says |
+|---|---|---|
+| `guides/en/pos-system-costs-small-shops.md` | "offline checkout, digital payment generation, and **audit logging** — included across all tiers" | the audit log opens at Premium: `require_audit_tier` (`crates/kasirmu-bridge/src/audit.rs:270`) refuses Free/Plus/Pro before any row is read, and `featureRows` (`website/src/content/pricing/en.ts:138`) prints "Full audit logging" false for free/plus/pro |
+| same | lean year-one band **$95 – $130** | the row's own Plus column is $49.99/yr, so the upper bound is **$144.99**; band corrected to **$95 – $145** and the savings sentence from $1,200 to **$1,175** (1,320 − 145, the conservative end) |
+| `guides/id/biaya-aplikasi-kasir-toko.md` | conventional-cloud total **Rp7.900.000** | the column sums to **Rp8.400.000** (3.500.000 + 800.000 + 3.000.000 + 500.000 + 600.000) — the printed total was Rp500.000 low, so the "save more than Rp6.500.000" line was overstated in the page's own favour |
+| same | lean band upper bound **Rp1.100.000** | Free path Rp610.000 ✓, Plus path 250.000 + 500.000 + 360.000 = **Rp1.110.000** |
+| `guides/en/pos-software-comparison-2026.md` | "an unlimited Free tier with zero **product** or transaction ceilings" | no transaction ceiling exists, but `max_products` (`crates/kasirmu-core/src/subscription/tier.rs:147`) caps Free at **200** |
+| same | "Operates smoothly on consumer **Android smartphones**, low-cost tablets, or Windows PCs"; table row "Universal (Android / PC)" | the repo's own published stance: the supported-platforms table in `website/src/content/docs/en/installation.md` lists Android as **Coming soon**, and `README.md:332` names the Windows 10/11 desktop build as the only production-ready one |
+| `guides/id/perbandingan-aplikasi-kasir-2026.md` | "paket Gratis tanpa batasan jumlah transaksi atau **produk**" | same 200 cap, `featureRows` (`website/src/content/pricing/id.ts:157`) |
+| same | "Berjalan di **ponsel Android**, tablet murah, maupun laptop Windows"; table row "Bebas (Android / Windows)" | same platform stance; both locales now say Windows 10/11 today, Android in progress |
+
+The two arithmetic defects are worth separating from the rest, because no amount of prose reading
+finds them: both tables have a column that does not add up to the total printed beneath it, and in
+the Indonesian case the error runs in the page's own favour. The pattern is the one this record
+keeps meeting — a number was copied from a draft rather than computed from the row above it.
+
+Held as written, deliberately: the "Dynamic amount QRIS" row advertised on every plan. The
+published matrix says the same (`featureRows`, `website/src/content/pricing/en.ts:138`), the owner's ruling of
+2026-09-29 backs it, and `supports_qris` (`crates/kasirmu-core/src/subscription/tier.rs:217`)
+returning false for Free is the known enforcement gap recorded on the pricing page itself. The fix
+belongs in the enforcement layer; a later auditor must not "repair" the guide.
+
+Also held: every competitor figure (Moka, Majoo, Olsera) and the FX conversions around them. They
+are unverifiable from this repository by construction, and the three files quote three different
+IDR/USD rates — recorded here as an observation, not a finding, since no source of truth exists to
+grade them against.
+
+All four files gained an `<!-- Audit stamp -->` block written as many short lines, each carrying one
+citation and its own symbol. That shape is not cosmetic: `check-cite-lines.py` resolves citations
+against the nearest backticked token on the same line, so a single long stamp line makes every
+citation in it resolve to the first symbol mentioned and reports correct coordinates as DRIFTED.
+
+With this batch every live document in scope carries a stamp: 6 in `docs/architecture`, 3 in
+`docs/security`, 19 in `docs/guides/{developer,platform,product}`, 20+20 in
+`website/src/content/docs/{en,id}`, all 24 marketing guides, and the root set.
+
+Commit: `fe96f919c`.
 
 ## Repairs, per file
 
