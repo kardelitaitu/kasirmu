@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). -->
 
 ## TL;DR
 
@@ -127,6 +127,19 @@ names, one layer down. Its stamp now states that history explicitly.
 Tightened without a finding: §3 now also names the bug template's `Ledger & Audit State` section.
 Left as recorded, with the stamp saying so: the E2E, website-unit and coverage figures, which are
 measurements of the declaring pass that this audit did not repeat.
+
+## Batch 6 — a stamp that under-claimed, and a retained harness note
+
+| Document | Finding | Outcome |
+|---|---|---|
+| `docs/guides/product/INDONESIA_POS_ECOSYSTEM_RESEARCH.md` | the 2026-10-11 stamp said the page "names ZERO repository paths, so there is nothing else a docs-vs-code audit can falsify" — false for §5, which prices the product and describes its runtime and storage engine | amendment added (`28eefba34`); the two falsifiable claims verified: the four tiers are `TierPriceUSD` (`apps/license-server/admin_stats.go:38-45`), and "Local SQLite with ACID WAL mode" holds at `crates/kasirmu-api/src/lib.rs:476` and `crates/kasirmu-cli/src/commands/mod.rs:81` |
+| `DSH.md` | a DSH **code-mode** harness note, with no scope statement, so a reader could take "only `run_code` is callable directly" as a rule of this repo | scope note added (`600668bc1`); it is a retained harness note (`e09d45cd3`), not project documentation, and carries no stamp |
+| `skill-drift-report.md` | none — regenerated this pass with `bash .agents/skills/skill-drift-guard/scripts/detect.sh`, exit 0, "No drift detected" | unchanged |
+
+The research page's §5 prices are the reason the "nothing here is auditable" reading was wrong: a
+market-research page that ends in a positioning table about this product has falsifiable content in
+its last section. The lesson is narrow and worth keeping — **audit the whole page, not the section
+that looks like its subject.**
 
 ## Repairs, per file
 
