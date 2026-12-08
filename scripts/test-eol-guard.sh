@@ -125,7 +125,11 @@ check "plain txt   (eol=lf)"                 NORM plain.txt
 echo
 echo "end-to-end: run the real normalization step over a PNG and a .bat"
 BEFORE=$(sha256sum icons/real.png | cut -d' ' -f1)
-BATCH_BEFORE=$(wc -c < scripts/a.bat)
+# Byte counts are stripped of whitespace on capture: BSD wc pads its output
+# ("       6") while GNU wc does not, and the equality against a literal "6" below
+# then fails on macOS with equal numbers. Measured 2026-12-08: this case read
+# "expected 6 bytes, got       6".
+BATCH_BEFORE=$(wc -c < scripts/a.bat | tr -d '[:space:]')
 # Replicate the hook's post-guard action exactly for whatever it decides to touch.
 for f in icons/real.png scripts/a.bat notes.md; do
   v=$(verdict "$f")
@@ -134,8 +138,8 @@ for f in icons/real.png scripts/a.bat notes.md; do
   fi
 done
 AFTER=$(sha256sum icons/real.png | cut -d' ' -f1)
-BATCH_AFTER=$(wc -c < scripts/a.bat)
-MD_AFTER=$(wc -c < notes.md)
+BATCH_AFTER=$(wc -c < scripts/a.bat | tr -d '[:space:]')
+MD_AFTER=$(wc -c < notes.md | tr -d '[:space:]')
 
 if [ "$BEFORE" = "$AFTER" ]; then
   pass=$((pass+1)); printf '  ok    %-44s unchanged\n' "PNG signature survives"
