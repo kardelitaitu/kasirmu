@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). Batch 11: the open-findings register — its own GI census re-run rather than re-argued (a gate joined, two tablet divergences retired, two scoped orphans paid off) and a third instance of the note-that-counts-a-file-other-lanes-append-to, this time in `scripts/gates.json`'s `shell-registration` note (`810ec1b21`). -->
 
 ## TL;DR
 
@@ -312,6 +312,53 @@ UNREASONED: 0`.
 Commits: `53cadc176` (ADR-66), `e95c55ae2` (ADR-63), `9c22353cb` (ADR-67), `8101de903` (ADR-68),
 `55f887a52` (ADR-69), `5fe1e26da` (BRIDGE-7), `284c8dad1` (decisions README), `e626e5784` (plans
 README), `413041dd5` (this record).
+
+## Batch 11 — the open-findings register, re-measured rather than re-read
+
+`docs/records/findings/audit-open-findings.md` is 2,103 lines and calls itself the source of truth
+for still-open audit findings. Its own 2026-09-29 stamp is explicit that the one thing it did NOT do
+was re-measure any status — "this register is a pointer to that work rather than a substitute for
+it." So this batch did the cheap half of that work: it re-ran the register's own censuses against the
+tree and reported which numbers moved, rather than re-arguing six findings whose arguments are sound.
+
+| Measurement | Register (2026-11-06) | Live 2026-12-08 |
+|---|---|---|
+| gates in `scripts/gates.json` | 149 | **150** |
+| both `runners` + `ci` / `ci`-only / `runners`-only / retired | 113 / 4 / 17 / 15 | 113 / 4 / **18** / 15 |
+| tracked `scripts/verify-*` checkers | 51 | 51 |
+| UI command strings | 503 | 503 |
+| desktop registered / unreg names / unreg fns | 510 / 15 / 2 | 510 / 15 / 2 |
+| tablet registered / unreg names / unreg fns | 439 / 78 / 3 | **437** / 78 / 3 |
+| `scoped_orphans` allowlisted, and unsuffixed among them | 24, 0 | **22**, 0 |
+| `scripts/shell-divergence.json` entries, desktop / tablet | 109, 90 / 19 | **107**, 90 / **17** |
+
+The four-way gate split still sums exactly (113 + 4 + 18 + 15 = 150), and the gate that joined since
+November is a `runners`-only record — the direction that does *not* manufacture a dual answer, which
+is the only kind of growth GI-1 is about. GI-6's suffix invariant holds on its third independent
+reading: all 22 allowlisted `scoped_orphans` end `_scoped`, zero unsuffixed, and none is stale in the
+other direction either (the checker reports 0 entries matching no command in the tree).
+
+**The new finding is about a note, not a gate.** `scripts/gates.json`'s `shell-registration` note read
+*"Measured when this landed: desktop 511 handler entries, tablet 440, 90 desktop-only and 19
+tablet-only"*. Live: 107 divergences, 90 desktop / **17** tablet. The desktop pair held; the tablet
+pair did not. `verify-shell-registration.py` exits 0 — the gate is healthy and its prose was wrong,
+which is precisely the shape GI-1 and GI-2 exist to catch, now on their third instance. The note was
+repaired to carry the dated second reading and, more importantly, to stop pinning a count at all: it
+now tells the next reader to run the gate and use what it prints. A sentence that counts a file other
+lanes append to will rot on every one of those lanes' commits; a sentence that names the command
+rots never.
+
+Deliberately NOT done, and said so in the appended section: the six GI statuses were not re-argued,
+GI-3's three `--staged-only` semantics were not re-read, and GH-CLEAN-01's `git clean -xdn` count was
+not re-run — its output is a fact about a working tree other lanes are actively editing. The archived
+round stream (`audit-open-findings-rounds-part-1..6.md`, 10,833 lines across six byte-identical
+slices) was not touched; the line-number map at the foot of the register is what keeps it addressable.
+
+The correction was appended rather than merged into the 2026-11-06 refresh, and the file's own
+footer re-dated to `08-12-26`. A register that rewrites its own history cannot be used to tell when a
+measurement was taken, which is the only thing most of its lines are good for.
+
+Commit: `810ec1b21`.
 
 ## Repairs, per file
 
