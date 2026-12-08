@@ -8,6 +8,27 @@ updated: "2026-12-08"
 order: 5
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (1 finding).
+     FINDING — the conventional-cloud column did not sum to the total printed under it.
+     Perangkat 3.500.000 + printer 800.000 + software 3.000.000 + setup 500.000 + kertas/internet
+     600.000 = Rp8.400.000, while the Total Biaya Tahun Pertama cell read Rp7.900.000. The total
+     is now Rp8.400.000 and the savings sentence ("lebih dari Rp6.500.000") still holds at
+     either basis: 8.400.000 - 610.000 = Rp7.790.000.
+     Also corrected in the same row: the lean band's upper bound ignored the Plus column the
+     row itself names — 250.000 + 500.000 + 360.000 = Rp1.110.000, not Rp1.100.000. The Free
+     path (Rp610.000) was already right and is unchanged.
+     VERIFIED AND KEPT: the three tier prices against `pricing` (`website/src/content/pricing/id.ts:36`)
+     — Gratis Rp0, Plus Rp49.000/bulan dan Rp500.000/tahun, Pro Rp99.000/bulan; "penjualan
+     offline di semua paket", which holds because a Free tenant can still sell; and the QRIS
+     MDR arithmetic (0,3% x Rp50.000 = Rp150), which is Bank Indonesia's tariff, not a product
+     claim.
+     LEFT DELIBERATELY: "QRIS dinamis" advertised on every plan. The published matrix agrees
+     (`featureRows`, `website/src/content/pricing/id.ts:157`) and `supports_qris`
+     (`crates/kasirmu-core/src/subscription/tier.rs:217`) still returns false for Free — that
+     gap is an owner ruling recorded on the pricing page, and the fix belongs in the
+     enforcement layer, not in this guide. Reporting it here as drift would be wrong.
+     · Convention note: user-facing Astro page; the footer below is stripped from the built site. -->
+
 Saat pemilik warung, toko kelontong, kafe, atau gerai ritel mandiri ingin beralih dari nota kertas ke mesin kasir digital, pertanyaan pertama yang selalu muncul adalah: *berapa sebenarnya biaya total yang harus disiapkan?*
 
 Di iklan media sosial, Anda mungkin sering melihat aplikasi kasir yang dipromosikan seharga puluhan ribu rupiah per bulan, atau bahkan dilabeli gratis. Namun, ketika toko mulai beroperasi, total pengeluaran riil sering kali membengkak jauh melampaui perkiraan awal. Biaya mesin kasir (Point of Sale/POS) tidak hanya mencakup harga software, melainkan gabungan dari perangkat keras, biaya langganan berulang, biaya transaksi non-tunai, serta biaya tersembunyi lainnya.
@@ -72,7 +93,7 @@ Mari kita bandingkan simulasi total biaya tahun pertama antara kasir cloud konve
 | Biaya Software (1 Tahun) | Rp250.000/bln x 12 = Rp3.000.000 | Gratis Rp0 (atau Plus Rp500.000/thn) |
 | Biaya Setup / Pelatihan | Rp500.000 | Rp0 (instalasi mandiri mudah) |
 | Kertas Struk & Internet | Rp600.000 / tahun | Rp360.000 / tahun (hemat kuota) |
-| **Total Biaya Tahun Pertama** | **Rp7.900.000** | **Rp610.000 – Rp1.100.000** |
+| **Total Biaya Tahun Pertama** | **Rp8.400.000** | **Rp610.000 – Rp1.110.000** |
 
 Perbedaannya sangat signifikan: toko Anda dapat menghemat lebih dari **Rp6.500.000** di tahun pertama saja. Uang penghematan tersebut dapat dialokasikan langsung untuk menambah modal belanja stok barang dagangan atau mempercantik tampilan toko.
 
@@ -84,3 +105,5 @@ Perbedaannya sangat signifikan: toko Anda dapat menghemat lebih dari **Rp6.500.0
 4. **Pastikan Kebebasan Ekspor Data:** Pastikan data transaksi historis Anda dapat diunduh kapan saja tanpa dipungut biaya pembukaan kunci data.
 
 Dengan menghitung total biaya kepemilikan sejak awal, Anda dapat mendigitalkan kasir toko secara efisien, profesional, dan tetap menjaga kesehatan arus kas usaha Anda.
+
+> last audited 08-12-26 by docs-auditor

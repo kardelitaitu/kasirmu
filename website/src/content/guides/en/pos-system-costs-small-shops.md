@@ -8,6 +8,29 @@ updated: "2026-12-08"
 order: 5
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (2 findings).
+     Both findings are arithmetic or tier facts, not prose style, and both were re-derived
+     against the tree in this pass.
+     FINDING 1 — "audit logging ... included across all tiers without artificial paywalls".
+     The audit log is Premium and above; it is not on every tier. The gate refuses before any
+     row is read: `require_audit_tier` (`crates/kasirmu-bridge/src/audit.rs:270`) returns
+     PermissionDenied for Free/Plus/Pro, and the published matrix says the same at
+     `featureRows` (`website/src/content/pricing/en.ts:138`) — "Full audit logging" is false
+     for free/plus/pro. The sentence now names offline checkout and digital payment
+     generation as the all-tier capabilities and records the audit log as the exception.
+     FINDING 2 — the lean year-one band "$95 - $130" did not cover the Plus column its own row
+     names. Free path = 35 + 0 + 60 = $95; Plus path = 35 + 49.99 + 60 = $144.99. Band
+     corrected to "$95 - $145" and the savings sentence from $1,200 to $1,175, which is
+     1,320 - 145 — the conservative end. The left column ($1,320) summed correctly and is
+     unchanged.
+     VERIFIED AND KEPT: every tier price against `pricing` (`website/src/content/pricing/en.ts:17`)
+     — Free $0, Plus $4.99/mo and $49.99/yr, Pro $9.99/mo; "offline checkout on all tiers",
+     which holds because a Free tenant can still sell; and the MDR percentages, which are
+     Bank Indonesia's published tariffs rather than a claim about this product.
+     NOT MEASURED, left as written: the competitor hardware and software figures ($600-$1,500
+     per station, $20-$70 per register), which no repository artifact can confirm or refute.
+     · Convention note: user-facing Astro page; the footer below is stripped from the built site. -->
+
 When independent shop owners, boutique cafe operators, and local retailers decide to transition from manual receipt writing to a modern digital Point of Sale (POS) system, the fundamental question is always: *what is the true total cost of ownership?*
 
 In online advertisements, software packages are frequently promoted for low monthly subscription fees or even advertised as "free". Yet once a retail counter opens for business, the aggregate expenses often exceed early projections by hundreds of dollars. A point-of-sale system is never just software; it is an interconnected ecosystem of terminal hardware, recurring subscription tiers, payment processing percentages, and operational consumables.
@@ -49,7 +72,7 @@ Adding a second checkout counter or an extra service terminal typically doubles 
 ### The Transparent Local-First Alternative
 A much more cost-effective approach is utilizing software built on local-first engineering principles. Because sales transactions, inventory calculations, and cart updates are executed directly on the store's physical device, the software publisher does not incur heavy continuous cloud computing expenses for every receipt printed.
 
-For example, the [budget-friendly POS](/en/kasir-murah/) framework from kasir.mu provides a permanent Free plan ($0 forever) for single-store registers, an affordable Plus tier for growing shops ($4.99/month), and a comprehensive Pro tier ($9.99/month) designed for multi-terminal retail counters and kitchen display systems (KDS). Crucially, core operational capabilities—such as offline checkout, digital payment generation, and audit logging—are included across all tiers without artificial paywalls.
+For example, the [budget-friendly POS](/en/kasir-murah/) framework from kasir.mu provides a permanent Free plan ($0 forever) for single-store registers, an affordable Plus tier for growing shops ($4.99/month), and a comprehensive Pro tier ($9.99/month) designed for multi-terminal retail counters and kitchen display systems (KDS). Crucially, core operational capabilities—such as offline checkout and digital payment generation—are included across all tiers without artificial paywalls. (The tamper-evident audit log is the one exception: it opens at Premium.)
 
 For a deeper analysis of avoiding restrictive transaction quotas, review our detailed guide on [free POS without transaction limits](/en/guides/free-pos-app-without-limits/).
 
@@ -72,9 +95,9 @@ Here is a realistic comparison of total first-year expenses between a convention
 | Software Licensing (Year 1) | $40/month x 12 = $480 | Free tier ($0) or Plus tier ($49.99/year) |
 | Onboarding & Setup Fees | $100 mandatory setup | $0 (self-install in minutes) |
 | Internet & Paper Consumables | $120 / year | $60 / year (bandwidth-efficient) |
-| **Total Year-One Cost** | **$1,320** | **$95 – $130** |
+| **Total Year-One Cost** | **$1,320** | **$95 – $145** |
 
-The financial difference is striking: an independent retailer can save upwards of **$1,200 in the first year alone**. Reinvesting those savings into inventory variety or customer loyalty initiatives directly accelerates retail growth.
+The financial difference is striking: an independent retailer can save upwards of **$1,175 in the first year alone**. Reinvesting those savings into inventory variety or customer loyalty initiatives directly accelerates retail growth.
 
 ## Strategic Tips for Keeping POS Costs Low
 
@@ -84,3 +107,5 @@ The financial difference is striking: an independent retailer can save upwards o
 4. **Demand Unrestricted Data Ownership:** Verify that your historical sales ledger, customer records, and product inventory can be exported to standard CSV files at any time without fees.
 
 Evaluating the full lifecycle cost of your checkout system empowers your business to adopt professional digital tools while keeping overhead strictly under control.
+
+> last audited 08-12-26 by docs-auditor
