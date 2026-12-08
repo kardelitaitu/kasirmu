@@ -21,9 +21,9 @@ and kds_orders.rs that are listed as if they were IPC commands - two of those ca
 and 70 references, so they are live code documented at the wrong layer, not dead names.
 -->
 
-> **Derived from the `generate_handler!` registries of both clients, and it lists
+> **Live 2026-12-08** — `check-api-surface.py` prints `registered   desktop=510 tablet=437 distinct=527`, `documented 527 entries`, and all four drift buckets 0. Derived from the `generate_handler!` registries of both clients, and it lists
 > exactly the callable surface — every name here can be invoked on the shells its
-> marker names, and no registered command is missing.** Regenerated 31-08-26, reconciled against reality 08-09-26. The live
+> marker names, and no registered command is missing.** Regenerated 31-08-26, reconciled against reality 08-09-26. The then-current
 > registered surface is **454 distinct commands** (re-measured 08-09-26; 429 in
 > `apps/desktop-tauri/src/lib.rs`, 301 in `apps/mobile-tauri/src/lib.rs`, 276 in
 > both) — a point-in-time record, kept as written. **Re-measured 2026-09-14: 478
@@ -37,9 +37,9 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > `grep -c '^### `commands::' docs/guides/developer/api-reference.md` = 54 sections,
 > `grep -cE '^- \*\*`' docs/guides/developer/api-reference.md` = 547 rows, and the `(N)` on every
 > section header sums to 547 with zero sections whose annotation disagrees with their own
-> row count. **What did move: 25 registered commands now have no row here** (the bucket
-> below was 0 on 08-09-26), so "every one of the registered commands has a row" is true
-> only of the 08-09-26 set; the 25 names and their modules are listed in the count note
+> row count. **What did move then: 25 registered commands had no row** (the bucket
+> was 0 on 08-09-26), so "every one of the registered commands has a row" was true only
+> of the 08-09-26 set — and it is true again (2026-12-08: four buckets 0, distinct=527).
 > below. The 41 that were missing were added 08-09-26 — five
 > new sections (`commands::legal_entities`, `local_api`, `memo`, `payables`,
 > `products_images`) plus 17 rows folded into existing ones. Each summary is that command
@@ -54,7 +54,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > as written because it is a dated record, but its coordinates are historical, not live.
 >
 > The two sets overlapped completely **as at 08-09-26** — all 454 registered commands were
-> listed then; they are not now (25 registered commands have no row, count note below) — and the
+> listed then; they are again (2026-12-08: every registered command has a row, count note below) — and the
 > arithmetic still closes:
 > 547 documented minus 93 that are not wired (86 + 7 below) = 454, and 454 + 0
 > registered-but-undocumented = 454 registered. The identity held for the old numbers
@@ -181,7 +181,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > line and each `[D+T]` marker read out of both `generate_handler!` blocks, not inferred.
 
 <!-- regenerate: parse generate_handler! in both lib.rs for the surface, and the /// doc comments in commands/*.rs for the summaries -->
-### `commands::analytics` (2)
+### `commands::analytics` (7)
 
 - **`create_receivable_scoped`** [D+T] — Raise a receivable (a customer debt). ADR #7.
 - **`get_ap_aging_report_scoped`** [D] — Generate the accounts payable aging report. ADR #7.
@@ -191,7 +191,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`get_staff_analytics_daily_scoped`** [D+T] — Per-day shift + sales series for one staff member over `[from, to]`.
 - **`get_staff_analytics_scoped`** [D+T] — Per-staff shift + sales summary for the session's store over `[from, to]`.
 
-### `commands::audit` (6)
+### `commands::audit` (8)
 
 - **`export_audit_log_scoped`** [D+T] — Export the session store's audit log to CSV (AUD-09).
 - **`get_audit_review_status_scoped`** [D+T] — Fetch the session store's latest review checkpoint + unreviewed count
@@ -203,7 +203,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 
 - **`export_security_events_scoped`** [D+T] — Export the ORGANIZATION-level security trail to CSV (owner ruling D61-7, D84).
 
-### `commands::auth` (11)
+### `commands::auth` (13)
 
 - **`create_session`** [D+T] — Create a new session and return an opaque session token.
 - **`destroy_session`** [D+T] — Destroy an active session, invalidating the token.
@@ -600,7 +600,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`record_payable_payment_scoped`** [D] — Record a payment against a payable (partial or full settlement). Requires `payables:settle`. Returns the updated payable; the payment history is a.
 - **`write_off_payable_scoped`** [D] — Write off a payable (forgive the remaining balance). Requires `payables:writeoff` — a money-destruction action, terminal and audited.
 
-### `commands::pos` (21)
+### `commands::pos` (19)
 
 - **`add_line_scoped`** [D+T] — Add a line to an active cart in the store resolved from a session token. ADR #7.
 - **`complete_sale_scoped`** [D+T] — Complete a sale within the store resolved from a session token.
@@ -732,7 +732,7 @@ compiled cold-boot market profile.
 - **`set_regional_config_scoped`** [D+T] — Write the regional configuration for one location of the session's store.
 - **`get_active_market_profile_scoped`** [D+T] — Read the compiled, locked market profile for one location of the session's store. Gate `settings:read` in `kasirmu_bridge::regional`; loaded once on cold boot and cached in application state, so **zero database reads happen during the sale lifecycle**. Registered in both shells (`apps/desktop-tauri/src/lib.rs:1763`, `apps/mobile-tauri/src/lib.rs:1331`).
 
-### `commands::reports` (24)
+### `commands::reports` (25)
 
 - **`build_custom_report_scoped`** [D+T] — Build a custom report for the session's store.
 - **`get_basket_size_scoped`** [D+T] — Get average basket size for the session's store.
@@ -892,7 +892,7 @@ compiled cold-boot market profile.
 
 - **`get_over_quota_report_scoped`** [D+T] — The `_scoped` twin of `get_over_quota_report` for the owner-facing remediation view.
 
-### `commands::sync` (17)
+### `commands::sync` (16)
 
 - **`get_pg_sync_settings_scoped`** [D] — Get PG sync settings (scoped).
 - **`get_sync_plan_scoped`** [D+T] — Get sync plan (scoped).
@@ -980,7 +980,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 
 - **`void_sale_scoped`** [D+T] — Void a sale within the store resolved from a session token.
 
-### `commands::workspaces` (15)
+### `commands::workspaces` (16)
 
 - **`archive_workspace_instance_scoped`** [D] — Archive (soft-delete) a workspace instance (admin). ADR #7.
 - **`create_workspace_instance_scoped`** [D] — Create a new workspace instance (admin). Permission from session. ADR #7.
