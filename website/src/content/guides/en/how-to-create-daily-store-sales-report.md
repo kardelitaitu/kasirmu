@@ -59,7 +59,7 @@ Remove cash from the drawer and group bills and coins by denomination ($100, $50
 ### Step 3: Compute Till Variance (Cash Over / Short)
 Apply the standard retail reconciliation formula:
 
-$$\text{Expected Cash in Drawer} = \text{Opening Float} + \text{Total Cash Sales} - \text{Petty Cash Paid Out}$$
+$$\text{Expected Cash in Drawer} = \text{Opening Float} + \text{Cash Sales} + \text{Cash Received on Credit} - \text{Cash Refunds} - \text{Paid Outs}$$
 
 Compare this figure against the **Actual Physical Count** tallied in Step 2:
 - If Physical Count = Expected Cash, your till is **balanced**.
@@ -87,7 +87,10 @@ Through the comprehensive [POS features](/en/features/) built into kasir.mu, dai
 
 - **Automated Shift Balancing:** The system tracks individual starting floats, separates tender types, and flags drawer variances automatically when an employee closes a shift.
 - **Real-Time Gross Margin Visibility:** Instantly computes product-level profit margins by deducting recorded unit purchase costs from final sale prices.
-- **Immutable Audit Logs:** Tracks every order void, price override, item cancellation, and refund to ensure total financial transparency.
+- **Immutable Audit Logs:** An append-only, hash-chained trail records every completed sale, order
+  void and refund, plus logins, user changes and stock adjustments — the actions
+  `ui/src/features/audit/auditCatalog.ts:11-16` renders. A line price override is logged but is **not**
+  an audit entry (`crates/kasirmu-bridge/src/pos/cart.rs:389`), so do not rely on this trail to find one.
 - **100% Offline Capability:** Daily shift summaries and reconciliation reports generate and print locally over thermal printers even during severe internet blackouts.
 
 Establishing a disciplined daily sales reporting habit is the single most effective operational practice for transforming a modest shop into a transparent, scalable, and highly profitable enterprise.

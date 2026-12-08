@@ -59,7 +59,7 @@ Keluarkan semua uang dari laci kasir dan pisahkan berdasarkan nominal pecahan (p
 ### Langkah 3: Hitung Selisih Kas (Cash Over/Short)
 Gunakan rumus rekonsiliasi kas standar berikut:
 
-$$\text{Kas yang Seharusnya Ada} = \text{Saldo Kas Awal} + \text{Penjualan Tunai} - \text{Pengeluaran Kas Laci}$$
+$$\text{Kas yang Seharusnya Ada} = \text{Saldo Kas Awal} + \text{Penjualan Tunai} + \text{Tunai dari Piutang} - \text{Refund Tunai} - \text{Pengeluaran Kas Laci}$$
 
 Bandingkan angka hasil rumus di atas dengan **Uang Fisik Aktual** yang baru saja Anda hitung di Langkah 2:
 - Jika Uang Fisik = Kas Seharusnya, maka kas Anda **seimbang (balance)**.
