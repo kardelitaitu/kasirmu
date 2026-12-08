@@ -445,3 +445,23 @@ git rev-parse --show-toplevel        # repo root
 > roundtrip-economy rewrite; prior stamp 08-09-26. The line above IS the audit footer and is
 > shape-checked by the skill drift guard, so it stays exactly `> last audited DD-MM-YY by <name>`:
 > trailing detail on that line fails Check 10.
+
+<!-- Audit 2026-12-08 (docs-auditor, full repair pass): status ACCURATE AFTER REPAIR — 49 findings
+     repaired across 31 commits; NO golden rule changed. PLACEMENT: this record sits at EOF,
+     after the footer, on purpose — seven `.agents/` records cite AGENTS.md by line
+     (:42, :45, :60, :73, :198, :255, :274) and a header insertion would have shifted every one
+     of them. · §7.4's 2026-10-07 amendment says "and the seven carry one": measured now, SIX
+     files carried the ARCHIVED, NOT EARNED note when that stamp was written and TEN carry it
+     today — every file `68cecff21` renamed — so the count was stale by one then and is complete
+     now. The rule itself is unchanged. · §5.2's pre-push list now names what the hook itself
+     runs (`scripts/run-pre-push.py:431,:184`), which is what the 2026-10-11 stamp said the
+     wording did not contradict but a reader could still misread. · §0's Plan docs row and §7.4's
+     rename clause were corrected for the 2026-12-07 move of the plan corpus into `docs/plans/`
+     (`ded55d5a3`), which had left both clauses pointing at the root. · Re-verified against the
+     tree this pass: 0.0.42 in all four manifests, branch 0.0.42, eight pre-commit steps matching
+     `.githooks/pre-commit`'s eight banners, 11 commit types, the no-`--all-features` clippy
+     carve-out, all 20 named paths, all 8 npm scripts, all 7 env names with readers (and the
+     KASIRMU_CLOUDFLARE_*/KASIRMU_NORTHFLANK_* negative claim still true),
+     `verify-agents-mirrors.py` exit 0, and §4's fail-direction anchors re-pointed to
+     `config.rs:481-497` — `validate_production` moved, and the directions hold unchanged
+     (OZ_ADMIN_KEY/OZ_API_SECRET fail CLOSED, OZ_ENFORCE_PLANS fails OPEN). -->
