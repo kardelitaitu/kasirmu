@@ -1,4 +1,4 @@
-<!-- Audit stamp: 2026-11-13 · dev · status: ACCURATE · version lock: 0.0.41 -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 P1, 1 P2, 1 P3) · version lock: 0.0.42 · P1: the DB path named a directory no install uses and the rollback stopped a process that does not exist (and swallowed the miss); P2: the whole procedure was re-stamped from the 0.0.41 lock; P3: the request-file key renamed to the one the writer records -->
 # Desktop and Mobile Upgrade Round-Trip & Rollback Procedure
 
 This document specifies the standard operating procedure for upgrading kasir.mu across releases, verifying installer and update manifest signatures, preserving SQLite databases and settings, and executing an emergency rollback if an upgrade encounters fatal regressions or schema incompatibility.
@@ -29,24 +29,27 @@ node scripts/verify-updater-signature.mjs <manifest.json> <platform> <installer-
 
 Example for Windows x64:
 ```bash
-node scripts/verify-updater-signature.mjs latest.json windows-x86_64 "kasir.mu_0.0.41_x64-setup.nsis.zip"
+node scripts/verify-updater-signature.mjs latest.json windows-x86_64 "kasir.mu_<version>_x64-setup.nsis.zip"
 ```
 
 ---
 
-## 2. Upgrade Procedure (v0.0.41 → Next Version)
+## 2. Upgrade Procedure (v0.0.42 → Next Version)
 
 Upgrades are designed to be non-destructive to user state, settings, and business ledgers.
 
 ### Step 1: Pre-Upgrade State & Database Snapshot
 1. Locate the active store database:
-   - **Windows Desktop:** `%LOCALAPPDATA%\kasirmu\kasirmu.db` (or custom path set via `--db`)
+   - **Windows Desktop:** `%APPDATA%\mu.kasir.app\kasir.db` (or custom path set via `--db`) —
+     resolved by `apps/desktop-tauri/src/state.rs:889-912` (`resolve_db_path` =
+     Tauri `app_data_dir()` + `kasir.db`). The pre-rebrand `%LOCALAPPDATA%\kasirmu`
+     location is migrated FROM on first boot, not used.
    - **Android Tablet:** `/data/user/0/mu.kasir.mobile/files/kasir.db`
 2. Ensure active shifts are reconciled or all open transactions committed.
 3. Take a manual snapshot of the database before initiating the installer:
    ```bash
    # Desktop CLI snapshot
-   kasir --db "%LOCALAPPDATA%\kasirmu\kasirmu.db" backup --output "%LOCALAPPDATA%\kasirmu\pre_upgrade_0.0.41.db"
+   kasir --db "%APPDATA%\mu.kasir.app\kasir.db" backup --output "%APPDATA%\mu.kasir.app\pre_upgrade_0.0.42.db"
    ```
    Or via the desktop UI: **Settings** → **Data Management** → **Create Backup**.
 
@@ -57,7 +60,7 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
   3. Tauri executes the installer with `basicUi` mode, terminating the app and replacing application binaries in `%PROGRAMFILES%\kasir.mu`.
 - **Via Manual Installer:**
   1. Download the verified installer `kasir.mu_<version>_x64-setup.exe`.
-  2. Run the installer. NSIS automatically detects existing installations, replaces executable files, and preserves `%LOCALAPPDATA%\kasirmu` untouched.
+  2. Run the installer. NSIS automatically detects existing installations, replaces executable files, and preserves `%APPDATA%\mu.kasir.app` untouched.
 
 ### Step 3: First-Boot Migration & State Preservation
 1. Launch the updated application.
@@ -74,47 +77,51 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
 
 ---
 
-## 3. Rollback Procedure (Emergency Reversion to v0.0.41)
+## 3. Rollback Procedure (Emergency Reversion to v0.0.42)
 
 If an upgrade fails, causes boot crashes, or introduces fatal defects in the retail lane, follow these numbered steps to rollback cleanly without data corruption.
 
 ### Step 1: Terminate the Application Process
 1. Stop any running instances of the application to release all SQLite database handles:
    ```powershell
-   Stop-Process -Name "kasirmu" -Force -ErrorAction SilentlyContinue
+   Stop-Process -Name "kasirmu-app" -Force
+   # No -ErrorAction SilentlyContinue on purpose: a silent miss here would let
+   # Step 3 restore the database while the old process still holds its SQLite
+   # handles. The installer registers the product as `kasir.mu`; the process and
+   # binary are `kasirmu-app` (apps/desktop-tauri/Cargo.toml `[[bin]]`).
    ```
-2. Confirm no locks exist on `kasirmu.db`, `kasirmu.db-wal`, or `kasirmu.db-shm`.
+2. Confirm no locks exist on `kasir.db`, `kasir.db-wal`, or `kasir.db-shm`.
 
 ### Step 2: Downgrade Application Binaries
-1. Locate the previous installer `kasir.mu_0.0.41_x64-setup.exe` (preserved from the prior release or GitHub Releases).
-2. Execute the installer to overwrite the current binaries in `%PROGRAMFILES%\kasir.mu` back to v0.0.41:
+1. Locate the previous installer `kasir.mu_0.0.42_x64-setup.exe` (preserved from the prior release or GitHub Releases).
+2. Execute the installer to overwrite the current binaries in `%PROGRAMFILES%\kasir.mu` back to v0.0.42:
    ```powershell
-   Start-Process -FilePath ".\kasir.mu_0.0.41_x64-setup.exe" -ArgumentList "/S" -Wait
+   Start-Process -FilePath ".\kasir.mu_0.0.42_x64-setup.exe" -ArgumentList "/S" -Wait
    ```
 
 ### Step 3: Database Compatibility Check & Restore
-1. Evaluate if new schema migrations introduced by the failed version are incompatible with v0.0.41:
-   - If the v0.0.41 binary starts and the recovery validator reports `NewerThanThisBuild`, v0.0.41 will safely refuse startup to prevent corrupting data.
+1. Evaluate if new schema migrations introduced by the failed version are incompatible with v0.0.42:
+   - If the v0.0.42 binary starts and the recovery validator reports `NewerThanThisBuild`, v0.0.42 will safely refuse startup to prevent corrupting data.
 2. If schema rollback is required, restore the pre-upgrade database snapshot taken in §2 Step 1:
    - **Method A (CLI Direct Restore - Preferred):**
      ```bash
-     kasir --db "%LOCALAPPDATA%\kasirmu\kasirmu.db" restore --input "%LOCALAPPDATA%\kasirmu\pre_upgrade_0.0.41.db"
+     kasir --db "%APPDATA%\mu.kasir.app\kasir.db" restore --input "%APPDATA%\mu.kasir.app\pre_upgrade_0.0.42.db"
      ```
    - **Method B (Boot Request Swap):**
-     Place `<db>.restore-request.json` alongside `kasirmu.db`:
+     Place `<db>.restore-request.json` alongside `kasir.db`:
      ```json
      {
-       "candidate_path": "%LOCALAPPDATA%\\kasirmu\\pre_upgrade_0.0.41.db",
-       "created_at": "2026-11-13T12:00:00.000Z"
+       "candidate_path": "%APPDATA%\\mu.kasir.app\\pre_upgrade_0.0.42.db",
+       "requested_at": "2026-12-08T00:00:00.000Z"
      }
      ```
      On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`), creates `<db>.pre-restore.db` as a safety net, swaps the candidate in place, and archives the request as `<db>.restore-request.json.done`.
 3. Clear any orphaned `<db>.restore-boot.lock` file if a crash interrupted a previous swap.
 
-### Step 4: Launch and Re-Verify v0.0.41
-1. Launch the v0.0.41 desktop application.
+### Step 4: Launch and Re-Verify v0.0.42
+1. Launch the v0.0.42 desktop application.
 2. Verify that:
-   - About page reports version `0.0.41`.
+   - About page reports version `0.0.42`.
    - All catalog products, inventory stock counts, and completed sales match the pre-upgrade state.
    - Sync daemon reconnects to the sync relay server (`/api/sync/status`).
    - Audit hash chain verifies with zero broken links.
