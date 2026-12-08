@@ -526,3 +526,11 @@ A grow-only document invalidates its own line anchors on every append. Measured 
 > :493 (`python scripts/verify-ipc-parity.py` exit 0, `cargo check --workspace` exit 0), against
 > **five boxes still open** (:246 T19, :253 T21, :484 T4-3 "still open") and a Phase 3.4 verification
 > row whose third command has no recorded run. Triage this record by its boxes, not by its filename.
+>
+> **Adjudication 2026-12-08 (docs-auditor, on the note above): ARCHIVED, NOT EARNED.** The
+> provenance is right and the mixed state above is kept exactly as recorded — Phase 3.1's closure is
+> real, re-verified, and not withdrawn. The §7.4 verdict turns on one fact the note itself states:
+> the file's own Phase 3.4 acceptance row is **open and unticked** at :493 ("two of three is not the
+> row's own acceptance"), and T19/T21/T4-3 remain open boxes. That row IS this file's acceptance, so
+> it has not run and passed, so the `done-` prefix is an archival label and is not read as a pass.
+> Nothing above is retracted; the note is added so the filename cannot be mistaken for the verdict.
