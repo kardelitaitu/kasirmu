@@ -2,7 +2,7 @@
 num: 14
 area: release
 title: ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline
-status: Proposed (2026-07-16)
+status: Implemented (amended 2026-12-08)
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 3 minor) · Fresh full audit of this decision record; the 2026-09-29 stamp and the 2026-07-24 marker are merged below as original evidence. · Correction note added; front matter left as `Proposed` (whether a Proposed ADR is retroactively Accepted is the index owner's call, not an audit's) with a note that the pipeline SHIPPED. MAJOR: the Context section's "What's Missing" list is entirely obsolete — `.github/workflows/` is not empty, it holds four live workflows, and `release.yml` exists (517 lines; jobs `release-validate` / `release-build` / `release-publish`, NOT the two-job `build`/`release` this record proposes). REPAIRED (minor): `apps/desktop-client/tauri.conf.json` → `apps/desktop-tauri/tauri.conf.json`; `oz-pos-updater.key.pub` → `kasirmu-updater.key.pub`; `scripts/generate-latest-json.js` ("to be created") → the real `scripts/generate-latest-json.mjs`; `.github/workflows/release.yml` ("to be created") → exists. RECORDED: the shipped pipeline is multi-platform (Option E was deferred in this record), emits `latest.json` AND `beta.json` plus checksum/install scripts it never planned, and has a separate `scripts/verify-updater-signature.mjs`; `bundle.targets` is confirmed `"all"`. NOT re-measured: an end-to-end release run and the Windows signing chain. · Body left as written: an ADR records what was decided, not where things ended up — the repairs above are dated correction notes and dead-path fixes in present-tense contexts only. -->
@@ -26,6 +26,11 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 > Whether a Proposed ADR is retroactively marked Accepted is the index owner's call, not an audit's,
 > so the status line is left alone and this note records the state.
 >
+> **Amendment 2026-12-08 (docs-auditor):** the owner ruling this note deferred to has been exercised —
+> the front matter, the in-body `Status:` line and the decisions-index row now all read
+> `Implemented (amended 2026-12-08)`. Everything above about the proposed-vs-shipped difference stands
+> as the record of what the decision proposed and what actually shipped.
+>
 > **Where the shipped pipeline differs from the design below** (the design is the *record of the
 > decision*, not a description of the workflow — read the workflow itself before implementing):
 >
@@ -46,7 +51,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 > and the Windows code-signing configuration the superseded section discusses — all of which need a
 > live release to exercise.
 
-**Status:** Proposed (2026-07-16)
+**Status:** Implemented (amended 2026-12-08)
 **Date:** 2026-07-16
 **Author:** kasir.mu Contributors
 **Tags:** release, ci, github-actions, build, signing, updater
