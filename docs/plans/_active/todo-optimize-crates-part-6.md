@@ -65,7 +65,9 @@ cargo test -p foundation                  -> 605 + 23 passed
 
 ---
 
-## §11ZB — census round 35: a wired gate the standing watch never ran (2026-12-08)
+**O-M100 · gates — `check-rbac-citations.py` is wired (`check.sh:736-737`, `dev-ci.yml:1362`) but absent from the standing watch's 20-checker set, so its red was invisible to the campaign cadence; the 2026-12-07 plan-corpus move (`81b39e07b` -> `1683395f3` -> `ded55d5a3`) fed its scan population 31 citation sites it had never seen, and it exited 1 with one substantive misreading** — resolved in §11ZB.
+
+## §11ZB — O-M100: a wired RBAC-citation gate read the permission inventory as a preset, and the corpus move fed it (2026-12-08)
 
 **The instruments, all re-run at HEAD:** the full `scripts/check-*.py` sweep — 29 checkers, 28
 green on the first pass. The debt ledger still reads 165 defined / 165 closed / 0 open, and

@@ -15,10 +15,10 @@ open work in every downstream reading this journal supplies.**
 | Tier | Defined | Marked closed (heading or in-entry) | Still open |
 |---|---|---|---|
 | **High** | 26 | **26** | **0** |
-| Medium | 99 | **99** | **0** |
+| Medium | 100 | **100** | **0** |
 | Low | 23 | 23 | **0** |
 | Test (O-T) | 17 | 17 | **0** |
-| **Total** | **165** | **165** | **0** |
+| **Total** | **166** | **166** | **0** |
 
 > The table read `143 / 76 / 24` until 2026-10-23 (round 34). It is now RECOMPUTED from the
 > file rather than carried forward: these counts come from `check-debt-ledger.py`'s own
