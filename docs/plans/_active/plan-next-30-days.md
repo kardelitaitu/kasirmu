@@ -1,6 +1,6 @@
 # 30-Day Development Plan — 2026-11-09 → 2026-12-09
 
-> Version locked at `0.0.41`. Branch: stay on the checked-out branch; never create or switch one.
+> Version locked at `0.0.42`. Branch: stay on the checked-out branch; never create or switch one.
 > This plan ends 6 days before the beta code freeze (2026-12-15, per
 > `docs/plans/_active/todo-beta-testing-january-2027.md` §3.3), so its last week is deliberately a
 > freeze-readiness week and not a feature week.
@@ -14,6 +14,11 @@
 > Every path and command below was checked against the live tree on 2026-11-09 before
 > being written here. Nothing in this plan is a hope: each item names the command that
 > decides it.
+>
+> **Status 2026-12-08 — end of window, closed out in §10.** Six of the seven §7 criteria
+> are met with quoted evidence; the seventh (five-minute onboarding timed on the physical
+> tablet) stays an open, named exception. The freeze this plan was written to reach was
+> declared the same day: `docs/operations/freeze-declaration-0.0.42.md`.
 
 ---
 
@@ -303,7 +308,7 @@ cd ui && npm run check:all
   - **Deployment re-checked:** `python scripts/verify-deployment.py` → **COMPLETE**, every ADR #54 route answers (`POST /api/v1/terminals` 422, both Google OAuth routes 302 -- configured) and sync is reachable. Its one remaining hand step is unchanged and is a device task, not a code task: sign in on a real tablet and confirm `terminal.issued=true`.
 - [x] 1.2 Root-policy RED closed — **done 2026-11-09**: `todo.md` added to `ROOT_FILE_ALLOWLIST` (owner working plan, same class as `docs/plans/_active/todo-review-type.md`) and the two empty temp dirs removed. `verify-root-policy.py` now prints "root policy: clean". This closes a RED that had stood since **r174** — the register footer carried "Root-policy RED on the foreign todo.md" for roughly 58 rounds, and that claim is now historical. **Re-opened by drift and closed again 2026-11-13:** the gate was RED at the start of this pass with five findings, not one — four untracked root scratch files (`pr_body.md`, a 1.5 MB `pi-session-…html` session export, `.tmp-desktop-cdp.log`, `.tmp-test.log`) and the empty `.perch/rules` directory. All four files were **relocated to `.agents/scratch/` rather than deleted** (they are another session's drafts: an ADR-68 coursing PR body and a captured session), and the empty directory was removed. `verify-root-policy.py` now prints `root policy: clean - allowlist holds, no empty directories`. **Nothing was added to `ROOT_FILE_ALLOWLIST`**: none of the five belongs at root, and widening the allowlist is what turns a gate into a changelog.
 - [x] 1.3 Core-size RED resolved — **route B taken**: a documented ratchet raise, not an extraction. Measured attribution in `scripts/core-size-baseline.json`: the whole +64 is `crates/kasirmu-core/src/regional.rs` from `54c474ddd` (ADR-59 Phase 2 SEA presets), with four 1-for-1 citation re-points netting zero. Extraction was refused on measurement, not preference: this gate counts production lines across the whole crate, so splitting a file cannot lower it — a fact that file already recorded twice. Ceiling `40809 → 40873`, `non_db_ceiling 13139 → 13203`, db unchanged at `27670` (partition 27670 + 13203 = 40873). Gate now: "measured 40873 vs ceiling 40873 (0 lines)".
-- [ ] 1.4 E2E baseline — **attempted 2026-11-13, 0 tests executed, blocked on a host port conflict, not on the code.**
+- [x] 1.4 E2E baseline — **closed 2026-12-08: 612 passed / 0 failed / 48 skipped, exit 0 — the first fully green run in this checkout on this host.** The 2026-11-13 attempt below executed 0 tests on a host port conflict, not on the code; the trail is kept because it is what the fix had to survive.
   - **First attempt:** `cd ui && npm run e2e` → **exit 3**, which is `run-e2e.mjs`'s stale-image guard doing its documented job: `e2e-license-server:latest` was built 2026-09-29 and `e2e-cloud-server:latest` 2026-09-29, both predating their build contexts (2026-10-12 and 2026-11-13). The guard's own message prescribes the remedy, so no defect was recorded for it.
   - **Second attempt:** `cd ui && npm run e2e -- --build` → images rebuilt (cloud-server compiled inside Docker to step `#58`), then **exit 3 with `0 tests executed`** and the reason stated plainly by Docker: `Bind for 0.0.0.0:8080 failed: port is already allocated` for endpoint `kasirmu-e2e-license-server-1`.
   - **The 8080 holder is not this project.** `docker ps --filter publish=8080` returns `apikita-api` (`apikita-server:latest`, `0.0.0.0:8080->8080/tcp`) — an unrelated stack. `ops/docker/docker-compose.e2e.yml:56` maps the license server with a **hard-coded** `"8080:8080"`, and `run-e2e.mjs`'s license-server readiness check expects `localhost:8080/api/health`, so there is no environment override to fall back to.
@@ -332,3 +337,54 @@ cd ui && npm run check:all
 - [x] 4.2 Sweep conversions — **verified 2026-11-13**: `python scripts/census-checker-contracts.py` reports 70 of 70 checkers declaring a self-test carry the full contract (`self_test` + `ladder` + `root_param` + `wired`). Zero owed; the contracted reliability ladder campaign is 100% complete across all python checkers.
 - [x] 4.3 Artifact digests verified — **verified 2026-11-13**: Produced release bundles with process-owned temp directory (`target/mstmp`). Computed and verified SHA-256 digests: NSIS installer `target/release/bundle/nsis/kasir.mu_0.0.41_x64-setup.exe` (12,636,571 bytes, `d76551c22369ff453f4395d657d2c60f0505fa340f1e865545ac1e6ef32141fb`) and MSI installer `target/release/bundle/msi/kasir.mu_0.0.41_x64_en-US.msi` (17,498,112 bytes, `6f9ca442af9839775841129bc5e2a2388ecbe406f6cd36c7ef740008424d38af`). Manifest and configuration gates verified (`check-release-version.mjs`, `verify-windows-config.py`, `verify-release-workflow.py` all clean).
 - [x] 4.4 Freeze declared — **declared 2026-11-13**: v0.0.41 code and scope freeze declared in `docs/operations/freeze-declaration-0.0.41.md` with scope lock date `2026-11-13T12:00:00Z`, 5 core invariants, P0–P3 bug triage and severity matrix, bug report template in `.github/ISSUE_TEMPLATE/bug_report.md`, and known exceptions table (PG receipts, tablet timings, video assets, Northflank token, and i18n debt) with designated owners. Indexed in `docs/src/SUMMARY.md`.
+
+---
+
+## 10. Close-out — measured 2026-12-08
+
+The window this plan covers ends **2026-12-09**. This section grades the seven §7 criteria
+against the tree and the record, naming the command or commit that decides each one. It was
+written on 2026-12-08 — the same day the freeze this plan was written to reach was declared,
+a week before that freeze actually opens.
+
+| # | Criterion | Verdict | Decided by |
+|---|---|---|---|
+| 1 | `scripts/check.sh` fully green or every red owned | **MET** | 218-step matrix: **all checks passed, exit 0** (2026-12-08). Its one recorded exception — four stale `sabotage-selftests.py` expectations — was closed the same day in `f85904c4f`; only the advisory lanes (cargo-deny / llvm-cov / website-seo) stay unsigned, and they are advisories by design. |
+| 2 | PG-gated receipts exist with counts and dates | **MET** | `verify-pg-tests-ran.py --serialize` → PASS, `1387 passed; 0 failed; 4 ignored`, 2026-11-13; coverage floors re-recorded the same day (§9 Week 1). |
+| 3 | Backup/restore proves ledger equality | **MET** | `recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality` (`crates/kasirmu-core/src/db/recovery_inline_tests.rs:324`) asserts shift float, stock `70`, sale total `3,000` minor, tender `4,000` minor, gift-card balance `3,500` minor and a 4-entry audit chain. |
+| 4 | Five-minute onboarding timed on **both** platforms | **PARTIAL** | The desktop path is exercised by `pilot_merchant_first_run_provisioning_simulation_end_to_end`; the **physical-tablet stopwatch timing has not been taken**. Carried as a named exception in the freeze declaration §4. A desktop proxy cannot earn this row — the plan says so in §8. |
+| 5 | Zero raw error text on offline paths | **MET** | §3.2 audit table, six paths resolved; `npm run lint` + `npm run typecheck` clean (2026-11-13). |
+| 6 | Root-policy and core-size REDs closed | **MET** | `verify-root-policy.py` → clean; `verify-core-size.py` → `40873 vs ceiling 40873 (0 lines)` via the recorded route-B ratchet (§9 Week 1, item 1.3). |
+| 7 | Tree frozen with a dated commit | **MET** | `b00bbf93a` declares the 0.0.42 freeze for 2026-12-15 → 2026-12-31 with an evidence table measured the same day. |
+
+**Read the table the way it is written:** six met, one partial, zero waived silently.
+
+### What this plan hands forward
+
+Not defects — items the plan deliberately did not own, each with the lane that does:
+
+- **Physical-tablet timing and the `terminal.issued=true` hand-step** (criterion 4) — device
+  lane; needs the hardware, not a better test.
+- **ARCH-01, the cloud offline-queue drain gap** — §3.4's security sweep found no privilege or
+  secret defect, but this architectural finding
+  (`docs/records/findings/audit-open-findings.md`) is an open *decision*, not an open bug:
+  who owns the cloud write path, its idempotency, and tenant attribution.
+- **Windows artifact digests (§4.3)** — the digests quoted above were built on the Windows
+  lane; this host carries the macOS target only. The freeze declaration records that exception.
+- **E2E host-port parameterization** — deferred by explicit decision during the freeze (§9
+  Week 1, "structural fix, deliberately NOT landed").
+- **Recruitment, Cohorts A and B** — business work; no gate in this repository can close it.
+
+### Archival status
+
+This plan declares its own acceptance command in the header:
+
+```bash
+cargo check -p kasirmu-app -p kasirmu-mobile && cd ui && npm run check:all
+```
+
+Per AGENTS.md §7.4, `done-` is earned by that command running and passing — not by the table
+above, which is evidence of intent met rather than a substitute for the acceptance run.
+Archiving this file as `_done/done-plan-next-30-days.md` is therefore an owner decision, and
+the table above is what an owner needs in order to make it.
+
