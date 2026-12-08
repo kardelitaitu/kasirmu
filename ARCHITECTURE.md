@@ -1,3 +1,5 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (5 findings) · Re-derived against the tracked tree at branch `0.0.42`; the stamps below are kept verbatim as records. · MAJOR 1 (P1-3, §kasirmu-cli): "Command-line administration tool (`oz` binary)" — the binary is `kasir`: `crates/kasirmu-cli/Cargo.toml:11` is `[[bin]] name = "kasir"` (the package name `kasirmu-cli` is only the package, not the binary). Corrected, with the `[[bin]]` citation added so the next reader lands on the manifest rather than on a doc. · MAJOR 2 (P1-2, §Extensibility): "Additional business logic can be scripted in Lua files placed in a `scripts/` directory (Phase 3)". Traced: `state.rs:120-123` constructs the plugin manager `None` "when no `plugins/` directory exists or loading failed" and `:435` builds it as `<app_data_dir>/plugins`; `crates/kasirmu-plugin/src/manager.rs:146` takes `plugins_dir`; `plugins/` is what `docs/guides/developer/plugin-guide.md:145` says. Corrected to `plugins/`, and the same stale `scripts/` string in the §kasirmu-lua bullet ("Loads merchant scripts from `scripts/`") was corrected in the same pass — it named the same non-existent directory. · MAJOR 3 (P1-4, §Build & Run): the bootstrap block ended with `cd apps/desktop-tauri && cargo tauri dev` and no caveat, and that command fails at its own pre-dev step — `apps/desktop-tauri/tauri.conf.json:7` sets `beforeDevCommand: "npm run dev --prefix ../ui"`, resolving to a directory that does not exist, while `frontendDist` at :10 is `../../ui/dist`. Gained the same warning/workaround block `README-technical.md` § Quick Start and `README.md` §7 now carry, pointing at the ENOENT proof in `docs/guides/developer/QUICKSTART.md:108-144`. · MAJOR 4 (P2-8, §kasirmu-core Migrations): "Re-derived 2026-10-19: 76 SQL files in all — 75 SQLite plus the one generated PG". Re-ran the commands the section already prints: `ls crates/kasirmu-core/migrations/*.sql | wc -l` → **84**, `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1, so 83 hand-written. The PowerShell `Get-ChildItem` reading was replaced with the same `ls | wc -l` form the rest of the paragraph uses, and the 44 → 59 → 67 → 69 → 74 → 76 series is named as history in one line rather than re-listed. · MAJOR 5 (P3-16, three lines): §kasirmu-api Tests said "349 `#[test]`/`#[tokio::test]` attributes across 19 `*_tests.rs` files" — `git grep -c -E '#\[(tokio::)?test\]' -- crates/kasirmu-api` → **398 across 21 files**. §Build & Run step 2 cited `.github/workflows/dev-ci.yml:224` for the pinned Node — that line still holds today, but the doc's own convention elsewhere (README-technical §Development Commands) is to cite by pattern because lines move, and there are four `node-version: '24'` jobs in that file; replaced with `grep -n "node-version: '24'" .github/workflows/dev-ci.yml`. §Documentation Requirements said "As of 2026-10-19 there are 79 ADRs" — the doc's own count command now returns **83**. · MINOR (P3-14, same finding's premise): the §Project Layout crates tree listed 17 crates while its own package-count line below read 18 — `kasirmu-test-support` (`crates/kasirmu-test-support/Cargo.toml:2`) was the missing entry; added, with the discrepancy named rather than papered over. · VERIFIED AND LEFT ALONE: 41 workspace packages reconcile exactly (18 crates + 14 modules + 5 platform + foundation + 3 Rust apps; `apps/license-server` is Go and `apps/unified` has no Cargo.toml, so neither joins the glob members); the migration call-site citations (`git grep -n 'migrations::run' -- apps crates`); the §Core Traits shape note; the §kasirmu-api Routes `:301-420` band; the "long-term target architecture" §Version 2.0 preamble and every Phase 1-6 checkbox, which are historical records and dated as such. · NOT re-measured: nothing in the file quotes a figure that no command re-derives — every remaining number either carries its command or is dated history. -->
+
 # kasir.mu Architecture
 
 <!-- Audit stamp: 2026-10-19 · docs-auditor · status: ACCURATE AFTER REPAIR (2 major, 3 minor) · Re-audit of the whole file against the tree at HEAD (branch 0.0.41); the 2026-10-11 stamp below, which this file's own footer had already out-run by eight days, is kept verbatim as original evidence. · MAJOR 1: the kasirmu-api § Routes citation `lib.rs:302-393` no longer covered the band it names — the router is assembled from `let public = Router::new()` at :301 to `Router::new().merge(public).merge(protected)` at :414-420, so the citation stopped 27 lines short. Re-derived to :301-420 with the re-derive command stated. · MAJOR 2: the same section asserted "the sync router runs `plan_middleware` between auth and the handler", and that router is NOT REGISTERED in `crates/kasirmu-api` at all. push/pull/status/snapshot/conflicts are served by `apps/cloud-server`; `git grep -n plan_middleware -- crates/kasirmu-api/src` returns exactly ONE hit and it is a doc comment in `routes/plans.rs:36`. The sentence described a layer no request passes through. The 403 behaviour is real and retained; the unregistered-router claim is replaced with a warning saying where to read it, and the section now also names the loopback mount (`crates/kasirmu-local-api`) the port line omitted. · MINOR 1: the § Core Traits block presented a condensed `trait Module` as the shape of `foundation/src/contracts.rs`. Re-read: the real trait also declares `namespace_grants` and `on_context`, a `ModuleContext` trait sits above it, `HandlerType` enumerates six ADR-62 D4 seam classes, and `EventHandler<E>` carries `handler_type`. The block is now labelled a shape, not a transcript, and names what it omits. · MINOR 2: the § Module Manifest Example carried no `capabilities` array while `modules/inventory/manifest.json` does, and the kernel FAILS BOOT with `KernelError::MissingCapability` when a declared capability is not granted — a copy-paste error with a runtime consequence. The example is now that file verbatim, with the failure mode named and a pointer to `docs/specs/module-manifest-format.md`. · MINOR 3: the § License pre-commit list named SEVEN steps; the hook has EIGHT (`Rust format: staged files only`, added 2026-10-09), verified against `.githooks/pre-commit`'s own eight `# ──` headings. · RE-DERIVED AND UNCHANGED: 40 workspace packages (matching the 17 crates / 14 modules / 5 platform / foundation / 3 apps breakdown); 17/14/5/5 directory counts on disk; 79 ADRs plus 2 archived; the 349 test attributes in `crates/kasirmu-api`, now stated as measured across 19 `*_tests.rs` files with no top-level `tests/` directory; `dev-ci.yml:224` pins Node 24; `cli.rs:40` is still `pub enum Command`; 39 `Feature` variants confirmed by counting the enum body, and this page already flags the file's own module header (says 32) as a code finding. · ALSO CORRECTED: the Migrations paragraph said the tree was at 75 on 2026-10-12; it is now 76 SQL files (75 SQLite + 1 generated PG), and the paragraph now separates dated history from the live measurement instead of restating it as a count. Its desktop `state.rs` arrow has moved to :279, but the line already tells the reader to re-derive rather than trust it, so that is left as dated history. · Footer re-dated to this pass. -->
@@ -437,7 +439,8 @@ kasir.mu/
 │   ├─ kasirmu-plugin/      Plugin sandbox & lifecycle (Lua scripting bridge)
 │   ├─ qris-core/           QRIS (EMVCo MPM) payload parse/build/decode/render for Indonesia
 │   ├─ kasirmu-reporting/   Report generation (CSV export, menu engineering, margins)
-│   └─ kasirmu-security/    Auth, hashing, encryption
+│   ├─ kasirmu-security/    Auth, hashing, encryption
+│   └─ kasirmu-test-support/ Shared test fixtures/helpers (the 18th crate — `crates/kasirmu-test-support/Cargo.toml:2`; absent from this tree until the 2026-12-08 pass, which is why this list read 17 while the package count below read 18)
 │
 ├─ foundation/src/    Reusable zero-business-logic code
 │   ├─ contracts.rs    Core traits (Module, Service, EventHandler, DomainEvent)
@@ -567,10 +570,11 @@ All 6 restructuring phases have been completed.
   `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1 is the generated PG schema), embedded by the
   `include_str!` list in `crates/kasirmu-core/src/migrations.rs`. Re-derive both numbers — this
   line has been corrected repeatedly (44 → 59 → 67 → 69 → 74) because a migration lands with most
-  slices. **Re-derived 2026-10-19: 76 SQL files in all** — 75 SQLite plus the one generated PG file
-  (`Get-ChildItem crates/kasirmu-core/migrations/*.sql | Measure-Object` → 76,
-  `*.pg.sql` → 1, so 75 hand-written). The 74 above is dated history, not a count; take the live
-  number from the command, never from this sentence.
+  slices. **Re-derived 2026-12-08: 84 SQL files in all** — 83 SQLite plus the one generated PG file
+  (`ls crates/kasirmu-core/migrations/*.sql | wc -l` → 84,
+  `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1, so 83 hand-written). The 74 and 76
+  above are dated history, not counts; take the live number from the command, never from this
+  sentence. The 44 → 59 → 67 → 69 → 74 → 76 series is that history in one line.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at
   **application-state construction**, not by a platform subsystem:
   `apps/desktop-tauri/src/state.rs:260` (`impl AppState`), `apps/mobile-tauri/src/state.rs:194` (`impl AppState`),
@@ -611,10 +615,10 @@ All 6 restructuring phases have been completed.
   - Protected (JWT): `GET/POST /api/v1/products`, `GET /api/v1/products/{sku}`, `PATCH /api/v1/products/{sku}/stock`, `GET /api/v1/categories`,
     plus terminals, settings, tax-rates, exchange-rates (+ `/latest`, `/latest/{from}/{to}`, `/{id}`), `/tenants/me/plan`, users,
     memos (`sync`/`active`/`{memo_id}/ack`), sales (+ `/{id}`, `/{id}/status`), and images (+ `:pack`, `:missing`, `/{hash16}`).
-- **Tests**: integration/unit tests live in-crate (349 `#[test]`/`#[tokio::test]` attributes across 19 `*_tests.rs` files, re-derived 2026-10-19 with `git grep -c -E '#\[(tokio::)?test\]' -- crates/kasirmu-api`; the crate has no top-level `tests/` directory, so that count covers every test in it).
+- **Tests**: integration/unit tests live in-crate (398 `#[test]`/`#[tokio::test]` attributes across 21 `*_tests.rs` files, re-derived 2026-12-08 with `git grep -c -E '#\[(tokio::)?test\]' -- crates/kasirmu-api`; the crate has no top-level `tests/` directory, so that count covers every test in it).
 
 ### kasirmu-cli
-- **Responsibilities**: Command-line administration tool (`oz` binary).
+- **Responsibilities**: Command-line administration tool (`kasir` binary, `[[bin]] name` in `crates/kasirmu-cli/Cargo.toml:11`).
 - **Subcommands** (via clap, `crates/kasirmu-cli/src/cli.rs:40`): `migrate`, `init-db`, `product`, `category`, <!-- dead-ref: ok: cites the Command enum at :40; the prose token on that line resolves earlier (verified 2026-10-19) -->
   `inventory`, `sale`, `customer`, `user`, `backup`, `restore`, `export`, `import`, `seed-demo`,
   `credential-deltas`, `stock-variance`, `rekey` — read live from the `Command` enum, not from this page
@@ -624,7 +628,7 @@ All 6 restructuring phases have been completed.
 ### kasirmu-lua, kasirmu-payment, and kasirmu-reporting (implemented)
 These crates were originally scaffolded and are now fully implemented:
 
-- **kasirmu-lua** — Embedded Lua scripting runtime built on [`mlua`](https://github.com/mlua-rs/mlua). Loads merchant scripts from `scripts/` and exposes business-rule hooks (`apply_discount`, `calc_line_tax`, `validate_order`). Sandboxed VM with instruction/memory limits and a restricted global environment.
+- **kasirmu-lua** — Embedded Lua scripting runtime built on [`mlua`](https://github.com/mlua-rs/mlua). Loads merchant plugins from `plugins/` (relative to the app data directory) and exposes business-rule hooks (`apply_discount`, `calc_line_tax`, `validate_order`). Sandboxed VM with instruction/memory limits and a restricted global environment.
 - **kasirmu-payment** — `PaymentProcessor` trait with Stripe, Square, QRIS/Midtrans, Paddle, and mock implementations. Supports authorize, capture, void, refund, and sale flows.
 - **kasirmu-reporting** — Menu-engineering and margin reports plus CSV export, reached through `kasirmu-bridge/src/reports.rs` and both shells' `commands/reports.rs`. The daily-summary and Prometheus-`metrics` modules were **retired on 2026-09-30** (checklist C29): `metrics` was gated on a feature no dependent enabled, so it compiled in no production build, and `daily_summary` had zero external callers while duplicating the live `kasirmu_core::db::reports`.
 
@@ -667,21 +671,41 @@ Each app crate has an identical command surface, wired through `platform-startup
 
 ## Build & Run Instructions
 1. **Install Rust toolchain** (stable) and `cargo`.
-2. **Install Node.js** (≥ 22) for the front‑end — CI pins **24** (`.github/workflows/dev-ci.yml:224`).
+2. **Install Node.js** (≥ 22) for the front‑end — CI pins **24** (re-find it with `grep -n "node-version: '24'" .github/workflows/dev-ci.yml`, not the `:224` this step used to pin — lines move, and there are four such jobs).
 3. **Install Tauri prerequisites** — see [Tauri docs](https://tauri.app/v2/guides/) for platform‑specific SDKs.
 4. **Bootstrap workspace**:
    ```bash
 cargo build --workspace
 cd ui && npm ci --no-audit --no-fund && cd ..  # uses pinned install-script approvals
-cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window
+cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — read the warning below first
    ```
+
+   > ⚠️ **That last command fails at its own pre-dev step, and it is not your checkout.**
+   > `apps/desktop-tauri/tauri.conf.json` sets `beforeDevCommand` to
+   > `npm run dev --prefix ../ui`; from `apps/desktop-tauri` that prefix resolves to
+   > `apps/ui`, which does not exist — while the same file's `frontendDist` is
+   > `../../ui/dist`, two levels up from the same depth. `apps/mobile-tauri` carries the
+   > same contradictory pair. Blank the hook and start Vite yourself:
+   >
+   > ```bash
+   > # terminal 1 — from apps/desktop-tauri
+   > npm run dev --prefix ../../ui
+   >
+   > # terminal 2 — from apps/desktop-tauri
+   > cargo tauri dev --config '{"build":{"beforeDevCommand":""}}' --no-dev-server-wait
+   > ```
+   >
+   > `--no-dev-server-wait` alone is **not** the answer — it stops the CLI waiting for Vite
+   > but still runs `beforeDevCommand`, so it fails the same way. Proof of the ENOENT and the
+   > only working form: [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
+
 5. **Run on Android/iPad** — Use Tauri's mobile targets (requires Android SDK / Xcode).
 
 ---
 
 ## Extensibility
 - New device drivers can be added under `crates/kasirmu-hal/src/drivers/` by implementing the relevant trait.
-- Additional business logic can be scripted in Lua files placed in a `scripts/` directory (Phase 3).
+- Additional business logic can be scripted in Lua files placed in a `plugins/` directory (Phase 3).
 - Payment gateway integrations can be introduced as separate crates linked to `kasirmu-core`.
 - New REST endpoints go in `crates/kasirmu-api/src/routes/` and are registered in `lib.rs`.
 - See [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed execution roadmaps covering dynamic module lifecycle hot-reloading (`platform/kernel`), LAN peer-to-peer KDS sync, and Docker containerized cloud server deployments (`apps/cloud-server`).
@@ -707,8 +731,8 @@ no tooling reads them, so the rule was dropped by the 2026-09-23 documentation
 audit rather than kept as a requirement nothing satisfies.
 
 Every architectural change must create an Architecture Decision Record (ADR).
-As of 2026-10-19 there are 79 ADRs in `docs/decisions/` (plus 2 archived) — re-derived, unchanged —
-`ls docs/decisions/*.md | grep -v README | grep -v '\.status\.md$' | wc -l` → 79, where the
+As of 2026-12-08 there are 83 ADRs in `docs/decisions/` (plus 2 archived) — re-derived this pass, 79 → 83 —
+`ls docs/decisions/*.md | grep -v README | grep -v '\.status\.md$' | wc -l` → 83, where the
 two `.status.md` sidecars are frontmatter mirrors and not ADRs. Key documents include:
 ```
 docs/decisions/2026-01-15-module-system-design.md
@@ -747,7 +771,7 @@ For the full list see the `docs/decisions/` directory.
 not hard deadlines. Every PR should move the codebase closer to the target
 architecture.*
 
-> last audited 19-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
 
 > status: ACCURATE (5 structural majors repaired 31-08-26) · Core Traits rewritten verbatim from foundation/src/contracts.rs (invented `Integration` removed, `DomainEvent` added); Platform Core Services trimmed to the 6 real services; permission delimiter corrected to `domain:action`; Event Flow invented names replaced with real handlers; ADR #43 and foundation/src/ corrected; counts verified accurate at the time (35 members / 13 crates / 14 modules / 61 ADRs — superseded 2026-09-18: 39 members / 17 crates / 14 modules / 71 ADRs). Minor backlog in the top audit comment (no dedicated HAL section; feature flows not shown).
 
