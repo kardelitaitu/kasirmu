@@ -960,6 +960,17 @@ fi
 # that so a push can't pass locally then fail CI. Only the -short suite
 # runs here (the full suite runs nightly in CI).
 if command -v go &>/dev/null && [ -f apps/license-server/go.mod ]; then
+    # Build on the toolchain go.mod DECLARES, the way CI does (setup-go's
+    # go-version-file reads the same line). GOTOOLCHAIN=auto silently runs a
+    # NEWER host Go otherwise, and on go1.27.4 the license-server tests die
+    # with "fatal error: stack overflow": PocketBase v0.39.6's
+    # Collection.UnmarshalJSON calls json.Unmarshal, whose v2-backed method
+    # dispatch re-enters UnmarshalJSON forever. Measured 2026-12-08: stack
+    # overflow on go1.27.4, "ok ... 129.028s" on go1.25.0. A missing local
+    # toolchain fails loud (download) -- the silent wrong-version run is the
+    # defect this line exists for.
+    GO_PINNED="go$(awk '/^go [0-9]/ {print $2; exit}' apps/license-server/go.mod)"
+    export GOTOOLCHAIN="$GO_PINNED"
     step "go fmt" "gofmt -l apps/license-server" gofmt -l apps/license-server
     step "go vet" "go -C apps/license-server vet ./..." go -C apps/license-server vet ./...
     step "go test (short)" "go -C apps/license-server test -short ./..." go -C apps/license-server test -short ./...
