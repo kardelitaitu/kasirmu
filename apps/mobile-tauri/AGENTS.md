@@ -27,6 +27,37 @@ ANDROID_NDK_HOME=C:\Users\Dika\AppData\Local\Android\Sdk\ndk\30.0.14904198
 JAVA_HOME=C:\Users\Dika\AppData\Local\Programs\Java\jdk-21.0.12.1+1
 ```
 
+**macOS (current dev machine, installed 2026-12-08).** Same three names, different
+values — the SDK, NDK and Gradle cache sit on the external enclosure, the JDK comes from
+Homebrew's keg-only `openjdk@21`, and `sdkmanager`/`adb` come from the
+`android-commandlinetools` cask (which installs its own copy of the SDK tooling under
+`/opt/homebrew/share/android-commandlinetools`; `--sdk_root` is what aims it at the
+enclosure instead). Appended to `~/.zprofile`, so a **new login shell** is required:
+
+```bash
+export JAVA_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"
+export ANDROID_HOME="/Volumes/External/sdk"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.14904198"
+export GRADLE_USER_HOME="/Volumes/External/cache/gradle"
+```
+
+> ⚠️ **An Android build needs `/Volumes/External` mounted** — the SDK and NDK are not on
+> the internal disk. `cargo`, `rustup` and the `aarch64-linux-android` target are, so
+> non-Android Rust work is unaffected; the failure with the volume unplugged is the
+> preflight's "ANDROID_HOME points at a missing directory", not a cryptic link error.
+> Measured sizes: SDK 3.1 GiB (NDK 30.0.14904198 is ~2.6 GiB of it), Gradle cache empty
+> until the first build (~2 GB of distribution + AGP dependencies).
+
+> ⚠️ **The NDK version is `30.0.14904198`, matching `.github/workflows/android.yml:92`.**
+> `kasirmu-mac-patch/README-MAC-SETUP.md` step 1 installs `ndk;30.0.16248370` — a
+> *different* revision. Follow this file, not the setup kit, or a local build stops
+> matching what CI produces. Note `sdkmanager` reports 14904198 as r30-beta1; that is
+> the revision CI pins, not a mismatch.
+
+Measured with `bash scripts/android-preflight.sh` after the 2026-12-08 install — exit 0,
+all seven checks `ok`. That verifies the *environment*; no APK was built in that pass.
+
 ### ⚠️ `JAVA_HOME` must be a JDK 21 — never Android Studio's JBR
 
 The Gradle wrapper in `gen/android/` is **8.14.3**, which runs on Java 17–24.
