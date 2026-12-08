@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `5fe1e26da`, `284c8dad1`, `e626e5784`). -->
 
 ## TL;DR
 
@@ -253,6 +253,63 @@ timing page, `scripts/check.sh` still carries **230** `step` invocations (226 di
 matching the "230 today" the page claims.
 
 Commit: `6188d0ac4`.
+
+## Batch 10 — the decision records and the two directory indexes
+
+The `docs/decisions/` corpus is 84 record files and 26,330 lines. This batch took the six files
+there that carried no `<!-- Audit stamp -->` block, plus the two directory indexes a reader actually
+lands on. Method was the same as Batch 1: read the record, then trace every coordinate it names
+back to the tree rather than to the record's own prose.
+
+| Document | What was wrong | What the tree says |
+|---|---|---|
+| `2026-11-10-adr68-course-firing-architecture.md` | §1 put the checkout publish in the **`kasirmu-lan` crate** | `kasirmu-lan` does not implement `publish_course_fired_scoped` at all — it **subscribes** to the resulting `order.course_fired` event, as its own module doc says. The command is `crates/kasirmu-bridge/src/pos/cart.rs:520`, wrapped by `apps/desktop-tauri/src/commands/pos.rs:137` and `apps/mobile-tauri/src/commands/pos.rs:388` |
+| same | `foundation/src/cart.rs:157` for `pub fn set_course` | `:163` |
+| same | `PaymentModal.tsx:831` as the publish call | that is the `filter` line; the grouping function `publishFiredCourses` starts at `:827` and the wrapper call is at `:840` |
+| same | `syncLineCourse` in `usePosCartActions.ts` | the file at that path does not exist — it is `ui/src/features/sales/hooks/usePosCartActions.ts:375` |
+| `2026-10-01-adr63-event-sink-seam.md` | `RULES` at `:102`, `event_sink_findings` at `:829`, wiring at `:1180`, population 297, 94 DTOs / 109 occurrences, kds emits `:385/:419/:476/:644` | `:103`, `:906`, `:1595`, **301**, **96 / 112**, `:393/:427/:484/:652` — all re-read from the tree, and the `--strict` gate's own summary line confirms the 301 |
+| same | D4 cited a mobile-shell line in `hardware.rs` | D5 removed those `app.emit` calls; the file contains zero `app.emit(` |
+| `2026-10-24-adr67-core-size-ratchet-measurement.md` | §3.1's gate wiring cited `dev-ci.yml:1429` / `check.sh:967` | `dev-ci.yml:1572` (+`--self-test` `:1584`), `check.sh:1128` (+`:1131`) |
+| same | the ADR argued about "four raises" and a +1,548 total | **five more raises landed after it**, to a live `40900` against a `40900` ceiling — zero headroom — for a +1,832 total across nine; the ADR's own `--self-test` is now 31/31 plus a 15/15 rung ladder, not 21/21 |
+| `2026-10-22-adr66-centralized-topology-authoring-authority-model.md` | §1's plan link was an absolute `file:///c:/dev/kasirmu/...` Windows URL | resolves nowhere on any host, and predates the plan-corpus move; now a relative link |
+| same | D6's third coordinate was a bare `persistence.rs:708` naming two files, and pointed past the binding | `semantic_branch_profile_id` at `crates/kasirmu-bridge/src/topology/persistence.rs:705`, rejection at `:723` |
+| `2026-10-23-bridge7-hardware-permission-gap.md` | "281 call sites in this crate name a permission key" | **271** `require_session_permission(` call sites outside `*_tests.rs`; the sentence now makes the structural claim instead, and the count is recorded in its stamp |
+| `docs/decisions/README.md` | the ceiling bullet said **#1–#68** | the table 111 lines below listed **#69**, and `2026-12-08-adr69-cloud-owns-the-drain.md` existed on disk |
+| `docs/plans/README.md` | "AGENTS.md §7.4 still says *renames happen in place at the repo root*, and that sentence is now stale" — with the fix deferred to the docs-auditor lane | §7.4 had been repaired the same day in `934ba8381`; the contract file and this page had agreed since then |
+| same | "Written 2026-02" | the file's first commit is `28bea2bff` on **2026-10-02**, the same date the specs README it names gives |
+
+Two of these deserve naming beyond the table.
+
+**ADR-68's wrong-crate citation is the worst defect in this batch**, and it is the kind that survives
+review because it looks authoritative: a precise `file:line`, in a crate whose name is plausible for
+the feature, three lines from the function a reader would land on. Nothing about it is checkable by
+eye. The only thing that catches it is asking whether the named symbol exists in the named file —
+which is what `check-cite-lines.py` does, and what the ADR's own prose made easy to skip.
+
+**The decisions README's ceiling rotted within fourteen hours**, which is a better argument for its
+own bullet than anything in the bullet. It was corrected to 68 at 09:25 (`4cab3a449`); ADR-69 landed
+at 23:40 (`26c0fd550`), and that commit edited the README to add the #69 row without touching the
+ceiling line. So the page contradicted itself for fourteen hours while its own re-derivation command
+printed `69` the whole time. The bullet now carries all five readings, including that gap.
+
+Re-verified while there and left alone because they hold: the decisions README's "**Seven numbers
+are unused — #16 and #24–#29**" is exactly right (frontmatter `num:` across all 86 records gives
+`{16, 24, 25, 26, 27, 28, 29}` and nothing else); `#43` is claimed by exactly two files;
+`check-adr-status.py` reports 0 drift across 63 rows; every row's link resolves including the two
+`archived/` ones. On the plans side: `_active/` 19, `_backlog/` 7, `_done/` 61 are all exact, the
+"39 root-level plan docs" is exactly 16 + 23 across `81b39e07d` and `1683395f3`, all 61 `_done/`
+files carry the `done-` prefix, and `verify-root-policy.py` runs clean with none of the moved names
+in its allowlist. BRIDGE-7's closure is real: the command calls
+`require_session_permission` on `permissions::RECEIVABLES_VIEW` in
+`crates/kasirmu-bridge/src/hardware.rs` (line 853), and the denial test
+`print_kasbon_settlement_slip_requires_receivables_view` sits in
+`crates/kasirmu-bridge/src/hardware_tests.rs` (line 553) and asserts
+`BridgeError::PermissionDenied`. Ten `ungated-ok` markers remain, and
+`verify-scoped-authorization.sh --strict` still reports `scanned: 379   explained: 35
+UNREASONED: 0`.
+
+Commits: `53cadc176` (ADR-66), `e95c55ae2` (ADR-63), `9c22353cb` (ADR-67), `8101de903` (ADR-68),
+`5fe1e26da` (BRIDGE-7), `284c8dad1` (decisions README), `e626e5784` (plans README).
 
 ## Repairs, per file
 
