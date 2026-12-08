@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`). -->
 
 ## TL;DR
 
@@ -98,6 +98,18 @@ Deliberate non-finding, recorded so it is not "fixed" later: dynamic QRIS is mar
 
 Commits: `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`, `53055f6aa`.
 
+## Batch 4 — three operations documents
+
+| Document | Finding | Outcome |
+|---|---|---|
+| `docs/operations/pilot-merchant-onboarding.md` | five — "6-digit Crockford device pairing code" (the pairing code is **8 characters**, `apps/license-server/pairing.go:269-270`; the 6-digit code is the emailed sign-in code, `request_email_login_code` at `apps/desktop-tauri/src/commands/desktop_link.rs:73-75`); "select **Local Standalone Mode**", a control with 0 hits in `ui/src`; "Tablet (Android 10+)" read as a floor against `minSdk = 26`; merge cite `:2794` pointed inside the destination `<select>` while the button it names is `:2812`; the seed cite `:272` against `:273` | corrected and stamped (`dd08f419c`) |
+| `docs/operations/website-auth-nav-deploy.md` | none — every claim (both commits, the deploy flags and default message, the Node 22.6 floor, the verify-deploy route derivation, the cookie constant, the `is:inline` regex, the after-swap-only rebind, the checkout gate, both pin tests) re-derived and matched | stamped ACCURATE (`d660b3c87`) |
+| `docs/operations/upgrade-and-rollback-procedure.md` | carried a same-day stamp but **no footer**, so the stamp checker could not see it | footer added (`0b793b11d`) |
+
+The pilot playbook had already been repaired in Batch 2 (`d3b84670c`) and had received no stamp,
+so the repair was invisible to the next reader — the same failure mode this record's second lesson
+names, one layer down. Its stamp now states that history explicitly.
+
 ## Repairs, per file
 
 `git show --stat 05833cfe4` is the authoritative list; the shape is 30 files, +135/−132.
@@ -150,5 +162,13 @@ instead of trusting the draft:
    exactly the right line were reported as DRIFT because the nearest backticked symbol on the
    doc line resolved elsewhere. The repair is to name the real symbol beside the citation
    (or to cite the line that carries it) — never to move a correct number to silence a tool.
+
+4. **A slicing repair can delete the document it is repairing.** Rebuilding the pilot playbook's
+   stamp with `s[:start] + new`, where `new` ended at the stamp's closing `-->`, silently dropped
+   every line after the stamp — 61 of its 92 lines. It was caught only because the next read of the
+   body came back empty. Recovery was `git show HEAD:<path>` plus re-applying the four body edits.
+   Check `wc -l` after any index-slice rewrite, and prefer a `str.replace` on an anchor asserted
+   unique over index arithmetic.
+
 
 > last audited 08-12-26 by docs-auditor
