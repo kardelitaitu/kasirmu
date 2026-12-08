@@ -11,7 +11,7 @@ conventions below from the filenames.
 
 | Path | What lives there |
 |---|---|
-| [`_active/`](./_active/) | Specs being worked |
+| [`_active/`](./_active/) | Specs being worked — **plus closed artifacts that stay here on purpose** (the `c1`–`c5` audit-closure cards and the shipped `2026-07-12-desktop-app-audit.md`): closure is recorded *in the file* with a dated note, never by relocation, because moving a closed record would orphan the cross-references its parent audit and its siblings carry |
 | [`_done/`](./_done/) | Specs finished and validated |
 | [`testing/`](./testing/) | Cross-cutting test strategy (1 file) |
 | *(root)* | Long-running specs that predate the `_active`/`_done` split, plus `module-manifest.schema.json` |
@@ -24,6 +24,7 @@ endorsement:
 | Prefix | Meaning | Example |
 |---|---|---|
 | `0043-`, `0044-`, `0045-` | Sequential spec IDs, as a **directory** | `0043-architecture-boundary-checker/` |
+| `0050-` | Sequential spec ID, as a **directory** | `0050-workspace-payment-methods/` (`plan.md` + `spec.yaml` + `validation.md`) |
 | `0046b-`, `0047-`, `0049-` | Sequential spec IDs, as a **loose file** | `0047-openapi-drift-guard-and-read-tiers.md` |
 | `c1-`…`c5-` | Finding IDs from the security audit, adopted as spec IDs | `c1-money-type-safety.md` |
 | `p1-`…`p3-` | Phase IDs from one sync plan, never promoted to spec IDs | `p3-sync-pagination-snapshot-observability.md` |
@@ -83,3 +84,5 @@ and check the other folder first.
 - [`../plans/`](../plans/) — task lists and implementation plans
 - [`../records/`](../records/) — dated records, superseded material, engineering journal
 - [`../README.md`](../README.md) — the documentation index
+
+> last audited 08-12-26 by docs-auditor

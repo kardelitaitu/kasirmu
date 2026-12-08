@@ -20,6 +20,14 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 - **Closes:** audit finding C-4 (2026-07-12-desktop-app-audit)
 - **Audit source:** `docs/specs/_active/2026-07-12-desktop-app-audit.md` §2
 
+> **Closed-record note (2026-12-08, docs-auditor):** this card is CLOSED — the loopback default and
+> the PSK gate it requires are live (the acceptance criteria above are left unchecked as the card's
+> own record, and the paths it names are the pre-rebrand spellings its stamp already annotates). It
+> remains in `docs/specs/_active/` **deliberately**: `_active/` also holds this repo's audit-closure
+> specifications, and relocating a closed card would orphan the cross-references its parent audit and
+> its `c`-series siblings carry. The `_active/` lifecycle description in `docs/specs/README.md` was
+> corrected the same day to say so.
+
 ## Summary
 
 `apps/desktop-client/src/lan_server.rs` (pre-rebrand path; the implementation is `crates/kasirmu-lan/` today, re-exported by `apps/desktop-tauri/src/lan_server.rs`) binds the LAN event server

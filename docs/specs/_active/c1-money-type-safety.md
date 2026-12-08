@@ -26,6 +26,14 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 - **Closes:** audit finding C-1 (2026-07-12-desktop-app-audit)
 - **Audit source:** `docs/specs/_active/2026-07-12-desktop-app-audit.md` §2 / §6 / §11
 
+> **Closed-record note (2026-12-08, docs-auditor):** this card is CLOSED — the finding it closes was
+> remediated by the commit named above and the invariant it protects is re-verified at the current
+> coordinates (see the correction note further down). It remains in `docs/specs/_active/`
+> **deliberately**: `_active/` also holds this repo's audit-closure specifications, and relocating a
+> closed card would orphan the cross-references its parent audit and its `c`-series siblings carry.
+> The `_active/` lifecycle description in `docs/specs/README.md` was corrected the same day to say
+> so.
+
 ## Summary
 
 Exchange rates are now persisted, transported, and validated as integer

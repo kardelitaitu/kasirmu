@@ -18,6 +18,14 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 - **C-1 closure:** closed in Epic X-3 PR (see §11) — exchange rates converted end-to-end to `i64` millionths.
 - **H-1/H-2/H-3 closure:** closed in 0.0.23 (see §12) — LAN retry, sync pull safety, brand logo validation all resolved.
 - **All 5 CRITICAL + 3 HIGH findings resolved.** MEDIUM findings remain as backlog (see §4).
+
+> **Closed-record note (2026-12-08, docs-auditor):** this audit is CLOSED — every CRITICAL and HIGH
+> finding carries a dated closure in §7, §11 and §12, and the 2026-10-11 stamp re-verified the four
+> that could still rot. It remains in `docs/specs/_active/` **deliberately**: it is the parent audit
+> the `c1`–`c5` closure cards in this folder cite by name, so relocating it would orphan those
+> cross-references. The `_active/` lifecycle description in `docs/specs/README.md` was corrected the
+> same day to say so.
+
 - **Scope:** `apps/desktop-client/` (Tauri v2 Rust+React desktop POS)
 - **Out of scope:** `apps/tablet-client/` (separate codebase; subset of the same concerns), `apps/cloud-server/`, `apps/license-server/`, `ui/` front-end (separate audit recommended). The `ui/` IPC-binding surface is audited only insofar as it depends on the Rust commands in scope.
 
