@@ -48,12 +48,12 @@ comes from.
 The pieces needed for a decision already exist; none of them is a new invention:
 
 - `offline_queue` carries **`sale_id`** and **`origin_terminal_id`** alongside the opaque
-  `payload` and `action` (`crates/kasirmu-core/migrations/20260813_init.pg.sql:366`,
+  `payload` and `action` (`crates/kasirmu-core/migrations/20260813_init.pg.sql:365-366`,
   written by the INSERT at `apps/cloud-server/src/sync_store.rs:222`). The sale id is
   **generated on the terminal**, so it is stable across retries.
 - The REST path already has an idempotency contract for that same id —
   `sale_idempotency (tenant_id, key, sale_id)`
-  (`crates/kasirmu-core/migrations/20260813_init.pg.sql:641-644`).
+  (`crates/kasirmu-core/migrations/20260813_init.pg.sql:641-643`).
 - Tenant attribution on the push path comes from the **authenticated** push context, never
   from the payload: `push_batch(items, tenant_id)` takes the tenant as a parameter and
   writes it into every row.
@@ -178,6 +178,46 @@ Stated so the decision cannot be read as wider than it is:
 ## 7. Status of the underlying finding
 
 ARCH-01 in `docs/records/findings/audit-open-findings.md` stays **open** until §6 lands
-and is proven — this ADR decides the shape of the fix, it does not perform it. The finding
-should gain a pointer to this record when it is next touched, so a reader who starts at
-the finding learns that the ownership question is answered and only the work remains.
+and is proven — this ADR decides the shape of the fix, it does not perform it. **The
+finding already carries the pointer** (line 43 records that the decision is taken and
+names this record), so a reader who starts at the finding learns that the ownership
+question is answered and only the work remains.
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR — 2 coordinate
+     corrections and 1 stale "to do" that had already been done; the decision itself is untouched.
+     This is a decision-only record (implementation is explicitly deferred to §6 post-freeze), and it
+     is unusually careful: it states what it does NOT decide, names the option it rejected and why,
+     and refuses to claim an implementation it did not perform. Everything it says the tree already
+     gives it, the tree does give.
+     VERIFIED AGAINST THE TREE, one anchor at a time:
+       · `SyncStore::push_batch` at `apps/cloud-server/src/sync_store.rs:181`, taking
+         `(items, tenant_id)` — so tenant attribution is a parameter, exactly as §1.1 claims.
+       · the queue INSERT at `apps/cloud-server/src/sync_store.rs:222`, writing `origin_terminal_id`
+         and `sale_id` among its eleven columns.
+       · `offline_queue` really does carry both columns in
+         `crates/kasirmu-core/migrations/20260813_init.pg.sql`.
+       · `sale_idempotency` really does key on `(tenant_id, key, sale_id)`.
+       · `MULTIROW_CHUNK = 500` at `apps/cloud-server/src/sync_store.rs:79`, so Option A's "a
+         500-item page is already chunked" is a real constant and not a guess.
+       · the daily-revenue aggregate at `apps/cloud-server/src/email_pg/analytics.rs:187` opens the
+         CTE it quotes, and the `status = 'completed' AND tenant_id = $3` filter is there.
+       · `complete_sale` / `void_sale` are a real action vocabulary (`kasirmu-core/src/db/offline.rs`
+         is the table the conflict-resolution tests cite them from).
+       · "populated by exactly two things today" — the `migrate_sqlite_to_pg` cutover bin exists
+         (`apps/cloud-server/src/bin/migrate_sqlite_to_pg/`), and `POST /api/v1/sales` is the REST
+         path; no third writer was found.
+       · ARCH-01 exists at `docs/records/findings/audit-open-findings.md:43` and is genuinely open.
+       · `docs/plans/_active/plan-freeze-window-0.0.42.md` §3.5 is "ARCH-01 — decide, do not build"
+         (line 123), with the matching checklist row at line 171.
+     REPAIRED: (1) `init.pg.sql:366` cited for BOTH columns — `sale_id` is at 366 and
+     `origin_terminal_id` at 365, so the citation is now the range `:365-366`; (2)
+     `sale_idempotency`'s triple was given as `:641-644`, but 644 is `created_at`, so the triple is
+     `:641-643`; (3) §7 said the finding "should gain a pointer to this record when it is next
+     touched" — it already has one, and it records the decision in full. A "should" that has already
+     happened reads as outstanding work to everyone who comes after, which is the one way this
+     document could waste a reader's time.
+     NOT MEASURED: the claim that no third writer populates the revenue tables was checked by
+     reading the cutover bin and the REST route, not by tracing every INSERT in the cloud server —
+     a broader grep would be the way to falsify it. The ARCH-01 finding's own OPEN status was read,
+     not re-derived. No implementation exists to verify: §6 is a sketch, and this ADR is honest that
+     it is one. -->
