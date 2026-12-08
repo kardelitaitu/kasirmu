@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). Batch 11: the open-findings register — its own GI census re-run rather than re-argued (a gate joined, two tablet divergences retired, two scoped orphans paid off) and a third instance of the note-that-counts-a-file-other-lanes-append-to, this time in `scripts/gates.json`'s `shell-registration` note (`810ec1b21`). Batch 12: the customer docs re-read after two months — a missing `READ_KEY_MAP` route that the CI drift guard structurally cannot catch, and two same-date stamps over one file that disagree about where its functions live, which is a stamp being inherited rather than measured (`5e01f27ea`, `c4f116636`, `f621aaff0`). Batch 13: three contract pages — a test-print button attributed to a card that has none, a role-authoring gate contradicted by the page's own matrix, and a merge rule the previous pass called ambiguous but which is wrong for stock (`5ad714919`, `ded8467ae`, `6a276a352`). Batch 14: four more stamped-ACCURATE pages — a sync entitlement never mentioned, a feature described as unreachable that is a menu item, three topology vocabulary errors plus a warehouse gate one word too generous, and a settings dispatch that covers three of six workspace types (`082685d6b`, `954b7747a`, `3f71e65d7`, `a1012fb31`). Batch 16: four reference pages whose key claims aged — 17 settings screens, `.kasirpkg`, the test print's real card, and the card tender that exists (`571d1225a`, `d3e5779a4`, `340f542b7`, `785a22e72`, `7a4ab83f4`). Batch 15: three install-path pages — an update control that exists only in the tablet shell, hardware bundled under an account it does not need, and a license-key example with half the groups the server mints (`681525b41`, `bc77a1e3d`, `898e65931`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). Batch 11: the open-findings register — its own GI census re-run rather than re-argued (a gate joined, two tablet divergences retired, two scoped orphans paid off) and a third instance of the note-that-counts-a-file-other-lanes-append-to, this time in `scripts/gates.json`'s `shell-registration` note (`810ec1b21`). Batch 12: the customer docs re-read after two months — a missing `READ_KEY_MAP` route that the CI drift guard structurally cannot catch, and two same-date stamps over one file that disagree about where its functions live, which is a stamp being inherited rather than measured (`5e01f27ea`, `c4f116636`, `f621aaff0`). Batch 13: three contract pages — a test-print button attributed to a card that has none, a role-authoring gate contradicted by the page's own matrix, and a merge rule the previous pass called ambiguous but which is wrong for stock (`5ad714919`, `ded8467ae`, `6a276a352`). Batch 14: four more stamped-ACCURATE pages — a sync entitlement never mentioned, a feature described as unreachable that is a menu item, three topology vocabulary errors plus a warehouse gate one word too generous, and a settings dispatch that covers three of six workspace types (`082685d6b`, `954b7747a`, `3f71e65d7`, `a1012fb31`). Batch 16: four reference pages whose key claims aged — 17 settings screens, `.kasirpkg`, the test print's real card, and the card tender that exists (`571d1225a`, `d3e5779a4`, `340f542b7`, `785a22e72`, `7a4ab83f4`). Batch 15: three install-path pages — an update control that exists only in the tablet shell, hardware bundled under an account it does not need, and a license-key example with half the groups the server mints (`681525b41`, `bc77a1e3d`, `898e65931`). Batch 17: the last two customer-doc pairs, which closed the corpus — a welcome page still promising cards "on the way", NFC readers with no driver, and a warehouse workspace on a tier that cannot open one, plus a styling guide whose every referenced check proved to be real (`8dc9b27ea`, `206753702`). -->
 
 ## TL;DR
 
@@ -606,6 +606,55 @@ capability and a real key, and got the outline wrong in a way a reader only noti
 - The desktop shell has no manual update check at all.
 
 Commits: `571d1225a` (settings), `d3e5779a4` (first-day), `340f542b7` (setup-wizard), `785a22e72` (`.kasirpkg`), `7a4ab83f4` (card tender, four files).
+
+## Batch 17 — the last two customer-doc pairs, and the end of the corpus
+
+With this batch every page under `website/src/content/docs/{en,id}` has been audited at
+least once since 2026-10-11 and carries both an `<!-- Audit stamp -->` and a
+`> last audited` footer. Measured, not assumed: 20 pages per locale, identical stems,
+20/20 `SF`.
+
+| Document | Verdict | Defects | Commit |
+|---|---|---|---|
+| `en,id/welcome.md` | ACCURATE AFTER REPAIR | 3 major, 2 minor | `8dc9b27ea` |
+| `en,id/docs-authoring.md` | ACCURATE | 0 | `206753702` |
+
+### welcome.md — five claims, one never true
+
+| Claim | Tree truth |
+|---|---|
+| "cards and e-wallets on the way" | `card` is already an ungated tender tab; only settlement is merchant-side. Now says so, matching the two `first-sale`/`first-day` pairs repaired in Batch 16 |
+| hardware list promises NFC readers | no NFC driver in the HAL; NFC exists only as a feature entitlement |
+| "paid plans add more locations" | false for Plus, which keeps 1 location and gains registers |
+| "plus QRIS payments" | true of the dynamic form only — Free ships static QRIS |
+| Warehouse workspace offered as a starting point | Premium-and-above; `allows_workspace_type` denies it below Premium and the wizard does not offer it |
+
+The point worth keeping is the first table row's cause: the same sentence existed on four
+pages in two locales, and Batch 16 repaired two of the four. A page that is not on the
+current batch's list is not thereby correct — cross-page claims have to be swept, not
+audited page by page.
+
+### docs-authoring.md — 0 findings, and the checks it points at are real
+
+This page was already stamped ACCURATE AFTER REPAIR in 2026-10-11. What it needed was
+proof that the machinery it tells contributors to use is still wired: the six-label
+`KINDS` map with `caution` aliased to warning, `rehypeMermaid` imported and run, the
+`docs-flow` CSS selector, the worked diagram in `offline-mode`, the `doc parity` step in
+`scripts/check.sh`, its `doc-parity` registration in `scripts/gates.json`, and the
+`Website locale parity` CI step. All seven hold.
+
+One thing measured here that matters for the whole audit: unlike several other gate
+scripts, `website/scripts/check-doc-parity.py` parses under the system 3.9 interpreter, so
+the command as written in the page works on this host. The 3.12 requirement is not
+site-wide, which is why the earlier `python` → `python3.12` corrections were filed one
+command at a time rather than as a sweep.
+
+### Method note
+
+Both `SYMBOL-GONE` findings in this batch came from citing a FILE PATH as if it were a
+symbol: `serial_display.rs:6` pairs with the word `serial_display`, which is the filename,
+not an identifier inside it. The checker looks for the identifier. The repair is always to
+name a real item (`SerialCustomerDisplay`) rather than the module.
 
 ## Repairs, per file
 
