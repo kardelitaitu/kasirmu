@@ -85,7 +85,7 @@ caught one substantive misreading; Rule 2 caught 30 table-cell citations that
 `check-cite-lines.py` cannot grade because they are not backticked.
 
 **The Rule-1 finding was wrong twice over.** `done-todo-restaurant-pos-reliability-part-2.md:711`
-cited `rbac_presets.rs:361` as the Custom preset's grant of `payments:cash`. Measured against the
+cited `rbac_presets.rs:361` — a line that is not a preset but inventory — as the Custom preset's grant of `payments:cash`. Measured against the
 source: `PAYMENTS_CASH` is granted at `:119` (Manager), `:177` (Staff) and `:246` (Admin); Owner
 holds it by wildcard (`permissions: &["*"]`, `:75`); the inventory occurrence is `:383` — inside
 `ALL_ENFORCED` (`:343-441`), which lists KEYS, not role grants. Auditor (`:305-327`) does not
