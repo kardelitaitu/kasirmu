@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). Batch 11: the open-findings register — its own GI census re-run rather than re-argued (a gate joined, two tablet divergences retired, two scoped orphans paid off) and a third instance of the note-that-counts-a-file-other-lanes-append-to, this time in `scripts/gates.json`'s `shell-registration` note (`810ec1b21`). Batch 12: the customer docs re-read after two months — a missing `READ_KEY_MAP` route that the CI drift guard structurally cannot catch, and two same-date stamps over one file that disagree about where its functions live, which is a stamp being inherited rather than measured (`5e01f27ea`, `c4f116636`, `f621aaff0`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). Batch 11: the open-findings register — its own GI census re-run rather than re-argued (a gate joined, two tablet divergences retired, two scoped orphans paid off) and a third instance of the note-that-counts-a-file-other-lanes-append-to, this time in `scripts/gates.json`'s `shell-registration` note (`810ec1b21`). Batch 12: the customer docs re-read after two months — a missing `READ_KEY_MAP` route that the CI drift guard structurally cannot catch, and two same-date stamps over one file that disagree about where its functions live, which is a stamp being inherited rather than measured (`5e01f27ea`, `c4f116636`, `f621aaff0`). Batch 13: three contract pages — a test-print button attributed to a card that has none, a role-authoring gate contradicted by the page's own matrix, and a merge rule the previous pass called ambiguous but which is wrong for stock (`5ad714919`, `ded8467ae`, `6a276a352`). -->
 
 ## TL;DR
 
@@ -413,6 +413,61 @@ gates; F4's single `hold-resume` declaration at `retailShortcuts.ts:42`; and ref
 manager permission" is a description of the shipped presets, not an assumption about them.
 
 Commits: `5e01f27ea` (licensing pair), `c4f116636` (api-read-tiers pair), `f621aaff0` (payments pair).
+
+## Batch 13 — the guides that describe the shipped permission and merge models
+
+Three more customer pages re-read line by line: `terminals.md`, `user-roles.md`, `offline-mode.md`
+(each with its Indonesian twin). All three are *contract* pages — they describe what the product
+enforces, so a wrong sentence is a wrong promise rather than a stale date. Two carried real defects,
+and the third carried a defect the previous audit had explicitly declined to call one.
+
+| Page | Defect |
+|---|---|
+| `terminals.md` | test-print attributed to the wrong settings card; five override groups where the app has six |
+| `user-roles.md` | "manager or owner" can author roles — a plain Manager cannot |
+| `offline-mode.md` | "the latest change wins for each record" is wrong for stock |
+
+**`terminals.md`.** The gotcha said the test-print button lives in the **Restaurant POS** receipt
+settings. It does not: `handleTestPrint` exists in exactly one place,
+`ui/src/features/settings/workspace-cards/WorkspaceStorePosSettings.tsx:136` (button `:397`), and
+`WorkspaceRestaurantPosSettings.tsx` has no test-print hit at all — a reader followed the page to a
+card that has no such button. The *mechanism* the page described was right and was kept: the command
+re-reads saved receipt settings from the store-scoped database at print time
+(`apps/desktop-tauri/src/commands/hardware.rs:59`, whose own doc comment says so), which is why an
+unsaved draft is not what gets printed. Second, the page said overrides are "grouped the way the app
+organizes them" and listed five; `FEATURE_GROUPS` (`TerminalManagementScreen.tsx:40`) has **six** —
+Staff & Security and System are separate groups, and the page had merged them into one bullet.
+
+**`user-roles.md`.** The twenty-row matrix was re-derived from `ROLE_PRESETS`
+(`platform/core/src/rbac_presets.rs`) and **every cell matches**: Owner `["*"]`, Manager 76 keys,
+Staff 25, Admin 82, Auditor 13, Custom 0. But the *Authoring custom roles* section said role
+authoring is gated on "manager or owner *and* the `staff:manage_roles` permission", and the permission
+half is what narrows it: `STAFF_MANAGE_ROLES` is in the Admin block (`:231`) and in Owner's wildcard
+and nowhere else, so a plain Manager cannot reach the Roles tab — which is what the page's own matrix
+already said on its *Manage roles* row, three paragraphs away. That self-contradiction is the finding;
+the sentence now names Admin-or-Owner and explains why a Manager still sees the Staff list
+(`staff:read`) but not Roles. Measured alongside: the permission vocabulary is 97 keys today (not the
+93 the 2026-09-19 stamp read), all 97 distinct in `permission_registry.rs`, 17 `sensitive: true`.
+
+**`offline-mode.md`.** The 2026-10-19 pass found the "drains in order" falsehood and fixed it, then
+recorded the conflicts sentence as "AMBIGUOUS, not changed". Measured against
+`platform/sync/src/conflict.rs`, it is not ambiguous but partly wrong, and wrong in the direction a
+merchant feels: the module's dispatch table (`:10-17`) sends `stock.*` to a **CRDT merge**
+(`:16`) and `sale.*` to a status-precedence resolver (`resolve_sale_lww`, `:123`), so only
+catalog/staff/tax (`resolve_version_lww`, `:85`) and the unmatched fallback (`resolve_lww`, `:59`,
+created-at) are last-writer-wins. Two registers that each sell the last unit end at minus one; the old
+sentence said one count wins. The paragraph now names the three behaviours in merchant terms.
+
+Everything else on the three pages re-derived and held, including `SyncPriority`'s three tiers and
+the `(priority, created_at, id)` transmit key (`crates/kasirmu-core/src/offline.rs:15,219,239`), the
+30-second daemon (`platform/sync/src/daemon.rs:35`, spawned at `apps/desktop-tauri/src/lib.rs:468`),
+the four queue counters (`shared-ui/locales/offline.ftl:11-25`), `deleteOfflineItemScoped` and
+`requeueRemoteFailureScoped` (`OfflineQueueScreen.tsx:9,13`), the six device-binding and validation
+anchors in `crates/kasirmu-bridge/src/terminals.rs` (`:398`, `:477`, `:549`, `:872`, `:943`), the
+active/online/total dashboard counters (`ui/src/features/locations/MultiStoreDashboardScreen.tsx:195-196`),
+and the 17-item flat settings sidebar (`SettingsNavTree.tsx`, `system-diagnostics` at `:194`).
+
+Commits: `5ad714919` (terminals), `ded8467ae` (user-roles), `6a276a352` (offline-mode).
 
 ## Repairs, per file
 
