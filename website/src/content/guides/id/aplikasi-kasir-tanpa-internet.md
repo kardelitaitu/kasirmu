@@ -51,7 +51,15 @@ Jika salah satu fungsi dasar di atas gagal beroperasi saat koneksi dimatikan, ap
 Toko offline tidak berarti terisolasi selamanya dari teknologi modern. Internet tetap memiliki peran penting, namun perannya ditempatkan pada waktu yang tepat di luar jam sibuk:
 
 - **Rekonsiliasi Shift Harian:** Ketika pergantian kasir atau penutupan toko di malam hari, seluruh ringkasan penjualan diunggah ke server cloud untuk dipantau pemilik dari jarak jauh.
-- **Pencadangan Data Otomatis:** Salinan database lokal dicadangkan ke cloud terenkripsi agar data penjualan tetap aman seandainya tablet kasir rusak atau hilang.
+- **Cadangan di Luar Perangkat:** Buat salinan database lokal secara berkala lalu simpan
+  salinannya di tempat lain selain tablet kasir — PC toko, flash drive, atau penyimpanan cloud
+  milik Anda sendiri. Salinan ditulis dan diperiksa integritasnya sebelum menggantikan salinan
+  sebelumnya, dan generasi sebelumnya tetap disimpan
+  (`crates/kasirmu-core/src/db/mod.rs:308`, `create_backup` di
+  `apps/desktop-tauri/src/commands/data.rs:43`). Yang perlu dicatat: berkas cadangan itu berada di
+  perangkat lokal (`default_backup_path`, `crates/kasirmu-bridge/src/data/helpers.rs:32`) dan
+  sinkronisasi cloud mengirim data penjualan, bukan berkas database — jadi tidak ada cadangan
+  yang terunggah dengan sendirinya.
 - **Pembayaran Non-Tunai:** Transaksi uang elektronik seperti QRIS dinamis membutuhkan verifikasi jaringan perbankan untuk memastikan dana telah berpindah sebelum kasir menyerahkan barang.
 
 Dengan memisahkan operasi inti toko dari kebutuhan sinkronisasi data, warung dapat tetap melayani pembeli tunai sepanjang hari meski pemadaman listrik atau gangguan operator internet berlangsung berjam-jam.

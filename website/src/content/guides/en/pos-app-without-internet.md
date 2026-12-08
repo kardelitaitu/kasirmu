@@ -51,7 +51,13 @@ If any of these foundational capabilities fail when network cables are unplugged
 Running a local-first shop does not mean rejecting the advantages of cloud technology. Network connectivity remains highly valuable, but its duties are scheduled sensibly outside of peak trading hours:
 
 - **End-of-Shift Reconciliation:** When closing out shifts at the end of the trading day, aggregated sales summaries upload to the cloud portal so store owners can inspect performance remotely.
-- **Encrypted Cloud Backups:** Periodic transactional snapshots upload securely offsite, ensuring customer history and inventory valuation remain protected if hardware is stolen or damaged.
+- **Off-Device Backups:** Create a verified snapshot of the local database on a schedule you
+  control and keep a copy somewhere other than the tablet — a shop PC, a USB drive, or your own
+  cloud storage. The snapshot is written and integrity-checked before it replaces the previous
+  one, and the previous generation is kept (`crates/kasirmu-core/src/db/mod.rs:308`,
+  `create_backup` at `apps/desktop-tauri/src/commands/data.rs:43`). Note what this is **not**: the
+  backup is a local file (`default_backup_path`, `crates/kasirmu-bridge/src/data/helpers.rs:32`),
+  and cloud sync moves records, not database files — so no backup leaves the device on its own.
 - **Dynamic Digital Payments:** Electronic payment rails such as dynamic QR codes or hosted payment gateways require bank confirmation to verify fund transfer before physical goods leave the store.
 
 By separating checkout mechanics from data exchange routines, neighborhood shops can serve cash-paying patrons uninterrupted all day long, regardless of power outages or carrier downtime.
