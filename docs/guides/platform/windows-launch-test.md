@@ -1,3 +1,11 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor, self-inflicted) · Repaired: the Application Logs block. A 2026-12-08 repair on this file wrote the root as `%APPDATA%`, which is the roaming data directory; the log directory is the local one.
+     REPAIRED — the root: `app_log_dir()` resolves to `%LOCALAPPDATA%` on Windows, as the logging crate states in prose.
+     REPAIRED — the root, second source: the `%LOCALAPPDATA%` form is also what the technical README's logging section says, so two in-repo voices agreed against the guide.
+     REPAIRED — the filename: the prefix is extended by the hourly rotation stamp, so files are `kasirmu.YYYY-MM-DD-HH` with no suffix, not `kasirmu*.log`.
+     VERIFIED — the identifier: the bundle id is `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`).
+     VERIFIED — the call: `try_init_with_file_or_stdout` (`apps/desktop-tauri/src/lib.rs:158`).
+     NOT RE-MEASURED — an actual Windows run; there is no Windows host in this checkout's environment, so the path shape rests on the resolver's documented behaviour plus the two in-repo statements above. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 0 minor) · Repaired: NINE operational references to the built executable named `kasir.mu.exe` — the portable EXE path, the log-redirect command, the Task Manager row, the Event Viewer search, the firewall rule and the double-click launch step. The binary target is `kasirmu-app` (`apps/desktop-tauri/Cargo.toml` [[bin]] name), which is what `scripts/build-exe-release.ps1:193/:211` actually produces; `kasir.mu` is the BUNDLE product name (`tauri.conf.json` productName), so it names the installer, not the portable EXE. The Linux sibling in the same matched set already used `kasirmu-app` throughout — the drift was one-sided, which is what the matched-set rule exists to catch. Also repaired: the seed-block comment called the CLI "the oz CLI"; the binary is `kasir` (crates/kasirmu-cli/Cargo.toml [[bin]] name). The prior stamp's own claim that the binary path "matches the script" was TRUE and referred to `kasirmu-app.exe`, but the body below it had never been updated to match. · VERIFIED AND LEFT ALONE: the seed-correction block's dated `[[bin]]` list (11 targets) is exact; `-BuildConfig` (:5) and `-NoInstaller` (:11) params exist; the three pre-restructure package names in the 2026-09-09 block are dated evidence and stay; productName `kasir.mu` / identifier `mu.kasir.app` confirmed; window 1280x800; all related links resolve. · NOT re-measured: whether the app launches, what the smoke checks assert, or any timing threshold.
 
 Prior stamps, retained verbatim (delimiters stripped — a markdown comment cannot nest):
@@ -288,10 +296,10 @@ cargo tauri dev
 Standard output is captured to the Tauri log directory:
 
 ```
-%APPDATA%\mu.kasir.app\logs\
+%LOCALAPPDATA%\mu.kasir.app\logs\
 ```
 
-Or check the app log dir — `%APPDATA%\mu.kasir.app\logs\` — for hourly `kasirmu*.log` files (`kasirmu_logging::try_init_with_file_or_stdout`, `apps/desktop-tauri/src/lib.rs:149-161`). Nothing is written to the current directory.
+That is `app.path().app_log_dir()`, which resolves to `%LOCALAPPDATA%\<identifier>\logs` on Windows — **not** `%APPDATA%`, which is the roaming data directory. The identifier is `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`). Expect hourly files named `kasirmu.YYYY-MM-DD-HH` with no extension, because the prefix is extended by the hourly rotation stamp (`tracing_appender::rolling::hourly`, `crates/kasirmu-logging/src/lib.rs:382`) — 30 days are kept and nothing is written to the current directory.
 
 ### Debug Logs
 
