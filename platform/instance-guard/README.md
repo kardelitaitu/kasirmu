@@ -1,0 +1,48 @@
+# platform-instance-guard
+
+The process-level single-instance guard shared by both application shells, plus
+storage-capacity checks.
+
+- **Package:** `platform-instance-guard` · **Tier:** `platform/` · **Source of truth:** `src/lib.rs` module doc
+
+## Purpose
+
+Both shells must claim their instance **before** the Tauri runtime, the WebView
+and the store open. Two processes racing for the same EBWebView profile and the
+same `kasir.db` produce the two failures this guard was written for.
+
+It is a crate of its own for one reason: every crate under `platform/` carries
+`deny(unsafe_code)`, and a named Win32 mutex is FFI by definition. A shared
+startup crate that had to allow its own deny would misstate its stance, so the
+`unsafe` stays in one small crate that says so.
+
+## Public surface
+
+| Item | What it does |
+|---|---|
+| `acquire()` | Claim the instance. Call it first in the shell entry point. |
+| `Acquisition` | The result. `Acquisition::AlreadyRunning` means exit the process. |
+| `InstanceGuard` | Holds the claim for the process lifetime. |
+| `get_disk_space`, `is_storage_low`, `LOW_STORAGE_THRESHOLD_BYTES`, `DiskSpace` | Volume capacity queries. |
+
+## Invariants
+
+- **Acquire before the runtime, not after.** Both shells do this; a new shell must
+  too.
+- **`AlreadyRunning` is an exit, not an error to retry.**
+- `#![deny(unsafe_op_in_unsafe_fn)]` at the crate root. This is the one crate
+  under `platform/` that may carry `unsafe`, and the reason is documented in its
+  module doc.
+- The storage threshold is a constant here, so both shells agree on "low".
+
+## How to test
+
+```bash
+cargo test -p platform-instance-guard
+```
+
+## Related
+
+- [`apps/desktop-tauri/README.md`](../../apps/desktop-tauri/README.md) — the desktop entry point that calls it.
+- [`apps/mobile-tauri/README.md`](../../apps/mobile-tauri/README.md) — the tablet entry point that calls it.
+- `docs/decisions/2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating.md` — app lifecycle rules.

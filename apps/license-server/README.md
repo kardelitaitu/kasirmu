@@ -1,0 +1,62 @@
+# license-server
+
+The licence and account server. A Go binary built on PocketBase, with RSA-2048
+licence signing.
+
+- **Language:** Go 1.25 · **Framework:** PocketBase v0.39.6 · **Tier:** `apps/` (no `Cargo.toml`)
+- **Source of truth:** `main.go` package doc, `go.mod`, `SCHEMA.md`
+
+## Purpose
+
+Issue, renew, verify and revoke licences; run the account and admin surfaces;
+handle payments and trials; and report on revenue. It is a separate process from
+the POS and does not share its database.
+
+Field names in the HTTP surface are `oz_`-prefixed and frozen: the desktop client
+reads them, so `mask.go` and the mask-convention tests guard the wire shape.
+
+## Layout
+
+| Area | Files |
+|---|---|
+| Entry point | `main.go` |
+| Schema | `pb_schema.json` (embedded at build time), `SCHEMA.md` |
+| Licences | `activate.go`, `renew.go`, `expiry.go`, `pause.go`, `resume.go`, `crl.go`, `license_recover.go` |
+| Machine binding | `attest.go`, `pairing.go`, `identities.go`, `identities_web.go` |
+| Accounts and auth | `web_password.go`, `web_otp.go`, `login_lockout.go`, `password_rotation.go`, `web_oauth_google.go` |
+| Plans and features | `feature_grants.go`, `quota_effect.go`, `trial.go`, `enterprise_trial.go` |
+| Payments | `midtrans_checkout.go`, `midtrans_webhook.go`, `paddle_webhook.go`, `provider_revenue.go`, `revenue_events.go` |
+| Admin | `admin_dashboard.go`, `admin_stats.go`, `admin_tenant_lifecycle.go`, `enterprise_admin.go`, `addon_admin.go` |
+| Integrity and health | `build_integrity.go`, `health.go`, `healthcheck.go`, `ratelimit.go`, `sync_terminals.go` |
+| Tests | `*_test.go` beside each source file |
+
+## Build and run
+
+```bash
+cd apps/license-server
+go build ./...
+go test ./...
+go vet ./...
+```
+
+Deployment: `DEPLOY.md`, `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh`.
+The committed `rsrc_windows_amd64.syso` embeds a Windows manifest so UAC never
+raises an elevation prompt; regenerate it with `go generate ./...`.
+
+## Invariants
+
+- **`OZ_LICENSE_PRIVATE_KEY` is required.** Without it the server calls
+  `log.Fatal` — it fails closed, not open (AGENTS.md §4).
+- **The schema is imported idempotently on first boot.** A fresh `pb_data` volume
+  boots with system collections only; the business collections
+  (`license_keys`, `tenants`, `subscriptions`, `tenant_machines`) come from the
+  embedded `pb_schema.json` so activation never fails with "collections not found".
+- **Field names on the wire are frozen.** A rename is a client break, not a
+  cleanup.
+- **No secrets in the repository.** Keys come from the environment.
+
+## Related
+
+- [`docs/decisions/2026-07-10-license-server.md`](../../docs/decisions/2026-07-10-license-server.md) — the decision behind it.
+- [`docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md`](../../docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md) — heartbeat and revocation.
+- [`apps/unified/README.md`](../unified/README.md) — the image that runs it beside the sync server.

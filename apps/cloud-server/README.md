@@ -1,0 +1,72 @@
+# cloud-server
+
+The headless cloud sync server: an Axum HTTP binary with no Tauri, no WebView and
+no GUI. It serves the REST API and the sync push/pull endpoints on one port.
+
+- **Package:** `kasirmu-cloud` · **Binary:** `kasirmu-cloud` · **Tier:** `apps/` · **Source of truth:** `src/main.rs` module doc
+- **Depends on:** `foundation`, `kasirmu-api`, `kasirmu-core`, `kasirmu-logging`, `kasirmu-payment`, `platform-sync`
+
+## Purpose
+
+Terminals must reach their cloud copy. This process owns the HTTP surface,
+conflict resolution, plan gating, rate limits and database access for that.
+
+Run it in production behind a reverse proxy (or inside the unified image — see
+[`apps/unified/README.md`](../unified/README.md)).
+
+## Run
+
+```bash
+OZ_DB_PATH=/data/kasir.db OZ_API_PORT=3099 kasirmu-cloud
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OZ_DB_PATH` | `kasir.db` | SQLite file. Ignored when a PostgreSQL URL is set. |
+| `OZ_API_PORT` | `3099` | HTTP listen port. |
+| `OZ_ADMIN_KEY` | — | Gates `POST /api/v1/tokens`. Unset = open (dev only). Fails **closed** under `OZ_PRODUCTION=1`. |
+| `OZ_ENFORCE_PLANS` | — | `1`/`true`/`on` rejects free-plan sync with `403 plan_required`. Unset = gating **off**. |
+| `OZ_REDIRECT_ONLY` | — | Serve only the migration redirect; no DB, prune, metrics or API. |
+| `OZ_SYNC_REDIRECT_URL` | — | New server URL. `/api/sync/*` returns HTTP 421 `server_migrated`. |
+| `OZ_WORKER_THREADS` | `2` | Tokio worker threads (`0` = logical CPU count). |
+| `RUST_LOG` | `info` | Log filter. |
+
+`config.rs` is the only place that reads the environment; every module receives
+a `CloudServerConfig`.
+
+## Layout
+
+| Area | Files |
+|---|---|
+| Config and startup | `config.rs`, `shutdown.rs` |
+| Sync | `sync_api.rs`, `conflict_resolution.rs`, `outbox.rs` |
+| Storage | `db.rs`, `redis_backend.rs`, `prune.rs` |
+| Auth and limits | `rate_limit.rs`, `quota_detector.rs` |
+| Payments | `payment_api.rs`, `midtrans_ledger.rs`, `outbound_webhooks.rs` |
+| Ops | `metrics.rs`, `image_gc.rs`, `redirect.rs`, `openapi.rs` |
+| Migration tool | `src/bin/migrate_sqlite_to_pg` |
+
+## Invariants
+
+- **Validation is eager.** An invalid port or a missing production variable fails
+  at startup with a clear message, not with a panic later.
+- **TLS is required for PostgreSQL when `OZ_PRODUCTION=1`.** A `database_url`
+  without `sslmode=require` fails rather than silently falling back to plaintext.
+- **No secrets in code.** Configuration comes from the environment (AGENTS.md §4).
+- **No production `unsafe`.** The only `unsafe` is test-only `std::env::set_var`
+  in `db_tests.rs`.
+- Logging stays on stdout by design: the container already collects it.
+
+## How to test
+
+```bash
+cargo test -p kasirmu-cloud
+cargo check -p kasirmu-cloud
+cargo run -p kasirmu-cloud --bin migrate_sqlite_to_pg -- --help   # the migration tool
+```
+
+## Related
+
+- [`docs/operations/runbook.md`](../../docs/operations/runbook.md) — deployment and configuration.
+- [`docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md`](../../docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md) — why the cloud is the single drain.
+- [`platform/sync/README.md`](../../platform/sync/README.md) — the client half.

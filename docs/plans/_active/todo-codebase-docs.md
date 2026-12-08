@@ -3,8 +3,8 @@
 **Token:** `todo-` — `done-` is earned only when this plan's acceptance command (§6) is
 **RUN** and **PASSED** (AGENTS.md §7.4).
 
-**Status (2026-12-08):** written today. P0 and P2 are started in this same change; P1 and
-P3 are open.
+**Status (2026-12-08):** written today. **P0, P1 and P2 are done** — every one of the 43
+components carries a README and the allowlist is empty. P3 and P4 are open.
 
 ---
 
@@ -108,9 +108,10 @@ component**. Both follow one template, so a reader learns the shape once:
       direction, and where to start reading.
 - [ ] Keep the map current as tiers change (the `--map` output is the source).
 
-### P1 — the 15 missing READMEs (open)
+### P1 — the 17 missing READMEs (**EXECUTED 2026-12-08**)
 
-In tier order, one commit per tier. Template from §2. Order:
+All 17 written from each component's own manifest, `lib.rs` module doc and source
+layout. The allowlist is now empty, so `--strict` is green too. Template from §2. Order:
 
 1. `foundation` + `crates/` — `kasirmu-bridge` first (largest, least documented), then
    `kasirmu-crypto`, `-plugin`, `-lan`, `-local-api`, `-media`, `-notification`,
@@ -181,6 +182,16 @@ rung stays green in `check.sh` because a gate that starts red gets disabled, and
 
 **2026-12-08 — plan written; P0 and P2 started.**
 
+- **P1 executed.** 17 READMEs written: `foundation`, 8 `crates/` (`kasirmu-bridge`,
+  `-crypto`, `-lan`, `-local-api`, `-media`, `-notification`, `-plugin`,
+  `-test-support`), 4 `platform/` (`core`, `kernel`, `startup`, `instance-guard`),
+  4 `apps/` (`cloud-server`, `mobile-tauri`, `license-server`, `unified`).
+  `ALLOWLIST` in the checker is now empty and `--strict` exits 0.
+- Two facts the sources corrected rather than the names: `kasirmu-media` and
+  `kasirmu-lan` carry a wiring status in their own module docs (media is inert,
+  lan is wired by both shells), and `kasirmu-notification` is inert behind a
+  feature no shell enables. Each README states its status from that doc, not from
+  the crate name.
 - Measured the gap: 17 of 43 components have no README. Largest undocumented crate is
   `kasirmu-bridge` at 174 `.rs` files. The first hand-probed count said 15; the
   derivation command found `foundation` and `kasirmu-crypto`, which the probe missed.

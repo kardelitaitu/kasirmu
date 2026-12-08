@@ -75,25 +75,11 @@ EXTRA_COMPONENTS = ("apps/license-server", "apps/unified")
 #: Components still owed a README, with the date and the promise that removes them.
 #: C2 of docs/plans/_active/todo-codebase-docs.md: an entry is stale once the
 #: README exists, and a stale entry fails the gate.
-ALLOWLIST = {
-    "foundation": "2026-12-08 P1 crates tier",
-    "crates/kasirmu-bridge": "2026-12-08 P1 crates tier",
-    "crates/kasirmu-crypto": "2026-12-08 P1 crates tier",
-    "crates/kasirmu-lan": "2026-12-08 P1 crates tier",
-    "crates/kasirmu-local-api": "2026-12-08 P1 crates tier",
-    "crates/kasirmu-media": "2026-12-08 P1 crates tier",
-    "crates/kasirmu-notification": "2026-12-08 P1 crates tier",
-    "crates/kasirmu-plugin": "2026-12-08 P1 crates tier",
-    "crates/kasirmu-test-support": "2026-12-08 P1 crates tier",
-    "platform/core": "2026-12-08 P1 platform tier",
-    "platform/kernel": "2026-12-08 P1 platform tier",
-    "platform/startup": "2026-12-08 P1 platform tier",
-    "platform/instance-guard": "2026-12-08 P1 platform tier",
-    "apps/cloud-server": "2026-12-08 P1 apps tier",
-    "apps/mobile-tauri": "2026-12-08 P1 apps tier",
-    "apps/license-server": "2026-12-08 P1 apps tier",
-    "apps/unified": "2026-12-08 P1 apps tier",
-}
+ALLOWLIST: dict[str, str] = {}
+# Every component carries a README as of 2026-12-08 (P1 complete). Adding an entry
+# here is a dated decision: it must name the component AND the phase or plan that
+# removes it, because a stale entry fails this very gate (docs/plans/_active/
+# todo-codebase-docs.md C1/C2).
 
 _SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 _KEY_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=")

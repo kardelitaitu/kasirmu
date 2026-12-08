@@ -41,16 +41,16 @@ the shape of the workspace rather than its third-party surface.
 
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
-| `foundation` | `foundation` | kasir.mu foundation crate: Money, Currency, Sku, Cart, and shared contracts, errors, enums. | - | **missing** |
+| `foundation` | `foundation` | kasir.mu foundation crate: Money, Currency, Sku, Cart, and shared contracts, errors, enums. | - | yes |
 
 ### platform/ - 5 component(s)
 
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
-| `platform/core` | `platform-core` | kasir.mu platform core: database migrations, connection pool, auth, RBAC, settings. | `kasirmu-crypto` | **missing** |
-| `platform/instance-guard` | `platform-instance-guard` | Process-level single-instance guard shared by the desktop and tablet shells: a Win32 named mutex on Windows, a no-op elsewhere. | - | **missing** |
-| `platform/kernel` | `platform-kernel` | kasir.mu module system kernel: lifecycle management, dependency resolution, manifest parsing. | `foundation` | **missing** |
-| `platform/startup` | `platform-startup` | Shared application startup logic: module registration, event wiring, background sync daemon for the application shells. | `foundation`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-notification`, `modules-crm`, `modules-currency`, `modules-giftcards`, `modules-inventory`, `modules-kitchen`, `modules-loyalty`, `modules-promotions`, `modules-purchasing`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-kernel` | **missing** |
+| `platform/core` | `platform-core` | kasir.mu platform core: database migrations, connection pool, auth, RBAC, settings. | `kasirmu-crypto` | yes |
+| `platform/instance-guard` | `platform-instance-guard` | Process-level single-instance guard shared by the desktop and tablet shells: a Win32 named mutex on Windows, a no-op elsewhere. | - | yes |
+| `platform/kernel` | `platform-kernel` | kasir.mu module system kernel: lifecycle management, dependency resolution, manifest parsing. | `foundation` | yes |
+| `platform/startup` | `platform-startup` | Shared application startup logic: module registration, event wiring, background sync daemon for the application shells. | `foundation`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-notification`, `modules-crm`, `modules-currency`, `modules-giftcards`, `modules-inventory`, `modules-kitchen`, `modules-loyalty`, `modules-promotions`, `modules-purchasing`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-kernel` | yes |
 | `platform/sync` | `platform-sync` | Sync engine: offline queue, HTTP transport, push/pull replication, and conflict resolution for kasir.mu. | `foundation`, `kasirmu-core` | yes |
 
 ### modules/ - 14 component(s)
@@ -77,32 +77,32 @@ the shape of the workspace rather than its third-party surface.
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
 | `crates/kasirmu-api` | `kasirmu-api` | kasir.mu OpenAPI REST server — axum-based HTTP API with JWT auth. | `foundation`, `kasirmu-core`, `kasirmu-test-support`, `modules-currency` | yes |
-| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lua`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | **missing** |
+| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lua`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
 | `crates/kasirmu-cli` | `kasirmu-cli` | Command-line tools for kasir.mu — migrations, backup, export, smoke tests. | `foundation`, `kasirmu-core`, `kasirmu-security` | yes |
 | `crates/kasirmu-core` | `kasirmu-core` | Domain types for kasir.mu: money, currency, cart, sale, inventory. | `foundation`, `kasirmu-crypto`, `platform-core` | yes |
-| `crates/kasirmu-crypto` | `kasirmu-crypto` | AES-256-GCM encryption helpers for encrypting sensitive data at rest. | - | **missing** |
+| `crates/kasirmu-crypto` | `kasirmu-crypto` | AES-256-GCM encryption helpers for encrypting sensitive data at rest. | - | yes |
 | `crates/kasirmu-hal` | `kasirmu-hal` | Hardware Abstraction Layer for kasir.mu: barcode scanners, receipt printers, cash drawers, customer displays, weight scales. | `kasirmu-core` | yes |
-| `crates/kasirmu-lan` | `kasirmu-lan` | Headless LAN event forwarder: broadcasts domain events to KDS tablet peers over TCP (legacy-psk-v1 + noise-psk-v1). | `foundation`, `kasirmu-core` | **missing** |
-| `crates/kasirmu-local-api` | `kasirmu-local-api` | Headless loopback REST API server for the register: embeds the kasirmu-api router on 127.0.0.1 with settings-driven enable/port/secret and per-store audit sink. | `kasirmu-api`, `kasirmu-core`, `platform-core` | **missing** |
+| `crates/kasirmu-lan` | `kasirmu-lan` | Headless LAN event forwarder: broadcasts domain events to KDS tablet peers over TCP (legacy-psk-v1 + noise-psk-v1). | `foundation`, `kasirmu-core` | yes |
+| `crates/kasirmu-local-api` | `kasirmu-local-api` | Headless loopback REST API server for the register: embeds the kasirmu-api router on 127.0.0.1 with settings-driven enable/port/secret and per-store audit sink. | `kasirmu-api`, `kasirmu-core`, `platform-core` | yes |
 | `crates/kasirmu-logging` | `kasirmu-logging` | Structured logging facade for kasir.mu — context-tagged log records, file + stdout output, log rotation. | - | yes |
 | `crates/kasirmu-lua` | `kasirmu-lua` | mlua runtime and script bindings for kasir.mu — sandboxed Lua plugins and extension scripts. | - | yes |
-| `crates/kasirmu-media` | `kasirmu-media` | Image processing for kasir.mu — thumbnails, compression, auto-crop. PLANNED (stubs). | - | **missing** |
-| `crates/kasirmu-notification` | `kasirmu-notification` | WhatsApp Cloud API notification client for kasir.mu — template messaging, media support, webhook verification, and mock driver for testing. | `foundation`, `kasirmu-core` | **missing** |
+| `crates/kasirmu-media` | `kasirmu-media` | Image processing for kasir.mu — thumbnails, compression, auto-crop. PLANNED (stubs). | - | yes |
+| `crates/kasirmu-notification` | `kasirmu-notification` | WhatsApp Cloud API notification client for kasir.mu — template messaging, media support, webhook verification, and mock driver for testing. | `foundation`, `kasirmu-core` | yes |
 | `crates/kasirmu-payment` | `kasirmu-payment` | Payment processor abstraction for kasir.mu — Stripe, Square, EMV terminals behind a single trait. | `foundation`, `kasirmu-core`, `kasirmu-hal` | yes |
-| `crates/kasirmu-plugin` | `kasirmu-plugin` | Plugin discovery, loading, and sandboxing for kasir.mu. | `kasirmu-lua` | **missing** |
+| `crates/kasirmu-plugin` | `kasirmu-plugin` | Plugin discovery, loading, and sandboxing for kasir.mu. | `kasirmu-lua` | yes |
 | `crates/kasirmu-reporting` | `kasirmu-reporting` | Analytics and CSV export engine for kasir.mu — daily summaries, sales reports, inventory movement. | `kasirmu-core` | yes |
 | `crates/kasirmu-security` | `kasirmu-security` | TLS configuration, PAN masking, and OS credential-store helpers for kasir.mu — key rotation, secure memory. At-rest encryption lives in kasirmu-crypto. | - | yes |
-| `crates/kasirmu-test-support` | `kasirmu-test-support` | Test-only helpers shared across the kasir.mu workspace: scratch directories under the gitignored target/ tree | - | **missing** |
+| `crates/kasirmu-test-support` | `kasirmu-test-support` | Test-only helpers shared across the kasir.mu workspace: scratch directories under the gitignored target/ tree | - | yes |
 | `crates/qris-core` | `qris-core` | Parse, build, decode, and render QRIS (EMVCo MPM) QR payment payloads for Indonesia | - | yes |
 
 ### apps/ - 5 component(s)
 
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
-| `apps/cloud-server` | `kasirmu-cloud` | Headless kasir.mu cloud sync server — no Tauri, no WebView, no GUI. | `foundation`, `kasirmu-api`, `kasirmu-core`, `kasirmu-logging`, `kasirmu-payment`, `platform-sync` | **missing** |
+| `apps/cloud-server` | `kasirmu-cloud` | Headless kasir.mu cloud sync server — no Tauri, no WebView, no GUI. | `foundation`, `kasirmu-api`, `kasirmu-core`, `kasirmu-logging`, `kasirmu-payment`, `platform-sync` | yes |
 | `apps/desktop-tauri` | `kasirmu-app` | kasir.mu desktop and mobile shell (Tauri v2). Bridges kasirmu-core + kasirmu-hal to the React/TypeScript front-end. | `foundation`, `kasirmu-api`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-local-api`, `kasirmu-logging`, `kasirmu-lua`, `kasirmu-notification`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `platform-sync` | yes |
-| `apps/license-server` | `apps/license-server` | (no manifest description) | - | **missing** |
-| `apps/mobile-tauri` | `kasirmu-mobile` | kasir.mu tablet-optimised shell (Tauri v2 mobile). Touch-optimised UI for Android/iOS. | `foundation`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-logging`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `qris-core` | **missing** |
-| `apps/unified` | `apps/unified` | (no manifest description) | - | **missing** |
+| `apps/license-server` | `apps/license-server` | (no manifest description) | - | yes |
+| `apps/mobile-tauri` | `kasirmu-mobile` | kasir.mu tablet-optimised shell (Tauri v2 mobile). Touch-optimised UI for Android/iOS. | `foundation`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-logging`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `qris-core` | yes |
+| `apps/unified` | `apps/unified` | (no manifest description) | - | yes |
 
 _43 component(s), derived 2026-12-08._

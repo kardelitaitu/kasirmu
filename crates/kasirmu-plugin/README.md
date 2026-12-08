@@ -1,0 +1,52 @@
+# kasirmu-plugin
+
+Plugin discovery, loading and sandboxing. A plugin is a Lua script packaged with
+a `plugin.toml` manifest.
+
+- **Package:** `kasirmu-plugin` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
+- **Depends on:** `kasirmu-lua` (the sandbox runtime)
+
+## Purpose
+
+Operators extend the POS without changing the core. Plugins are loaded from the
+`plugins/` directory at startup and run in a sandboxed Lua environment.
+
+Two things matter more than loading: the plugin cannot reach outside its
+namespace, and the manifest says what it is allowed to do.
+
+## Public surface
+
+| Item | What it does |
+|---|---|
+| `PluginManifest` | `plugin.toml` deserialized. |
+| `load_plugins`, `PluginRegistry`, `hash_plugin_set` | Discovery and loading; the hash detects a changed plugin set. |
+| `PluginManager` | Runtime manager, holds the Lua sandbox. |
+| `PluginDb` | Namespace-isolated SQL access, validated by compiled regexes. |
+| `PluginGrants`, `ungranted` | Operator grants for plugin permissions (C2 / D7). |
+| `signature` | Plugin signature verification (C2 / D7). |
+| `package` | `.ozp` package format handling. |
+| `PluginError` | Error type. |
+
+## Invariants
+
+- **A plugin cannot reach another plugin's or a core table.** `PluginDb` validates
+  SQL through compiled regexes; the regex list is verified at CI time by
+  `sql_validation_regexes_compile`.
+- **The Lua sandbox comes from `kasirmu-lua`, not from here.** No second sandbox.
+- **Signature verification is not optional for a distributed package** (C2 / D7).
+- `#![deny(unsafe_code)]`; there is no `#[allow(unsafe_code)]` anywhere in the
+  crate.
+- All `unwrap`/`expect` calls are in tests.
+
+## How to test
+
+```bash
+cargo test -p kasirmu-plugin
+cargo test -p kasirmu-plugin --test signature_roundtrip
+```
+
+## Related
+
+- [`crates/kasirmu-lua/README.md`](../kasirmu-lua/README.md) — the sandbox runtime.
+- [`docs/guides/developer/plugin-guide.md`](../../docs/guides/developer/plugin-guide.md) — how to write a plugin.
+- [`docs/decisions/2026-09-30-adr62-module-seam-taxonomy.md`](../../docs/decisions/2026-09-30-adr62-module-seam-taxonomy.md) — module vs plugin seams.

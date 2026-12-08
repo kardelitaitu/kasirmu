@@ -1,0 +1,52 @@
+# platform-startup
+
+Shared application startup for the desktop and tablet shells.
+
+- **Package:** `platform-startup` · **Tier:** `platform/` · **Source of truth:** `src/lib.rs` module doc
+- **Depends on:** `foundation`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-notification`, all 14 `modules-*`, `platform-core`, `platform-kernel`
+
+## Purpose
+
+Both shells must register the same modules and wire the same event handlers. That
+work lives here once, so the two shells cannot drift.
+
+The background sync daemon stays in each shell because it depends on that shell's
+`AppState` type — the one part that is genuinely per-shell.
+
+## Public surface
+
+| Item | What it does |
+|---|---|
+| `init_module_system(&kernel, db_path)` | Registers the module set and loads it. Called from the shell's setup closure. |
+| `spawn_daemon(name, future)` | Starts a background task, supervised, with a name for health reporting. |
+| `DaemonHealth`, `DaemonRegistry`, `DaemonState` | Daemon supervision and status. |
+| `event_handlers` | The event-bus wiring. |
+| `rate_sync` | The exchange-rate auto-sync daemon (`init_rate_sync_at`). |
+| `hardware` | Startup hardware registration from the saved terminal profile. |
+| `console` | Console/diagnostics support. |
+
+## Invariants
+
+- **The module set is pinned by a parity test** against the `modules/` manifest set.
+  Adding a module means updating this crate too, and the test fails until you do.
+- **A daemon that panics is logged, not fatal.** `spawn_daemon` isolates panics.
+- **The pending-sale reaper runs on its own connection**, every 60 seconds, and a
+  failure there is non-fatal.
+- **`rate_sync` is inert until `rate_sync.enabled` is on** (default `0`), so an
+  untouched install makes no network call. It is started by both shells.
+- **Optional features stay off by default.** The WhatsApp handlers are behind
+  `whatsapp-notifications`, and no shell enables it.
+- `#![deny(unsafe_code)]` at the crate root. An earlier crate-level lint allow was
+  removed on 2026-09-12, when its premise turned out to be false.
+
+## How to test
+
+```bash
+cargo test -p platform-startup
+```
+
+## Related
+
+- [`modules/README.md`](../../modules/README.md) — the verticals this crate registers.
+- [`platform/kernel/README.md`](../kernel/README.md) — the lifecycle being driven.
+- [`crates/kasirmu-notification/README.md`](../../crates/kasirmu-notification/README.md) — the inert feature.
