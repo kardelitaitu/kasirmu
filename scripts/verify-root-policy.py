@@ -134,8 +134,17 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # rather than by deleting a 210 MB index or teaching the gate a pattern it refuses.
     "C-dev-kasirmu.db",
     "C-dev-encapsule.db",
-    # Owner plan docs that earned their `done-` rename; same class as the done-todo-*
-    # names above, added when the sweep caught them (2026-09-28).
+    # macOS Finder's per-directory index. Gitignored (.gitignore:103), never
+    # committed, and rewritten by the OS whenever Finder opens the folder -- the same
+    # derived-tool-state class as the two indexes above, so it is NAMED rather than
+    # deleted (deleting it is a no-op: Finder writes it back). Allowlisted 2026-12-08,
+    # when the gate turned red on this file alone.
+    ".DS_Store",
+    # Owner plan docs: NONE are listed. The root-plan names were removed
+    # DELIBERATELY on 2026-09-28 (see the comment above `todo.md`), so a plan file
+    # dropped at the root fails this gate until it moves under `docs/plans/`. That is
+    # the intended behaviour, and it is why this gate is red on `todo-pricing-model.md`
+    # as of 2026-12-08: tracked debt for its owner, not an oversight.
 
 
 

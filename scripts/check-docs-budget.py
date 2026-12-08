@@ -20,6 +20,19 @@ ALLOWLIST = {
     # stream was swept to audit-open-findings-rounds-part-1..6.md the same day, cutting this
     # file from 12,920 to 2,103 lines. Revisit when the citing set is repointed.
     "docs/records/findings/audit-open-findings.md": "2026-12-07: live append surface, line-pinned by 6 docs; 10.8k-line stream swept to parts",
+    # 2026-12-08: the per-step gate reference AGENTS.md §2 names. It is line-pinned by
+    # five documents (agent-gates.md:21/:22/:23/:33/:491 are cited, and
+    # verify-agents-mirrors.py grades :22/:23 as ground truth), so a split needs a
+    # citation migration first -- already deferred in
+    # docs/plans/_active/plan-docs-system-and-budget.md:365. The 2026-12-08 repair
+    # added the missing 8th step as a numbered item WITHOUT shifting a line, so every
+    # citation above still resolves.
+    "docs/operations/agent-gates.md": "2026-12-08: line-pinned by 5 docs + verify-agents-mirrors.py; split deferred to the citation migration at plan-docs-system-and-budget.md:365",
+    # 2026-12-08: a dated multi-agent campaign ledger (stamped 2026-09-29,
+    # re-verified 2026-10-11) whose own stamp says the record must NOT be rewritten,
+    # and which archived records cite by line (:2223-2245). Splitting a historical
+    # record would falsify it; the size is the record, not drift.
+    "docs/records/campaigns/manager-2-journal.md": "2026-12-08: historical campaign ledger; rewriting barred by its own stamp, line-cited from archived records",
 }
 STAMP = re.compile(r"<!--\s*Audit stamp:\s*(\d{4})-(\d{2})-(\d{2})")
 CLOSED = re.compile(r"all\s+\d+\s+findings?\s+closed|FULLY\s+CLOSED|status:\s*ACCURATE", re.I)
