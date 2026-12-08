@@ -1,3 +1,5 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (5 findings) · Re-derived against the tracked tree at branch `0.0.42`; every stamp below kept verbatim. This pass was almost entirely a re-measurement sweep: the file's own convention — quote the command, not the number — had been honoured everywhere except where a newer measurement had overtaken a hand-stated figure. · MAJOR 1 (P2-5, §Status + Latest release): "Where we are: v0.0.41 — all six roadmap phases delivered, four follow-through gaps open" and "Latest release: v0.0.41 (on branch `0.0.41`)". The version lock is `0.0.42` (`Cargo.toml:37`) on branch `0.0.42`, and `README.md` had already said v0.0.42 / phases 1–7 since its 2026-10-08 pass — this page had been left behind. Re-based, the §Status table gained the Phase 7 row (Zero-Compute Cloud & Edge Reliability, Completed 29-09-2026 per `docs/guides/product/ROADMAP.md`), the gap count went four → three (the fourth, the logging gap, closed 2026-09-29 and is marked closed in the body), and the two root docs now agree. · MAJOR 2 (P2-8, §Technology Stack): "70 migration files … 69 SQLite and one generated PG" (2026-09-29). Re-ran the command the row itself prints: `ls crates/kasirmu-core/migrations/*.sql | wc -l` → **84**, `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1, so 83 SQLite + 1 generated PG. Dated history (70/69, then 76/75) kept visible rather than overwritten. · MAJOR 3 (P2-9, Core Principles + the two test-count notes + Test count): mutually inconsistent counts across the root docs — 9,532/11,283 vs 11,263/9,535, "821 frontend test files", "The 104 Playwright specs", "819". Re-measured with the page's own commands: `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l` → **11,654** (9,827 bare `#[test]` + 1,827 `#[tokio::test]`), `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l` → **828**, `git ls-files 'ui/e2e/**' | grep -E '\.spec\.' | wc -l` → **105**. The 819/628 pair in the "two bases" note was a **non-recursive** `**` reading under bash 3.2 — recorded as the reason the two numbers differ instead of being silently replaced; the `ui/src/__tests__` tracked-file count is 819 including its one `.json` fixture. · MAJOR 4 (P1-4, §Quick Start): the `cargo tauri dev` line ran with no caveat and fails at its own pre-dev step — `apps/desktop-tauri/tauri.conf.json:7` `beforeDevCommand` is `npm run dev --prefix ../ui` (resolves to a directory that does not exist) while `frontendDist` at :10 is `../../ui/dist`. Gained the same warning/workaround block `ARCHITECTURE.md` § Build & Run and `README.md` §7 now carry, pointing at the ENOENT proof in `docs/guides/developer/QUICKSTART.md:108-144`. · MAJOR 5 (P3-15, §Development Commands): "count with `grep -c \"gate(\" scripts/check-ui.mjs` → 10" — that command now prints **14**, because it also matches the `function gate(` definition, one `gate()` inside a comment, a `gate(s) failed` summary string and a "Gate manifest drift" message. The ten legs are named and the count command corrected to `grep -cE '^ +gate\('`, which prints 10 and is located at `scripts/check-ui.mjs:265-325`. · MINOR (P3-14, §Repository Structure): "56 .ts files — `ls ui/src/api/*.ts | wc -l`" → 58 (re-measured), and the `crates/` line said 17 libraries → 18 (`kasirmu-test-support`, `crates/kasirmu-test-support/Cargo.toml:2`). · VERIFIED AND LEFT ALONE: `dev-ci.yml#cargo-clippy` and the `Cargo fmt check` step-name citations (no line anchors to drift); the `scripts/gates.json` self-audit pointer; the `:301-420` api-reference band (`git grep -n`); the pre-push paragraph, whose claims are about `scripts/run-pre-push.py` and are cited by pattern; every `--` flags and every command in the Development Commands table, each of which re-ran clean. · NOT re-measured: no case totals exist outside a run, so none are stated. -->
+
 <!-- Rebrand Tier 3 item T3-7: the repository was renamed to kardelitaitu/kasirmu and the badge, clone and release URLs below were updated with it. -->
 ![GitHub code size in bytes](https://img.shields.io/github/languages/code-size/kardelitaitu/kasirmu?style=flat-square) ![GitHub repo size](https://img.shields.io/github/repo-size/kardelitaitu/kasirmu?style=flat-square) [![Dev CI](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml/badge.svg)](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml)
 
@@ -37,7 +39,7 @@ Modern POS systems often suffer from vendor lock-in, expensive subscriptions, cl
 - **Modular by design** — Independent modules for inventory, CRM, reporting, etc.
 - **Secure by default** — Encrypted `.kasirpkg` snapshots (whole-file `.db` backups are unencrypted), PAN masking, platform keychains
 - **Hardware abstraction** — Vendor-independent drivers for printers, scanners, displays, payment terminals, scales
-- **Enterprise-grade code quality** — Rust test attributes: `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l`; front-end test files: `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`. Both measured over the tracked tree — **re-derive rather than quoting a figure** (this line carried 9,532/11,283/819 hand-stated from 2026-10-11 until the 2026-12-08 count-drift sweep; a bare recursive grep reads higher because it sweeps the gitignored `scratch/`). Re-derive both — they move with every slice, and **quote the scope**: a bare recursive grep from a dev checkout reads 98 higher because it sweeps the gitignored `scratch/` directory, whose files are not shipped. The front-end base is `ui/src/**/*.test.*` and it excludes `.spec.*` entirely (0 live there; the 104 Playwright specs are under `ui/e2e/`). Strict Clippy runs in CI (`dev-ci.yml#cargo-clippy`, `cargo clippy --workspace --all-targets -- -D warnings`) AND locally in `scripts/check.sh`; typed Money; transactional DB. The Vitest **case** total is not measured — it exists only in a run, and none is recorded here.
+- **Enterprise-grade code quality** — Rust test attributes: `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l`; front-end test files: `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`. Both measured over the tracked tree — **re-derive rather than quoting a figure** (this line carried 9,532/11,283/819 hand-stated from 2026-10-11 until the 2026-12-08 count-drift sweep; a bare recursive grep reads higher because it sweeps the gitignored `scratch/`). Re-derive both — they move with every slice, and **quote the scope**: a bare recursive grep from a dev checkout reads 98 higher because it sweeps the gitignored `scratch/` directory, whose files are not shipped. The front-end base is `ui/src/**/*.test.*` and it excludes `.spec.*` entirely (0 live there; the 105 Playwright specs are under `ui/e2e/` — `git ls-files 'ui/e2e/**' | grep -E '\.spec\.' | wc -l`). Strict Clippy runs in CI (`dev-ci.yml#cargo-clippy`, `cargo clippy --workspace --all-targets -- -D warnings`) AND locally in `scripts/check.sh`; typed Money; transactional DB. The Vitest **case** total is not measured — it exists only in a run, and none is recorded here.
 
 ---
 
@@ -123,7 +125,7 @@ kasir.mu/
 │                             #   mutex, its own crate because a named Win32 mutex is FFI
 │                             #   and every other crate under platform/ denies unsafe)
 ├─ modules/                  # unchanged — the 14 verticals
-├─ crates/                   # unchanged — the 17 libraries
+├─ crates/                   # unchanged — the 18 libraries (`ls crates/ | wc -l`; `kasirmu-test-support` is the one the tree grew, `crates/kasirmu-test-support/Cargo.toml:2`)
 │
 ├─ shared-ui/                # NEW — assets no UI toolkit owns
 │   ├─ locales/              # ← ui/src/locales/  (54 .ftl — `ls shared-ui/locales/*.ftl | wc -l`; ~9,903 message definitions — `grep -rhE '^[A-Za-z][A-Za-z0-9_.-]*[[:space:]]*=' shared-ui/locales | wc -l`; en+id)
@@ -138,7 +140,7 @@ kasir.mu/
 │       ├─ components/       # ← components/ (45 .tsx + 21 .css = 66 top-level files — `ls ui/src/components/*.tsx ui/src/components/*.css | wc -l`; `ls ui/src/components/* | wc -l` = 72 because it also expands the one subdirectory; MERGED WITH frontend/shared/, whose former 22 files are NOT re-derivable from this checkout because that directory no longer exists)
 │       ├─ theme/            # ← frontend/themes/       (CSS binding only — values lift in P9b)
 │       ├─ registries/       # ← platform/ui/           (5 entries: 3 registry dirs — page/menu/widget, each with an index.ts — plus icon.tsx)
-│       ├─ api/              # unchanged (56 .ts files — `ls ui/src/api/*.ts | wc -l`)
+│       ├─ api/              # unchanged (58 .ts files — `ls ui/src/api/*.ts | wc -l`, re-measured 2026-12-08)
 │       ├─ features/         # unchanged (35 dirs + index.ts barrel)
 │       ├─ hooks/ utils/ contexts/ types/ i18n/ dev-mock/ __tests__/   # test-utils is a FILE (`ui/src/test-utils.tsx`), not a directory
 │       ├─ App.tsx           # unchanged
@@ -194,7 +196,7 @@ kasir.mu/
 | Desktop Shell | Tauri v2 | Native window, IPC bridge, updater |
 | Mobile Shell | Tauri v2 | Native window, IPC bridge, updater (Android) |
 | Frontend | React 18 + TypeScript + Vite 6 | POS UI |
-| Database | SQLite (rusqlite) | On-device persistence, 70 migration files — `ls crates/kasirmu-core/migrations/*.sql \| wc -l` = 70 (measured 2026-09-29), of which 69 are SQLite and one is the generated `20260813_init.pg.sql` (`ls crates/kasirmu-core/migrations/*.pg.sql \| wc -l` = 1; that file is generated by `scripts/generate-pg-migration.py`, never hand-edited). The 131 pre-Aug-2026 ones squashed into `20260813_init.sql`. Re-derive both numbers rather than quoting these — a migration lands with most slices. |
+| Database | SQLite (rusqlite) | On-device persistence, 84 migration files — `ls crates/kasirmu-core/migrations/*.sql \| wc -l` = 84 (re-measured 2026-12-08; this row said 70/69 on 2026-09-29 and 76/75 on 2026-10-19), of which 83 are SQLite and one is the generated `20260813_init.pg.sql` (`ls crates/kasirmu-core/migrations/*.pg.sql \| wc -l` = 1; that file is generated by `scripts/generate-pg-migration.py`, never hand-edited). The 131 pre-Aug-2026 ones squashed into `20260813_init.sql`. Re-derive both numbers rather than quoting these — a migration lands with most slices. |
 | Localization | @fluent/react | All UI strings in `.ftl` files (54 files, shared-ui/locales/) |
 | Hardware | kasirmu-hal traits | USB/TCP/BT/serial/mock drivers |
 | Money | `i64` minor units | Never `f32`/`f64` — Currency, Money structs |
@@ -213,6 +215,27 @@ cd ui && npm ci --no-audit --no-fund && cd ..  # see ui/README.md#install-script
 cd apps/desktop-tauri && cargo tauri dev
 ```
 
+> ⚠️ **The `cargo tauri dev` line above currently fails at its own pre-dev step.**
+> `apps/desktop-tauri/tauri.conf.json` sets `beforeDevCommand` to
+> `npm run dev --prefix ../ui`; from `apps/desktop-tauri` that resolves to `apps/ui`,
+> which does not exist (the same file's `frontendDist` is `../../ui/dist`).
+> `apps/mobile-tauri` carries the same `--prefix ../ui`, so it fails identically.
+> Until both configs agree with their own `frontendDist`, blank the hook and start Vite
+> yourself:
+>
+> ```bash
+> # terminal 1 — from apps/desktop-tauri
+> npm run dev --prefix ../../ui
+>
+> # terminal 2 — from apps/desktop-tauri
+> cargo tauri dev --config '{"build":{"beforeDevCommand":""}}' --no-dev-server-wait
+> ```
+>
+> `--no-dev-server-wait` alone is **not** the answer — it stops the CLI waiting for
+> Vite but still runs `beforeDevCommand`. The ENOENT proof, the same defect in the
+> tablet config, and the only working form:
+> [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
+
 See [docs/guides/developer/QUICKSTART.md](./docs/guides/developer/QUICKSTART.md) for detailed setup instructions.
 
 ---
@@ -225,7 +248,7 @@ See [docs/guides/developer/QUICKSTART.md](./docs/guides/developer/QUICKSTART.md)
 |---|---|
 | `npm run dev` | Development server |
 | `npm run dev:mobile` | Mobile development server |
-| `npm run check:all` | One command — `node ../scripts/check-ui.mjs` — chaining **ten** legs: Data-testid compliance → ESLint → TypeScript → Unit tests (vitest) → i18n lint → FTL dedupe → Bundle budget → Bundle budget (mobile) → E2E* → Perf smoke (Playwright), then a `scripts/gates.json` self-audit*. `Data-testid compliance` runs FIRST and was missing from this list until 2026-10-11; count them with `grep -c "gate(" scripts/check-ui.mjs` → 10 |
+| `npm run check:all` | One command — `node ../scripts/check-ui.mjs` — chaining **ten** legs: Data-testid compliance → ESLint → TypeScript → Unit tests (vitest) → i18n lint → FTL dedupe → Bundle budget → Bundle budget (mobile) → E2E* → Perf smoke (Playwright), then a `scripts/gates.json` self-audit*. `Data-testid compliance` runs FIRST and was missing from this list until 2026-10-11; count them with `grep -cE '^ +gate\(' scripts/check-ui.mjs` → 10 (the ten legs sit at `scripts/check-ui.mjs:265-325`; the bare `grep -c "gate("` pattern this row used to print → 14, which is those ten plus the `function gate(` definition, one `gate()` inside a comment, a `gate(s) failed` summary string and a "Gate manifest drift" message — four strings, zero legs) |
 | `npm run build` | Production build |
 | `npm run build:mobile` | Mobile production build |
 | `npm run typecheck` | TypeScript validation |
@@ -238,7 +261,7 @@ See [docs/guides/developer/QUICKSTART.md](./docs/guides/developer/QUICKSTART.md)
 | `npm run bundle:check` | Desktop bundle budget |
 | `npm run bundle:check:mobile` | Mobile bundle budget |
 
-> **On the two test-count bases.** `ls ui/src/**/*.test.* \| wc -l` = 819 is what the `npm run test` row reports; `ls ui/src/__tests__/**/* \| wc -l` = 628 counts every file in that directory including one `.json` fixture, and is a different number for a different reason. Both measured 2026-09-29. No **case** total is recorded anywhere — that number exists only in a run.
+> **On the two test-count bases.** `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l` = 828 is what the `npm run test` row reports (the bare `ls ui/src/**/*.test.* | wc -l` reads lower because `**` is not recursive under bash 3.2 — this row's 819/628 pair was a non-recursive reading, kept in this note only as the reason the two numbers differ); `git ls-files 'ui/src/__tests__/**' | wc -l` = 819 counts every tracked file in that directory including one `.json` fixture, and is a different number for a different reason. Re-measured 2026-12-08. No **case** total is recorded anywhere — that number exists only in a run.
 
 ### Backend (root)
 
@@ -255,7 +278,7 @@ See [docs/guides/developer/QUICKSTART.md](./docs/guides/developer/QUICKSTART.md)
 
 **Clippy.** CI does run it: `dev-ci.yml#cargo-clippy`, path-gated on Rust changes (`if: needs.changes.outputs.rust == 'true'`), executing `cargo clippy --workspace --all-targets -- -D warnings` as its own job so a lint failure and a compile failure stay distinguishable verdicts. The one lane CI does **not** cover is `--all-features`, which is why `scripts/release.sh` and the step NAMED `clippy workspace` inside `scripts/check.sh` still run locally — re-find that step by name with `grep -n 'clippy workspace' scripts/check.sh`, because the `:44` this row once carried predates `ee5aacd46`, and a pointer verified today is false the next time anyone inserts a leg above it. **Changed 2026-09-29:** this note said clippy ran in no live workflow, on the strength of `grep -c clippy .github/workflows/*.yml` = 0 — true when measured, false from 2026-09-25 (C25), when the job landed.
 
-**Test count.** Measured **2026-10-11 over the tracked tree**: `git ls-files '*.rs'` → **9,532** `#[test]` functions, **11,283** counting `#[tokio::test]`. The recipe matters more than the number: a bare `grep -rn --include='*.rs' '#\[test\]' .` from a developer checkout reads **98 higher** because it also sweeps the gitignored `scratch/` directory (plus 5 in `.workbuddy-ai/`) — those files are not shipped and must not be counted. The `#[test]`-only series is 8,280 (2026-09-15), 8,355 (2026-09-18), 8,695 (2026-09-23), 9,026 (2026-09-29), 9,378 (2026-10-08), 9,684 (2026-10-14, untracked-inclusive), 9,532 (2026-10-11, tracked) — quote the command AND its scope, not the figure.
+**Test count.** Measured **2026-12-08 over the tracked tree**: `git ls-files '*.rs'` → **9,827** `#[test]` functions, **11,654** counting `#[tokio::test]` (`git grep -h '#\[test\]' -- '*.rs' | wc -l` = 9,827 plus `git grep -h '#\[tokio::test\]' -- '*.rs' | wc -l` = 1,827). The recipe matters more than the number: a bare `grep -rn --include='*.rs' '#\[test\]' .` from a developer checkout reads **98 higher** because it also sweeps the gitignored `scratch/` directory (plus 5 in `.workbuddy-ai/`) — those files are not shipped and must not be counted. The `#[test]`-only series is 8,280 (2026-09-15), 8,355 (2026-09-18), 8,695 (2026-09-23), 9,026 (2026-09-29), 9,378 (2026-10-08), 9,684 (2026-10-14, untracked-inclusive), 9,532 (2026-10-11, tracked), **9,827 (2026-12-08, tracked)** — quote the command AND its scope, not the figure.
 
 **What a push runs.** `.githooks/pre-push` invokes `scripts/run-pre-push.py` and nothing else (one call site, re-find it with `grep -n 'run-pre-push.py \$FLAGS' .githooks/pre-push`; the `:83-84` this row once carried moved to a lower line when `f5ec19201` widened the hook, which is why it is cited by pattern and not by number), and that script never calls `check.sh` (`grep -n check.sh .githooks/pre-push scripts/run-pre-push.py` exits 1, on the working copy and on the `HEAD` blob). What a push does run is a SUBSET of this matrix: the always-on Tier-0 static gates, then path-routed Tier-1 checks — `cargo check --workspace`, `cargo fmt --check`, `ui typecheck`, `ui vitest`, `analytics timezone invariance`, the three website checks and `lint-i18n` — with unrouted and dependency-blocked checks reported as skipped rather than passing (`scripts/run-pre-push.py`, `plan_area_tasks`).
 
@@ -276,7 +299,7 @@ Every PR must pass `cargo fmt`, Clippy, `tsc --noEmit`, and all tests before mer
 
 ## Status
 
-**Where we are: v0.0.41 — all six roadmap phases delivered, four follow-through gaps open.** The phase table in `docs/guides/product/ROADMAP.md` is the authority. (Note: the ROADMAP's phase *names* differ from the shorthand this section used until 2026-09-17 — "CRM, Restaurant, Accounting" and "Multi-store topology, Cloud Sync, Plugin system" were never ROADMAP phases. The real names are used below.)
+**Where we are: v0.0.42 — all seven roadmap phases delivered, three follow-through gaps open.** The phase table in `docs/guides/product/ROADMAP.md` is the authority, and the release line below is the version lock: `Cargo.toml` `version = "0.0.42"` on branch `0.0.42`. (Note: the ROADMAP's phase *names* differ from the shorthand this section used until 2026-09-17 — "CRM, Restaurant, Accounting" and "Multi-store topology, Cloud Sync, Plugin system" were never ROADMAP phases. The real names are used below.)
 
 | Phase (ROADMAP) | State | What's real | What's still open |
 |---|---|---|---|
@@ -286,12 +309,13 @@ Every PR must pass `cargo fmt`, Clippy, `tsc --noEmit`, and all tests before mer
 | 4 — Scaling | Done, 1 gap | Cloud sync (outbox → PG/HTTP), multi-store + terminals, Stripe/Square/QRIS, Android tablet build, responsive UI | **Exchange-rate auto-sync daemon is now STARTED by both shells — corrected 2026-10-11; this row previously said it "never starts — re-verified TRUE 2026-09-27".** That reading was right when taken and was overtaken one day later: `platform_startup::init_rate_sync_at` is called from the desktop shell (`apps/desktop-tauri/src/lib.rs:281`) and the tablet shell (`apps/mobile-tauri/src/lib.rs:327`), both landed 2026-09-29, and the frontend half is wired too — the currency screen's auto-sync toggle writes `rate_sync.enabled` (`ui/src/features/currency/ExchangeRateScreen.tsx:64`). The daemon is inert until that setting is on (default `0`, so no network call on an untouched install). The module's own header records the wiring: `platform/startup/src/rate_sync.rs:13` — "Wiring status: started by both shells (2026-09-29)". Re-derive with `grep -rn 'init_rate_sync' --include='*.rs' apps/ platform/`, which returns the two call sites, the two definitions and the wrapper. The narrow half of the old claim still holds: **the receipt carries charge currency only, with no base-currency line** |
 | 5 — Intelligence | Done, 1 gap | Daily/weekly/monthly + EOD reporting, revenue/COGS/gross-profit, dashboards, en+id i18n | Custom report builder + cloud-warehouse export never built |
 | 6 — Ecosystem | Done, 1 gap | Loyalty, promotions, bundles, KDS, kiosk, table management, plugin sandbox, theming | Voice checkout (research, deferred) |
+| 7 — Zero-Compute Cloud & Edge | Done | Hourly rolling file logs (30-day retention) in both Tauri shells, high-concurrency Axum + Tokio sync server, per-tenant rate-limit buckets, client-UUID idempotency keys, LWW conflict resolution, 1-core <1% server-cost benchmark ratified (533 sync req/s, ~48,000 terminals) | Cloud server stays stdout by design (container stdout is already collected) |
 
 **The logging gap — CLOSED 2026-09-29.** Both Tauri shells now call `kasirmu_logging::try_init_with_file_or_stdout(dir, "kasirmu", 30)` as the **first statement of their `setup` closure** (desktop `apps/desktop-tauri/src/lib.rs`, tablet `apps/mobile-tauri/src/lib.rs`), where `dir` is the platform-resolved `app.path().app_log_dir()` (`%LOCALAPPDATA%\<id>\logs` on Windows, `<local data dir>/<id>/logs` on Linux, `~/Library/Logs/<id>` on macOS, `<config dir>/logs` on Android). Hourly rolling files, 30-day retention, LOG-2 directory pre-flight, stdout fallback when the directory is unusable — so an incident now has **a log file to hand a support engineer**, on the tablet too. `apps/cloud-server` stays on `try_init_json()` (stdout) deliberately: the container's stdout is already collected. Re-derive with `grep -rn 'try_init_with_file_or_stdout' --include='*.rs' apps/ crates/` → the two shells plus the definition and its tests. The syslog/eventlog sinks no longer exist — deleted 2026-09-29 (C29 / D13) as unwired and redundant with what the host already captures; before that deletion the standing note (2026-09-12 → 2026-09-23, C30) was that all three sinks were uncalled and logging was stdout-only, which was the true half of the picture until this change.
 
 Module-level truth (`modules/`): 10 active (`inventory`, `crm`, `tax`, `settings`, `staff`, `terminal`, `currency`, `sales`, `reporting`, `loyalty`), 4 still stubs with no domain logic (`purchasing`, `promotions`, `giftcards`, `kitchen` — the KDS UI in `ui/src/features/kds/` is frontend-only; the PROMO-3 engine lives in `kasirmu-core`, not `modules/promotions`; gift-card types still sit in `modules/loyalty`). There is **no accounting module** — no chart of accounts, journal, or expense tracking exists anywhere in `modules/`, migrations, or UI. What the platform does have is sales accounting's raw material: revenue/COGS/gross-profit reporting (`crates/kasirmu-core/src/db/reports/revenue.rs`), shift cash reconciliation, and purchase-order history.
 
-Latest release: **v0.0.41** (on branch `0.0.41`).
+Latest release: **v0.0.42** (on branch `0.0.42`).
 
 See [ROADMAP.md](./docs/guides/product/ROADMAP.md) for the full phased delivery plan, and [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed granular checklists covering feature presets, restaurant workflows, LAN KDS discovery, and Docker cloud server containerization (`apps/cloud-server`).
 
@@ -323,4 +347,4 @@ See [LICENSE](./LICENSE) for terms and restrictions. For commercial licensing an
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
