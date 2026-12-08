@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · P2-8b: (1) the prerequisite said gen/android/ held 49 tracked files — re-derived with `git ls-files apps/mobile-tauri/gen/android | wc -l` = 50 and `git ls-files apps/mobile-tauri/gen | wc -l` = 57 (50 android + 7 schemas); corrected to 50/57. (2) the build step said gen/apple/ "do not commit — it is .gitignored", contradicting .gitignore:200 (the scaffold under apps/*/gen/ is COMMITTED so CI and contributors don't need the Tauri CLI) and the sibling build guide; replaced with the committed-scaffold policy plus the iOS-has-never-been-generated exception already stated in the prerequisite. Sibling ios-build-guide.md is NOT in this pass (its line 8 already shows 50; reported). Prior marker kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE (0 findings) · No repair. Re-verified rather than inherited: `apps/mobile-tauri/gen/apple/` is still absent (gen/ holds android/ 57 tracked files + schemas/), the scaffold genuinely is build-time output; `.github/workflows/attic/ios.yml.bak` is tracked and its six secret names at :13-19 are exact as quoted; `release.yml:24` still states "Mobile (android.yml.bak / ios.yml.bak). Never part of this file."; the `gen/apple/...` and `oz-pos-tablet.*` paths throughout the guide remain correct-as-caveated — the header declares the name unstable, names the disagreement with the build guide, and prescribes `find` discovery, so those fifteen hits are a documented unknown, not drift. · NOT re-measured: the install, provisioning and device-testing steps, which need physical iPads.
 
 Prior stamps, retained verbatim (delimiters stripped — a markdown comment cannot nest):
@@ -10,7 +11,7 @@ Prior stamps, retained verbatim (delimiters stripped — a markdown comment cann
 <!-- dead-ref-prefix-ok: apps/mobile-tauri/gen/ -->
 
 > **Prerequisite — the iOS scaffold is not in this repository.** Verified 08-09-26:
-> `apps/mobile-tauri/gen/` contains only `android/` (49 tracked files) and `schemas/`.
+> `apps/mobile-tauri/gen/` contains only `android/` (50 tracked files) and `schemas/` — 57 tracked files across `gen/` (50 + 7, corrected 2026-12-08 from 49). Re-derive with `git ls-files apps/mobile-tauri/gen/android | wc -l` (50) and `git ls-files apps/mobile-tauri/gen | wc -l` (57).
 > There is no `apple/` directory, committed or on disk. `.gitignore` states the policy
 > explicitly — *"the generated scaffold under `apps/*/gen/` is COMMITTED so CI and
 > contributors don't need the Tauri CLI installed to build"* — and Android follows that
@@ -112,7 +113,7 @@ cargo tauri ios init
 cd ../..
 ```
 
-This generates `gen/apple/` (do **not** commit — it is .gitignored).
+This generates `gen/apple/`. The repo's scaffold policy is that the generated code under `apps/*/gen/` is **committed** (`.gitignore:200` — "so CI and contributors don't need the Tauri CLI installed to build"); `gen/android/` follows it, but `gen/apple/` has never been generated or committed (see the prerequisite above), so it is the one platform scaffold the policy does not yet cover.
 
 > **Important:** If you see "already initialized", delete it first:
 > `rm -rf apps/mobile-tauri/gen/apple/` then re-run. <!-- dead-ref: ok: that dir is created by `tauri ios init` on the reader's machine; the command exists to remove it -->
@@ -728,4 +729,4 @@ Notes:
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
