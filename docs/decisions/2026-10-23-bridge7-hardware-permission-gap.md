@@ -106,3 +106,5 @@ Adopt A, B or C above; implement it; then convert the corresponding `// ungated-
 - The remaining ten device commands are confirmed session-authenticated and carry no cross-customer
   PII, with comments updated to cite this ruling.
 - Status: **CLOSED**.
+
+> last audited 08-12-26 by docs-auditor

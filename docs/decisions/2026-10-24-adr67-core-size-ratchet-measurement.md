@@ -188,3 +188,5 @@ grade the partition, and disabling the bucket assignment reddens exactly those t
 the matching message and exit 1; the live run is green at `db 27481 + non-db 13135 = 40616`; and
 a baseline **without** the new keys still grades exactly as before, which is the compatibility
 promise the optional-key design makes.
+
+> last audited 08-12-26 by docs-auditor

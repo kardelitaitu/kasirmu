@@ -99,3 +99,5 @@ Previously (under ADR-22 and ADR-46), topology was authored exclusively on a sin
 4. **Phase 3:** Terminal replication client: pull, verify Ed25519 signature, atomic apply in `kasirmu-bridge`.
 5. **Phase 4:** Web authoring UI in cloud dashboard with diff preview and PIN step-up modal.
 6. **Phase 5:** Staged tenant rollout behind subscription plan gate (`Pro+`).
+
+> last audited 08-12-26 by docs-auditor

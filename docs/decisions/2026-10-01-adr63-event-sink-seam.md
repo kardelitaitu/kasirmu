@@ -173,3 +173,5 @@ checkout cannot link Rust), and the runtime behaviour of the seam.
   (the disposition D6 re-measures), `:1573` — the ten-item disposal table
 - ADR-61 — the tier/named-rule precedent; ADR-62 — the module seam taxonomy; ADR #49 / #53 — the headless
   bridge and the UI-vocabulary rule this one sits beside
+
+> last audited 08-12-26 by docs-auditor

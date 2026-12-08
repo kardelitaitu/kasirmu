@@ -72,3 +72,5 @@ The system requires an authoritative product ruling to decide what "firing a cou
 - Extended `SetLineCourseArgs` and `run_set_line_course_unchecked` in `crates/kasirmu-bridge/src/pos/cart.rs` and `apps/mobile-tauri/src/commands/pos.rs` to persist coursing status changes.
 - Updated `setLineCourseScoped` in `ui/src/api/sales.ts` and `syncLineCourse` in `usePosCartActions.ts`.
 - Wrapped `fireCourse` and `fireAllCourses` in `PosScreen.tsx` with `fireCourseAndSync` / `fireAllCoursesAndSync` to mirror pre-checkout fired state onto the cart store.
+
+> last audited 08-12-26 by docs-auditor
