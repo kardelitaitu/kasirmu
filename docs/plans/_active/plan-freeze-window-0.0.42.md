@@ -132,6 +132,17 @@ cannot be implemented under freeze without violating the schema and money invari
   the owner and the chosen write path. Implementation is post-freeze work and is explicitly
   **not** this plan's deliverable.
 
+**DECIDED 2026-12-08 — ADR-69** (`docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md`).
+The cloud owns the drain: queued `complete_sale` / `void_sale` items materialize into
+`sales` / `sale_lines` / `refunds` **inside the push transaction**, idempotent on the
+terminal-generated sale id through the existing `sale_idempotency` contract, via the same
+materializer `POST /api/v1/sales` uses. An out-of-band sweep was rejected because it
+re-creates the same gap in a new form (acknowledged at push, applied later, and permanent
+if the worker is down unnoticed); reports parsing the queue was rejected because it moves
+the sale schema and the money rules into the reporting layer. Owner of the implementation:
+the cloud/sync lane, post-freeze — ADR §6 is the sketch, and §7 states plainly that
+**ARCH-01 itself stays open** until that lands and is proven.
+
 ---
 
 ## 4. Explicitly out of scope

@@ -75,6 +75,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 66 | topology | [ADR-66: Centralized Topology Authoring — Desired-State Authority Model, Signed-Revision Contract, and Multi-Store Eligi…](../decisions/2026-10-22-adr66-centralized-topology-authoring-authority-model.md) | Ratified (2026-10-22) — ratifies D1–D5 and establishes the architectural contract for docs/plans/_done/done-plan-topology-web-authoring.md |
 | 67 | architecture | [ADR-67: The core-size ratchet — what it can and cannot measure, and the ruling it needs](../decisions/2026-10-24-adr67-core-size-ratchet-measurement.md) | D2 Implemented (2026-10-24, 4054871f9) — the two-budget split is live and graded on both halves; D1 and D3 await an owner ruling |
 | 68 | pos | [ADR-68: Course Firing Architecture — Cart Pre-Checkout Persistence vs KDS Event Pipeline](../decisions/2026-11-10-adr68-course-firing-architecture.md) | ACCEPTED — Option 1 (Cart-Level State Persistence) |
+| 69 | cloud | [ADR-69: The cloud owns the drain — queued terminal sales materialize at push, not in a later sweep](../decisions/2026-12-08-adr69-cloud-owns-the-drain.md) | ACCEPTED — Option A (materialize inside the push transaction) |
 
 ### Research Notes
 
