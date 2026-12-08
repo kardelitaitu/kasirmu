@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · P2-7b: the prerequisites and setup demanded Android NDK 27.x (27.0.12077973) and JDK 17, but CI builds with NDK 30.0.14904198 (.github/workflows/android.yml:92, exported as ANDROID_NDK_HOME at :93) and temurin JDK 21 (:79-80); build.gradle.kts pins no ndkVersion so ANDROID_NDK_HOME selects it. Aligned every NDK/JDK occurrence to CI: 30.x / 30.0.14904198 and JDK 21. Prior marker kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 3 minor) · Re-audit of a QA procedure. · THE MAJOR IS A FALSE EVIDENCE SENTENCE, twice repeated: the guide said the tracked `AndroidManifest.xml` "declares only `android.permission.INTERNET`" to prove no camera path exists. It declares TWELVE permissions, `CAMERA` among them (":41", with the camera features at `required="false"` ":42-43"). The conclusion was right and the evidence was wrong, which is the worst shape for a QA doc: a tester who opens the manifest to check the claim finds it contradicted and stops trusting the rest. · WHY THE PERMISSION IS DECLARED ANYWAY, which the manifest's own comment states (":26-40"): wry 0.55.1's generated `RustWebChromeClient` maps `VIDEO_CAPTURE` -> `CAMERA` and answers the WebView permission request, so the permission is wired for a WebView source with no app-side caller. The REAL evidence for "no camera scanner" is that `ui/src` has ZERO `getUserMedia`/`BarcodeDetector` hits, and the repair states that instead. · VERIFICATION CHECKLIST HAD CONTRADICTED THE BODY: Phase 1 said "no camera permission prompt to expect" while the checklist still asked the tester to confirm "Camera preview opens" and "Camera permission dialog (if barcode enabled)". Both rows now match Phase 6. · OTHER REPAIRS: tracked-file count 49 -> 57 (50 `gen/android/` + 7 `gen/schemas/`, re-derive published); the checklist's Android SDK floor said 34 while the prerequisite table and `build.gradle.kts` say 36; and eleven drifted line coordinates in `staff.ftl`/`sales.ftl`/`StaffLoginScreen.tsx`/`ProductLookupScreen.tsx`/`TabletAppLayout.tsx` (each ~24-30 lines low, re-derived, with the re-derive hint kept where a line number is inherently perishable). · VERIFIED AND LEFT ALONE: every Fluent id the guide quotes is REAL and says what the guide says it says (`staff-login-attempts-remaining`, `staff-login-lockout`, `session-lock-lockout`, `pos-cart-empty`, `payment-split-title`, `product-lookup-no-results`, `barcode-input-aria`); `applicationId = mu.kasir.mobile` and `compileSdk/targetSdk = 36` match; the 2026-10-09 `--debug` warning is accurate and important (a release build is not DEBUGGABLE, so no CDP socket); and the `grep ozpos`-not-`oz-pos` instruction is right because the process name is the applicationId. · Prior 2026-09-29 stamp retained below, delimiters stripped. · NOT re-measured: whether the procedure works on hardware — that needs a device and is the original work. -->
 <!-- Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file: 644 lines, no audit stamp, no footer and no marker — for a QA procedure someone runs against a physical device. That makes it an operational document, and under the rule this campaign has applied throughout, a stale COMMAND in a live procedure is a defect to repair rather than a historical detail to preserve. · REPAIRED, AND THE REPAIR IS A CAVEAT RATHER THAN A STRING. The APK paths (`oz-pos-tablet-arm64-v8a*.apk`) and the logcat tag (`-s "oz-pos-tablet"`) all use the pre-restructure product name, while `apps/mobile-tauri/tauri.conf.json` now declares `"productName": "kasir.mu"` and `"identifier": "mu.kasir.mobile"`. The obvious repair is to substitute the new name — and that would be guessing, because the generated APK filename is produced by the build, not by this document. Instead the guide now carries the same kind of warning its iOS siblings already carry: the artifact name must be resolved at build time, with the `ls` command that does it. · THE ASYMMETRY THAT PROMPTED THE REPAIR IS THE INTERESTING PART. Both iOS guides in this directory were already audited and already flag the instability explicitly — `ios-install-test.md` says outright that the project filename is not stable, that this guide and the build guide disagree on it, that neither can be verified until the scaffold exists, and that discovery beats a hardcoded name. The Android guide was the only one of the three that had no such note while using the same pre-restructure name. A QA engineer following it would hit a path that does not resolve, with nothing in the document to explain why. Closing that gap was worth more than a string substitution, and the note says so. · The device requirements table is the part most likely to be trusted blindly and it checks out: Android 8.0+ / API 26 is the stated `minSdkVersion`, consistent with what the mobile build documentation states. · NOT re-measured: whether the build, install and logcat procedure actually works on hardware. That is the original work and needs a device. · No stamp existed; this is the first. -->
 # Android APK Install Test — kasir.mu
@@ -39,9 +40,9 @@ on a physical Android device (phone or tablet).
 | Android device | 8.0+ (API 26 — the app's `minSdkVersion`) | Settings → About → Software info |
 | USB cable | Data transfer capable | `adb devices` shows device |
 | USB Debugging | Enabled | Developer Options → USB Debugging |
-| JDK | 17+ | `javac --version` |
+| JDK | 21+ (CI uses temurin 21 — `.github/workflows/android.yml:79`) | `javac --version` |
 | Android SDK | 36+ (`build.gradle.kts` sets `compileSdk = 36` / `targetSdk = 36`) | `sdkmanager --list \| grep 'platforms'` |
-| Android NDK | 27.x | `sdkmanager --list \| grep 'ndk'` |
+| Android NDK | 30.x — CI installs `30.0.14904198` (`.github/workflows/android.yml:92`) | `sdkmanager --list \| grep 'ndk'` |
 | Rust toolchain | stable (1.88+) | `rustc --version` |
 | Node.js | >=22 LTS | `node --version` |
 | cargo-ndk | latest | `cargo install cargo-ndk --locked` |
@@ -55,7 +56,7 @@ on a physical Android device (phone or tablet).
 1. Install [Android Studio](https://developer.android.com/studio)
 2. SDK Manager → SDK Platforms → Check **Android 15.0 (API 36)** — required by
    `compileSdk = 36`
-3. SDK Manager → SDK Tools → Check **NDK (Side by side)** → version 27.x
+3. SDK Manager → SDK Tools → Check **NDK (Side by side)** → version 30.x (match CI's `30.0.14904198`, `.github/workflows/android.yml:92`)
 4. Note the SDK path from **Android Studio → SDK Manager → Android SDK Location**
 
 **Option B — Command line (headless):**
@@ -69,7 +70,7 @@ export ANDROID_HOME=$HOME/Android
 # Accept licenses + install SDK + NDK
 yes | ~/Android/cmdline-tools/latest/bin/sdkmanager --licenses
 ~/Android/cmdline-tools/latest/bin/sdkmanager "platforms;android-36"
-~/Android/cmdline-tools/latest/bin/sdkmanager "ndk;27.0.12077973"
+~/Android/cmdline-tools/latest/bin/sdkmanager "ndk;30.0.14904198"
 ```
 
 ### Environment Variables
@@ -77,15 +78,17 @@ yes | ~/Android/cmdline-tools/latest/bin/sdkmanager --licenses
 ```bash
 # Add to ~/.bashrc or ~/.zshrc (Linux/macOS)
 export ANDROID_HOME=$HOME/Android/Sdk
-export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.0.12077973
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk  # or your JDK path
+export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/30.0.14904198
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk  # or your JDK path (CI: temurin 21, `.github/workflows/android.yml:79`)
 export PATH=$PATH:$ANDROID_HOME/platform-tools
 ```
+
+> The `build.gradle.kts` pins no `ndkVersion`, so `ANDROID_NDK_HOME` selects the NDK — CI sets `30.0.14904198` (`.github/workflows/android.yml:92`).
 
 ```powershell
 # Windows PowerShell — add to $PROFILE
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-$env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\27.0.12077973"
+$env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\30.0.14904198"
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 ```
 
@@ -688,4 +691,4 @@ Notes:
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
