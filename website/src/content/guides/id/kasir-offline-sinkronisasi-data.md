@@ -4,9 +4,11 @@ description: "Saat listrik padam atau baterai kasir habis mendadak, data transak
 target: "kasir offline sinkronisasi data"
 commercialParent: "features"
 pair: "pos-data-sync-power-outage"
-updated: "2026-10-24"
+updated: "2026-12-08"
 order: 3
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED · PENDAMPING id — dua temuan yang sama dengan versi EN (audit 2026-12-08): (1) tabel antrean penjualan bernama `offline_queue` (status `pending | synced | failed`, `crates/kasirmu-core/migrations/20260813_init.sql:353-357`), bukan `outbox`; tabel `outbox` yang sesungguhnya adalah outbox email/webhook (ADR #43 D7, `crates/kasirmu-core/migrations/20260902_outbox.sql:3,18`) yang CHECK-nya hanya menerima `pending | delivering | delivered | failed | dead_letter` sehingga tidak mungkin berstatus `synced`; (2) pengiriman tidak monoton terhadap waktu melainkan menurut kunci `(priority, created_at, id)` (`crates/kasirmu-core/src/offline.rs:240-241`), jadi item Critical yang lebih baru mendahului item Low yang lebih lama — dibuktikan `crates/kasirmu-core/src/offline_tests.rs:151`. · Catatan konvensi: halaman Astro untuk pengguna; footer di bawah dihapus dari situs hasil build oleh `website/src/plugins/rehype-strip-audit-footer.mjs`. -->
 
 Bagi pengelola toko ritel, kafe, dan warung makan, pemadaman listrik mendadak adalah salah satu mimpi buruk operasional terbesar. Lampu toko padam, pendingin udara mati, dan layar tablet kasir mendadak gelap karena kehabisan daya baterai cadangan. Di tengah kepanikan tersebut, pertanyaan paling krusial yang muncul di benak pemilik toko adalah: *Apakah transaksi yang baru saja diselesaikan hilang? Apakah pembukuan kasir hari ini akan mengalami selisih fatal?*
 
@@ -36,16 +38,16 @@ Aplikasi kasir local-first yang tangguh memanfaatkan mesin database berstandar i
 
 Setelah data penjualan berhasil ditulis secara aman di perangkat lokal, bagaimana data tersebut bisa sampai ke server cloud tanpa risiko dobel?
 
-Aplikasi kasir modern menggunakan pola **Transactional Outbox**. Di dalam transaksi lokal yang sama dengan pencatatan penjualan, sistem juga menulis satu baris data ke dalam tabel antrean keluar (`outbox`). 
+Aplikasi kasir modern menggunakan pola **Transactional Outbox**. Di dalam transaksi lokal yang sama dengan pencatatan penjualan, kasir.mu menulis satu baris ke antrean sinkronisasi lokal (`offline_queue`), sehingga baris antrean ikut transaksi penjualannya dan tidak pernah bisa commit sendiri. 
 
 Ketika jaringan internet terputus:
 - Penjualan tetap berjalan normal dan struk belanja tetap tercetak ke printer thermal lokal.
-- Baris-baris transaksi baru terus bertambah di dalam tabel antrean lokal dengan status `pending`.
+- Baris-baris transaksi baru terus bertambah di antrean sinkronisasi lokal dengan status `pending` (status yang ada: `pending`, `synced`, dan `failed`).
 - Kasir dapat terus melayani ratusan pelanggan tanpa hambatan.
 
 Ketika koneksi internet pulih:
 - Layanan sinkronisasi latar belakang (*background sync daemon*) mendeteksi kehadiran sinyal internet.
-- Antrean transaksi dikirimkan satu per satu secara berurutan (*monotonic sequential queue*) ke cloud server.
+- Antrean dikirim menurut prioritas, bukan urutan kedatangan: setiap penjualan, void, refund, dan pembagian pembayaran berstatus `Critical` dan dikirim lebih dulu, sedangkan item dengan prioritas sama dikirim dari yang paling lama.
 - Setelah cloud server mengonfirmasi penerimaan data, status antrean lokal diubah menjadi `synced`.
 
 ## Proteksi Transaksi Dobel dengan Idempotency
@@ -68,3 +70,5 @@ Jika toko Anda mengalami pemadaman listrik mendadak di tengah jam kerja, ikuti l
 ## Lindungi Pembukuan Bisnis Anda
 
 Kehilangan data transaksi berarti kehilangan kendali atas uang dan stok toko Anda. Memilih sistem kasir dengan [fitur lengkap kasir offline](/id/features/) memberikan jaminan bahwa pembukuan usaha Anda tetap utuh, akurat, dan terus berjalan meski listrik padam dan koneksi internet terputus total.
+
+> last audited 08-12-26 by docs-auditor
