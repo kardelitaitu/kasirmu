@@ -10,7 +10,7 @@ updated: "2026-09-30"
 
 MAJOR — langkah 2 mengarahkan pembaca ke kartu pengaturan yang salah, dan tombolnya tidak ada di sana. Tombol **Uji Cetak** ada di kartu **POS Toko**, di bagian Tindakan Perangkat Keras (`handleTestPrint` di `ui/src/features/settings/workspace-cards/WorkspaceStorePosSettings.tsx:136`, dirender di `:397`). Kartu POS Restoran mengatur printer dapur (`ui/src/features/settings/workspace-cards/WorkspaceRestaurantPosSettings.tsx:332-338`) tetapi tidak memiliki uji cetak sama sekali: string `workspace-pos-test-print` (`shared-ui/locales/settings.id.ftl:805`) hanya dirujuk satu komponen, yaitu POS Toko. Kesalahan lokasi yang sama sudah diperbaiki di `terminals.md` pada 2026-12-08; halaman ini mengulanginya dan terlewat. Catatan bahwa uji memakai pengaturan *terakhir disimpan* benar dan dipertahankan.
 
-MINOR — "Kartu dan e-wallet masih dalam pengembangan" meremehkan apa yang sudah dikirim. Kartu, debit, kredit, e-wallet, transfer bank, Pay Later dan kartu hadiah semuanya opsi tender sungguhan (`payment-method-ewallet` di `shared-ui/locales/sales.ftl:78`, dipetakan untuk tampilan di `ui/src/features/sales/PaymentModal.tsx:86`; Pay Later dijaga per rail di `:180` dan POS Restoran jatuh ke tunai di `:399`). Yang TIDAK dilakukan kasir.mu adalah memprosesnya: `POST /api/payment/midtrans/qris` satu-satunya jalur gateway (`apps/cloud-server/src/config.rs:101`), jadi nominalnya dibaca dari mesin EDC pedagang sendiri. Halaman kini mengatakan itu alih-alih menyiratkan tombolnya belum ada.
+MINOR — "Kartu dan e-wallet masih dalam pengembangan" meremehkan apa yang sudah dikirim soal KARTU, dan draf pertama perbaikan ini mengoreksinya terlalu jauh ke arah sebaliknya. Yang terverifikasi: `card` adalah tab tender sungguhan tanpa gerbang rail — `TENDER_RAILS` mencantumkannya dengan `railCode: null` (`ui/src/features/sales/useLocalPaymentRails.ts:192`), dan panel kartunya dirender (`CardTenderPanel` (`ui/src/features/sales/PaymentModal.tsx:2863`)). Kartu hadiah dirender tetapi berlisensi (reset di `PaymentModal.tsx:382`), Pay Later hanya ritel (`:399`), dan rail EDC menjaga penyerahan ke mesin kartu, bukan tab-nya. Yang TIDAK terverifikasi: e-wallet dan transfer bank punya label terlokalisasi (`payment-method-ewallet` di `shared-ui/locales/sales.ftl:78`) tetapi tidak ada di `TENDER_RAILS`, jadi keduanya tidak punya tab sendiri; versi awal stempel ini menyebutnya "opsi tender sungguhan" hanya berdasar label, yaitu substitusi yang sama yang terus ditemukan audit ini. Halaman kini menyebut kartu, kartu hadiah dan Pay Later dan tidak mengatakan apa pun soal e-wallet atau transfer bank. Tidak ada yang diproses kasir.mu di kasir: `POST /api/payment/midtrans/qris` satu-satunya jalur gateway (`apps/cloud-server/src/config.rs:101`), dan permukaan Stripe di cloud server adalah penerima webhook untuk penagihan langganan, bukan pemroses kartu pedagang.
 
 DIVERIFIKASI DAN DIBIARKAN: peran manajer pada halaman Terminal (requiredRole: 'manager' di `ui/src/features/terminals/register.tsx:8`, di bagian Tools `:14`); "hanya penjualan kasir itu yang dihitung" (get_shift_report menyaring per pengguna dan jendela shift di `crates/kasirmu-core/src/db/shifts.rs:445`); jalur kartu Staff Management ke kisi Tools pemilih ruang kerja; enam tautan relatif.
 
@@ -53,11 +53,11 @@ butuh satu menit.
 Ambil satu potongan sungguhan sebelum buka: tunai sederhana — terima
 pembayaran, cetak struk, dan pastikan hitungan kembalian cocok. QRIS
 menampilkan kode QR dinamis untuk pelanggan (atau QR statis toko Anda);
-pastikan potongan itu muncul di riwayat aplikasi. Kartu, debit, kredit,
-e-wallet, transfer bank, Pay Later dan kartu hadiah semuanya tersedia sebagai
-tender yang Anda catat — kasir.mu tidak memprosesnya, jadi nominalnya datang
-dari mesin EDC atau aplikasi bank Anda sendiri. QRIS satu-satunya metode yang
-ditagihkan lewat gateway. Lihat [Pembayaran](../payments/).
+pastikan potongan itu muncul di riwayat aplikasi. Kartu debit dan kredit sudah
+tersedia sebagai pilihan: Anda mencatat pembayarannya, dan uangnya bergerak
+lewat mesin kartu Anda sendiri — kasir.mu tidak memprosesnya. Kartu hadiah dan
+Pay Later juga ditawarkan, yang terakhir hanya untuk ruang kerja ritel. QRIS
+satu-satunya metode yang ditagihkan lewat gateway. Lihat [Pembayaran](../payments/).
 
 ## Buka hari dengan benar
 

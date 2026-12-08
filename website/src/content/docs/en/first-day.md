@@ -10,7 +10,7 @@ updated: "2026-09-30"
 
 MAJOR — step 2 sent the reader to the wrong settings card, and the button is not there. The **Test Print** button lives on the **Store POS** card, under Hardware Actions (`handleTestPrint` at `ui/src/features/settings/workspace-cards/WorkspaceStorePosSettings.tsx:136`, rendered at `:397`). The Restaurant POS card configures kitchen printers (`ui/src/features/settings/workspace-cards/WorkspaceRestaurantPosSettings.tsx:332-338`) but carries no test print at all: the string `workspace-pos-test-print` (`shared-ui/locales/settings.ftl:836`) is referenced by exactly one component, the Store POS one. The same wrong location had already been corrected in `terminals.md` on 2026-12-08; this page repeated it and was missed. The caveat about the test using *last saved* settings is true and was kept.
 
-MINOR — "Cards and e-wallets are still coming" understates what ships. Card, debit, credit, e-wallet, bank transfer, Pay Later and gift card are all real tender options (`payment-method-ewallet` at `shared-ui/locales/sales.ftl:78`, mapped for display in `ui/src/features/sales/PaymentModal.tsx:86`; Pay Later is extra-gated per rail at `:180` and Restaurants fall back to cash at `:399`). What kasir.mu does NOT do is process them: `POST /api/payment/midtrans/qris` is the only gateway path (`apps/cloud-server/src/config.rs:101`), so the amount is read off the merchant's own EDC. The page now says that instead of implying the buttons are absent.
+MINOR — "Cards and e-wallets are still coming" understates what ships about CARDS, and the first draft of this repair over-corrected it in the other direction. What is verified: `card` is a real tender tab with no rail gate — `TENDER_RAILS` lists it with `railCode: null` (`ui/src/features/sales/useLocalPaymentRails.ts:192`), and the card panel is rendered (`CardTenderPanel` (`ui/src/features/sales/PaymentModal.tsx:2863`)). Gift cards are rendered but licensed (the reset at `PaymentModal.tsx:382`), Pay Later is retail-only (`:399`), and the EDC rail gates the handoff to a card terminal rather than the tab. What is NOT verified: e-wallet and bank transfer have localized labels (`payment-method-ewallet` at `shared-ui/locales/sales.ftl:78`) but are absent from `TENDER_RAILS`, so they have no tab of their own; an earlier version of this stamp called them "real tender options" on the strength of the label alone, which is the same substitution this audit keeps finding. The page now names cards, gift cards and Pay Later and says nothing about e-wallet or bank transfer. Nothing is processed by kasir.mu at the till: `POST /api/payment/midtrans/qris` is the only gateway path (`apps/cloud-server/src/config.rs:101`), and the Stripe surface in the cloud server is a webhook receiver for subscription billing, not a merchant card processor.
 
 VERIFIED AND LEFT ALONE: the manager role on the Terminals page (requiredRole: 'manager' at `ui/src/features/terminals/register.tsx:8`, in the Tools section at `:14`); "only that cashier's sales count toward their shift" (get_shift_report filters on user and shift window at `crates/kasirmu-core/src/db/shifts.rs:445`); the Staff Management card path into the workspace picker's Tools grid; the six relative links.
 
@@ -54,10 +54,11 @@ a real customer stands at your counter. Most take a minute each.
 Take one real charge before opening: cash is simple — tender, print, and
 confirm the change calculation matches. QRIS shows the customer a dynamic
 QR (or your store's static QR); confirm the charge appears in the app's
-history. Card, debit, credit, e-wallet, bank transfer, Pay Later and gift card
-are all available as tenders you record — kasir.mu does not process them, so
-the amount comes off your own terminal or banking app. QRIS is the only method
-it charges through a gateway. See [Payments](../payments/).
+history. Debit and credit cards are already an option: you record the payment
+and the money moves through your own card terminal — kasir.mu does not process
+it. Gift cards and Pay Later are offered too, the latter in retail workspaces
+only. QRIS is the one method it charges through a gateway. See
+[Payments](../payments/).
 
 ## Open the day properly
 
