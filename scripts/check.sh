@@ -1053,8 +1053,15 @@ if [ -n "${CHECK_FROM:-}" ] && [ "${CHECK_FROM}" -gt "$((step_counter + 1))" ]; 
     step "ui coverage floors" "scripts/coverage-floors.json ui_floors (ratchet)" true
     step "ui coverage floors self-test" "python3 scripts/verify-ui-coverage-floors.py --self-test" true
 elif ( cd "$repo_root_dir/ui" && npm run test:coverage >/dev/null 2>&1 ); then
-    step "ui coverage floors" "scripts/coverage-floors.json ui_floors (ratchet)" python3 scripts/verify-ui-coverage-floors.py
-    step "ui coverage floors self-test" "python3 scripts/verify-ui-coverage-floors.py --self-test" python3 scripts/verify-ui-coverage-floors.py --self-test
+    # ../scripts/, not scripts/: this block runs with cwd=ui/ (the raw cd above),
+    # and the grader lives at the repo root. Measured 2026-12-08: both floors steps
+    # died here with "can't open file '.../ui/scripts/verify-ui-coverage-floors.py'"
+    # -- the 2026-11-08 repair fixed this block's GUARD but not its two step paths,
+    # so a resume landing on this branch failed every run. The tz step below already
+    # spells it ../scripts/; these now match it. The grader anchors on its own
+    # __file__, so the invocation directory is irrelevant to its logic.
+    step "ui coverage floors" "scripts/coverage-floors.json ui_floors (ratchet)" python3 ../scripts/verify-ui-coverage-floors.py
+    step "ui coverage floors self-test" "python3 ../scripts/verify-ui-coverage-floors.py --self-test" python3 ../scripts/verify-ui-coverage-floors.py --self-test
 else
     echo -e "${YELLOW}⚠ vitest --coverage could not complete (a failing test aborts it) — UI floors NOT checked${NC}"
 fi
