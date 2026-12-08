@@ -11,7 +11,7 @@ next: deprecate legacy-psk-v1 once all KDS clients speak noise-psk-v1 | perf: N/
 //! transports; it has no dependency on Tauri, windowing or any GUI
 //! crate, so a headless binary can drive it directly.
 //!
-//! # Wiring status: implemented, and reached by a test harness rather than a product client
+//! # Wiring status: implemented and wired — the desktop serves it, the tablet dials it
 //!
 //! **Who starts it.** The desktop shell starts it on **every launch**,
 //! unconditionally: `apps/desktop-tauri/src/lib.rs:948-979` constructs
@@ -23,18 +23,29 @@ next: deprecate legacy-psk-v1 once all KDS clients speak noise-psk-v1 | perf: N/
 //! set. So the listener is live on every install, confined to `127.0.0.1`
 //! unless an operator configures otherwise.
 //!
-//! **Who consumes it.** Nothing shipped. No client in either shell dials this
-//! server: `apps/mobile-tauri` carries no `kasirmu-lan` dependency, and the
-//! desktop's own in-app KDS board is fed over ordinary IPC from the local
-//! database, not over LAN. The only peer that ever connects is the test harness
-//! in `apps/desktop-tauri/src/commands/kds_lan_live_tests.rs`.
+//! **Who consumes it.** The tablet does, since `7fe413920` ("add LanClient and
+//! realtime table status sync across terminals"): `apps/mobile-tauri/Cargo.toml`
+//! depends on this crate, `apps/mobile-tauri/src/lib.rs:856-872` builds a
+//! [`LanClientConfig`] from the resolved server address and calls
+//! [`start_lan_client`], parking the returned [`LanClientHandle`] in
+//! `LAN_CLIENT_HANDLE` (`:84`). The desktop's own in-app KDS board is still fed
+//! over ordinary IPC from the local database, not over LAN, and
+//! `apps/desktop-tauri/src/commands/kds_lan_live_tests.rs` remains the harness
+//! peer. **Correction 2026-12-08 (docs-auditor):** this paragraph previously
+//! read "Nothing shipped. No client in either shell dials this server:
+//! `apps/mobile-tauri` carries no `kasirmu-lan` dependency" — true when written
+//! (the reading `docs/plans/_active/manager-codebase-review-checklist.md:477`
+//! reconciled with decision D6), false since `7fe413920` landed. A retire
+//! review read off the old text would have concluded the transport had no
+//! consumer.
 //!
 //! **Why it is kept anyway.** Ruled 2026-09-30 (decision **D6**, reversing its
-//! original "retire" recommendation): this crate is *unwired-but-implemented*,
-//! not redundant-and-inert, so it falls on the KEEP side of the project's own
-//! class rule. Retiring it would destroy a hardened, audited transport
-//! (Noise_XXpsk3, constant-time PSK compare, bounded device-keyed replay) to
-//! remove a loopback socket. **Retiring it remains legitimate as a product
+//! original "retire" recommendation): this crate was then
+//! *unwired-but-implemented*, not redundant-and-inert, so it fell on the KEEP
+//! side of the project's own class rule. The ruling stands, and its premise has
+//! since strengthened: the tablet now dials it in production. Retiring it would
+//! destroy a hardened, audited transport (Noise_XXpsk3, constant-time PSK
+//! compare, bounded device-keyed replay) to remove a loopback socket.
 //! decision** if LAN KDS is dropped as a direction — but that is a product
 //! call, not a cleanup one, and it is a multi-site removal rather than the
 //! one-line workspace `exclude` D6 originally proposed (this manifest inherits
