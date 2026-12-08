@@ -30,9 +30,14 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 > | **GENERATED** — never hand-edited | `records/README.md`, `src/` | regenerate, don't edit |
 >
 > **Budgets — enforced by `scripts/check-docs-budget.py` and `scripts/verify-root-policy.py`.** No
-> tracked `.md` over 2,000 lines without a dated allowlist entry (AGENTS.md E4); no plan file at the
-> repo root (the root-plan names were **removed** from the root-policy allowlist on purpose, so
-> regrowth fails the gate); a closed, stamped record older than 90 days moves to
+> tracked `.md` over 2,000 lines without a dated allowlist entry (AGENTS.md E4) — three are
+> allowlisted as of 2026-12-08, each with its reason and its promise: the open-findings
+> register, `operations/agent-gates.md` (line-pinned by five documents) and the Manager-2
+> campaign ledger. The repo root holds only allowlisted tool contracts, the human entry
+> points and the owner's `todo.md`; every other root-plan name was **removed** from the
+> root-policy allowlist on purpose, so a plan file dropped back at the root fails the gate
+> — which is exactly how `todo-pricing-model.md` was caught on 2026-12-08 and moved to
+> `plans/_active/`. A closed, stamped record older than 90 days moves to
 > `records/superseded/` with a date-prefixed 100% rename.
 >
 > **Where new docs go:** a claim → its subject directory · a plan → `plans/` with a token · dated

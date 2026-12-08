@@ -12,11 +12,11 @@ an ADR in this directory (`docs/decisions/`). Each ADR follows the
 its header. Some ADRs have a companion `*.status.md` file with a fuller
 implementation-status walkthrough.
 
-- Numbered ADRs run **#1–#65** and are the primary record. Re-derive the ceiling rather than
+- Numbered ADRs run **#1–#68** and are the primary record. Re-derive the ceiling rather than
   trusting it: `ls docs/decisions/*adr*.md | sed 's/.*adr\([0-9]*\).*/\1/' | sort -n | tail -1`
-  → `65` (measured 2026-10-11; the ceiling was 52 when this line was written and 61 at the
-  2026-09-28 reading, which is exactly how a range claim rots — it grows by one per ADR and nothing
-  re-derives it).
+  → `68` (measured 2026-12-08; the pinned figures rotted in turn — 52 when this line was written,
+  61 at the 2026-09-28 reading, 65 at the 2026-10-11 one — which is exactly how a range claim
+  decays: it grows by one per ADR and nothing re-derives it).
 - **Seven numbers are unused** — #16 and #24–#29 are claimed by no file. `ADR #16` and
   `ADR #24`–`#29` are cited by nothing anywhere in the repo
   (re-derive: `grep -rn 'ADR #16\|ADR #2[4-9]' --include='*.md' .` — every hit is this bullet
@@ -207,12 +207,15 @@ authoritative record.
   (line counts preserved — cross-file line anchors still hold). The superseded labels live
   in git history; the method and the second, unfixed date cluster are recorded in
   `docs/records/audits/documentation-audit-23-09-26.md`.
-- **`TODO.md` no longer exists at the repo root.** It was moved to
+- **`TODO.md` (the Phase A–D plan) no longer exists at the repo root.** It was moved to
   `docs/plans/todo.md` by `f3d9cca60` ("tidy up project root files into docs, dev, and
   scripts") — a pure rename, content intact, so every `TODO.md` C-phase citation went dead
-  at once. Nine were still live across six docs on 08-09-26 and have been repointed. If you
-  are holding an old note or shell history that says `TODO.md`, the file you want is
-  `docs/plans/_done/done-plan-todo.md` (it was archived after completing Phase A–D).
+  at once. Nine were still live across six docs on 08-09-26 and have been repointed. It now
+  lives on as `docs/plans/_done/done-plan-todo.md`, archived after Phase A–D completed.
+  **Do not confuse it with lowercase `todo.md`, which IS at the repo root** — tracked, and
+  allowlisted there on 2026-11-09 as the owner's working weekly plan (`verify-root-policy.py`
+  names it deliberately). An old note that says `TODO.md` means the archived plan; one that
+  says `todo.md` means the live weekly plan.
 
 ---
 
