@@ -96,7 +96,13 @@ BARE_LINE_MAX = 160
 
 LIVE_ROOTS = ["README.md", "README-technical.md", "ARCHITECTURE.md",
               "AGENTS.md", "CONTRIBUTING.md", "DSH.md"]
-LIVE_DIRS = ["docs/architecture", "docs/security", "docs/operations", "docs/guides"]
+LIVE_DIRS = ["docs/architecture", "docs/security", "docs/operations", "docs/guides",
+             # Per-crate and per-module READMEs: 32 live pages carrying 39 citations that
+             # this gate could not see until 2026-12-09. They are the pages a contributor
+             # reads first and the ones least likely to be re-read by a docs pass, so they
+             # belong in scope. Enumerated as directories rather than as a glob because
+             # `rglob("*.md")` under them finds exactly these and nothing historical.
+             "crates", "modules", "platform", "foundation", "apps"]
 
 
 def repo_root():
