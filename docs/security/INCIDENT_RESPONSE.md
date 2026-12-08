@@ -1,3 +1,12 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 2 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. The whole document was read, not sampled — the 2026-09-29 pass had audited it structurally at 511 lines and said so.
+     MAJOR — §5.1 Containment → "Credential / Key Compromise" step 1 read "Revoke all API keys for the affected tenant(s) via license server `POST /api/v1/license/status` with `revoke: true`". That call cannot do what the step asks, in two independent ways. It authenticates with the TENANT'S OWN `Authorization: Bearer <api_key>` (`apps/license-server/status.go:52`) — the credential an incident is trying to retire — so a responder without it cannot invoke it. And its `revoke: true` arm stamps `revoked_at` on the single machine whose `machine_id` the body names (`apps/license-server/status.go:129`): a self-service device deactivation, not tenant-wide revocation. The step now names the admin routes that do the job — `POST /api/v1/admin/tenants/{id}/revoke` (`handleAdminRevoke`, `apps/license-server/admin_dashboard.go:347`) and the per-device `POST /api/v1/admin/tenants/{id}/devices/{deviceId}/revoke` (`handleAdminRevokeDevice`, `apps/license-server/admin_tenant_lifecycle.go:384`), both behind `adminAuth` (`apps/license-server/admin_dashboard.go:64`) — and carries an explicit warning about the call it used to recommend, because a name that looks right is exactly what gets reached for at 03:00. Step 5 also changed: "Generate new API keys and distribute out-of-band" described something no one can do. The stored key is a bcrypt hash (`verifyAPIKey`, `apps/license-server/activate.go:459`) and the plaintext exists only in the activation response at mint time, so the responder's real move is to drive the tenant's recovery-code rotation (`rotateAPIKey`, `apps/license-server/activate.go:328`), throttled to one per tenant per 24 h (`apiRotationLimiter`).
+     MINOR — three PCI-checklist citations were stale and one was not a path: `PCI-DSS_CHECKLIST.md:111` (twice, §6.1 and §6.3) pointed at requirement 10.2.1's evidence cell; the 10.7.1 row is at `docs/security/PCI-DSS_CHECKLIST.md:117`. The `cargo audit` claim cited `:89` (a blank line) and `:136` (a table separator); the real anchors are 6.2.2 at `:95` and the Quick-Reference "Dependency scanning" row at `:142`. The bare form was also missing its `docs/security/` directory, so the path never resolved from anywhere but the file's own directory.
+     MINOR — §4.7 Closure step 3 archived the report into `docs/incidents/`, a directory that does not exist, with no warning, while §4.2 step 5 prescribes the SAME directory and marks it ⚠️ missing. The warning was written once and not carried to the step a responder reaches after the incident. Now carried.
+     VERIFIED AND LEFT ALONE — §10 stays honest: `incident.report` still has zero occurrences in the sources, and the shipped vocabulary is still the eight constants starting at `SECURITY_ACTION_LOGIN` (`crates/kasirmu-core/src/db/audit_security.rs:32`) collected by `SECURITY_ACTIONS` (`:82`).
+     VERIFIED AND LEFT ALONE — every ⚠️ Pending file is still absent (COMMS_TEMPLATES.md, EMERGENCY_CONTACTS.md, INCIDENT_RESPONSE_QUICKREF.md, business_continuity.md, audit_log_specifications.md, security_checklist.md) and both ✅ files exist, including the Lua sandbox report at the path the 2026-10-11 pass corrected.
+     NEAR-MISS RECORDED, NOT REPAIRED — §7.2's external-notification table names "Payment gateway (Stripe/Square)", which reads like a stale placeholder beside §5.2's Midtrans. It is not: `crates/kasirmu-payment/src/drivers/square.rs` and `drivers/stripe.rs` both exist, and §4.1 already states they are optional drivers rather than the deployed gateway. Left as written; the near-miss is recorded so the next pass does not "fix" it into a wrong answer.
+     NOT RE-MEASURED, and stated rather than glossed: the SLAs, RTOs, severity thresholds, contact identities (PagerDuty/Slack remain placeholders by the document's own admission) and the exercise history. Those are policy and rehearsal facts, not repository facts. · Also not re-measured: whether `OZ_ADMIN_KEY` is set in the production licence-server deployment, so the admin routes are documented as available, not as currently reachable there. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Fresh full audit; the 2026-09-29 and 2026-09-08 bodies are merged at the bottom as original evidence. · MAJOR (an existence marker that is half-true, in the appendix an on-call engineer reaches for): Appendix A's Related Documents table listed "Lua Sandbox Audit Report | \`docs/security/lua-sandbox-audit.md\` | ✅ Exists". The ✅ is correct — that file does exist — and the PATH is wrong: \`docs/security/\` contains no such entry, and the report lives at \`docs/records/audits/security/lua-sandbox-audit.md\`, where the 2026-10-02 docs restructure moved it. A ✅ beside a wrong path is worse than a plain wrong path, because the marker answers the reader's only question ("do I need to go find this?") with yes and then sends them to a directory that has never held it. Both the §5.4 containment-step citation and the appendix row are corrected. This is the same name-rot class \`docs/plans/_done/done-todo-owner-rulings.md\` recorded as live in ~12 docs and named this file among the worst-hit — recorded there, not yet swept; this pass repairs this file's two instances. · MINOR: §6.1's evidence-collection list named the application log crate as \`oz-logging\`. That is the pre-rebrand name; the crate is \`kasirmu-logging\` (\`crates/kasirmu-logging/\`), renamed in the rebrand the repo-wide effort completed. Corrected inline. · VERIFIED AND LEFT ALONE: the §10 warning is accurate and was re-measured — \`incident.report\` still appears ZERO times in the Rust sources, and the shipped vocabulary is still the eight \`SECURITY_ACTION_*\` constants in \`crates/kasirmu-core/src/db/audit_security.rs:32-75\` collected by \`SECURITY_ACTIONS\` at \`:82\` (login, login.failed, logout, impersonate.start, impersonate.stop, org.switch, user.create, user.update — the "eight" the 2026-10-07 correction states); the audit \`action\` column is free-form (\`crates/kasirmu-core/src/db/audit.rs\`), so §10.4's "no schema migration needed" holds; every OTHER file the document marks ⚠️ Pending genuinely does not exist (COMMS_TEMPLATES.md, EMERGENCY_CONTACTS.md, INCIDENT_RESPONSE_QUICKREF.md, business_continuity.md, audit_log_specifications.md, security_checklist.md — six, re-checked at HEAD), and the two it marks ✅ exist (PCI-DSS_CHECKLIST.md, and lua-sandbox-audit.md once its path is fixed); the contact domain \`ozpos.my.id\` is a real live brand domain (it appears in 42 tracked files, including \`crates/kasirmu-core/src/server_origin.rs\` and both app \`tauri.conf.json\`s), so the contact block is not stale branding. · NOT re-measured, and stated rather than glossed: an incident plan's value is its rehearsal history, its on-call rotation and its real-world exercise. None of that is observable from a repository, and this pass does not manufacture a verdict on it. Also not re-measured: the SLAs, RTOs and severity thresholds, which are policy rather than code. · This pass read the document fully rather than structurally (the 2026-09-29 stamp recorded a structural-only pass at 511 lines); both repaired items are ones a structural read misses. · Prior evidence retained verbatim below. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
@@ -121,7 +130,7 @@ Detection → Triage → Containment → Investigation → Remediation → Post-
 
 Incidents may be detected through:
 
-- **Automated alerts:** Intrusion detection, anomaly monitoring (rate limit breaches, unusual sync patterns), CI pipeline security checks. **`cargo audit` is NOT among them** — it runs in no live workflow (`PCI-DSS_CHECKLIST.md:89`, `:136`), so dependency advisories are not a detection channel today.
+- **Automated alerts:** Intrusion detection, anomaly monitoring (rate limit breaches, unusual sync patterns), CI pipeline security checks. **`cargo audit` is NOT among them** — it runs in no live workflow (`docs/security/PCI-DSS_CHECKLIST.md:95`, `:142`), so dependency advisories are not a detection channel today.
 - **User reports:** Store staff report unusual behaviour via in-app feedback, support tickets, or direct contact
 - **Audit log review:** Daily audit log review (P12-3) flags suspicious events (`user.login` failures, `sale.void` spikes, permission escalation)
 - **External notification:** Payment-acquirer and Midtrans QRIS alerts (the shipped rails — `crates/kasirmu-payment/src/drivers/qris.rs`), Paddle billing webhooks, hosting provider (Northflank) security notices, CVE announcements. Stripe and Square exist as optional drivers in `kasirmu-payment` (`drivers/stripe.rs`, `drivers/square.rs`) but are **not** the deployed gateway, so they are not an alert source.
@@ -160,7 +169,10 @@ Conduct a post-mortem meeting within 5 business days of closure. See §9 for the
 
 1. Finalise all documentation.
 2. Update the PCI-DSS compliance checklist if relevant.
-3. Archive the incident report in `docs/incidents/YYYY-MM-DD-<shortname>.md`.
+3. Archive the incident report in `docs/incidents/YYYY-MM-DD-<shortname>.md` — ⚠️ **this directory
+   still does not exist** (re-checked 2026-12-09), and §4.2 step 5 already says so while this step
+   did not: the warning was written once and not carried to the place a responder reaches *after*
+   the incident, when there is least appetite to discover that the archive path was never created.
 4. Notify all stakeholders that the incident is closed.
 
 ---
@@ -171,11 +183,32 @@ Conduct a post-mortem meeting within 5 business days of closure. See §9 for the
 
 | Step | Action | Responsibility |
 |------|--------|----------------|
-| 1 | Revoke all API keys for the affected tenant(s) via license server `POST /api/v1/license/status` with `revoke: true` | Security Lead |
+| 1 | Cut the tenant off at the licence server: `POST /api/v1/admin/tenants/{id}/revoke` sets the tenant's `status` to `revoked`. For a single stolen device, `POST /api/v1/admin/tenants/{id}/devices/{deviceId}/revoke` instead. | Security Lead |
 | 2 | Rotate the OZ_LICENSE_PRIVATE_KEY if the license server itself is compromised | Operations Lead |
 | 3 | Invalidate all active subscriptions for the affected tenant(s) | Operations Lead |
 | 4 | Force password reset for all affected user accounts | Operations Lead |
-| 5 | Generate new API keys and distribute out-of-band | Security Lead |
+| 5 | Drive the API-key rotation: the tenant requests a code with `POST /api/v1/license/recover`, then re-runs activation with that `recovery_code`, which mints and returns the new key | Security Lead |
+
+Both step-1 routes need the admin credential — `Authorization: Bearer <OZ_ADMIN_KEY>`, or an
+admin web session (`adminAuth`, `apps/license-server/admin_dashboard.go:64`). They are registered
+with the rest of the admin surface in `apps/license-server/main.go`.
+
+> ⚠️ **Do not use `POST /api/v1/license/status` with `revoke: true` for this — a trap this table
+> recommended until 2026-12-09.** That call is the wrong tool twice over. It authenticates with the
+> **tenant's own** `Authorization: Bearer <api_key>` (`apps/license-server/status.go:52`), i.e. the
+> very credential an incident is trying to retire — so an operator without it cannot call it, and
+> an attacker holding it can. And its `revoke: true` branch stamps `revoked_at` on the **one**
+> machine the request body names — the device-revoke arm of the status handler
+> (`apps/license-server/status.go:129`) — so it is a self-service device deactivation, not
+> tenant-wide key revocation. Reaching for it during a P1
+> does nothing to the tenant, and its success response reads as containment achieved.
+
+> **Step 5 has no admin equivalent, and that is deliberate.** The stored key is a bcrypt hash
+> (`verifyAPIKey`, `apps/license-server/activate.go:459`) and the plaintext exists only in the
+> activation response at mint time, so nobody — including an admin — can re-emit a tenant's key.
+> Rotation runs through the tenant's recovery code (`rotateAPIKey`, `apps/license-server/activate.go:328`),
+> is throttled to one rotation per tenant per 24 hours (`apiRotationLimiter`), and emails the owner
+> afterwards. A responder cannot shortcut this step; they can start it and confirm the notice.
 
 ### 5.2 Payment Data Exposure
 
@@ -225,7 +258,7 @@ Conduct a post-mortem meeting within 5 business days of closure. See §9 for the
 For any P1 or P2 incident, preserve the following:
 
 - **Logs:**
-  - Application logs (`kasirmu-logging` output — crate renamed from `oz-logging` in the rebrand) — **as retained by the configured `retention_days`** passed to `init_json_with_file`; there is no fixed 7-day horizon in the code, and the 12-month floor is still planned (`PCI-DSS_CHECKLIST.md:111`)
+  - Application logs (`kasirmu-logging` output — crate renamed from `oz-logging` in the rebrand) — **as retained by the configured `retention_days`** passed to `init_json_with_file`; there is no fixed 7-day horizon in the code, and the 12-month floor is still planned (`docs/security/PCI-DSS_CHECKLIST.md:117`)
   - Audit log entries (`audit_log` table) — full export
   - System logs (syslog, Windows Event Log) — if accessible
 - **Database:**
@@ -258,7 +291,7 @@ Incident artefacts must be retained for **at least 12 months** (PCI-DSS §10.7.1
 > ⚠️ **This is policy, not an enforced control.** No code implements a 12-month artefact
 > floor: log retention is the caller-supplied `retention_days` parameter of
 > `kasirmu_logging::init_json_with_file` (`crates/kasirmu-logging/src/lib.rs:424`), and
-> `PCI-DSS_CHECKLIST.md:111` records 10.7.1 as 📋 Planned. Treat the sentence above as a
+> `docs/security/PCI-DSS_CHECKLIST.md:117` records 10.7.1 as 📋 Planned. Treat the sentence above as a
 > requirement on operators, not a property of the system.
 
 ---
@@ -531,4 +564,4 @@ For on-call engineers: a one-page quick reference is maintained at `docs/securit
 
 ---
 
-> last audited 08-12-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor
