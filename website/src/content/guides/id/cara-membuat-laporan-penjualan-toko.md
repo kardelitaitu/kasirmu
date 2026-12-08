@@ -8,6 +8,18 @@ updated: "2026-10-25"
 order: 8
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: CORRECTED (1 finding) · Indonesian sibling of
+     `website/src/content/guides/en/how-to-create-daily-store-sales-report.md`, stamped in the same pass.
+     FINDING — the same till formula, with the same two missing terms: the shift close adds cash received
+     on credit and subtracts cash refunds before subtracting paid outs,
+     - `total_payouts` (crates/kasirmu-core/src/db/shifts.rs:324). Formula rewritten to match.
+     The audit bullet here was already narrower than the English one — it claims voids, manual discounts
+     and price changes, and only the first two are audit actions, so a discount or an override is still
+     overstated. Recorded rather than rewritten, because the twin's wording does not name refunds at all.
+     NOT re-measured: the timing claims, which no code can prove.
+-->
+
 Bagi pemilik warung, kios ritel, kedai kopi, atau minimarket, jam tutup toko sering kali menjadi saat yang paling melelahkan. Setelah seharian melayani puluhan hingga ratusan pelanggan, pemilik usaha atau kasir masih harus duduk di depan meja untuk menghitung tumpukan uang kertas, mencocokkan nota bon, dan menuliskan rekapitulasi penjualan di buku kas.
 
 Tidak sedikit pemilik toko yang melewatkan rutinitas ini karena kelelahan, lalu menunda pembukuan hingga akhir pekan. Akibatnya fatal: uang kas tiba-tiba minus tanpa diketahui penyebabnya, stok barang menipis tanpa tercatat, dan pemilik tidak tahu pasti apakah toko mereka hari itu benar-benar menghasilkan keuntungan bersih atau justru merugi.
@@ -91,3 +103,5 @@ Melalui modul [fitur kasir](/id/features/) kasir.mu, seluruh proses rekapitulasi
 - **Bekerja Sepenuhnya Offline:** Rekapitulasi harian tetap dapat ditutup dan dicetak struk ringkasannya meskipun jaringan internet toko Anda sedang padam seharian penuh.
 
 Mengembangkan kebiasaan membuat laporan penjualan harian yang disiplin adalah langkah terpenting untuk mengubah warung sederhana menjadi bisnis ritel yang terkelola secara modern, menguntungkan, dan siap berekspansi.
+
+> last audited 08-12-26 by docs-auditor

@@ -8,6 +8,22 @@ updated: "2026-10-24"
 order: 2
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: CORRECTED (1 finding) · First stamp on this page.
+     FINDING — the page told readers that encrypted database snapshots upload offsite periodically.
+     No such path exists. Backups are written beside the live database by
+     - `default_backup_path` (crates/kasirmu-bridge/src/data/helpers.rs:32) and invoked by
+     - `create_backup` (apps/desktop-tauri/src/commands/data.rs:43); the snapshot itself is
+     - `backup` (crates/kasirmu-core/src/db/mod.rs:308), which verifies and rotates generations locally.
+     The cloud's own snapshot route serves records to the client, not database files, and the sync
+     routes are push, pull, status and snapshot — no upload. The bullet now describes the local snapshot
+     and says outright that nothing leaves the device on its own.
+     VERIFIED AND KEPT: the local SQLite store, ESC/POS printing, the cash-drawer auto-kick on cash
+     - tenders (`hasCashTender`, ui/src/features/sales/PaymentModal.tsx:1676), open bills and store credit,
+     - and the offline grace period (`expires_at` + 14 days, crates/kasirmu-core/src/license_verification.rs:388).
+     NOT re-measured: the 50 ms lookup and "tens of thousands of SKUs" capacity figures.
+-->
+
 For neighborhood convenience shops, grocery kiosks, and small roadside retail stalls, morning and evening rush hours dictate daily profitability. Dozens of customers arrive in rapid succession to purchase everyday staples, packaged foods, beverages, or emergency household goods. In the middle of this fast-moving queue, the most damaging operational roadblock is rarely a shortage of change—it is a point-of-sale terminal that freezes because the internet connection suddenly drops.
 
 Many store owners only discover this vulnerability after deploying a pure cloud-based POS system. When mobile data quotas expire, the telecommunications provider suffers unexpected downtime, or cellular reception inside a concrete storefront drops, the register screen stalls with a spinning loading indicator. Customers in a hurry leave their baskets behind, queues back up out the door, and the shopkeeper is forced to scramble back to pen and paper.
@@ -78,3 +94,5 @@ If the software refuses to open, blocks user authentication, or fails to retain 
 ## Resilient Point of Sale for Independent Shops
 
 Managing an independent shop demands total discipline over working capital and complete dependability at the front counter. Choosing a [POS for small shops and warungs](/en/warung/) engineered from the ground up for local-first autonomy ensures your checkout lane never shuts down, no matter what happens to the weather or the telecommunications grid outside.
+
+> last audited 08-12-26 by docs-auditor

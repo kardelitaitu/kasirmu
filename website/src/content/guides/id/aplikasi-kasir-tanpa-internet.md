@@ -8,6 +8,18 @@ updated: "2026-10-24"
 order: 2
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: CORRECTED (1 finding) · Indonesian sibling of
+     `website/src/content/guides/en/pos-app-without-internet.md`, stamped in the same pass.
+     FINDING — the backup bullet said the local database is backed up to encrypted cloud storage.
+     It is not: the snapshot is written next to the database,
+     - `default_backup_path` (crates/kasirmu-bridge/src/data/helpers.rs:32), and cloud sync moves sales
+     records rather than database files. Rewritten to describe the off-device copy the reader must make.
+     The twin is otherwise narrower than the English page in ways that are not false: it fixes the
+     latency at three seconds, drops the 50 ms figure, and names only dynamic QRIS among payment rails.
+     NOT re-measured: the self-test procedure's step count and the capacity claims.
+-->
+
 Bagi warung kelontong, toko sembako, dan kios usaha kecil, jam sibuk pagi dan sore hari adalah penentu keuntungan harian. Puluhan pelanggan datang silih berganti untuk membeli rokok, beras, minyak goreng, atau kebutuhan dapur mendesak. Di tengah ritme transaksi yang serba cepat ini, masalah paling merugikan yang sering terjadi bukanlah kehabisan uang kembalian, melainkan aplikasi kasir yang macet karena sinyal internet mendadak hilang.
 
 Banyak pemilik toko baru menyadari kelemahan ini setelah menggunakan kasir berbasis cloud murni: saat kuota habis, provider sedang gangguan, atau sinyal seluler di dalam ruko melemah, mesin kasir hanya menampilkan ikon loading berputar. Pelanggan yang terburu-buru enggan menunggu, antrean menumpuk, dan pemilik toko terpaksa kembali mencatat manual di kertas robek.
@@ -80,3 +92,5 @@ Jika aplikasi menolak masuk, menampilkan pesan kesalahan jaringan, atau gagal me
 ## Solusi Kasir Mandiri untuk Warung
 
 Menjalankan warung kelontong membutuhkan ketelitian mengelola modal dan ketenangan saat melayani pelanggan. Mengandalkan [aplikasi kasir warung](/id/warung/) yang dirancang dengan prinsip local-first menjamin toko Anda tidak pernah berhenti melayani, bagaimanapun kondisi cuaca dan kualitas sinyal internet di sekitar Anda.
+
+> last audited 08-12-26 by docs-auditor

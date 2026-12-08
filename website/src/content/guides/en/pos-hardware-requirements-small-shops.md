@@ -8,6 +8,23 @@ updated: "2026-10-25"
 order: 7
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: ACCURATE — 0 findings · First stamp on this page.
+     Scope: the product-compatibility claims; prices and vendor recommendations are external facts.
+     VERIFIED: the Android floor is
+     - `minSdk = 26` (apps/mobile-tauri/gen/android/app/build.gradle.kts:35), i.e. Android 8.0;
+     58 mm is a real paper width,
+     - `PaperWidth::Narrow` (crates/kasirmu-hal/src/drivers/receipt.rs:47);
+     - ESC/POS over Bluetooth is `bt_android_printer` (crates/kasirmu-hal/src/drivers/bt_android_printer.rs:1),
+     - over USB is `usb_printer` (crates/kasirmu-hal/src/drivers/usb_printer.rs:10),
+     - over the LAN is `tcp_printer` (crates/kasirmu-hal/src/drivers/tcp_printer.rs:20);
+     - HID keyboard-wedge scanning is a real transport (crates/kasirmu-hal/src/registry.rs:344);
+     - the drawer kick is `PrinterKickCashDrawer` over the printer's RJ11 port (crates/kasirmu-hal/src/drivers/drawer.rs:43).
+     NOT re-measured: the $15–$25 printer and $12–$35 scanner ranges (the README quotes $15–$30), the
+     RAM floor, the battery and Bluetooth specs, and the vendor list — compatibility is generic ESC/POS
+     rather than a whitelist, so no vendor name can be confirmed or refused from this tree.
+-->
+
 Many new shop owners, independent cafe founders, and small retailers hesitate to adopt a modern Point of Sale (POS) system because they dread the perceived cost of commercial hardware. Traditional retail imagery reinforces this anxiety: massive desktop computer terminals, bulky dual-facing screens, tangled power bricks, and proprietary hardware packages costing thousands of dollars.
 
 The reality of modern retail technology is entirely different. Today, you do not need proprietary, brand-locked cash registers to run an efficient checkout counter. A modern small business can operate with enterprise-grade speed and reliability using an affordable consumer smartphone or Android tablet that you might already have sitting in a drawer.
@@ -76,3 +93,5 @@ Avoid spending your entire initial capital budget on top-of-the-line hardware bu
 For a detailed breakdown of all recurring and one-time expenditures including software licenses, receipt paper rolls, and hardware depreciation, explore our practical guide on [POS system costs for small shops](/en/guides/pos-system-costs-small-shops/).
 
 By selecting the right hardware tiers tailored to your immediate scale, your counter will deliver fast, dependable, and error-free checkout experiences without straining your company's balance sheet.
+
+> last audited 08-12-26 by docs-auditor

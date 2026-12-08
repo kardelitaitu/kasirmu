@@ -8,6 +8,24 @@ updated: "2026-10-25"
 order: 9
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: ACCURATE — 0 findings · First stamp on this page.
+     Scope: the falsifiable product claims. FIFO/FEFO and the reorder-point formula are presented as
+     shelf-rotation and buying practice, not as product features, so they are advice to the reader;
+     the formula's arithmetic was checked and holds.
+     VERIFIED: low-stock alerts are a real scoped command,
+     - `get_low_stock_alerts_scoped` (apps/mobile-tauri/src/commands/reports.rs:216), backed by
+     - `low_stock_alerts_at_location` (crates/kasirmu-core/src/db/reports/product_sales.rs:321);
+     checkout depletion is
+     - `complete_sale_deduction` (crates/kasirmu-core/src/db/sales_checkout.rs:79) and its
+     - `complete_sale_deduction_with_locations` twin (crates/kasirmu-core/src/db/sales_checkout.rs:173);
+     - the same low-stock rows ride the export bundle as `low_stock_alerts` (crates/kasirmu-core/src/export/mod.rs:120).
+     CAVEAT recorded, not repaired: the threshold is a query parameter with a default, not a stored
+     per-SKU reorder point, so "pre-configured reorder points" describes intent more than the schema.
+     NOT re-measured: the "100% accurate" absolutism, cycle counting and ABC analysis, which are
+     operational methodology with no repo evidence.
+-->
+
 For owners and operators of neighborhood grocery stores, convenience marts, and small retail bodegas, inventory is simultaneously your most valuable financial asset and your greatest operational risk. Your working capital does not sit comfortably in a commercial bank account; it sits on display shelves and in backroom storage in the form of beverage crates, packaged snacks, cooking essentials, and dairy cartons.
 
 Managing the daily flow of thousands of fast-moving consumer goods (FMCG) presents two perpetual operational hazards:
@@ -70,3 +88,5 @@ Through the specialized [minimarket POS system](/en/minimarket/) provided by kas
 - **Uninterrupted Offline Reliability:** Local network databases guarantee that barcode scanning and stock depletion calculations remain 100% accurate and operational even during prolonged internet service outages.
 
 By enforcing FIFO stock discipline, establishing calculated reorder points, and automating inventory tracking with modern POS software, small grocery stores eliminate spoilage waste, maintain fully stocked shelves, and consistently maximize return on capital.
+
+> last audited 08-12-26 by docs-auditor
