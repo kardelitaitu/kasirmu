@@ -598,6 +598,14 @@ function startVite() {
       {
         cwd: UI_DIR,
         stdio: ['ignore', 'pipe', 'pipe'],
+        // Own process group on POSIX so stopVite can signal the whole TREE. The
+        // dev server spawns a worker that inherits the listening socket, and a
+        // pid-only SIGTERM left that worker holding E2E_PORT after a CLEAN run --
+        // measured 2026-12-08: the next run refused with "Port 1421 is already
+        // in use by another process" until the orphan was killed by hand. Windows
+        // keeps the old shape (a detached child gets its own console there), and
+        // the kill's fallback covers both.
+        detached: process.platform !== 'win32',
         // Hide the dev-mode DevToolbar overlay during E2E — it floats
         // bottom-right at tooltip z-index and would intercept clicks on
         // POS action buttons (App.tsx reads VITE_DEV_TOOLBAR to disable it).
@@ -700,7 +708,23 @@ function startVite() {
 function stopVite() {
   if (viteProcess) {
     log('Vite', 'Stopping dev server...');
-    viteProcess.kill('SIGTERM');
+    try {
+      if (process.platform !== 'win32') {
+        // The process GROUP (negative pid): the spawned node plus the dev-server
+        // worker that actually holds the listening socket. A leak here blocks the
+        // NEXT run at assertE2ePortFree() -- see the spawn comment.
+        process.kill(-viteProcess.pid, 'SIGTERM');
+      } else {
+        viteProcess.kill('SIGTERM');
+      }
+    } catch {
+      // No group (already gone, or a platform without it): the direct signal.
+      try {
+        viteProcess.kill('SIGTERM');
+      } catch {
+        /* the child is already down */
+      }
+    }
     viteProcess = null;
   }
 }
