@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Register hygiene: the round log in docs/records/findings/audit-open-findings.md
 is the audit's own durable record -- one entry appended per round -- and until
-now nothing validated its shape. Measured 2026-11-08 before wiring: the log
+now nothing validated its shape. The log was swept into
+audit-open-findings-rounds-part-1..6.md on 2026-12-07, so the gate reads the
+register PLUS those parts in name order and grades them as one log. Measured 2026-11-08 before wiring: the log
 runs 51..153 (103 entries, zero gaps); the separator is an EM DASH through
 round 143 and " -- " from 144 (both accepted -- the glyph is style, not an
 invariant); one dateless appendix "### Round 123, addendum" exists and is
@@ -30,6 +32,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTER = ROOT / "docs/records/findings/audit-open-findings.md"
+
+#: The round log was swept out of the register into ordered parts on 2026-12-07
+#: (12,920 -> 2,103 lines; check-docs-budget.py's allowlist records the sweep and
+#: the register's own tail carries the citation-resolution map). A gate that
+#: still reads the register alone grades a file that no longer holds the log and
+#: reports "no round-log entries found" -- a red caused by a structural change
+#: that is not a defect. The parts are read in name order and graded as ONE log,
+#: so consecutive-round checking spans the whole history exactly as before.
+#: Measured after the sweep: part-1..6 carry rounds 51-74 / 75-126 / 127-181 /
+#: 182-224 / 225-263 / 264-299 -- 250 entries, zero gaps across the seams.
+ROUND_PARTS = sorted(ROOT.glob("docs/records/findings/audit-open-findings-rounds-part-*.md"))
 HEAD = re.compile(
     r"^### Round (\d+) \((\d{4}-\d{2}-\d{2})\) (?:--|\u2014) (\S.*)$", re.M)
 ADDENDUM = re.compile(r"^### Round \d+, addendum\b", re.M)
@@ -159,8 +172,13 @@ def main(argv: list[str] | None = None, register_path: Path | None = None, run_r
     if not register_path.is_file():
         print("REFUSED: register missing at %s" % register_path, file=sys.stderr)
         return 2
+    # A self-test fixture is one file and is graded alone, unchanged. A real run
+    # reads the register PLUS the swept parts, in name order, as one log.
+    parts: list[Path] = [] if register_path is not REGISTER else list(ROUND_PARTS)
     try:
         text = register_path.read_text(encoding="utf-8")
+        for part in parts:
+            text += "\n" + part.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         # r233: a register that cannot be read is not a clean register. Before
         # this arm the exception escaped as a traceback and the gate'd exit
