@@ -729,10 +729,12 @@ The four that survived re-verification, and what makes each a code defect rather
 | no manual update check | `apps/desktop-tauri/src` + `ui/src` (zero hits) | a control that does not exist is not a doc sentence |
 | macOS 12 floor undeclared | `apps/desktop-tauri/tauri.conf.json` (no `minimumSystemVersion`) | the number lives in prose only; mobile does declare one |
 
-Three further flags did not survive: the "three language groups vs four" reading of the same
-placeholder resolved to the length problem above and nothing else, and the two "worth recording"
-observations from Batch 16 (the macOS floor and the updater) collapsed into rows 3 and 4 once each
-was re-derived with a command instead of re-read from the earlier note.
+**Fifteen notes, four items — and nothing was withdrawn for being untrue.** The scattered notes did
+not hold thirteen findings the table lost. Two observations were written down twice, in Batch 15's
+and Batch 16's notes: the macOS floor, and the missing update check. Re-deriving each with a command
+merged them into rows 3 and 4 instead of leaving two near-duplicate paragraphs. The count fell
+because the same fact was recorded more than once, which is the same failure as a sentence that
+counts a file other lanes append to — the register only stays honest if each item appears once.
 
 **The point of the batch** is not the four items. It is that flags accumulate as prose and prose
 does not get closed. The register entry gives each one a command, so the next reader can tell in one
