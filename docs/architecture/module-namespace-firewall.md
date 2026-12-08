@@ -97,14 +97,17 @@ dependency), and `the_real_loyalty_grant_names_a_declared_dependency` pins the i
 `scripts/verify-core-size.py` enforces a ceiling on `crates/kasirmu-core` production lines
 (`scripts/core-size-baseline.json`). The required gate `core-size-ratchet`
 (`scripts/gates.json`) fails when core grows above the recorded ceiling without a
-deliberate `--emit-baseline` commit. Current ceiling: **40616 lines across 181 files**
-(raised 2026-10-24 — 40597 → 40616, +19 attributable to
+deliberate `--emit-baseline` commit. Current ceiling: **40900 lines across 178 files**
+(`scripts/core-size-baseline.json`; re-measured live 2026-12-08 — `python3
+scripts/verify-core-size.py` reports 40900 vs ceiling 40900, headroom 0, exit 0, split
+db 27670 + non-db 13230. QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
+history (raised 2026-10-24 — 40597 → 40616, +19 attributable to
 `PaymentSplitArg::effective_gateway_status` in `payment.rs`, the ADR-64 tender
 lifecycle state machine, with eight other files of incidental churn offset by −7 of
 cleanup; see the baseline `description`. 40597 before that on 2026-10-23, 40417 on
 2026-10-22, 39069 on 2026-10-19, 39068 before that, 38703 from `341ba7227` on
-2026-10-14, 37176 before that.) Re-measured 2026-10-24:
-`python3 scripts/verify-core-size.py` reports 40616 vs 40616, headroom 0, exit 0.
+2026-10-14, 37176 before that.) is the fourth time the pinned figure drifted, which is why
+the live reading above is the checker's, not a transcription.
 
 > **CORRECTED 2026-10-24 — and this is the FOURTH recurrence of the pattern this
 > section already records.** This page said "39069 lines across 178 files" while the
@@ -118,6 +121,12 @@ cleanup; see the baseline `description`. 40597 before that on 2026-10-23, 40417 
 > silently between doc passes. Re-derive with
 > `python3 scripts/verify-core-size.py --json` rather than quoting either figure,
 > including the ones above.
+>
+> **FIFTH recurrence, measured 2026-12-08.** The paragraph above carried 40616/181 while
+> `scripts/core-size-baseline.json` and `python3 scripts/verify-core-size.py` both read
+> **40900 across 178 files**. Nothing about the lesson changed — it is now five for five,
+> a prose ceiling has no gate — and the live figure above is the checker's reading, with
+> this history kept as the record of the pattern.
 
 > **Measured 2026-10-19: the gate is GREEN, and how it got there is the part worth reading.**
 > It was RED at HEAD at 39068 vs a 38703 ceiling (+365), the third recurrence of the same
