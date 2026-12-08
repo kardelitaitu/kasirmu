@@ -1397,3 +1397,5 @@ campaign's own — the lanes' silence is now past seven hours.
 holds, and nothing has opened or drifted in seven hours of lane silence. The remaining work is
 unchanged and gated elsewhere: two blocked files, the P3 cohorts from 2026-12-28, the website's
 Node-24 call, and the handoffs.
+
+**2026-12-08 (goal round 121 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
