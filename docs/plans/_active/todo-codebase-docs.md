@@ -3,8 +3,10 @@
 **Token:** `todo-` — `done-` is earned only when this plan's acceptance command (§6) is
 **RUN** and **PASSED** (AGENTS.md §7.4).
 
-**Status (2026-12-08):** written today. **P0, P1 and P2 are done** — every one of the 43
-components carries a README and the allowlist is empty. P3 and P4 are open.
+**Status (2026-12-08):** written and **executed the same day**. P0–P4 done: every one of
+the 43 components carries a README, the allowlist is empty, the map is linked from the
+three entry points, and the one stale claim the truth pass found is repaired. The
+acceptance chain in §6 passes on the final commit.
 
 ---
 
@@ -138,10 +140,13 @@ to record in this plan, not a paragraph to invent.
       row was updated in P0.
 - [x] One hop from QUICKSTART to the map, and from the map to each component README.
 
-### P4 — truth pass (open, separate commit)
+### P4 — truth pass (**EXECUTED 2026-12-08**)
 
-- [ ] Spot-check the hand-written half of `ARCHITECTURE.md` against code (the layer
-      diagram and the module list). Repairs are dated corrections, not rewrites.
+- [x] Spot-checked `ARCHITECTURE.md` against the tree: the module list (14) and the
+      workspace count (41 packages) are correct; the `platform/` tree and its crate
+      list named **four** crates against five on disk. Repaired with a dated
+      correction block, not a rewrite (D4).
+- [x] `README-technical.md`'s `platform/` note already carried the fifth crate; no change.
 
 ---
 
@@ -180,6 +185,14 @@ rung stays green in `check.sh` because a gate that starts red gets disabled, and
 ---
 
 ## 8. Log
+
+**2026-12-08 — P3 and P4.**
+
+- **P3:** linked from `README-technical.md`, `QUICKSTART.md` and `CONTRIBUTING.md`.
+- **P4:** the spot-check found one stale claim — `ARCHITECTURE.md`'s `platform/` tree and
+  crate list named four crates against five on disk. Repaired as a dated correction
+  block. The module list (14) and the 41-package count were re-derived and are correct.
+- Acceptance chain (§6) run on the final commit: all five rungs green.
 
 **2026-12-08 — plan written; P0 and P2 started.**
 

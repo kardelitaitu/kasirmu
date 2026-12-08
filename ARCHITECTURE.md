@@ -404,6 +404,7 @@ kasir.mu/
 │   ├─ core/           Shared services (database, settings, auth stubs)
 │   ├─ kernel/         Module system lifecycle (register → load → start → stop)
 │   ├─ startup/        Shared startup: module registration + event wiring
+│   ├─ instance-guard/ Process-level single-instance guard (the one crate here that may carry unsafe)
 │   └─ sync/           Offline-first sync engine (queue, transport, replication, LWW conflict)
 │
 ├─ modules/           Business features (14 modules)
@@ -652,8 +653,20 @@ Each app crate has an identical command surface, wired through `platform-startup
 
 ### platform/ (Platform Crates)
 - **platform-core**: Shared DB schema, Store facade, migration runner for all platform crates.
+- **platform-kernel**: Module lifecycle, dependency resolution by topological sort, and the event bus.
 - **platform-startup**: Initialisation orchestration — DB setup, event-handler registration, audit logging, and HAL hardware registration (`register_hardware` → `apply_config`). (It does **not** run the kasirmu-core migrations — see the Migrations line above.)
+- **platform-instance-guard**: The process-level single-instance guard both shells claim before the runtime opens, plus the disk-capacity check.
 - **platform-sync**: Offline-first sync engine with `SyncTransport` (reqwest-based HTTP push/pull), conflict detection, retry logic.
+
+> **Correction 2026-12-08 (codebase-docs P4).** The tree above and this list named
+> four platform crates. There are five: `platform/instance-guard/` (workspace member
+> `platform-instance-guard`) landed 2026-10-07 in `6c7780815`, and it earns its own
+> crate because every other crate under `platform/` denies `unsafe_code` while a named
+> Win32 mutex is FFI by definition. It is now in both places, and every component's
+> own README is reachable from
+> [`docs/architecture/codebase-map.md`](./docs/architecture/codebase-map.md). The
+> module list (14) and the workspace count (41 packages: 18 crates, 14 modules,
+> 5 platform dirs, `foundation`, 3 apps) were re-derived this pass and are correct.
 
 ### modules/ (Business Modules)
 14 modules wired via the event bus in `platform-startup`:
