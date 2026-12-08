@@ -941,4 +941,4 @@ Alternatively, export manually from the admin UI (`/_/` → **Settings** → **E
 
 > 💡 **Tip:** The Dockerfile healthcheck uses the standalone `/pb/healthcheck` Go binary (no curl dependency). It pings `/api/health` which returns `{"status":"ok"}` when PocketBase is healthy. The healthcheck was set up correctly in the Dockerfile.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor
