@@ -455,4 +455,4 @@ Notes:
 - [Docker Deployment Guide](../../operations/docker-deployment.md) — Full stack deployment
 - [Runbook](../../operations/runbook.md) — Incident response procedures
 
-> last audited 08-12-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor
