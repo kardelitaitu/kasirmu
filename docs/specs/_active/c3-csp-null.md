@@ -16,10 +16,21 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · A
 - **Closes:** audit finding C-3 (2026-07-12-desktop-app-audit)
 - **Audit source:** `docs/specs/_active/2026-07-12-desktop-app-audit.md` §2
 
+> **Closed-record note (2026-12-08, docs-auditor):** this card is CLOSED — its finding was fixed by
+> the commit named above and the fixed posture is re-verified at the live coordinates the Summary
+> and Baseline now name inline. It remains in `docs/specs/_active/` **deliberately**: `_active/` also
+> holds this repo's audit-closure specifications, and relocating a closed card would orphan the
+> cross-references its parent audit and its `c`-series siblings carry. The `_active/` lifecycle
+> description in `docs/specs/README.md` was corrected the same day to say so.
+
 ## Summary
 
-`apps/desktop-client/tauri.conf.json` and
-`apps/tablet-client/tauri.conf.json` set `security.csp = null`, which
+`apps/desktop-client/tauri.conf.json` **(path retired in the rebrand — superseded
+2026-12-08: the live file is `apps/desktop-tauri/tauri.conf.json`, whose strict
+allowlist begins at line 30, verified this pass)** and
+`apps/tablet-client/tauri.conf.json` **(path retired in the rebrand — superseded
+2026-12-08: the live file is `apps/mobile-tauri/tauri.conf.json`, same strict
+allowlist at line 21)** set `security.csp = null`, which
 disables the Tauri WebView's Content Security Policy. Any HTML/JS
 loaded from any origin can execute, which is an XSS → RCE vector
 under the Tauri IPC threat model. Replace the `null` value with a
@@ -29,10 +40,10 @@ needs (local assets, IPC, asset scheme).
 ## Baseline (pre-fix)
 
 ```json
-// apps/desktop-client/tauri.conf.json:23-25
+// apps/desktop-client/tauri.conf.json:23-25   [superseded 2026-12-08: path retired in the rebrand; live file apps/desktop-tauri/tauri.conf.json, strict allowlist at line 30]
 "security": { "csp": null }
 
-// apps/tablet-client/tauri.conf.json (same shape, separate file)
+// apps/tablet-client/tauri.conf.json (same shape, separate file)   [superseded 2026-12-08: path retired in the rebrand; live file apps/mobile-tauri/tauri.conf.json, strict allowlist at line 21]
 ```
 
 The Tauri WebView's default CSP is permissive when `null`; any
