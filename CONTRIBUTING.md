@@ -248,9 +248,14 @@ Flaky tests are detected with `scripts/report-flaky.sh` (runs the suite N
 schedule for you.** It used to be the nightly `flaky-detect` job, which lived in
 `nightly.yml`; `23c963303` renamed that whole workflow to
 `.github/workflows/attic/nightly.yml.bak` on 2026-09-02 and GitHub never executes a
-`.bak` file, so no scheduled workflow exists at all — `dev-ci.yml` triggers on
-`pull_request` targeting `main` plus `workflow_dispatch`, `release.yml` on `v*`
-tags, and neither declares a schedule. `scripts/gates.json` records the gate as
+`.bak` file, so no scheduled workflow exists that a contributor can wait on —
+`dev-ci.yml` triggers on `pull_request` targeting `main`, `push` to `main`, plus
+`workflow_dispatch`; `release.yml` on `v*` tags; `website.yml` and `android.yml`
+on `push` plus `workflow_dispatch`; and `docker-digest-drift.yml` on a weekly
+`schedule` (cron `0 5 * * 1`) plus `workflow_dispatch` — the only scheduled
+workflow in the tree, and it reports image digest drift rather than running tests.
+**None of them runs the test suite on a schedule, and none of them gates a commit
+window.** `scripts/gates.json` records the gate as
 `nightly-flaky-detect`, status `retired`, no `ci` block. Run it by hand:
 `bash scripts/report-flaky.sh --runs 5` (on the legacy Windows box, through Git's bash by
 full path: `& 'C:\Program Files\Git\bin\bash.exe' scripts/report-flaky.sh --runs 5`).
