@@ -190,7 +190,13 @@ test.describe('Tablet Shell Entry (index.mobile.html)', () => {
         }
         const cls = (h.className || '').toString().slice(0, 40);
         if ((r.right > vw + 1 || r.bottom > vh + 1 || r.left < -1 || r.top < -1) && !scrollable) off.push(cls);
-        if (r.width < 44 || r.height < 44) small.push(cls + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+        // Math.round on BOTH sides of the comparison: getBoundingClientRect can
+        // report 43.99997 for a 44px target (sub-pixel rendering), and the raw
+        // comparison fails it while the printed value reads "44" -- measured
+        // 2026-12-08: memo-banner-open 259x44 and memo-banner-close 44x44 were
+        // flagged by the raw float and pass once rounded. The same rule this
+        // file's login-screen check (above) already applies.
+        if (Math.round(r.width) < 44 || Math.round(r.height) < 44) small.push(cls + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
       });
       return { small, off };
     });
