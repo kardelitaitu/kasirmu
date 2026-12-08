@@ -32,6 +32,26 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 NC='\033[0m'
 
+# Whole-name membership in a '|'-separated list, WITHOUT a regex.
+#
+# This was `grep -qE "^(${allowed})$"`, which is GNU-only: the list always ends in a
+# trailing '|' when a shell passes no extra allowlist, and BSD grep rejects the empty
+# alternative outright -- `^(a|)$` -> "grep: empty (subexpression", rc 2, no match --
+# while GNU grep accepts it. Measured 2026-12-08 on the macOS dev host (AGENTS.md §5):
+# every allowlisted command fell through to VIOLATION, 77 phantom failures across
+# both shells, while CI on ubuntu/GNU grep stayed green. A rc-2 error inside an `if`
+# reads as "not covered", so the failure was silent in exactly the direction this
+# gate exists to police.
+#
+# tr + grep -qxF is the exact-line match the twin check one function below already
+# uses, so both halves of the rule now share one portable mechanism. The self-test
+# grades THIS helper (it calls classify(), which calls it), not a copy of the regex.
+name_in_list() {
+    local name="$1" list="$2"
+    [ -n "$name" ] && [ -n "$list" ] || return 1
+    printf '%s' "$list" | tr '|' '\n' | grep -qxF "$name"
+}
+
 # run_shell() is defined ABOVE the self-test block since 2026-11-06: the self-test grades
 # the REAL function, and before the move it could only grade a copy of the classifier while
 # the live body stayed untested (the sabotage sweep scored the real one SURVIVED).
@@ -86,7 +106,7 @@ run_shell() {
         fi
 
         # Check if it's in the allowlist
-        if printf '%s\n' "$fn_name" | grep -qE "^(${allowed})$"; then
+        if name_in_list "$fn_name" "$allowed"; then
             continue
         fi
 
@@ -105,7 +125,7 @@ self_test() {
         if [ -n "$scoped" ] && printf '%s\n' "$scoped" | grep -qxF "${fn_name}_scoped"; then
             echo twin; return
         fi
-        if printf '%s\n' "$fn_name" | grep -qE "^($allow)$"; then
+        if name_in_list "$fn_name" "$allow"; then
             echo allow; return
         fi
         echo violation
