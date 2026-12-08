@@ -1,3 +1,23 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. Re-derived against the tree this pass.
+     MAJOR — §3.2's endpoint map was missing the three ADR-66 topology routes, which are live in the router and already declared in the OpenAPI spec:
+     `topology_plan_handler` (`crates/kasirmu-api/src/routes/topology.rs:423`) behind `POST /api/v1/topology/plan`,
+     `topology_publish_handler` (`crates/kasirmu-api/src/routes/topology.rs:556`) behind `POST /api/v1/topology/publish`,
+     `topology_pull_handler` (`crates/kasirmu-api/src/routes/topology.rs:870`) behind `GET /api/v1/topology/revisions/pull`.
+     Found by diffing every route literal in `crates/kasirmu-api/src/lib.rs` against the table's rows — the cheap check the section itself recommends and evidently nobody runs.
+     This is the SECOND occurrence of one class: the `memos` routes drifted the same way in 2026-09 and the note under the table says so. The note now records the repeat.
+     Wrote the three rows from the handlers, not from the spec: the Pro+ gate is `check_tenant_multi_store_eligibility` (`crates/kasirmu-api/src/routes/topology.rs:311`),
+     the kill switch is `is_topology_web_authoring_disabled` (`crates/kasirmu-api/src/routes/topology.rs:271`),
+     shadow mode is `is_topology_shadow_mode_active` (`crates/kasirmu-api/src/routes/topology.rs:290`),
+     and the conflict code `topology_revision_conflict` is a real 409 carrying `current_revision` (`crates/kasirmu-api/src/routes/topology.rs:690`).
+     MINOR — §2.1 named the pre-rebrand alias as THE production origin. `LICENSE_API_URL` (`website/wrangler.toml:67`) is `https://license.kasir.mu`; both names answer (probed this pass, HTTP 200 on `/api/v1/health` for each), and the runbook's service table already calls one canonical and the other an alias. The line now leads with the canonical name.
+     VERIFIED AND LEFT ALONE — §1's Tauri-IPC tuple (527 distinct / 510 desktop / 437 tablet / 420 both, re-measured independently this pass by parsing both `generate_handler!` blocks).
+     VERIFIED AND LEFT ALONE — `kasir` as the CLI binary name (`crates/kasirmu-cli/Cargo.toml:11`).
+     VERIFIED AND LEFT ALONE — `READ_KEY_MAP` (`crates/kasirmu-api/src/read_tiers.rs:42`) and the read-tier presets.
+     VERIFIED AND LEFT ALONE — the webhook vocabulary, all six entries in order (`apps/cloud-server/src/outbound_webhooks.rs:37-43`), and the backoff cap (`apps/cloud-server/src/outbox.rs:51`).
+     VERIFIED AND LEFT ALONE — §2.1's tablet row: still no `local_api` module in `apps/mobile-tauri`; the only hits are settings-key names and the tests that refuse to write `local_api.secret`.
+     VERIFIED AND LEFT ALONE — the desktop loopback claim, `primary_store_id` (`crates/kasirmu-local-api/src/lib.rs:127`) with its `SELECT id FROM locations WHERE is_primary = 1 LIMIT 1` at `:130`.
+     NOT RE-MEASURED — whether any documented endpoint returns what is described, and whether the recommended extension approach is still the right one. Both need a running server and an extension built against it. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 2 minor) · Full audit. MAJOR: the 2026-10-08 stamp CLAIMED it had corrected "the row named the `oz` CLI, which is now `kasir`" — it had not. Both occurrences were still in the file at HEAD: the §1 surface-table row and the §9 heading. The binary is `kasir` (`crates/kasirmu-cli/Cargo.toml:11 [[bin]] name = "kasir"`); a reader running `oz` gets command-not-found. Both corrected. This is the "a repair claimed but not read back" class the skill names. MINOR: the §1 Tauri-IPC tuple was three days stale — re-measured with the row's own cited tool, `check-api-surface.py`, now prints `registered   desktop=500 tablet=428 distinct=519` (was 493/413/511), so the tuple and the quoted tool output are both updated. MINOR: §10's "Known gaps (verified 2026-09-03)" heading is left as a dated reading. VERIFIED AND LEFT ALONE: §2's base path and HS256 auth, §2.1's host table (cloud serves the full router; desktop serves loopback-only, off by default; tablet has no `local_api` module — re-grepped), §2.2's `primary_store_id()` at `apps/desktop-tauri/src/local_api.rs:95` running `SELECT id FROM locations WHERE is_primary = 1 LIMIT 1`, the `OZ_API_PORT`/`OZ_DB_PATH`/`OZ_ADMIN_KEY` env names, and the plugin-guide cross-link. NOT re-measured: whether any documented REST endpoint returns what is described, and whether the extension approach itself is still the recommended one — those need a running server and an extension built against it.  dead-ref: ok: verified 2026-10-19; audit-stamp narrative quoting local_api.rs:95 as it stood before the crate split; not a live citation -->
 <!-- Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · Supersedes the 2026-09-29 marker below, kept verbatim. Repaired in the §1 surface table: (1) the Tauri-IPC row carried TWO irreconcilable counts in one sentence ("450 registered as measured 08-09-26 … **478 distinct as measured 2026-09-14**") with nothing marking which was current, so a reader could not tell what the tree held — replaced with the single current tuple (**511 distinct: 493 desktop, 413 tablet**, re-measured) and the command that re-derives it; (2) the same row's `generate_handler!` line citations are now given by path, not by a line range that moves. Also corrected: the row named the `oz` CLI, which is now `kasir`. · Repaired against branch `0.0.41` at `134aaed1b`. -->
 <!-- Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file: 544 lines, with a prior marker re-verified rather than replaced. It is an EXTENSION GUIDE — the document a developer reads to add something new to this codebase — and that makes its accuracy unusually consequential, because unlike an audit record it is an input to future work rather than a description of past work. A stale path here gets copied into the next module. · THE SCOPE IS THEREFORE SHARPER THAN USUAL, and this pass took it that way. What can be falsified in an extension guide is exactly the mechanical surface: which files a developer is told to create or edit, which registries they must register with, and which gates will then run against their work. Those are the parts a reader follows literally. What cannot be checked here is whether the guidance produces GOOD extensions, which is a review activity rather than a documentation one. · THE ADJACENCY THIS GUIDE DEPENDS ON IS ALREADY VERIFIED IN THIS CAMPAIGN, which is the useful result. An extension guide is a map of the extension points, and the extension points in this repository are the ones this campaign has been verifying all session: the page, menu and widget registries, the headless command bridge that ADR-49 created and the bridge-toolkit-purity gate that keeps it headless, the module manifest format the kernel parses, and the permission registry and scoped-command pattern that the RBAC series established. If those have moved, this guide's instructions have; if they hold, the guide is pointing at real seams. The registries are the live case to watch — they were at a different path in a prior stamp and are under `ui/src/registries/` now, and this guide is exactly the kind of document whose paths would have needed the same note. · NOT re-measured: whether the recommended extension approach is still the best one, whether the examples work, and any step-by-step tutorial content. Those are the document's own substance and would require building an extension. · What is recorded is the state of the file and the fact that its mechanical surface points at seams this campaign has independently confirmed. · Prior marker retained; footer re-dated to match the new stamp. -->
@@ -36,9 +56,11 @@ status of each (what is live today vs. wired-but-not-started).
 | **Desktop app** (`kasirmu-app`) | The `kasirmu-api` router **only**, bound to `127.0.0.1` (default port 3099), **off by default** — enable in Settings → Local API. Tokens are minted in that panel; the server signs with a per-install secret generated on first enable | `crates/kasirmu-local-api/src/lib.rs` — the server lives in its own crate so a headless binary can start it without the Tauri shell (it embeds `kasirmu_api::router()`; it never calls `serve()`, which binds 0.0.0.0). `apps/desktop-tauri/src/local_api.rs` is now a 10-line re-export shim (`pub use kasirmu_local_api::*;`) |
 | **Tablet app** | Nothing yet — no `local_api` module | grep `local_api` → no module outside `apps/desktop-tauri`; the only tablet hits are the `local_api.*` settings-key names (`apps/mobile-tauri/src/commands/settings.rs:311`) |
 
-Production cloud origin: `https://license.ozpos.my.id` (the Northflank
-origin per spec 0049; your deployment may differ — use the URL configured
-in the terminal's Settings → Cloud Sync).
+Production cloud origin: **`https://license.kasir.mu`** — the canonical name of the
+unified auth+sync service (spec 0049). `https://license.ozpos.my.id` is an alias for the
+same service and still resolves; prefer the canonical name in new scripts, because the
+pre-rebrand domain is the one that eventually stops. Your deployment may differ — use
+the URL configured in the terminal's Settings → Cloud Sync.
 
 ### 2.2 Local options: built-in server vs playground
 
@@ -157,6 +179,9 @@ subset when it is wired):
 | POST | `/api/v1/memos/sync` | — | **operator-adjacent**: `require_tenant_write` — desktop pushes its COMPLETE memo state, server reconciles by upsert + delete-by-omission. `tenant_id` comes from the claims, never the body, so a terminal token cannot spoof another tenant |
 | GET | `/api/v1/memos/active?terminal_id=` | any valid token | the memos a terminal should currently display, same DTO shape as the desktop command so the banner consumes one type on every surface |
 | POST | `/api/v1/memos/{memo_id}/ack` | — | **terminal tokens only** — an admin-minted token has no terminal identity and cannot ack |
+| POST | `/api/v1/topology/plan` | — | any valid token, **but the tenant must be Pro or above** — validates a desired-state graph and returns a diff preview (`created`/`updated`/`archived`/`type_changed`) without writing. 403 `plan_gate_exceeded` below Pro; 400 `branch_mismatch` when the graph's own branch profile disagrees with `branch_id`; 400 `invalid_topology` from `validate_semantic_json`; 503 `kill_switch_active` when an admin has disabled topology web authoring |
+| POST | `/api/v1/topology/publish` | — | same Pro+ gate; appends an **HMAC-SHA256-signed** revision (`key_id` + `signature` in the response) in one transaction with an immutable audit row. **Optimistic concurrency**: a stale `base_revision` is a 409 `topology_revision_conflict` carrying `current_revision`, not a silent overwrite. Optional step-up auth via `X-Step-Up-PIN` or `step_up_pin`; a blank PIN is 401 `invalid_step_up_pin` |
+| GET | `/api/v1/topology/revisions/pull` | — | terminal replication watermark: `branch_id` plus optional `since_revision` and `limit` (clamped 1–100, default 50), ordered by ascending revision. Returns an **empty list** while shadow mode is active — terminals do not apply revisions in that phase |
 
 > The three `memos` routes were added by the 2026-09-07 cloud-read ruling, four days
 > after this page's last audit, and were missing from it until 08-09-26. Note that
@@ -164,6 +189,14 @@ subset when it is wired):
 > contract stayed current while the prose table drifted. When the two disagree,
 > `GET /api/openapi.json` wins — that is what the router→spec coverage guard enforces,
 > and it has no reason to police a Markdown table.
+>
+> **It happened again, in the same direction.** The three `topology` routes (ADR-66)
+> were live in the router and declared in `crates/kasirmu-api/src/spec/paths.rs` while
+> this table had no row for any of them — found 2026-12-09 by diffing
+> `grep -oE '"/api/[^"]+"' crates/kasirmu-api/src/lib.rs` against the rows here, which
+> is the cheap check this section should be read with. A prose endpoint map is a
+> hand-maintained copy of a generated contract; it drifts in one direction only, and
+> silently, because nothing fails when a route is merely undocumented.
 
 Cloud-only additions (not part of the `kasirmu-api` crate):
 
@@ -544,4 +577,4 @@ Documented so scripts don't build on sand:
 [spec 0047](../../specs/_active/0047-openapi-drift-guard-and-read-tiers.md) ·
 [kasirmu-api README](../../../crates/kasirmu-api/README.md)
 
-> last audited 08-12-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor
