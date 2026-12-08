@@ -50,7 +50,7 @@ Per-release notes not authored for 0.0.42 — this section has no release-note b
 
 ## [0.0.41] — 2026-10-02
 
-Per-release notes not authored for 0.0.41 — same reason as 0.0.42; the pointer (which still carried the pre-rebase path) was dropped 2026-12-08 (docs-auditor). Re-derive with `ls docs/records/releases/`.
+Per-release notes not authored for 0.0.41 — same reason as the section above; the pointer (which still carried the pre-rebase path) was dropped 2026-12-08 (docs-auditor). Re-derive the set with `ls docs/records/releases/`.
 
 ---
 
