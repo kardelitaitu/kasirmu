@@ -80,7 +80,7 @@ cargo tauri android build --apk --target aarch64
 5. Create a **Production Release**:
    - Go to **Release** → **Production** → **Create New Release**.
    - Upload `kasirmu-mobile.aab` (the bundler's AAB name; `oz-pos-tablet.aab` was the pre-rebrand name).
-   - Add Release Notes: *"Version 0.0.41 - Multi-store topology, KDS, Kiosk, and offline SQLite sync."*
+   - Add Release Notes: *"Version <version> - Multi-store topology, KDS, Kiosk, and offline SQLite sync."* (`<version>` is the release lock, `0.0.42` at `apps/desktop-tauri/tauri.conf.json:4` — this example carried `0.0.41` until 2026-12-08.)
 6. Click **Review and Roll Out to Production**. Review typically takes **1 to 3 days**.
 
 ---

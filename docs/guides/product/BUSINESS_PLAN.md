@@ -64,7 +64,8 @@ graph TD
 | **1-Way & 2-Way Arrow Connections** | ✓ (Basic Store->WS link) | ✓ (Basic Store->WS link) | ✓ (Full Directional Arrow Wires) | ✓ (Full Arrow Wires) | ✓ (Full Arrow Wires + Zone Bounds) |
 | **Multi-Warehouse Fallback Wires** | 🔒 Disabled | 🔒 Disabled | **✓ Enabled (Priority 1, 2)** | **✓ Enabled (Priority 1, 2, 3)** | **✓ Enabled (Priority 1, 2, 3+)** |
 | **Workspace types: `restaurant-pos` / `store-pos` / `admin`** | ✓ | ✓ | ✓ | ✓ | ✓ |
-| **Workspace types: `inventory` / `warehouse`** | ✗ | ✓ | ✓ | ✓ | ✓ |
+| **Workspace type: `inventory`** | ✗ | ✓ | ✓ | ✓ | ✓ |
+| **Workspace type: `warehouse` ‡** | ✗ | ✗ | ✗ | ✓ | ✓ |
 | **Workspace type: `kds`** | ✗ | ✗ (via Restaurant Starter bundle) | ✓ | ✓ | ✓ |
 | **Live Order Simulation Debugger** | 🔒 Disabled | 🔒 Disabled | **✓ Enabled** | **✓ Enabled** | **✓ Enabled** |
 | **Payments & Gateways** | | | | | |
