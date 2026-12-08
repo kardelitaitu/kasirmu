@@ -1,7 +1,7 @@
 # Where the local matrix actually spends its time
 
 Measured 2026-10-23 on branch `0.0.41`, AMD Ryzen 9 7950X, steps 1-36 of `scripts/check.sh`
-(the run stops at step 37 because this machine has no PostgreSQL — see
+(the run stops at the first PostgreSQL-gated step, `test workspace`, because this machine has no PostgreSQL — see
 [agent-gates.md](agent-gates.md)).
 
 ```
@@ -61,7 +61,7 @@ already proved the pattern works on this corpus.
 
 ## Why this file exists
 
-`check.sh` has grown from 134 steps (round 45) to 141 today, and five of the last five
+`check.sh` has grown from 134 steps (round 45) to 230 today, and five of the last five
 commits touching it ADDED a step. "The matrix is too big" became a recurring note in the
 round agenda with no number behind it.
 
@@ -123,8 +123,9 @@ writes an intentionally BROKEN script (unterminated quote) and leaves it on disk
 
 Two consequences, and only one needs concurrency to bite:
 
-1. `check.sh` runs the plain checker and its self-test as ADJACENT STEPS (87/88, and the same
-   pair shape recurs at 216/221, 228/229, 470/471, 646/647, 872/873, 875/876, 886/887). A
+1. `check.sh` runs the plain checker and its self-test as ADJACENT STEPS (the
+   `verify-shell-syntax.py` pair sits at `check.sh:1201-1202`, `:1209-1210` for the PowerShell
+   variant; re-derive the pair rather than trusting a hand-copied line number). A
    concurrent rewrite would schedule them together, and the plain run could read the
    half-written file and report a PARSE ERROR on a clean tree. **Ten deliberate trials did not
    reproduce this**, so it is recorded as LATENT, not demonstrated.
@@ -142,3 +143,5 @@ The measured ceiling on the static half stays **~155 s** (194 s of independent s
 best 5x). Eight-way is not achievable because two jobs dominate, and the realistic figure is
 closer to 1.9-2.5x on that slice -- **call it 60-100 s, not 155 s.** The earlier estimate assumed
 uniform sizes, which this measurement disproves.
+
+> last audited 08-12-26 by docs-auditor

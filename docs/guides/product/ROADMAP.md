@@ -159,7 +159,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 - [x] Feature-gated sidebar navigation — categories route hidden behind `categories-enabled` flag
 
 ### Database
-- [x] `migrations/001_sales.sql` + `002_products.sql` + `003_barcode.sql` + `004_sale_status.sql`
+- [x] Date-prefixed SQL migrations under `crates/kasirmu-core/migrations/` (84 files today, from `20260813_init.sql`) — the four sequentially-numbered names this line used to list (`001_sales.sql` … `004_sale_status.sql`) do not exist
 - [x] `kasirmu-core` migration runner (embedded via `include_str!`, run on startup)
 - [x] Domain-to-schema mapping: `Product`, `Category`, `Inventory`, `Sale`, `SaleLine`, `Settings`
 - [x] `Cart` (in-memory) → `Sale` (persisted) pipeline with `Sale::from_cart()`
@@ -470,7 +470,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
   - Phase 6: All 15 delegated Store methods marked `#[deprecated]`; tests annotated `#[allow(deprecated)]`
 
 ### Mobile Builds
-- [x] Android tablet build (Tauri mobile → APK, signed) — CI **no longer** builds it: `android.yml` and `ios.yml` are retired `.bak`, and `release.yml` covers desktop only. The build path exists (`cargo tauri android build`); the automation does not.; physical-device testing still needs infra
+- [x] Android tablet build (Tauri mobile → APK, signed) — CI builds it: `.github/workflows/android.yml` is live (restored 2026-09-22) and produces the APK. iOS remains unavailable — `ios.yml` is retired to `.github/workflows/attic/`, and there is no `gen/apple/` scaffold. Physical-device testing still needs infra
 - [ ] iPad build (Tauri mobile → `.ipa`, TestFlight distribution)
 - [x] Touch-optimised UI layout for tablet screen sizes (tablet shell + responsive breakpoints + touch targets)
 - [x] `ops/packaging/mobile/README.md` — Tauri v2 mobile build guide for Android & iOS
@@ -583,7 +583,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 - [x] Stable plugin API for third-party HAL drivers (v1.0 API versioning, deprecation policy, runtime feature detection)
 - [x] Plugin manifest format (`plugin.toml` — Permission enum with 8 variants, enforced at load time)
 - [x] Plugin sandbox: Lua-based, no unsafe Rust from plugins (14 dangerous globals nil, instruction limit 100k, safe env)
-- [x] Plugin discovery and hot-reload (notify-based file watcher in desktop-tauri, auto-reload on .lua changes)
+- [x] Plugin discovery with a notify-based watcher in desktop-tauri — discovery only: a change is **refused, not hot-reloaded** (`apps/desktop-tauri/src/state.rs:127`, `:822`)
 - [x] Developer docs: `docs/guides/developer/plugin-guide.md` + CONTRIBUTING.md + `docs/guides/developer/QUICKSTART.md` + HAL example driver (both moved out of `docs/` root into `docs/guides/`)
 
 ### Developer Experience
@@ -846,5 +846,5 @@ On-Features can be activated at any phase once the core infrastructure is in pla
 
 *Last updated: 2026-08-31 (re-audited by docs-auditor).* (Phases 1–3 ✓. Phase 4 ~96% — R2 currency module extraction complete; Android APK CI exists but physical device testing needs infra. Phase 5 ~95% — scheduled report delivery shipped in 0.0.22; Thai locale removed (not a target market); custom report builder + cloud warehouse export remain. Phase 6 ~98% — all features implemented and verified; voice-controlled checkout research deferred.)
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
 

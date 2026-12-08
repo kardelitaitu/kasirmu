@@ -8,7 +8,7 @@
 
 ## Prerequisites
 
-- Java JDK 17+ (`keytool` must be on `PATH`)
+- Java JDK 21+ (`keytool` must be on `PATH`) — CI pins temurin 21 (`.github/workflows/android.yml:71-80`)
 - OpenSSL (for base64 encoding)
 - GitHub Admin access to the repository (to set secrets)
 
@@ -150,4 +150,4 @@ When the keystore expires (or is compromised):
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

@@ -109,17 +109,17 @@ screen lists exactly what the user loses, with a one-click upgrade path.
 #### Free Tier (Free Forever)
 *   **Pricing:** **Rp 0** — free forever (no license key needed; begins at first launch)
 *   **Target Market:** Warung / kios, solo retailers evaluating kasir.mu
-*   **Core Offerings:** 1 store / 1 register / 1 warehouse / 1 staff, 3-month sales history, offline-first SQLite engine, local HAL peripherals (scanner, printer, drawer), community forum support. QRIS, cloud sync, and the Daily Sales Dashboard are locked with blurred upgrade teasers.
+*   **Core Offerings:** 1 store / 1 register / **0 warehouses** / 1 staff, 3-month sales history, offline-first SQLite engine, local HAL peripherals (scanner, printer, drawer), community forum support. QRIS, cloud sync, and the Daily Sales Dashboard are locked with blurred upgrade teasers.
 
 #### Plus Tier (Entry Paid — Daily Sales Dashboard)
 *   **Pricing:** **$4.99/mo · $49.99/yr** (IDR **Rp 49.000/mo · Rp 500.000/yr**; yearly = 2 months free)
 *   **Target Market:** Single-store shops ready to grow from manual to smart operations
-*   **Core Offerings:** 1 store / 2 registers / 2 warehouses / 5 staff, 1-year sales history, **Daily Sales Dashboard (Laporan Harian)** — the hero feature, Midtrans QRIS payments, PostgreSQL cloud sync, and next-business-day email/chat support. Product bundles included.
+*   **Core Offerings:** 1 store / 2 registers / **0 warehouses** / 5 staff, 1-year sales history, **Daily Sales Dashboard (Laporan Harian)** — the hero feature, Midtrans QRIS payments, PostgreSQL cloud sync, and next-business-day email/chat support. Product bundles included.
 
 #### Pro Tier ⭐ (Most Popular)
 *   **Pricing:** **$9.99/mo · $99.99/yr** (IDR **Rp 99.000/mo · Rp 1.000.000/yr**; yearly = 2 months free; A/B-tested monthly variant at $7.99 / Rp 79.000)
 *   **Target Market:** Cafes, toko, growing businesses ready for full analytics, KDS, and multi-terminal setups
-*   **Core Offerings:** 2 stores / 5 registers per store / 3 warehouses / 20 staff, 5-year sales history, **reports & analytics**, **Kitchen Display (2 per store)**, Stripe cards + QRIS, multi-store dashboard, multi-warehouse routing, 8h support SLA.
+*   **Core Offerings:** 2 stores / 5 registers per store / **0 warehouses** / 20 staff, 5-year sales history, **reports & analytics**, **Kitchen Display (2 per store)**, Stripe cards + QRIS, multi-store dashboard, multi-warehouse routing, 8h support SLA.
 
 #### Premium Tier (Loyalty & Automation)
 *   **Pricing:** **$39.99/mo · $399.99/yr** (IDR **Rp 399.000/mo · Rp 3.999.000/yr**; yearly = 2 months free)
@@ -152,7 +152,7 @@ Indonesia hosts over **64 million Micro, Small, and Medium Enterprises (MSMEs / 
 | **Pawoon** | SaaS (IDR 2.5jt - 4jt / yr) | Medium (Offline mode with sync limit) | Limited (Preset API partners only) | Medium (Recommended tablet bundles) | Partner-channel payment MDR | Standard tax/discount templates | Small/mid F&B, retail |
 | **Olsera** | SaaS (IDR 1.8jt - 3.5jt / yr) | Medium (Basic offline checkout) | Limited (Basic webhook access) | Low (Multi-platform app support) | Partner-channel payment MDR | Standard promo rule templates | Boutique retail, cafes |
 | **ESB POS** | SaaS (IDR 6jt - 15jt+ / yr) | Good (Requires local hub server install) | Custom (Paid enterprise integrations) | High (Requires enterprise hardware) | Negotiated enterprise MDR | Complex templates (ERP-coupled) | Large F&B chains, fine dining |
-| **kasir.mu** | **Five-Tier SaaS (Free / Plus / Pro / Premium / Enterprise)** | **Excellent (Offline-first SQLite engine)** | **Unlimited (Open source core + Lua scripting)** | **None (Runs on legacy Windows/Android/iOS)** | **0% app fees (Direct Midtrans/Stripe)** | **Dynamic programmable Lua VM engine** | Micro to Enterprise retail/F&B |
+| **kasir.mu** | **Five-Tier SaaS (Free / Plus / Pro / Premium / Enterprise)** | **Excellent (Offline-first SQLite engine)** | **Unlimited (Open source core + Lua scripting)** | **None (Runs on legacy Windows/Android; no iOS build)** | **0% app fees (Direct Midtrans/Stripe)** | **Dynamic programmable Lua VM engine** | Micro to Enterprise retail/F&B |
 
 ### 3.3 Ultra-Lightweight Footprint & Legacy Hardware Support (CAPEX Reduction)
 

@@ -171,7 +171,7 @@ Reports land in `coverage/{rust,ui}/index.html`.
 > ⚠️ **There is no CI coverage job.** This sentence previously said the CI `coverage` job
 > uploads these artifacts. It does not: a `coverage:` job exists in exactly one workflow file,
 > `.github/workflows/attic/ci.yml.bak`, which `23c96330` retired on 09-02 (later moved into `attic/`) and never restored, and the
-> the live workflows (`dev-ci.yml`, `release.yml`, `android.yml`, `website.yml` — `ls .github/workflows/*.yml`) contain no such job. Nothing uploads coverage
+> the live workflows (`dev-ci.yml`, `release.yml`, `android.yml`, `docker-digest-drift.yml`, `website.yml` — `ls .github/workflows/*.yml`) contain no such job. Nothing uploads coverage
 > today, which is consistent with the line above calling coverage optional and "not part of the
 > PR gate" — the gate sentence was right and the CI sentence was not.
 >

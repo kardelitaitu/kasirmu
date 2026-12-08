@@ -524,11 +524,11 @@ For on-call engineers: a one-page quick reference is maintained at `docs/securit
 ---
 
 > **This document is maintained by the Security Team.**
-> Questions or suggestions → `security@ozpos.my.id`
+> Questions or suggestions → `security@kasir.mu`
 
 ---
 
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

@@ -615,13 +615,13 @@ All 6 restructuring phases have been completed.
   - Protected (JWT): `GET/POST /api/v1/products`, `GET /api/v1/products/{sku}`, `PATCH /api/v1/products/{sku}/stock`, `GET /api/v1/categories`,
     plus terminals, settings, tax-rates, exchange-rates (+ `/latest`, `/latest/{from}/{to}`, `/{id}`), `/tenants/me/plan`, users,
     memos (`sync`/`active`/`{memo_id}/ack`), sales (+ `/{id}`, `/{id}/status`), and images (+ `:pack`, `:missing`, `/{hash16}`).
-- **Tests**: integration/unit tests live in-crate (398 `#[test]`/`#[tokio::test]` attributes across 21 `*_tests.rs` files, re-derived 2026-12-08 with `git grep -c -E '#\[(tokio::)?test\]' -- crates/kasirmu-api`; the crate has no top-level `tests/` directory, so that count covers every test in it).
+- **Tests**: integration/unit tests live in-crate (388 `#[test]`/`#[tokio::test]` attributes across 21 `*_tests.rs` files, re-derived 2026-12-08 with `git grep -c -E '#\[(tokio::)?test\]' -- crates/kasirmu-api`; the crate has no top-level `tests/` directory, so that count covers every test in it).
 
 ### kasirmu-cli
 - **Responsibilities**: Command-line administration tool (`kasir` binary, `[[bin]] name` in `crates/kasirmu-cli/Cargo.toml:11`).
 - **Subcommands** (via clap, `crates/kasirmu-cli/src/cli.rs:40`): `migrate`, `init-db`, `product`, `category`, <!-- dead-ref: ok: cites the Command enum at :40; the prose token on that line resolves earlier (verified 2026-10-19) -->
   `inventory`, `sale`, `customer`, `user`, `backup`, `restore`, `export`, `import`, `seed-demo`,
-  `credential-deltas`, `stock-variance`, `rekey` — read live from the `Command` enum, not from this page
+  `export-csv`, `credential-deltas`, `stock-variance`, `rekey` — read live from the `Command` enum, not from this page
   (this line listed three and called two of them stubs long after they were implemented).
 - Uses `anyhow` for error propagation.
 
@@ -705,7 +705,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
 
 ## Extensibility
 - New device drivers can be added under `crates/kasirmu-hal/src/drivers/` by implementing the relevant trait.
-- Additional business logic can be scripted in Lua files placed in a `plugins/` directory (Phase 3).
+- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`apps/desktop-tauri/src/state.rs:435`).
 - Payment gateway integrations can be introduced as separate crates linked to `kasirmu-core`.
 - New REST endpoints go in `crates/kasirmu-api/src/routes/` and are registered in `lib.rs`.
 - See [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed execution roadmaps covering dynamic module lifecycle hot-reloading (`platform/kernel`), LAN peer-to-peer KDS sync, and Docker containerized cloud server deployments (`apps/cloud-server`).

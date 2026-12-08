@@ -8,11 +8,11 @@
 > `apps/mobile-tauri/gen/` contains only `android/` (50 tracked files) and `schemas/`.
 > There is no `apple/` directory, committed or on disk. `.gitignore` states the policy
 > explicitly — *"the generated scaffold under `apps/*/gen/` is COMMITTED so CI and
-> contributors don't need the Tauri CLI installed to build"* (`.gitignore:183-184`) — and Android follows that
+> contributors don't need the Tauri CLI installed to build"* (`.gitignore:200-205`) — and Android follows that
 > policy while iOS has never been generated. So **every `gen/apple/...` path below
 > describes output of `cargo tauri ios init`, which must be run on a macOS host first.**
-> The project filename is also not stable: this guide says `oz-pos-tablet.xcodeproj`
-> while its sibling `ios-install-test.md` says `kasir.mu.xcodeproj`, and neither can be
+> The project filename is also not stable: this guide says `kasir.mu.xcodeproj`
+> while its sibling `ios-install-test.md` says `oz-pos-tablet.xcodeproj`, and neither can be
 > verified until the scaffold exists. Prefer discovery over a hardcoded name:
 > `find apps/mobile-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj"`.
 
@@ -177,15 +177,12 @@ find gen/apple -name "*.ipa" 2>/dev/null
 
 ### CI build
 
-Push a tag to trigger the `iOS Build` workflow:
-
-```bash
-git tag v0.0.17
-git push origin v0.0.17
-```
-
-Or trigger manually:
-1. GitHub → Actions → **iOS Build** → **Run workflow**
+**There is no iOS CI to trigger.** The repository has five live workflows — `android.yml`,
+`dev-ci.yml`, `docker-digest-drift.yml`, `release.yml`, `website.yml` — and none of them builds
+iOS. `ios.yml` was retired to `.github/workflows/attic/ios.yml.bak`, and `release.yml:24`
+states *"Mobile (android.yml.bak / ios.yml.bak). Never part of this file."* The six iOS secrets
+documented in §3 are therefore provisioned for a future workflow and consumed by no live one.
+Build locally with `cargo tauri ios build` (§4) until an iOS workflow is restored.
 
 ## 6. TestFlight Distribution
 
@@ -257,4 +254,4 @@ find apps/mobile-tauri/target -name "*.ipa" 2>/dev/null
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

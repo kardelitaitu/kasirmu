@@ -3,7 +3,7 @@
 Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file, with no prior stamp, footer or marker. It is the operational companion to the root agent guide, and its subtitle is the design statement: TEETH, NOT HISTORY. That distinction is the whole reason the file exists, and it is the sharpest framing this campaign has read on documentation in this repository. · THE ROOT GUIDE STATES THE RULES; THIS FILE STATES WHAT ENFORCES THEM. A reader who has internalised the rule that seven gates run before a commit learns nothing new here, but a reader who wants to know whether the seventh gate can be bypassed learns everything. That is a different question, and answering it is the difference between a policy and a control. The seven steps it enumerates match the list in the root guide exactly — duplication that is a liability when the two drift and an asset when they are checked against each other, which this campaign has done every round. · THE CSS BLIND SPOT IS THE PART MOST WORTH A READER'S ATTENTION, because it is a gate everyone assumes covers something it does not. A stylesheet change passes the lint step, because the lint step runs a tool that does not read stylesheets. The handbook says so plainly, and the companion page audited two rounds ago exists to give the replacement: named walker suites that grade what the linter cannot see, each with its own caveats. A handbook that documents a hole in its own enforcement is worth more than one implying completeness, because the hole is what a reader would otherwise get wrong. · IT REFERS THE READER OUTWARD for the rules themselves rather than restating them, which is the correct division of labour between a root document and an operational one and is one more reason the two stay in sync. · NOT re-measured: whether each gate currently passes, or the CI backstops it names. Running the gates is the original work, and the stamp claims only that the file describes enforcement that exists — the pre-commit hook and the CI workflows are both present, and the hook's own comments corroborate at least one step's history. · No stamp existed; this is the first. -->
 # Agent Ops Handbook
 
-> Teeth, not history: the 7 pre-commit steps, their CI backstops, and the CSS blind spot.
+> Teeth, not history: the 8 pre-commit steps, their CI backstops, and the CSS blind spot.
 > For the statement of the rules themselves, read root `AGENTS.md`.
 
 ## Which section to read when a gate surprises you
@@ -88,7 +88,7 @@ hides a real one. Both failure modes were live in the same ten minutes.
 7. **FTL orphan lint** — `scripts/verify-ftl-orphans.py --staged-only` when a `.ftl` file is staged: a key you add must be referenced, a reference you delete must not strand a key. CI stand-in only: `--self-test` blocking plus `--census` informational in `dev-ci.yml#i18n`.
 
 Setup (opt-in per clone, not versioned): `git config core.hooksPath .githooks`.
-Removed 2026-09-13: the `cargo fmt --all` pre-commit step (reformatted other agents' in-flight files). Format is check-only now: `cargo fmt --all -- --check` in pre-push, `dev-ci.yml#cargo-check`, `scripts/check.sh`, `scripts/release.sh`.
+Removed 2026-09-13: the `cargo fmt --all` pre-commit step (reformatted other agents' in-flight files). Format is check-only now: `cargo fmt --all -- --check` in pre-push, `dev-ci.yml#rust-fmt`, `scripts/check.sh`, `scripts/release.sh`.
 8. **Rust format (staged)** — `rustfmt --check --edition 2024` over `git diff --cached
 --name-only --diff-filter=ACM -- '*.rs'`. Check-only (never `-w`), so it cannot rewrite
 another agent's in-flight file, and scoped to the files the committer owns, so drift stops
@@ -97,7 +97,7 @@ the install hint; CI keeps the workspace-wide check as the backstop. Per-step: s
 a commit that stages one crate. (Added 2026-10-09 — the eighth step; it never auto-formats,
 which is why the workspace-wide `cargo fmt` check became advisory at the same time.)
 
-Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --all -- --check` is now ADVISORY — it reports drift but no longer fails the push. The pre-push verdict is diff-scoped: `rustfmt --check --edition 2024 <the push's own .rs files>` (chunked, 25 per task), with the file list handed over by the hook as `--rust-files`. Rationale: the workspace check was red at HEAD almost every day from other lanes' hunks (8 hunks / 6 files on 2026-10-08), which failed every Rust-touching push for drift it did not introduce. `dev-ci.yml#cargo-check`, `scripts/check.sh` and `scripts/release.sh` keep the workspace-wide check as-is.
+Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --all -- --check` is now ADVISORY — it reports drift but no longer fails the push. The pre-push verdict is diff-scoped: `rustfmt --check --edition 2024 <the push's own .rs files>` (chunked, 25 per task), with the file list handed over by the hook as `--rust-files`. Rationale: the workspace check was red at HEAD almost every day from other lanes' hunks (8 hunks / 6 files on 2026-10-08), which failed every Rust-touching push for drift it did not introduce. `dev-ci.yml#rust-fmt`, `scripts/check.sh` and `scripts/release.sh` keep the workspace-wide check as-is.
 
 ## What CI actually runs
 
@@ -114,7 +114,7 @@ Five live workflows — re-derive with `ls .github/workflows/*.yml`, never quote
 Everything else lives in `.github/workflows/attic/` as inert `.bak`. A push to `main` runs CI, deploys the backend (`northflank-deploy`) and deploys the site; a push to a non-`main` branch runs nothing.
 `dev-ci.yml` jobs (18): `changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `rust-doc`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `release-bridge-test` (push-only, desktop bridge tests in release profile), `ui-test`, `i18n`, `ci-docs-drift`, `static-gates`, `go-gate`, `ipc-parity`, `release-readiness`, `northflank-deploy`.
 `northflank-deploy` needs 13 of them (`changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `ui-test`, `i18n`, `static-gates`, `go-gate`, `ipc-parity`), so it excludes `ci-docs-drift`, `release-readiness` and the push-only `release-bridge-test`. `release.yml` defines three of them, `android.yml` and `website.yml` one each — the four files together are the live set that `scripts/verify-agents-mirrors.py` polices, so re-derive any total there rather than restating one here.
-`rust-fmt` is `cargo fmt --all -- --check` on its own (~20s, no apt layer and no cargo cache); `cargo-check` is `cargo check --workspace --all-targets --all-features`. **Clippy runs in CI** as `cargo-clippy`, path-gated on Rust changes and running `cargo clippy --workspace --all-targets -- -D warnings`; `scripts/check.sh` and `scripts/release.sh` still cover the `--all-features` lane CI does not. This section said two workflows were live and that clippy was local-only until 2026-09-29 — both were true when written, and stopped being true on 2026-09-22, 2026-09-24 and 2026-09-25.
+`rust-fmt` is `cargo fmt --all -- --check` on its own (~20s, no apt layer and no cargo cache); `cargo-check` is `cargo check --workspace --all-targets --all-features`. **Clippy runs in CI** as `cargo-clippy`, path-gated on Rust changes and running `cargo clippy --workspace --all-targets -- -D warnings`; `scripts/release.sh` still covers the `--all-features` lane CI does not — `scripts/check.sh` runs the CI-identical `--workspace --all-targets` command with no `--all-features`. This section said two workflows were live and that clippy was local-only until 2026-09-29 — both were true when written, and stopped being true on 2026-09-22, 2026-09-24 and 2026-09-25.
 `scripts/verify-agents-mirrors.py` polices mirror claims about gate counts, step names, commit types, version, per-workflow triggers, stated job totals, and the live workflow a "mirrors <workflow>" claim names — but never opens a job's `run:` lines. **Stated job totals are graded only in the four carriers listed in the script's `JOB_PROSE_FILES`** (`docs/operations/agent-lanes.md`, `.agents/skills/pr-repair/SKILL.md`, `.agents/skills/tdd/SKILL.md`, `docs/operations/ci-pipeline.md`) — a job total written anywhere else, **including this page**, is ungraded prose that can go stale silently. This sentence claimed the checker polices job totals without that qualifier until 2026-10-11, which told a reader a machine enforces what nothing does. Canonical CI reference: `docs/operations/ci-pipeline.md`.
 
 ## CSS has no linter — verify stylesheets with the walker suites
@@ -235,8 +235,8 @@ Skipped steps print `NN. skipping <name> (CHECK_FROM=90)... SKIPPED` and are **n
 counted as passes, which is what makes a resumed run honest. Measured that way, steps
 86-131 give **41 PASS, 1 FAIL**, and the one failure was a transient.
 
-**Step numbers in the run are NOT the numbers a text scan gives.** The file holds 197
-`step "..."` lines, of which **32 are indented inside `if` blocks** and only run when
+**Step numbers in the run are NOT the numbers a text scan gives.** The file holds 230
+`step "..."` lines, of which **38 are indented inside `if` blocks** and only run when
 their condition holds; the rest is whatever the run reached before it exited. So the
 runtime numbering is LOWER than a line count, by an amount that depends on the
 environment. Measured the same day: `ui test` is runtime step **89** and static position
@@ -2281,8 +2281,8 @@ nothing and report clean, and it does: breaking BOTH discovery paths yields `rc 
 `could not run sh`.
 ## Writing a checker: two self-test forms, and say which you chose
 
-Of the 17 `scripts/check-*.py` checkers, 16 expose `--self-test`; `check-replay-fork.py` keeps
-its cases in `scripts/test-replay-fork.py` instead. (Re-measured 2026-10-24: 17 files, 16 declaring
+Of the 26 `scripts/check-*.py` checkers, 25 expose `--self-test`; `check-replay-fork.py` keeps
+its cases in `scripts/test-replay-fork.py` instead. (Re-measured 2026-12-08: 26 files, 25 declaring
 the flag, 1 not — and the earlier "16 files / 13 declaring" had drifted in both halves.)
 `python3 scripts/check-replay-fork.py --self-test` still exits 2 with `unrecognized arguments`. Both of the first two are correct — `check-replay-fork.py` explains why at its
 docstring (`:44-49`): it is the gate that would have caught the fork losing the colon rejection, so
@@ -3547,4 +3547,4 @@ line; its self-test grades the diagnosis on synthetic output for both.
 shell and 79/79 under `vcvars64.bat`, from identical sources. Quote the number with the
 shell it was measured in.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

@@ -49,7 +49,7 @@
 
 | Dimension | Specification | Reference |
 |---|---|---|
-| **Codebase size** | **1,584,760 lines of code** across **7,268 files** (`stats.json`, the generator's own output; re-run [`scripts/stats.ps1`](./scripts/stats.ps1) whenever the figure matters — `git ls-files | wc -l` → 5,422 tracked files) | [`stats.json`](./stats.json) |
+| **Codebase size** | **1,584,760 lines of code** across **7,268 files** (`stats.json`, the generator's own output; re-run [`scripts/stats.ps1`](./scripts/stats.ps1) whenever the figure matters — `git ls-files | wc -l` → 5,610 tracked files) | [`stats.json`](./stats.json) |
 | **Core technology stack** | Native Rust backend + Tauri v2 native shell + React 18 / TypeScript frontend | [`README-technical.md`](./README-technical.md) |
 | **Local database** | SQLite (rusqlite WAL mode) on each terminal; zero server round-trips during checkout | [`docs/architecture/`](./docs/architecture/) |
 | **Cloud database** | PostgreSQL sync receiver with asynchronous outbox delta replication | [`crates/kasirmu-core/`](./crates/kasirmu-core/) |
@@ -339,7 +339,7 @@ We believe in radical transparency:
 ## 7. Quick start for developers
 
 ### Prerequisites
-- [Rust](https://rustup.rs/) (1.80+ recommended)
+- [Rust](https://rustup.rs/) (1.88+ — `rust-version = "1.88"` in `Cargo.toml`)
 - [Node.js](https://nodejs.org/) (22+ LTS; CI pins **24**, `.github/workflows/dev-ci.yml:224`)
 - OS: **Windows 10/11 (Primary production platform)**; macOS or Linux for development
 

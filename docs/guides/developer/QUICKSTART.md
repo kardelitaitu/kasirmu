@@ -214,9 +214,9 @@ so a green PR *is* proof Clippy passed on that shape. Re-measure with
 and a `-D warnings` step; `release.yml` has none). It is not folded into `cargo-check`
 deliberately, so a lint failure and a compile failure stay distinguishable verdicts.
 Locally, `scripts/check.sh` runs the same check in the step named `clippy workspace`, and
-`scripts/release.sh` runs it too — note that those local runners pass only
-`--all-targets --all-features` (no `--workspace`), so they are close to, but not identical
-with, the CI lane. Cite them by those names, not by line number, because lines move whenever a
+`scripts/release.sh` runs it too — note that neither is identical to the CI lane:
+`scripts/check.sh` runs `--workspace --all-targets` with no `--all-features`, and
+`scripts/release.sh` adds `--all-features` plus `--exclude kasirmu-app --exclude kasirmu-mobile`. Cite them by those names, not by line number, because lines move whenever a
 step is inserted above them.
 
 ---
@@ -387,4 +387,4 @@ Welcome to kasir.mu. Keep the curtain closed, the merchant happy, and the money 
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

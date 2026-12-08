@@ -136,8 +136,8 @@ kasir.mu/
 │   ├─ index.html            # unchanged — <script src="/src/main.tsx">  (so main.tsx stays put)
 │   ├─ index.mobile.html     # unchanged — <script src="/src/main.mobile.tsx">
 │   └─ src/
-│       ├─ app/              # ← frontend/shell/        (11 files + 1 subdir)
-│       ├─ components/       # ← components/ (45 .tsx + 21 .css = 66 top-level files — `ls ui/src/components/*.tsx ui/src/components/*.css | wc -l`; `ls ui/src/components/* | wc -l` = 72 because it also expands the one subdirectory; MERGED WITH frontend/shared/, whose former 22 files are NOT re-derivable from this checkout because that directory no longer exists)
+│       ├─ app/              # ← frontend/shell/        (13 files + 1 subdir)
+│       ├─ components/       # ← components/ (43 .tsx + 19 .css = 62 top-level files — `ls ui/src/components/*.tsx ui/src/components/*.css | wc -l`; `ls ui/src/components/* | wc -l` = 74 because it also expands the one subdirectory; MERGED WITH frontend/shared/, whose former 22 files are NOT re-derivable from this checkout because that directory no longer exists)
 │       ├─ theme/            # ← frontend/themes/       (CSS binding only — values lift in P9b)
 │       ├─ registries/       # ← platform/ui/           (5 entries: 3 registry dirs — page/menu/widget, each with an index.ts — plus icon.tsx)
 │       ├─ api/              # unchanged (58 .ts files — `ls ui/src/api/*.ts | wc -l`, re-measured 2026-12-08)

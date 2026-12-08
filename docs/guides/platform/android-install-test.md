@@ -119,7 +119,7 @@ cargo tauri android init
 cd ../..
 ```
 
-The scaffold under `gen/android/` is **committed** (`.gitignore:167-169`: "The
+The scaffold under `gen/android/` is **committed** (`.gitignore:200-205`: "The
 generated scaffold under apps/*/gen/ is COMMITTED so CI and contributors don't
 need the Tauri CLI installed to build" — 57 tracked files under
 `apps/mobile-tauri/gen/` (50 under `gen/android/`, 7 under `gen/schemas/` — re-derive
@@ -248,7 +248,7 @@ adb install -r apps/mobile-tauri/gen/android/app/build/outputs/apk/debug/oz-pos-
 adb install -r apps/mobile-tauri/gen/android/app/build/outputs/apk/release/oz-pos-tablet-arm64-v8a.apk
 
 # Verify installation
-adb shell pm list packages | grep ozpos
+adb shell pm list packages | grep mu.kasir.mobile
 # Expected: package:mu.kasir.mobile
 ```
 
@@ -270,7 +270,7 @@ adb shell pm list packages | grep ozpos
 
 | Step | Action | Expected Result |
 |------|--------|----------------|
-| 1.1 | Tap the **kasir.mu Tablet** icon (launcher label from `res/values/strings.xml`) | App icon renders correctly (not missing/blank) |
+| 1.1 | Tap the **Kasir.mu** icon (launcher label from `res/values/strings.xml:2`) | App icon renders correctly (not missing/blank) |
 | 1.2 | Wait for splash screen | Splash screen appears within **8 seconds** |
 | 1.3 | Full load | Login screen appears in landscape orientation |
 | 1.4 | Check orientation | App locks to **landscape-primary** — rotating to portrait keeps landscape |
@@ -307,9 +307,9 @@ declared permission alone raises no dialog.
 | 2.1 | Tap PIN pad digit 1 | Key highlights on touch (visual feedback) | ☐ |
 | 2.2 | Enter PIN digits | Each tap produces haptic feedback (if enabled) | ☐ |
 | 2.3 | Tap Submit/OK | Loading spinner; transitions to workspace picker | ☐ |
-| 2.4 | Wrong PIN (3 attempts) | Invalid-PIN error with an attempts counter — the Fluent string is `staff-login-attempts-remaining` = "(N attempts remaining)" (`shared-ui/locales/staff.ftl:145` — re-derived 2026-10-11); there is no single sentence "Invalid PIN. 3 attempts remaining." | ☐ |
-| 2.5 | Wrong PIN (5 attempts) | **Timed** lockout: `staff-login-lockout` = "Locked out. Try again in {seconds}s" (`staff.ftl:146`); on the session lock the variant is `session-lock-lockout` = "Wait {seconds}s." (`staff.ftl:170`). It self-expires — no "Contact administrator" string exists anywhere in the locales, so do NOT file a FAIL when the pad re-enables by itself | ☐ |
-| 2.6 | PIN entry completion | The PIN **auto-submits on the 4th digit** (`StaffLoginScreen.tsx:377`, auto-submit on the 4th digit; the guarded setter is `:322`, and `MAX_PIN_LENGTH = 4` is declared at `:39`) — the PIN step has **no submit button and no empty-PIN error**, and digits 1–3 issue no request at all. The only action keys are `Clear` and `Backspace` (`:497` renders the four key slots; `Clear`/`Backspace` are disabled at length 0). `staff-login-pin-min-length` is defined in `staff.ftl`/`staff.id.ftl` but referenced nowhere in the code, so do NOT expect "PIN must be at least 4 digits." — and do not look for a submit control in this step; the screen's only `type="submit"` is the username step's (`:662`) | ☐ |
+| 2.4 | Wrong PIN (3 attempts) | Invalid-PIN error with an attempts counter — the Fluent string is `staff-login-attempts-remaining` = "(N attempts remaining)" (`shared-ui/locales/staff.ftl:151`); there is no single sentence "Invalid PIN. 3 attempts remaining." | ☐ |
+| 2.5 | Lockout after 3 failed attempts in 60 s | **Timed** lockout: `staff-login-lockout` = "Locked out. Try again in {seconds}s" (`staff.ftl:152`); on the session lock the variant is `session-lock-lockout` = "Wait {seconds}s." (`staff.ftl:178`). It self-expires — no "Contact administrator" string exists anywhere in the locales, so do NOT file a FAIL when the pad re-enables by itself | ☐ |
+| 2.6 | PIN entry completion | The PIN **auto-submits on the 4th digit** (`StaffLoginScreen.tsx:472`, auto-submit on the 4th digit; the guarded setter is `:330`, and `MAX_PIN_LENGTH = 4` is declared at `:39`) — the PIN step has **no submit button and no empty-PIN error**, and digits 1–3 issue no request at all. The only action keys are `Clear` and `Backspace` (`:512` renders the four key slots). `staff-login-pin-min-length` is defined in `staff.ftl`/`staff.id.ftl` but referenced nowhere in the code, so do NOT expect "PIN must be at least 4 digits." — and do not look for a submit control in this step | ☐ |
 
 **Pass criteria:** Touch targets register correctly (≥ 48px), visual feedback
 works, PIN entry is reliable with no missed taps.
@@ -363,7 +363,7 @@ correctly, no ghost taps or missed taps.
 > correction banner at the top of this file — but nothing in the app requests it.
 >
 > The shipped surface is a **text field** on
-> the Products lookup screen (`ui/src/features/products/ProductLookupScreen.tsx:310`,
+> the Products lookup screen (`ui/src/features/products/ProductLookupScreen.tsx:312`,
 > `aria-label = barcode-input-aria` "Barcode input") — a HID keyboard-wedge
 > scanner "types" the code and sends Enter, and the same field accepts manual
 > typing.
@@ -490,7 +490,7 @@ adb shell dumpsys batterystats --charged mu.kasir.mobile
 # CPU usage — the Android process name is the applicationId `mu.kasir.mobile`
 # (build.gradle.kts:34), so grep on `ozpos` WITHOUT the hyphen; `grep oz-pos`
 # silently returns nothing.
-adb shell top -n 1 | grep ozpos
+adb shell top -n 1 | grep mu.kasir.mobile
 
 # Startup time
 adb logcat -b events | grep "am_proc_start"
@@ -514,7 +514,7 @@ adb logcat -v time *:E | grep -i "ozpos\|oz_pos\|rust\|panic"
 adb logcat -d > android-launch-log-$(date +%Y%m%d).txt
 
 # Filter by PID (get PID first — same un-hyphenated process name)
-adb shell ps | grep ozpos
+adb shell ps | grep mu.kasir.mobile
 adb logcat -v time --pid=<PID>
 ```
 
@@ -567,7 +567,7 @@ adb pull /sdcard/oz-pos-screenrecord.mp4
 ## Verification Checklist
 
 ```
-☐ Prerequisites: JDK 17+, Android SDK 36+, NDK 27, cargo-ndk, Rust targets
+☐ Prerequisites: JDK 21+, Android SDK 36+, NDK 30.x, cargo-ndk, Rust targets
 
 ☐ BUILD
    ☐ Frontend builds with vite.mobile.config.ts
@@ -589,7 +589,7 @@ adb pull /sdcard/oz-pos-screenrecord.mp4
 ☐ PHASE 2 — Login
    ☐ PIN entry works (touch numpad)
    ☐ Wrong PIN rejected
-   ☐ Account locks after 5 attempts
+   ☐ Account is locked out after 3 failed attempts in 60 s (timed, self-expiring)
    ☐ Valid PIN navigates to workspace picker
 
 ☐ PHASE 3 — Workspace

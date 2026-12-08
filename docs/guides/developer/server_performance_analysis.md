@@ -412,7 +412,7 @@ Same base memory + larger PG pool (~100 MB for 50 connections) + larger snapshot
 | Done | # | Optimization | CPU Saved | Extra Terminals | Where |
 |------|---|-------------|-----------|----------------|--------|
 | [x] | 1 | Remove duplicate gzip | ~0.01 core | +20 | `main.rs:1008-1009` — removed `CompressionLayer`, Caddy handles it |
-| [x] | 2 | Extend snapshot cache TTL | ~0.01 core | +40 | `sync_api.rs:519` — 300s → 900s (15 min) |
+| [x] | 2 | Extend snapshot cache TTL | ~0.01 core | +40 | `sync_api.rs:856` — 300s → 900s (15 min) |
 | [x] | 3 | JWT token caching | ~0.005 core | +20 | `DEFAULT_EXPIRY_HOURS` at `crates/kasirmu-api/src/auth.rs:35` — `RwLock<HashMap\>` with 60s TTL, skips HMAC + base64 on hot paths |
 | [x] | 4 | Skip UUID validation | ~0.02 core | +80 | `sync_api.rs:193` — `OZ_SKIP_PUSH_VALIDATION=1` env var, saves ~5µs × 20 items × 200 pushes/sec |
 | [x] | 5 | Reduce snapshot payload | ~0.005 core | +20 | `sync_store.rs` — omit null optional fields from JSON, saves ~30% payload |
@@ -541,7 +541,7 @@ The current architecture is single-instance (SQLite mutex, in-memory cache, in-m
 | Concurrency limits | `apps/cloud-server/src/main.rs` | `ConcurrencyLimitLayer::new(10)` / `new(40)` |
 | Sync push handler | `apps/cloud-server/src/sync_api.rs` | `push_handler` — batch insert in one transaction (`push_batch`) |
 | Sync pull handler | `apps/cloud-server/src/sync_api.rs` | `pull_handler` — cursor-based pagination |
-| Snapshot cache | `apps/cloud-server/src/sync_api.rs` | `SnapshotCache` type alias, **15-min** TTL (`SNAPSHOT_CACHE_TTL_SECS = 900`, `:576`) |
+| Snapshot cache | `apps/cloud-server/src/sync_api.rs` | `SnapshotCache` type alias, **15-min** TTL (`SNAPSHOT_CACHE_TTL_SECS = 900`, `:856`) |
 | Rate limiter | `apps/cloud-server/src/rate_limit.rs` | Token bucket with per-endpoint config |
 | Prune loop | `apps/cloud-server/src/prune.rs` | Hourly, 90-day retention, batched DELETE |
 | Metrics | `apps/cloud-server/src/metrics.rs` | Prometheus counters + histograms |
@@ -554,4 +554,4 @@ The current architecture is single-instance (SQLite mutex, in-memory cache, in-m
 | Caddy routing | `apps/unified/Caddyfile` | Path-based routing to :8080 / :3099 |
 | Client sync daemon | `platform/sync/src/daemon.rs` | Push/pull cycle, backoff, heartbeat |
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

@@ -325,8 +325,9 @@ landscape, no visual glitches on different iPad models.
 - **"Unable to install"** — Device UDID not registered in Apple Developer Portal.
 - **"This app cannot be installed because its integrity could not be verified"** —
   Code signing issue. Rebuild with correct certificate and provisioning profile.
-- **"kasir.mu" would like to access the camera** — First-launch permission dialog.
-  Must be accepted for barcode scanning.
+- **A camera permission dialog** — does not exist. The app has no camera path at all
+  (`grep -rn "getUserMedia\|BarcodeDetector" ui/src apps` → 0 hits). If one appears you
+  are testing a different build.
 - **"kasir.mu" Would Like to Send You Notifications** — KDS ticket alerts.
   Accept for full functionality.
 - **App crashes on launch** — Check **Settings → Privacy → Analytics & Improvements →
@@ -340,9 +341,9 @@ landscape, no visual glitches on different iPad models.
 | 2.1 | Tap PIN pad key (finger) | Key highlights. Haptic feedback (if enabled in Settings). | ☐ |
 | 2.2 | Tap PIN pad key (Apple Pencil) | Pencil tap registers same as finger | ☐ |
 | 2.3 | Enter valid PIN | Loading spinner → workspace picker | ☐ |
-| 2.4 | Wrong PIN (3 attempts) | "Invalid PIN. 3 attempts remaining." | ☐ |
-| 2.5 | Account locked (5 attempts) | "Account locked. Contact administrator." | ☐ |
-| 2.6 | Empty PIN | "Please enter a PIN." | ☐ |
+| 2.4 | Wrong PIN (3 attempts) | An attempts counter, not a sentence: `staff-login-attempts-remaining` = "(N attempt(s) remaining)" (`shared-ui/locales/staff.ftl:151`). There is no "Invalid PIN. 3 attempts remaining." string in any locale | ☐ |
+| 2.5 | Lockout after 3 failed attempts in 60 s | A **timed** lockout that self-expires: `staff-login-lockout` = "Locked out. Try again in {seconds}s" (`staff.ftl:152`), capped at 1 h (`crates/kasirmu-bridge/src/auth.rs:400-407`). No "Contact administrator" string exists anywhere | ☐ |
+| 2.6 | Empty PIN / PIN completion | The PIN **auto-submits on the 4th digit** (`ui/src/features/auth/StaffLoginScreen.tsx:472` — the `pinSubmitted` effect) — there is no submit button and no empty-PIN error, so do NOT expect "Please enter a PIN." | ☐ |
 
 **Pass criteria:** Touch targets ≥ 48px, Apple Pencil works as touch input,
 haptic feedback when enabled.
@@ -395,9 +396,9 @@ gesture feel (velocity-sensitive, rubber-banding).
 
 | Step | Action | Expected Result | Check |
 |------|--------|----------------|-------|
-| 6.1 | Tap barcode scan button | Camera preview opens (fullscreen) | ☐ |
-| 6.2 | Camera permission | If first time: system dialog appears. Accept. | ☐ |
-| ▶ | _Note: Barcode scanner cannot be tested in the iOS simulator_ | _(no camera hardware)_ | _Test on physical iPad_ |
+| 6.1 | Focus the barcode field | A text input with `aria-label = barcode-input-aria` (`ui/src/features/products/ProductLookupScreen.tsx:312`) — there is **no in-app camera scanner** on any platform | ☐ |
+| 6.2 | Type or wedge a barcode into it | Matching product appears; an unknown barcode shows `product-lookup-no-results` | ☐ |
+| ▶ | _Note: no camera path exists — `grep -rn "getUserMedia\|BarcodeDetector" ui/src apps` → 0 hits_ | _no permission dialog_ | _Test with a hardware scanner or manual entry_ |
 | 6.3 | Scan a barcode | Auto-detects. Brief haptic + sound on success. | ☐ |
 | 6.4 | Product added to cart | Item appears. Scanner may close automatically. | ☐ |
 | 6.5 | Unknown barcode | "Product not found for barcode XXXXXX." | ☐ |
@@ -413,8 +414,8 @@ cancellation returns to POS.
 | Step | Action | Expected Result | Check |
 |------|--------|----------------|-------|
 | 7.1 | Tap Pay / Checkout | Payment screen with amount displayed | ☐ |
-| 7.2 | Select payment method | Cash / Card / Apple Pay options | ☐ |
-| 7.3 | **Apple Pay** (if configured) | Apple Pay sheet slides up. Authenticate with Face ID. | ☐ |
+| 7.2 | Select payment method | Cash / Card / QRIS options — there is **no Apple Pay tender** in the codebase (zero `PassKit`/`PKPayment`/`ApplePay` hits) | ☐ |
+| 7.3 | **Split payment** (if enabled) | Split-tender sheet opens (`payment-split-title` = "Split Payments", `shared-ui/locales/sales.ftl:170`) | ☐ |
 | 7.4 | Cash: enter amount | Numeric keypad is comfortable for finger tapping | ☐ |
 | 7.5 | Complete payment | Sale completes. Success animation. | ☐ |
 | 7.6 | Receipt preview | Full-screen receipt. Scrollable if long. | ☐ |
@@ -586,7 +587,7 @@ xcrun simctl io booted screenshot oz-pos-screenshot.png
 | Split-View layout breakage | UI elements overlap in 50% width | Ensure responsive layout handles compact width | Investigate |
 | Keyboard covers input | Bottom nav hidden when keyboard is up | Scroll input into view | Verify |
 | AirPrint not discovered | Printer not listed in AirPrint | Check printer compatibility | External |
-| Apple Pay not configured | Apple Pay sheet doesn't appear | Set up a payment token in Settings | By Design |
+| Apple Pay not implemented | No Apple Pay option anywhere in the payment screen | Expected — the tender does not exist; use Cash/Card/QRIS | By Design |
 | Bluetooth printer pairing | Printer not discovered in iOS | Check MFi certification | Investigate |
 | Stage Manager vs fullscreen | UI may appear in windowed mode | User can drag to fullscreen | By Design |
 | Memory pressure (older iPads) | App crashes under memory pressure | Reduce image cache on iPad Air 2/3 | Investigate |
@@ -618,7 +619,7 @@ xcrun simctl io booted screenshot oz-pos-screenshot.png
    ☐ App launches within 8 seconds
    ☐ Orientation locks to landscape
    ☐ Safe-area insets respected
-   ☐ Camera permission dialog
+   ☐ Barcode entry (keyboard wedge — there is no camera path)
 
 ☐ PHASE 2 — Login
    ☐ PIN entry works (finger + Apple Pencil)

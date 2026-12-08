@@ -27,7 +27,7 @@ not a default). A hand-edit of the generated file is caught by the required gate
 
 `NamespacedStore<'a>` (`crates/kasirmu-core/src/db/namespaced.rs:212`) borrows the shared
 connection and validates every statement against the ownership map before it runs.
-`check_statement` (`crates/kasirmu-core/src/db/namespaced.rs:374`) is the pure check: it
+`check_statement` (`crates/kasirmu-core/src/db/namespaced.rs:421`) is the pure check: it
 names the tables a statement touches and refuses a table outside the module’s own
 namespace unless a `Grants` entry permits it. `Posture`
 (`crates/kasirmu-core/src/db/namespaced.rs:282`) separates `ReadWrite` (own namespace)
@@ -201,4 +201,4 @@ All four are `status: required` in `scripts/gates.json` and run from `scripts/ch
 
 ---
 
-> last audited 19-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

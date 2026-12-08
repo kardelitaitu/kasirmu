@@ -41,7 +41,7 @@ In the story, the Wizard of Oz is a small, ordinary man who — from behind a cu
 
 ### Crate Naming Convention
 
-Every crate in the workspace follows the `kasirmu-*` prefix (the older `oz-*` naming was retired in the rebrand), making the ecosystem immediately recognisable as a unified family:
+Most crates in the workspace carry the `kasirmu-*` prefix (the older `oz-*` naming was retired in the rebrand). The prefix is a majority, not a rule: `qris-core`, `foundation`, the five `platform-*` crates and the fourteen `modules-*` crates do not carry it:
 
 ```
 kasirmu-app     →  the desktop application crate (apps/desktop-tauri)
@@ -57,7 +57,7 @@ kasirmu-notification →  email & push notification dispatching
 kasirmu-plugin       →  plugin sandbox & lifecycle (Lua scripting bridge)
 kasirmu-cli          →  command-line tools (migrations, backup, export)
 kasirmu-crypto       →  AES-256-GCM encryption helpers (data at rest)
-kasirmu-media        →  image processing (thumbnails, compression, auto-crop) — stubs
+kasirmu-media        →  image processing (thumbnails, compression, auto-crop) — implemented, wired to nothing
 ```
 
 The `kasirmu-` prefix signals: *this is part of the wizard's toolkit.*
@@ -117,7 +117,7 @@ The `kasirmu-` prefix signals: *this is part of the wizard's toolkit.*
 - **Local Store:** SQLite via `rusqlite` – ACID, zero‑config, works offline on all target platforms.
 - **Cloud Sync / Multi‑store:** PostgreSQL (or CockroachDB) for centralized relational data, replication, and analytics.
 - **Event Log:** the outbox pattern lives in the local SQLite `offline_queue` table (RocksDB/LMDB were evaluated but are not dependencies).
-- **Cache / Pub‑Sub:** Redis is a *planned* addition for fast product look‑ups, pricing rules, and real‑time inventory updates — it is not a workspace dependency today (re-derived 2026-10-11: no `redis` entry in any `Cargo.toml`).
+- **Cache / Pub‑Sub:** Redis is a *workspace* dependency (`redis` 0.27 with `tokio-comp` + `connection-manager`, `apps/cloud-server/Cargo.toml:50`, and an optional `redis` in `crates/kasirmu-core/Cargo.toml:35`), used today for the shared snapshot cache and rate limiter. The broader use — fast product look‑ups, pricing rules and real‑time inventory pushes to terminals — is the part still planned.
 - **Sync Flow:** Edge SQLite writes are appended to an outbox; a background daemon streams changes to PostgreSQL; Redis notifies terminals of updates.
 
 These choices balance performance, reliability, and scalability across small boutiques to large chain deployments.
@@ -134,7 +134,7 @@ These choices balance performance, reliability, and scalability across small bou
 - **Deterministic Performance:** Sub-millisecond latency for barcode scans and payment authorisations.
 - **Security:** Memory safety and minimal attack surface; optional secure enclave support for cryptographic operations.
 - **Extensibility:** Plug-and-play drivers and Lua scripts enable rapid feature addition.
-- **Cross-Platform Reach:** Same core binary runs on Windows, Linux, Android tablets, and iPads.
+- **Cross-Platform Reach:** Same core binary runs on Windows, Linux, and Android tablets. iPad/iOS is **not** built today: there is no `apps/*/gen/apple/` scaffold and no live iOS workflow.
 - **Feature-Toggle Architecture:** Every feature is off by default. Merchants activate only what they need via the Setup Wizard — keeping the UI clean and the system lean.
 - **Composable Modules:** The `kasirmu-*` crate ecosystem lets developers include only the capabilities their deployment requires.
 
@@ -146,5 +146,5 @@ kasir.mu is more than a POS system — it is a **platform**. Like the wizard beh
 
 > *Small codebase. Limitless possibilities.*
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
 

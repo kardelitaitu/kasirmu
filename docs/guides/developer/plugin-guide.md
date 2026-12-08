@@ -227,7 +227,7 @@ Third-party hardware drivers implement the traits defined in `crates/kasirmu-hal
 
 ### Available Driver Traits
 
-`crates/kasirmu-hal/src/traits/` declares **seven** public traits. This table listed four
+`crates/kasirmu-hal/src/traits/` declares **six** public traits; the seventh, `ProtocolCodec`, lives under `drivers/edc/protocol/` (`crates/kasirmu-hal/src/drivers/edc/protocol/mod.rs:71`), as the table below already states. This table listed four
 until 08-09-26 — the two device traits that shipped later (weight scale, EDC payment
 terminal) were never added, even though both have a mock driver in
 `crates/kasirmu-hal/src/drivers/mock.rs` (`MockWeightScale`, `MockEdcTerminal`) and a real
@@ -299,5 +299,5 @@ cargo test -p kasirmu-plugin --lib
 | `attempt to call a nil value` on `oz.*` | The plugin lacks the permission for that binding |
 | Hook not firing | `oz.register_hook` needs `cart:read`; check the event name and function name |
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
 

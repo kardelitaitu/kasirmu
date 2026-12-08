@@ -17,7 +17,7 @@ The app must handle a **fresh database** gracefully.
 - [ ] **Registered in invoke_handler** — `has_users` is listed in `lib.rs` `generate_handler![]`.
 - [ ] **UI wrapper exists** — `ui/src/api/staff.ts` exports `hasUsers()`.
 - [ ] **AppShell checks on startup** — `AppShell.tsx` calls `hasUsers()` and shows `CreatePinScreen` when `hasAnyUsers === false`, bypassing the license/setup gate.
-- [ ] **dev-mock has handler** — `ui/src/dev-mock/tauri-api.ts` returns `{ has_users: true }` (line 1920; the mock always has seeded staff). The path here used to read `dev-mock/tauri-api.ts`, which resolves to nothing — the mock lives under `ui/src/`, not beside it.
+- [ ] **dev-mock has handler** — `ui/src/dev-mock/handlers/staff.ts:339` returns `{ has_users: !noUsersRequested() }` (the mock always has seeded staff unless the `noUsers` flag is set). The path here used to read `dev-mock/tauri-api.ts`, which resolves to nothing — the mock lives under `ui/src/`, not beside it.
 - [ ] **`bootstrap_owner` works end-to-end** — `CreatePinScreen` → `bootstrap_owner` → argon2 hash → user row created → `swapSession` → user lands on workspace picker.
 
 ## 2. Subscription Tier & Feature Gates
@@ -95,14 +95,14 @@ Features are gated by the `get_subscription_capabilities` IPC. The dev database 
 
 ### 2c. UI Feature Gates (4 screens)
 
-Re-verified 2026-10-08. The prior version listed a fifth row for `SetupWizard.tsx`, which **does not exist** in `ui/src` (the only path by that name is the plan doc `docs/plans/_done/done-mobile-setupwizard.md`), and quoted `PaymentModal.tsx`'s gate as `caps && !caps.supportsQris` when the code's own expression is the inverse, `!caps || caps.supportsQris` (`PaymentModal.tsx:1909`, a `qrisAllowed` prop). Both are corrected below; each row now names the file and line the expression is read at.
+Re-verified 2026-10-08. The prior version listed a fifth row for `SetupWizard.tsx`, which **does not exist** in `ui/src` (the only path by that name is the plan doc `docs/plans/_done/done-mobile-setupwizard.md`), and quoted `PaymentModal.tsx`'s gate as `caps && !caps.supportsQris` when the code's own expression is the inverse, `!caps || caps.supportsQris` (`PaymentModal.tsx:2877`, a `qrisAllowed` prop). Both are corrected below; each row now names the file and line the expression is read at.
 
 | Screen | Gate check | Unlocked when |
 |--------|-----------|---------------|
-| `analytics/AnalyticsScreen.tsx:532` | `caps && !caps.supportsAnalytics` | `supportsAnalytics: true` |
-| `loyalty/LoyaltyManagementScreen.tsx:161` | `caps && !caps.supportsLoyalty` | `supportsLoyalty: true` |
-| `sales/widgets/DailyTotalWidget.tsx:52` | `caps && !caps.supportsDailyDashboard` | `supportsDailyDashboard: true` |
-| `sales/PaymentModal.tsx:2416` | `qrisAllowed={!caps || caps.supportsQris}` | `supportsQris: true` |
+| `analytics/AnalyticsScreen.tsx:534` | `caps && !caps.supportsAnalytics` | `supportsAnalytics: true` |
+| `loyalty/LoyaltyManagementScreen.tsx:170` | `caps && !caps.supportsLoyalty` | `supportsLoyalty: true` |
+| `sales/widgets/DailyTotalWidget.tsx:66` | `caps && !caps.supportsDailyDashboard` | `supportsDailyDashboard: true` |
+| `sales/PaymentModal.tsx:2877` | `qrisAllowed={!caps || caps.supportsQris}` | `supportsQris: true` |
 
 **Key behavior**: When `caps` is `null` (loading/error), `caps && !caps.supportsX` evaluates to `false` — features render **open**, not locked. This is the correct fallback. (`PaymentModal` writes the same rule from the other side: `!caps || …` is true when caps are absent, so the tender stays available.)
 
@@ -113,7 +113,7 @@ Re-verified 2026-10-08. The prior version's third row named `StaffManagementScre
 | Screen | Gate check | Unlocked when |
 |--------|-----------|---------------|
 | `terminals/TerminalManagementScreen.tsx:164` | `caps !== null && caps.maxPosInstances !== null && caps.terminalCount >= caps.maxPosInstances` | `maxPosInstances: null` (unlimited) |
-| `locations/TopologyScreen.tsx:579` | `caps !== null && caps.maxLocations !== null && caps.locationCount >= caps.maxLocations` | `maxLocations: null` (unlimited) |
+| `locations/TopologyScreen.tsx:627` | `caps !== null && caps.maxLocations !== null && caps.locationCount >= caps.maxLocations` | `maxLocations: null` (unlimited) |
 
 > Whether the **staff** quota is surfaced in a screen at all is left open rather than invented here: `maxStaffUsers` exists on the caps type (`ui/src/api/subscription.ts:65`) and is exercised by `StaffManagementScreen.test.tsx`, but no production screen reads it in this tree. Flagged for the owner — do not re-add a row without a file:line.
 
@@ -189,4 +189,4 @@ cd ui && npx vitest run
 | Home screen opens wrong page (e.g. analytics instead of settings) | Stale `#/analytics` hash from shortcut persists across workspace switches | Clear hash after consuming it in AppShell workspace routing effect |
 | Home screen looks like old settings page | WorkspaceHome renders stale analytics/reports shortcuts inline instead of using tools section | Ensure WorkspaceHome uses `.workspace-home-content` with two `.workspace-section` divs (Workspaces + Tools) |
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

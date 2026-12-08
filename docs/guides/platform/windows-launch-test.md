@@ -170,8 +170,8 @@ This skips the NSIS installer step and produces just `kasirmu-app.exe`.
 | 2.1 | Enter staff PIN on numpad | Each digit highlights on press | ☐ |
 | 2.2 | Submit PIN (press enter or OK) | Loading spinner appears briefly | ☐ |
 | 2.3 | Successful login | Workspace picker screen appears with store cards | ☐ |
-| 2.4 | Try wrong PIN | Error message: "Invalid PIN. 3 attempts remaining." After 3 attempts, account locks. | ☐ |
-| 2.5 | Try empty PIN | Validation message: "Please enter a PIN." | ☐ |
+| 2.4 | Try wrong PIN | An attempts counter (`staff-login-attempts-remaining` = "(N attempt(s) remaining)", `shared-ui/locales/staff.ftl:151`). After 3 failed attempts in 60 s the account is **locked out for a timed backoff that self-expires** (`staff-login-lockout` = "Locked out. Try again in {seconds}s", `staff.ftl:152`; cap 1 h, `crates/kasirmu-bridge/src/auth.rs:400-407`). There is no "Invalid PIN. 3 attempts remaining." string. | ☐ |
+| 2.5 | Try empty PIN | The PIN **auto-submits on the 4th digit** (`StaffLoginScreen.tsx:472`); digits 1–3 issue no request and there is no submit button and no "Please enter a PIN." string. | ☐ |
 
 **Pass criteria:** Login accepts valid PIN, rejects invalid PIN with user-friendly message, and navigates to workspace picker.
 
@@ -194,7 +194,7 @@ This skips the NSIS installer step and produces just `kasirmu-app.exe`.
 | 4.2 | Search products | Type in search bar — results filter in real-time (< 300ms per keystroke) | ☐ |
 | 4.3 | Category filter | Click a category tab — grid filters to that category | ☐ |
 | 4.4 | Scroll product list | Smooth scroll, no stutter or blank tiles | ☐ |
-| 4.5 | Cart panel visible | Right-side cart panel shows empty state: "No items in cart" | ☐ |
+| 4.5 | Cart panel visible | Right-side cart panel shows empty state: "Cart is empty" (`pos-cart-empty`, `shared-ui/locales/sales.ftl:17`) | ☐ |
 
 **Pass criteria:** Products display correctly, search is responsive, categories work, cart panel renders.
 
@@ -291,7 +291,7 @@ Standard output is captured to the Tauri log directory:
 %APPDATA%\mu.kasir.app\logs\
 ```
 
-Or check the current directory for `kasir.mu.log`.
+Or check the app log dir — `%APPDATA%\mu.kasir.app\logs\` — for hourly `kasirmu*.log` files (`kasirmu_logging::try_init_with_file_or_stdout`, `apps/desktop-tauri/src/lib.rs:149-161`). Nothing is written to the current directory.
 
 ### Debug Logs
 
@@ -447,4 +447,4 @@ Notes:
 - [Docker Deployment Guide](../../operations/docker-deployment.md) — Full stack deployment
 - [Runbook](../../operations/runbook.md) — Incident response procedures
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
