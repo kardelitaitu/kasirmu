@@ -1,3 +1,18 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. Re-derived against the tree this pass.
+     MAJOR — the CI section described a job shape that stopped existing on 2026-09-24. It said "CI's `cargo-check` job runs fmt → check, and that is all. Its two steps are `Cargo fmt check` then `Cargo check workspace`". `7d0bcc41f` ("ci(dev-ci): split static-gates into parallel jobs to cut time-to-red") pulled `cargo fmt` out of `cargo-check` into its own `rust-fmt` job (`name: Rust Fmt`, `run: cargo fmt --all -- --check`) and nothing has put it back: `cargo-check`'s single run step is now `Cargo check workspace` (`cargo check --workspace --all-targets --all-features`). So the page was already stale when it was stamped 2026-10-11, seventeen days after the split — the sentence was true when someone wrote it and nobody re-derived it. Rewritten as a three-job table (rust-fmt / cargo-check / cargo-clippy, with display names and the exact command each runs) plus a note naming the split commit, because a reader diagnosing a red PR needs to know WHICH job went red.
+     MINOR — "Formatting is still enforced — check-only, and after the commit. `cargo fmt --all -- --check` runs in CI, in `pre-push`, ..." overstated the pre-push half. In `scripts/run-pre-push.py` the workspace-wide check is ADVISORY: `ADVISORY_FMT_LABEL = "cargo fmt --all --check (workspace, advisory)"` (`scripts/run-pre-push.py:158`), reported and never counted (`:186`); what the hook enforces is the diff-scoped `rustfmt --check --edition 2024` (`:184`). `AGENTS.md` §5.2 already said this correctly ("an advisory `cargo fmt --all --check`"), so the two documents disagreed and the page lost. The paragraph now says so and explains why the split exists.
+     VERIFIED AND LEFT ALONE — the eight pre-commit steps (`grep -c '^# ──' .githooks/pre-commit` = 8, step 8 `# ── Rust format: staged files only` running `rustfmt --check --edition 2024`, never `-w`; `.githooks/pre-commit:335`).
+     VERIFIED AND LEFT ALONE — `cargo fmt --all -- --check` appears exactly once in each of `dev-ci.yml`, `scripts/check.sh` and `scripts/release.sh`.
+     VERIFIED AND LEFT ALONE — the clippy lanes: `dev-ci.yml#cargo-clippy` (`name: Cargo Clippy`, `cargo clippy --workspace --all-targets -- -D warnings`, `.github/workflows/dev-ci.yml:354`), the `clippy workspace` step in `scripts/check.sh:129` with no `--all-features`, and `scripts/release.sh:62` adding `--all-features` plus both app-crate excludes; zero clippy in `release.yml`.
+     VERIFIED AND LEFT ALONE — "PR CI is Linux-only": all 18 `runs-on:` values in `dev-ci.yml` are `ubuntu-latest`, no OS matrix.
+     VERIFIED AND LEFT ALONE — the crate tree's 18 entries under `crates/`, `kasirmu-test-support` included.
+     VERIFIED AND LEFT ALONE — `rustc-wrapper = "sccache"` (`.cargo/config.toml:12`), `.nvmrc` = 24, `engines: {node: ">=22", npm: ">=11"}` (`ui/package.json`), rust-version 1.88 and edition 2024 in `Cargo.toml`.
+     VERIFIED AND LEFT ALONE — the mocks claim: `pub mod mock;` is unconditional (`crates/kasirmu-hal/src/drivers/mod.rs:29`) and the only HAL feature is `test-support`, so there is still no `mock` feature gate.
+     VERIFIED AND LEFT ALONE — the Windows seven-step list against the script's own seven `step -Label` calls (`scripts/setup-dev.ps1:65,:84,:95,:106,:112,:119,:133`), including the note that the script's `.DESCRIPTION` header still lists six.
+     VERIFIED AND LEFT ALONE — the both-shells `--prefix ../ui` warning: `apps/desktop-tauri/tauri.conf.json:7,:9,:10` and `apps/mobile-tauri/tauri.conf.json:7,:9,:10` still carry one-level-up prefixes against two-level-up `frontendDist` values, so the workaround still applies to either shell.
+     VERIFIED AND LEFT ALONE — `ui/package.json` still has NO `tauri` script (28 scripts, none of them starts the shell), and the drift guard's no-op set is still checks 2–4 and 7 (`.agents/skills/skill-drift-guard/scripts/detect.sh:520,:561,:580,:683`).
+     NOT RE-MEASURED — an actual build, `npm ci`, or either `cargo tauri dev` launch, and the "Rust test suite is fully offline" claim. The first three need a running toolchain and minutes; the last is a property of the whole suite, not of one command. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Full audit. MAJOR: §Running the app — the desktop `beforeDevCommand` warning drew a contrast that does not hold. It said "the tablet config uses `npm run dev:mobile --prefix ../../ui`", implying the desktop's `../ui` was a lone outlier. Re-read 2026-10-11: `apps/mobile-tauri/tauri.conf.json` carries `npm run dev:mobile --prefix ../ui` — the SAME one-level-up prefix — while its `frontendDist` is `../../ui/dist-mobile`. So BOTH shells set a prefix one level shallower than their own `frontendDist`, and the tablet dev command fails the same way. The paragraph is rewritten to say so; the workaround above it now serves either shell. MINOR: the quoted ENOENT spelled an absolute path inside a DIFFERENT checkout (`C:\dev\ozpos\0.0.35\oz-pos\apps\ui\package.json`), which reads as this repo's path and is not; genericised to `<checkout>\apps\ui\package.json`. VERIFIED AND LEFT ALONE: the crate tree (17 members, each re-checked against `crates/`), the current-path build commands (`cargo build --workspace`, `cd ui && npm ci --no-audit --no-fund`, both `cargo tauri dev` forms), the clippy job attribution (`dev-ci.yml#cargo-clippy`, `dev-ci.yml:326-`), and the "no pre-restructure crate names" claim — re-scanned: zero occurrences of the old core crate, the old desktop-client app directory, or the old app package name remain. NOT re-measured: an actual build, `npm ci`, or either Tauri dev launch — this pass verifies that the documented commands name current paths and packages, which is the file's own stated boundary. -->
 <!-- Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · Supersedes the 2026-09-29 marker below, kept verbatim. Repaired: (1) the page asserted "It runs no Clippy, and no live workflow does … grep -c clippy … prints 0" — FALSE: `dev-ci.yml#cargo-clippy` (`name: Cargo Clippy`, `dev-ci.yml:326`) runs `cargo clippy --workspace --all-targets -- -D warnings` as a live, path-gated job; the sentence now names it, and the local-vs-CI flag difference (`--all-features` local-only) is stated. (2) the crate tree listed 13 members; `crates/` holds **17** — added `kasirmu-bridge`, `kasirmu-lan`, `kasirmu-local-api`, `qris-core` (all verified under `crates/`). · Repaired against branch `0.0.41` at `134aaed1b`. -->
 <!-- Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file: 333 lines, with a prior marker re-verified rather than replaced. A quickstart is the highest-leverage document in a repository for a new developer, because it is the one most likely to be followed literally and least likely to be read twice, so it was checked for the thing that matters most: do its commands still work. · THEY DO, and that is worth stating precisely because it is NOT the norm in this tree. A scan of the whole file finds ZERO pre-restructure crate or app names — no old core crate, no old desktop-client app directory, no old app package name — and the build commands use current paths: `cargo build --workspace`, `cd ui && npm ci --no-audit --no-fund`, `cd apps/desktop-tauri && cargo tauri dev`, `cd apps/mobile-tauri && cargo tauri dev`. A prior audit repaired four command-level errors here and they are all still repaired, which is the useful signal: this file has been the beneficiary of a recent pass and has not regressed. · THE DETAIL THAT MAKES IT TRUSTWORTHY is the note about where the Tauri dev server command is run from. A quickstart that says `cd apps/desktop-tauri && cargo tauri dev` without mentioning that the beforeDevCommand resolves its npm prefix relative to the app directory would send a new developer to a missing node_modules. This file states the resolution problem, shows the probe command, and explains the prefix — the kind of trap documentation that is invisible to anyone who already has the tree working and fatal to someone who does not. · The exclusion note about `cargo check --workspace --all-features` and the two app crates is the same class of care: a quickstart that tells a reader to run a command that fails for a known reason is worse than one that omits it. · NOT re-measured, because a quickstart's real test is running it: this pass did not build the workspace, install the UI dependencies or launch either Tauri dev server. What is verified is that the documented commands name current paths and packages. · Prior marker retained; footer re-dated to match the new stamp. -->
@@ -199,20 +214,43 @@ inspects only staged paths, which is why it carries none of that hazard. Format 
 workspace-wide **format** (the write form) to a hook.
 
 Formatting is still enforced — check-only, and after the commit. `cargo fmt --all -- --check`
-runs in CI, in `pre-push`, in `scripts/check.sh` and in `scripts/release.sh`:
+runs in CI, in `scripts/check.sh` and in `scripts/release.sh`:
 `grep -c 'cargo fmt --all -- --check' .github/workflows/dev-ci.yml scripts/check.sh scripts/release.sh`
-prints `1` for each, and `grep -n 'cargo fmt --check' scripts/run-pre-push.py` names the push task.
+prints `1` for each.
 
-CI's `cargo-check` job runs **fmt → check**, and that is all. Its two steps are `Cargo fmt check`
-then `Cargo check workspace` — `cargo fmt --all -- --check`, then
-`cargo check --workspace --all-targets --all-features` — so what a PR is rejected for is
-unformatted Rust, or a workspace that fails to compile across every target and every feature.
-**Clippy is a SEPARATE job in the same workflow**: `dev-ci.yml#cargo-clippy` (`name: Cargo
-Clippy`) runs `cargo clippy --workspace --all-targets -- -D warnings` on the Rust path gate,
-so a green PR *is* proof Clippy passed on that shape. Re-measure with
-`grep -n 'cargo-clippy' .github/workflows/dev-ci.yml` (it appears as a job, a `needs:` entry
-and a `-D warnings` step; `release.yml` has none). It is not folded into `cargo-check`
-deliberately, so a lint failure and a compile failure stay distinguishable verdicts.
+**Pre-push is the one place it does not block you**, and the distinction is worth knowing
+before you read a red push as a red build. `scripts/run-pre-push.py` runs the workspace-wide
+`cargo fmt --all -- --check` as an **advisory** task — its label is literally
+`cargo fmt --all --check (workspace, advisory)` (`scripts/run-pre-push.py:158`), and an
+advisory failure is reported and never counted (`:186`). What the hook *enforces* is the
+diff-scoped copy: `rustfmt --check --edition 2024` over the batches of files the push
+touches (`scripts/run-pre-push.py:184`). That split exists for the same reason the
+pre-commit step does — the workspace-wide check is red at HEAD most days from other lanes'
+hunks (`:152`), so enforcing it would fail every Rust-touching push for drift it did not
+introduce.
+
+CI splits the Rust gates into **three separate jobs**, and which one went red is the whole
+diagnosis:
+
+| Job (`dev-ci.yml`) | Display name | What it runs |
+|---|---|---|
+| `rust-fmt` | **Rust Fmt** | `cargo fmt --all -- --check` — and nothing else. No apt packages, no cache, no `ui/dist*` stubs, so it answers in ~15–20s |
+| `cargo-check` | **Cargo Check** | `cargo check --workspace --all-targets --all-features`, after installing the Linux Tauri dependencies and stubbing the frontend dist |
+| `cargo-clippy` | **Cargo Clippy** | `cargo clippy --workspace --all-targets -- -D warnings`, on the same Rust path gate as `cargo-check` |
+
+So a PR is rejected for unformatted Rust, a workspace that fails to compile across every
+target and every feature, or a clippy warning — three verdicts, deliberately not folded
+together. `release.yml` runs no clippy at all; re-measure the job set with
+`grep -n '^  [a-z-]*:$' .github/workflows/dev-ci.yml` rather than trusting this table, and
+`grep -n 'cargo-clippy' .github/workflows/dev-ci.yml` to see it named as a job, a `needs:`
+entry and a `-D warnings` step.
+
+> **This was one job until 2026-09-24.** `cargo fmt` used to be a step inside `cargo-check`
+> (it ran first, "deliberately: it is ~2s warm, so a formatting nit fails fast instead of after
+> a multi-minute compile"), and `7d0bcc41f` — *ci(dev-ci): split static-gates into parallel
+> jobs to cut time-to-red* — pulled it out into its own `rust-fmt` job. A reader who has been
+> away since then will look for fmt inside `cargo-check` and not find it. Same lesson as the
+> line-number warning below: cite the job by NAME, and let the reader re-derive the rest.
 Locally, `scripts/check.sh` runs the same check in the step named `clippy workspace`, and
 `scripts/release.sh` runs it too — note that neither is identical to the CI lane:
 `scripts/check.sh` runs `--workspace --all-targets` with no `--all-features`, and
@@ -387,4 +425,4 @@ Welcome to kasir.mu. Keep the curtain closed, the merchant happy, and the money 
 
 ---
 
-> last audited 08-12-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor
