@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). Batch 11: the open-findings register — its own GI census re-run rather than re-argued (a gate joined, two tablet divergences retired, two scoped orphans paid off) and a third instance of the note-that-counts-a-file-other-lanes-append-to, this time in `scripts/gates.json`'s `shell-registration` note (`810ec1b21`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). Batch 11: the open-findings register — its own GI census re-run rather than re-argued (a gate joined, two tablet divergences retired, two scoped orphans paid off) and a third instance of the note-that-counts-a-file-other-lanes-append-to, this time in `scripts/gates.json`'s `shell-registration` note (`810ec1b21`). Batch 12: the customer docs re-read after two months — a missing `READ_KEY_MAP` route that the CI drift guard structurally cannot catch, and two same-date stamps over one file that disagree about where its functions live, which is a stamp being inherited rather than measured (`5e01f27ea`, `c4f116636`, `f621aaff0`). -->
 
 ## TL;DR
 
@@ -359,6 +359,60 @@ footer re-dated to `08-12-26`. A register that rewrites its own history cannot b
 measurement was taken, which is the only thing most of its lines are good for.
 
 Commit: `810ec1b21`.
+
+## Batch 12 — the customer docs, re-read after two months
+
+The merchant-facing pages under `website/src/content/docs/{en,id}/` were stamped `11-10-26` by the
+October pass and had not been touched since. Three were re-read line by line against the tree. The
+result is a split verdict that is itself the finding: **the prose held everywhere; the coordinates
+did not.**
+
+| Page | Verdict |
+|---|---|
+| `en/licensing.md` + `id/licensing.md` | matrix ACCURATE, both stamps' coordinates stale |
+| `en/api-read-tiers.md` + `id/api-read-tiers.md` | **one route missing from the table** |
+| `en/payments.md` + `id/payments.md` | all claims ACCURATE, three coordinates stale |
+
+**The one real content defect.** `kasirmu_api::read_tiers::READ_KEY_MAP` holds **13** entries;
+`api-read-tiers.md` listed twelve. The thirteenth — `GET /api/v1/topology/revisions/pull` →
+`topology:write` → PII `false` — was added by `2907a50e4` on **2026-10-23**, twelve days after the
+page was stamped ACCURATE. This is the one failure mode that page must never have: a reader who
+treats the table as the whole read surface mints a token without the key and gets a `403` on a route
+the page says does not exist. The table row, the overview sentence and the permission-key list now
+include it, with a note that `topology:write` is the only write-named key in a read-gate set and why
+it is there.
+
+**Why the drift guard did not catch it.** `every_spec_get_operation_has_read_key_entry`
+(`apps/cloud-server/src/openapi_tests.rs:796`) checks `READ_KEY_MAP` against the **OpenAPI spec**.
+It does not check this page. So a route can be gated correctly in code, guarded correctly in CI, and
+still be absent from the prose — the guard proves the map is complete, never that the documentation
+of the map is. Nothing to fix in the guard; worth knowing before trusting it as coverage of the docs.
+
+**The coordinate rot, and the sharper thing it revealed.** The `licensing.md` pair carries two
+2026-10-11 stamps over the same file that cite **different** line ranges for the same functions:
+the English one puts `max_locations` at `:85-93` and `sales_history_days` at `:176-184`, the
+Indonesian one puts them at `:96-104` and `:173-179`. Both cannot have been re-derived on the same
+day. At least one stamp was inherited rather than measured — which is the same conclusion the
+android install guide produced in Batch 1 (an eleven-coordinate stamp, five of them wrong), reached
+this time by comparing two stamps to each other rather than either to the code. The re-verification
+notes now publish a single current coordinate set per page, computed by walking each function to its
+closing brace, and say plainly that the older lists should not be followed.
+
+Measured while doing it, and all still exact: the licensing matrix row for row (`max_locations`
+`:85-92` 1/1/2/5/None, `max_pos_instances` `:104-111`, `max_warehouses` `:124-129` `Some(0)` below
+Premium, `max_staff_users` `:134-142` 1/5/20/50/None, `sales_history_days` `:173-180`
+90/365/1825/None/None, `supports_qris` `:217-222`, `supports_cloud_sync` `:209-214`,
+`supports_lua_engine` `:233-238`, `offline_grace_days` `:279-286` 7/14/14/30/60); the three presets
+key for key; `insufficient_scope`'s `403` body and `routes/tokens.rs`'s two `422` names; the
+`OZ_TERMINAL_READ_TIER=full` escape hatch and its once-only warning; both named guard tests;
+`TenderMethod` at `useLocalPaymentRails.ts:160` and its four-entry `TENDER_RAILS` at `:190`; the
+`ewallet` message id at `PaymentModal.tsx:86`; `edcOffered` and `openBillOffered`'s two distinct
+gates; F4's single `hold-resume` declaration at `retailShortcuts.ts:42`; and refunds' requirement of
+`permissions::SALES_REFUND` (`crates/kasirmu-bridge/src/refunds.rs:198`), which the built-in
+`role-staff` preset does **not** carry while `role-manager` and `role-admin` do — so "requires
+manager permission" is a description of the shipped presets, not an assumption about them.
+
+Commits: `5e01f27ea` (licensing pair), `c4f116636` (api-read-tiers pair), `f621aaff0` (payments pair).
 
 ## Repairs, per file
 
