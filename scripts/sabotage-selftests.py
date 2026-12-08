@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
 import re
 import shutil
 import subprocess
@@ -43,7 +44,14 @@ SKIP_DEFS = {"main", "self_test", "_self_test", "selfTest", "run", "cli"}
 
 #: Bare "bash" is WSL here and cannot see the Windows tree (exit 127), so a .sh self-test
 #: run through it would fail for the wrong reason and score as a killed mutation.
-GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
+#: Windows-only by path: the documented Git-bash full path (AGENTS.md section 5)
+#: is a WINDOWS rule, and the dev host moved to macOS on 2026-12-07. Measured
+#: 2026-12-08: this self-test crashed with FileNotFoundError on the Windows path
+#: on macOS. Resolve per host -- the full path on Windows, a PATH bash elsewhere.
+if os.name == "nt":
+    GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
+else:
+    GIT_BASH = shutil.which("bash") or "/bin/sh"
 
 
 def candidate_functions(src: str) -> list[tuple[str, int, int]]:
@@ -523,12 +531,30 @@ def _overlay(real: Path, mirror: Path) -> None:
 
 
 def _link_or_copy(real: Path, mirror: Path) -> None:
-    """Junction a sibling directory so __file__-relative reads reach the real bytes."""
-    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(mirror), str(real)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:                  # non-Windows or denied: copy instead
-        shutil.copytree(real, mirror,
-                        ignore=shutil.ignore_patterns(*SKIP_NAMES))
+    """Junction a sibling directory so __file__-relative reads reach the real bytes.
+
+    Windows junctions through cmd; measured 2026-12-08 on macOS the unconditional
+    `cmd /c mklink` raised FileNotFoundError BEFORE the copy fallback could run
+    (a missing executable raises; it does not return non-zero), so the non-Windows
+    arm is explicit: symlink, copy as the last resort.
+    """
+    if os.name == "nt":
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(mirror), str(real)],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            return
+    else:
+        # A LINK, not a copy: the "a linked sibling reads the real dir's live
+        # bytes" case writes into the real dir after linking and expects the
+        # mirror to see it. A copy fails that case (['seed', '<missing>']).
+        try:
+            if mirror.is_symlink() or not mirror.exists():
+                mirror.symlink_to(real, target_is_directory=True)
+                return
+        except OSError:
+            pass
+    shutil.copytree(real, mirror,
+                    ignore=shutil.ignore_patterns(*SKIP_NAMES))
 
 
 #: The self-test capability marker: the argparse flag INSIDE a quoted literal.
