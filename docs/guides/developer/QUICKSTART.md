@@ -255,7 +255,7 @@ If you only want the i18n quality gate as a quick pre-flight, run `bash scripts/
 ```
 kasirmu/
 ├── Cargo.toml                  # workspace root
-├── crates/                     # 17 Rust workspace members (mostly one per kasirmu-* responsibility)
+├── crates/                     # 18 Rust workspace members (mostly one per kasirmu-* responsibility; the extra is kasirmu-test-support)
 │   ├── kasirmu-core/                # money, currency, cart, sale, inventory
 │   ├── kasirmu-crypto/              # cryptographic primitives (secret encryption at rest)
 │   ├── kasirmu-lua/                 # mlua runtime + script bindings
@@ -355,7 +355,7 @@ Install the Tauri Linux prerequisites (see the table at the top of this file). T
 Windows- or macOS-specific failure is **not** caught before merge here, and a green Dev CI
 run is not proof the code works on the platform you ship to (the same caveat AGENTS.md
 makes about E2E, a11y, security and nightly). If you hit one, reproduce it locally on that
-OS and say so in the PR — CI will not surface it for you. re-run. Don't disable platform-specific tests — fix them.
+OS and say so in the PR — CI will not surface it for you. Don't disable platform-specific tests — fix them.
 
 ### `npm install` / `npm ci` fails in `ui/`
 

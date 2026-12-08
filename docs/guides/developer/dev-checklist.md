@@ -138,12 +138,11 @@ Production:
 
 The dev-mock (`ui/src/dev-mock/tauri-api.ts`) must cover every IPC command the UI calls. Commands missing from the mock cause silent failures in browser preview.
 
-### Commands in Rust but **missing from dev-mock** (3 — all internal-only):
+### Commands in Rust but **missing from dev-mock** (2 — all internal-only):
 
 **Internal-only (never called by UI — safe to skip):**
 - [ ] `recover_pending_topology_apply_at_startup` — startup topology recovery
 - [ ] `settings_changed_sink` — internal event bridge
-- [ ] `recover_workspace_instances_scoped` — workspace recovery
 
 ## 5. Quick Verification Script
 
