@@ -959,6 +959,40 @@ because both asked whether the licence server exists and whether the contact blo
 questions the answer "yes, and no" satisfies. The question that finds this class is not *does the
 system have X* but *what exactly does the command you just told me to type do*.
 
+## Batch 24 — the runbook's monitoring half holds; one census in it does not
+
+Target: `docs/operations/runbook.md`, 1,868 lines, four prior stamps, the most-cited document in
+the tree. Committed `bbabd52d9`.
+
+The pass was scoped on purpose. Sections 1–2, 7, 8 and 11.4 were re-derived from source; the file
+got a stamp that lists what was NOT re-measured, because a 1,868-line operator document cannot
+honestly be certified in one sitting and a vague stamp is worse than a narrow one.
+
+**What survived scrutiny.** Thirteen §2 metric names all resolve in `apps/cloud-server/src`; the
+four rate-limit buckets match `rate_limit.rs:17-20`; `/health`, `/api/health` and
+`/api/v1/health` are all routed and the compose healthcheck curls the third; `RETENTION_DAYS` is
+90 (`apps/cloud-server/src/prune.rs:20`); the compose service is `pos-cloud-server` with no
+`container_name`; the log cap is `10m × 5` per service, which is the "50 MB" the §7 heading
+means; `CandidateVerdict` still has its four variants with spelled-out wire names.
+
+**The defect, and why four stamps missed it.** §10.2 described the four one-shot migrations in
+one sentence, and two of the four descriptions were wrong:
+
+- "`20260906` renames six tables" — it performs six *renames*: two tables (`store_profiles`,
+  `user_store_access`) and four columns.
+- "`20260911`/`20260913` drop and recreate `memos`/`memo_recipients`" — the pairing is backwards.
+  `20260911` rebuilds **both** tables; `20260913` rebuilds `memos` a second time to drop its
+  `location_id`, which is the "successor drops it" the table row above asserts.
+
+This is the class the citation checker cannot see. The file grades 63/63 with 0 drifted and 28
+explicit suppressions — every coordinate is on the right line — and a wrong COUNT passes all of
+it. Four previous stamps verified the coordinates, which were never the problem.
+
+**Lesson.** For an enumerated claim ("six tables", "four migrations", "two paths"), the check is
+not the citation, it is the enumeration: run the `grep` that produces the number and compare it
+to the word. The runbook's §10.2 heading counts four and is right; its prose counted renames as
+tables and is corrected.
+
 ## Repairs, per file
 
 `git show --stat 05833cfe4` is the authoritative list; the shape is 30 files, +135/−132.
