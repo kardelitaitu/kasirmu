@@ -4,7 +4,7 @@ description: "Complete guide on accepting QRIS payments at your store register. 
 target: "accept qris payments at pos"
 commercialParent: "kasir-qris"
 pair: "cara-pakai-qris-di-kasir"
-updated: "2026-10-25"
+updated: "2026-12-08"
 order: 6
 ---
 
@@ -69,8 +69,8 @@ Merchants should select software that passes through official clearing fees with
 
 Through the [kasir.mu QRIS POS system](/en/kasir-qris/), merchants are never forced into restrictive hardware or single-provider contracts:
 
-- **Integrated Dynamic QR Generation:** Native integration with leading payment gateways allows immediate dynamic QR generation, automatic status polling, and instant receipt printing without requiring leased EDC terminals.
-- **Smart Static QR Support:** For retailers who prefer using existing counter stickers, kasir.mu provides dedicated reference tracking and dual-entry reconciliation tools to streamline shift-close auditing.
+- **Integrated Dynamic QR:** A native Midtrans integration mints a fresh, transaction-specific QR for each basket, polls its status, and finalises the sale when the settlement webhook lands — no leased EDC terminal required.
+- **Manual (Static) QR Support:** If the store already has a counter sticker, the location's static QR payload is shown at the tender screen and the sale is booked as a **Manual QRIS** tender, so end-of-day totals still separate QRIS from cash and card.
 - **Cross-Platform Accessibility:** Works seamlessly on existing Android tablets, Windows registers, laptops, and touchscreen terminals across all pricing plans, including the Free tier.
 
 ## Network Reliability and Offline Contingencies
