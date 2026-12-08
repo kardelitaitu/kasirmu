@@ -8,6 +8,25 @@ updated: "2026-12-08"
 order: 6
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: VERIFIED (1 wording tightened).
+     No factual finding: this page states the same product behaviour as its English twin,
+     which was corrected the same day (the "reference tracking" bullet with no field behind
+     it is gone from both). Re-checked against the tree for this locale:
+     - the manual tender is `qris_manual` (`ui/src/features/sales/PaymentModal.tsx:83`);
+     - it shows the location's own static payload via `staticQrisPayload` (`ui/src/features/sales/useLocalPaymentRails.ts:261`);
+     - the dynamic path is the two-phase Midtrans charge, first phase `qr_issued` (`ui/src/api/qris-auto.ts:1-12`);
+     - the server credential is `midtrans_server_key` (`apps/cloud-server/src/config.rs:100-113`);
+     - the end-of-day split the page promises is the report's `totals by method` (`ui/src/features/sales/EodReportScreen.tsx:367`).
+     TIGHTENED: "antrean terisolasi" (an isolated queue) is not a thing the code has — a pending
+     electronic payment is a queued sale finalisation replayed once the gateway confirms, so the
+     sentence now says that.
+     The MDR percentages are Bank Indonesia's published tariffs, not a product claim, and are left
+     as written.
+     VERIFIED AND KEPT: the static-vs-dynamic explanation, the offline caveat (dynamic QRIS needs a
+     bank round trip), and "termasuk paket Gratis", which matches the owner ruling recorded in
+     `supports_qris` (`website/src/content/pricing/en.ts:155-185`) and must not be reported as drift.
+     · Convention note: user-facing Astro page; the footer below is stripped from the built site. -->
+
 Dalam beberapa tahun terakhir, kebiasaan pembayaran konsumen di Indonesia berubah sangat cepat. Dari warung kopi, kedai makan, hingga toko kelontong di permukiman, semakin banyak pembeli yang bertanya: *"Bisa bayar pakai QRIS, Mas?"*. Pelanggan kini terbiasa keluar rumah hanya membawa ponsel pintar tanpa dompet fisik atau uang tunai.
 
 Bagi pemilik usaha kecil, menyediakan opsi pembayaran digital melalui Quick Response Code Indonesian Standard (QRIS) bukan lagi sekadar pelengkap, melainkan penentu apakah pelanggan jadi berbelanja atau batal karena tidak membawa uang pas. Namun, cara menerapkan QRIS di meja kasir sangat menentukan kelancaran operasional toko Anda.
@@ -79,6 +98,8 @@ Salah satu pertanyaan kritis pedagang adalah: *bagaimana jika internet mati saat
 
 Perlu dipahami bahwa transaksi QRIS pada dasarnya membutuhkan koneksi internet untuk memverifikasi transfer dana antarbank. Namun, arsitektur kasir yang tangguh membedakan antara pembayaran tunai dan pembayaran elektronik. 
 
-Jika internet toko terputus sementara, kasir tetap dapat melayani penjualan tunai tanpa kendala. Untuk pembayaran QRIS yang tertunda, sistem menyimpan status transaksi dalam antrean terisolasi hingga jaringan pulih kembali. Pelajari lebih lanjut tentang prinsip kerja sistem tanpa jaringan di panduan kami tentang [aplikasi kasir offline](/id/panduan/aplikasi-kasir-offline/).
+Jika internet toko terputus sementara, kasir tetap dapat melayani penjualan tunai tanpa kendala. Untuk pembayaran QRIS yang tertunda, penjualan dicatat sebagai penyelesaian yang menunggu konfirmasi gateway, lalu diselesaikan begitu jaringan pulih dan konfirmasi itu tiba. Pelajari lebih lanjut tentang prinsip kerja sistem tanpa jaringan di panduan kami tentang [aplikasi kasir offline](/id/panduan/aplikasi-kasir-offline/).
 
 Mengintegrasikan QRIS ke sistem kasir toko bukan hanya soal mengikuti tren modern, melainkan tentang membangun sistem pencatatan keuangan yang rapi, aman dari penipuan, dan nyaman bagi pelanggan setia Anda.
+
+> last audited 08-12-26 by docs-auditor
