@@ -295,7 +295,7 @@ data is exposed:
 
 1. **Schema side (already shipped):** the generated PG migration enables RLS
    + a `tenant_isolation` policy on **29** tenant tables (the `RLS_TABLES` array at
-   `crates/kasirmu-core/migrations/20260813_init.pg.sql:3912-3916`; this line said 15
+   `crates/kasirmu-core/migrations/20260813_init.pg.sql:3921-3926`; this line said 15
    until 2026-10-11), and the sync data
    layer opens every transaction with `SET LOCAL oz.tenant_id`.
 2. **Cutover (must be run):** as the DB owner, run
@@ -316,7 +316,8 @@ data is exposed:
    migration tool as the owner; the app then boots without touching DDL.
    From then on, a missed `WHERE tenant_id = ?` returns zero rows instead
    of leaking. Reversible: `ALTER TABLE ... NO FORCE ROW LEVEL SECURITY`
-   on all 15 + `DROP ROLE oz_app` + `DROP ROLE oz_webhook_resolver`.
+   on all **22** FORCE'd tables (`scripts/rls-cutover.sql:186-192`; 29 tables carry
+   RLS, 22 of them are FORCE'd) + `DROP ROLE oz_app` + `DROP ROLE oz_webhook_resolver`.
 
 ### 6.4 Rate limits (self-protection — do not weaken)
 
@@ -666,7 +667,7 @@ The row this table used to carry for `AUTH_SERVICE_URL` / `VITE_AUTH_SERVICE_URL
 grep `ui/src` for either name and neither exists. `node scripts/check-server-origins.mjs` is the
 guard that keeps this table honest.
 
-### 8.5 Automated deploys — **not automated today**
+### 8.5 Automated deploys — token-gated, on merge to `main`
 
 > ⚠️ **This section claimed automation that does not happen.** Verified 08-09-26:
 > * `.github/workflows/deploy.yml` **does not exist** — `23c963303` retired it to
@@ -741,9 +742,12 @@ The mechanism below is real and is what `northflank-deploy` does when it runs: i
 triggers a Northflank API build of the exact commit (`POST
 /v1/projects/{projectId}/services/{serviceId}/build` with `{"sha": ...}`),
 polls until the build concludes (a combined service auto-deploys after a
-successful build), then smoke-tests `$NORTHFLANK_SERVICE_URL/health` and
-`/api/health`. The whole lifecycle is one auditable check on the commit — no
-dashboard clicks.
+successful build). The whole lifecycle is one auditable check on the commit — no
+dashboard clicks. **There is no post-deploy health smoke step.** The live job runs
+exactly three steps — *Check Northflank credentials* (`dev-ci.yml:1986`), *Trigger
+Northflank build* (`:1997`), *Wait for build to conclude* (`:2032`) — and
+`NORTHFLANK_SERVICE_URL` has no reader outside the retired `.github/workflows/attic/deploy.yml.bak`.
+A concluded build is the only signal CI gives that the service came up.
 
 **One-time setup:**
 
@@ -756,16 +760,16 @@ dashboard clicks.
    then `…/v1/projects/{projectId}/services`.
 3. **Set GitHub Actions secrets/vars:**
    - secret `NORTHFLANK_API_TOKEN`
-   - vars `NORTHFLANK_PROJECT_ID`, `NORTHFLANK_SERVICE_ID`,
-     `NORTHFLANK_SERVICE_URL` (the public `https://oz--cloud--…code.run` URL;
-     unset skips the smoke step)
+   - vars `NORTHFLANK_PROJECT_ID`, `NORTHFLANK_SERVICE_ID`
+     (there is deliberately no `NORTHFLANK_SERVICE_URL`: only the retired
+     `.github/workflows/attic/deploy.yml.bak` read one)
 
 **Behavior:** runs on push to `main` filtered to the unified-image inputs
 (`ops/docker/Dockerfile.unified`, `Cargo.toml`/`Cargo.lock`, `rust-toolchain.toml`,
 `crates/**`, `foundation/**`, `platform/**`, `modules/**`, `apps/**`) plus
 `workflow_dispatch` for manual redeploys. Fail-closed: missing token/IDs
-fails the job loudly. Until the §8 env table is fully applied, the smoke
-probes may 503 — that is the fail-fast gate working, not a workflow bug.
+fails the job loudly. A service that boots but cannot serve (a missing §8 env
+row) is NOT caught here: the job watches the build, not the running service.
 If the service's native git trigger beats the workflow to the API (HTTP
 409 "only one build may be active"), the workflow **adopts the in-flight
 build for the same commit** and watches it to conclusion — a merge shows
@@ -1230,8 +1234,9 @@ shells out to the same script.
 > is no longer empty. The `dev-ci.yml#website` job is unchanged — PRs only
 > check and build; only `website.yml` deploys, and only on push to main.
 > Everything below about the token holds for both paths; what differs is *who*
-> supplies the secret — the pipeline reads the GitHub secrets of the same name,
-> the manual path reads `.env` / `KASIRMU_CLOUDFLARE_*`.
+> supplies it — the pipeline reads the GitHub secrets `CLOUDFLARE_API_TOKEN` /
+> `CLOUDFLARE_ACCOUNT_ID`, the manual path reads the same **bare** names from `.env`
+> (or the environment). No `KASIRMU_`-prefixed spelling of either exists.
 >
 > ⚠️ **On Windows the documented command can hang.** `scripts/wrangler-deploy.sh` is
 > invoked as `bash ../scripts/wrangler-deploy.sh` — the only npm script in the repo
@@ -1253,10 +1258,10 @@ dashboard and simply names which account the token acts on.
   Zone/DNS/Pages/KV permissions required.
 - Create it at **My Profile → API Tokens → Create Token** (a user token; an Account
   token under Manage Account → API Tokens also works). The secret is **shown only
-  once** — copy it straight into wherever the deploy reads it from, which today is
-  the environment, not GitHub: `scripts/wrangler-deploy.sh:42` fails when
-  `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` are unset, and AGENTS.md feeds those
-  from `.env` / the `KASIRMU_CLOUDFLARE_*` user variables. A GitHub Actions secret of the
+  once** — copy it straight into wherever the deploy reads it from.
+  `scripts/wrangler-deploy.sh` reads the **bare** `CLOUDFLARE_API_TOKEN` /
+  `CLOUDFLARE_ACCOUNT_ID` (`:52-53`) and exits 1 without them (`:67-71`); there is no
+  `KASIRMU_CLOUDFLARE_*` spelling anywhere in the tree. A GitHub Actions secret of the
   same name is exactly what the restored pipeline reads:
   `git grep -l CLOUDFLARE_API_TOKEN -- .github/workflows` now matches the LIVE
   `.github/workflows/website.yml` (its fail-fast verify step and its deploy step)
@@ -1282,12 +1287,14 @@ dashboard and simply names which account the token acts on.
   `deploy` job (`website.yml.bak:144`). The live site keeps serving the last good
   build — here, the pre-portal 1-card docs hub — for ~20 failed runs before the
   outage was noticed.
-- **What replaced that failure mode: nothing.** No live workflow deploys the website,
-  so there is no run that can go red and no Actions list to look healthy or otherwise.
-  A rejected token now surfaces only as an error in the terminal of whoever typed
-  `npm run deploy`, and a forgotten deploy is invisible from GitHub altogether. That
-  is strictly less detection than 2026-08-17 had, and it is why probe #3 below is the
-  only real signal.
+- **What replaced that failure mode: a live workflow, since 2026-09-24.**
+  `.github/workflows/website.yml` (`name: Website Deploy`, `:34`) deploys on any push to
+  `main` touching `website/**`, `prototypes/**` or `scripts/wrangler-deploy.sh`
+  (`:36-47`), and its first step validates the credential and fails in ~1 s when it is
+  dead (`:90-131`). So a rotted token DOES have a CI surface again — that part of the
+  2026-08-17 lesson is repaired. **What is still missing is a schedule:** a token that
+  rots on a day with no `website/**` push is caught by nothing until someone deploys,
+  which is why §9.5 still asks for a scheduled probe #2.
 - **Policy:** give every token a **TTL ≤ 1 year** (Cloudflare's maximum is 10 years)
   and put the expiry date in the ops calendar. A TTL forces a deliberate review cadence
   instead of silent rot.
@@ -1295,11 +1302,13 @@ dashboard and simply names which account the token acts on.
 ### 9.3 Detection (run these on any deploy suspicion)
 
 ```bash
-# 1. There is no deploy run to list. Probe #1 was `gh run list --workflow "Website
-#    Deploy"`; that workflow went inert when 23c963303 renamed it to .bak on
-#    2026-09-02, so the command now returns an empty list. An empty list is the
-#    missing workflow, NOT evidence that deploys are healthy — the health evidence
-#    is probe #3 (the live site) and the wrangler output of the human who deployed.
+# 1. Did the deploy run, and did it go green? (the workflow is live again since
+#    2026-09-24 — `name: Website Deploy` at .github/workflows/website.yml:34)
+gh run list --workflow "Website Deploy" --limit 5
+# expect: a run per push to main touching website/**. A run whose first step
+# ("Verify Cloudflare credentials") failed in ~1s is a dead token, not a bad build.
+# An EMPTY list means nothing has been pushed to website/** since the restore —
+# check the site itself (probe #3) rather than reading emptiness as health.
 
 # 2. Is the token itself valid? (authoritative — Cloudflare's verify endpoint)
 curl "https://api.cloudflare.com/client/v4/user/tokens/verify" \
@@ -1313,10 +1322,12 @@ curl "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/token
 # A cfat_ token also EXPIRES by design — prefer a regular token with a TTL ≤ 1y
 # for the CI secret so the deploy never silently rots mid-cycle.
 
-# 3. Is the LIVE site carrying the latest portal? The 4-card docs hub ships only via a
-#    successful deploy — a 404 here while CI is green means the deploy is silently stale.
-curl -sf -o /dev/null -w '%{http_code}\n' \
-  https://ozpos.my.id/docs-portal/intro.html   # want 200
+# 3. Is the LIVE site carrying the latest build? The site is served from the Worker's
+#    static assets, so a stale deploy shows as old content while CI is green.
+curl -sf -o /dev/null -w '%{http_code}\n' https://kasir.mu/            # want 200
+curl -sf -o /dev/null -w '%{http_code}\n' https://kasir.mu/id/         # want 200
+# The docs PORTAL is deliberately NOT built by the pipeline, so this one wants 404:
+curl -so /dev/null -w '%{http_code}\n' https://kasir.mu/docs-portal/intro.html   # want 404
 ```
 
 GitHub's secret store exposes no expiry/rotation metadata, so rely on these three
@@ -1324,8 +1335,9 @@ probes (fold probe #3 into the §5 poller or an uptime monitor). The fail-fast s
 this section used to describe — "Validate Cloudflare deploy credentials
 (fail-fast)" — was restored with the workflow on 2026-09-24 as the first step of
 `.github/workflows/website.yml`, so probe #2 now runs automatically before every
-deploy (manual deploys still validate nothing up front). Probe #3 remains the
-ground truth for what actually shipped.
+CI deploy; the manual path validates at the top of `scripts/wrangler-deploy.sh`
+(`:67-71`, exit 1 on a missing credential). Probe #3 remains the ground truth for
+what actually shipped.
 
 ### 9.4 Rotation (zero-downtime, ~5 min)
 
@@ -1334,16 +1346,16 @@ ground truth for what actually shipped.
    immediately — shown only once.
 2. **Verify before touching GitHub:** run the §9.3 probe #2 with the new token →
    `"status": "active"`.
-3. **Update wherever the deploy actually reads the token:** the `.env` entry and the
-   `KASIRMU_CLOUDFLARE_API_TOKEN` user variable that feed `scripts/wrangler-deploy.sh`.
-   Updating only the GitHub secret (Settings → Secrets and variables → Actions →
-   `CLOUDFLARE_API_TOKEN`) rotates a credential nothing live consumes, and the manual
-   deploy would keep using the revoked token.
-4. **Confirm with a real deploy:** run `npm run deploy` from `website/` (the manual
-   route named at the top of §9) and confirm probe #3 returns 200. The two old routes
-   are gone: there is no Website Deploy run left to rerun, and pushing a `website/**`
-   change deploys nothing — the only live website job is `dev-ci.yml#website`, which
-   stops at Build, and `dev-ci.yml` has no push trigger at all.
+3. **Update BOTH consumers, or half the deploy path keeps a dead token:** the
+   `.env` / environment `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` that
+   `scripts/wrangler-deploy.sh` reads (`:52-53`), AND the GitHub Actions secrets of the
+   same two names (Settings → Secrets and variables → Actions) that `website.yml`
+   reads. They are independent copies; rotating one leaves the other stale.
+4. **Confirm with a real deploy:** either re-run the last `Website Deploy` run
+   (Actions → Website Deploy → Re-run), dispatch it manually, or run `npm run deploy`
+   from `website/`; then confirm probe #3 returns 200. Note the asymmetry that makes
+   the GitHub-secret half easy to forget: a `website/**` push DOES deploy
+   (`website.yml:36-47`), while `dev-ci.yml#website` only audits the site on PRs.
 5. **Revoke the old token** (API Tokens → Roll / Delete). Two overlapping tokens
    during rotation is fine — the old one must die only after the new one is proven.
 
@@ -1360,15 +1372,15 @@ ground truth for what actually shipped.
   unchanged — wire probe #2 into a scheduled workflow (or the §5 poller); no live
   workflow declares a schedule today, so that means writing one.
   The token is a repo secret; the verify endpoint needs no other permission.
-- **Live-portal poller:** probe #3 is the ground truth for "did the deploy actually
-  land" — a 404 on `/docs-portal/intro.html` means stale assets regardless of what CI
-  says. Add it to the §5 alert rules as a page-level check.
-- **Treat a stale site as an incident:** the retired Website Deploy workflow is what
-  used to be able to go red here, so "deploy job failed" is no longer an alert any
-  system can raise. Add the equivalent for probe #3 to §3 instead — a 404 on
-  `https://ozpos.my.id/docs-portal/intro.html` is now the ONLY signal that a deploy
-  did not land, because no live workflow deploys the site and a green PR tells you
-  nothing about what shipped.
+- **Live-site poller:** probe #3 is the ground truth for "did the deploy actually
+  land" — a stale page means stale assets regardless of what CI says. Add `https://kasir.mu/`
+  to the §5 alert rules as a page-level check, and expect **404** on
+  `/docs-portal/intro.html` (the pipeline does not build the portal).
+- **Treat a stale site as an incident:** `Website Deploy` can go red again (it was
+  restored 2026-09-24), so "the deploy job failed" is an alert a system can raise —
+  but only for pushes that touch `website/**`. A merge that changed nothing the site
+  consumes cannot refresh it, and a green PR tells you nothing about what shipped.
+  Page-level monitoring of probe #3 in §3 is what closes that gap.
 
 ---
 
