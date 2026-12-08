@@ -177,7 +177,12 @@ check('first-party @font-face rules under ui/src', cleanAbsence(faces, [0, 1]),
   'no output -- the word occurs in ui/src only inside comments, and that gap is the point');
 
 // ---- row: glyph-relative sizing --------------------------------------------------
-const ch = run(['git', '--no-optional-locks', 'grep', '-nE', '[0-9](\\.[0-9]+)?ch\\b', '--', ':(glob)ui/src/**/*.css']);
+// The boundary after the unit is spelled as an explicit non-word class plus
+// end-of-line, not a word-boundary token: `\\b` is not honoured by every git grep -E
+// backend (measured 2026-12-08 on the macOS dev host -- the row read 0 sites while GNU
+// grep, `git grep -P`, and the Linux CI runner all see the six), so a GNU-only
+// boundary made this row host-shaped. The class is the same match everywhere.
+const ch = run(['git', '--no-optional-locks', 'grep', '-nE', '[0-9](\\.[0-9]+)?ch([^0-9A-Za-z_]|$)', '--', ':(glob)ui/src/**/*.css']);
 if (!ch.ran) { console.error('the ch grep could not run (status ' + ch.status + ')'); process.exit(2); }
 const chLines = ch.out.trim().split('\n').filter(Boolean);
 check('ch sizing sites under ui/src', chLines.length === 6 && chLines.every((l) => l.includes('max-width')),
