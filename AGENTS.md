@@ -88,6 +88,16 @@
      which cannot parse scripts/verify-ipc-parity.py (3.12 f-string rule), and
      `rustup target list --installed` = aarch64-apple-darwin only (no Android target). -->
 
+<!-- Amendment 2026-12-08 (BK): the Android toolchain was installed on the macOS host, so
+     §5's Android row no longer says "absent on this machine". The split is deliberate and
+     measured: the bulky, disposable parts (SDK 3.1 GiB incl. NDK 30.0.14904198, plus the
+     Gradle cache) live on /Volumes/External, while cargo/rustup and the
+     aarch64-linux-android target stay on the internal disk so `cargo build` never depends
+     on the enclosure. NDK 30.0.14904198 is chosen to match .github/workflows/android.yml:92,
+     NOT the kasirmu-mac-patch/README-MAC-SETUP.md pin (30.0.16248370, a different revision).
+     Verified by `bash scripts/android-preflight.sh` -> exit 0; no APK build was run, so
+     the cross-compile itself is unverified. -->
+
 ## 0. Quick card — read this first
 
 Every value measured 2026-09-27 on branch `0.0.42`. Do not probe to orient (E3); if a
@@ -258,7 +268,7 @@ still builds and ships Windows installers.
 | `python3` for gate scripts | needs **≥ 3.12**: installed as `python3.12` (3.12.16, Homebrew) — the system `python3` stays 3.9.6 and cannot parse `scripts/verify-ipc-parity.py`, so call `python3.12` explicitly. Checks that only need 3.9 (e.g. `check-dead-refs.py`, which falls back to `cargo metadata`) run under either. | whatever `python`/`python3` resolves to |
 | `sccache` | **required**: `.cargo/config.toml` sets `rustc-wrapper = "sccache"`, so a missing binary fails every cargo command | same |
 | Hooks | `git config core.hooksPath .githooks` | same |
-| Android builds | `rustup target add aarch64-linux-android` + SDK/NDK — absent on this machine | per `apps/mobile-tauri` setup |
+| Android builds | **installed 2026-12-08**: JDK 21 (`/opt/homebrew/opt/openjdk@21`), `sdkmanager`/`adb` from the `android-commandlinetools` cask, and the **SDK + NDK 30.0.14904198 + `GRADLE_USER_HOME` on the external enclosure** (`/Volumes/External/sdk`, `/Volumes/External/cache/gradle`) — so an Android build needs that volume **mounted**; `cargo`, `rustup` and the `aarch64-linux-android` target stay on the internal disk, so non-Android Rust work never does. Preflight: `bash scripts/android-preflight.sh` | per `apps/mobile-tauri` setup |
 
 ### 5.0 Windows legacy — the WSL trap (does not apply on macOS)
 
