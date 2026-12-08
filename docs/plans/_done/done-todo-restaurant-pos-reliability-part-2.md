@@ -708,9 +708,9 @@ is the deliverable — the next lane does not have to re-derive it.
 **1. The cash-drawer sidebar row is ungated.** `open_cash_drawer_scoped` requires
 `payments:cash` (`crates/kasirmu-bridge/src/hardware.rs:571`), but `RestaurantSidebar.tsx:635`
 renders the row on the callback alone. Harmless, because `payments:cash` is in the Owner,
-Manager (`rbac_presets.rs:119`), Staff (`:170`), Admin (`:233`) and Custom (`:361`) presets —
-every role that reaches the restaurant POS holds it. The one preset that does not, Auditor
-(`:286`), never gets there. Correct by coincidence, with no user-visible edge.
+Manager (`rbac_presets.rs:119`), Staff (`:177`) and Admin (`:246`) presets —
+every built-in role that reaches the restaurant POS holds it. The one built-in that does not, Auditor (`:305`)
+never gets there; a Custom preset is assembled per tenant and can omit the key, and such a role is stopped by the command itself rather than by the sidebar row. Correct by coincidence, with no user-visible edge.
 
 **2. The audit routes look like they lock out the Auditor.** `audit/register.tsx` arms both
 routes and both nav items on `requiredRole: 'manager'` **and** `requiredPermission: 'audit:view'`.

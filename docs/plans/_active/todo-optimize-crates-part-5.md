@@ -1360,8 +1360,8 @@ self-tests were real and unexecuted. Verified individually rather than taken on 
 
 | Checker | Proof | Ran before? | Now |
 |---|---|---|---|
-| `scan-unwrap-panic.py` | 18 cases incl. a real temp fixture | No shell/CI runner | check.sh:452 |
-| `generate-pg-migration.py` | 3 fail-closed gate self-tests | No | check.sh:1153 |
+| `scan-unwrap-panic.py` | 18 cases incl. a real temp fixture | No shell/CI runner | `check.sh:452` |
+| `generate-pg-migration.py` | 3 fail-closed gate self-tests | No | `check.sh:1153` |
 | docs-auditor `check-cite-lines.py` | 8 cases | No | auditor loop (5c9af7c43) |
 
 **The audit's own method had a hole, and that is the more useful finding.** It reported
@@ -1411,7 +1411,7 @@ ranked them by blast radius. Its top three were `ipc parity`, `skill-drift-guard
 | # | Audit said | Measured |
 |---|---|---|
 | 1 | ipc parity: self-test never invoked | **False.** `dev-ci.yml:1616` runs it as a blocking step; the audit grepped check.sh, .githooks, run-pre-push and gates.json but NOT .github/workflows |
-| 2 | skill-drift-guard: no proof mechanism | **False.** 10 bats files, **40 tests green**; neutering `FINDINGS[paths]+=` at detect.sh:413 makes `dead-check-regression.bats` fail at line 79 |
+| 2 | skill-drift-guard: no proof mechanism | **False.** 10 bats files, **40 tests green**; neutering `FINDINGS[paths]+=` at `detect.sh:413` makes `dead-check-regression.bats` fail at line 79 |
 | 3 | no-raw-params: no self-test, no floor | **Half true.** No self-test, yes -- but the DETECTOR IS ALIVE: a planted unscoped `store_id: String` command produced `VIOLATION` and `FAIL: 1` |
 
 **Three out of three wrong, all in the same direction: the audit looked for a marker
@@ -1749,7 +1749,7 @@ Landed in `b07ec4f60`.
 | Checker | What was tried | Verdict |
 |---|---|---|
 | `check-unified-routes.mjs` | an empty Caddyfile | **rc 2**, and it has THREE census guards, each printing "the parser drifted" |
-| `check-replay-fork.py` | — | has a companion test, `scripts/test-replay-fork.py`, wired at check.sh:561 |
+| `check-replay-fork.py` | — | has a companion test, `scripts/test-replay-fork.py`, wired at `check.sh:561` |
 | `check-ui.mjs` | — | an AGGREGATOR (runs lint/tsc/vitest); it has no detector of its own, so it has nothing to prove |
 | `check-font-claims.mjs` | read its 16 rows | each is `if (!probe.ran) exit 2` then an exact-value assertion; an empty probe makes the assertion FALSE, so it fails |
 
