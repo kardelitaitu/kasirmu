@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). Batch 11: the open-findings register — its own GI census re-run rather than re-argued (a gate joined, two tablet divergences retired, two scoped orphans paid off) and a third instance of the note-that-counts-a-file-other-lanes-append-to, this time in `scripts/gates.json`'s `shell-registration` note (`810ec1b21`). Batch 12: the customer docs re-read after two months — a missing `READ_KEY_MAP` route that the CI drift guard structurally cannot catch, and two same-date stamps over one file that disagree about where its functions live, which is a stamp being inherited rather than measured (`5e01f27ea`, `c4f116636`, `f621aaff0`). Batch 13: three contract pages — a test-print button attributed to a card that has none, a role-authoring gate contradicted by the page's own matrix, and a merge rule the previous pass called ambiguous but which is wrong for stock (`5ad714919`, `ded8467ae`, `6a276a352`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`); Batch 6: the research-page stamp, `DSH.md` and the drift report (`28eefba34`, `600668bc1`). Batch 7: the five marketing guides Batch 3 had cleared — three of the five carried real defects, so that clearance is withdrawn in the section below — plus the QRIS pair's Indonesian twin (`5db309ea6`, `1ed22c63a`, `33e6c8c17`, `b7cf44845`, `e46aaab17`). Batch 8: the four price-bearing guides — two arithmetic defects that do not sum, the Free tier's 200-product cap, the audit log's Premium gate, and a platform claim the repo's own installation page contradicts (`fe96f919c`). Batch 9: the two `docs/operations/` files that carried a footer but no stamp — a cleared-checker table whose counts had drifted, and a timing page that argued its own conclusion twice and never said which machine it measured (`6188d0ac4`). Batch 10: the six unstamped `docs/decisions/` records and the two directory indexes — a wrong-crate citation in ADR-68, an ADR-67 ratchet that had moved five times since it was argued, and a decisions index whose ADR ceiling rotted within fourteen hours of being corrected (`53cadc176`, `e95c55ae2`, `9c22353cb`, `8101de903`, `55f887a52`, `5fe1e26da`, `284c8dad1`, `e626e5784`, `413041dd5`). Batch 11: the open-findings register — its own GI census re-run rather than re-argued (a gate joined, two tablet divergences retired, two scoped orphans paid off) and a third instance of the note-that-counts-a-file-other-lanes-append-to, this time in `scripts/gates.json`'s `shell-registration` note (`810ec1b21`). Batch 12: the customer docs re-read after two months — a missing `READ_KEY_MAP` route that the CI drift guard structurally cannot catch, and two same-date stamps over one file that disagree about where its functions live, which is a stamp being inherited rather than measured (`5e01f27ea`, `c4f116636`, `f621aaff0`). Batch 13: three contract pages — a test-print button attributed to a card that has none, a role-authoring gate contradicted by the page's own matrix, and a merge rule the previous pass called ambiguous but which is wrong for stock (`5ad714919`, `ded8467ae`, `6a276a352`). Batch 14: four more stamped-ACCURATE pages — a sync entitlement never mentioned, a feature described as unreachable that is a menu item, three topology vocabulary errors plus a warehouse gate one word too generous, and a settings dispatch that covers three of six workspace types (`082685d6b`, `954b7747a`, `3f71e65d7`, `a1012fb31`). -->
 
 ## TL;DR
 
@@ -468,6 +468,71 @@ active/online/total dashboard counters (`ui/src/features/locations/MultiStoreDas
 and the 17-item flat settings sidebar (`SettingsNavTree.tsx`, `system-diagnostics` at `:194`).
 
 Commits: `5ad714919` (terminals), `ded8467ae` (user-roles), `6a276a352` (offline-mode).
+
+## Batch 14 — four more contract pages, and a code question the docs surfaced
+
+`cloud-sync.md`, `inventory.md`, `location.md`, `workspaces.md` (each with its Indonesian twin), all
+four stamped ACCURATE by the 2026-10-11 pass. Every one carried at least one real defect, and the
+pattern is consistent enough to name: **the stamp recorded what a careful reader would check, and
+missed what only a reader following the page would hit** — a feature described as unreachable, an
+entitlement never mentioned, a plan gate that was one word too generous.
+
+| Page | Defect |
+|---|---|
+| `cloud-sync.md` | cross-device sync described as unconditional; it is Plus+ |
+| `inventory.md` | the Transaction Log called unreachable from any menu; it is a menu item |
+| `location.md` | node kinds, port families, and the warehouse plan gate all wrong |
+| `workspaces.md` | "each workspace has its own settings"; three do, three share one |
+
+**`cloud-sync.md`.** The page promised push/pull as if it always worked. It is an entitlement:
+`supports_cloud_sync()` is false on `Free` and `OneTime` (`crates/kasirmu-core/src/subscription/tier.rs:209-214`),
+declared as "Plus+" in the availability layer (`crates/kasirmu-core/src/availability.rs:52`), and
+prerequisite-linked to multi-store (`Feature::CloudSync` requires `Feature::MultiStore`,
+`crates/kasirmu-core/src/features.rs:157`). The user-visible result is a refusal, not a stall:
+`offline-queue-plan-required` (`shared-ui/locales/offline.ftl:19-20`), pinned by
+`ui/src/__tests__/OfflineQueueScreen.test.tsx:616`. The page now states the entitlement. Its tenant
+claim turned out stronger than stated — `push_handler` takes the tenant from verified JWT claims, not
+the body, "to prevent tenant spoofing" (`apps/cloud-server/src/sync_api.rs:534-536`).
+
+**`inventory.md`.** The page told readers the Transaction Log "is not currently reachable from any
+navigation menu". Round 161 registered both the route and a menu entry for it
+(`ui/src/features/inventory/register.tsx:38`, nav item `:40-48`, key `nav-inventory-log` at
+`shared-ui/locales/shared.ftl:336`), and the code comment says so in as many words. The parenthetical
+is gone. Note which pass propagated the stale claim: 2026-10-11 **added** it to the Indonesian twin
+for parity, calling it "the one sentence a reader would act on".
+
+**`location.md`.** Three errors in one short block. `Stock Room` was listed as a node kind beside
+`Warehouse` when it is only the palette button for one (`topology-tool-warehouse = + Stock Room`,
+`shared-ui/locales/multi-location.ftl:114`), and the `Admin` workspace purpose was missing
+(`:288`). The port families stopped at five and omitted **Transfer In/Out**
+(`multi-location.ftl:325-328`, wired at `ui/src/features/locations/topologyCard.ts:165,658`). And
+"multiple warehouses … require a Premium tier" read as though one were free, when `max_warehouses()`
+is `Some(0)` on Free, OneTime, Plus and Pro (`tier.rs:124-129`), enforced on Apply by
+`validate_warehouse_quota` (`crates/kasirmu-bridge/src/topology/persistence.rs:788-801`).
+**Code question opened, not patched:** `validate_warehouse_capacity` runs for Pro, Premium and
+Enterprise (`persistence.rs:807-819`), but Pro allows zero warehouses — so its Pro arm cannot fire on
+an applied topology. Either Pro should have a warehouse or that arm is unreachable. Recorded here;
+the code is untouched per the skill's "patch the doc, flag the code" rule.
+
+**`workspaces.md`.** "Each workspace has its own settings" is true of three types.
+`WorkspaceSettingsModal` dispatches `restaurant-pos`, `kds` and `warehouse` to their own cards and
+sends everything else — Store POS, Retail POS, **and Admin** — to the Store POS card
+(`ui/src/features/settings/WorkspaceSettingsModal.tsx:78-88`). The page's own table already said
+Retail POS shares Store POS's screens; the settings sentence contradicted it. Its Admin callout also
+cited `WorkspaceHome.tsx:377-379` for a filter that now lives at `:394` (comment `:392`).
+
+What held on all four, re-derived rather than inherited: six seeded workspace types and the identical
+five `workspace_type_screens` rows for `store-pos` and `retail-pos`
+(`crates/kasirmu-core/migrations/20260813_init.sql:1465-1471`, `:1479-1483`, `:1506-1510`); the pin
+and last-used ordering (`WorkspaceHome.tsx:370-384`) and the `1`-`9` launcher (`:694`); the six
+adjustment reasons and the `Global (All Locations)` threshold fallback
+(`shared-ui/locales/inventory.ftl:40-46`, `:152`); the wire-direction cycle
+(`NodeTopologyEditor.tsx:119`) and every validation key the topology page names; the whole
+deploy-history surface — pin, prune, preview, restore-to-draft
+(`shared-ui/locales/multi-location.ftl:76-95`).
+
+Commits: `082685d6b` (cloud-sync), `954b7747a` (inventory), `3f71e65d7` (location), `a1012fb31`
+(workspaces).
 
 ## Repairs, per file
 
