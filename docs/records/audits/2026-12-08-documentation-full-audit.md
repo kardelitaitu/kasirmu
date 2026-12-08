@@ -1085,6 +1085,57 @@ nearest backticked token ON ITS OWN LINE, so a line that names a function *near*
 not *at* it will fail while being right. Naming the symbol the coordinate points at is not
 decoration — it is the assertion.
 
+## Batch 27 — the module corpus closes: two repairs, twelve re-verified
+
+Commits `4e06f7f0a`, `d8768dd17`, `fca75b735`.
+
+The fourteen `modules/*/README.md` pages are the last per-crate surface in the repo, and the
+first batch the widened cite gate could actually see. Twelve of them were stamped 2026-10-11 and
+had never been re-read since the module system stopped moving. Two had drifted; ten had not.
+
+**Repaired (2).**
+
+- `modules/loyalty/README.md` — the lifecycle paragraph cited `lib.rs:98-118` for the three stub
+  hooks. Measured at HEAD, `on_load` opens at `modules/loyalty/src/lib.rs:109`, `on_start` at
+  `:118`, `on_stop` at `:126`, closing at `:129`. The old range began five lines early (on
+  `dependencies()`'s value line) and stopped one line *inside* `on_start`, so `on_stop` sat
+  outside its own citation. Each hook is now cited on its own line. Deliberately left alone:
+  the `src/lib.rs:98` citation for `dependencies()`, which is the value line of a function
+  opening at `:94` — the 2026-10-11 stamp recorded that choice and it still resolves.
+- `modules/tax/README.md` — the locale bullet pointed at `shared-ui/locales/*/tax.ftl`. There
+  is no per-locale subdirectory: the tree is flat and the Indonesian twin is
+  `shared-ui/locales/tax.id.ftl` beside the English file. A reader following the glob found
+  nothing.
+
+**Re-verified with no repair (10):** `crm`, `currency`, `inventory`, `kitchen`, `promotions`,
+`purchasing`, `reporting`, `staff`, `terminal`, `giftcards`. Each got a dated section naming what
+was re-derived and what was not measured, rather than a bare stamp.
+
+**A machine check worth keeping.** Every Module Info table in the corpus was compared to the
+`manifest.json` beside it, field by field: id, version, dependencies, permissions. All fourteen
+agree. That is the cheapest possible check on these pages and it catches the failure mode this
+campaign has recorded repeatedly — a page and its manifest drifting apart — so it belongs in the
+gate, not in a reviewer's head. What it does NOT catch is a table that agrees with a manifest
+which itself describes the wrong thing; that needs a reader.
+
+**Three citation-anchoring failures, all mine, all in the new text.** Writing the stamps produced
+`SYMBOL-GONE` on `modules/crm/README.md` (the citation line carried `CrmService`, which is not in
+`repository.rs`) and on `modules/purchasing/README.md` (the line named no symbol at all — the
+test's name sat on the previous line). Both were correct coordinates graded against a neighbour's
+symbol, the same shape as Batch 26's two false alarms. Fixed by moving the citation onto its own
+line with its own symbol. Fourth and fifth occurrence this campaign: the rule is not "cite the
+line", it is "cite the line and name what is on it".
+
+**Also verified, corpus-wide, in passing:** the three modules that carry
+`tests/boundary_contract.rs` are exactly `inventory`, `sales` and `tax` — every other module page
+that says it has none is telling the truth; `KdsFeatureGuard`
+(`crates/kasirmu-core/src/features.rs:606`) fails closed by renaming `kds_orders` out from under
+itself in test; the `report_sales` projection really is gone from the tree in both directions,
+with the aggregates served from `crates/kasirmu-core/src/db/reports/revenue.rs:326` instead; and
+of the 510 commands registered in `apps/desktop-tauri/src/lib.rs`, every staff CRUD command is the
+session-scoped spelling, so `modules/staff/README.md`'s "legacy CRUD is disabled and unregistered"
+claim still holds.
+
 ## Repairs, per file
 
 `git show --stat 05833cfe4` is the authoritative list; the shape is 30 files, +135/−132.
