@@ -62,3 +62,53 @@ cargo test -p foundation                  -> 605 + 23 passed
 ```
 
 ### Ledger: 165 defined, 165 closed, 0 open.
+
+---
+
+## §11ZB — census round 35: a wired gate the standing watch never ran (2026-12-08)
+
+**The instruments, all re-run at HEAD:** the full `scripts/check-*.py` sweep — 29 checkers, 28
+green on the first pass. The debt ledger still reads 165 defined / 165 closed / 0 open, and
+`check-query-plans.py` still finds no full read of a large table across its 27 probes. **The one
+red was a checker the watch does not run.**
+
+`check-rbac-citations.py` is wired — `check.sh:736-737` (gate + self-test) and
+`dev-ci.yml:1362` — but it is absent from the standing watch's 20-checker set, so a red here is
+invisible to the campaign's cadence. At HEAD it exits 1.
+
+**Cause, and it is a population change rather than new debt.** The gate scans `docs/` only. The
+2026-12-07 plan-corpus move (`81b39e07b` -> `1683395f3` -> `ded55d5a3`) relocated the root plan
+files into `docs/plans/`, and with them **31 citation sites the gate had never seen**. Rule 1
+caught one substantive misreading; Rule 2 caught 30 table-cell citations that
+`check-cite-lines.py` cannot grade because they are not backticked.
+
+**The Rule-1 finding was wrong twice over.** `done-todo-restaurant-pos-reliability-part-2.md:711`
+cited `rbac_presets.rs:361` as the Custom preset's grant of `payments:cash`. Measured against the
+source: `PAYMENTS_CASH` is granted at `:119` (Manager), `:177` (Staff) and `:246` (Admin); Owner
+holds it by wildcard (`permissions: &["*"]`, `:75`); the inventory occurrence is `:383` — inside
+`ALL_ENFORCED` (`:343-441`), which lists KEYS, not role grants. Auditor (`:305-327`) does not
+hold it, and **Custom (`:328-334`) does not either** — so the doc's claim was false in fact as
+well as in citation, and its Auditor pointer (`:286`) landed inside Admin's span. Corrected in
+place; the conclusion survives because the IPC command itself refuses the ungated sidebar row.
+
+**The 30 Rule-2 rows, verified gradable rather than merely wrapped.** After backticking,
+`check-cite-lines.py` grades **249 citations: 249 OK, 0 DRIFTED, 0 SYMBOL-GONE** — every
+newly-visible citation resolves to the right file and line. The gate now exits 0 and its self-test
+and ladder pass.
+
+**The counting lesson this round:** the sweep's first pass misread the gate's exit 1 as an
+invocation error (its failing line reads like usage text). A non-zero exit from a wired gate is a
+finding until proven otherwise — the same rule §11CG applied to the probe's own blind spot.
+
+### Verification
+
+```
+check-rbac-citations.py             -> exit 0 ("853 file(s) read")
+check-rbac-citations.py --self-test -> SELF-TEST OK, LADDER OK (7 rungs)
+check-cite-lines.py                 -> 249 graded, 249 OK, 0 DRIFTED, 0 SYMBOL-GONE
+check-debt-ledger.py                -> 165 defined, 165 closed, 0 open
+check-query-plans.py                -> 27 probes, no full read of a large table
+28 remaining check-*.py             -> all exit 0
+```
+
+### Ledger: 165 defined, 165 closed, 0 open.
