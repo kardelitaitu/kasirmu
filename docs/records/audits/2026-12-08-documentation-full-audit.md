@@ -1,13 +1,15 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 30 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: four parallel audit subagents proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in three scripted batches; the twelve docs gates then ran green. -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. -->
 
 ## TL;DR
 
-**94 claims in 30 live documents did not match the tree.** The dominant classes were stale
-counts, coordinates that had drifted a few hundred lines, and three guides describing
-behaviour that does not exist. Nothing in the code was changed — the repair direction was
-doc → code throughout. Commit `05833cfe4` (30 files, +135/−132).
+**94 claims in 30 live documents did not match the tree** in the first batch (commit
+`05833cfe4`, 30 files, +135/−132), and the deployment/operations sweep added a second batch of
+four documents whose citations had drifted furthest of all — the runbook alone carried 24 wrong
+coordinates (commit `d3b84670c`). The dominant classes were stale counts, coordinates that had
+drifted a few hundred lines, and guides describing behaviour that does not exist. Nothing in the
+code was changed — the repair direction was doc → code throughout.
 
 The single most important finding is methodological, and it is why this record exists:
 **a `> last audited` footer is not evidence.** `docs/guides/platform/android-install-test.md`
@@ -39,6 +41,26 @@ because a claim was re-measured, never because a stamp said it was fresh.
 | Wrong target name | Android app grep in install tests | `grep ozpos` | **`grep mu.kasir.mobile`** (`applicationId` at `apps/mobile-tauri/gen/android/app/build.gradle.kts:34`) |
 | Wrong RBAC coordinate | builtin role constants | `rbac.rs:273` | **`:308-319`** (`:273` is `check_permissions_json`) |
 | Wrong path policy cite | `.gitignore` scaffold block | `:167-169` | **`:199-205`** |
+
+## Batch 2 — deployment and operations (commit `d3b84670c`)
+
+Four documents, and the pattern is the one worth remembering: every wrong claim here was
+written from a *plan* or an *intent*, never from the tooling that runs.
+
+| Document | What was wrong | What the tree says |
+|---|---|---|
+| `docs/operations/runbook.md` | §8.5 said deploys were "**not automated today**" and named a post-deploy smoke probe | `.github/workflows/website.yml` is LIVE (`name: Website Deploy`, `on: push branches:[main]` at `:36-47`) with a fail-fast token check at `:90-131`; the `northflank-deploy` job (`dev-ci.yml:1886`) has exactly three steps — check credentials, trigger, wait — and **no** health curl |
+| `docs/operations/runbook.md` | a `NORTHFLANK_SERVICE_URL` smoke step in the one-time setup | that variable has **zero** readers outside `.github/workflows/attic/deploy.yml.bak` |
+| `docs/operations/runbook.md` | "all 15" RLS tables; policy array at `init.pg.sql:3912-3916` | **22** FORCE'd tables (`scripts/rls-cutover.sql:186-192`); the array is `:3921-3926` and 29 tables carry RLS |
+| `docs/operations/runbook.md` | `KASIRMU_CLOUDFLARE_API_TOKEN` / `KASIRMU_NORTHFLANK_API_TOKEN` | bare `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`, read at `scripts/wrangler-deploy.sh:52-53`, guard `:67-71`; the `KASIRMU_*` spellings have 0 hits |
+| `docs/operations/runbook.md` | probe #1 `gh run list --workflow deploy.yml`; probe #3 expected 200 on `/docs-portal/intro.html` | the workflow is `"Website Deploy"`; the portal is deliberately not built (`website.yml:20-27`) so `kasir.mu/docs-portal/intro.html` is **404** and `/`, `/id/` are 200 |
+| `docs/operations/docker-deployment.md` | `OZ_DB_PATH` default; `REDIS_URL` / `REDIS_CACHE_TTL` rows | default `var/kasir.db` (`config.rs:239`, compose pins `/data/kasir.db`); the Rust reads `OZ_REDIS_URL` (`config.rs:305` → `main.rs:348`), and `REDIS_CACHE_TTL` is not a variable at all — it is the settings key `redis.cache_ttl` (`platform/core/src/settings/keys.rs:153`) |
+| `docs/operations/vps-migration.md` | redirect validation described as two-way; `Dockerfile.server:179` / `:212` | one direction only: `OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set` (`config.rs:212-214`); the binary build is `:187`, the copy `:224` |
+| `docs/operations/pilot-merchant-onboarding.md` | PB1 10 % described as unimplemented | the rate IS encoded — `("ID", StatutoryTaxCategory::Reduced) => Some(1000)` at `crates/kasirmu-core/src/regional.rs:659-660`; what is missing is a seeded `tax_rates` row |
+
+Two of these are the same defect the file's own §4 correction records: **a plan is not a
+reader.** `NORTHFLANK_SERVICE_URL` and the `KASIRMU_CLOUDFLARE_*` pair were named in migration
+plans, and the docs copied the plan instead of grepping the reader.
 
 ## Repairs, per file
 
