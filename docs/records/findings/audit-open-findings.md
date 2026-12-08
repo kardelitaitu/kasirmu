@@ -2084,6 +2084,61 @@ it, then flip its status in this file.
 > (`ded4686776`, `ded468677`) — both verified again here.
 
 
+### Dated correction (2026-12-08) — GI-2's census re-measured, and the `shell-registration` note has rotted a second time
+
+GI-2 is the finding that prose numbers rot. It is also, unavoidably, a finding about itself: every
+census in this register is prose with a number in it. So this entry does what the 2026-11-06 refresh
+did — re-run the same commands against the same files — and reports which numbers moved.
+
+**Census (2026-12-08, branch `0.0.42`):**
+
+| Measurement | 2026-11-06 | 2026-12-08 | Delta |
+|---|---|---|---|
+| gates in `scripts/gates.json` | 149 | **150** | +1 |
+| … carrying both `runners` and `ci` | 113 | 113 | — |
+| … `ci`-only | 4 | 4 | — |
+| … `runners`-only (local/hook) | 17 | **18** | +1 |
+| … retired records (neither) | 15 | 15 | — |
+| tracked `scripts/verify-*` checkers | 51 | 51 | — |
+| UI command strings | 503 | 503 | — |
+| desktop registered / unregistered names / fns | 510 / 15 / 2 | 510 / 15 / 2 | — |
+| tablet registered / unregistered names / fns | 439 / 78 / 3 | **437** / 78 / 3 | −2 |
+| `scoped_orphans` allowlisted | 24 | **22** | −2 |
+| … of which do NOT end `_scoped` | 0 | **0** | — |
+| `scripts/shell-divergence.json` entries | 109 | **107** | −2 |
+| … desktop-only / tablet-only | 90 / 19 | 90 / **17** | −2 tablet |
+
+**GI-6's invariant is intact and this is the third independent reading of it.** All **22** allowlisted
+`scoped_orphans` end with `_scoped`; zero unsuffixed. The number shrank from 24 to 22 because two
+orphans were retired, not because the suffix rule was relaxed. `verify-ipc-parity.py` still reports
+`0 of the allowlisted entries match no command name in the tree at all`, so no entry is stale either.
+
+**GI-1 is intact.** The four-way split still sums exactly: 113 + 4 + 18 + 15 = **150**. The gate
+that joined since 2026-11-06 is a `runners`-only (local/hook) record, which is the direction that
+does *not* create a dual answer — a gate claiming a CI backstop it does not have is the failure GI-1
+exists to catch, and no gate gained one.
+
+**NEW FINDING, same family as GI-1/GI-2, filed here rather than repaired silently: the
+`shell-registration` gate note has rotted for the second time.** `scripts/gates.json`'s
+`_note` for that gate still reads *"Measured when this landed: desktop 511 handler entries, tablet
+440, 90 desktop-only and 19 tablet-only"*. The file it describes,
+`scripts/shell-divergence.json`, now holds **107** entries split **90 desktop / 17 tablet** — the
+desktop pair is still exact and the tablet pair is stale by two. `verify-shell-registration.py`
+exits 0 and reports "107 documented divergence(s), every one still real across 2 shells", so the
+*gate* is healthy; only its prose is wrong. This is worth naming because the note was corrected once
+already (the 2026-11-06 refresh fixed the sibling `ipc-parity` note), which means one repair per
+quarter is not enough for a sentence that counts a file other lanes append to. The durable fix is
+for the note to quote the file's own exit line rather than a number: the checker already prints the
+count, so a reader can run it, and the sentence cannot rot.
+
+**Not re-measured, and deliberately so.** The statuses of the six GI findings themselves (GI-1, GI-2,
+GI-3, GI-5, GI-6) were not re-argued — this entry re-runs their *measurements*, which is the half
+that goes stale. GI-3's three `--staged-only` semantics were not re-read. The 2026-10-27 GH-CLEAN-01
+measurement (`git clean -xdn` naming 82 removable entries) was not repeated, because running it is
+safe but its output is a fact about *this* working tree, which other lanes are actively editing. And
+nothing in the archived round stream (`audit-open-findings-rounds-part-1..6.md`) was touched: those
+are byte-identical slices and the map at the foot of this file is what makes them addressable.
+
 > **Round-correction stream archived 2026-12-07** (docs/plans/_active/plan-docs-system-and-budget.md, P1).
 > The 10833-line append-only stream of '### Dated correction' entries that followed
 > this section now lives in audit-open-findings-rounds-part-1..6.md beside this file —
@@ -2100,4 +2155,4 @@ it, then flip its status in this file.
 > New rounds still append HERE as '### Dated correction'; a later retention sweep (P3) moves
 > accumulated rounds into a new part. The stream files carry no added bytes, so any
 > audit-open-findings.md:NNNN citation at or above the stream start resolves through this map.
-> last audited 29-09-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
