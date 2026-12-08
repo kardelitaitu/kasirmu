@@ -15,11 +15,14 @@ an ADR in this directory (`docs/decisions/`). Each ADR follows the
 its header. Some ADRs have a companion `*.status.md` file with a fuller
 implementation-status walkthrough.
 
-- Numbered ADRs run **#1–#68** and are the primary record. Re-derive the ceiling rather than
+- Numbered ADRs run **#1–#69** and are the primary record. Re-derive the ceiling rather than
   trusting it: `ls docs/decisions/*adr*.md | sed 's/.*adr\([0-9]*\).*/\1/' | sort -n | tail -1`
-  → `68` (measured 2026-12-08; the pinned figures rotted in turn — 52 when this line was written,
-  61 at the 2026-09-28 reading, 65 at the 2026-10-11 one — which is exactly how a range claim
-  decays: it grows by one per ADR and nothing re-derives it).
+  → `69` (measured 2026-12-08; the pinned figures rotted in turn — 52 when this line was written,
+  61 at the 2026-09-28 reading, 65 at the 2026-10-11 one, 68 at 09:25 on 2026-12-08 — which is
+  exactly how a range claim decays: it grows by one per ADR and nothing re-derives it. The last
+  entry is the sharpest illustration available: the ceiling was corrected to 68 and ADR-69 landed
+  **fourteen hours later** in `26c0fd550`, which added the #69 row to the table below and left this
+  line reading 68. A reader that day had a table with #69 in it and a ceiling that denied it.)
 - **Seven numbers are unused** — #16 and #24–#29 are claimed by no file. `ADR #16` and
   `ADR #24`–`#29` are cited by nothing anywhere in the repo
   (re-derive: `grep -rn 'ADR #16\|ADR #2[4-9]' --include='*.md' .` — every hit is this bullet
@@ -31,7 +34,9 @@ implementation-status walkthrough.
   no row** while the file existed on disk and in the generated `docs/records/README.md`
   (`docs/decisions/2026-09-15-adr53-ui-vocabulary-boundary.md`) — and the row was added
   2026-09-23; as of 2026-09-24 every numbered ADR file has exactly one row (re-derive:
-  match frontmatter `num:` files against the `^| N |` rows below; measured 2026-10-19: 57/57).
+  match frontmatter `num:` files against the `^| N |` rows below; measured 2026-12-08: 63/63 —
+  63 files carry a `num:` key and the table holds 63 numbered rows, and since #43 is claimed by two
+  files the 63 files resolve to 62 distinct numbers across 63 rows. It read 57/57 on 2026-10-19).
   Find a missing row the same way. The generated index still wins where they disagree.
   **Re-measured 2026-09-28 and this bullet's stated method does not reproduce its own number:**
   `Select-String -Path 'docs/decisions/*adr*.md' -Pattern '^num:'` returns files against the
@@ -39,9 +44,10 @@ implementation-status walkthrough.
   55 rows** — so every row resolves to a file and every verdict matches, but `num:`-matching is not
   the method that produced "54/54". Recorded rather than swapped: a count whose stated method cannot
   reproduce it is a finding for a docs-auditor pass, not a number to edit. (Re-measured 2026-10-19:
-  the same command now matches 57 of the 79 top-level decision files, and every file carrying a `num:`
-  key has exactly one row in the table — so the "28" was a reading of an older tree, not a defect in
-  the method. Run the command and use what it prints.)
+  the same command now matches every one of the 63 files carrying a `num:` key across the 86 record
+  files in this directory (87 including this README), and each has exactly one row in the table — so
+  the "28" was a reading of an older tree, not a defect in the method. Re-measured 2026-12-08:
+  63/63. Run the command and use what it prints.)
 - **`#43` is ambiguous and has been since 2026-09-02.** Two files claim it:
   `2026-07-24-react-only-decision.md` (ADR #43 – React-only UI decision) and
   `2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md` (ADR #43: Cloud Sync
@@ -224,3 +230,34 @@ authoritative record.
 ---
 
 > last audited 08-12-26 by docs-auditor
+<!-- Audit stamp: 2026-12-08 (evening) · docs-auditor · status: ACCURATE AFTER REPAIR — 1 MAJOR
+     (the ADR ceiling), 2 minor stale counts. The 10:58 stamp above was right when it was written;
+     the tree moved underneath it the same evening, which is the whole content of this pass.
+     MAJOR: the ceiling bullet said "#1–#68" while the table 111 lines below it listed **#69** and
+     `docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md` existed on disk. This was not slow
+     rot — the ceiling was corrected to 68 at 09:25 (`4cab3a449`) and ADR-69 landed at 23:40 in
+     `26c0fd550`, which edited THIS FILE to add the #69 row and did not touch the ceiling line. So
+     for fourteen hours this page contradicted itself, and its own re-derivation command
+     (`ls docs/decisions/*adr*.md | sed ... | tail -1`) printed 69 the entire time. Now reads #1–#69
+     and the decay list carries all five readings with the fourteen-hour gap named, because that is
+     the strongest evidence the bullet will ever have for its own claim.
+     MINOR 1: the hand-table bullet's "measured 2026-10-19: 57/57" is now 63/63. Re-derived by
+     parsing the table's `^| N |` rows against frontmatter `num:` across every `.md` under
+     `docs/decisions/` including `archived/`: 63 files carry a `num:` key, 63 numbered rows, 62
+     distinct numbers, #43 the only duplicate. The method the bullet names NOW reproduces the count,
+     which is worth saying explicitly because the bullet exists to record that it once did not.
+     MINOR 2: the same bullet's "57 of the 79 top-level decision files" — the directory holds 86
+     record files plus this README (87 `.md`). Restated as 63/63 against the whole directory.
+     VERIFIED AND LEFT ALONE, because it is exact and load-bearing: "Seven numbers are unused —
+     #16 and #24–#29". Re-derived by frontmatter `num:` across all 86 records — unused is exactly
+     `{16, 24, 25, 26, 27, 28, 29}`, seven, no others. Also confirmed: max `num:` is 69; #43 is
+     claimed by exactly `2026-07-24-react-only-decision.md` and
+     `2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md`; the BRIDGE-7 row is the only
+     `—` row; `check-adr-status.py` → "0 status drift finding(s) and 0 unlisted record(s) across 63
+     hand-table row(s)"; every row's link target resolves, including the two `archived/` rows.
+     NOT MEASURED: whether each ADR's own status line is accurate beyond the automated check (that
+     is the per-record question, and six records in this directory now carry their own stamps from
+     this campaign), and whether the CODE matches each decision. The `#43` count in its own bullet
+     is deliberately left unpinned — the bullet says so and this pass agrees: it moved from 37 to 26
+     to 28 (`git grep -o 'ADR #43' -- '*.md' | wc -l`, run AFTER this stamp was written, which is
+     itself part of the point — the count moves when the sentence discussing it is edited). -->
