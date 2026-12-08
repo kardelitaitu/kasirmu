@@ -4,9 +4,11 @@ description: "Many free POS apps limit monthly transactions or lock reports behi
 target: "free pos app without transaction limits"
 commercialParent: "kasir-gratis"
 pair: "aplikasi-kasir-gratis-tanpa-batas"
-updated: "2026-10-24"
+updated: "2026-12-08"
 order: 4
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (2 findings, 1 line) · The page's thesis (a free POS must not paywall the till) is sound and was kept; one sentence of kasir.mu's own claim was false on two counts and is rewritten. FINDING 1: ":62 said kasir.mu provides \"an unlimited product catalog\"" — the catalogue is capped at 200 on Free/OneTime (`crates/kasirmu-core/src/subscription/tier.rs:147-151` `Self::Free | Self::OneTime => Some(200)`, enforced by `enforce_product_quota`/`QuotaError::ProductLimit` at `crates/kasirmu-core/src/db/products_crud.rs:241-252` and :409, and published as `Max products/menu … free: 200` at `website/src/content/pricing/en.ts`). FINDING 2: the same sentence claimed \"full reporting access\" — Free has neither Reports & analytics nor the Daily Sales Dashboard (`tier.rs:258-272`, `website/src/content/pricing/en.ts:185-186`) and only 90 days of history (`tier.rs:173-180`). Both were corrected to name the caps while keeping the true part (transactions are never metered, no revenue cut), because a guide arguing against hidden limits cannot itself hide one. VERIFIED AND KEPT: unlimited transactions (no transaction quota exists anywhere in the tree), local-first computation, ESC/POS printing on the free plan, and the five-step self-test, which is advice rather than a product claim. · Convention note: user-facing Astro page; the footer below is stripped from the built site by `website/src/plugins/rehype-strip-audit-footer.mjs`. -->
 
 For small retail shop owners, boutique cafes, independent grocery stores, and food stall operators, managing overhead costs is critical during early business stages. Replacing paper notebooks and handwritten receipts with a modern digital Point of Sale (POS) system typically begins with searching for budget-friendly software. In search engines and app stores, hundreds of software tools proudly display the "free" badge to attract merchants.
 
@@ -59,7 +61,7 @@ Merchants often ask: *How can high-performance retail POS software be distribute
 
 The answer lies in clean software architecture. Conventional cloud-only POS applications rely on centralized cloud servers to process and validate every single button press and barcode scan across thousands of stores. The high monthly infrastructure costs of running these servers are passed directly to merchants as subscription charges or artificial quota limits.
 
-In contrast, the [kasir.mu free POS app](/en/kasir-gratis/) is engineered with an efficient local-first engine. Every subtotal calculation, tax computation, stock decrement, and receipt code generation runs directly on the local processor of your laptop, Windows register, or Android tablet. Because daily checkout operations require zero remote server compute overhead, kasir.mu provides genuinely unlimited transactions, an unlimited product catalog, and full reporting access without monthly subscriptions or hidden paywalls.
+In contrast, the [kasir.mu free POS app](/en/kasir-gratis/) is engineered with an efficient local-first engine. Every subtotal calculation, tax computation, stock decrement, and receipt code generation runs directly on the local processor of your laptop, Windows register, or Android tablet. Because daily checkout operations require zero remote server compute overhead, kasir.mu never meters your transactions and never takes a cut of a sale. The free plan does cap its catalogue at 200 products and keeps advanced analytics for the paid tiers, but the till itself — ringing up, printing receipts, closing the day — stays free, with no monthly subscription and no hidden paywall.
 
 ## Pre-Deployment Verification Checklist
 
@@ -72,3 +74,5 @@ Before migrating your store's live checkout counter, run these five practical te
 5. **License Terms Verification:** Examine the software terms to confirm there is no 14-day or 30-day "trial" clause that converts the software into a mandatory paid subscription.
 
 Selecting a point-of-sale system built on transparent, local-first engineering gives your retail business a durable foundation to expand rapidly without fear of escalating software bills.
+
+> last audited 08-12-26 by docs-auditor
