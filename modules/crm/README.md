@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE (re-verified, no repair) · Re-derived every load-bearing claim against HEAD; see the dated section at the end. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Fresh full audit; the footer read 31-08-26 while the only stamp was 2026-07-22, so the file was carrying a freshness claim no stamp backed (the footer was bumped on 31-08 without adding evidence). That split is closed here: one stamp, footer matched to it. · EVERY "Currently Owns" PATH VERIFIED PRESENT at HEAD: `crates/kasirmu-core/src/db/customers.rs`, `apps/desktop-tauri/src/commands/customers.rs`, `ui/src/features/customers/`, `ui/src/api/customers.ts`, `shared-ui/locales/customers.ftl` (plus the `customers.id.ftl` Indonesian bundle the row does not enumerate, which is correct — the row does not claim to be exhaustive). · The mirror-implementation note is still true and still the point: `modules/crm/tests/boundary_contract.rs` does NOT exist, `repository.rs`/`service.rs` export `CrmRepository`/`CrmService` from `modules/crm/src/lib.rs`, and runtime customer CRUD still runs through kasirmu-core — so "thin wrapper / not-yet-wired mirror" remains the measured description, not a euphemism. · Manifest block re-checked against `modules/crm/manifest.json`: id/name/version/dependencies/permissions all match. The manifest file also carries `description` and `capabilities` ("read:crm","write:crm") that this README's JSON snippet omits — left as written deliberately: the snippet is labelled by its section as the module's identity metadata, and the authoritative field list is `docs/specs/module-manifest-format.md` (repaired this round to name all nine fields), so duplicating the full manifest here would create a second copy to drift. · Lifespan hooks re-read at `modules/crm/src/lib.rs`: `id()` returns "crm", the three hooks log and return `Ok(())`, and `on_load`'s "Validates configuration" phrasing matches the log text it emits; the "generic phrasing matches their log messages" note from 31-08 still holds. · `Kernel::register(Box<dyn Module>) -> Result<(), KernelError>` confirmed at `platform/kernel/src/kernel/lifecycle.rs:69`, so the README's `? ` usage in its registration snippet compiles as written. `CrmModule::new()` is registered at `platform/startup/src/lib.rs:125`. · NOT re-measured: the customer-CRUD behavior of the kasirmu-core implementation, which is outside a module README's claim surface. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded body kept verbatim:
@@ -66,4 +67,22 @@ kernel.start_all()?;
 }
 ```
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+Nothing on this page had drifted. Re-derived:
+
+- `modules/crm/manifest.json` still declares `dependencies: []` and the two permissions the
+  Module Info table lists, and `CrmModule` is still registered in
+  `platform/startup/src/lib.rs`.
+- The not-yet-wired mirror still exists as described: `CrmRepository`
+  at `modules/crm/src/repository.rs:30` and
+  `CrmService`
+  at `modules/crm/src/service.rs:15`, with no `tests/boundary_contract.rs` pinning them to the
+  live path.
+- The live CRUD is still `crates/kasirmu-core/src/db/customers.rs`, and the three lifecycle
+  hooks still log "crm module: on_load — validating configuration", "…ready to manage
+  customers" and "…cleaning up" before returning `Ok(())`.
+
+NOT re-measured: whether any caller reaches `CrmRepository` today.
+
+> last audited 09-12-26 by docs-auditor

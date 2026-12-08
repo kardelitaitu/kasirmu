@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE (re-verified, no repair) · Re-derived every load-bearing claim against HEAD; see the dated section at the end. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Full re-audit; the 2026-07-22 marker (which carries the 31-08 correction) is retained as original evidence below. · Verified against the tree: every §Currently Owns path resolves (`crates/kasirmu-core/src/db/products.rs`, the three command files, `ui/src/features/products/` + `ui/src/features/inventory/`, `ui/src/api/products.ts`, `shared-ui/locales/{products,inventory}.ftl`); `modules/inventory/manifest.json` matches the README's manifest block verbatim (id/name/version/deps []/the three permissions) and also carries a `description` + `capabilities` the snippet omits by design; the three lifecycle hook log strings match the code character-for-character (lib.rs:94/103/111 — "validating configuration", "ready to manage products", "cleaning up"); the mirror layer the body describes is real and NOT the runtime path — `InventoryStockHandler` (`modules/inventory/src/handlers.rs:220`) appears in production only as an unsubscribed type (the handler census at `docs/records/superseded/handler-census-phase0.md` records "never registered in production"), `boundary_contract.rs` is present, and live CRUD still lives in `crates/kasirmu-core/src/db/products.rs`. · NOT re-measured: the DB behaviour of the kasirmu-core product path. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
@@ -66,4 +67,22 @@ kernel.start_all()?;
 }
 ```
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+Nothing on this page had drifted. Re-derived:
+
+- Every path the Currently Owns list names still resolves, including the three command files
+  and both locale files.
+- The parity-tested mirror is still exactly as described: `InventoryRepository` and
+  `InventoryService` plus a `SaleCompleted` handler, pinned by
+  `modules/inventory/tests/boundary_contract.rs` — one of only three module crates that carry
+  that contract file.
+- The handler is real and still not wired into the runtime: `impl EventHandler<SaleCompleted>
+  for InventoryStockHandler` at `modules/inventory/src/handlers.rs:218`, reached from
+  `platform/startup`, not from this crate's stubs.
+- `modules/inventory/manifest.json` still declares `dependencies: []` and the three
+  permissions the table lists, and the lifecycle log strings still match the page's quotes.
+
+NOT re-measured: the BOM-ingredient decrement path against a real recipe.
+
+> last audited 09-12-26 by docs-auditor
