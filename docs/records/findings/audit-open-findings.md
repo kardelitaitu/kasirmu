@@ -2200,4 +2200,29 @@ module doc, two FTL strings, a Tauri command surface, and a bundle config). The 
 of each is already correct, so a reader following the docs will not be misled by any of them — which
 is exactly the condition the doc-first rule asks for before a flag can wait.
 
-> last audited 08-12-26 by docs-auditor
+### Dated correction (2026-12-09) — a fifth drift: double-encoded UTF-8 in the Android Bluetooth transport
+
+Found while re-auditing `crates/kasirmu-hal/README.md` (the driver table was missing
+`drivers/bt_android_printer.rs` entirely). The driver's own doc comment is fine; the transport it
+sits on is not:
+
+`crates/kasirmu-hal/src/transport/bt_android.rs` line 1 reads
+
+```
+//! Android Bluetooth (SPP/RFCOMM) transport \xc3\xa2\xe2\x82\xac\xe2\x80\x9d the Android counterpart of
+```
+
+Those bytes are `\xc3\xa2\xe2\x82\xac\xe2\x80\x9d` — an em dash that was UTF-8-encoded, decoded
+as Latin-1, and re-encoded as UTF-8. Prove it with
+`python3 -c "import pathlib; b=pathlib.Path('crates/kasirmu-hal/src/transport/bt_android.rs').read_bytes(); print(b'\xc3\xa2\xe2\x82\xac\xe2\x80\x9d' in b)"`
+→ `True`. Every other `//!` line in that file decodes correctly, so the corruption is local to the
+first line rather than the whole file.
+
+**Why it is filed rather than fixed:** it is a comment in a `cfg(target_os = "android")` source
+file, so a fix cannot be type-checked off an Android host and is a code edit outside this lane. It
+misleads nobody who reads the rendered doc, because the rendered doc is this page and the README.
+The reason to record it at all is the pattern: a file save that re-encoded once can re-encode
+twice, and a mojibake em dash inside Rust source survives every gate in this tree — `cargo fmt`
+normalises layout, not bytes, and no checker reads comment encoding.
+
+> last audited 09-12-26 by docs-auditor
