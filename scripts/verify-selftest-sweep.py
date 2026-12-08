@@ -37,6 +37,8 @@ import argparse
 import contextlib
 import io
 import re
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -103,8 +105,15 @@ def declares_selftest(path: Path) -> bool:
 
 #: Bare "bash" resolves to WSL on this workstation, which cannot see the Windows tree
 #: and exits 127 -- a self-test that never ran, reported as a case failure. Git's bash
-#: by full path is the documented rule (AGENTS.md section 5).
-GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
+#: by full path is the documented rule (AGENTS.md section 5) -- ON WINDOWS. The dev
+#: host moved to macOS on 2026-12-07 and that path does not exist there: measured
+#: 2026-12-08, this sweep reported rc=4 "could not run C:\Program Files\Git\bin\bash.exe"
+#: for all seven .sh checkers, every one of them passing when invoked through the
+#: host bash. Resolve per host -- the full path on Windows, a PATH bash elsewhere.
+if os.name == "nt":
+    GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
+else:
+    GIT_BASH = shutil.which("bash") or "/bin/sh"
 
 
 def _interpreter(path: Path) -> list[str]:
