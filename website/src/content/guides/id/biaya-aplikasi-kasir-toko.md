@@ -4,7 +4,7 @@ description: "Berapa total biaya aplikasi kasir untuk warung dan toko kecil? Pel
 target: "biaya aplikasi kasir"
 commercialParent: "kasir-murah"
 pair: "pos-system-costs-small-shops"
-updated: "2026-10-25"
+updated: "2026-12-08"
 order: 5
 ---
 
@@ -69,7 +69,7 @@ Mari kita bandingkan simulasi total biaya tahun pertama antara kasir cloud konve
 |---|---|---|
 | Perangkat Kasir | Tablet khusus vendor: Rp3.500.000 | Tablet Android / HP milik toko: Rp0 |
 | Printer Struk | Printer bundling: Rp800.000 | Printer thermal standar: Rp250.000 |
-| Biaya Software (1 Tahun) | Rp250.000/bln x 12 = Rp3.000.000 | Gratis Rp0 (atau Plus Rp490.000/thn) |
+| Biaya Software (1 Tahun) | Rp250.000/bln x 12 = Rp3.000.000 | Gratis Rp0 (atau Plus Rp500.000/thn) |
 | Biaya Setup / Pelatihan | Rp500.000 | Rp0 (instalasi mandiri mudah) |
 | Kertas Struk & Internet | Rp600.000 / tahun | Rp360.000 / tahun (hemat kuota) |
 | **Total Biaya Tahun Pertama** | **Rp7.900.000** | **Rp610.000 – Rp1.100.000** |

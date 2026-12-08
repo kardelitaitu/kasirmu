@@ -4,7 +4,7 @@ description: "An honest POS software comparison for 2026. Comparing Moka, Majoo,
 target: "pos software comparison 2026"
 commercialParent: "perbandingan"
 pair: "perbandingan-aplikasi-kasir-2026"
-updated: "2026-10-26"
+updated: "2026-12-08"
 order: 12
 ---
 
@@ -44,7 +44,7 @@ Unlike traditional platforms anchored to centralized remote cloud servers, kasir
 
 - **Key Strengths:**
   1. **100% Uninterrupted Offline Operations:** Order processing, Bluetooth receipt printing, on-device inventory depletion, and Kitchen Display System (KDS) coordination operate without relying on external internet connectivity. Explore the technical design in our [offline POS app guide](/en/guides/offline-pos-app/).
-  2. **Zero-Margin Erosion (Transparent Pricing):** An unlimited Free tier with zero product or transaction ceilings. Paid plans are fixed at an accessible Rp0 to Rp49,000/month, with zero hidden transaction cuts or revenue percentages.
+  2. **Zero-Margin Erosion (Transparent Pricing):** An unlimited Free tier with zero product or transaction ceilings. The Free tier is Rp0 forever, and paid plans start at Rp49,000/month, with zero hidden transaction cuts or revenue percentages.
   3. **Complete Hardware Freedom:** Operates smoothly on consumer Android smartphones, low-cost tablets, or Windows PCs without proprietary hardware locks.
 - **Drawbacks & Trade-Offs:** Currently does not offer direct third-party e-commerce marketplace inventory sync like Olsera.
 - **Best Suited For:** Independent warungs, neighborhood groceries, quick-serve coffee shops, and small businesses that demand instant checkout speed and zero vulnerability to internet blackouts.
@@ -55,7 +55,7 @@ For a comprehensive feature breakdown, consult our full [POS software comparison
 
 | Operational Metric | Moka POS | Majoo | Olsera | kasir.mu |
 |---|---|---|---|---|
-| **Monthly Subscription** | ~Rp249k–Rp299k / outlet | From ~Rp199k / month | From ~Rp199k / month | **Rp0 (Free) to Rp49k** |
+| **Monthly Subscription** | ~Rp249k–Rp299k / outlet | From ~Rp199k / month | From ~Rp199k / month | **Rp0 (Free); paid from Rp49k** |
 | **Free Tier Transaction Limits** | No free tier | No free tier | Limited trial only | **Unlimited lifetime** |
 | **Offline Reliability** | Limited (queueing only) | Limited | Limited | **Full (Local SQLite DB)** |
 | **Hardware Flexibility** | Recommended models | Recommended models | Open | **Universal (Android / PC)** |

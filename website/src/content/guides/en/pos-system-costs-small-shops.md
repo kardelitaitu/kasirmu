@@ -4,7 +4,7 @@ description: "How much does a POS system actually cost for small shops? Breakdow
 target: "pos system costs small shops"
 commercialParent: "kasir-murah"
 pair: "biaya-aplikasi-kasir-toko"
-updated: "2026-10-25"
+updated: "2026-12-08"
 order: 5
 ---
 
@@ -49,7 +49,7 @@ Adding a second checkout counter or an extra service terminal typically doubles 
 ### The Transparent Local-First Alternative
 A much more cost-effective approach is utilizing software built on local-first engineering principles. Because sales transactions, inventory calculations, and cart updates are executed directly on the store's physical device, the software publisher does not incur heavy continuous cloud computing expenses for every receipt printed.
 
-For example, the [budget-friendly POS](/en/kasir-murah/) framework from kasir.mu provides a permanent Free plan ($0 forever) for single-store registers, an affordable Plus tier for growing shops ($3.50/month), and a comprehensive Pro tier ($7/month) designed for multi-terminal retail counters and kitchen display systems (KDS). Crucially, core operational capabilities—such as offline checkout, digital payment generation, and audit logging—are included across all tiers without artificial paywalls.
+For example, the [budget-friendly POS](/en/kasir-murah/) framework from kasir.mu provides a permanent Free plan ($0 forever) for single-store registers, an affordable Plus tier for growing shops ($4.99/month), and a comprehensive Pro tier ($9.99/month) designed for multi-terminal retail counters and kitchen display systems (KDS). Crucially, core operational capabilities—such as offline checkout, digital payment generation, and audit logging—are included across all tiers without artificial paywalls.
 
 For a deeper analysis of avoiding restrictive transaction quotas, review our detailed guide on [free POS without transaction limits](/en/guides/free-pos-app-without-limits/).
 
@@ -69,7 +69,7 @@ Here is a realistic comparison of total first-year expenses between a convention
 |---|---|---|
 | POS Hardware | Proprietary bundle: $500 | Existing tablet or laptop: $0 |
 | Thermal Printer | Proprietary vendor printer: $120 | Standard 58mm ESC/POS printer: $35 |
-| Software Licensing (Year 1) | $40/month x 12 = $480 | Free tier ($0) or Plus tier (~$35/year) |
+| Software Licensing (Year 1) | $40/month x 12 = $480 | Free tier ($0) or Plus tier ($49.99/year) |
 | Onboarding & Setup Fees | $100 mandatory setup | $0 (self-install in minutes) |
 | Internet & Paper Consumables | $120 / year | $60 / year (bandwidth-efficient) |
 | **Total Year-One Cost** | **$1,320** | **$95 – $130** |
