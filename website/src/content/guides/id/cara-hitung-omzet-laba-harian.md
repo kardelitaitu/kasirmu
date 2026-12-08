@@ -4,9 +4,11 @@ description: "Panduan cara hitung omzet harian, laba kotor, dan laba bersih usah
 target: "cara hitung omzet harian"
 commercialParent: "pricing"
 pair: "calculate-daily-business-profit"
-updated: "2026-10-26"
+updated: "2026-12-08"
 order: 11
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED · PENDAMPING id — temuan yang sama dengan versi EN (audit 2026-12-08): tidak ada pengaman margin negatif di produk. Diskon hanya divalidasi rentang 0–100% (`crates/kasirmu-bridge/src/pos/cart.rs:61-66`) dan dijaga izin SALES_DISCOUNT, yang mengatur SIAPA yang boleh memberi diskon, bukan seberapa dalam terhadap harga modal; `crates/kasirmu-reporting/src/margin.rs:59-63` justru mendokumentasikan margin negatif sebagai hasil normal penjualan di bawah modal. Butir kini menyatakan yang benar-benar ada dan menegaskan bahwa baris di bawah modal DILAPORKAN, bukan ditolak. · Catatan konvensi: halaman Astro untuk pengguna; footer di bawah dihapus dari situs hasil build oleh `website/src/plugins/rehype-strip-audit-footer.mjs`. -->
 
 Banyak pemilik warung, kios ritel, atau kedai makanan terjebak dalam ilusi visual yang berbahaya: laci kasir penuh dengan uang tunai ratusan ribu hingga jutaan rupiah setiap sore, pesanan selalu ramai, dan pelanggan terus berdatangan. Namun, saat jatuh tempo membayar sewa tempat, membeli stok barang dagangan ke distributor, atau membayar tagihan listrik bulanan, saldo tabungan justru kosong.
 
@@ -79,7 +81,9 @@ Menghitung HPP dan laba bersih dengan buku kas tulis tangan atau lembar Excel me
 
 Sistem kasir modern kasir.mu dirancang agar pengusaha kecil mendapatkan visibilitas laba secara otomatis:
 - **Laporan Laba Kotor Otomatis:** Setiap kali transaksi selesai, sistem langsung menghitung laba kotor berdasarkan HPP yang tersimpan di master produk.
-- **Peringatan Margin Negatif:** Mencegah kasir atau staf menjual barang di bawah harga modal beli saat memberikan diskon.
+- **Kendali Diskon, Bukan Batas Harga Modal:** Diskon dibatasi 0–100% dan dijaga oleh izin diskon yang Anda tetapkan per peran staf, sehingga hanya orang yang Anda izinkan yang bisa memberi diskon. Kasir tidak menolak penjualan di bawah harga modal — sebaliknya setiap baris yang dijual di bawah modal ditandai margin negatif di laporan, sehingga kerugiannya terlihat, bukan tersembunyi.
 - **Biaya Langganan Terjangkau dan Transparan:** Menjaga beban operasional toko Anda tetap rendah. Paket Gratis kami tidak memungut biaya bulanan, sedangkan paket Berbayar dirancang dengan biaya tetap yang sangat hemat tanpa potongan persentase tersembunyi. Anda dapat memeriksa rincian lengkapnya di halaman [biaya langganan kasir.mu](/id/pricing/).
 
 Dengan memisahkan omzet dari laba bersih, disiplin mencatat HPP modal, dan memanfaatkan otomasi sistem kasir, Anda dapat mengelola arus kas toko secara sehat dan memastikan bisnis kecil Anda tumbuh di atas fondasi keuangan yang kokoh.
+
+> last audited 08-12-26 by docs-auditor
