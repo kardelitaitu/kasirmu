@@ -50,7 +50,8 @@ deprecated in this crate and do not add to them here.
 
 ## Lifecycle
 
-Implements `foundation::contracts::Module`. The lifecycle hooks are currently **stubs** — each logs and returns `Ok(())` (lib.rs:98-118); the earn handler is wired in `platform/startup`, not here (see *Currently Owns*):
+Implements `foundation::contracts::Module`. The lifecycle hooks are currently **stubs** — each logs and returns `Ok(())` — `on_load` at `modules/loyalty/src/lib.rs:109`, `on_start` at
+`modules/loyalty/src/lib.rs:118`, `on_stop` at `modules/loyalty/src/lib.rs:126`; the earn handler is wired in `platform/startup`, not here (see *Currently Owns*):
 
 1. **`on_load`** — logs "validating configuration" (a future phase will check the `crm` dependency and validate tier seed data)
 2. **`on_start`** — logs "ready to process loyalty operations" (a future phase will start the point-expiry checker and cache tier definitions)
@@ -107,4 +108,42 @@ module READMEs present identity metadata only.)
 }
 ```
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+One coordinate repaired, one deliberately left alone.
+
+**Repaired:** the lifecycle paragraph cited `lib.rs:98-118` for the three stub hooks. Measured
+at HEAD, `on_load` opens at `modules/loyalty/src/lib.rs:109`, `on_start` at `:118` and `on_stop`
+at `:126`, closing at `:129` — so the old range began five lines before the first hook (on
+`dependencies()`'s value line) and stopped one line *inside* `on_start`, leaving `on_stop`
+outside the citation. Each hook is now cited on its own line.
+
+**Left alone on purpose:** the `src/lib.rs:98` citation for `dependencies()`. `:98` is
+`&["crm", "giftcards"]` — the value line of a function that opens at `:94`. The 2026-10-11
+stamp recorded that choice explicitly and called the anchor resolved, and it is: the line the
+citation names is the line that carries the claim.
+
+Re-derived and unchanged:
+
+- `manifest.json` and `dependencies()` both carry `["crm", "giftcards"]`; `namespace_grants()`
+  returns `&["giftcards"]`, which is what makes the boot contract load-bearing rather than
+  cosmetic.
+- The drift guard that pins the two is
+  `loyalty_module_manifest_matches_declaration`
+  at `modules/loyalty/src/lib_tests.rs:50`.
+- `src/models.rs` is still a `pub use foundation::loyalty::*;` shim, so the ADR-61 move note
+  still reads correctly.
+- The earn handler is still subscribed from `init_module_system`, not from this crate, and
+  `LoyaltyEarnHandler` still lives at
+  `platform/startup/src/event_handlers.rs:446`.
+- The refund reversal still runs inside the refund transaction via
+  `reverse_loyalty_on_refund`
+  at `crates/kasirmu-core/src/db/loyalty.rs:789`.
+- `every_module_manifest_is_registered` still guards the "defined but never registered" bug
+  this page describes, at
+  `platform/startup/src/startup_tests.rs:65`.
+
+NOT re-measured: runtime earn/redeem behaviour, and the point-expiry work the lifecycle
+paragraph still promises.
+
+> last audited 09-12-26 by docs-auditor
