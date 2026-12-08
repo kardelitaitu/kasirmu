@@ -193,6 +193,13 @@ an owners' convention decision rather than a defect:**
   alliance's parser still reads the old `ROOT / "piece"` literal and returns [].
 - a vanished-census-script rung and the partner's OK-line count grade against stale literals.
 
+**The structural E2E port fix this round recorded as "post-freeze, not landed" LANDED THE SAME
+DAY, in two commits by two lanes (measured 2026-12-08): `059333061` (compose: `E2E_CLOUD_PORT`),
+`591ad446f` (runner: `CLOUD_SERVER_URL` derived from it, plus the matching pre-flight -- without
+that half the specs would have dialed whatever foreign stack still held 3099), and this session's
+follow-up completing the trio with `E2E_REDIS_PORT`. The memory stack that blocked every local
+E2E run this session can no longer block one.**
+
 **Host prerequisites recorded (owner actions, none a tree defect):** PyYAML for the gate python
 (satisfied with a throwaway venv at /tmp/yamlvenv and a PATH shim -- no host mutation), pwsh for
 the PS gate (brew powershell 7.7.0), Docker for the PG nextest lane (step 52, the documented
