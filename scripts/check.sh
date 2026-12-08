@@ -328,7 +328,11 @@ step "server origins" "node scripts/check-server-origins.mjs" node scripts/check
 # the whole gate vacuous while it still printed its ok line. The cases run BEFORE any
 # file is read, so they need no checkout.
 step "server origins self-test" "node scripts/check-server-origins.mjs --self-test" node scripts/check-server-origins.mjs --self-test
-step "env docs" "python .agents/skills/docs-auditor/scripts/check-env-docs.py" python .agents/skills/docs-auditor/scripts/check-env-docs.py
+# `python3`, never bare `python`: this step read `python ...`, and the current macOS
+# host has no `python` at all (measured 2026-12-08, step 41 failed with
+# "python: command not found"). Every other python step in this file already names
+# `python3`; this was the only one that did not. See AGENTS.md section 5.
+step "env docs" "python3 .agents/skills/docs-auditor/scripts/check-env-docs.py" python3 .agents/skills/docs-auditor/scripts/check-env-docs.py
 step "auditor self-tests" "sh scripts/check-auditor-selftests.sh" sh scripts/check-auditor-selftests.sh
 # Every workspace member must be represented in BOTH Dockerfiles' cache stages.
 # Orphaned until 2026-09-26 (review 12.2): it existed, worked, and passed, while two

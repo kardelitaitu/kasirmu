@@ -196,6 +196,37 @@ rung stays green in `check.sh` because a gate that starts red gets disabled, and
 
 ## 8. Log
 
+**2026-12-08 — the full `scripts/check.sh` run (218 steps), and what it found.**
+
+Run on this host with the documented toolchain: 3.12 first on PATH (AGENTS.md §5),
+PyYAML present, and Homebrew bash 5.3 for the steps that are not 3.2-safe. The run was
+resumed with `CHECK_FROM` between fixes; every step below passed outside the one noted.
+
+- **Fixed — step 41 (`env docs`): the only bare `python` call in `check.sh`.** This host
+  has no `python`, so the step died with "python: command not found". Changed to
+  `python3`; every other python step in the file already named it.
+- **Fixed — step 47 (`docker persistence self-test`): the same defect in
+  `scripts/verify-docker-persistence.sh`,** at 8 call sites. The script now resolves
+  `PYTHON` (python3, then python, honouring a caller's value) and refuses loudly if
+  neither exists. Without the fix its own self-test reported 2 of 8 cases wrong for a
+  reason that had nothing to do with persistence.
+- **Fixed — two citations my earlier edits drifted,** caught by `check-cite-lines`:
+  `docs/architecture/module-boot-sequence.md:8` (`check.sh:845` → `:872`, `:868` → `:895`,
+  because three docs steps were added above them) and
+  `docs/operations/agent-gates.md:1908` (`dev-ci.yml:1735-1736` → `:1745-1746`).
+- **Out of scope, reported not changed — steps 194 and 198 (`cite lines`) fail on
+  `crates/kasirmu-cli/README.md:63` and `:70`,** which cite `rekey.rs:590` (actually
+  `:690`) and `cli.rs:33` (actually `:74`). That file is another session's uncommitted
+  work: `git show HEAD:crates/kasirmu-cli/README.md` contains neither citation, so the
+  drift was introduced in the worktree, not at HEAD. AGENTS.md §7.3 forbids editing
+  another session's uncommitted file. The same run on a clean worktree at HEAD passes
+  both steps — that is the evidence this plan records.
+- **Host conditions, not repo defects:** `python3` is 3.9.6 (root-policy's self-test uses
+  `TemporaryDirectory(ignore_cleanup_errors=…)`, which needs 3.10); PyYAML is absent from
+  both interpreters; and `verify-quota-coverage.sh --self-test` uses an empty bash array
+  under `set -u`, which bash 3.2 reports as "unbound variable" (exit 1) while bash 5.3
+  passes. None was changed: each is a toolchain condition with a documented remedy.
+
 **2026-12-08 — the map's class settled: GENERATED.**
 
 - The file's header said CLAIMS while `docs/README.md` said GENERATED. The disagreement
