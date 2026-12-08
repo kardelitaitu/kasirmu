@@ -2155,4 +2155,49 @@ are byte-identical slices and the map at the foot of this file is what makes the
 > New rounds still append HERE as '### Dated correction'; a later retention sweep (P3) moves
 > accumulated rounds into a new part. The stream files carry no added bytes, so any
 > audit-open-findings.md:NNNN citation at or above the stream start resolves through this map.
+### Dated correction (2026-12-09) — four code drifts the documentation audit could not repair from the docs side
+
+The 2026-12-08/09 documentation pass repaired the DOCUMENTS and left the CODE alone, per the
+docs-auditor rule that code is the source of truth for a doc claim. Four of its findings are
+therefore code defects that were found by reading docs, not by reading code — which is why they are
+filed here rather than in a documentation commit. Each is re-derived below with the command that
+proves it, so a later reader does not have to trust this register's prose (the GI-2 lesson).
+
+**1. `apps/desktop-tauri/src/state.rs:13` names the retired export extension.** Its module doc says
+"and non-exportable keys are filtered from every `.ozpkg` lane". Every lane is `.kasirpkg`:
+`crates/kasirmu-bridge/src/data.rs:1-2`, `apps/desktop-tauri/src/commands/data.rs:1` and the payload
+type `KasirpkgPayload` (`crates/kasirmu-core/src/kasirpkg.rs:102`) all say so, and the customer docs
+were corrected to match during this pass. A doc comment is not a gate, so nothing fails; only a
+reader is misled. Prove with `grep -n ozpkg apps/desktop-tauri/src/state.rs`.
+
+**2. The licence placeholder under-reports the key length by one group.**
+`shared-ui/locales/shared.ftl:513` and its Indonesian twin
+`shared-ui/locales/shared.id.ftl:469` both read `OZ-PRO-XXXX-XXXX-XXXX`: a prefix, a tier and
+**three** four-character groups. `generateLicenseKey` draws 16 characters and emits them as **four**
+groups of four (`apps/license-server/paddle_webhook.go:478-484`), i.e. `OZ-PRO-XXXX-XXXX-XXXX-XXXX`.
+So the only guidance a merchant gets while typing a key is one group short of the key they were
+sent. This was verified against the minting loop, not against another document — the shape is
+documented in prose at `apps/license-server/mask.go:11-17` ("16 characters drawn from a 32-symbol
+alphabet"), which is consistent with the code and disagrees with the placeholder.
+
+**3. The desktop shell has no manual update check.** `grep -rln 'check_for_update|checkForUpdate|
+checkUpdate' apps/desktop-tauri/src ui/src` returns nothing: there is no IPC command and no button,
+so a desktop user can only force an update check by restarting the app. This is a product decision
+rather than a bug — the updater still runs its own schedule — but it means any document that tells a
+user to "check for updates from the menu" is describing a control that does not exist, and one such
+sentence had to be rewritten during this pass.
+
+**4. The "macOS 12" support floor is prose with no declaration behind it.**
+`website/src/content/docs/en/installation.md:18` states "macOS 12 or newer", while
+`apps/desktop-tauri/tauri.conf.json` carries **no** `minimumSystemVersion`
+(`grep -c minimumSystemVersion apps/desktop-tauri/tauri.conf.json` → 0). The mobile shell does carry
+one (`apps/mobile-tauri/tauri.conf.json:47`, `"16.0"`). The macOS row on that page is marked
+"Coming soon", so nothing ships that could contradict the prose today; the drift is that the number
+lives in one document and in no build config, which is the same pattern as the `.ozpkg` note above.
+
+**Why these are filed rather than fixed.** Each is a code edit in a lane this pass did not own (a
+module doc, two FTL strings, a Tauri command surface, and a bundle config). The documentation side
+of each is already correct, so a reader following the docs will not be misled by any of them — which
+is exactly the condition the doc-first rule asks for before a flag can wait.
+
 > last audited 08-12-26 by docs-auditor
