@@ -204,6 +204,13 @@ temp_*
 # captures/, local.properties, generated/ code, *.so, tauri.conf.json, ...);
 # only what that misses is listed here:
 apps/mobile-tauri/gen/android/buildSrc/.kotlin/
+# Per-platform capability schemas Tauri emits on each build host. The tracked
+# canonical set is desktop-schema.json (plus android/linux for mobile); a
+# platform file is a byte-identical copy of one of those, so committing the
+# macOS copies would add ~557 KB of duplicate blobs for no information.
+# Measured 2026-12-08: macOS-schema.json == desktop-schema.json ==
+# windows-schema.json in both apps (sha256 7064d3f… / 5adf988…).
+apps/*/gen/schemas/macOS-schema.json
 # apps/*/icons/*.png   ← committed, do not ignore
 # apps/*/icons/*.ico   ← committed, do not ignore
 
