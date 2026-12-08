@@ -513,3 +513,16 @@ A grow-only document invalidates its own line anchors on every append. Measured 
 > a dated record. The `crates/oz-bridge` citations throughout are the documented pre-rebrand name — `crates/kasirmu-bridge/`
 > is live and this record's own L49 already re-measured it (135 `.rs` files). No footer is added: this corpus keeps its
 > dated-record form, and this file has never carried one.
+
+> **Prefix provenance, recorded 2026-12-08 (docs-auditor) — the `done-` on this filename was produced
+> by `68cecff21` (2026-09-17, *"docs(plans): archive completed pre-rebrand todo files to .agents/ with
+> done- prefix"*), a ten-file bulk rename with an `R100` each and no acceptance run, so the prefix is
+> an archival classification, not this record's own acceptance.**
+>
+> Unlike the three siblings renamed by that same commit, this file's own text does **not** refuse the
+> prefix outright, so no *ARCHIVED, NOT EARNED* verdict is written here — that form is for a prefix
+> whose acceptance never ran, and this record carries a mixed state a note should not flatten:
+> *COMPLETION RECORD (Agent-3, 2026-09-13): all five waves CLOSED* at :61 and two recorded runs at
+> :493 (`python scripts/verify-ipc-parity.py` exit 0, `cargo check --workspace` exit 0), against
+> **five boxes still open** (:246 T19, :253 T21, :484 T4-3 "still open") and a Phase 3.4 verification
+> row whose third command has no recorded run. Triage this record by its boxes, not by its filename.
