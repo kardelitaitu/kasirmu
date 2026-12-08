@@ -224,7 +224,7 @@ The license server's rate limiter persists bucket state to SQLite so server rest
 
 | Metric | Value |
 |--------|-------|
-| Concurrent sync connections | ~200–400 (20-connection PG pool + async) |
+| Concurrent sync connections | ~200–400 (8-connection PG pool by default, `OZ_DB_POOL_SIZE`, + async) |
 | Sustained sync throughput | ~100–200 sync cycles/s |
 | Push items/s | ~500–1,000 (batched in one transaction per request) |
 | Pull items/s | ~5,000–10,000 (read-only, PG handles concurrent reads) |
@@ -411,7 +411,7 @@ Same base memory + larger PG pool (~100 MB for 50 connections) + larger snapshot
 
 | Done | # | Optimization | CPU Saved | Extra Terminals | Where |
 |------|---|-------------|-----------|----------------|--------|
-| [x] | 1 | Remove duplicate gzip | ~0.01 core | +20 | `main.rs:691` — removed `CompressionLayer`, Caddy handles it |
+| [x] | 1 | Remove duplicate gzip | ~0.01 core | +20 | `main.rs:1008-1009` — removed `CompressionLayer`, Caddy handles it |
 | [x] | 2 | Extend snapshot cache TTL | ~0.01 core | +40 | `sync_api.rs:519` — 300s → 900s (15 min) |
 | [x] | 3 | JWT token caching | ~0.005 core | +20 | `DEFAULT_EXPIRY_HOURS` at `crates/kasirmu-api/src/auth.rs:35` — `RwLock<HashMap\>` with 60s TTL, skips HMAC + base64 on hot paths |
 | [x] | 4 | Skip UUID validation | ~0.02 core | +80 | `sync_api.rs:193` — `OZ_SKIP_PUSH_VALIDATION=1` env var, saves ~5µs × 20 items × 200 pushes/sec |
