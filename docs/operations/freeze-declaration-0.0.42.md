@@ -1,7 +1,7 @@
 # v0.0.42 Code Freeze Declaration & Bug Triage Policy
 
 This document formally declares the code and scope freeze for **kasir.mu v0.0.42**
-as required by `docs/plans/_active/plan-next-30-days.md` §4.4, covering the strict
+as required by `docs/plans/_done/done-plan-next-30-days.md` §4.4, covering the strict
 freeze window of **2026-12-15 → 2026-12-31** set by
 `docs/plans/_active/todo-beta-testing-january-2027.md` §3.3, in preparation for the
 January 2027 pilot beta rollout. It supersedes the 0.0.41 record

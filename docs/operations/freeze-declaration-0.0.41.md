@@ -5,7 +5,7 @@
 > **HISTORICAL — superseded by the 0.0.42 freeze; see CHANGELOG [0.0.42].**
 > Recorded 2026-12-08 (docs-auditor): HEAD is branch `0.0.42` and `0.0.42` shipped 2026-12-07, so this 0.0.41 freeze is a past record, retained under its own name as the 0.0.41 record.
 
-This document formally declares the code and scope freeze for **kasir.mu v0.0.41** as required by `docs/plans/_active/plan-next-30-days.md` §4.4, in preparation for merchant pilot deployments and January 2027 beta trials.
+This document formally declares the code and scope freeze for **kasir.mu v0.0.41** as required by `docs/plans/_done/done-plan-next-30-days.md` §4.4, in preparation for merchant pilot deployments and January 2027 beta trials.
 
 ---
 

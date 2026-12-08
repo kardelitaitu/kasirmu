@@ -13,9 +13,9 @@ lifecycle rule below is enforced by tooling, not by convention anyone can see.
 |---|---|---|
 | [`_active/`](./_active/) | Being worked right now | 18 |
 | [`_backlog/`](./_backlog/) | Recognised, not started | 7 |
-| [`_done/`](./_done/) | Finished; acceptance command passed | 60 |
+| [`_done/`](./_done/) | Finished; acceptance command passed | 61 |
 
-*(Counts re-derived 2026-12-07 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — the
+*(Counts re-derived 2026-12-08 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — the
 hand-written numbers this table carried before were stale, which is the drift the table exists to
 prevent. Re-derive rather than restating them.)*
 

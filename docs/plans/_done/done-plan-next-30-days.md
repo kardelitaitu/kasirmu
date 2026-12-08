@@ -383,8 +383,20 @@ This plan declares its own acceptance command in the header:
 cargo check -p kasirmu-app -p kasirmu-mobile && cd ui && npm run check:all
 ```
 
-Per AGENTS.md §7.4, `done-` is earned by that command running and passing — not by the table
-above, which is evidence of intent met rather than a substitute for the acceptance run.
-Archiving this file as `_done/done-plan-next-30-days.md` is therefore an owner decision, and
-the table above is what an owner needs in order to make it.
+**EARNED 2026-12-08 — the command above ran and passed.** `cargo check -p kasirmu-app
+-p kasirmu-mobile` finished in 1.03s, then `cd ui && npm run check:all` reported
+**10 passed, 0 skipped, 0 failed** in 716.9s, exit 0. Two facts about that run a reader
+should not have to rediscover:
+
+1. **The E2E step needs three free host ports, and this host does not have them by default.**
+   The `kasirmu-memory` compose stack holds 8080, 3099 and 6379 — the exact trio the E2E
+   stack publishes. The first attempt therefore failed on a port, not on the code. The
+   passing run used the runner's own documented overrides:
+   `E2E_LICENSE_PORT=8090 E2E_CLOUD_PORT=3100 E2E_REDIS_PORT=6380`. This is the
+   parameterization §9's "structural fix" note asked for, used rather than built.
+2. **The E2E step is 70% of the run** — 500.5s of the 716.9s total, against 141.6s for
+   vitest and 42.1s for ESLint.
+
+Renamed in place to `docs/plans/_done/done-plan-next-30-days.md` in the same commit, with
+every full-path reference repointed to the new location.
 
