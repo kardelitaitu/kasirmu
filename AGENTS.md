@@ -446,8 +446,8 @@ git rev-parse --show-toplevel        # repo root
 > shape-checked by the skill drift guard, so it stays exactly `> last audited DD-MM-YY by <name>`:
 > trailing detail on that line fails Check 10.
 
-<!-- Audit 2026-12-08 (docs-auditor, full repair pass): status ACCURATE AFTER REPAIR — 49 findings
-     repaired across 31 commits; NO golden rule changed. PLACEMENT: this record sits at EOF,
+<!-- Audit 2026-12-08 (docs-auditor, full repair pass): status ACCURATE AFTER REPAIR — 70 findings
+     repaired across 49 commits (72 files, +944/-251); NO golden rule changed. PLACEMENT: this record sits at EOF,
      after the footer, on purpose — seven `.agents/` records cite AGENTS.md by line
      (:42, :45, :60, :73, :198, :255, :274) and a header insertion would have shifted every one
      of them. · §7.4's 2026-10-07 amendment says "and the seven carry one": measured now, SIX
