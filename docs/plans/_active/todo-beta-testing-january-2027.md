@@ -109,7 +109,7 @@ Master verification executed directly on reference physical Android hardware (**
 - [x] Step 4: Printer Pairing & "Print Test Receipt" button to prove hardware connectivity before the first customer arrives (`WorkspaceStorePosSettings.tsx`, `RestaurantSettingsScreen.tsx`).
 
 #### 3.3 Strict Code Freeze (December 15 – December 31, 2026)
-- [x] Enforce strict code freeze: **zero new features or scope additions** (`docs/operations/freeze-declaration-0.0.41.md`, verified 2026-11-16).
+- [x] Enforce strict code freeze: **zero new features or scope additions** (`docs/operations/freeze-declaration-0.0.42.md`, declared 2026-12-08 for the Dec 15–31 window; supersedes `docs/operations/freeze-declaration-0.0.41.md`, verified 2026-11-16).
 - [x] Dedicated bug triage: fix all P1/P2 defects discovered during internal dry runs (zero open P0–P2 defects verified against `.github/ISSUE_TEMPLATE/bug_report.md`).
 - [x] Perform complete end-to-end dry run: install from scratch $\to$ onboarding $\to$ 50 sales $\to$ print receipts $\to$ end of shift $\to$ cloud sync (`offline::test_full_pilot_dry_run_onboarding_to_50_sales_shift_and_sync`, `233da8cbe`).
 
