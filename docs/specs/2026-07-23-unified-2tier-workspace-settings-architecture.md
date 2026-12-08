@@ -11,6 +11,22 @@
 **Author:** Architecture Team & kasir.mu Contributors
 **Tags:** settings, workspace, architecture, rbac, ui-components, design-system, i18n, a11y, multi-location, hal, event-bus, node-topology
 
+> **Correction (2026-12-08, docs-auditor) — the coordinates this spec names in the present tense have
+> moved. The body below is left exactly as written (an ADR records what was decided); this note names
+> the live coordinates, each re-measured this pass:**
+>
+> | Named above | Current coordinates (2026-12-08) |
+> |---|---|
+> | `ui/src/features/retail/RetailOptionsScreen.tsx` (§1, Phases 5–6) | **Deleted** — Phase 6's deprecation is done; the F10 overlay is `ui/src/features/settings/WorkspaceSettingsModal.tsx` |
+> | `ui/src/features/kds/KdsSettingsPanel.tsx` (§1, §8) | **Deleted** — no longer exists (recorded at `docs/specs/_done/workspace-settings-phase-1-shared-cards.md:23`); the KDS settings surface today is `ui/src/features/settings/workspace-cards/WorkspaceKdsSettings.tsx` |
+> | `ui/src/frontend/shared/SettingsPopup.tsx` (§1, §8) | **Deleted** — zero hits under `ui/src` |
+> | `crates/oz-bus` (Pillar C, §8 row) | **Renamed** — the event bus is `platform/kernel/src/event_bus.rs` (crate `platform-kernel`), which the §8 row at :247 already records |
+> | `ui/src/hooks/useSettings.ts` (Phase 0b) | **Moved** — `useSettings()` is exported from `ui/src/contexts/SettingsContext.tsx:734`; the sibling `ui/src/hooks/useTerminalProfile.ts` does exist |
+> | `docs/terminal-profile-schema.md` (Phase 0c) | **Never created** — an open deliverable, recorded as a gap at `docs/specs/_done/workspace-settings-phase-0c-terminal-profile.md:21` |
+> | `platform/core/src/settings.rs` (§4, Phase 0d) | **Split into a directory** — `platform/core/src/settings/` holds `mod.rs`, `raw.rs`, `keys.rs` and `typed.rs`; the `setting_updated` delta ledger is `platform/core/src/settings/raw.rs` |
+>
+> Each path in the left column returns zero hits on disk at HEAD; each path in the right column resolves.
+
 ---
 
 ## Context
