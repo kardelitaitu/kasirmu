@@ -1,6 +1,6 @@
 # Documentation Full Audit — 2026-12-08
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR · Branch 0.0.42. Scope: 34 LIVE docs across the root, docs/architecture, docs/guides/{developer,platform,product}, docs/operations and docs/security. Method: SIX parallel audit subagents (root, architecture/security, developer guides, gates/CI, platform/user guides, deployment) proposed findings; EVERY finding was re-derived against the tree by the lead before any edit (no finding was repaired from a subagent's word alone); repairs landed in two commits — `05833cfe4` (30 files) and `d3b84670c` (4 files + this record) — and the eleven docs gates then ran green. Corrected 2026-12-08 during the same pass: this stamp first said "four" subagents and "twelve" gates; there were six and there are eleven. Batch 3, same date: the website marketing guides (7 files, commits `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`), `crates/kasirmu-lan/src/lib.rs` (`53055f6aa`) and `docs/operations/ipc-failure-diagnostics.md` — see the Batch 3 section below. Batch 4, same date: three operations docs (`dd08f419c`, `d660b3c87`, `0b793b11d`); Batch 5: the freeze declaration (`4a3ec3f49`). -->
 
 ## TL;DR
 
@@ -109,6 +109,24 @@ Commits: `20b9df706`, `cee5689a7`, `b8cdc0270`, `cd7cfa7db`, `53055f6aa`.
 The pilot playbook had already been repaired in Batch 2 (`d3b84670c`) and had received no stamp,
 so the repair was invisible to the next reader — the same failure mode this record's second lesson
 names, one layer down. Its stamp now states that history explicitly.
+
+## Batch 5 — the freeze declaration
+
+`docs/operations/freeze-declaration-0.0.42.md` — two findings, both repaired (`4a3ec3f49`):
+
+1. **A stale count.** The evidence table recorded the local matrix as "218 steps". The live census
+   reports **230**; the authoritative probe is `python3.12 scripts/verify-gate-completeness.py`,
+   which prints "checked 230 check.sh step(s) against 234 declared runner label(s)" and exits 0
+   (its own header notes the count has moved before). The row now names the checker rather than a
+   hand count, which is what let it drift.
+2. **An unrunnable invariant command.** Invariant 4 required `python scripts/verify-ipc-parity.py`,
+   but this host has no `python` binary and its system `python3` is 3.9.6, which cannot parse that
+   script — the same defect class repaired in `ipc-failure-diagnostics.md` in Batch 3. Now names
+   `python3.12`, and the gate was re-run green this pass.
+
+Tightened without a finding: §3 now also names the bug template's `Ledger & Audit State` section.
+Left as recorded, with the stamp saying so: the E2E, website-unit and coverage figures, which are
+measurements of the declaring pass that this audit did not repeat.
 
 ## Repairs, per file
 
