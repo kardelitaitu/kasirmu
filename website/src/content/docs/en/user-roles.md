@@ -3,7 +3,7 @@ title: User Roles
 description: Five permission presets decide what each staff account can do and see.
 category: guides
 order: 6
-updated: "2026-10-01"
+updated: "2026-12-08"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 2 minor) · Re-audit of the User Roles guide. MINOR 1 (a shipped surface omitted): the page said role authoring is "a separate screen" reached by a Roles button. It is a TAB on the Staff page — staff/register.tsx registers ONE lazy component at THREE routes (`staff`, `roles`, `trash`, all fullscreen: true, all screenGroup: 'staff-management'), and StaffManagementScreen derives its active tab from the route. Reworded to the tab model with the three route names. MINOR 2 (a third tab the page never mentioned): **Trash** lists deleted identities and is gated on `staff:delete`, which only the Owner preset holds (register.tsx's own comment: "the gate is staff:delete (owner-only by preset) rather than staff:read"). Added, because a reader told there are two tabs will not find the third. · VERIFIED AND LEFT ALONE: ROLE_PRESETS holds SIX entries — Owner, Manager, Staff, Admin, Auditor, Custom (rbac_presets.rs, six `RolePreset {}` literals) — so the page's "five presets, sixth described below" framing is right; all 13 cited permission keys exist in platform/core/src/rbac.rs (93 keys); the Roles route really is gated requiredRole 'manager' AND requiredPermission 'staff:manage_roles' (register.tsx); the Staff route carries 'staff:read' and the Trash route 'staff:delete'; the Staff Management card is in the workspace picker's Tools grid (ui/src/features/workspaces/tools.tsx id 'staff', minimumRole 'manager'). · NOT re-measured: the live 5-row permission matrix behaviour (it needs a running app and a real session per role); left as the page's own reproduced tab
@@ -79,8 +79,11 @@ authoritative list:
 
 The **Roles** view is a **tab on the Staff page** — open the Staff page and switch to
 **Roles** (both `#/staff` and `#/roles` land on the same full-screen page, differing only
-in which tab opens first). It is gated more tightly than the staff list: **manager or owner**
-*and* the `staff:manage_roles` permission. Read-only staff cannot reach it even if they can
+in which tab opens first). It is gated more tightly than the staff list: a route-level
+manager-or-above role gate, *and* the `staff:manage_roles` permission — and no preset below
+Admin holds that permission, so in practice **Admin or Owner** reach it. A plain Manager can
+open the Staff list (it needs only `staff:read`) but not the Roles tab, which is why the matrix
+above shows Manager as **—** on the *Manage roles* row. Read-only staff cannot reach it even if they can
 view the staff list, because a role defines the grants every other check resolves through.
 
 A third tab, **Trash**, lists deleted identities so they stay readable after deletion. It is
@@ -132,4 +135,36 @@ The four gaps in the plan have been closed:
 > this page names verified: customers/sales-history/dashboard requiredRole
 > manager, analytics requiredRole manager + analytics:view, Roles screen
 > requiredPermission staff:manage_roles (rbac.rs:440).
-> last audited 11-10-26 by docs-auditor
+### Re-verified 2026-12-08 — the matrix is exact, one sentence was not
+
+The twenty-row permission matrix above was re-derived row by row from `ROLE_PRESETS` in
+`platform/core/src/rbac_presets.rs`, and **every cell matches**. The presets today hold: Owner `["*"]`
+(a wildcard, so every ✓); Manager 76 keys; Staff 25 keys; Admin 82 keys; Auditor 13 keys; Custom 0.
+Each row's claim was checked against the narrow-key set, not the wildcard one — *Voids & refunds*
+Staff **—** because `SALES_VOID` and `SALES_REFUND` are absent from the Staff list; *Payments (cash,
+card, settle)* Staff **✓** while `PAYMENTS_REFUND` is still absent; *Manage roles* Manager **—**
+because `STAFF_MANAGE_ROLES` appears in the Admin block only; *Delete staff* Admin **—** because
+`STAFF_DELETE` appears in no preset at all and Owner reaches it through the wildcard; *Shifts*
+Auditor **view** because Auditor holds `SHIFTS_VIEW_ANY` and neither `SHIFTS_OPEN` nor
+`SHIFTS_CLOSE`.
+
+**The one correction.** The *Authoring custom roles* section said role authoring is gated on
+"manager or owner *and* the `staff:manage_roles` permission". The permission half is what narrows it:
+`staff:manage_roles` sits in the Admin preset and in Owner's wildcard, nowhere else, so a plain
+Manager cannot reach the Roles tab — exactly what this page's own matrix already said, and what the
+sentence contradicted three paragraphs above it. It now says so, and names the reason a Manager still
+finds the Staff list (`staff:read`) but not the Roles tab.
+
+**Also re-measured.** The permission vocabulary is **97** keys today (`platform/core/src/rbac.rs`
+`pub mod permissions`), all 97 distinct in `permission_registry.rs`, 17 of them `sensitive: true`; the
+"93 keys" in the 2026-09-19 stamp was that pass's reading. Every backticked key and family on this
+page still resolves — `staff:manage_roles`, `staff:read`, `staff:delete`, `sales:void`,
+`sales:refund`, `payments:refund`, `products:read`, `inventory:view`, `audit:view`, `reports:view`,
+`customers:view`, `settings:read`, `shifts:view_any`, `loyalty:view`, `analytics:view`, and the
+`products:*`, `inventory:*`, `promotions:*`, `reports:*`, `audit:*`, `staff:*`, `terminals:*`
+families. `ui/src/features/staff/register.tsx` still registers ONE lazy component at `staff`, `roles`
+and `trash`, all `fullscreen: true`, `screenGroup: 'staff-management'`, gated `staff:read` /
+`staff:manage_roles` / `staff:delete` respectively, and `isManager` is still
+`isAdmin || role === 'manager' || role === 'role-manager'` (`ui/src/registries/page-registry/index.ts:212`).
+
+> last audited 08-12-26 by docs-auditor

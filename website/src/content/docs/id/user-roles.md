@@ -3,7 +3,7 @@ title: Peran Pengguna
 description: Lima preset izin menentukan apa yang bisa dilakukan dan dilihat setiap akun staf.
 category: guides
 order: 6
-updated: "2026-10-01"
+updated: "2026-12-08"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 2 minor) · Re-audit of the Indonesian User Roles page, repaired in step with the English twin so the pair stays in parity. MINOR 1: the page described role authoring as a separate screen opened by a Peran button; it is a TAB on the Staff page — staff/register.tsx registers one component at THREE routes (`staff`, `roles`, `trash`, all fullscreen), and the screen picks its tab from the route. MINOR 2: the third tab, **Trash**, was not mentioned; it lists deleted identities and is gated on `staff:delete`, which only the Owner preset holds. Both facts are code-verified, not translation choices — the Indonesian wording follows the page's existing terms (Staf, Peran, kelola peran) and the app's own labels. · NOTE ON PROVENANCE: the Indonesian phrasing is composed to match this page's surrounding register, as the earlier stamp's caveat disclosed; a locale owner may reword it without touching the underlying facts. · VERIFIED: ROLE_PRESETS holds six entries (Owner, Manager, Staff, Admin, Auditor, Custom) in rbac_presets.rs, so "lima preset ditawarkan, yang keenam di bawah" remains right; the three routes and their gates (staff:read, staff:manage_roles, staff:delete) match register.tsx. · NOT re-measured: the live per-role permission matrix. · Superseded 2026-09-19 and 2026-09-08 stamps preserved below as plain te
@@ -81,7 +81,11 @@ daftar yang berwenang:
 Tampilan **Peran** adalah **tab pada halaman Staf** — buka halaman Staf lalu
 pindah ke **Peran** (baik `#/staff` maupun `#/roles` membuka halaman layar penuh
 yang sama, hanya berbeda tab pertama yang terbuka). Dijaga lebih ketat daripada
-daftar staf: **manajer atau pemilik** *dan* izin `staff:manage_roles`. Staf
+daftar staf: gerbang peran tingkat-manajer-ke-atas, *dan* izin `staff:manage_roles` — dan
+tidak ada preset di bawah Admin yang memegang izin itu, jadi dalam praktik **Admin atau
+Pemilik** yang bisa membukanya. Manajer biasa dapat membuka daftar Staf (cukup `staff:read`)
+tetapi tidak tab Peran, itulah sebabnya matriks di atas menandai Manajer **—** pada baris
+*Kelola peran*.
 hanya-baca tidak bisa mengaksesnya meski boleh melihat daftar staf, karena
 sebuah peran menentukan hak yang menjadi dasar setiap pemeriksaan berikutnya.
 
@@ -136,4 +140,36 @@ Empat celah dalam rencana telah ditutup:
 > disebut halaman terverifikasi: manager pada pelanggan/riwayat/dashboard,
 > analytics + analytics:view, layar Peran dengan staff:manage_roles
 > (rbac.rs:440).
-> last audited 11-10-26 by docs-auditor
+### Diverifikasi ulang 2026-12-08 — matriksnya tepat, satu kalimat tidak
+
+Matriks izin dua puluh baris di atas diturunkan ulang baris demi baris dari `ROLE_PRESETS` di
+`platform/core/src/rbac_presets.rs`, dan **setiap selnya cocok**. Preset hari ini memuat: Pemilik
+`["*"]` (wildcard, jadi semua ✓); Manajer 76 kunci; Staf 25 kunci; Admin 82 kunci; Auditor 13 kunci;
+Custom 0. Setiap klaim baris diperiksa terhadap himpunan kunci sempit, bukan wildcard — *Void &
+refund* Staf **—** karena `SALES_VOID` dan `SALES_REFUND` tidak ada di daftar Staf; *Pembayaran
+(tunai, kartu, settle)* Staf **✓** sementara `PAYMENTS_REFUND` tetap tidak ada; *Kelola peran*
+Manajer **—** karena `STAFF_MANAGE_ROLES` hanya muncul di blok Admin; *Hapus staf* Admin **—** karena
+`STAFF_DELETE` tidak muncul di preset mana pun dan Pemilik mencapainya lewat wildcard; *Shift*
+Auditor **lihat** karena Auditor memegang `SHIFTS_VIEW_ANY` dan bukan `SHIFTS_OPEN` maupun
+`SHIFTS_CLOSE`.
+
+**Satu koreksi.** Bagian *Membuat peran khusus* menyebut pembuatan peran dijaga oleh "manajer atau
+pemilik *dan* izin `staff:manage_roles`". Bagian izin itulah yang mempersempitnya: `staff:manage_roles`
+ada di preset Admin dan di wildcard Pemilik, tidak di tempat lain, sehingga Manajer biasa tidak dapat
+mencapai tab Peran — persis yang sudah dikatakan matriks di halaman ini sendiri, dan yang
+dibantah kalimat itu tiga paragraf di atasnya. Kini disebutkan, beserta alasan Manajer tetap menemukan
+daftar Staf (`staff:read`) tetapi tidak tab Peran.
+
+**Juga diukur ulang.** Kosakata izin kini **97** kunci (`platform/core/src/rbac.rs` `pub mod
+permissions`), semuanya 97 unik di `permission_registry.rs`, 17 di antaranya `sensitive: true`;
+angka "93 kunci" pada stempel 2026-09-19 adalah pembacaan giliran itu. Setiap kunci dan keluarga
+ber-backtick di halaman ini masih ditemukan — `staff:manage_roles`, `staff:read`, `staff:delete`,
+`sales:void`, `sales:refund`, `payments:refund`, `products:read`, `inventory:view`, `audit:view`,
+`reports:view`, `customers:view`, `settings:read`, `shifts:view_any`, `loyalty:view`,
+`analytics:view`, serta keluarga `products:*`, `inventory:*`, `promotions:*`, `reports:*`, `audit:*`,
+`staff:*`, `terminals:*`. `ui/src/features/staff/register.tsx` masih mendaftarkan SATU komponen lazy
+di `staff`, `roles`, dan `trash`, semuanya `fullscreen: true`, `screenGroup: 'staff-management'`,
+dengan gerbang `staff:read` / `staff:manage_roles` / `staff:delete`, dan `isManager` masih
+`isAdmin || role === 'manager' || role === 'role-manager'` (`ui/src/registries/page-registry/index.ts:212`).
+
+> last audited 08-12-26 by docs-auditor
