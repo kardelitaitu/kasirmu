@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · P2-9b: the §2.1 matrix row Max Warehouse Storage Locations read 1/2/3/Unlimited/Unlimited, contradicting the section's own mirror clause (:24-28 — mirrors subscription-tiers.md, single source of truth) and that source: subscription-tiers.md §Numeric Limits:187 shows Max warehouse workspaces as 0/0/0/Unlimited/Unlimited, per the 2026-09-29 owner ruling that warehouse is Premium+ enforced through SubscriptionTier::max_warehouses() (crates/kasirmu-core/src/subscription/tier.rs:124). Set the row to 0/0/0/Unlimited/Unlimited with a ‡ footnote. NOTE for the row owner (outside this finding's scope): the combined §2.1 Workspace types: inventory / warehouse cell still shows warehouse from Plus, contradicting the same ruling; not corrected here because it cannot be split from the inventory gating. Prior marker kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 1 minor, product-description scope only) · The audit scope for a business plan is declared rather than performed: its market, revenue and competitive claims are not checkable from a repository, and this stamp does not imply they were. What was verified is the PRODUCT description the plan carries. Two findings. (1) A STRANDED TWO-LINE SHADOW STAMP sat below the footer outside any HTML comment (`> audit: Phase 1 Core Architecture & API Docs Audit` + `> status: ACCURATE (0 findings) …`) — nothing machine-read it and no rule governed it; folded away and the footer restored as the single last non-empty line. (2) Three `OZ-POS` strings in §6's cost analysis named the pre-rebrand product; corrected to kasir.mu. VERIFIED CORRECT AND LEFT ALONE: the §2 5-tier lineup (Free/Plus/Pro/Premium/Enterprise) matches `docs/guides/user/subscription-tiers.md` and the live `website/src/content/pricing/{en,id}.ts` (five tier keys, free-forever, QRIS gated off on Free); the tier/plan model the section describes is the one this campaign verified repeatedly. The `docs/guides/product/BUSINESS_PLAN.md` self-reference is a sibling link that resolves. NOT re-measured: every figure, forecast, unit-economics claim and competitor row.
 
 · Prior marker retained below, verbatim ·
@@ -54,7 +55,7 @@ graph TD
 | **Multi-Store & Topology Builder** | | | | | |
 | **Max Store Branches** | **1 Store** | **1 Store** | **2 Stores** | **5 Stores** | **Unlimited** |
 | **Max POS Workspace Terminals / store** | **1 Terminal** | **2 Terminals** | **5 Terminals** | **Unlimited** | **Unlimited** |
-| **Max Warehouse Storage Locations** | **1 Location** | **2 Locations** | **3 Locations** | **Unlimited** | **Unlimited** |
+| **Max Warehouse Storage Locations ‡** | **0** | **0** | **0** | **Unlimited** | **Unlimited** |
 | **Max KDS screens / store** | 0 | 0 | 2 | Unlimited | Unlimited |
 | **Max products / menu** | 200 | 500 | 1,000 | 10,000 | Unlimited |
 | **Max staff users** | 1 | 5 | 20 | 50 | Unlimited |
@@ -85,6 +86,15 @@ graph TD
 | **Software Updates** | Free Minor & Major | Free Minor & Major | Free Minor & Major | Free Minor & Major | Free Minor & Major |
 | **Offline grace period** | 7 days | 14 days | 14 days | 30 days | Custom (per contract) |
 | **Support SLA** | Community Forum | Email/Chat (24h) | Email/Chat (8h) | Priority 1h (24/7) | Dedicated Account Manager |
+
+‡ **Max warehouse storage locations is 0 on Free / Plus / Pro** — the warehouse
+workspace is a **Premium+ feature** by the owner's 2026-09-29 ruling, so the cap
+below Premium is zero rather than a shrinking quota. Enforced through
+`SubscriptionTier::max_warehouses()` (`crates/kasirmu-core/src/subscription/tier.rs:124`);
+a zero cap is reached at zero usage, so the first warehouse below Premium is
+refused. Mirrors `docs/guides/user/subscription-tiers.md` §Numeric Limits — the
+section's declared single source of truth. Corrected 2026-12-08 (was 1 / 2 / 3 /
+Unlimited / Unlimited).
 
 ### 2.2 Tier Details
 
@@ -232,5 +242,5 @@ Operating a commercial point-of-sale system in Indonesia requires adherence to B
 2.  **Local Taxation Engine:** The embedded Lua VM allows restaurants and retail outlets to dynamically configure PPN (Pajak Pertambahan Nilai) at the national 11% rate, PB1 restaurant tax (10%), and customizable local service charges dynamically without app store updates.
 3.  **Encrypted Local Audit Trails:** Transactions stored in SQLite utilize `kasirmu-security`'s AES encryption before sync logs are compiled, keeping sales audit records compliant with PDP (Personal Data Protection / UU PDP) data-residency provisions.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
 
