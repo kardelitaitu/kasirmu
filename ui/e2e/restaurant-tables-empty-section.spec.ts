@@ -82,14 +82,37 @@ async function deleteDeletable(page: Page, expected: number): Promise<number> {
 
     let found = false;
     for (let i = 0; i < count; i++) {
-      await tiles.nth(i).click();
+      const tile = tiles.nth(i);
+      // A tile mid-dismissal is disabled and then detached -- clicking one can
+      // never become actionable and retries until the 90s test timeout. Measured
+      // 2026-12-08 on the desktop profile: the section was already empty (the
+      // snapshot read "No tables in this section") and the loop stalled on a
+      // leaving tile labelled "Table 12, Available" with aria-disabled=true.
+      // Same hazard closeDetail() documents for the panel, one level down: wait
+      // for the node to be gone instead of clicking through it. Skipping it is
+      // safe -- a permanently disabled tile could not have an enabled Delete
+      // either, and the next pass re-reads the count.
+      if (!(await tile.isEnabled().catch(() => false))) continue;
+      await tile.click();
       const probe = page.locator('[data-testid="tables-delete-table-btn"]');
       if (await probe.isEnabled()) { found = true; break; }
       await closeDetail(page);
     }
     if (!found) break;
 
-    await page.locator('[data-testid="tables-delete-table-btn"]').click();
+    // The Delete button can detach mid-click while a sibling tile finishes its
+    // exit animation and the panel re-renders (measured 2026-12-08 on the desktop
+    // profile: "element is not stable" -> "element was detached from the DOM" ->
+    // 90s test timeout, with the section already empty). BOUND the click rather
+    // than burning the test timeout: if it detaches, the panel is closed by
+    // closeDetail and the pass re-reads the tiles -- whether that delete landed
+    // is decided by the count, not by this click's promise.
+    const del = page.locator('[data-testid="tables-delete-table-btn"]');
+    const landed = await del.click({ timeout: 10_000 }).then(() => true).catch(() => false);
+    if (!landed) {
+      await closeDetail(page);
+      continue;
+    }
     await page
       .locator('.tables-warning-banner')
       .getByRole('button', { name: /^delete$/i })
