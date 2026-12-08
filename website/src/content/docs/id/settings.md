@@ -14,7 +14,9 @@ Kenapa pass sebelumnya melewatkannya: KALIMAT itu benar ketika stempel 2026-10-1
 
 MINOR — kalimat tema benar tetapi premisnya sudah hilang. Tema memang per perangkat, bukan per pengguna (`localStorage.setItem(STORAGE_KEY, theme)` di `ui/src/app/ThemeProvider.tsx:94`, bukan kunci pengaturan), tetapi kalimat itu bergantung pada penyangkalan layar Tampilan. Digantung ulang: layar Tampilan ada dan memuat warna merek, logo, nama toko, zoom antarmuka dan akselerasi perangkat keras (`AppearanceSettings`, dipasang di `ui/src/features/settings/screens/AppearanceScreen.tsx:24-30`), sedangkan TEMA-nya yang tetap tinggal di perangkat.
 
-DIVERIFIKASI DAN DIBIARKAN: dua layar berpaket benar persis — `minimumTier` pada data-management (`ui/src/features/settings/SettingsNavTree.tsx:123`) dan sync-status (:136), keduanya 'plus'; lima preset peran (owner/admin/manager/staff/auditor) tetap lima yang ditawarkan pemilih staf, dengan Custom sebagai yang keenam di `ROLE_PRESETS`; penggantian harga terverifikasi PIN sedangkan void dan refund dijaga izin peran; Log Audit hanya-tambah; wizard ekspor `.ozpkg`, pengaturan struk per ruang kerja, dan blok Lisensi (tier/kedaluwarsa/tenggang/batas) semuanya bertahan.
+DIVERIFIKASI DAN DIBIARKAN: dua layar berpaket benar persis — `minimumTier` pada data-management (`ui/src/features/settings/SettingsNavTree.tsx:123`) dan sync-status (:136), keduanya 'plus'; lima preset peran (owner/admin/manager/staff/auditor) tetap lima yang ditawarkan pemilih staf, dengan Custom sebagai yang keenam di `ROLE_PRESETS`; penggantian harga terverifikasi PIN sedangkan void dan refund dijaga izin peran; Log Audit hanya-tambah; wizard ekspor `.kasirpkg` beserta pratinjau impor dry-run, pengaturan struk per ruang kerja, dan blok Lisensi (tier/kedaluwarsa/tenggang/batas) semuanya bertahan.
+
+KOREKSI 2026-12-08 (docs-auditor): baris di atas mula-mula mencatat wizard ekspor terverifikasi DENGAN ekstensi paket yang dicetak halaman, `.ozpkg`. Ekstensi itu salah. Yang benar adalah `.kasirpkg` (`crates/kasirmu-bridge/src/data.rs:1-2`, `apps/desktop-tauri/src/commands/data.rs:1`, `apps/mobile-tauri/src/commands/data.rs:66`), dan payload-nya memuat produk, kategori, penjualan dan pelanggan — `KasirpkgPayload` (`crates/kasirmu-core/src/kasirpkg.rs:102-112`). Satu-satunya string `.ozpkg` yang tersisa adalah komentar doc usang di `apps/desktop-tauri/src/state.rs:13` dan dicatat di sini alih-alih ditambal. Memeriksa bahwa wizard-nya ada tidak sama dengan memeriksa nama berkas yang diberikannya kepada pengguna — dua stempel sebelumnya melakukan substitusi yang sama, itulah sebabnya ekstensi salah itu bertahan melalui tiga pass.
 
 TIDAK diukur ulang: round-trip ekspor/impor pada data nyata, perilaku pencarian dan semat pada layar pengaturan yang berjalan, serta isi layar Laporan Email dan API Lokal selain fakta bahwa keduanya terpasang.
 
@@ -83,7 +85,7 @@ merekonsiliasi kas.
 Layar **Data** mengekspor, mengimpor, dan mencadangkan data Anda. Ekspor
 adalah wizard: pilih jenis data (produk, kategori, penjualan, pelanggan,
 pengguna, pengaturan) dan rentang tanggal, lalu hasilnya ditulis sebagai
-file `.ozpkg` terenkripsi. Ekspor tidak pernah menyertakan kata sandi, dan
+file `.kasirpkg` terenkripsi — paket yang sama yang dibaca kembali oleh tab Impor, dengan pratinjau dry-run sebelum apa pun diganti. Ekspor tidak pernah menyertakan kata sandi, dan
 impor divalidasi sebelum apa pun diganti. Cadangan database lokal adalah
 salinan pemulihan bencana — lihat [Mode Offline-First](../offline-mode/)
 untuk bagaimana data hidup di perangkat.

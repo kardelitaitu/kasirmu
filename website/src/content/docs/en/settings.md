@@ -14,7 +14,9 @@ Why the earlier pass missed it: the SENTENCE was true when the 2026-10-11 stamp 
 
 MINOR — the theme sentence was right and its premise was gone. The theme really is per-device rather than per-user (`localStorage.setItem(STORAGE_KEY, theme)` at `ui/src/app/ThemeProvider.tsx:94`, not a settings key), but it hung off the denial of the Appearance screen. Re-anchored: the Appearance screen exists and carries brand colour, logo, store name, interface zoom and hardware acceleration (`AppearanceSettings`, mounted at `ui/src/features/settings/screens/AppearanceScreen.tsx:24-30`), while the THEME is what stays on the device.
 
-VERIFIED AND LEFT ALONE: the two plan-gated screens are exactly right — `minimumTier` on data-management (`ui/src/features/settings/SettingsNavTree.tsx:123`) and sync-status (:136), both 'plus', badge copy unchanged; the five role presets (owner/admin/manager/staff/auditor) remain the five the staff picker offers, with Custom the sixth in `ROLE_PRESETS`; price overrides are PIN-verified while voids and refunds are role-permission-gated; the Audit Log is append-only; the `.ozpkg` export wizard, the per-workspace receipt settings and the License tier/expiry/grace/limits blocks all hold.
+VERIFIED AND LEFT ALONE: the two plan-gated screens are exactly right — `minimumTier` on data-management (`ui/src/features/settings/SettingsNavTree.tsx:123`) and sync-status (:136), both 'plus', badge copy unchanged; the five role presets (owner/admin/manager/staff/auditor) remain the five the staff picker offers, with Custom the sixth in `ROLE_PRESETS`; price overrides are PIN-verified while voids and refunds are role-permission-gated; the Audit Log is append-only; the export wizard and its dry-run import preview hold — but see the correction immediately below. The per-workspace receipt settings and the License tier/expiry/grace/limits blocks hold too.
+
+CORRECTION 2026-12-08 (docs-auditor): the line above first recorded the export wizard as verified WITH the package extension the page printed, `.ozpkg`. That extension is wrong. The real one is `.kasirpkg` (`crates/kasirmu-bridge/src/data.rs:1-2`, `apps/desktop-tauri/src/commands/data.rs:1`, `apps/mobile-tauri/src/commands/data.rs:66`), and the payload carries products, categories, sales and customers — `KasirpkgPayload` (`crates/kasirmu-core/src/kasirpkg.rs:102-112`). The single surviving `.ozpkg` string is a stale doc comment at `apps/desktop-tauri/src/state.rs:13` and is flagged here rather than patched. Checking that the wizard exists is not the same as checking the filename it hands the user — two earlier stamps made the same substitution, which is why the wrong extension survived three passes.
 
 NOT re-measured: the export/import round-trip on real data, the search and pin behaviour on a running settings screen, and the Email Reports and Local API screens' contents beyond the fact that they mount.
 
@@ -75,7 +77,8 @@ trail reconciles cash.
 The **Data** screen exports, imports, and backs up your data. An export is a
 wizard: pick the data types (products, categories, sales, customers, users,
 settings) and a date range, and the result is written as an encrypted
-`.ozpkg` file. Exports never include passwords, and imports are validated
+`.kasirpkg` file — the same package the Import tab reads back, with a dry-run
+preview before anything is replaced. Exports never include passwords, and imports are validated
 before anything is replaced. Backups of the local database are the
 disaster-recovery copy — see [Offline-First Mode](../offline-mode/) for how
 data lives on the device.
