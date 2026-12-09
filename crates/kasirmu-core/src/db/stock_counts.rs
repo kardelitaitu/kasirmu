@@ -572,9 +572,6 @@ impl Store<'_> {
         for line in &lines {
             validate_line_quantities(line)?;
             let counted_qty = line.counted_qty.unwrap_or(line.expected_qty);
-            if counted_qty == line.expected_qty {
-                continue;
-            }
 
             let product_id: String = tx
                 .query_row(
@@ -615,6 +612,16 @@ impl Store<'_> {
                         field: "counted_qty",
                         message: "quantity difference overflow".into(),
                     })?;
+
+            if delta == 0 {
+                // Skip only when the count AGREES with the live baseline. The
+                // old gate compared `counted_qty` with `expected_qty` before
+                // reading stock at all, so a line whose snapshot matched its
+                // count was dropped even when stock had moved while the count
+                // was open: the count then completed with stock that never
+                // equalled its counted quantity, and reported zero adjustments.
+                continue;
+            }
 
             // Apply the count delta through the canonical per-location adjust
             // fn so there is exactly one stock writer and the legacy aggregate
