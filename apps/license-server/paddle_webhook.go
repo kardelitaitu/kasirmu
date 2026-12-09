@@ -80,23 +80,37 @@ type paddleDedupStore struct {
 
 var paddleDedup = &paddleDedupStore{events: make(map[string]time.Time)}
 
-// seen records eventID (if new) and reports whether it was already seen
-// within the TTL window. Prunes expired entries on each call so the map
-// stays bounded by the retry window rather than growing forever.
+// seen reports whether eventID was already PROCESSED within the TTL window,
+// without recording it. Recording is a separate step ([paddleDedupStore.remember])
+// that the handler performs only after the event's work succeeded: the TTL means
+// "Paddle may stop retrying", and a 500 reply means it must retry, so a failed
+// event that recorded itself would be answered "duplicate" on that retry and its
+// paid licence would never be minted (see handlePaddleWebhook's response
+// contract). Prunes expired entries on each call so the map stays bounded by the
+// retry window rather than growing forever.
 func (s *paddleDedupStore) seen(eventID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
+	seen := false
 	if exp, ok := s.events[eventID]; ok && now.Before(exp) {
-		return true
+		seen = true
 	}
 	for id, exp := range s.events {
 		if !now.Before(exp) {
 			delete(s.events, id)
 		}
 	}
-	s.events[eventID] = now.Add(paddleDedupTTL)
-	return false
+	return seen
+}
+
+// remember records eventID as processed for the dedup TTL. Call it only after
+// the event's work has succeeded — never before, or the provider's retry of a
+// failed delivery is rejected as a duplicate.
+func (s *paddleDedupStore) remember(eventID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events[eventID] = time.Now().Add(paddleDedupTTL)
 }
 
 // resetPaddleDedup clears the dedup map (test hook, mirroring
@@ -610,6 +624,15 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusOK, map[string]any{"status": "duplicate"})
 		}
 
+		// acknowledge records the event as processed and answers 200. It is the
+		// ONLY 200 path that records: a 500 below means the provider will retry,
+		// and that retry must re-enter this handler's work, not be answered
+		// "duplicate".
+		acknowledge := func(payload map[string]any) error {
+			paddleDedup.remember(ev.EventID)
+			return e.JSON(http.StatusOK, payload)
+		}
+
 		switch ev.EventType {
 		case "subscription.created", "subscription.activated", "subscription.trialing":
 			if err := paddleProvision(app, ev, ev.EventType == "subscription.created"); err != nil {
@@ -618,7 +641,7 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 					"error": "provisioning failed",
 				})
 			}
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return acknowledge(map[string]any{"status": "ok"})
 
 		case "subscription.updated":
 			if err := paddleUpdate(app, ev); err != nil {
@@ -627,7 +650,7 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 					"error": "update failed",
 				})
 			}
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return acknowledge(map[string]any{"status": "ok"})
 
 		case "subscription.canceled", "subscription.paused":
 			if err := paddleSetGrace(app, ev); err != nil {
@@ -636,7 +659,7 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 					"error": "update failed",
 				})
 			}
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return acknowledge(map[string]any{"status": "ok"})
 
 		case "subscription.resumed":
 			if err := paddleResume(app, ev); err != nil {
@@ -645,14 +668,14 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 					"error": "update failed",
 				})
 			}
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return acknowledge(map[string]any{"status": "ok"})
 
 		case "subscription.past_due":
 			// Payment failed but the subscription is still within Paddle's
 			// retry window — keep licensing active and flag for follow-up.
 			log.Printf("paddle webhook: subscription.past_due event=%s (subscription=%s) — flag for follow-up",
 				ev.EventID, string(ev.Data))
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return acknowledge(map[string]any{"status": "ok"})
 
 		case "transaction.completed", "transaction.payment_failed":
 			// Record revenue for completed transactions (skip payment_failed).
@@ -660,26 +683,26 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 				paddleCaptureRevenue(app, ev)
 			}
 			log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return acknowledge(map[string]any{"status": "ok"})
 
 		case "transaction.revoked", "transaction.refunded":
 			// A revoked / refunded transaction claws back previously captured
 			// gross — record the adjustment so the dashboard can show it.
 			paddleCaptureAdjustment(app, ev, "refund")
 			log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return acknowledge(map[string]any{"status": "ok"})
 
 		case "subscription.payment_refunded":
 			// Paddle sends this when a subscription payment is refunded.
 			paddleSubscriptionRefundAdjustment(app, ev)
 			log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return acknowledge(map[string]any{"status": "ok"})
 
 		default:
 			// customer.*, address.*, discount.*, etc. — acknowledge so
 			// Paddle doesn't retry events we deliberately don't process.
 			log.Printf("paddle webhook: event_type=%s event=%s acknowledged", ev.EventType, ev.EventID)
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return acknowledge(map[string]any{"status": "ok"})
 		}
 	}
 }
