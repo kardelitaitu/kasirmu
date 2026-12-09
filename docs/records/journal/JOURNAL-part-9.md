@@ -229,3 +229,45 @@ BY, so any store holding two `is_default = 1` rows applies an arbitrary rate —
 today, and the reason this seed is local-mode only. (3) a second store created later on
 a local terminal is seeded on its first login for that store, but a linked second store
 has the same snapshot dependency as (1).
+
+## 2026-12-10 — A replayed kitchen ticket undid the cooking that had already happened
+
+**Problem:** `Store::ingest_kds_order` (`crates/kasirmu-core/src/db/kds.rs:318`) was the only
+writer for tickets replicated over the LAN, and it wrote them with `INSERT OR REPLACE` — on the
+ticket and on every line. REPLACE is delete-then-insert, and `kds_line_items` cascades on the
+ticket delete, so ingesting a ticket again restored exactly the state the payload described. LAN
+delivery is at-least-once: the replay buffer (`crates/kasirmu-lan/src/replay.rs`) stores raw event
+lines per peer and replays them verbatim to a reconnecting peer, `OrderPlaced` included, and the
+discovery snapshot path re-ingests the whole active queue on every reconnect
+(`apps/mobile-tauri/src/lib.rs:978`). A snapshot served by a POS that never received a bump (the
+bump was broadcast while that peer was disconnected) is older than the progress the tablet already
+recorded, so a ticket at preparing/ready fell back to pending, its three timestamps were cleared,
+the prep timer restarted and every line returned to pending. The store already knew better:
+`update_kds_status` is forward-only, refuses regressions, treats served/cancelled as terminal and
+treats a same-state replay as a no-op that preserves `started_at`; ingest was the one writer that
+bypassed all of it.
+
+**Solution:** ingest merges progress instead of replacing rows. A rank function orders
+`pending < preparing < ready < served/cancelled`; `merge_kds_progress` keeps the further block,
+fills a missing timestamp from the other side so a replay can never clear `started_at`/`ready_at`/
+`served_at`, and keeps the larger prep time. Content columns still come from the payload, which is
+what makes this a merge rather than an ignore. The statements are now `INSERT ... ON CONFLICT (id)
+DO UPDATE` with the merged block bound explicitly, and `received_at` is left alone so queue order
+stays first-touch. The two mobile call sites stopped swallowing the error (`ce1700c23`): a ticket
+id that conflicts on `(sale_id, kitchen_zone)` now fails the transaction, and that failure has to
+be visible.
+
+**Commits:** `0928fccd4` `fix(kds): stop LAN ingest from resetting kitchen progress`;
+`ce1700c23` `fix(kds): log failed LAN ticket ingestion instead of dropping it`
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::kds::tests::ingest_kds_order` -> 3 passed
+(one pre-existing, two new); `cargo test -p kasirmu-core --lib -- db::kds::` -> 117 passed;
+`cargo test -p kasirmu-core --lib` -> 3726 passed, 0 failed, 0 ignored (105.21s). RED before the
+merge, with both local reads forced to `None`: `a replayed ticket must not fall back to pending /
+left: "pending" / right: "preparing"` at `kds_tests.rs:3982`. `cargo check -p kasirmu-mobile` OK.
+
+**Remaining risks / follow-ups:** (1) the upsert keys on `id` while the table is unique on
+`(sale_id, kitchen_zone)`; a different id for the same pair now fails the ingest and is logged, but
+nothing reconciles the ids. (2) Replaying `OrderPlaced` is still the transport behaviour; ingest is
+idempotent now, which is the right place to absorb it. (3) Station routing (`kds_order_targets`) is
+still `INSERT OR IGNORE` only, so a payload that drops a station leaves the stale target behind.

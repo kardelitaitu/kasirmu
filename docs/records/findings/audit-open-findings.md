@@ -2630,6 +2630,61 @@ ORDER BY, so any store holding two `is_default = 1` rows applies an arbitrary ra
 today and the reason the seed is local-mode only. (3) a second store created later on a
 local terminal is seeded on its first login for that store; a linked second store has the
 same snapshot dependency as (1).
+## KDS-01 — A replayed LAN ticket reset the kitchen board to pending (`CLOSED 2026-12-10`, landed in `0928fccd4`, added 2026-12-10 round 12)
+
+**Was:** `Store::ingest_kds_order` (`crates/kasirmu-core/src/db/kds.rs:318`) — the only writer for
+tickets replicated over the LAN — used `INSERT OR REPLACE` on `kds_orders` and on every
+`kds_line_items` row. REPLACE is DELETE+INSERT, and `kds_line_items.kds_order_id` is
+`ON DELETE CASCADE`, so re-ingesting a ticket wiped its lines and re-inserted them exactly as the
+payload described. LAN delivery is at-least-once: `crates/kasirmu-lan/src/replay.rs` buffers
+serialised event lines per peer and replays them verbatim to a reconnecting peer (1024 per peer,
+8192 total), and `KdsSyncEvent::OrderPlaced` is one of those events; a `Discovery` response carrying
+`active_queue` (`crates/kasirmu-lan/src/kds_sync.rs` `KdsQueueSnapshot`) is also re-ingested
+wholesale by `apps/mobile-tauri/src/lib.rs:978`. Both paths hand over a snapshot that can be older
+than the progress THIS terminal already recorded — the desktop applies a bump to its own store only
+if it received it, and a bump lost while a peer was momentarily disconnected leaves the serving
+store behind. The result: a ticket marked preparing/ready on the KDS tablet fell back to pending,
+its `started_at`/`ready_at`/`served_at` were cleared, the prep timer restarted, and every line
+returned to pending. This directly contradicted the module own contract: `Store::update_kds_status`
+(`crates/kasirmu-core/src/db/kds_orders.rs:423`) is forward-only, rejects regressions, treats
+served/cancelled as terminal, and a same-state replay is a documented no-op that preserves
+`started_at`; `update_kds_line_item_status` (`kds_lines.rs:354`) mirrors it for lines.
+
+**Fix:** ingest now merges instead of replacing. `merge_kds_progress` (+ `kds_progress_rank`) keeps
+whichever status block is further along (`pending < preparing < ready < served/cancelled`), fills a
+NULL in the winning block from the loser so a replay can never clear a stamped timestamp, keeps the
+larger `prep_time_seconds`, and still takes every content column (`items_summary`, `item_count`,
+`display_number`, `kitchen_zone`, `notes`, `table_number`, `priority`, `ticket_prefix`, and line
+`sku`/`display_name`/`qty`/`course`/`modifiers_json`/`line_position`) from the incoming payload. The
+two `INSERT OR REPLACE` statements became `INSERT ... ON CONFLICT (id) DO UPDATE`, with the merged
+status/timestamp block bound explicitly so `excluded` cannot overwrite it; `received_at` is
+deliberately not updated (queue order is first-touch). Both mobile call sites now `tracing::warn!` a
+failed ingest instead of `let _ =` (`ce1700c23`), because a conflicting ticket id now fails the
+transaction rather than silently replacing the row.
+
+**Proven by** `crates/kasirmu-core/src/db/kds_tests.rs`
+`ingest_kds_order_does_not_regress_a_progressed_ticket` (ticket advanced to preparing and a line to
+preparing, then re-ingested as a stale `pending` snapshot with a changed note: status and timestamps
+survive, the note still merges) and `ingest_kds_order_adopts_progress_from_a_newer_snapshot` (local
+pending, snapshot ready/served: adopted). RED proven by forcing both local reads to `None` (the old
+REPLACE semantics): `a replayed ticket must not fall back to pending / left: "pending" / right:
+"preparing"` at `kds_tests.rs:3982`.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- db::kds::tests::ingest_kds_order
+```
+
+GREEN: 3 passed; the whole `db::kds::` module 117 passed; full `cargo test -p kasirmu-core --lib`
+3726 passed, 0 failed, 0 ignored.
+
+**Follow-up:** (1) `kds_orders` is `UNIQUE (sale_id, kitchen_zone)` while the upsert keys on `id`; a
+ticket for the same pair arriving under a different id now fails the ingest (logged, local row kept)
+instead of the old silent delete-and-replace. That is the safer failure, but nothing reconciles the
+two ids. (2) The replay buffer still replays `OrderPlaced`; ingest is now idempotent, which makes
+that tolerable rather than free. (3) `kds_order_targets` remains `INSERT OR IGNORE` and still keeps
+a station a later payload dropped.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
