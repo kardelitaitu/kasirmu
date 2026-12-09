@@ -24,11 +24,11 @@ identical feature-gated module on 2026-09-12 for the same reason, and that is th
 
 **Repaired (1 major).** The subtitle read "Analytics and CSV export engine for kasir.mu", and no
 CSV code exists in this crate: `csv` appears in exactly three places, all of them prose —
-`crates/kasirmu-reporting/src/lib.rs:13` and `:16` (the module doc, which repeats the claim), and
-`crates/kasirmu-reporting/src/error.rs:23` (a doc comment on the `Io` variant saying "A CSV export
+`crates/kasirmu-reporting/src/lib.rs:13` and `:16` (the `Analytics` module doc, which repeats the claim), and
+`crates/kasirmu-reporting/src/error.rs:23` (a doc comment on the `Io` variant, wrapping `std::io::Error`, saying "A CSV export
 could not be written to disk"). Nothing in `src/` opens a file, and the `Io` variant is constructed
-only by tests (`crates/kasirmu-reporting/src/error_tests.rs:24`, `:99`, and
-`crates/kasirmu-reporting/src/lib_tests.rs:19`). A reader who came here for the export engine
+only by tests (`ReportingError::Io` at `crates/kasirmu-reporting/src/error_tests.rs:24`, `:99`, and
+`crates/kasirmu-reporting/src/lib_tests.rs:19`, all constructing `ReportingError::Io`). A reader who came here for the export engine
 found two analysis engines and no export path.
 
 **Where the CSV export lives.** `write_analytics_bundle_csv` at
@@ -56,8 +56,8 @@ plus their `*_tests.rs` siblings and `lib_tests.rs`; `lib.rs` declares exactly t
 real in both directions — `daily_summary.rs` and `metrics.rs` are absent from the tree and no
 `pub mod` line declares them.
 
-**FLAGGED, not patched (code):** the module doc at `crates/kasirmu-reporting/src/lib.rs:13` and
-`:16` repeats the CSV claim, and `crates/kasirmu-reporting/src/error.rs:23` documents the `Io`
+**FLAGGED, not patched (code):** the `Analytics` module doc at `crates/kasirmu-reporting/src/lib.rs:13` and
+`:16` repeats the `Analytics` CSV claim, and `crates/kasirmu-reporting/src/error.rs:23` documents the `Io` (`std::io::Error`)
 variant as a CSV-export failure. Either the doc comments are wrong or an export path is missing;
 that is a code question, not a documentation one.
 

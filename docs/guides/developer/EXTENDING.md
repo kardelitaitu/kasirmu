@@ -13,7 +13,7 @@
      VERIFIED AND LEFT ALONE — §1's Tauri-IPC tuple (527 distinct / 510 desktop / 437 tablet / 420 both, re-measured independently this pass by parsing both `generate_handler!` blocks).
      VERIFIED AND LEFT ALONE — `kasir` as the CLI binary name (`crates/kasirmu-cli/Cargo.toml:11`).
      VERIFIED AND LEFT ALONE — `READ_KEY_MAP` (`crates/kasirmu-api/src/read_tiers.rs:42`) and the read-tier presets.
-     VERIFIED AND LEFT ALONE — the webhook vocabulary, all six entries in order (`apps/cloud-server/src/outbound_webhooks.rs:37-43`), and the backoff cap (`apps/cloud-server/src/outbox.rs:51`).
+     VERIFIED AND LEFT ALONE — the webhook vocabulary, all six `EVENT_ACTIONS` entries in order (`apps/cloud-server/src/outbound_webhooks.rs:37-43`), and the backoff cap (`BACKOFF_CAP_SECS` at `apps/cloud-server/src/outbox.rs:51`).
      VERIFIED AND LEFT ALONE — §2.1's tablet row: still no `local_api` module in `apps/mobile-tauri`; the only hits are settings-key names and the tests that refuse to write `local_api.secret`.
      VERIFIED AND LEFT ALONE — the desktop loopback claim, `primary_store_id` (`crates/kasirmu-local-api/src/lib.rs:127`) with its `SELECT id FROM locations WHERE is_primary = 1 LIMIT 1` at `:130`.
      NOT RE-MEASURED — whether any documented endpoint returns what is described, and whether the recommended extension approach is still the right one. Both need a running server and an extension built against it. -->
@@ -74,7 +74,7 @@ deployment, by design:
 - it serves **one store's database at a time** — by default the
   **primary store**, the same `store-{id}.sqlite` file the register
   reads (resolved via `locations.is_primary` in the **global** DB — `primary_store_id()`
-  (`crates/kasirmu-local-api/src/lib.rs:127`; the query is at `:130`) runs
+  (`primary_store_id` at `crates/kasirmu-local-api/src/lib.rs:127`; the query is at `:130`) runs
   `SELECT id FROM locations WHERE is_primary = 1 LIMIT 1`); multi-store
   installs can switch the served store in the same Settings panel
   (restarts the server against the new file). Scripts see exactly what

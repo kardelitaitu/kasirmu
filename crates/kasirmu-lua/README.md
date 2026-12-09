@@ -67,7 +67,7 @@ auditing this sandbox from the page would have concluded that the raw-comparison
 builtins were reachable from a merchant's script.
 
 **Re-verified, unchanged:** the `mlua` dependency is still 0.9 with `lua54` + `vendored` + `send`
-(`Cargo.toml:168`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
+(`mlua` at `Cargo.toml:168`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
 `MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:58`, applied via
 `lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:129`; the instruction cap is still
 `INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:54`, applied through
@@ -83,7 +83,7 @@ directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `hap
 **FLAGGED, not patched (code):** the crate's own module doc lists nine removed globals and omits
 `rawequal`, `rawlen`, `collectgarbage`, `module` and `load` — the same under-report this page had,
 in the source. That list opens
-at `crates/kasirmu-lua/src/lib.rs:19`. The code is right; the comment above it is not.
+at `crates/kasirmu-lua/src/lib.rs:19` (`loadfile`). The code is right; the comment above it is not.
 
 **NOT re-measured:** the sandbox's runtime effectiveness against a hostile script, and the
 plugin-manifest loading path end to end.

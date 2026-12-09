@@ -827,8 +827,8 @@ docker run -d \
 ```
 
 > **On the two names in this section.** `oz-pos-cloud:latest` is a Docker image tag and
-> `oz-cloud-server` is a container name, and both are the OPERATOR'S choice at `docker
-> build` / `docker run` time -- this repository pins neither. `ops/docker/docker-compose.prod.yml:26`
+> `oz-cloud-server` is a container name, and both are the OPERATOR'S choice at `docker build` /
+> `docker run` time -- this repository pins neither, and the `services` key below names it at `ops/docker/docker-compose.prod.yml:26`
 > and `ops/docker/docker-compose.override.yml:22` both name the service `pos-cloud-server`,
 > and no compose file in the repo sets `container_name:`. So every `docker stop
 > oz-cloud-server` below works only against a container created with exactly this

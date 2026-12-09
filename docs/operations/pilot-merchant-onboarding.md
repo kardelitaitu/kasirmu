@@ -22,7 +22,7 @@
   `ui/src/features/tables/TableManagementScreen.tsx:2794`, which is inside the destination
   `<select>`; the button it names is `tables-merge-confirm-btn` at `:2812`.
   FINDING 5 — the seed cite was one line early. The `tax-ppn-11` row is created by `tax_id`
-  (`crates/kasirmu-cli/src/seed_demo.rs:273`), not `:272`; corrected in place.
+  (`tax_id` at `crates/kasirmu-cli/src/seed_demo.rs:273`), not `:272`; corrected in place.
   VERIFIED AND KEPT, one citation per line so the checker cannot borrow a neighbour's symbol:
   - the three provisionable presets: `tax_preset` (`crates/kasirmu-bridge/src/setup.rs:185-187`)
   - the PB1 rate table: `StatutoryTaxCategory` (`crates/kasirmu-core/src/regional.rs:658-661`)

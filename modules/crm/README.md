@@ -77,7 +77,7 @@ Nothing on this page had drifted. Re-derived:
 - The not-yet-wired mirror still exists as described: `CrmRepository`
   at `modules/crm/src/repository.rs:30` and
   `CrmService`
-  at `modules/crm/src/service.rs:15`, with no `tests/boundary_contract.rs` pinning them to the
+  at `modules/crm/src/service.rs:15` (the `CrmService` unit), with no `tests/boundary_contract.rs` pinning them to the
   live path.
 - The live CRUD is still `crates/kasirmu-core/src/db/customers.rs`, and the three lifecycle
   hooks still log "crm module: on_load — validating configuration", "…ready to manage

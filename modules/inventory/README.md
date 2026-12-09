@@ -77,8 +77,8 @@ Nothing on this page had drifted. Re-derived:
   `InventoryService` plus a `SaleCompleted` handler, pinned by
   `modules/inventory/tests/boundary_contract.rs` — one of only three module crates that carry
   that contract file.
-- The handler is real and still not wired into the runtime: `impl EventHandler<SaleCompleted>
-  for InventoryStockHandler` at `modules/inventory/src/handlers.rs:218`, reached from
+- The handler is real and still not wired into the runtime: `impl EventHandler<SaleCompleted>`
+  for `InventoryStockHandler` at `modules/inventory/src/handlers.rs:218`, reached from
   `platform/startup`, not from this crate's stubs.
 - `modules/inventory/manifest.json` still declares `dependencies: []` and the three
   permissions the table lists, and the lifecycle log strings still match the page's quotes.

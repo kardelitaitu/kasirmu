@@ -441,7 +441,7 @@ kasir.mu/
 │   ├─ qris-core/           QRIS (EMVCo MPM) payload parse/build/decode/render for Indonesia
 │   ├─ kasirmu-reporting/   Report generation (CSV export, menu engineering, margins)
 │   ├─ kasirmu-security/    Auth, hashing, encryption
-│   └─ kasirmu-test-support/ Shared test fixtures/helpers (the 18th crate — `crates/kasirmu-test-support/Cargo.toml:2`; absent from this tree until the 2026-12-08 pass, which is why this list read 17 while the package count below read 18)
+│   └─ kasirmu-test-support/ Shared test fixtures/helpers (the 18th crate — the `name` field, `crates/kasirmu-test-support/Cargo.toml:2`; absent from this tree until the 2026-12-08 pass, which is why this list read 17 while the package count below read 18)
 │
 ├─ foundation/src/    Reusable zero-business-logic code
 │   ├─ contracts.rs    Core traits (Module, Service, EventHandler, DomainEvent)
@@ -718,7 +718,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
 
 ## Extensibility
 - New device drivers can be added under `crates/kasirmu-hal/src/drivers/` by implementing the relevant trait.
-- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`apps/desktop-tauri/src/state.rs:435`).
+- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`plugins_dir` at `apps/desktop-tauri/src/state.rs:435`).
 - Payment gateway integrations can be introduced as separate crates linked to `kasirmu-core`.
 - New REST endpoints go in `crates/kasirmu-api/src/routes/` and are registered in `lib.rs`.
 - See [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed execution roadmaps covering dynamic module lifecycle hot-reloading (`platform/kernel`), LAN peer-to-peer KDS sync, and Docker containerized cloud server deployments (`apps/cloud-server`).

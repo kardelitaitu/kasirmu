@@ -583,7 +583,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 - [x] Stable plugin API for third-party HAL drivers (v1.0 API versioning, deprecation policy, runtime feature detection)
 - [x] Plugin manifest format (`plugin.toml` — Permission enum with 8 variants, enforced at load time)
 - [x] Plugin sandbox: Lua-based, no unsafe Rust from plugins (14 dangerous globals nil, instruction limit 100k, safe env)
-- [x] Plugin discovery with a notify-based watcher in desktop-tauri — discovery only: a change is **refused, not hot-reloaded** (`apps/desktop-tauri/src/state.rs:127`, `:822`)
+- [x] Plugin discovery with a notify-based watcher in desktop-tauri — discovery only: a change is **refused, not hot-reloaded** (`plugin_change_refused` at `apps/desktop-tauri/src/state.rs:127`, the watcher's `plugins_dir` at `:822`)
 - [x] Developer docs: `docs/guides/developer/plugin-guide.md` + CONTRIBUTING.md + `docs/guides/developer/QUICKSTART.md` + HAL example driver (both moved out of `docs/` root into `docs/guides/`)
 
 ### Developer Experience

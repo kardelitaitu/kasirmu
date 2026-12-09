@@ -107,11 +107,11 @@ to remove" — the O-M60 fix.
 **Re-verified, unchanged:** `#![deny(unsafe_code)]` at `crates/kasirmu-logging/src/lib.rs:54`;
 `missing_docs` inherited from `[workspace.lints]` (`crates/kasirmu-logging/Cargo.toml:10`, which
 says so in a comment); the syslog/eventlog removal still holds — the only two occurrences
-tree-wide are the removal records themselves, at `crates/kasirmu-logging/src/lib.rs:4` and `:46`,
+tree-wide are the `syslog` removal records themselves, at `crates/kasirmu-logging/src/lib.rs:4` and `:46`,
 not any surviving module; `RUST_LOG` fallback to `info`, including the once-only stderr warning
 when it is set but unparseable (`filter_for` at `crates/kasirmu-logging/src/lib.rs:110`, warning
 emitted `:120`); and hourly rotation, still `tracing_appender::rolling::hourly` at
-`crates/kasirmu-logging/src/lib.rs:382` and `:455` for the two file initialisers.
+`crates/kasirmu-logging/src/lib.rs:382` and `:455` for the two `file_appender` initialisers.
 
 **NOT re-measured:** a live log write, and a retention sweep against a real log directory. Those
 need a running process; nothing on this page depends on their outcome.

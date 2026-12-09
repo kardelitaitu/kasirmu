@@ -88,7 +88,7 @@ yes | ~/Android/cmdline-tools/latest/bin/sdkmanager --licenses
 # Add to ~/.bashrc or ~/.zshrc (Linux/macOS)
 export ANDROID_HOME=$HOME/Android/Sdk
 export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/30.0.14904198
-export JAVA_HOME=/usr/lib/jvm/java-21-openjdk  # or your JDK path (CI: temurin 21, `.github/workflows/android.yml:79`)
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk  # or your JDK path (CI: `java-version` 21, temurin, `.github/workflows/android.yml:79`)
 export PATH=$PATH:$ANDROID_HOME/platform-tools
 ```
 

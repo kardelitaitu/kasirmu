@@ -147,7 +147,7 @@ workflow's own header (`.github/workflows/attic/ios.yml.bak:13-19`: `APPLE_TEAM_
 `APPLE_CERT_PASSWORD`, `KEYCHAIN_PASSWORD`) and are the manifest for whoever
 restores it. For the local route, the values stay on the macOS host: Xcode's
 keychain plus the provisioning profile below. The only release workflow that runs
-is desktop-only by design — see `.github/workflows/release.yml:24`.
+is desktop-only by design — see `.github/workflows/release.yml:24`, where `android.yml.bak` is named as never part of it.
 
 ## 4. Building for Simulator
 

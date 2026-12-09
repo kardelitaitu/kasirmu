@@ -199,7 +199,7 @@ with the rest of the admin surface in `apps/license-server/main.go`.
 > very credential an incident is trying to retire — so an operator without it cannot call it, and
 > an attacker holding it can. And its `revoke: true` branch stamps `revoked_at` on the **one**
 > machine the request body names — the device-revoke arm of the status handler
-> (`apps/license-server/status.go:129`) — so it is a self-service device deactivation, not
+> (`statusReq.Revoke` at `apps/license-server/status.go:129`) — so it is a self-service device deactivation, not
 > tenant-wide key revocation. Reaching for it during a P1
 > does nothing to the tenant, and its success response reads as containment achieved.
 

@@ -15,7 +15,7 @@
      anchors were `SettingsRepository`/`SettingsService`, which are not in that file at all — so
      the checker reported SYMBOL-GONE for a coordinate that is exactly right.
      · VERIFIED AND LEFT ALONE: the three hooks are stubs with the quoted log strings
-     (`modules/settings/src/lib.rs:88-104`); there is genuinely no tests/ directory in this crate
+     (`modules/settings/src/lib.rs:88-104`, the `on_load`/`on_start`/`on_stop` stubs); there is genuinely no tests/ directory in this crate
      (its absence is the point, so no path is cited); MSL-5's hazard is real and pinned by
      `known_hazard_set_writes_a_deny_listed_credential_in_cleartext`
      (`modules/settings/src/repository_tests.rs:87`); the funnel guard is

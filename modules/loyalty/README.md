@@ -142,7 +142,7 @@ Re-derived and unchanged:
   at `crates/kasirmu-core/src/db/loyalty.rs:789`.
 - `every_module_manifest_is_registered` still guards the "defined but never registered" bug
   this page describes, at
-  `platform/startup/src/startup_tests.rs:65`.
+     `platform/startup/src/startup_tests.rs:65` (`every_module_manifest_is_registered`).
 
 NOT re-measured: runtime earn/redeem behaviour, and the point-expiry work the lifecycle
 paragraph still promises.

@@ -9,7 +9,7 @@
      This is the third time this campaign has hit the same shape: a correct number graded against
      a neighbour's symbol, which reads as a stale citation and is not one.
      · VERIFIED AND LEFT ALONE: the three lifecycle hooks are still stubs with the exact log
-     strings quoted (`modules/sales/src/lib.rs:87-108`); `repository.rs`/`service.rs` and
+     strings quoted (`modules/sales/src/lib.rs:87-108`, the `on_load`/`on_start`/`on_stop` stubs); `repository.rs`/`service.rs` and
      `tests/boundary_contract.rs` all exist; every §Currently Owns path resolves; manifest.json
      matches the Module Info table row for row (version 1.0.0, deps `[inventory]`, three
      permissions); registration is genuinely in `init_module_system`, called from
