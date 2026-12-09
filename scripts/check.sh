@@ -57,6 +57,13 @@ repo_root_dir=$PWD
 # (measured 2026-11-08, step 103). Inert when the env is healthy.
 . "$(dirname -- "$0")/go-env.sh"
 
+# Python for every gate step below. Resolved ONCE here and exported, so the
+# steps (and the wrapper scripts they shell out to) all run the same
+# interpreter. A bare `python3` is 3.9.6 on the current macOS host and cannot
+# run half of these gates -- see the helper's header for the measurement that
+# took the matrix down at step 02. Sourced for the whole matrix.
+. "$(dirname -- "$0")/python-env.sh"
+
 GREEN='\033[0;32m'
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
@@ -117,25 +124,25 @@ total_start=$(date +%s)
 # Root policy gate (P8): the repo root holds only name-resolved tool contracts
 # and the owner entry files; this also sweeps empty directories, the one junk
 # class no git-based check can see. Local-only by design (see the gate header).
-step "root policy" "python3 scripts/verify-root-policy.py" python3 scripts/verify-root-policy.py
-step "root policy self-test" "python3 scripts/verify-root-policy.py --self-test" python3 scripts/verify-root-policy.py --self-test
+step "root policy" "$PYTHON scripts/verify-root-policy.py" "$PYTHON" scripts/verify-root-policy.py
+step "root policy self-test" "$PYTHON scripts/verify-root-policy.py --self-test" "$PYTHON" scripts/verify-root-policy.py --self-test
 
 # Component docs gate (2026-12-08): every workspace member carries a README.md, and a
 # dated allowlist entry is only valid while the README is still missing (the burndown
 # list). `--strict` is the plan's acceptance arm -- it grades the allowlisted gaps too;
 # this run stays green so the gate is green on day one, per round 109's rule.
-step "component docs" "python3 scripts/verify-component-docs.py" python3 scripts/verify-component-docs.py
-step "component docs self-test" "python3 scripts/verify-component-docs.py --self-test" python3 scripts/verify-component-docs.py --self-test
+step "component docs" "$PYTHON scripts/verify-component-docs.py" "$PYTHON" scripts/verify-component-docs.py
+step "component docs self-test" "$PYTHON scripts/verify-component-docs.py --self-test" "$PYTHON" scripts/verify-component-docs.py --self-test
 # The map is GENERATED, so freshness is a byte comparison against a fresh render -- a
 # hand edit must fail here rather than be reviewed as a claim.
-step "codebase map freshness" "python3 scripts/verify-component-docs.py --check" python3 scripts/verify-component-docs.py --check
+step "codebase map freshness" "$PYTHON scripts/verify-component-docs.py --check" "$PYTHON" scripts/verify-component-docs.py --check
 # Docs budget (P0 of docs/plans/_active/plan-docs-system-and-budget.md): B1, no tracked
 # markdown over 2,000 lines without a dated allowlist entry (AGENTS.md E4), and B3, a
 # closed record older than 90 days must live under records/superseded/. docs/README.md
 # has called this "enforced" since 2026-12-07; the checker existed but no runner called
 # it. Wired 2026-12-08 so the claim is true.
-step "docs budget" "python3 scripts/check-docs-budget.py" python3 scripts/check-docs-budget.py
-step "docs budget self-test" "python3 scripts/check-docs-budget.py --self-test" python3 scripts/check-docs-budget.py --self-test
+step "docs budget" "$PYTHON scripts/check-docs-budget.py" "$PYTHON" scripts/check-docs-budget.py
+step "docs budget self-test" "$PYTHON scripts/check-docs-budget.py --self-test" "$PYTHON" scripts/check-docs-budget.py --self-test
 
 # ── Rust (mirrors CI `cargo-check` + `cargo-nextest` jobs) ──────────────────────────────────────────
 step "cargo fmt" "cargo fmt --all -- --check" cargo fmt --all -- --check
@@ -213,7 +220,7 @@ step "scoped authorization self-test" "bash scripts/verify-scoped-authorization.
 # Fails when the UI invokes a command string absent from a shell's
 # generate_handler![] unless allowlisted; stale allowlist entries fail
 # so the list shrinks to zero as F-006 removes the dead surface.
-step "ipc parity" "python3 scripts/verify-ipc-parity.py" python3 scripts/verify-ipc-parity.py
+step "ipc parity" "$PYTHON scripts/verify-ipc-parity.py" "$PYTHON" scripts/verify-ipc-parity.py
 
 # ── Shell registration divergence ────────────────────────────────────────
 # The direction parity structurally cannot see: a command registered in ONE
@@ -221,8 +228,8 @@ step "ipc parity" "python3 scripts/verify-ipc-parity.py" python3 scripts/verify-
 # brand-new command nothing calls yet is invisible to it. Every one-sided name
 # must be listed in scripts/shell-divergence.json with a reason; an entry whose
 # command both shells now register fails as stale.
-step "shell registration" "python3 scripts/verify-shell-registration.py" python3 scripts/verify-shell-registration.py
-step "shell registration self-test" "python3 scripts/verify-shell-registration.py --self-test" python3 scripts/verify-shell-registration.py --self-test
+step "shell registration" "$PYTHON scripts/verify-shell-registration.py" "$PYTHON" scripts/verify-shell-registration.py
+step "shell registration self-test" "$PYTHON scripts/verify-shell-registration.py --self-test" "$PYTHON" scripts/verify-shell-registration.py --self-test
 
 # Classifies the scoped-reads finding list by whether the flagged module runs at all.
 #
@@ -231,15 +238,15 @@ step "shell registration self-test" "python3 scripts/verify-shell-registration.p
 # shipped bundle reaches now FAILS this step instead of being printed and ignored.
 # Proven before arming: planting an unmounted component that invokes a desktop-only
 # command made --strict exit 1, and deleting it returned 0.
-step "finding reachability" "python3 scripts/classify-finding-reachability.py --strict" python3 scripts/classify-finding-reachability.py --strict
-step "finding reachability self-test" "python3 scripts/classify-finding-reachability.py --self-test" python3 scripts/classify-finding-reachability.py --self-test
+step "finding reachability" "$PYTHON scripts/classify-finding-reachability.py --strict" "$PYTHON" scripts/classify-finding-reachability.py --strict
+step "finding reachability self-test" "$PYTHON scripts/classify-finding-reachability.py --self-test" "$PYTHON" scripts/classify-finding-reachability.py --self-test
 
 # Counts component modules no production code reaches. Its sibling above only classifies
 # modules behind an UNRESOLVED finding, so a module whose finding was guarded (or which
 # never produced one) is invisible to it -- measured in round 156. Report only for now:
 # --strict is the switch once the current list is dispositioned.
-step "orphan module census" "python3 scripts/census-orphan-modules.py" python3 scripts/census-orphan-modules.py
-step "orphan module census self-test" "python3 scripts/census-orphan-modules.py --self-test" python3 scripts/census-orphan-modules.py --self-test
+step "orphan module census" "$PYTHON scripts/census-orphan-modules.py" "$PYTHON" scripts/census-orphan-modules.py
+step "orphan module census self-test" "$PYTHON scripts/census-orphan-modules.py --self-test" "$PYTHON" scripts/census-orphan-modules.py --self-test
 
 # ── IPC session-token payload parity (round AE) ──────────────────────────
 # Fails when the UI invokes a command whose Rust signature requires a
@@ -248,8 +255,8 @@ step "orphan module census self-test" "python3 scripts/census-orphan-modules.py 
 # currency class -- a dropped currency deserializes fine and then applies a
 # number quoted in one denomination to a balance stored in another.
 # Union semantics across desktop + tablet shells.
-step "ipc invoke payload parity" "python3 scripts/verify-invoke-parity.py" python3 scripts/verify-invoke-parity.py
-step "ipc invoke payload parity self-test" "python3 scripts/verify-invoke-parity.py --self-test" python3 scripts/verify-invoke-parity.py --self-test
+step "ipc invoke payload parity" "$PYTHON scripts/verify-invoke-parity.py" "$PYTHON" scripts/verify-invoke-parity.py
+step "ipc invoke payload parity self-test" "$PYTHON scripts/verify-invoke-parity.py --self-test" "$PYTHON" scripts/verify-invoke-parity.py --self-test
 
 # ipc-parity-allowlist.json records "UI command strings not yet registered in this shell", which
 # covers two very different things: an ambient call sitting in an ADR #7 else-branch (dead surface,
@@ -265,8 +272,8 @@ step "ipc invoke payload parity self-test" "python3 scripts/verify-invoke-parity
 # and wrong about their STEP, which is the shape a future edit drops the wrong half of.
 # The other two self-test-first pairs (state-closure, reentry-guards) are deliberate and
 # say so in their labels; these two did not.
-step "unguarded ambient ipc calls" "python3 scripts/verify-scoped-reads.py --shell desktop,tablet" python3 scripts/verify-scoped-reads.py --shell desktop,tablet
-step "unguarded ambient ipc calls self-test" "python3 scripts/verify-scoped-reads.py --self-test" python3 scripts/verify-scoped-reads.py --self-test
+step "unguarded ambient ipc calls" "$PYTHON scripts/verify-scoped-reads.py --shell desktop,tablet" "$PYTHON" scripts/verify-scoped-reads.py --shell desktop,tablet
+step "unguarded ambient ipc calls self-test" "$PYTHON scripts/verify-scoped-reads.py --self-test" "$PYTHON" scripts/verify-scoped-reads.py --self-test
 # P3-3. P2-6 put `#![deny(unsafe_code)]` at 38 of 43 crate roots, so the crates
 # that carry NO unsafe cannot grow any. The five that legitimately keep it
 # (kasirmu-logging syslog/eventlog FFI, kasirmu-security CredWriteW,
@@ -275,7 +282,7 @@ step "unguarded ambient ipc calls self-test" "python3 scripts/verify-scoped-read
 # comments -- measured 2026-09-27: no script and no gates.json entry mentioned
 # SAFETY at all. This makes the justification mechanical instead of a
 # reviewer's-eye exercise. Gate: scripts/gates.json -> "unsafe-safety".
-step "unsafe safety comments" "python3 scripts/verify-unsafe-safety.py --self-test" python3 scripts/verify-unsafe-safety.py --self-test
+step "unsafe safety comments" "$PYTHON scripts/verify-unsafe-safety.py --self-test" "$PYTHON" scripts/verify-unsafe-safety.py --self-test
 # The debt journal (docs/plans/_active/todo-optimize-crates.md) is the source of truth for what is still open,
 # and five entries were caught ranked as open work after they were already fixed -- O-H23,
 # O-H24 and O-H26 by other lanes on 2026-09-27, O-H03/O-H04/O-H08 which said "Fixed:" in their
@@ -284,14 +291,14 @@ step "unsafe safety comments" "python3 scripts/verify-unsafe-safety.py --self-te
 # file recorded O-H16 as open while its code had shipped. Manual discipline has missed six;
 # this makes the cross-check mechanical. Reads git log against the journal, so it is cheap.
 # Gate: scripts/gates.json -> "debt-ledger".
-step "debt ledger" "python3 scripts/check-debt-ledger.py" python3 scripts/check-debt-ledger.py
+step "debt ledger" "$PYTHON scripts/check-debt-ledger.py" "$PYTHON" scripts/check-debt-ledger.py
 # Its four predicates have each been wrong once -- the status-report veto, the
 # case-sensitive close marker, the second section-heading shape, and the id requirement.
 # Each of those is a rule over a string, and a rule can be tidied back into the form that
 # produced the false positive while the gate goes on printing OK. The self-test pins all
 # four; reverting any one of them reddens the case that names it.
-step "debt ledger self-test" "python3 scripts/check-debt-ledger.py --self-test" python3 scripts/check-debt-ledger.py --self-test
-step "unsafe safety comments (tree)" "python3 scripts/verify-unsafe-safety.py" python3 scripts/verify-unsafe-safety.py
+step "debt ledger self-test" "$PYTHON scripts/check-debt-ledger.py --self-test" "$PYTHON" scripts/check-debt-ledger.py --self-test
+step "unsafe safety comments (tree)" "$PYTHON scripts/verify-unsafe-safety.py" "$PYTHON" scripts/verify-unsafe-safety.py
 # Round 201 of the restaurant-POS work found `setLines(updatedLines)` replacing state from a
 # pre-await render closure, so a line added mid-send was dropped with no message. The checker
 # was written for it and then never wired to ANY runner -- no check.sh step, no gates.json
@@ -304,31 +311,31 @@ step "unsafe safety comments (tree)" "python3 scripts/verify-unsafe-safety.py" p
 # variable came from, so --strict here would fail good code. What this step buys is that the
 # list is PRINTED on every full-matrix run, and the count is visible where nobody was looking
 # before. Pair it with `--self-test` so a broken matcher cannot report a clean zero.
-step "state closure after await (self-test)" "python3 scripts/check-state-closure-after-await.py --self-test" python3 scripts/check-state-closure-after-await.py --self-test
-step "state closure after await (report)" "python3 scripts/check-state-closure-after-await.py" python3 scripts/check-state-closure-after-await.py
+step "state closure after await (self-test)" "$PYTHON scripts/check-state-closure-after-await.py --self-test" "$PYTHON" scripts/check-state-closure-after-await.py --self-test
+step "state closure after await (report)" "$PYTHON scripts/check-state-closure-after-await.py" "$PYTHON" scripts/check-state-closure-after-await.py
 # Re-entry guards: list write handlers whose only guard is a state flag. Report mode
 # with self-test, matching state-closure-after-await above.
-step "reentry guards (self-test)" "python3 scripts/check-reentry-guards.py --self-test" python3 scripts/check-reentry-guards.py --self-test
-step "reentry guards (report)" "python3 scripts/check-reentry-guards.py" python3 scripts/check-reentry-guards.py
+step "reentry guards (self-test)" "$PYTHON scripts/check-reentry-guards.py --self-test" "$PYTHON" scripts/check-reentry-guards.py --self-test
+step "reentry guards (report)" "$PYTHON scripts/check-reentry-guards.py" "$PYTHON" scripts/check-reentry-guards.py
 # Ratchet on react-hooks/exhaustive-deps. `npm run lint` is `eslint .` with no --max-warnings 0, so
 # it exits 0 while reporting 58 warnings -- and that rule is the ONLY automated check for a stale
 # closure. Item 69 found five callbacks listing `userId`, which no component body ever read, while
 # two of those same arrays omitted `promotionIds`, which is sent in the checkout payload. Neither was
 # gated. This freezes the count at 7 (down from 12): it may go down, never up.
-step "exhaustive-deps ratchet" "python3 scripts/verify-exhaustive-deps.py" python3 scripts/verify-exhaustive-deps.py
+step "exhaustive-deps ratchet" "$PYTHON scripts/verify-exhaustive-deps.py" "$PYTHON" scripts/verify-exhaustive-deps.py
 # measure()'s own cases, beside the ratchet they prove. Pure string parsing, so this
 # step needs no node_modules and runs even where the step above cannot.
-step "exhaustive-deps ratchet self-test" "python3 scripts/verify-exhaustive-deps.py --self-test" python3 scripts/verify-exhaustive-deps.py --self-test
+step "exhaustive-deps ratchet self-test" "$PYTHON scripts/verify-exhaustive-deps.py --self-test" "$PYTHON" scripts/verify-exhaustive-deps.py --self-test
 
 # ── Architecture boundary checker (P1 pilot) ────────────────────────────
 # Existing transitional debt is reported but only new, expired, or stale
 # baseline entries fail. This is static-only and has no runtime impact.
-step "architecture boundaries" "python3 scripts/verify-architecture-boundaries.py --strict" python3 scripts/verify-architecture-boundaries.py --strict
+step "architecture boundaries" "$PYTHON scripts/verify-architecture-boundaries.py --strict" "$PYTHON" scripts/verify-architecture-boundaries.py --strict
 # The census floor's own cases, beside the gate they prove -- the same pairing the
 # exhaustive-deps ratchet uses above. Added with the floor (1d6a952e5): a checker that
 # can walk nothing and report clean is the failure this step exists to prevent, and
 # nothing was pinning the floor itself until verify-selftests-wired.py named it uncalled.
-step "architecture boundaries self-test" "python3 scripts/verify-architecture-boundaries.py --self-test" python3 scripts/verify-architecture-boundaries.py --self-test
+step "architecture boundaries self-test" "$PYTHON scripts/verify-architecture-boundaries.py --self-test" "$PYTHON" scripts/verify-architecture-boundaries.py --self-test
 step "server origins" "node scripts/check-server-origins.mjs" node scripts/check-server-origins.mjs
 # The gate's answer is a conjunction of ~12 check() calls. Nothing proved any of them
 # could return false, so an admits() that answered true unconditionally would have made
@@ -339,14 +346,14 @@ step "server origins self-test" "node scripts/check-server-origins.mjs --self-te
 # host has no `python` at all (measured 2026-12-08, step 41 failed with
 # "python: command not found"). Every other python step in this file already names
 # `python3`; this was the only one that did not. See AGENTS.md section 5.
-step "env docs" "python3 .agents/skills/docs-auditor/scripts/check-env-docs.py" python3 .agents/skills/docs-auditor/scripts/check-env-docs.py
+step "env docs" "$PYTHON .agents/skills/docs-auditor/scripts/check-env-docs.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-env-docs.py
 step "auditor self-tests" "sh scripts/check-auditor-selftests.sh" sh scripts/check-auditor-selftests.sh
 # Every workspace member must be represented in BOTH Dockerfiles' cache stages.
 # Orphaned until 2026-09-26 (review 12.2): it existed, worked, and passed, while two
 # source files and a plan claimed it ran "in CI" -- and the unified image was in fact
 # unbuildable from 2026-09-13 to 2026-09-18 with nothing to catch it.
-step "dockerfile workspace" "python3 scripts/verify-dockerfile-workspace.py" python3 scripts/verify-dockerfile-workspace.py
-step "dockerfile workspace self-test" "python3 scripts/verify-dockerfile-workspace.py --self-test" python3 scripts/verify-dockerfile-workspace.py --self-test
+step "dockerfile workspace" "$PYTHON scripts/verify-dockerfile-workspace.py" "$PYTHON" scripts/verify-dockerfile-workspace.py
+step "dockerfile workspace self-test" "$PYTHON scripts/verify-dockerfile-workspace.py --self-test" "$PYTHON" scripts/verify-dockerfile-workspace.py --self-test
 # The digest pin gate had NO live runner at all: its only caller was
 # .github/workflows/attic/docker-digest-drift.yml.bak, a RETIRED workflow GitHub never
 # executes. So a pin could rot for months with nothing alerting. Only the SELF-TEST is
@@ -396,8 +403,8 @@ step "unified routes self-test" "node scripts/check-unified-routes.mjs --self-te
 # Fails when production .rs code hardcodes `/ 100` division or `{}.{:02}`
 # format strings instead of foundation::format_minor(). Pure python — no
 # toolchain deps, so it stays fast.
-step "no-hardcoded-money-format" "python3 scripts/verify-no-hardcoded-money-format.py" python3 scripts/verify-no-hardcoded-money-format.py
-step "no-hardcoded-money-format self-test" "python3 scripts/verify-no-hardcoded-money-format.py --self-test" python3 scripts/verify-no-hardcoded-money-format.py --self-test
+step "no-hardcoded-money-format" "$PYTHON scripts/verify-no-hardcoded-money-format.py" "$PYTHON" scripts/verify-no-hardcoded-money-format.py
+step "no-hardcoded-money-format self-test" "$PYTHON scripts/verify-no-hardcoded-money-format.py --self-test" "$PYTHON" scripts/verify-no-hardcoded-money-format.py --self-test
 
 # ── Test shadow-copy gate ──────────────────────────────────────────────
 # A test file that redeclares a production function and asserts against its
@@ -406,8 +413,8 @@ step "no-hardcoded-money-format self-test" "python3 scripts/verify-no-hardcoded-
 # in-flight guard onto the wrong field and annotated it "simplified", so its
 # test named "rejects when order is in-flight" validated a rule the app does
 # not implement. Pure python, no toolchain deps.
-step "test shadow copies" "python3 scripts/verify-test-shadow-copies.py" python3 scripts/verify-test-shadow-copies.py
-step "test shadow copies self-test" "python3 scripts/verify-test-shadow-copies.py --self-test" python3 scripts/verify-test-shadow-copies.py --self-test
+step "test shadow copies" "$PYTHON scripts/verify-test-shadow-copies.py" "$PYTHON" scripts/verify-test-shadow-copies.py
+step "test shadow copies self-test" "$PYTHON scripts/verify-test-shadow-copies.py --self-test" "$PYTHON" scripts/verify-test-shadow-copies.py --self-test
 
 # Workspace-wide test via cargo-nextest — runs each test in its own process
 # for 4.5× faster re-runs after compilation. Also run doctests separately
@@ -457,14 +464,14 @@ if command -v cargo-nextest &>/dev/null || cargo nextest --version &>/dev/null 2
     # target/nextest/default/junit.xml -- nextest resolves it relative to the profile's
     # own dir, not the workspace root, which is why the old config value wrote a
     # doubled path nobody read.
-    step "test workspace flake receipt (junit)" "python3 scripts/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml" python3 scripts/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml
+    step "test workspace flake receipt (junit)" "$PYTHON scripts/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml" "$PYTHON" scripts/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml
     # P0-2. The receipt above is only as trustworthy as the checker producing it:
     # a regression inside verify-pg-tests-ran.py grades every future flake wrongly
     # while still printing an authoritative-looking verdict. This self-test runs
     # the checker's own census and grading rules against planted fixtures, so it
     # is the one thing that can catch the checker going stale. Gate:
     # scripts/gates.json -> "pg-receipt-selftest".
-    step "pg receipt self-test" "python3 scripts/verify-pg-tests-ran.py --self-test" python3 scripts/verify-pg-tests-ran.py --self-test
+    step "pg receipt self-test" "$PYTHON scripts/verify-pg-tests-ran.py --self-test" "$PYTHON" scripts/verify-pg-tests-ran.py --self-test
     # The two application shells are excluded from the workspace run above, because their
     # unit tests LINK the Tauri runtime (the desktop test binary embeds the Common-Controls v6
     # manifest via .drectve for exactly this reason). Excluded there, they were run by nothing:
@@ -553,13 +560,13 @@ if command -v cargo-llvm-cov >/dev/null 2>&1 && command -v llvm-cov >/dev/null 2
 # "could not complete" (today: PG down aborts the workspace suite, per R17).
 if [ -n "${CHECK_FROM:-}" ] && [ "${CHECK_FROM}" -gt "$((step_counter + 1))" ]; then
         step "coverage floors" "scripts/coverage-floors.json (ratchet)" true
-        step "coverage floors self-test" "python3 scripts/verify-coverage-floors.py --self-test" true
+        step "coverage floors self-test" "$PYTHON scripts/verify-coverage-floors.py --self-test" true
     elif cargo llvm-cov nextest \
         --workspace --all-features \
         --exclude kasirmu-app --exclude kasirmu-mobile \
         --json --output-path coverage-probe.json >/dev/null 2>&1; then
-        step "coverage floors" "scripts/coverage-floors.json (ratchet)" python3 scripts/verify-coverage-floors.py
-        step "coverage floors self-test" "python3 scripts/verify-coverage-floors.py --self-test" python3 scripts/verify-coverage-floors.py --self-test
+        step "coverage floors" "scripts/coverage-floors.json (ratchet)" "$PYTHON" scripts/verify-coverage-floors.py
+        step "coverage floors self-test" "$PYTHON scripts/verify-coverage-floors.py --self-test" "$PYTHON" scripts/verify-coverage-floors.py --self-test
     else
         echo -e "${YELLOW}⚠ cargo llvm-cov could not complete (a failing test aborts it) — floors NOT checked${NC}"
     fi
@@ -658,13 +665,13 @@ step "bundle budget self-test" "node scripts/check-bundle.mjs --self-test" node 
 # invariant-setup (// SAFETY: / // INVARIANT: on the same or preceding
 # line); the recoverable set must stay at zero. Fails when any finding
 # lacks a verifiable comment.
-# Review the full inventory with: python3 scripts/scan-unwrap-panic.py
-if command -v python3 &>/dev/null; then
+# Review the full inventory with: "$PYTHON" scripts/scan-unwrap-panic.py
+if [ -n "${PYTHON:-}" ]; then
     echo -n "panic-inventory scan... "
     # Capture combined output: on success the scanner prints one summary line;
     # on failure it prints the FAIL header + findings + fix hint, which we
     # replay below so the failure is self-explanatory.
-    if panic_out=$(python3 scripts/scan-unwrap-panic.py --fail-on-recoverable 2>&1); then
+    if panic_out=$("$PYTHON" scripts/scan-unwrap-panic.py --fail-on-recoverable 2>&1); then
         echo -e "${GREEN}PASS (${panic_out})${NC}"
     else
         echo -e "${RED}FAIL (recoverable unwrap/expect calls found — add // SAFETY: / // INVARIANT: or convert to Result)${NC}"
@@ -672,9 +679,9 @@ if command -v python3 &>/dev/null; then
         exit 1
     fi
 else
-    echo -e "${YELLOW}⚠ panic-inventory skipped (python3 not found)${NC}"
+    echo -e "${YELLOW}⚠ panic-inventory skipped (no python on PATH)${NC}"
 fi
-step "panic inventory self-test" "python3 scripts/scan-unwrap-panic.py --self-test" python3 scripts/scan-unwrap-panic.py --self-test
+step "panic inventory self-test" "$PYTHON scripts/scan-unwrap-panic.py --self-test" "$PYTHON" scripts/scan-unwrap-panic.py --self-test
 
 # ── Debt-marker gate — every TODO id must resolve to a plan definition ──
 # A marker whose work shipped is a dead pointer; a marker whose id resolves
@@ -682,8 +689,8 @@ step "panic inventory self-test" "python3 scripts/scan-unwrap-panic.py --self-te
 # the compiler, the tests, and the docs-dead-refs checker (it grades
 # packages and paths, not debt ids). Shipped required with 0 findings, so the
 # step has a green baseline from day one.
-step "debt markers" "python3 scripts/verify-debt-markers.py" python3 scripts/verify-debt-markers.py
-step "debt markers self-test" "python3 scripts/verify-debt-markers.py --self-test" python3 scripts/verify-debt-markers.py --self-test
+step "debt markers" "$PYTHON scripts/verify-debt-markers.py" "$PYTHON" scripts/verify-debt-markers.py
+step "debt markers self-test" "$PYTHON scripts/verify-debt-markers.py --self-test" "$PYTHON" scripts/verify-debt-markers.py --self-test
 
 # ── Client type drift — the browser SDK types vs the published OpenAPI ──
 # ui/src/api/client/types.ts claims in its own header to be derived from the spec.
@@ -697,8 +704,8 @@ step "debt markers self-test" "python3 scripts/verify-debt-markers.py --self-tes
 # this one. It exits 2 rather than 0 when an input cannot be parsed, so a checker
 # that could not run never reads as a checker that found nothing.
 # Gate: scripts/gates.json -> "client-type-drift".
-step "client type drift" "python3 scripts/check-client-type-drift.py" python3 scripts/check-client-type-drift.py
-step "client type drift self-test" "python3 scripts/check-client-type-drift.py --self-test" python3 scripts/check-client-type-drift.py --self-test
+step "client type drift" "$PYTHON scripts/check-client-type-drift.py" "$PYTHON" scripts/check-client-type-drift.py
+step "client type drift self-test" "$PYTHON scripts/check-client-type-drift.py --self-test" "$PYTHON" scripts/check-client-type-drift.py --self-test
 
 # ── Query-plan regression — no probed production query scans a LARGE table ──
 # The last real performance defect in this project -- every revenue report reading
@@ -716,11 +723,11 @@ step "client type drift self-test" "python3 scripts/check-client-type-drift.py -
 # Cost: a cargo TEST (compile + two runs), ~20-50 s warm. That is why it is here and
 # in dev-ci.yml#static-gates, and NOT in pre-commit, which must stay fast.
 # Gate: scripts/gates.json -> "query-plan-gate".
-step "query plan gate" "python3 scripts/check-query-plans.py --check" python3 scripts/check-query-plans.py --check
+step "query plan gate" "$PYTHON scripts/check-query-plans.py --check" "$PYTHON" scripts/check-query-plans.py --check
 # The report formatters between probe output and the console are Python, and they are
 # where this gate's three measured defects lived (ANSI noise, phantom blocks from cargo's
 # own "Compiling ..." lines, a plan body running past the harness footer). Pure: no build.
-step "query plan formatter self-test" "python3 scripts/check-query-plans.py --self-test" python3 scripts/check-query-plans.py --self-test
+step "query plan formatter self-test" "$PYTHON scripts/check-query-plans.py --self-test" "$PYTHON" scripts/check-query-plans.py --self-test
 
 # ── Scratch-directory leaks — an unguarded fixture dir is never deleted ──────
 # `kasirmu_test_support::scratch_dir` returns a bare PathBuf whose drop deletes
@@ -731,12 +738,12 @@ step "query plan formatter self-test" "python3 scripts/check-query-plans.py --se
 # The gate grades a per-file budget and grades its own detector first, so a
 # broken regex exits 2 instead of reporting a clean tree.
 # Gate: scripts/gates.json -> "scratch-leak-gate".
-step "scratch leak gate" "python3 scripts/check-scratch-leaks.py" python3 scripts/check-scratch-leaks.py
+step "scratch leak gate" "$PYTHON scripts/check-scratch-leaks.py" "$PYTHON" scripts/check-scratch-leaks.py
 # The detector probe used to live INSIDE the default path, so it could not be run on its
 # own and nothing outside it exercised the census floor. Added 2026-10-23: 4 cases, the
 # last two reading the real tree, and one driving main() itself -- without that last one,
 # deleting main()'s "if FILES_READ == 0" arm left the suite green.
-step "scratch leak gate self-test" "python3 scripts/check-scratch-leaks.py --self-test" python3 scripts/check-scratch-leaks.py --self-test
+step "scratch leak gate self-test" "$PYTHON scripts/check-scratch-leaks.py --self-test" "$PYTHON" scripts/check-scratch-leaks.py --self-test
 # Hardcoded-copy gate, added 2026-10-25 after rounds 206-212 localized every
 # user-visible string in ui/src (143 -> 0 real copy). scripts/scan-fluent-hardcoded.py
 # MEASURED that population but was wired into nothing, so the next screen could add
@@ -745,8 +752,8 @@ step "scratch leak gate self-test" "python3 scripts/check-scratch-leaks.py --sel
 # Proven to fire: a synthetic "<p>This is untranslated copy</p>" planted in a clean
 # file exits 1 naming that file at 1 string against budget 0.
 # Gate: scripts/gates.json -> "hardcoded-copy-gate".
-step "hardcoded copy gate" "python3 scripts/check-hardcoded-copy.py" python3 scripts/check-hardcoded-copy.py
-step "hardcoded copy gate self-test" "python3 scripts/check-hardcoded-copy.py --self-test" python3 scripts/check-hardcoded-copy.py --self-test
+step "hardcoded copy gate" "$PYTHON scripts/check-hardcoded-copy.py" "$PYTHON" scripts/check-hardcoded-copy.py
+step "hardcoded copy gate self-test" "$PYTHON scripts/check-hardcoded-copy.py --self-test" "$PYTHON" scripts/check-hardcoded-copy.py --self-test
 # Permission-inventory citation gate, added 2026-10-25 after the SAME misreading was
 # found in four places: docs cited a line in ALL_ENFORCED (the constant inventory)
 # as if it were a role preset. Both lists are one-per-line in rbac_presets.rs, so a
@@ -754,8 +761,8 @@ step "hardcoded copy gate self-test" "python3 scripts/check-hardcoded-copy.py --
 # says a key EXISTS, a preset says a ROLE GRANTS it. The span is COMPUTED from the
 # file each run; a hardcoded boundary would rot the way the citations did.
 # Gate: scripts/gates.json -> "rbac-citation-gate".
-step "rbac citation gate" "python3 scripts/check-rbac-citations.py" python3 scripts/check-rbac-citations.py
-step "rbac citation gate self-test" "python3 scripts/check-rbac-citations.py --self-test" python3 scripts/check-rbac-citations.py --self-test
+step "rbac citation gate" "$PYTHON scripts/check-rbac-citations.py" "$PYTHON" scripts/check-rbac-citations.py
+step "rbac citation gate self-test" "$PYTHON scripts/check-rbac-citations.py --self-test" "$PYTHON" scripts/check-rbac-citations.py --self-test
 # Vitest l10n stub maps, added 2026-11-06. Production copy keeps moving into
 # Fluent, and a test that answers getString from a HAND-MAINTAINED map is not
 # updated by that move -- it returns the RAW KEY. The failure is silent: the case
@@ -767,8 +774,8 @@ step "rbac citation gate self-test" "python3 scripts/check-rbac-citations.py --s
 # The gate refuses a NEW hole and refuses to stay silent when a known one is
 # fixed, so the file can only shrink. Proven both ways by mutation.
 # Gate: scripts/gates.json -> "l10n-test-maps".
-step "l10n test maps" "python3 scripts/check-l10n-test-maps.py" python3 scripts/check-l10n-test-maps.py
-step "l10n test maps self-test" "python3 scripts/check-l10n-test-maps.py --self-test" python3 scripts/check-l10n-test-maps.py --self-test
+step "l10n test maps" "$PYTHON scripts/check-l10n-test-maps.py" "$PYTHON" scripts/check-l10n-test-maps.py
+step "l10n test maps self-test" "$PYTHON scripts/check-l10n-test-maps.py --self-test" "$PYTHON" scripts/check-l10n-test-maps.py --self-test
 
 # Tests asserting on a translation KEY where the user sees copy, added 2026-11-07.
 # A vitest file that matches getByText('some-key') passes only because its l10n
@@ -777,15 +784,15 @@ step "l10n test maps self-test" "python3 scripts/check-l10n-test-maps.py --self-
 # up to 37 in TopologyScreen.test.tsx. Ratcheted against
 # scripts/raw-key-assertions-baseline.json; the file may only shrink.
 # Gate: scripts/gates.json -> "raw-key-assertions".
-step "raw key assertions" "python3 scripts/check-raw-key-assertions.py" python3 scripts/check-raw-key-assertions.py
-step "raw key assertions self-test" "python3 scripts/check-raw-key-assertions.py --self-test" python3 scripts/check-raw-key-assertions.py --self-test
+step "raw key assertions" "$PYTHON scripts/check-raw-key-assertions.py" "$PYTHON" scripts/check-raw-key-assertions.py
+step "raw key assertions self-test" "$PYTHON scripts/check-raw-key-assertions.py --self-test" "$PYTHON" scripts/check-raw-key-assertions.py --self-test
 # A pipeline exits with its LAST command's status, so `if s=$(... | tail -1)` is always
 # true and the branch meant for "nothing matched" is unreachable. This repo shipped that
 # shape for weeks in the cargo-deny block below and nobody saw it, because BOTH branches
 # printed PASS. Added 2026-10-23 after the fix; the checker was then mutated with the
 # original line and reddened, which is the only reason to trust it.
-step "pipeline verdicts" "python3 scripts/check-pipeline-verdicts.py" python3 scripts/check-pipeline-verdicts.py
-step "pipeline verdicts self-test" "python3 scripts/check-pipeline-verdicts.py --self-test" python3 scripts/check-pipeline-verdicts.py --self-test
+step "pipeline verdicts" "$PYTHON scripts/check-pipeline-verdicts.py" "$PYTHON" scripts/check-pipeline-verdicts.py
+step "pipeline verdicts self-test" "$PYTHON scripts/check-pipeline-verdicts.py --self-test" "$PYTHON" scripts/check-pipeline-verdicts.py --self-test
 
 # ── Row-mapper alignment — a positional read vs the SELECT feeding it ──────
 # `name: row.get(3)?` couples a mapper to its SQL by POSITION, and nothing in Rust
@@ -801,11 +808,11 @@ step "pipeline verdicts self-test" "python3 scripts/check-pipeline-verdicts.py -
 # docs/records/journal/JOURNAL.md (2026-10-04, a3c871787). The suppression is keyed by
 # (file, field), so any OTHER mapper with the same defect still fails.
 # Exits 2 on a refused --roots list, so a starved corpus never reads as clean.
-step "mapper alignment" "python3 scripts/check-mapper-alignment.py" python3 scripts/check-mapper-alignment.py
+step "mapper alignment" "$PYTHON scripts/check-mapper-alignment.py" "$PYTHON" scripts/check-mapper-alignment.py
 # The extractor's own cases, beside the gate they prove. Added 2026-10-05: the flag
 # existed since f2da67900 but NO runner passed it, so these cases had only ever been
 # run by hand. verify-selftests-wired.py found that; this is the fix it prescribes.
-step "mapper alignment self-test" "python3 scripts/check-mapper-alignment.py --self-test" python3 scripts/check-mapper-alignment.py --self-test
+step "mapper alignment self-test" "$PYTHON scripts/check-mapper-alignment.py --self-test" "$PYTHON" scripts/check-mapper-alignment.py --self-test
 
 # Merged source lines: a generator that joins a patch with no trailing element fuses
 # its last line into the following code (`const a = useRef(0);  useEffect(() => {`).
@@ -813,10 +820,10 @@ step "mapper alignment self-test" "python3 scripts/check-mapper-alignment.py --s
 # Seen at least three times, once surviving in HEAD through later verification cycles
 # (3e352058b); each was found by reading, never by a check. Scanned 1339 files and
 # exited 0 on the commit that added it, so it starts green.
-step "merged lines" "python3 scripts/check-merged-lines.py" python3 scripts/check-merged-lines.py
+step "merged lines" "$PYTHON scripts/check-merged-lines.py" "$PYTHON" scripts/check-merged-lines.py
 # Same gap as mapper alignment above: the 7 cases added in 1a432b328 declared a flag
 # no runner used, so they were verified by hand once and never again.
-step "merged lines self-test" "python3 scripts/check-merged-lines.py --self-test" python3 scripts/check-merged-lines.py --self-test
+step "merged lines self-test" "$PYTHON scripts/check-merged-lines.py --self-test" "$PYTHON" scripts/check-merged-lines.py --self-test
 
 # COR-7 replay fork: the tablet shell re-implements the per-attempt idempotency
 # rules, and nothing checked the two copies. They drifted into a security defect --
@@ -826,12 +833,12 @@ step "merged lines self-test" "python3 scripts/check-merged-lines.py --self-test
 # different error type, so a body diff would over-report, but a control present on
 # one side only is always a regression. Exits 2 on a refused --root, so a starved
 # corpus never reads as clean.
-step "replay fork" "python3 scripts/check-replay-fork.py" python3 scripts/check-replay-fork.py
+step "replay fork" "$PYTHON scripts/check-replay-fork.py" "$PYTHON" scripts/check-replay-fork.py
 # Self-test for the gate above, following the sibling checkers' convention. It proves
 # the control check keys on the DEFINITION site rather than a bare name, which is
 # what stops a rename of a control from passing as presence -- the exact false pass
 # the first mutation attempt hit. Touches no files.
-step "replay fork self-test" "python3 scripts/test-replay-fork.py" python3 scripts/test-replay-fork.py
+step "replay fork self-test" "$PYTHON scripts/test-replay-fork.py" "$PYTHON" scripts/test-replay-fork.py
 
 # scripts/gates.json is the single source of truth for gate names and status
 # (AUDIT-27 CI-08), and it records which step in this script and which step in
@@ -846,11 +853,11 @@ step "replay fork self-test" "python3 scripts/test-replay-fork.py" python3 scrip
 # runs inline rather than through step() is reported as a NOTE rather than a
 # failure -- several advisory legs do that, and panic-inventory carries a
 # _runner_note saying so. Exits 2 on a refused --root.
-step "gate roster" "python3 scripts/check-gate-runners.py" python3 scripts/check-gate-runners.py
+step "gate roster" "$PYTHON scripts/check-gate-runners.py" "$PYTHON" scripts/check-gate-runners.py
 # Its own cases, beside it. This checker decides whether every OTHER declared runner
 # resolves, so a pattern that stopped matching would silently bless the roster --
 # the same self-referential failure the parity and attribute gates document.
-step "gate roster self-test" "python3 scripts/check-gate-runners.py --self-test" python3 scripts/check-gate-runners.py --self-test
+step "gate roster self-test" "$PYTHON scripts/check-gate-runners.py --self-test" "$PYTHON" scripts/check-gate-runners.py --self-test
 
 # The OTHER direction from the step above. check-gate-runners.py proves every label the
 # roster DECLARES resolves to a step; nothing proved every step is DECLARED. A step
@@ -861,8 +868,8 @@ step "gate roster self-test" "python3 scripts/check-gate-runners.py --self-test"
 # EXACT claim, not a prefix: the "migration" row once resolved by prefix while
 # "migration idempotency" was claimed by nothing.
 # Gate: scripts/gates.json -> "gate-completeness".
-step "gate completeness" "python3 scripts/verify-gate-completeness.py" python3 scripts/verify-gate-completeness.py
-step "gate completeness self-test" "python3 scripts/verify-gate-completeness.py --self-test" python3 scripts/verify-gate-completeness.py --self-test
+step "gate completeness" "$PYTHON scripts/verify-gate-completeness.py" "$PYTHON" scripts/verify-gate-completeness.py
+step "gate completeness self-test" "$PYTHON scripts/verify-gate-completeness.py --self-test" "$PYTHON" scripts/verify-gate-completeness.py --self-test
 
 # ── Namespace governance — soft rules for module seams (Round 4) ────────
 # ADR-62 named the seams; docs/architecture/module-namespace-governance.md names
@@ -876,8 +883,8 @@ step "gate completeness self-test" "python3 scripts/verify-gate-completeness.py 
 # is clean (0 undeclared edges at flip time), so strict means "stay clean", not
 # "fail on the existing tree". A gate whose parsers silently break checks
 # nothing, so the self-test runs beside it (verify-selftests-wired.py).
-step "namespace governance" "python3 scripts/verify-namespace-governance.py --strict" python3 scripts/verify-namespace-governance.py --strict
-step "namespace governance self-test" "python3 scripts/verify-namespace-governance.py --self-test" python3 scripts/verify-namespace-governance.py --self-test
+step "namespace governance" "$PYTHON scripts/verify-namespace-governance.py --strict" "$PYTHON" scripts/verify-namespace-governance.py --strict
+step "namespace governance self-test" "$PYTHON scripts/verify-namespace-governance.py --self-test" "$PYTHON" scripts/verify-namespace-governance.py --self-test
 
 # ── Ownership map parity — one source, three consumers (Phase 2) ───────────
 # The table->module map had two hand-maintained copies (governance doc §3 prose
@@ -888,7 +895,7 @@ step "namespace governance self-test" "python3 scripts/verify-namespace-governan
 #   • verify-namespace-governance.py TABLE_OWNERS (--check-ownership)
 # --check on the generator (and --check-ownership on the checker) fail on drift.
 step "ownership map generate check" "node scripts/generate-ownership-map.mjs --check" node scripts/generate-ownership-map.mjs --check
-step "ownership map parity" "python3 scripts/verify-namespace-governance.py --check-ownership" python3 scripts/verify-namespace-governance.py --check-ownership
+step "ownership map parity" "$PYTHON scripts/verify-namespace-governance.py --check-ownership" "$PYTHON" scripts/verify-namespace-governance.py --check-ownership
 
 # ── Capability parity — manifests declare exactly what they may touch (Phase 4)
 # A module manifest's `capabilities` set is now mechanical: `read:<id>` and
@@ -899,7 +906,7 @@ step "ownership map parity" "python3 scripts/verify-namespace-governance.py --ch
 # the expected set and fails on any drift; --emit-capabilities rewrites the
 # manifests. This is the manifest half of the strict enforcement Phase 4 targets
 # (the runtime NamespacedStore check is the other half).
-step "capability parity" "python3 scripts/verify-namespace-governance.py --check-capabilities" python3 scripts/verify-namespace-governance.py --check-capabilities
+step "capability parity" "$PYTHON scripts/verify-namespace-governance.py --check-capabilities" "$PYTHON" scripts/verify-namespace-governance.py --check-capabilities
 
 # ── Core size ratchet — the extraction has a number (Phase 3) ──────────────
 # The plan's boundary rule is that crates/kasirmu-core must not grow as modules
@@ -916,8 +923,8 @@ step "capability parity" "python3 scripts/verify-namespace-governance.py --check
 # step had run for months with no manifest entry, and verify-ci-docs-drift.py only
 # iterates gates present in the manifest, so it could never be reported as
 # required-but-unenforced. Add the row when you add a step, not after.
-step "core size ratchet" "python3 scripts/verify-core-size.py" python3 scripts/verify-core-size.py
-step "core size ratchet self-test" "python3 scripts/verify-core-size.py --self-test" python3 scripts/verify-core-size.py --self-test
+step "core size ratchet" "$PYTHON scripts/verify-core-size.py" "$PYTHON" scripts/verify-core-size.py
+step "core size ratchet self-test" "$PYTHON scripts/verify-core-size.py --self-test" "$PYTHON" scripts/verify-core-size.py --self-test
 
 # ── Supply chain: cargo-deny (deny.toml) — ADVISORY, never fails the run ──
 # This is the runner that deny.toml's own header used to say did not exist.
@@ -1072,7 +1079,7 @@ if command -v npm &>/dev/null && [ -f ui/package-lock.json ]; then
 # self-test must fall through to the real branch and run it, not over-skip it.
 if [ -n "${CHECK_FROM:-}" ] && [ "${CHECK_FROM}" -gt "$((step_counter + 1))" ]; then
     step "ui coverage floors" "scripts/coverage-floors.json ui_floors (ratchet)" true
-    step "ui coverage floors self-test" "python3 scripts/verify-ui-coverage-floors.py --self-test" true
+    step "ui coverage floors self-test" "$PYTHON scripts/verify-ui-coverage-floors.py --self-test" true
 elif ( cd "$repo_root_dir/ui" && npm run test:coverage >/dev/null 2>&1 ); then
     # ../scripts/, not scripts/: this block runs with cwd=ui/ (the raw cd above),
     # and the grader lives at the repo root. Measured 2026-12-08: both floors steps
@@ -1081,15 +1088,15 @@ elif ( cd "$repo_root_dir/ui" && npm run test:coverage >/dev/null 2>&1 ); then
     # so a resume landing on this branch failed every run. The tz step below already
     # spells it ../scripts/; these now match it. The grader anchors on its own
     # __file__, so the invocation directory is irrelevant to its logic.
-    step "ui coverage floors" "scripts/coverage-floors.json ui_floors (ratchet)" python3 ../scripts/verify-ui-coverage-floors.py
-    step "ui coverage floors self-test" "python3 ../scripts/verify-ui-coverage-floors.py --self-test" python3 ../scripts/verify-ui-coverage-floors.py --self-test
+    step "ui coverage floors" "scripts/coverage-floors.json ui_floors (ratchet)" "$PYTHON" ../scripts/verify-ui-coverage-floors.py
+    step "ui coverage floors self-test" "$PYTHON ../scripts/verify-ui-coverage-floors.py --self-test" "$PYTHON" ../scripts/verify-ui-coverage-floors.py --self-test
 else
     echo -e "${YELLOW}⚠ vitest --coverage could not complete (a failing test aborts it) — UI floors NOT checked${NC}"
 fi
     # R36-01: the suite above runs in this machine's zone, so a host-local date
     # anchor can pass here and fail on a UTC CI runner. Re-runs the analytics
     # anchor test under four zones and requires identical results.
-    step "analytics tz invariance" "python3 scripts/check-tz-invariance.py" python3 ../scripts/check-tz-invariance.py
+    step "analytics tz invariance" "$PYTHON scripts/check-tz-invariance.py" "$PYTHON" ../scripts/check-tz-invariance.py
     # AUDIT-27 CI-06 / C24: the a11y suite itself is NOT advisory in CI -- it
     # cannot be, because `ui-test` runs `cd ui && npm test` (dev-ci.yml), which is
     # plain `vitest run` with `exclude: ['e2e/**', 'node_modules/**']`, so every
@@ -1136,20 +1143,20 @@ fi
     # exits 0 no matter how many it changed (:181) -- so a validation step was both
     # mutating the tree and unable to fail. With --dry-run it reports and exits 1 whenever
     # there is real work, which is what a gate needs.
-    step "ftl dedupe (dry run)" "python3 scripts/dedupe-ftl.py --dry-run" python3 scripts/dedupe-ftl.py --dry-run
+    step "ftl dedupe (dry run)" "$PYTHON scripts/dedupe-ftl.py --dry-run" "$PYTHON" scripts/dedupe-ftl.py --dry-run
     # Orphan gate: its own liveness cases must pass, and the whole-tree candidate count
     # should be visible locally too, not just in CI. The blocking form of this check is
     # staged-scoped in the pre-commit hook; here it runs the self-test and census.
-    step "ftl orphans" "python3 scripts/verify-ftl-orphans.py --self-test" \
-        python3 scripts/verify-ftl-orphans.py --self-test
-    step "feature registry parity" "python3 scripts/verify-feature-registry.py" python3 scripts/verify-feature-registry.py
-step "feature registry parity self-test" "python3 scripts/verify-feature-registry.py --self-test" python3 scripts/verify-feature-registry.py --self-test
+    step "ftl orphans" "$PYTHON scripts/verify-ftl-orphans.py --self-test" \
+        "$PYTHON" scripts/verify-ftl-orphans.py --self-test
+    step "feature registry parity" "$PYTHON scripts/verify-feature-registry.py" "$PYTHON" scripts/verify-feature-registry.py
+step "feature registry parity self-test" "$PYTHON scripts/verify-feature-registry.py --self-test" "$PYTHON" scripts/verify-feature-registry.py --self-test
     # Topology contract parity — the vendored kasirmu-core copy and the UI copy
     # must stay byte-identical (both sides of the IPC boundary read it).
-    step "topology contract parity" "python3 scripts/verify-topology-parity.py" python3 scripts/verify-topology-parity.py
+    step "topology contract parity" "$PYTHON scripts/verify-topology-parity.py" "$PYTHON" scripts/verify-topology-parity.py
     # Phase 2's kind-derivation cases, beside the gate they prove. Pure dicts in,
     # list out; the corpus and both contract copies are never read.
-    step "topology contract parity self-test" "python3 scripts/verify-topology-parity.py --self-test" python3 scripts/verify-topology-parity.py --self-test
+    step "topology contract parity self-test" "$PYTHON scripts/verify-topology-parity.py --self-test" "$PYTHON" scripts/verify-topology-parity.py --self-test
     # npm run build skipped — typecheck + vitest already cover correctness;
     # the production vite bundle is validated by CI independently.
     # AUDIT-27 CI-07: E2E is NOT run here (Docker backend not provisioned).
@@ -1186,10 +1193,10 @@ fi
 
 # Asset hygiene is stdlib-only, so it runs even when npm is unavailable above.
 # Gate: scripts/gates.json → "website-assets".
-step "website assets" "python3 scripts/verify-website-assets.py" python3 scripts/verify-website-assets.py
+step "website assets" "$PYTHON scripts/verify-website-assets.py" "$PYTHON" scripts/verify-website-assets.py
 # The census refused a wired gate with no self-test (round 85): the flag is on
 # the checker now, so the pipeline must invoke it like every other self-test.
-step "website assets self-test" "python3 scripts/verify-website-assets.py --self-test" python3 scripts/verify-website-assets.py --self-test
+step "website assets self-test" "$PYTHON scripts/verify-website-assets.py --self-test" "$PYTHON" scripts/verify-website-assets.py --self-test
 # The link checker's SELF-TEST, which nothing ran. CI invokes `npm run check:links` =
 # `node scripts/check-links.mjs` WITHOUT --self-test, so the gate ran and its 19 liveness
 # cases never did -- a checker that cannot be shown to fail is worthless, which is the
@@ -1198,7 +1205,7 @@ step "website assets self-test" "python3 scripts/verify-website-assets.py --self
 step "website link checker self-test" "node website/scripts/check-links.mjs --self-test" node website/scripts/check-links.mjs --self-test
 
 # ── Plugin guide / API parity (PLG-10 tail; Rust-side, always runs) ─────
-step "plugin-guide parity" "python3 scripts/verify-plugin-guide-parity.py" python3 scripts/verify-plugin-guide-parity.py
+step "plugin-guide parity" "$PYTHON scripts/verify-plugin-guide-parity.py" "$PYTHON" scripts/verify-plugin-guide-parity.py
 
 # Two checkers that had NO check.sh step at all, added 2026-09-29 together with
 # verify-selftests-wired.py, which is what found them: both declared a --self-test
@@ -1216,25 +1223,25 @@ step "plugin-guide parity" "python3 scripts/verify-plugin-guide-parity.py" pytho
 # YAML RUNS NOTHING. GitHub reports it errored and executes none of its jobs, so the
 # failure presents as a green PR that stopped checking -- not a red one. Only release.yml
 # had a syntax check before this; dev-ci.yml, android.yml and website.yml had none.
-step "workflow syntax" "python3 scripts/verify-workflow-syntax.py" python3 scripts/verify-workflow-syntax.py
-step "workflow syntax self-test" "python3 scripts/verify-workflow-syntax.py --self-test" python3 scripts/verify-workflow-syntax.py --self-test
+step "workflow syntax" "$PYTHON scripts/verify-workflow-syntax.py" "$PYTHON" scripts/verify-workflow-syntax.py
+step "workflow syntax self-test" "$PYTHON scripts/verify-workflow-syntax.py --self-test" "$PYTHON" scripts/verify-workflow-syntax.py --self-test
 
-step "shell syntax" "python3 scripts/verify-shell-syntax.py" python3 scripts/verify-shell-syntax.py
-step "shell syntax self-test" "python3 scripts/verify-shell-syntax.py --self-test" python3 scripts/verify-shell-syntax.py --self-test
+step "shell syntax" "$PYTHON scripts/verify-shell-syntax.py" "$PYTHON" scripts/verify-shell-syntax.py
+step "shell syntax self-test" "$PYTHON scripts/verify-shell-syntax.py --self-test" "$PYTHON" scripts/verify-shell-syntax.py --self-test
 
 # PowerShell has no shebang, so is_shell() cannot see it and this needs its own
 # parser. The two gates disagree about nothing: both are the cheapest gate in the
 # tree and both protect files that silently stop working when they do not parse.
 # It refuses with exit 2 on a machine with no PowerShell rather than reporting a
 # clean run it did not earn.
-step "powershell syntax" "python3 scripts/verify-ps-syntax.py" python3 scripts/verify-ps-syntax.py
-step "powershell syntax self-test" "python3 scripts/verify-ps-syntax.py --self-test" python3 scripts/verify-ps-syntax.py --self-test
+step "powershell syntax" "$PYTHON scripts/verify-ps-syntax.py" "$PYTHON" scripts/verify-ps-syntax.py
+step "powershell syntax self-test" "$PYTHON scripts/verify-ps-syntax.py --self-test" "$PYTHON" scripts/verify-ps-syntax.py --self-test
 
-step "chokepoints" "python3 scripts/check-chokepoints.py" python3 scripts/check-chokepoints.py
-step "chokepoints self-test" "python3 scripts/check-chokepoints.py --self-test" python3 scripts/check-chokepoints.py --self-test
+step "chokepoints" "$PYTHON scripts/check-chokepoints.py" "$PYTHON" scripts/check-chokepoints.py
+step "chokepoints self-test" "$PYTHON scripts/check-chokepoints.py --self-test" "$PYTHON" scripts/check-chokepoints.py --self-test
 
-step "flaky quarantine" "python3 scripts/verify-flaky-quarantine.py" python3 scripts/verify-flaky-quarantine.py
-step "flaky quarantine self-test" "python3 scripts/verify-flaky-quarantine.py --self-test" python3 scripts/verify-flaky-quarantine.py --self-test
+step "flaky quarantine" "$PYTHON scripts/verify-flaky-quarantine.py" "$PYTHON" scripts/verify-flaky-quarantine.py
+step "flaky quarantine self-test" "$PYTHON scripts/verify-flaky-quarantine.py --self-test" "$PYTHON" scripts/verify-flaky-quarantine.py --self-test
 
 # This gate ran in ci.yml and nightly.yml, both retired to .bak, and in no live runner
 # since. It is wired HERE only -- a local-matrix step makes it runnable without claiming
@@ -1277,8 +1284,8 @@ step "quota coverage self-test" "bash scripts/verify-quota-coverage.sh --self-te
 step "db backup script self-test" "bash scripts/backup-db.sh --self-test" bash scripts/backup-db.sh --self-test
 step "db restore script self-test" "bash scripts/restore-db.sh --self-test" bash scripts/restore-db.sh --self-test
 
-step "runner claims" "python3 scripts/verify-runner-claims.py" python3 scripts/verify-runner-claims.py
-step "runner claims self-test" "python3 scripts/verify-runner-claims.py --self-test" python3 scripts/verify-runner-claims.py --self-test
+step "runner claims" "$PYTHON scripts/verify-runner-claims.py" "$PYTHON" scripts/verify-runner-claims.py
+step "runner claims self-test" "$PYTHON scripts/verify-runner-claims.py --self-test" "$PYTHON" scripts/verify-runner-claims.py --self-test
 # Runs EVERY checker's self-test in one roster. Added 2026-09-29 because until now the
 # only way to run the population was a person typing a command -- which is how the
 # first sweep of all 37 checkers reported three "failures" that were argparse rejecting
@@ -1289,14 +1296,14 @@ step "runner claims self-test" "python3 scripts/verify-runner-claims.py --self-t
 # reads as coverage to the reader who greps, and this one had been finding a real gap
 # since before it had a runner. Green as of that commit (0 bounded families with gaps),
 # so it can be a step rather than a note.
-step "fluent dynamic families" "python3 scripts/verify-fluent-dynamic-families.py" python3 scripts/verify-fluent-dynamic-families.py
+step "fluent dynamic families" "$PYTHON scripts/verify-fluent-dynamic-families.py" "$PYTHON" scripts/verify-fluent-dynamic-families.py
 # The filter above is a comparison, so its quiet failure is a CLEAN one: a bundle reader
 # that stopped seeing keys, or a family list that emptied, still prints a verdict and
 # still prints OK over nothing. Writing the cases found exactly that -- zero .ftl files
 # used to exit 0 -- and a key regex that filed phantom "-term" attribute ids. The cases
 # pin both directions (missing from EN, missing from ID), the UNBOUNDED exemption, and
 # the found-nothing refusal.
-step "fluent dynamic families self-test" "python3 scripts/verify-fluent-dynamic-families.py --self-test" python3 scripts/verify-fluent-dynamic-families.py --self-test
+step "fluent dynamic families self-test" "$PYTHON scripts/verify-fluent-dynamic-families.py --self-test" "$PYTHON" scripts/verify-fluent-dynamic-families.py --self-test
 
 # Two UI-side sweeps that had NO check.sh step and NO self-test, so a regression in
 # either detector was invisible: the sweep kept printing "0 candidate(s)" over a scan
@@ -1308,10 +1315,10 @@ step "fluent dynamic families self-test" "python3 scripts/verify-fluent-dynamic-
 # reddens the case that pins it, and the restore is green.
 # The SWEEPS themselves stay local-matrix only. Neither is on the merge path, and
 # making one a blocking gate is a policy decision this commit does not take.
-step "dead controls" "python3 scripts/check-dead-controls.py" python3 scripts/check-dead-controls.py
-step "dead controls self-test" "python3 scripts/check-dead-controls.py --self-test" python3 scripts/check-dead-controls.py --self-test
-step "orphan prototype files" "python3 scripts/check-orphan-prototype-files.py" python3 scripts/check-orphan-prototype-files.py
-step "orphan prototype files self-test" "python3 scripts/check-orphan-prototype-files.py --self-test" python3 scripts/check-orphan-prototype-files.py --self-test
+step "dead controls" "$PYTHON scripts/check-dead-controls.py" "$PYTHON" scripts/check-dead-controls.py
+step "dead controls self-test" "$PYTHON scripts/check-dead-controls.py --self-test" "$PYTHON" scripts/check-dead-controls.py --self-test
+step "orphan prototype files" "$PYTHON scripts/check-orphan-prototype-files.py" "$PYTHON" scripts/check-orphan-prototype-files.py
+step "orphan prototype files self-test" "$PYTHON scripts/check-orphan-prototype-files.py --self-test" "$PYTHON" scripts/check-orphan-prototype-files.py --self-test
 
 # The settled-read verdict union had FOUR hand-copied declarations before this
 # gate existed, and none of them was visible to any other check: each was
@@ -1320,11 +1327,11 @@ step "orphan prototype files self-test" "python3 scripts/check-orphan-prototype-
 # contract worth copying needs a gate saying it is copied once -- otherwise the
 # fifth copy is as acceptable as the first four were. Shape-based, not
 # name-based: naming the four would have made it silent the day after.
-step "settled-read copies" "python3 scripts/verify-settled-read-copies.py" python3 scripts/verify-settled-read-copies.py
-step "settled-read copies self-test" "python3 scripts/verify-settled-read-copies.py --self-test" python3 scripts/verify-settled-read-copies.py --self-test
+step "settled-read copies" "$PYTHON scripts/verify-settled-read-copies.py" "$PYTHON" scripts/verify-settled-read-copies.py
+step "settled-read copies self-test" "$PYTHON scripts/verify-settled-read-copies.py --self-test" "$PYTHON" scripts/verify-settled-read-copies.py --self-test
 
-step "selftest sweep" "python3 scripts/verify-selftest-sweep.py" python3 scripts/verify-selftest-sweep.py
-step "selftest sweep self-test" "python3 scripts/verify-selftest-sweep.py --self-test" python3 scripts/verify-selftest-sweep.py --self-test
+step "selftest sweep" "$PYTHON scripts/verify-selftest-sweep.py" "$PYTHON" scripts/verify-selftest-sweep.py
+step "selftest sweep self-test" "$PYTHON scripts/verify-selftest-sweep.py --self-test" "$PYTHON" scripts/verify-selftest-sweep.py --self-test
 # The MUTATOR itself, not the sweep. verify-selftest-sweep.py runs every checker's
 # --self-test in the tree; this runs the harness that decides whether those self-tests
 # can fail, and its own worst failure mode is silent: a mutation that leaves a syntax
@@ -1337,38 +1344,38 @@ step "selftest sweep self-test" "python3 scripts/verify-selftest-sweep.py --self
 # per-commit gate, where one checker under development in another lane would
 # redden every unrelated commit. The harness's checksh_invokes_self_test()
 # holds THIS line to itself -- drop or reword it and the self-test reddens.
-step "sabotage mutator self-test" "python3 scripts/sabotage-selftests.py --self-test" python3 scripts/sabotage-selftests.py --self-test
+step "sabotage mutator self-test" "$PYTHON scripts/sabotage-selftests.py --self-test" "$PYTHON" scripts/sabotage-selftests.py --self-test
 
-step "runner commands" "python3 scripts/verify-runner-commands.py" python3 scripts/verify-runner-commands.py
-step "runner commands self-test" "python3 scripts/verify-runner-commands.py --self-test" python3 scripts/verify-runner-commands.py --self-test
+step "runner commands" "$PYTHON scripts/verify-runner-commands.py" "$PYTHON" scripts/verify-runner-commands.py
+step "runner commands self-test" "$PYTHON scripts/verify-runner-commands.py --self-test" "$PYTHON" scripts/verify-runner-commands.py --self-test
 # The round log is the audit's own durable record; its shape is policed like any
 # other gate. Wired 2026-11-08; entries append per round, so consecutiveness and
 # the honest-limits marker are checked on every run.
-step "register hygiene" "python3 scripts/check-register-hygiene.py" python3 scripts/check-register-hygiene.py
-step "register hygiene self-test" "python3 scripts/check-register-hygiene.py --self-test" python3 scripts/check-register-hygiene.py --self-test
+step "register hygiene" "$PYTHON scripts/check-register-hygiene.py" "$PYTHON" scripts/check-register-hygiene.py
+step "register hygiene self-test" "$PYTHON scripts/check-register-hygiene.py --self-test" "$PYTHON" scripts/check-register-hygiene.py --self-test
 
-step "self-tests wired" "python3 scripts/verify-selftests-wired.py" python3 scripts/verify-selftests-wired.py
-step "self-tests wired self-test" "python3 scripts/verify-selftests-wired.py --self-test" python3 scripts/verify-selftests-wired.py --self-test
+step "self-tests wired" "$PYTHON scripts/verify-selftests-wired.py" "$PYTHON" scripts/verify-selftests-wired.py
+step "self-tests wired self-test" "$PYTHON scripts/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify-selftests-wired.py --self-test
 # The arc's backlog, made derivable (round 232). Round 228 opened a second arc over
 # "nine un-contracted checkers" and recorded no list; r230 proved it unrecoverable and
 # had to guess its own target. This census exits 0 always -- it is a report, not a
 # verdict -- so it is classified rather than owed a gates.json row and a CI job.
-step "checker contract census" "python3 scripts/census-checker-contracts.py" python3 scripts/census-checker-contracts.py
-step "checker contract census self-test" "python3 scripts/census-checker-contracts.py --self-test" python3 scripts/census-checker-contracts.py --self-test
-step "deployment verification" "python3 scripts/verify-deployment.py" python3 scripts/verify-deployment.py
-step "deployment verification self-test" "python3 scripts/verify-deployment.py --self-test" python3 scripts/verify-deployment.py --self-test
+step "checker contract census" "$PYTHON scripts/census-checker-contracts.py" "$PYTHON" scripts/census-checker-contracts.py
+step "checker contract census self-test" "$PYTHON scripts/census-checker-contracts.py --self-test" "$PYTHON" scripts/census-checker-contracts.py --self-test
+step "deployment verification" "$PYTHON scripts/verify-deployment.py" "$PYTHON" scripts/verify-deployment.py
+step "deployment verification self-test" "$PYTHON scripts/verify-deployment.py --self-test" "$PYTHON" scripts/verify-deployment.py --self-test
 # The four parsers' own cases, beside the gate they prove. Pure regexes plus a
 # read-only floor; nothing installed, nothing written.
-step "plugin-guide parity self-test" "python3 scripts/verify-plugin-guide-parity.py --self-test" python3 scripts/verify-plugin-guide-parity.py --self-test
+step "plugin-guide parity self-test" "$PYTHON scripts/verify-plugin-guide-parity.py --self-test" "$PYTHON" scripts/verify-plugin-guide-parity.py --self-test
 
 # ── Windows config drift (AUDIT-28) — NSIS installMode + asInvoker ─────
 # Static gate that runs on every local pre-CI run: tauri.conf.json must
 # keep NSIS installMode at currentUser (perMachine reintroduces the UAC
 # prompt) and every source app.manifest must carry asInvoker. The PE scan
 # of actually-built Windows exes is enforced in release.yml's Windows job.
-step "windows config drift" "python3 scripts/verify-windows-config.py" python3 scripts/verify-windows-config.py
-step "windows config drift self-test" "python3 scripts/verify-windows-config.py --self-test" python3 scripts/verify-windows-config.py --self-test
-step "tz invariance self-test" "python3 scripts/check-tz-invariance.py --self-test" python3 scripts/check-tz-invariance.py --self-test
+step "windows config drift" "$PYTHON scripts/verify-windows-config.py" "$PYTHON" scripts/verify-windows-config.py
+step "windows config drift self-test" "$PYTHON scripts/verify-windows-config.py --self-test" "$PYTHON" scripts/verify-windows-config.py --self-test
+step "tz invariance self-test" "$PYTHON scripts/check-tz-invariance.py --self-test" "$PYTHON" scripts/check-tz-invariance.py --self-test
 
 # ── Release toolchain (AUDIT-28 RELEASE-04/05/06) — node self-tests ────
 # Validates the release scripts on every local gate run, not only in CI:
@@ -1410,13 +1417,13 @@ step "healthcheck script test" "sh apps/unified/test-healthcheck.sh" sh apps/uni
 # Gate: scripts/gates.json -> "ci-routing-test".
 step "ci routing test" "bash scripts/test-ci-routing.sh" bash scripts/test-ci-routing.sh
 
-step "ci docs drift" "python3 scripts/verify-ci-docs-drift.py" python3 scripts/verify-ci-docs-drift.py
+step "ci docs drift" "$PYTHON scripts/verify-ci-docs-drift.py" "$PYTHON" scripts/verify-ci-docs-drift.py
 # This is the gate that polices every other gate's CI claim, and until 0.0.37 it
 # was the only one of the family with no self-test -- six siblings carry one and
 # this did not. It now mutates four of its own classifiers and requires each to be
 # noticed, plus a control that must still pass, so "the drift gate is green" cannot
 # mean "the drift gate stopped looking".
-step "ci docs drift self-test" "python3 scripts/verify-ci-docs-drift.py --self-test" python3 scripts/verify-ci-docs-drift.py --self-test
+step "ci docs drift self-test" "$PYTHON scripts/verify-ci-docs-drift.py --self-test" "$PYTHON" scripts/verify-ci-docs-drift.py --self-test
 # C62 FLIP: this gate was registered advisory with continue-on-error and NO
 # check.sh runner, for a stated reason -- its findings sat in
 # docs/plans/_active/manager-codebase-review-checklist.md while a peer session was actively
@@ -1428,21 +1435,21 @@ step "ci docs drift self-test" "python3 scripts/verify-ci-docs-drift.py --self-t
 # NEGATIVE_MARKERS wording the checker documents for deliberate absence.
 # Measured before flipping: 9 unresolved -> 0.
 # Gate: scripts/gates.json -> "dead-refs".
-step "docs dead refs" "python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py" python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py
+step "docs dead refs" "$PYTHON .agents/skills/docs-auditor/scripts/check-dead-refs.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-dead-refs.py
 # The same class of claim, in RUST. check-dead-refs.py scans markdown and nothing else,
 # so a doc comment naming a file path was unchecked: measured 2026-10-23, 72 such
 # references in this tree pointed at nothing. 43 test modules claimed they were relocated
 # from `apps/desktop-tauri/...`, a path that never existed -- the files left
 # apps/desktop-client/ and the directory was renamed LATER. The rest named documents that
 # had moved in earlier restructures.
-step "rust doc paths" "python3 scripts/check-rust-doc-paths.py" python3 scripts/check-rust-doc-paths.py
-step "rust doc paths self-test" "python3 scripts/check-rust-doc-paths.py --self-test" python3 scripts/check-rust-doc-paths.py --self-test
-step "page headings" "python3 scripts/check-page-headings.py" python3 scripts/check-page-headings.py
-step "page headings self-test" "python3 scripts/check-page-headings.py --self-test" python3 scripts/check-page-headings.py --self-test
-step "fixture ftl keys" "python3 scripts/check-fixture-ftl-keys.py" python3 scripts/check-fixture-ftl-keys.py
-step "fixture ftl keys self-test" "python3 scripts/check-fixture-ftl-keys.py --self-test" python3 scripts/check-fixture-ftl-keys.py --self-test
-step "status fallbacks" "python3 scripts/verify-status-fallbacks.py" python3 scripts/verify-status-fallbacks.py
-step "status fallbacks self-test" "python3 scripts/verify-status-fallbacks.py --self-test" python3 scripts/verify-status-fallbacks.py --self-test
+step "rust doc paths" "$PYTHON scripts/check-rust-doc-paths.py" "$PYTHON" scripts/check-rust-doc-paths.py
+step "rust doc paths self-test" "$PYTHON scripts/check-rust-doc-paths.py --self-test" "$PYTHON" scripts/check-rust-doc-paths.py --self-test
+step "page headings" "$PYTHON scripts/check-page-headings.py" "$PYTHON" scripts/check-page-headings.py
+step "page headings self-test" "$PYTHON scripts/check-page-headings.py --self-test" "$PYTHON" scripts/check-page-headings.py --self-test
+step "fixture ftl keys" "$PYTHON scripts/check-fixture-ftl-keys.py" "$PYTHON" scripts/check-fixture-ftl-keys.py
+step "fixture ftl keys self-test" "$PYTHON scripts/check-fixture-ftl-keys.py --self-test" "$PYTHON" scripts/check-fixture-ftl-keys.py --self-test
+step "status fallbacks" "$PYTHON scripts/verify-status-fallbacks.py" "$PYTHON" scripts/verify-status-fallbacks.py
+step "status fallbacks self-test" "$PYTHON scripts/verify-status-fallbacks.py --self-test" "$PYTHON" scripts/verify-status-fallbacks.py --self-test
 
 # The API reference page is the IPC contract read first by every agent and integrator, and
 # nothing enforced it: it had drifted 169 ways from the registries (101 names that exist
@@ -1451,9 +1458,9 @@ step "status fallbacks self-test" "python3 scripts/verify-status-fallbacks.py --
 # baseline -- a gate introduced against a red page gets muted, which is how this checker sat
 # unwired from 08-09-26 to 09-29. The checker exits 2, not 0, on an unparseable input, so a
 # broken checker cannot read as a clean page. Gate: scripts/gates.json -> "api-surface".
-step "api surface" "python3 .agents/skills/docs-auditor/scripts/check-api-surface.py" python3 .agents/skills/docs-auditor/scripts/check-api-surface.py
-step "api drift table" "python3 scripts/check-api-drift-table.py" python3 scripts/check-api-drift-table.py
-step "api drift table self-test" "python3 scripts/check-api-drift-table.py --self-test" python3 scripts/check-api-drift-table.py --self-test
+step "api surface" "$PYTHON .agents/skills/docs-auditor/scripts/check-api-surface.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-api-surface.py
+step "api drift table" "$PYTHON scripts/check-api-drift-table.py" "$PYTHON" scripts/check-api-drift-table.py
+step "api drift table self-test" "$PYTHON scripts/check-api-drift-table.py --self-test" "$PYTHON" scripts/check-api-drift-table.py --self-test
 # docs/records/README.md calls itself the single entry point, and its freshness
 # gate was "unbuilt by decision" (docs/README.md) — a decision the 2026-09-23
 # documentation audit reversed once the generator defect behind seven dead
@@ -1479,7 +1486,7 @@ step "records index escaping" "bash scripts/test-records-index-escaping.sh" bash
 # line, matched by file path so the documented duplicate #43 checks both
 # files, cross-reference table excluded (prose cells). Audit open item 2,
 # green from day one (54/54). Gate: scripts/gates.json -> "adr-status".
-step "adr status drift" "python3 .agents/skills/docs-auditor/scripts/check-adr-status.py" python3 .agents/skills/docs-auditor/scripts/check-adr-status.py
+step "adr status drift" "$PYTHON .agents/skills/docs-auditor/scripts/check-adr-status.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-adr-status.py
 # website/src/content docs link each other with Astro ROUTES (../cloud-sync/,
 # ../../pricing/, /en/docs/...), not filesystem paths: a file scanner flagged ~90
 # of them in the 2026-09-23 audit while every one resolved, and could not see a
@@ -1488,7 +1495,7 @@ step "adr status drift" "python3 .agents/skills/docs-auditor/scripts/check-adr-s
 # directory-format URLs) x content routes enumerated the way [...slug].astro emits
 # them x public/ files and _redirects sources -- and resolves each markdown link
 # against it. Green from day one (38 content docs). Gate: scripts/gates.json -> "site-links".
-step "site links" "python3 .agents/skills/docs-auditor/scripts/check-site-links.py" python3 .agents/skills/docs-auditor/scripts/check-site-links.py
+step "site links" "$PYTHON .agents/skills/docs-auditor/scripts/check-site-links.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-site-links.py
 # Two docs-auditor checkers that existed but nothing invoked — the same failure
 # mode the script-tests leg above records, where a suite sits red for an unknown
 # period precisely because no runner reaches it. Both were green before being
@@ -1502,10 +1509,10 @@ step "site links" "python3 .agents/skills/docs-auditor/scripts/check-site-links.
 # docs/records/audits/ are dated records, mirroring verify-doc-uniqueness.py's
 # ARCHIVE_PREFIXES. Both reported only false positives before that, so wiring
 # them without the repair would have turned the gate red for documented reasons.
-step "docs orphans" "python3 .agents/skills/docs-auditor/scripts/check-orphans.py" python3 .agents/skills/docs-auditor/scripts/check-orphans.py
-step "audit stamps" "python3 .agents/skills/docs-auditor/scripts/check-audit-stamps.py" python3 .agents/skills/docs-auditor/scripts/check-audit-stamps.py
-step "nav paths" "python3 .agents/skills/docs-auditor/scripts/check-nav-paths.py" python3 .agents/skills/docs-auditor/scripts/check-nav-paths.py
-step "ci claims" "python3 .agents/skills/docs-auditor/scripts/check-ci-claims.py" python3 .agents/skills/docs-auditor/scripts/check-ci-claims.py
+step "docs orphans" "$PYTHON .agents/skills/docs-auditor/scripts/check-orphans.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-orphans.py
+step "audit stamps" "$PYTHON .agents/skills/docs-auditor/scripts/check-audit-stamps.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-audit-stamps.py
+step "nav paths" "$PYTHON .agents/skills/docs-auditor/scripts/check-nav-paths.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-nav-paths.py
+step "ci claims" "$PYTHON .agents/skills/docs-auditor/scripts/check-ci-claims.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-ci-claims.py
 # Every other docs checker resolves a PATH. None grades a LINE NUMBER, so a
 # citation could point at the right file and the wrong hundred lines forever
 # while all of them stayed green -- measured 2026-10-19: 23 of 150 sampled live
@@ -1515,7 +1522,7 @@ step "ci claims" "python3 .agents/skills/docs-auditor/scripts/check-ci-claims.py
 # in runbook.md, admin-guide.md and the architecture docs. It reports what it
 # CANNOT grade (citations naming no symbol) rather than counting them as passes.
 # Gate: scripts/gates.json -> "cite-lines".
-step "cite lines" "python3 .agents/skills/docs-auditor/scripts/check-cite-lines.py" python3 .agents/skills/docs-auditor/scripts/check-cite-lines.py
+step "cite lines" "$PYTHON .agents/skills/docs-auditor/scripts/check-cite-lines.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-cite-lines.py
 # website/src/content/docs/{en,id} are the same pages in two locales, and a page
 # added to one without the other is a hole in the site a reader falls into. The
 # authoring guide (website/src/content/docs/en/docs-authoring.md, Locale parity) told
@@ -1525,12 +1532,12 @@ step "cite lines" "python3 .agents/skills/docs-auditor/scripts/check-cite-lines.
 # added to en/ and no id/ twin made it exit 1, then passed again once removed, so the
 # green below is earned rather than vacuous). It runs from the repo root because it
 # resolves paths from __file__. Gate: scripts/gates.json -> "doc-parity".
-step "doc parity" "python3 website/scripts/check-doc-parity.py" python3 website/scripts/check-doc-parity.py
+step "doc parity" "$PYTHON website/scripts/check-doc-parity.py" "$PYTHON" website/scripts/check-doc-parity.py
 # The gate's whole answer is a SET DIFFERENCE, and empty sets subtract to empty: a docs
 # root that was renamed printed "OK: 0 page pairs in parity" and exited 0. Measured
 # 2026-10-23 by pointing DOCS at a non-existent directory. The floor refuses a census too
 # small to describe the site; these are its cases.
-step "doc parity self-test" "python3 website/scripts/check-doc-parity.py --self-test" python3 website/scripts/check-doc-parity.py --self-test
+step "doc parity self-test" "$PYTHON website/scripts/check-doc-parity.py --self-test" "$PYTHON" website/scripts/check-doc-parity.py --self-test
 # `status: "required"` in gates.json is a claim that a change must pass this gate.
 # That is only true if something can reach it. Measured 2026-10-19 and this is what
 # the sweep found: six checkers were required with only a check.sh step (i.e.
@@ -1541,7 +1548,7 @@ step "doc parity self-test" "python3 website/scripts/check-doc-parity.py --self-
 # five planted defect shapes before wiring (bad step name, no runner, ci block
 # naming a ghost job, ci block naming a ghost workflow, runner with no script).
 # Gates.json: gate-runners.
-step "gate runners" "python3 .agents/skills/docs-auditor/scripts/check-gate-runners.py" python3 .agents/skills/docs-auditor/scripts/check-gate-runners.py
+step "gate runners" "$PYTHON .agents/skills/docs-auditor/scripts/check-gate-runners.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-gate-runners.py
 # scripts/__tests__/*.test.mjs is a whole suite that ui/package.json exposes as
 # `npm run test:scripts` and that NOTHING invoked -- not the hook, not CI, not check.sh.
 # It had been red for an unknown period for exactly that reason: verify-ci-docs-drift.test.mjs
@@ -1560,25 +1567,25 @@ step "script tests" "node --test scripts/__tests__/*.test.mjs" node --test scrip
 # proves the fixture is live (ROOT comes from __file__, so a fixture that forgot to
 # copy the checker itself would silently test the real repo and agree with itself).
 # Gate: scripts/gates.json -> "runner-labels".
-step "runner labels" "python3 scripts/test-runner-labels.py" python3 scripts/test-runner-labels.py
+step "runner labels" "$PYTHON scripts/test-runner-labels.py" "$PYTHON" scripts/test-runner-labels.py
 
 # Gate: scripts/gates.json -> "bundle-parity".
-step "bundle parity" "python3 scripts/verify-bundle-parity.py --scan-dirs features,components,app,theme,registries,contexts,hooks" python3 scripts/verify-bundle-parity.py --include-getstring --include-nav-keys --include-key-fields --include-dynamic-literals --include-id-maps --check-domain-pairs --scan-dirs features,components,app,theme,registries,contexts,hooks
+step "bundle parity" "$PYTHON scripts/verify-bundle-parity.py --scan-dirs features,components,app,theme,registries,contexts,hooks" "$PYTHON" scripts/verify-bundle-parity.py --include-getstring --include-nav-keys --include-key-fields --include-dynamic-literals --include-id-maps --check-domain-pairs --scan-dirs features,components,app,theme,registries,contexts,hooks
 # The extractor's own cases, beside the gate they prove — the same shape as the
 # "ci docs drift self-test" step above. Added 2026-09-29 with the --self-test flag:
 # before it, this checker had no test of any kind, and its whole job is regex
 # extraction, so a pattern that stopped matching would report "0 missing key(s)"
 # and pass on a tree it was no longer reading.
-step "bundle parity self-test" "python3 scripts/verify-bundle-parity.py --self-test" python3 scripts/verify-bundle-parity.py --self-test
+step "bundle parity self-test" "$PYTHON scripts/verify-bundle-parity.py --self-test" "$PYTHON" scripts/verify-bundle-parity.py --self-test
 
 # Gate: scripts/gates.json -> "ftl-attrs". The class the parity checker declares
 # OUT OF SCOPE: attrs={{...}} requests an ATTRIBUTE, and a message defining no
 # .placeholder makes @fluent/react fall back to the between-tag children -- a
 # hardcoded English literal. Three messages shipped that way (d9cc0098f).
-step "ftl attribute requests" "python3 scripts/check-ftl-attrs.py" python3 scripts/check-ftl-attrs.py
+step "ftl attribute requests" "$PYTHON scripts/check-ftl-attrs.py" "$PYTHON" scripts/check-ftl-attrs.py
 # The extractor's own cases, beside the gate they prove. This checker is all regex
 # extraction, so a pattern that stopped matching would report a clean tree.
-step "ftl attribute requests self-test" "python3 scripts/check-ftl-attrs.py --self-test" python3 scripts/check-ftl-attrs.py --self-test
+step "ftl attribute requests self-test" "$PYTHON scripts/check-ftl-attrs.py --self-test" "$PYTHON" scripts/check-ftl-attrs.py --self-test
 
 # ── Migration correctness (steps 6 and 7 of the pre-commit hook) ───────────
 # Both lived in ci.yml, retired to .bak by 23c96330, and were never restored in
@@ -1591,10 +1598,10 @@ step "ftl attribute requests self-test" "python3 scripts/check-ftl-attrs.py --se
 # no Docker, no psycopg, no sqlite handle -- and cost ~1.1s together, so there was
 # never a build-time reason to leave them out.
 # Gate: scripts/gates.json -> "pg-schema-drift", "migration-column-types".
-step "pg schema drift" "python3 scripts/generate-pg-migration.py --check" python3 scripts/generate-pg-migration.py --check
-step "pg schema drift self-test" "python3 scripts/generate-pg-migration.py --self-test" python3 scripts/generate-pg-migration.py --self-test
-step "migration column types" "python3 scripts/verify-migration-column-types.py" python3 scripts/verify-migration-column-types.py
-step "migration column types self-test" "python3 scripts/verify-migration-column-types.py --self-test" python3 scripts/verify-migration-column-types.py --self-test
+step "pg schema drift" "$PYTHON scripts/generate-pg-migration.py --check" "$PYTHON" scripts/generate-pg-migration.py --check
+step "pg schema drift self-test" "$PYTHON scripts/generate-pg-migration.py --self-test" "$PYTHON" scripts/generate-pg-migration.py --self-test
+step "migration column types" "$PYTHON scripts/verify-migration-column-types.py" "$PYTHON" scripts/verify-migration-column-types.py
+step "migration column types self-test" "$PYTHON scripts/verify-migration-column-types.py --self-test" "$PYTHON" scripts/verify-migration-column-types.py --self-test
 
 # ── Document uniqueness (R36-14) ────────────────────────────────────────────
 # f3d9cca6 moved the repo-root subscription-tiers.md into docs/records/ without
@@ -1606,8 +1613,8 @@ step "migration column types self-test" "python3 scripts/verify-migration-column
 # Carries a pair-specific baseline for the one known finding, so a NEW duplicate
 # still fails. --self-test proves the detector fires and stays quiet correctly.
 # Gate: scripts/gates.json -> "doc-uniqueness".
-step "doc uniqueness" "python3 scripts/verify-doc-uniqueness.py" python3 scripts/verify-doc-uniqueness.py
-step "doc uniqueness self-test" "python3 scripts/verify-doc-uniqueness.py --self-test" python3 scripts/verify-doc-uniqueness.py --self-test
+step "doc uniqueness" "$PYTHON scripts/verify-doc-uniqueness.py" "$PYTHON" scripts/verify-doc-uniqueness.py
+step "doc uniqueness self-test" "$PYTHON scripts/verify-doc-uniqueness.py --self-test" "$PYTHON" scripts/verify-doc-uniqueness.py --self-test
 
 # ── Pre-commit EOL net (R36-15) ────────────────────────────────────────────
 # The hook's line-ending step filtered on `git check-attr text` alone, which is
@@ -1662,8 +1669,8 @@ step "cbm hook guard" "bash scripts/test-cbm-hook.sh" bash scripts/test-cbm-hook
 # mutation that changes nothing as WRONG rather than passing because its fixture
 # no longer applies.
 # Gate: scripts/gates.json -> "agents-mirrors".
-step "agents mirrors" "python3 scripts/verify-agents-mirrors.py" python3 scripts/verify-agents-mirrors.py
-step "agents mirrors self-test" "python3 scripts/verify-agents-mirrors.py --self-test" python3 scripts/verify-agents-mirrors.py --self-test
+step "agents mirrors" "$PYTHON scripts/verify-agents-mirrors.py" "$PYTHON" scripts/verify-agents-mirrors.py
+step "agents mirrors self-test" "$PYTHON scripts/verify-agents-mirrors.py --self-test" "$PYTHON" scripts/verify-agents-mirrors.py --self-test
 
 # ── Conventional-commit subjects ───────────────────────────────────────────
 # .githooks/commit-msg enforces the subject format locally, but core.hooksPath is
@@ -1682,8 +1689,8 @@ step "agents mirrors self-test" "python3 scripts/verify-agents-mirrors.py --self
 # Measured 2026-10-23: the bare form refused with "cannot read the commit corpus" (which
 # is the checker behaving correctly -- an unknown corpus is not an empty one), while
 # origin/main..HEAD graded 1307 commits with 0 non-conforming subjects.
-step "commit subjects" "python3 scripts/verify-commit-subjects.py --range origin/main..HEAD" python3 scripts/verify-commit-subjects.py --range origin/main..HEAD
-step "commit subjects self-test" "python3 scripts/verify-commit-subjects.py --self-test" python3 scripts/verify-commit-subjects.py --self-test
+step "commit subjects" "$PYTHON scripts/verify-commit-subjects.py --range origin/main..HEAD" "$PYTHON" scripts/verify-commit-subjects.py --range origin/main..HEAD
+step "commit subjects self-test" "$PYTHON scripts/verify-commit-subjects.py --self-test" "$PYTHON" scripts/verify-commit-subjects.py --self-test
 
 # ── Release workflow validation (R36-11) ──────────────────────────────────
 # release.yml was renamed to .bak by 23c96330 with an empty commit message and
@@ -1696,8 +1703,8 @@ step "commit subjects self-test" "python3 scripts/verify-commit-subjects.py --se
 # --self-test mutates eight of those guarantees and requires each to be caught,
 # so a regression cannot silently turn the gate into a no-op.
 # Gate: scripts/gates.json -> "release-workflow".
-step "release workflow validation" "python3 scripts/verify-release-workflow.py" python3 scripts/verify-release-workflow.py
-step "release workflow self-test" "python3 scripts/verify-release-workflow.py --self-test" python3 scripts/verify-release-workflow.py --self-test
+step "release workflow validation" "$PYTHON scripts/verify-release-workflow.py" "$PYTHON" scripts/verify-release-workflow.py
+step "release workflow self-test" "$PYTHON scripts/verify-release-workflow.py --self-test" "$PYTHON" scripts/verify-release-workflow.py --self-test
 
 # ── Docker build smoke test (optional: --docker-dry-run) ──────────────────
 if [ "${1:-}" = "--docker-dry-run" ]; then

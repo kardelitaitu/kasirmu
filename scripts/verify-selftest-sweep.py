@@ -103,6 +103,57 @@ def declares_selftest(path: Path) -> bool:
         return False
 
 
+#: Newest-first interpreter candidates -- the same ladder scripts/check.sh's
+#: python-env.sh resolves and .githooks/pre-commit already resolves. The versioned
+#: spellings exist only where they were installed (Homebrew on the macOS dev host,
+#: pyenv, CI images); `python3` and `python` are the portable fallbacks, and a bare
+#: `python3` is 3.9.6 on that host, which cannot run half of these checkers
+#: (verify-root-policy.py passes ignore_cleanup_errors=True to
+#: tempfile.TemporaryDirectory, a 3.12 kwarg). A sweep that spawns every checker with
+#: the interpreter that happened to start IT reports a host defect as ~90 case
+#: failures, so it resolves one itself instead.
+PYTHON_CANDIDATES = ("python3.13", "python3.12", "python3.11", "python3.10",
+                     "python3", "python")
+
+
+def _reports_312(exe: str) -> bool:
+    """PURE-ish: does this interpreter report >= 3.12? An absent path is False."""
+    if not exe:
+        return False
+    probe = "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"
+    try:
+        return subprocess.run([exe, "-c", probe], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def _python() -> str:
+    """The interpreter prefix for a .py checker, resolved newest-first.
+
+    sys.executable is preferred when it already clears the floor: the sweep runs
+    INSIDE a python, and a checker it spawns should be the same interpreter -- the
+    rule scripts/run-pre-push.py already follows (`return sys.executable or "python3"`).
+    check.sh invokes this sweep through its resolved $PYTHON, so that choice is
+    already the resolved one there. When the caller's own interpreter is below the
+    floor -- a standalone `python3` on the macOS dev host -- the candidates are
+    walked newest-first, exactly as check.sh does. No candidate clears the floor:
+    the newest available one is used anyway, so a version-free host runs the
+    checkers it can and reports the ones it cannot, instead of refusing to run any
+    of them."""
+    if _reports_312(sys.executable or ""):
+        return sys.executable or ""
+    newest = ""
+    for name in PYTHON_CANDIDATES:
+        found = shutil.which(name)
+        if not found:
+            continue
+        if not newest:
+            newest = found
+        if _reports_312(found):
+            return found
+    return sys.executable or newest or "python3"
+
+
 #: Bare "bash" resolves to WSL on this workstation, which cannot see the Windows tree
 #: and exits 127 -- a self-test that never ran, reported as a case failure. Git's bash
 #: by full path is the documented rule (AGENTS.md section 5) -- ON WINDOWS. The dev
@@ -119,7 +170,7 @@ else:
 def _interpreter(path: Path) -> list[str]:
     """The command prefix for a checker, by extension."""
     if path.suffix == ".py":
-        return ["python3", str(path)]
+        return [_python(), str(path)]
     if path.suffix == ".mjs":
         return ["node", str(path)]
     return [GIT_BASH, str(path)]
