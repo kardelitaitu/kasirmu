@@ -59,15 +59,15 @@ keys, `role-staff` with three); and the four presets really are the `--preset` a
   at `crates/kasirmu-cli/src/commands/rekey.rs:129`.
 - `require_rekey_database` refuses a database path it would have to create
   at `crates/kasirmu-cli/src/commands/rekey.rs:539`.
-- The keychain line, NOT DURABLE included, is printed after `LONG_HELP`
-  at `crates/kasirmu-cli/src/commands/rekey.rs:590`. `credential-deltas` says LEDGER ONLY at
-`crates/kasirmu-cli/src/commands/credential_deltas.rs:107` and NOTHING DELETED at
-`crates/kasirmu-cli/src/commands/credential_deltas.rs:550`.
+- The keychain line prints `NOT DURABLE` right after `LONG_HELP`
+  at `crates/kasirmu-cli/src/commands/rekey.rs:590`.
+- `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
+and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:550`.
 
 **The database default and the legacy extension are both still live.**
 
-- The `Cli` database field carries the `var/` default at
-  `crates/kasirmu-cli/src/cli.rs:33`.
+- The `Cli` database field is `db`, carrying the `default_value` `var/kasir.db`
+  at `crates/kasirmu-cli/src/cli.rs:33`.
 - `Export` documents the legacy extension in its help at
   `crates/kasirmu-cli/src/cli.rs:74`.
 - `Import` documents it at `crates/kasirmu-cli/src/cli.rs:86`.
