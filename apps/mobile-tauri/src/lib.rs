@@ -919,7 +919,9 @@ pub fn run() {
                                                         table_number: placed.table_number.clone(),
                                                         priority: placed.priority,
                                                     };
-                                                    let _ = store.ingest_kds_order(&order, &placed.items, &placed.stations);
+                                                    if let Err(e) = store.ingest_kds_order(&order, &placed.items, &placed.stations) {
+                                                        tracing::warn!(error = %e, order = %order.id, "failed to ingest a replicated KDS ticket");
+                                                    }
                                                 }
                                                 kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
                                                     let _ = store.update_kds_line_item_status(&bump.line_item_id, &bump.to_status);
@@ -975,7 +977,9 @@ pub fn run() {
                                                 let db = state.db.lock().await;
                                                 let store = kasirmu_core::db::Store::new(&db);
                                                 for ticket in queue.tickets {
-                                                    let _ = store.ingest_kds_order(&ticket.order, &ticket.line_items, &ticket.stations);
+                                                    if let Err(e) = store.ingest_kds_order(&ticket.order, &ticket.line_items, &ticket.stations) {
+                                                        tracing::warn!(error = %e, order = %ticket.order.id, "failed to ingest a discovered KDS ticket");
+                                                    }
                                                 }
                                             }
                                             let _ = lan_app_handle.emit("kds:orders-changed", serde_json::Value::Null);
