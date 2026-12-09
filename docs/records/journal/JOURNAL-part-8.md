@@ -1657,3 +1657,48 @@ still a terminal queue state with no requeue path (`retry_count` increments but 
 resets `status = 'pending'`), so any OTHER producer of a wrong `failed` verdict still
 strands rows; that is a product decision, recorded in the register under SYNC-11.
 
+## 2026-12-10 — Repair: historical report labels read the sale-line snapshot (REP-05 residue)
+
+**Problem:** REP-05 rewrite half (`8952c558`) added the `sale_lines.product_name` /
+`product_id` / `category_id` snapshots and rewired only `top_products` and
+`category_breakdown`. Three readers kept resolving identity from the mutable `products`
+row through `LEFT JOIN products p ON sl.sku = p.sku`: `VOIDED_ITEMS_SQL`
+(`crates/kasirmu-core/src/db/reports/sales_summary.rs:132`), `query_sale_lines_with_margin`
+(`crates/kasirmu-reporting/src/margin.rs:89`) and the menu-engineering aggregation
+(`crates/kasirmu-reporting/src/menu_engineering.rs:197`). Renaming a product therefore
+retroactively relabelled every past void, margin line and menu-engineering row, and a deleted
+product whose sku was reused by a new one fused the two sale eras into a single row carrying
+whichever name the current join returned. Money was never affected: all three already read
+cost snapshot-first, so the defect was label-only (P2).
+
+**Solution:** All three readers now resolve the label as
+`COALESCE(sl.product_name, p.name, sl.sku)` (identity likewise for menu engineering:
+`COALESCE(sl.product_id, p.id, sl.sku)`), exactly the rule `top_products` and
+`category_breakdown` already used. The snapshot is also part of the GROUP BY key so two sale
+eras split into two rows instead of being fused under one label, and
+`merge_same_product_rows` keys on `(product_id, sku, currency)` with the reason documented per
+component (currency = C22, product_id = the era split, sku = sale-time sku determinism). Doc
+comments in all three modules name the residue and the rule. `popularity.rs` was
+deliberately left alone: its INNER JOIN is the open REP-06 forecast gap, not this class.
+
+**Commits:** `c0490b0f3` — `fix(reports): keep historical sale labels on the sale-line snapshot`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib voided_items`: 3 passed, 0 failed
+(3,712 filtered). `cargo test -p kasirmu-reporting`: 68 passed, 0 failed, 0 ignored.
+RED was proven first for all five new tests: `voided_items_keeps_snapshot_name_after_rename`
+failed at `crates/kasirmu-core/src/db/reports_tests.rs:1795` (left Caffe Mocha, right Caffe
+Latte), `voided_items_splits_rows_when_sku_is_reused` at `:1832` (left 1, right 2),
+`margin_name_keeps_snapshot_after_rename` at `crates/kasirmu-reporting/src/margin_tests.rs:205`
+(same rename mismatch), `menu_engineering_keeps_snapshot_name_after_rename` at
+`crates/kasirmu-reporting/src/menu_engineering_tests.rs:411`, and
+`menu_engineering_splits_rows_when_sku_is_reused` at `:441` (left 1, right 2).
+`rustfmt --check --edition 2024` clean over all six paths; clippy and the workspace suite are
+pre-push only and were not run.
+
+**Remaining risks / follow-ups:** The snapshot columns are populated at insert time and the
+migration backfilled only from the products row that existed on 2026-08-26, so legacy lines
+still show the pre-migration name if the product was renamed before the backfill ran — the
+same honest limit REP-05 recorded. The five tests cover the rename and sku-reuse paths only;
+a category move on the void report has no direct test (that report does not expose category).
+The REP-06 forecast gap (`popularity.rs` INNER JOIN) remains open and untouched.
+
