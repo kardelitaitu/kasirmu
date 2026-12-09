@@ -385,6 +385,69 @@ impl Store<'_> {
         })
     }
 
+    /// Apply a table status transition received from another LAN terminal.
+    ///
+    /// The floor plan is replicated over the LAN, not through the cloud, so a
+    /// terminal is the only writer of its own table rows. `occurred_at` is the
+    /// remote transition timestamp (ISO-8601, millisecond precision — the shape
+    /// every writer in this crate stamps into `updated_at`). The transition is
+    /// applied only when it is strictly newer than the local `updated_at`, so a
+    /// replayed or delayed LAN line cannot roll the floor plan backwards;
+    /// `Ok(None)` means "nothing to apply". A table this terminal has never seen
+    /// is also `Ok(None)`: creation travels with discovery, not with a status
+    /// line.
+    ///
+    /// # Transaction behaviour
+    ///
+    /// The freshness read, the UPDATE and the read-back are one unit of work:
+    /// a concurrent local write between the read and the update would otherwise
+    /// let a stale remote line win. Same shape as
+    /// [`Self::assign_table_order`] — the caller transaction if one is open,
+    /// this method own in autocommit.
+    pub fn apply_remote_table_status(
+        &self,
+        table: &Table,
+        occurred_at: &str,
+    ) -> Result<Option<Table>, CoreError> {
+        if self.conn.is_autocommit() {
+            let tx = self.conn.unchecked_transaction()?;
+            let applied = Self::apply_remote_table_status_on(&tx, table, occurred_at)?;
+            tx.commit()?;
+            Ok(applied)
+        } else {
+            Self::apply_remote_table_status_on(self.conn, table, occurred_at)
+        }
+    }
+
+    /// The freshness check plus its UPDATE and read-back, on a connection OR a
+    /// caller-owned transaction (`Transaction` derefs to `Connection`).
+    fn apply_remote_table_status_on(
+        conn: &rusqlite::Connection,
+        table: &Table,
+        occurred_at: &str,
+    ) -> Result<Option<Table>, CoreError> {
+        if crate::TableStatus::from_str(&table.status).is_none() {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "invalid table status".into(),
+            });
+        }
+        let Some(local) = read_table(conn, &table.id)? else {
+            return Ok(None);
+        };
+        if occurred_at <= local.updated_at.as_str() {
+            return Ok(None);
+        }
+        let rows = conn.execute(
+            "UPDATE tables SET status = ?1, active_sale_id = ?2, updated_at = ?3 WHERE id = ?4",
+            params![table.status, table.active_sale_id, occurred_at, table.id],
+        )?;
+        if rows == 0 {
+            return Ok(None);
+        }
+        read_table(conn, &table.id)
+    }
+
     /// Return distinct non-empty section names from active tables.
     pub fn list_sections(&self) -> Result<Vec<String>, CoreError> {
         let mut stmt = self.conn.prepare(

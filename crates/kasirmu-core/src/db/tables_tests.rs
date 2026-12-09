@@ -554,3 +554,94 @@ fn assign_table_order_still_commits_in_autocommit() {
     assert_eq!(t.status, "occupied");
     assert!(conn.is_autocommit(), "the owned transaction must be closed");
 }
+/// An ISO-8601 millisecond stamp `offset_secs` away from now, in the same shape
+/// every table writer uses for `updated_at`.
+fn stamp(offset_secs: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::seconds(offset_secs))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+#[test]
+fn apply_remote_table_status_records_a_newer_transition() {
+    let conn = fresh();
+    let s = store(&conn);
+    let created = s.create_table(&dummy_table("t1")).unwrap();
+    let cart = crate::Cart::new("USD".parse().unwrap());
+    let sale = crate::Sale::from_cart(&cart).unwrap();
+    s.create_sale(&sale).unwrap();
+    let occurred_at = stamp(60);
+    let mut remote = created.clone();
+    remote.status = "occupied".into();
+    remote.active_sale_id = Some(sale.id.clone());
+    let applied = s
+        .apply_remote_table_status(&remote, &occurred_at)
+        .unwrap()
+        .expect("a newer transition applies");
+    assert_eq!(applied.status, "occupied");
+    assert_eq!(applied.active_sale_id.as_deref(), Some(sale.id.as_str()));
+    assert_eq!(applied.updated_at, occurred_at);
+    let reread = s.get_table("t1").unwrap().unwrap();
+    assert_eq!(reread.status, "occupied");
+    assert_eq!(reread.updated_at, occurred_at);
+}
+
+#[test]
+fn apply_remote_table_status_ignores_a_stale_or_replayed_transition() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_table(&dummy_table("t1")).unwrap();
+    let local = s.update_table_status("t1", "reserved").unwrap();
+    let mut remote = local.clone();
+    remote.status = "available".into();
+    let earlier = stamp(-60);
+    let stale = s.apply_remote_table_status(&remote, &earlier).unwrap();
+    assert!(
+        stale.is_none(),
+        "a delayed LAN line must not roll the floor plan back"
+    );
+    let replay = s
+        .apply_remote_table_status(&remote, &local.updated_at)
+        .unwrap();
+    assert!(replay.is_none(), "a replayed line must not be re-applied");
+    let after = s.get_table("t1").unwrap().unwrap();
+    assert_eq!(after.status, "reserved");
+    assert_eq!(after.updated_at, local.updated_at);
+}
+
+#[test]
+fn apply_remote_table_status_ignores_an_unknown_table() {
+    let conn = fresh();
+    let s = store(&conn);
+    let mut remote = dummy_table("ghost");
+    remote.status = "occupied".into();
+    remote.active_sale_id = Some("sale-1".into());
+    let applied = s.apply_remote_table_status(&remote, &stamp(60)).unwrap();
+    assert!(
+        applied.is_none(),
+        "creation must travel with discovery, not with a status line"
+    );
+    assert!(s.get_table("ghost").unwrap().is_none());
+}
+
+#[test]
+fn apply_remote_table_status_rejects_an_unknown_status() {
+    let conn = fresh();
+    let s = store(&conn);
+    let created = s.create_table(&dummy_table("t1")).unwrap();
+    let mut remote = created.clone();
+    remote.status = "on_fire".into();
+    let err = s
+        .apply_remote_table_status(&remote, &stamp(60))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "status",
+                ..
+            }
+        ),
+        "unexpected: {err:?}"
+    );
+    assert_eq!(s.get_table("t1").unwrap().unwrap().status, "available");
+}

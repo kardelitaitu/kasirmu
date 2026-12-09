@@ -1231,9 +1231,56 @@ pub fn run() {
                                 crate::lan_server::TableSyncEvent::ClaimRequested(claim) => {
                                     let _ = uplink_app_handle.emit("tables:claim-requested", claim);
                                 }
-                                crate::lan_server::TableSyncEvent::StatusChanged(_) => {
-                                    let _ = uplink_app_handle.emit("tables:status-changed", serde_json::Value::Null);
-                                    let _ = uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
+                                crate::lan_server::TableSyncEvent::StatusChanged(change) => {
+                                    // The floor plan is replicated over the LAN, so a status
+                                    // line from another terminal is the only way this terminal
+                                    // learns about it: tables never travel through the cloud.
+                                    // The event used to be dropped here and announced as a bare
+                                    // `null`, so the desktop DB kept the old status — its own
+                                    // floor plan stayed stale until reload, and the discovery
+                                    // provider served that stale row back to a reconnecting
+                                    // tablet, which re-applied it (LAN-01).
+                                    //
+                                    // Only a table this terminal already has is updated: the
+                                    // event carries no store key, so creating an unknown row
+                                    // here would guess which store DB it belongs to. Creation
+                                    // travels with the discovery handshake instead.
+                                    let mut applied = None;
+                                    for store_id in uplink_db_manager.open_store_ids() {
+                                        if let Ok(conn) = uplink_db_manager.open_store(&store_id)
+                                            && let Ok(db) = conn.lock()
+                                        {
+                                            let store = kasirmu_core::db::Store::new(&db);
+                                            match store.apply_remote_table_status(
+                                                &change.table,
+                                                &change.occurred_at,
+                                            ) {
+                                                Ok(Some(table)) => applied = Some(table),
+                                                Ok(None) => {}
+                                                Err(e) => tracing::warn!(
+                                                    error = %e,
+                                                    table_id = %change.table.id,
+                                                    "failed to apply a remote table status transition"
+                                                ),
+                                            }
+                                        }
+                                    }
+                                    match applied {
+                                        Some(table) => {
+                                            let payload = serde_json::to_value(&table)
+                                                .unwrap_or(serde_json::Value::Null);
+                                            let _ = uplink_app_handle
+                                                .emit("tables:status-changed", payload);
+                                        }
+                                        None => {
+                                            let _ = uplink_app_handle.emit(
+                                                "tables:status-changed",
+                                                serde_json::Value::Null,
+                                            );
+                                        }
+                                    }
+                                    let _ = uplink_app_handle
+                                        .emit("tabs:changed", serde_json::Value::Null);
                                 }
                             }
                         } else {

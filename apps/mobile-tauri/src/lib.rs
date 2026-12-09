@@ -873,7 +873,38 @@ pub fn run() {
                             while let Ok(event) = rx.recv().await {
                                 match event {
                                     kasirmu_lan::LanEvent::Table(kasirmu_lan::TableSyncEvent::StatusChanged(sc)) => {
-                                        let _ = lan_app_handle.emit("tables:status-changed", &sc.table);
+                                        // Same replica rule as the desktop uplink arm: a
+                                        // transition from another terminal is the only way this
+                                        // store DB hears about it, because tables never travel
+                                        // through the cloud. Emitting to the UI alone left the
+                                        // row stale in the DB, so the next list_tables_scoped
+                                        // put the old status back on the floor plan (LAN-01).
+                                        let applied = match lan_app_handle.try_state::<AppState>() {
+                                            Some(state) => {
+                                                let db = state.db.lock().await;
+                                                let store = kasirmu_core::db::Store::new(&db);
+                                                match store.apply_remote_table_status(
+                                                    &sc.table,
+                                                    &sc.occurred_at,
+                                                ) {
+                                                    Ok(applied) => applied,
+                                                    Err(e) => {
+                                                        tracing::warn!(
+                                                            error = %e,
+                                                            table_id = %sc.table.id,
+                                                            "failed to apply a remote table status transition"
+                                                        );
+                                                        None
+                                                    }
+                                                }
+                                            }
+                                            None => None,
+                                        };
+                                        let payload = applied
+                                            .as_ref()
+                                            .and_then(|table| serde_json::to_value(table).ok())
+                                            .unwrap_or(serde_json::Value::Null);
+                                        let _ = lan_app_handle.emit("tables:status-changed", payload);
                                         let _ = lan_app_handle.emit("tabs:changed", serde_json::Value::Null);
                                     }
                                     // Lease traffic. TableSyncEvent gained these three
