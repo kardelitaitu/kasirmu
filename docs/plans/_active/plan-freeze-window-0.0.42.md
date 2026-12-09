@@ -275,3 +275,14 @@ not when the checklist above is full.
   13140 passed / 3 skipped / 1 todo). Nothing of mine was committed in that lane, and its
   remaining dirty files were left untouched. Window closes with BR-S2 closed and six defects
   fixed across two rounds; no push without an explicit order.
+
+- **2026-12-10 — §6's acceptance line is now satisfied in ONE run, not gate-by-gate.**
+  With the offline lane's SYNC-12 work committed, the full `cd ui && npm run check:all`
+  re-ran clean: **exit 0, 973.1s, 10 passed / 0 skipped / 0 failed**
+  (`/tmp/kasirmu-ui-check-all-4.log`), E2E 840.8s PASS and perf smoke 12.6s PASS without a
+  rebuild (the stamps file is what let it start at all — measured with the stamp fix in).
+  Combined with round 1's `bash scripts/check.sh` exit 0 (226 steps, 776s), the plan's
+  acceptance command has now passed end to end in both halves. One citation of my own
+  round-2 `check.sh` line drift was repointed in the same pass:
+  `docs/operations/agent-gates.md` `scripts/check.sh:417-418` → `:446-448`
+  (`c6ccedd35`); `check-cite-lines` is 512/512 OK after it.
