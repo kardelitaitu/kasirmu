@@ -4,6 +4,7 @@
 //! front-end. Logo file-picking is unavailable on tablet (no dialog plugin).
 
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 use tauri::State;
 use tauri::command;
 
@@ -116,11 +117,34 @@ pub async fn set_brand_logo_path_scoped(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
+
+    // BR-S2: this shell used to persist the caller's string verbatim, so the H-3
+    // containment rule (path inside the app data directory, allowed image extension)
+    // never applied to the tablet at all. The shared validator is now called here, and
+    // with no AppHandle (test/headless) a non-empty path is REFUSED rather than written
+    // unvalidated -- the same fail-closed rule crates/kasirmu-bridge applies.
+    let validated = if path.is_empty() {
+        String::new()
+    } else {
+        let app_data = state
+            .app
+            .as_ref()
+            .map(|app| app.path().app_data_dir().map_err(|e| e.to_string()));
+        match app_data {
+            Some(dir) => kasirmu_bridge::branding::validate_logo_path(&dir, &path),
+            None => Err(kasirmu_bridge::error::BridgeError::Invalid(
+                "logo path cannot be validated in this context: the application data directory is unavailable, so containment cannot be checked"
+                    .into(),
+            )),
+        }
+        .map_err(|e| AppError::Invalid(e.to_string()))?
+    };
+
     let db_guard = conn_arc
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let conn = &*db_guard;
-    Ok(Settings::set_brand_logo_path(&conn, &path)?)
+    Ok(Settings::set_brand_logo_path(&conn, &validated)?)
 }
 
 /// Session-scoped variant of `set_brand_store_name`.
