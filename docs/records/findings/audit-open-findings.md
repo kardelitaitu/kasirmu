@@ -2366,6 +2366,36 @@ Faktur Pengganti") and now documented as the deliberate pre-upload correction pa
 core does not enforce it. The modal still resolves a refusal through `l10nErrorMessage` +
 `sales-history-stamp-error` and does not name the sale's status.
 
+## SYNC-13 — a replicated sale stamped the cross-location stock total over the default location (`CLOSED 2026-12-10`, landed in `176325683`, added 2026-12-10 round 9)
+
+**Was:** the `complete_sale` arm of the sync applier (`apply_remote_in_tx`, `platform/sync/src/queue.rs:372`) deducted every replicated sale line with the deprecated aggregate writer:
+
+```rust
+for line in &payload.line_items {
+    Store::new(tx).adjust_stock_in_tx(tx, &line.sku, -line.qty)?;
+}
+```
+
+`adjust_stock_in_tx` (`crates/kasirmu-core/src/db/products_stock_query.rs:436-508`) reads `inventory.qty` — the AGGREGATE over every location — adds the delta, writes it back, and then stamps that same number into `stock_summary` at the canonical default location. On an install that keeps per-location rows that replaces the default location's own quantity with the tenant total. Measured by the RED test: 5 at the default plus 45 at a second branch (50 in total), minus a 2-unit sale, left 48 at the default and 45 at the branch — SUM 93 against `inventory` 48. Checkout availability and `stock_at_locations` serve those per-location rows, so the default location gained 45 phantom sellable units. The sibling `stock.adjusted` arm already dispatched by install shape for exactly this reason (`apply_stock_adjustment_delta_in_tx`, doc at `platform/sync/src/queue/appliers.rs:103-121`).
+
+Same loop, second defect: the quantity was negated without a sign check, so a payload line of `qty: -5` called the writer with `+5` and CREDITED five units while the item was receipted as applied. An absent `qty` was already refused at deserialization (`SaleLinePayload.qty` has no `serde(default)`, precisely so a 0 cannot write a delta-0 movement); a negative one was not.
+
+**Fix:** extracted the writer choice into `apply_stock_delta_in_tx` (shared by both arms so they cannot drift) and added `apply_sale_line_deduction_in_tx`: refuse `qty <= 0` with `Validation { field: "qty" }`, otherwise apply `-qty` through that dispatch — per-location rows present → the canonical writer at `CANONICAL_DEFAULT_LOCATION_UUID`, legacy install → `adjust_stock_in_tx`. The canonical writer recomputes `inventory.qty` as `SUM(stock_summary)` instead of stamping this one location's number over the aggregate.
+
+**Proven by** (`platform/sync/src/queue_tests.rs`):
+- `apply_remote_complete_sale_keeps_per_location_stock_in_aggregate` — RED before the fix: `left: 93, right: 48` on the SUM assertion at `queue_tests.rs:532`; GREEN after: SUM 48, default 3, branch 45, `inventory` 48.
+- `apply_remote_complete_sale_refuses_a_negative_line_qty` — RED before the fix; GREEN after, `inventory` still 50 and no receipt written.
+- `platform/sync/tests/adversarial_paths.rs::two_locations_overselling_the_same_stock_contain_the_overspend` still pins the floor: one refusal per device, the pair converging at 20, with the message assertion moved from the legacy `adjustment would cause negative stock` to the per-location `insufficient stock for SKU COFFEE at location …: requested delta -30, available 20`.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p platform-sync --lib apply_remote_complete_sale_
+cargo test -p platform-sync
+```
+
+**Follow-up (recorded, not fixed):** the sale payload carries no per-line location (`SaleCompletedLine`, `foundation/src/events.rs`; producer `platform/startup/src/event_handlers.rs:70-76`), so a peer still cannot know where the origin deducted. Canonical-default is the same rule a location-less `stock.adjusted` delta takes, but it means a replicated sale whose default location holds less than the sold quantity now fails closed (`InsufficientStockAtLocation`, permanent → dead-letter, visible in the remote-failure list) rather than corrupting the per-location rows. Carrying `deduction_locations` in `sale_completed` is the real repair: producer, applier, and a wire-compatibility decision on whether location ids are portable across terminals at all.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

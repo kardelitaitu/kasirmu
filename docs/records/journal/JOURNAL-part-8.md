@@ -1809,3 +1809,16 @@ recorded in the register entry. A re-stamp still overwrites the number and reset
 status; the screen cannot reach it and the behaviour is now documented as the pre-upload typo
 correction path, but the core accepts it from any caller. The screen's failure toast does not name
 the status that refused the stamp.
+
+## 2026-12-10 — A replicated sale replaced a location's stock with the tenant total
+
+**Problem:** the sync engine's `complete_sale` applier deducted each replicated sale line with the deprecated aggregate writer, `Store::adjust_stock_in_tx`. That writer reads `inventory.qty` (the sum over all locations), applies the delta, and then stamps the result into `stock_summary` at the canonical default location. On an install that keeps per-location rows, a two-unit sale on an install holding 5 at the default and 45 at a branch left the default at 48 and the branch at 45: the locations summed to 93 while `inventory` said 48, and checkout availability reads the per-location rows, so the default location could sell 45 units that were not there. The same loop negated the payload quantity without checking its sign, so `qty: -5` credited five units while the item was receipted as applied.
+
+**Solution:** extracted the stock-writer dispatch shared with the `stock.adjusted` arm into `apply_stock_delta_in_tx`, and routed the sale deduction through a new `apply_sale_line_deduction_in_tx` that refuses a non-positive quantity (`Validation { field: "qty" }`) and then lets the dispatch pick the writer by install shape: per-location rows present → the canonical per-location writer at the default location (which recomputes `inventory` as `SUM(stock_summary)`), legacy install → the aggregate writer. Two RED-first tests pin the per-location arithmetic and the sign refusal; the adversarial oversell test still pins the floor, now reported as the per-location refusal rather than the legacy aggregate one.
+
+**Commits:** `176325683` — `fix(sync): deduct a replicated sale through the per-location writer`.
+
+**Test counts:** `cargo test -p platform-sync` → 501 unit passed (4 ignored), `adversarial_paths` 4 passed, `convergence_replay` 3 passed, `stock_readings` 3 passed, 0 failed; `integration_test` 22 and `pg_integration` 2 ignored (need `OZ_TEST_PG_URL`). `rustfmt --check --edition 2024` clean on all four touched files. Neither new test was ever green before the fix.
+
+**Remaining risks / follow-ups:** the payload still carries no location, so a peer cannot reproduce the origin's deduction; the default location is a documented compromise and a replicated sale whose default holds less than the sold quantity now dead-letters instead of over-deducting. Payload `deduction_locations` is the real repair and needs producer, applier and wire-compatibility work. Clippy and the workspace suite are pre-push only and were not run.
+
