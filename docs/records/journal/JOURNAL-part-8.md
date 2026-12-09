@@ -1738,3 +1738,39 @@ multi-location path, which the same fix covers but which has no dedicated failin
 collections with `recorded_by IS NULL` remain credited to every closer in the window — unreachable
 from production (the only caller passes the session user) and unchanged.
 
+
+## 2026-12-10 — A stock count skipped the lines it most needed to reconcile
+
+**Problem:** `complete_stock_count` skipped a count line whose `counted_qty` equalled the line’s
+snapshot `expected_qty` — but that comparison ran before any stock read, while the delta it would
+otherwise have applied was computed against the LIVE baseline (`SUM(stock_summary.qty)`), and the
+adjustment row it writes records `previous_qty` = live, `adjusted_qty` = counted. Whenever stock moved
+while a count was open (a sale, another terminal, a transfer), a line whose count still matched its
+snapshot was dropped without error: the count completed, stock kept the drifted quantity, the count
+reported zero adjustments, and nothing in the data said the reconciliation never happened. The
+variance path already treated completion as “stock becomes the counted quantity”, so the skip was the
+inconsistent half rather than a deliberate variance-only design.
+
+**Solution:** remove the snapshot equality gate and decide the skip after the delta is known —
+`if delta == 0 { continue; }` — with a comment recording why the old gate was wrong. A line that now
+genuinely has no difference still writes nothing, so no zero-quantity adjustment rows appear (the
+integration test `complete_count_no_differences_creates_no_adjustments` still passes).
+
+**Commits:** `e9deca7d3` — `fix(inventory): reconcile a stock count line that matches its snapshot`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::stock_counts::` → 27 passed. Full crate
+suite `cargo test -p kasirmu-core --lib` → 3719 passed, 0 failed, 0 ignored (128.02s).
+`cargo test -p kasirmu-core --test integration stock_count` → 14 passed, 0 failed. RED proven first:
+`complete_stock_count_reconciles_a_line_that_matches_its_snapshot` failed at
+`crates/kasirmu-core/src/db/stock_counts_tests.rs:326` with “stock drifted away from the snapshot, so
+the line is a real difference” (`left: 0, right: 1`). `rustfmt --check --edition 2024` clean; clippy
+and the workspace suite are pre-push only and were not run.
+
+**Remaining risks / follow-ups:** the count engine is still global while the warehouse screen feeds
+location-scoped expectations, so a count started on one location can adjust another — recorded as the
+INV-01 follow-up because making counts location-scoped is feature work (schema + API + screen).
+Completion still calls `bridge_legacy_inventory_into_stock_summary_in_tx` first, so the legacy
+`inventory` aggregate and `stock_summary` cannot disagree inside the count transaction. The
+`validate_non_negative("previous_qty")` guard remains unreachable: `stock_summary.qty` carries
+non-negative triggers (`crates/kasirmu-core/migrations/20261012_stock_summary_qty_nonnegative.sql:61-75`),
+so the aggregate cannot go negative.

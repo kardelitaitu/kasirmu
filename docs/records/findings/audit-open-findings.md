@@ -2236,6 +2236,64 @@ money and not persisted; the three money/stock sites above were fixed first.
 
 **Class census done with this finding:** `image_refs.rs:319` (`.optional()?` then default) and
 `audit.rs:355` (`.ok()` on a settings read) are correct and were left alone.
+## INV-01 — a stock count line that matched its snapshot was skipped even when stock had drifted (`CLOSED 2026-12-10`, landed in `e9deca7d3`, added 2026-12-10 round 8)
+
+**Was:** `complete_stock_count` (`crates/kasirmu-core/src/db/stock_counts.rs`) decided whether a
+count line needed an adjustment before it read any stock:
+
+```rust
+let counted_qty = line.counted_qty.unwrap_or(line.expected_qty);
+if counted_qty == line.expected_qty {
+    continue;
+}
+```
+
+`expected_qty` is the snapshot taken when the line was added. The delta just below it is computed
+against the LIVE baseline — `previous_qty` = `COALESCE((SELECT SUM(ss.qty) FROM stock_summary ss
+WHERE ss.item_id = ?1), (SELECT COALESCE(qty, 0) FROM inventory WHERE product_id = ?1))` — and the
+`stock_adjustments` row written at the end records `previous_qty` = live, `adjusted_qty` = counted.
+So the function’s own contract is “completion sets stock to the counted quantity”: every line whose
+count differed from its snapshot already did that (delta = counted − live), and the recorded
+adjustment states the same. The early skip contradicted it for the one case it covered. If stock moved
+while the count was open (a sale, another terminal, a transfer), a line whose snapshot still equalled
+its count was dropped: the count completed, stock kept the drifted value, and the count reported zero
+adjustments for a line it never reconciled — silently, with no error and no record.
+
+**Fix:** delete the early skip; after `delta` is computed, skip only when `delta == 0` (the count
+agrees with the live baseline), with a comment naming the old gate. The pre-existing `if delta != 0`
+wrapper around the waterfall was left as-is (redundant now, harmless).
+
+**Proven by** `complete_stock_count_reconciles_a_line_that_matches_its_snapshot`
+(`crates/kasirmu-core/src/db/stock_counts_tests.rs`): inventory seeded at 10, count line `expected 10`
+/ `counted 10`, then inventory moved to 8 before completion; requires exactly one adjustment with
+`previous_qty = 8`, `adjusted_qty = 10`, final inventory 10. RED first on the pre-fix code — panic
+“stock drifted away from the snapshot, so the line is a real difference” with `left: 0, right: 1`
+(no adjustment produced). GREEN: `cargo test -p kasirmu-core --lib -- db::stock_counts::` → 27
+passed; `cargo test -p kasirmu-core --lib` → 3719 passed, 0 failed, 0 ignored (128.02s);
+`cargo test -p kasirmu-core --test integration stock_count` → 14 passed, 0 failed.
+`rustfmt --check --edition 2024` clean over both paths.
+
+**Re-derive, verbatim:**
+
+```bash
+grep -n "Skip only when the count AGREES" -A4 crates/kasirmu-core/src/db/stock_counts.rs
+cargo test -p kasirmu-core --lib complete_stock_count_reconciles_a_line_that_matches_its_snapshot
+cargo test -p kasirmu-core --lib -- db::stock_counts::
+```
+
+**Follow-up — multi-location counts, deliberately not fixed here (needs a schema change):**
+`stock_counts` has no location column (`crates/kasirmu-core/migrations/20260813_init.sql:700-710`),
+so the engine is global: `previous_qty` sums every location and the waterfall applies the delta to
+holders `ORDER BY qty DESC, location_id ASC`, i.e. it can take stock from a location nobody counted.
+Yet the warehouse screen feeds location-scoped expectations —
+`ui/src/features/warehouse/WarehouseCountFlow.tsx:229-234` uses `product.stock_qty`, which is the
+`stock_summary` row for the selected location (`crates/kasirmu-core/src/db/products_crud.rs:147`).
+With location A=5 and B=5 (global 10), counting A physically at 4 yields delta 4 − 10 = −6, so the
+global total becomes 4 instead of 9 and the wrong location can be drained. Making a count
+location-scoped (or making the screen feed global expectations) is feature work: schema, API and
+screen. This fix does not introduce that divergence — variance lines already had it — but it removes
+the case where a snapshot-matching line stayed dormant, so the follow-up is worth scheduling.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
