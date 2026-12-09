@@ -18,6 +18,7 @@ import {
   writeFileSync,
   copyFileSync,
 } from 'node:fs';
+import { pythonInterpreter } from '../python-interpreter.mjs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,7 +83,7 @@ function readFileSafe(path) {
 function run(dir, args = []) {
   try {
     const stdout = execFileSync(
-      process.platform === 'win32' ? 'python' : 'python3',
+      pythonInterpreter(),
       ['scripts/verify-architecture-boundaries.py', '--metadata-file', 'scripts/metadata.json', ...args],
       { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: 30_000 },
     );
@@ -512,7 +513,7 @@ describe('verify-architecture-boundaries.py', () => {
   function runWithoutMetadataFile(dir, args = []) {
     try {
       const stdout = execFileSync(
-        process.platform === 'win32' ? 'python' : 'python3',
+        pythonInterpreter(),
         ['scripts/verify-architecture-boundaries.py', ...args],
         { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 },
       );

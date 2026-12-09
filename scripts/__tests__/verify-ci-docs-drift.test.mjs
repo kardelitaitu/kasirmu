@@ -27,6 +27,7 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { pythonInterpreter } from '../python-interpreter.mjs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -173,7 +174,7 @@ function buildFixture({ docs = DOCS } = {}) {
 function runVerifier(dir) {
   try {
     const out = execFileSync(
-      process.platform === 'win32' ? 'python' : 'python3',
+      pythonInterpreter(),
       ['scripts/verify-ci-docs-drift.py'],
       { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: 30_000 },
     );
