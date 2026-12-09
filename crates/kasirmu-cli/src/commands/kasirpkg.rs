@@ -372,6 +372,11 @@ pub(crate) fn run_import_kasirpkg(
     // they are `Cell`s. `Cell<i64>` needs no `Copy` trick and mirrors the rest
     // of this crate's row counters.
     let total = std::cell::Cell::new(0i64);
+    // Products whose package category reference is satisfiable by neither the
+    // package nor the target store: they are imported uncategorised (the
+    // foreign key would otherwise abort the whole import) and reported after
+    // the commit.
+    let mut products_without_category = 0usize;
 
     // ══ O-M49: one prepared upsert per row, not probe-then-write ═══════
     //
@@ -450,6 +455,17 @@ pub(crate) fn run_import_kasirpkg(
                  barcode = excluded.barcode,
                  updated_at = excluded.updated_at",
         )?;
+        // The categories arm above has already written the package rows, so
+        // this set is the target catalog AFTER the import half that can create
+        // categories. A product referencing anything else is written with a
+        // NULL category instead of tripping the foreign key.
+        let existing_categories: std::collections::HashSet<String> = {
+            let mut stmt = tx.prepare_cached("SELECT id FROM categories")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let collected: std::result::Result<std::collections::HashSet<String>, _> =
+                rows.collect();
+            collected?
+        };
         for val in payload.products {
             if let Ok(product) = serde_json::from_value::<kasirmu_core::Product>(val) {
                 // `?` on purpose: a non-UTF-8 currency is still a hard error
@@ -457,13 +473,26 @@ pub(crate) fn run_import_kasirpkg(
                 // code only reached the conversion after the probe succeeded —
                 // now it runs unconditionally, one `from_utf8` earlier.
                 let cur_str = currency_to_utf8(&product)?;
+                let category_id = match product.category_id {
+                    Some(id) if existing_categories.contains(&id) => Some(id),
+                    Some(id) => {
+                        products_without_category += 1;
+                        tracing::warn!(
+                            sku = %product.sku,
+                            category = %id,
+                            "product references a category the package and target do not have; importing it uncategorised"
+                        );
+                        None
+                    }
+                    None => None,
+                };
                 upsert.execute(rusqlite::params![
                     product.id,
                     product.sku.to_string(),
                     product.name,
                     product.price.minor_units,
                     cur_str,
-                    product.category_id,
+                    category_id,
                     product.barcode.as_ref().map(|b| b.as_str()),
                     now,
                     now,
@@ -636,6 +665,11 @@ pub(crate) fn run_import_kasirpkg(
 
     tx.commit().context("committing import transaction")?;
 
+    if products_without_category > 0 {
+        eprintln!(
+            "  {products_without_category} product(s) imported WITHOUT a category: the package referenced a category row that neither the package nor this store carries. Assign them in the catalog after the import."
+        );
+    }
     if settings_failed > 0 {
         eprintln!(
             "  {settings_failed} settings row(s) FAILED to write (admitted by policy, rejected by \

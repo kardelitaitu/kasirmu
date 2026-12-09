@@ -1538,3 +1538,157 @@ fn export_data_propagates_a_failed_feature_read() {
         "the export must propagate the feature read with `?`, as every sibling site does"
     );
 }
+
+// ── The import must resolve the categories its own package carries ──
+
+/// A package that CARRIES its categories must import into a store that has none.
+///
+/// `import_data` writes the products arm BEFORE the categories arm, and
+/// `products.category_id` is a real foreign key
+/// (`crates/kasirmu-core/migrations/20260813_init.sql:447 REFERENCES
+/// categories(id)`) with `foreign_keys` ON on every connection path
+/// (`apps/desktop-tauri/src/state/db_open.rs:38`). A fresh install therefore
+/// aborts the WHOLE import on the first categorized product — even though the
+/// package carries exactly the category row that product needs. The CLI twin
+/// orders categories first, so this is the GUI lane's own ordering defect.
+#[tokio::test]
+async fn import_data_lands_categorized_products_into_a_store_without_categories() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let category = kasirmu_core::Category::new("cat-1", "Drinks", "#ff0000", "");
+    let mut product = kasirmu_core::Product::new(
+        "PRD-1",
+        "Coffee",
+        kasirmu_core::Money {
+            minor_units: 1_000,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    product.id = "id-PRD-1".to_owned();
+    product.category_id = Some("cat-1".to_owned());
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![serde_json::to_value(&category).expect("category serializes")],
+        products: vec![serde_json::to_value(&product).expect("product serializes")],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["categories".into(), "products".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-category");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a package that carries its categories must import into a fresh store");
+    assert_eq!(result.categories_imported, 1);
+    assert_eq!(result.products_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let (category_rows, product_category) = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM categories WHERE id = 'cat-1'),
+                    (SELECT category_id FROM products WHERE sku = 'PRD-1')",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .expect("read back the imported rows");
+    assert_eq!(category_rows, 1, "the package's category must be written");
+    assert_eq!(
+        product_category.as_deref(),
+        Some("cat-1"),
+        "the imported product must keep the category its package carried"
+    );
+}
+
+/// A products-only package must import into a fresh store instead of aborting
+/// on the foreign key.
+///
+/// `kasir export --types products` writes an independent arm, so a package can
+/// carry a product whose `category_id` is in neither the package nor the
+/// target. The import writes that product uncategorised (and logs it) rather
+/// than refusing the entire package — the categories the package DOES carry
+/// are already ordered ahead of the products arm by the test above.
+#[tokio::test]
+async fn import_data_lands_a_products_only_package_without_its_category() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut product = kasirmu_core::Product::new(
+        "PRD-2",
+        "Bagel",
+        kasirmu_core::Money {
+            minor_units: 2_500,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    product.id = "id-PRD-2".to_owned();
+    product.category_id = Some("cat-missing".to_owned());
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&product).expect("product serializes")],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["products".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-uncategorised");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a products-only package must import without its category");
+    assert_eq!(result.categories_imported, 0);
+    assert_eq!(result.products_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT category_id FROM products WHERE sku = 'PRD-2'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read back the imported product");
+    assert_eq!(
+        stored, None,
+        "a category absent from both the package and the store must be written as NULL"
+    );
+}

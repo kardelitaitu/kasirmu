@@ -1234,3 +1234,43 @@ fn kasirpkg_reimport_still_errors_on_a_unique_collision() {
     // removed on drop instead of by this trailing remove_file, which never ran
     // when an assert above failed.
 }
+
+/// A products-only package must import into a store that does not already
+/// carry the category its product points at.
+///
+/// `kasir export --types products` writes that arm on its own, and
+/// `products.category_id` is a foreign key, so the raw pass-through aborted
+/// the whole import with `FOREIGN KEY constraint failed`. The row is written
+/// uncategorised instead and the caller is told how many were.
+#[test]
+fn kasirpkg_imports_a_products_only_package_without_its_category() {
+    let conn = import_target_db();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![
+            serde_json::to_value(product_fixture(
+                "PRD-9",
+                "Orphan Bagel",
+                2_500,
+                Some("cat-missing"),
+            ))
+            .unwrap(),
+        ],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a products-only package must import without its category");
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT sku, category_id FROM products WHERE sku = 'PRD-9'",
+        ),
+        vec!["PRD-9".to_owned(), "<null>".to_owned()],
+        "a category absent from both the package and the store must be written as NULL"
+    );
+}

@@ -559,30 +559,11 @@ pub async fn import_data(
         }
     }
 
-    let mut products_imported = 0;
-    for val in payload.products {
-        if let Ok(product) = serde_json::from_value::<kasirmu_core::Product>(val) {
-            let sku_str = product.sku.to_string();
-            let exists = existing_skus.contains(&sku_str);
-            let cur_str = std::str::from_utf8(&product.price.currency.0)
-                .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))?;
-            if exists {
-                tx.execute(
-                    "UPDATE products SET name = ?1, price_minor = ?2, currency = ?3, category_id = ?4, barcode = ?5, updated_at = ?6 WHERE sku = ?7",
-                    rusqlite::params![product.name, product.price.minor_units, cur_str, product.category_id, product.barcode.as_ref().map(|b| b.as_str()), &now, &sku_str],
-                )?;
-            } else {
-                tx.execute(
-                    "INSERT INTO products (id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    rusqlite::params![product.id, &sku_str, product.name, product.price.minor_units, cur_str, product.category_id, product.barcode.as_ref().map(|b| b.as_str()), &now, &now],
-                )?;
-                existing_skus.insert(sku_str);
-            }
-            products_imported += 1;
-        }
-    }
-
+    // Categories are imported BEFORE products because `products.category_id`
+    // is a real foreign key and every connection opens with `foreign_keys = ON`
+    // (apps/desktop-tauri/src/state/db_open.rs:38): writing a categorized
+    // product first aborted the whole import on a fresh store even when the
+    // package carried the row it referenced.
     let mut existing_categories = std::collections::HashSet::new();
     {
         let mut stmt = tx
@@ -621,6 +602,46 @@ pub async fn import_data(
                 )?;
             }
             categories_imported += 1;
+        }
+    }
+
+    let mut products_imported = 0;
+    for val in payload.products {
+        if let Ok(product) = serde_json::from_value::<kasirmu_core::Product>(val) {
+            let sku_str = product.sku.to_string();
+            let exists = existing_skus.contains(&sku_str);
+            let cur_str = std::str::from_utf8(&product.price.currency.0)
+                .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))?;
+            // A package exported with only the products arm (or an older or
+            // hand-edited package) can reference a category it never carried.
+            // The foreign key would abort the WHOLE import; write the product
+            // uncategorised instead and say so in the log.
+            let category_id = match product.category_id {
+                Some(id) if existing_categories.contains(&id) => Some(id),
+                Some(id) => {
+                    tracing::warn!(
+                        sku = %sku_str,
+                        category = %id,
+                        "importing a product whose category is in neither the package nor the store"
+                    );
+                    None
+                }
+                None => None,
+            };
+            if exists {
+                tx.execute(
+                    "UPDATE products SET name = ?1, price_minor = ?2, currency = ?3, category_id = ?4, barcode = ?5, updated_at = ?6 WHERE sku = ?7",
+                    rusqlite::params![product.name, product.price.minor_units, cur_str, category_id, product.barcode.as_ref().map(|b| b.as_str()), &now, &sku_str],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO products (id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    rusqlite::params![product.id, &sku_str, product.name, product.price.minor_units, cur_str, category_id, product.barcode.as_ref().map(|b| b.as_str()), &now, &now],
+                )?;
+                existing_skus.insert(sku_str);
+            }
+            products_imported += 1;
         }
     }
 
