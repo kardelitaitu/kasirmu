@@ -2294,6 +2294,78 @@ location-scoped (or making the screen feed global expectations) is feature work:
 screen. This fix does not introduce that divergence — variance lines already had it — but it removes
 the case where a snapshot-matching line stayed dormant, so the follow-up is worth scheduling.
 
+## EFK-01 — a voided sale could be given a DJP e-Faktur number (`CLOSED 2026-12-10`, landed in `9b85a3d16`, added 2026-12-10 round 9)
+
+**Was:** `Store::stamp_faktur_pajak` (`crates/kasirmu-core/src/db/faktur_pajak.rs`) validated the
+13-digit NSFP and the kode transaksi, probed the sale with
+`SELECT EXISTS(SELECT 1 FROM sales WHERE id = ?1)`, collapsed a read error to `false` with
+`.unwrap_or(false)`, and then ran one unconditional
+`UPDATE sales SET faktur_pajak_nsfp = ?1, faktur_pajak_kode_transaksi = ?2, faktur_pajak_status = '00' WHERE id = ?3`.
+
+Its own doc comment says "Stamp a DJP-approved NSFP onto a completed sale" and the module doc
+places the NSFP after checkout settlement, but nothing read `sales.status`. The history screen
+offered the action on any sale detail — `{session && canCreatePengganti && (` at
+`ui/src/features/sales/SalesHistoryScreen.tsx:1992`, where `canCreatePengganti` is only
+`hasPermission('sales:process', isManager)` — and the screen's own filter includes
+`const STATUS_OPTIONS = ['All', 'Completed', 'Pending', 'Voided'] as const;` (`:44`), so a
+cashier could open a voided or an open-bill sale and stamp it. A DJP NSFP is a finite,
+state-issued series: the number then lives on a transaction that supplied nothing, and nothing
+in the app removes it — `create_faktur_pengganti` only increments the status code and keeps the
+NSFP. The same statement also reported an unreadable `sales` table as a missing sale, the
+COR-25R collapse-to-default shape.
+
+**Fix:** read the status instead of probing existence —
+`SELECT status FROM sales WHERE id = ?1` through `.optional()?`, so absence is `NotFound` and a
+read error propagates; refuse any status but `completed` with
+`CoreError::Validation { field: "faktur_pajak", … }` naming the status it saw; and carry
+`AND status = 'completed'` on the UPDATE, treating `changed != 1` as "the sale is no longer
+completed". The `AND` is the part that matters under a deferred transaction: the handler and
+the void path are separate transactions, so a sale can be voided between the read and the
+write. The doc comment now states "Only a settled sale may be stamped." and records that an
+already-stamped sale is deliberately not refused — re-stamping corrects an NSFP typo before
+upload, and a post-upload correction is the pengganti path. The UI gate became
+`detail.status === 'completed'` (the lowercase wire spelling; `SaleDetail.status` is a plain
+`string`), with a comment naming the core guard.
+
+**Proven by** `stamp_faktur_pajak_refuses_a_sale_that_never_settled` (loops `pending`,
+`active`, `voided`; requires the Validation message to name the status and asserts
+`get_faktur_pajak` still returns `None`) and
+`stamp_faktur_pajak_does_not_report_a_read_failure_as_a_missing_sale` (drops the `sales` table
+and asserts the error is not `NotFound`), both in
+`crates/kasirmu-core/src/db/faktur_pajak_tests.rs`; the UI case
+`offers no e-Faktur write on a sale that never settled` in
+`ui/src/__tests__/SalesHistoryScreen.test.tsx` renders a `voided` detail and asserts the
+"Input e-Faktur NSFP" button is absent. RED was proven first, twice: with the old body restored
+the core tests failed with "a pending sale must not take a DJP e-Faktur number"
+(`faktur_pajak_tests.rs:176`) and "an unreadable sales table must surface as itself, got
+NotFound { entity: \"sale\", id: \"sale-1\" }" (`:213`); without the screen gate the UI test
+failed with `expected <button …> to be null` and `Received: … >Input e-Faktur NSFP</button>`
+(`SalesHistoryScreen.test.tsx:947`). The test fixture also had to change, and that is part of
+the evidence: it declared `status TEXT NOT NULL DEFAULT 'Completed'`, a spelling production
+cannot store (the `sales` CHECK at `crates/kasirmu-core/migrations/20260813_init.sql:604-605`
+allows `active|pending|completed|voided|refunded`, and `SaleStatus::as_stored_str` is
+lowercase), so the new status read would have compared against a fixture value that never
+occurs.
+
+**Re-derive, verbatim:**
+
+```bash
+grep -n "SaleStatus::Completed.as_stored_str\|cannot stamp e-Faktur" crates/kasirmu-core/src/db/faktur_pajak.rs
+grep -n "detail.status === 'completed'" ui/src/features/sales/SalesHistoryScreen.tsx
+cargo test -p kasirmu-core --lib -- db::faktur_pajak::
+cd ui && npm run test -- src/__tests__/SalesHistoryScreen.test.tsx -t 'offers no e-Faktur write'
+```
+
+**Follow-up:** the store still has no NSFP uniqueness — `sales.faktur_pajak_nsfp` is a bare
+`ADD COLUMN` (`crates/kasirmu-core/migrations/20261006_receipt_hierarchy_code.sql:71`) with no
+`UNIQUE` index, so two sales can carry the same state-issued number; closing that needs a
+migration plus the PG regeneration, and an audit of the series for existing duplicates. A
+repeat stamp still overwrites an existing NSFP and resets `faktur_pajak_status` to `'00'`,
+erasing the pengganti ladder; it is unreachable from the screen (the button becomes "Create
+Faktur Pengganti") and now documented as the deliberate pre-upload correction path, but the
+core does not enforce it. The modal still resolves a refusal through `l10nErrorMessage` +
+`sales-history-stamp-error` and does not name the sale's status.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

@@ -1774,3 +1774,38 @@ Completion still calls `bridge_legacy_inventory_into_stock_summary_in_tx` first,
 `validate_non_negative("previous_qty")` guard remains unreachable: `stock_summary.qty` carries
 non-negative triggers (`crates/kasirmu-core/migrations/20261012_stock_summary_qty_nonnegative.sql:61-75`),
 so the aggregate cannot go negative.
+
+## 2026-12-10 — A voided sale could take a DJP e-Faktur number
+
+**Problem:** `stamp_faktur_pajak` decided a sale existed by `SELECT EXISTS(SELECT 1 FROM sales
+WHERE id = ?1)` and never read its status, although its own doc promised "a completed sale" and
+the module doc places the NSFP after settlement. The history screen offered the stamp on every
+sale detail and its filter lists Pending and Voided, so a cashier could attach a DJP-issued
+13-digit NSFP — a finite state series — to a voided or an unsettled sale, and nothing in the app
+can take it back: pengganti only increments the status code. The same `.unwrap_or(false)` turned
+an unreadable `sales` table into `NotFound`, the COR-25R shape.
+
+**Solution:** read `SELECT status …` with `.optional()?` (not-found stays not-found, read errors
+propagate), refuse anything but `completed` with a `Validation` naming the status, and guard the
+UPDATE with `AND status = 'completed'` + `changed != 1`, which covers a void landing between the
+read and the write. Stamp both the core and the screen, which now renders both e-Faktur write
+actions only for `detail.status === 'completed'`. The doc comment gained the deliberate
+pre-upload re-stamp carve-out; the test fixture's `DEFAULT 'Completed'` was corrected to
+`'completed'` with production's status CHECK, because the old default was a value the app cannot
+store.
+
+**Commits:** `9b85a3d16` — `fix(compliance): refuse e-Faktur stamping on a sale that never settled`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib` → 3721 passed, 0 failed, 0 ignored (110.62s);
+`cargo test -p kasirmu-core --lib -- db::faktur_pajak::` → 13 passed;
+`npm run test -- src/__tests__/SalesHistoryScreen.test.tsx` → 56 passed; `npm run typecheck` and
+`npx eslint` clean; `rustfmt --check --edition 2024` clean. RED proven first in all three layers
+(status guard, read-error propagation, screen gate); clippy and the workspace suite are pre-push
+only and were not run.
+
+**Remaining risks / follow-ups:** `sales.faktur_pajak_nsfp` still has no `UNIQUE` index, so a
+second sale can be stamped with the same NSFP — a migration plus an audit of existing duplicates,
+recorded in the register entry. A re-stamp still overwrites the number and resets the pengganti
+status; the screen cannot reach it and the behaviour is now documented as the pre-upload typo
+correction path, but the core accepts it from any caller. The screen's failure toast does not name
+the status that refused the stamp.
