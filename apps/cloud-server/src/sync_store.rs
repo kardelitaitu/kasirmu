@@ -87,6 +87,67 @@ const MULTIROW_CHUNK: usize = 500;
 /// a page of distinct entities costs ONE read and ONE write.
 pub(crate) const DETECTION_CHUNK: usize = 500;
 
+/// SQLSTATE classes that say "the store could not complete the statement".
+///
+/// Every class here is a property of the SERVER, never of the row that was
+/// being written: the connection went away (`08`), the transaction is already
+/// aborted (`25`), a serialization failure or deadlock rolled us back (`40`),
+/// the store ran out of a resource such as disk or connections (`53`), an
+/// operator or statement timeout intervened (`57`), the filesystem failed
+/// (`58`), or PostgreSQL hit an internal error (`XX`). A row that was never
+/// examined cannot have been refused.
+///
+/// Deliberately ABSENT: class `23` (integrity constraint violation) and `P0`
+/// (`RAISE EXCEPTION` from a trigger), which are the two shapes that are a
+/// verdict on the row itself. See [`pg_error_is_store_failure`] for why the
+/// difference decides whether a queued sale can ever be pushed again.
+const PG_STORE_FAILURE_CLASSES: [&str; 7] = ["08", "25", "40", "53", "57", "58", "XX"];
+
+/// Whether a Postgres error is a failure OF THE STORE rather than a verdict on
+/// the row being inserted.
+///
+/// The distinction is load-bearing, not cosmetic. `push_batch` reports a row
+/// verdict as `PushOutcome::Rejected`, and the terminal treats a non-duplicate
+/// rejection as **terminal**: `apply_sync_outcomes` routes it to
+/// `mark_offline_failed`, which writes `status = 'failed'`, and nothing in this
+/// repo ever writes `status = 'pending'` again — while `list_pending_offline`
+/// selects `status = 'pending'` only. A statement timeout during one push page
+/// would therefore strand every sale in that page, permanently and silently.
+///
+/// Reporting a store failure as `Err` instead makes the handler answer 500,
+/// which every push caller already maps to "the batch was never delivered, so
+/// the items stay pending and the next cycle retries them" (see
+/// `kasirmu_core::sync_client::undelivered_batch`). That is the honest answer:
+/// the server never examined the row.
+fn pg_error_is_store_failure(e: &tokio_postgres::Error) -> bool {
+    // No `DbError` at all means the statement never reached the server (the
+    // connection dropped mid-flight) — a store failure by the same reasoning.
+    let Some(db) = e.as_db_error() else {
+        return true;
+    };
+    let code = db.code().code();
+    PG_STORE_FAILURE_CLASSES
+        .iter()
+        .any(|class| code.starts_with(*class))
+}
+
+/// Whether a SQLite error is a verdict on the ROW rather than a failure OF THE
+/// STORE.
+///
+/// Only a constraint violation says "this row is unacceptable". Every other
+/// SQLite error that can reach the push loop — `SQLITE_BUSY`, `SQLITE_LOCKED`,
+/// `SQLITE_READONLY`, `SQLITE_FULL`, `SQLITE_IOERR`, `SQLITE_NOMEM` — says the
+/// store could not take a write at all, which is not something any row did.
+/// See [`pg_error_is_store_failure`] for why that difference decides whether a
+/// queued sale can ever be pushed again.
+fn sqlite_error_is_row_verdict(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(err, _)
+            if err.code == rusqlite::ErrorCode::ConstraintViolation
+    )
+}
+
 /// Open a Postgres connection scoped to `tenant_id` for RLS enforcement.
 ///
 /// Every Postgres branch below opens a transaction and sets the
@@ -128,9 +189,10 @@ impl SyncStore {
     /// Persist one offline queue item for the authenticated tenant.
     ///
     /// Returns the per-item outcome: `Accepted`, or `Rejected` for a
-    /// duplicate id / database error. Only backend-connection failures
-    /// (Postgres pool exhaustion) surface as `Err`, which the handler maps
-    /// to a 500.
+    /// duplicate id or a row this store examined and refused. A store failure
+    /// that examined no row (busy, locked, read-only, statement timeout, dropped
+    /// connection) surfaces as `Err`, which the handler maps to a 500 so
+    /// the client keeps the items pending — see [`SyncStore::push_batch`].
     ///
     /// This is a single-item convenience over [`SyncStore::push_batch`];
     /// the HTTP handler always uses the batched form.
@@ -176,8 +238,20 @@ impl SyncStore {
     ///   COMMIT would fail — silently losing the valid items.
     /// - SQLite keeps the `UNIQUE` substring check per item in the fallback.
     ///
-    /// Only backend-connection failures (pool exhaustion, COMMIT failure)
-    /// surface as `Err`, which the handler maps to a 500.
+    /// Only failures that are NOT a verdict on any row surface as `Err` —
+    /// pool exhaustion, a COMMIT failure, or a statement the store could not
+    /// complete at all (busy / locked / read-only / full / I/O / statement
+    /// timeout / serialization failure / dropped connection), which the handler
+    /// maps to a 500.
+    ///
+    /// **Why the two must not be confused.** A `Rejected` that is not the
+    /// duplicate prefix is TERMINAL on the terminal: `apply_sync_outcomes` routes
+    /// it to `mark_offline_failed`, and nothing in this repo ever writes
+    /// `status = 'pending'` again, so the queued sale never reaches the cloud.
+    /// Reporting a statement timeout as a per-item rejection would therefore
+    /// strand every sale in that page, silently and permanently. The predicates
+    /// that separate the two are `sqlite_error_is_row_verdict` and
+    /// `pg_error_is_store_failure`.
     pub async fn push_batch(
         &self,
         items: &[OfflineQueueItem],
@@ -243,9 +317,18 @@ impl SyncStore {
                                 item.id
                             ),
                         },
-                        Err(e) => PushOutcome::Rejected {
+                        // Remaining row verdict: a row this store examined and
+                        // refused (a future CHECK / NOT NULL / trigger — the
+                        // duplicate case is already handled above).
+                        Err(e) if sqlite_error_is_row_verdict(&e) => PushOutcome::Rejected {
                             reason: format!("database error: {e}"),
                         },
+                        // The store itself failed (busy / locked / read-only /
+                        // full / I/O). No row was examined, so no item earned a
+                        // verdict: abort the page so the handler answers 500 and
+                        // the client keeps every row pending for the next retry
+                        // cycle. See `sqlite_error_is_row_verdict`.
+                        Err(e) => return Err(format!("offline_queue insert aborted: {e}")),
                     };
                     results.push(outcome);
                 }
@@ -337,6 +420,14 @@ impl SyncStore {
                                 .as_db_error()
                                 .map(|d| d.message().to_owned())
                                 .unwrap_or_else(|| e.to_string());
+                            // A store failure (serialization, statement timeout,
+                            // dropped connection, disk full) is not a verdict on
+                            // THIS row: abort the page so the handler answers 500
+                            // and the client keeps every item pending. See
+                            // `pg_error_is_store_failure`.
+                            if pg_error_is_store_failure(&e) {
+                                return Err(format!("offline_queue insert aborted: {reason}"));
+                            }
                             PushOutcome::Rejected {
                                 reason: format!("database error: {reason}"),
                             }

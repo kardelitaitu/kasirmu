@@ -2773,3 +2773,97 @@ fn conflicts_postgres_arm_sets_the_tenant_guc_once_per_transaction() {
         );
     }
 }
+/// A store that cannot take a write must ABORT THE PAGE, never answer with a
+/// per-item rejection.
+///
+/// The distinction is the difference between a retry and a lost sale. A
+/// `Rejected` outcome that is not the duplicate prefix is terminal on the
+/// terminal: `apply_sync_outcomes` routes it to `mark_offline_failed`, nothing
+/// in this repo ever writes `status = 'pending'` again, and `list_pending_offline`
+/// selects only pending rows. So reporting `SQLITE_READONLY` / `SQLITE_BUSY` /
+/// `SQLITE_FULL` as a verdict on the row strands every sale in the page while
+/// the cloud never stored it. `Err` makes the handler answer 500, and every
+/// push caller already maps that to "undelivered, retry" via `undelivered_batch`.
+#[tokio::test]
+async fn sqlite_push_batch_aborts_the_page_when_the_store_cannot_write() {
+    let conn = fresh_db();
+    // `query_only` is the portable way to make every write fail the way a
+    // read-only or full store does, without needing a real disk condition.
+    conn.lock()
+        .await
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
+    let store = SyncStore::sqlite(conn.clone());
+
+    let err = store
+        .push_batch(
+            &[sample_item("store-down-a"), sample_item("store-down-b")],
+            "tenant-store-down",
+        )
+        .await
+        .err()
+        .expect("a store that cannot write must not produce per-item verdicts");
+    let lower = err.to_lowercase();
+    assert!(
+        lower.contains("readonly") || lower.contains("read-only"),
+        "the error must name the store failure so an operator can triage it, got: {err}"
+    );
+
+    // And the page rolled back: nothing was half-written.
+    conn.lock()
+        .await
+        .execute_batch("PRAGMA query_only = OFF")
+        .unwrap();
+    assert_eq!(
+        store.pending_count("tenant-store-down").await,
+        0,
+        "an aborted page must not leave inserts behind"
+    );
+}
+
+/// Only a constraint violation is a verdict on the row; every other SQLite
+/// failure says something about the store.
+///
+/// This is the guard on the predicate itself, because the behavioural test
+/// above can only exercise one error code (whatever the filesystem gives us).
+/// A future edit that widened `sqlite_error_is_row_verdict` to "any
+/// SqliteFailure" would still pass that test while reintroducing the bug for
+/// `SQLITE_BUSY` — the single most likely failure on a busy shop terminal.
+#[test]
+fn sqlite_only_a_constraint_violation_is_a_row_verdict() {
+    fn sqlite_failure(code: rusqlite::ErrorCode, extended_code: i32) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code,
+                extended_code,
+            },
+            None,
+        )
+    }
+
+    let unique = sqlite_failure(rusqlite::ErrorCode::ConstraintViolation, 1555);
+    assert!(
+        sqlite_error_is_row_verdict(&unique),
+        "a UNIQUE / CHECK / NOT NULL violation is the one shape the row caused"
+    );
+
+    for (code, extended) in [
+        (rusqlite::ErrorCode::DatabaseBusy, 5),
+        (rusqlite::ErrorCode::DatabaseLocked, 6),
+        (rusqlite::ErrorCode::ReadOnly, 8),
+        (rusqlite::ErrorCode::DiskFull, 13),
+        (rusqlite::ErrorCode::SystemIoFailure, 10),
+        (rusqlite::ErrorCode::OutOfMemory, 7),
+    ] {
+        let e = sqlite_failure(code, extended);
+        assert!(
+            !sqlite_error_is_row_verdict(&e),
+            "{code:?} says the store could not write, not that this row is bad: {e}"
+        );
+    }
+
+    assert!(
+        !sqlite_error_is_row_verdict(&rusqlite::Error::InvalidQuery),
+        "a non-SQLite error is never a row verdict"
+    );
+}
