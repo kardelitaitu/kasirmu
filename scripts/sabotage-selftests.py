@@ -1015,17 +1015,20 @@ CENSUS_UNFLAGGED = (
     # check.sh:295 + dev-ci.yml:1038; it is itself in RUNNER_FILES.
     ("scripts/check-auditor-selftests.sh",
      (("check-auditor-selftests.sh", (".github/workflows/dev-ci.yml", "scripts/check.sh")),)),
-    # check-docs-budget.py joins 2026-12-08: it matches the check- prefix (so
-    # the convention sweep catches it by name) but carries NO --self-test -- the
-    # partner names it explicitly as one of its three no-flag checkers, and
-    # scripts/check-register-hygiene.py quotes it in prose only. Its sweeps run
-    # from the docs-budget campaign's schedule, not a per-commit runner, so the
-    # declared wiring is none -- held to that by the case below.
-    ("scripts/check-docs-budget.py", ()),
-    # The fourth entry here was scripts/verify-website-assets.py, the known
-    # unclosable "checkers without self-tests" gap (round-80 accounting).
-    # Retired 2026-11-07: the gate grew a graded --self-test and joined the
-    # census by convention; nothing flag-less and runner-wired remains.
+    # check-docs-budget.py LEFT this list 2026-12-09: commit 75bbaf819 gave
+    # the docs-budget checker a graded --self-test and a check.sh step, so it
+    # is a flagged carrier now, and keeping this account made the "every
+    # unflagged account stays flag-less" case red (a FAIL measured at step 160
+    # of scripts/check.sh the same day). An account that outlives its fact is
+    # the defect this registry exists to catch, so the entry is removed and
+    # the reason is recorded in its place. The wiring it now carries is
+    # dev-ci.yml:1721 plus check.sh:144-145, and both name its --self-test.
+    # Below these three sit two retired accounts that are the listed reason
+    # nothing flag-less and runner-wired remains: verify-website-assets.py was
+    # the known unclosable "checkers without self-tests" gap and joined the
+    # census 2026-11-07 once it grew a graded --self-test; check-docs-budget.py
+    # followed the same path out on 2026-12-09 (commit 75bbaf819), which is why
+    # it is not listed above.
 )
 
 
