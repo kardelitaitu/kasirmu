@@ -49,7 +49,7 @@
  */
 
 import { execSync, spawn } from 'child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { generateKeyPairSync } from 'crypto';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname, resolve } from 'path';
@@ -404,6 +404,18 @@ const LOCAL_BUILD_CONTEXTS = [
   },
 ];
 
+/**
+ * Effective build time of an image: the newer of Docker's `.Created` and the
+ * stamp this runner wrote after its last successful build.
+ *
+ * Both inputs may be null (no image, no stamp); 0 means "never built", which
+ * makes every source newer than the image — the stale verdict the guard wants.
+ * Kept exported and pure so the cache-hit rule is testable without Docker.
+ */
+export function effectiveBuildMs(dockerCreatedMs, stampedMs) {
+  return Math.max(dockerCreatedMs ?? 0, stampedMs ?? 0);
+}
+
 /** Creation time of a local image in ms, or null when the image is absent. */
 function imageCreatedMs(image) {
   try {
@@ -446,6 +458,46 @@ function hasUncommittedChanges(paths) {
 const iso = ms => new Date(ms).toISOString().slice(0, 19) + 'Z';
 
 /**
+ * Local, never-committed record of when THIS runner last built each image.
+ *
+ * Why it is needed: the image's own `.Created` is not a usable build clock.
+ * BuildKit reuses the cached image config when every layer is a cache hit, so a
+ * rebuild that produced no new layers exports a config whose `created` is
+ * INHERITED from the previous build — measured 2026-12-10: a fully-cached
+ * `docker compose build e2e-license-server` (exit 0, every layer CACHED) left
+ * `.Created` at 2026-12-08T08:49:46Z, so `--build` did not advance the clock the
+ * guard below reads, and the next run refused the very images it had just
+ * rebuilt. A cached build still proves the answer: its bytes ARE the current
+ * sources, because a cache hit is keyed on them.
+ *
+ * The stamp is a floor, never an override: the effective build time is
+ * max(docker `.Created`, stamp). A stamp ahead of the image means this runner
+ * rebuilt it; a stamp behind an externally-built image is ignored.
+ */
+const BUILD_STAMPS_PATH = resolve(ROOT, '.e2e-image-stamps.json');
+
+function readBuildStamps() {
+  try {
+    const parsed = JSON.parse(readFileSync(BUILD_STAMPS_PATH, 'utf8'));
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordBuildStamp(image) {
+  const stamps = readBuildStamps();
+  stamps[image] = Date.now();
+  try {
+    writeFileSync(BUILD_STAMPS_PATH, `${JSON.stringify(stamps, null, 2)}\n`);
+  } catch (err) {
+    // Advisory only: losing a stamp re-arms the stale verdict, it never
+    // produces a false-fresh one, so a read-only checkout still runs E2E.
+    log('Docker', `Could not record the build stamp for ${image}: ${err.message}`);
+  }
+}
+
+/**
  * Classify the locally-built services into `missing` (no image at all) and
  * `stale` (an image that predates its own sources).
  *
@@ -466,7 +518,10 @@ function classifyImages() {
   const missing = [];
   const stale = [];
   for (const ctx of LOCAL_BUILD_CONTEXTS) {
-    const created = imageCreatedMs(ctx.image);
+    // Effective build time: the newer of Docker's own `.Created` and the
+    // local stamp this runner wrote after its last successful build.
+    const created = effectiveBuildMs(imageCreatedMs(ctx.image),
+      readBuildStamps()[ctx.image]);
     if (created === null) {
       missing.push({ ...ctx, reason: 'image has not been built yet' });
       continue;
@@ -493,12 +548,16 @@ function classifyImages() {
 
 /** Build the named compose services from the E2E compose file. */
 function buildServices(services) {
-  for (const { service, reason } of services) {
+  for (const { service, image, reason } of services) {
     log('Docker', `Building ${service} — ${reason}`);
     execSync(
       `docker compose --project-directory "${ROOT}" -f "${ROOT}/ops/docker/docker-compose.e2e.yml" build ${service}`,
       { stdio: 'inherit', timeout: 2_400_000 },
     );
+    // A fully-cached build leaves `.Created` where it was, so stamp it here
+    // or the guard refuses these very images on the next run.
+    recordBuildStamp(image);
+    log('Docker', `Built ${image} (effective build time ${iso(Math.max(imageCreatedMs(image) ?? 0, readBuildStamps()[image] ?? 0))}).`);
   }
 }
 

@@ -18,6 +18,11 @@
 /website/.astro/
 .wrangler/
 lighthouse*
+# Local record of when scripts/run-e2e.mjs last built each E2E Docker image.
+# BuildKit inherits the cached image config on an all-cache-hit build, so
+# `.Created` does not advance and the freshness guard would refuse images the
+# runner had just rebuilt. Machine-local state; never meaningful in a clone.
+.e2e-image-stamps.json
 # Ad-hoc watch-mode Vitest log written at the repo root by agents running the
 # UI suite. No repo tooling produces or reads it, it reappears on every watch
 # run, and it reached 1.3 MB in one sitting — close enough to a broad `git add`

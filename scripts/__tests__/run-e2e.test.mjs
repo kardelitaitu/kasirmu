@@ -16,7 +16,7 @@ import { resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { platform } from 'os';
-import { dockerPlan, pickPublishedPort } from '../run-e2e.mjs';
+import { dockerPlan, pickPublishedPort, effectiveBuildMs } from '../run-e2e.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = resolve(__dirname, '..');
@@ -328,5 +328,38 @@ describe('pickPublishedPort() — a busy DEFAULT moves, a busy ORDER does not', 
   it('returns the requested port when the whole window is taken, so the refusal speaks', async () => {
     const all = Array.from({ length: 51 }, (_, i) => 8080 + i);
     assert.strictEqual(await pickPublishedPort(8080, false, busy(all)), 8080);
+  });
+});
+
+/* ── E2E image freshness: the cache-hit stamp rule ────────────────────
+ *
+ * Regression: BuildKit reuses the cached image config on an all-cache-hit
+ * build, so `.Created` keeps the PREVIOUS build's timestamp (measured
+ * 2026-12-10: a fully-cached `docker compose build e2e-license-server` left it
+ * at 2026-12-08T08:49:46Z). Without a stamp, `--build` therefore did not clear
+ * the stale verdict and the next run refused the images it had just rebuilt.
+ */
+describe('effectiveBuildMs', () => {
+  it('prefers the newer Docker timestamp when no stamp exists', () => {
+    assert.strictEqual(effectiveBuildMs(1_000, null), 1_000);
+    assert.strictEqual(effectiveBuildMs(null, null), 0);
+  });
+
+  it('lets a runner stamp win over an inherited cached `.Created`', () => {
+    const cachedCreated = Date.parse('2026-12-08T08:49:46Z');
+    const stamp = Date.parse('2026-12-10T11:27:57Z');
+    assert.ok(stamp > cachedCreated, 'the stamp must be the newer build');
+    assert.strictEqual(effectiveBuildMs(cachedCreated, stamp), stamp);
+  });
+
+  it('ignores a stamp older than the image (an external rebuild wins)', () => {
+    const imageCreated = Date.parse('2026-12-10T00:00:00Z');
+    const staleStamp = Date.parse('2026-12-09T00:00:00Z');
+    assert.strictEqual(effectiveBuildMs(imageCreated, staleStamp), imageCreated);
+  });
+
+  it('treats a never-built image as older than every source', () => {
+    const anySource = Date.parse('2026-01-01T00:00:00Z');
+    assert.ok(effectiveBuildMs(null, null) < anySource);
   });
 });
