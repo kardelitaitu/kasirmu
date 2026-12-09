@@ -189,8 +189,18 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 		// ── Mark approval code as redeemed ──────────────────────
 		codeRec.Set("status", "redeemed")
 		if saveErr := app.Save(codeRec); saveErr != nil {
-			log.Printf("enterprise-trial: warning: failed to mark code as redeemed: %v", saveErr)
-			// Non-fatal — the key was already minted
+			log.Printf("enterprise-trial: failed to mark code as redeemed: %v", saveErr)
+			// LIC-03: fail closed. The code is still "unused", so leaving the
+			// minted key behind would let every replay of this request mint
+			// another 30-day Enterprise key. Remove the key we just minted and
+			// answer 500 so the client retries a redemption that can mint once.
+			if delErr := app.Delete(keyRec); delErr != nil {
+				log.Printf("enterprise-trial: could not roll back minted key %s: %v",
+					maskLicenseKey(licenseKey), delErr)
+			}
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to record the redemption, please retry",
+			})
 		}
 
 		log.Printf("enterprise-trial: code %s accepted, minted key %s for %s (30-day Enterprise trial)",
