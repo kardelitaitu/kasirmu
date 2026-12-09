@@ -1,6 +1,9 @@
 # Bug hunting — the standing procedure
 
-**Status:** OPEN — the procedure is written and unproven; no round has run under it.
+**Status:** OPEN — the procedure has now run one complete §3 cycle end-to-end (preflight →
+charter → harvest → triage → Red → Green → verify → prove the detector → record → close) and
+produced SYNC-12 in area 1 of the round-1 sweep. §11 is NOT earned: a full sweep round is ten
+areas, and nine are untouched.
 **Date:** 2026-12-09 · **Branch:** `0.0.42` · **Owner lane:** whoever runs a round.
 **Companion:** `.agents/skills/bug-hunt/SKILL.md` is the agent-facing short form. This
 file is the normative one.
@@ -154,8 +157,25 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 
 | Round | Charter | Outcome |
 |---|---|---|
-| 1 | Full-repo sweep by area — repointed 2026-12-10 from sync + offline queue | not yet run |
+| 1 | Full-repo sweep by area — repointed 2026-12-10 from sync + offline queue | IN PROGRESS — area 1 (sync + offline queue) harvested and triaged: **1 finding, SYNC-12** (a superseded session's sync plan row, P1), Red-proved, fixed in `a839a24b9`, closed in the register. Areas 2-10 not started. |
 | 2 (queued) | Money / settlement — charter below, unchanged | not yet run |
+
+### Round 1 progress (2026-12-10)
+
+| Area | Harvest | Triage | Result |
+|---|---|---|---|
+| 1 — sync + offline queue | done (register SYNc rows, journal SYNC-11 entry, area-1 charter's hunt invariants) | done | SYNC-12 confirmed + fixed + closed (`a839a24b9`); ARCH-01 re-tested and re-confirmed OPEN (the ADR-69 §6 work is post-freeze, not a round's fix); the area-1 charter's other invariants probed as clean |
+| 2-10 | not started | — | — |
+
+**Near-misses recorded from area 1 (each with its reason), so they are not re-hunted:**
+- The tablet shell's own copy of the sync-plan read was not swept — it lives outside
+  `ui/src/features/offline/` and was not in this pass's paths. Recorded in the journal as a
+  follow-up, not as clean.
+- ARCH-01 is OPEN and was NOT closed by this pass: the cloud drain is decided (ADR-69) but
+  §6 of the ADR is post-freeze work, which a bug-hunt round must not pre-empt.
+- Within a single session, the two plan reads can still land out of order; harmless while the
+  server changes a plan only through billing, and deliberately out of scope for the smallest
+  fix. Recorded in the journal's **Remaining risks / follow-ups:** block.
 
 ### Round 1 charter — full-repo sweep by area (repointed 2026-12-10, not yet run)
 
