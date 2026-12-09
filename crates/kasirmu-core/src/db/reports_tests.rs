@@ -1760,6 +1760,82 @@ fn voided_items_ranks_products_by_qty() {
     assert_eq!(rows[0].qty, 3);
     assert_eq!(rows[1].name, "Beta");
 }
+#[test]
+fn voided_items_keeps_snapshot_name_after_rename() {
+    // REP-05 residue: like top_products and category_breakdown, this reader
+    // must prefer the sale-line snapshot over the mutable products row.
+    // Before the fix it joined products only, so renaming a product
+    // retroactively relabelled every past void report.
+    let conn = fresh();
+    let s = store(&conn);
+    let money = Money {
+        minor_units: 100,
+        currency: usd(),
+    };
+    s.create_product("VN-1", "Caffe Latte", money, None, None, 100, None)
+        .unwrap();
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("VN-1"), 2, price(100)))
+        .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    sale.created_at = now.clone();
+    sale.updated_at = now;
+    s.create_sale(&sale).unwrap();
+    s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
+    s.update_sale_status(&sale.id, SaleStatus::Voided).unwrap();
+    conn.execute(
+        "UPDATE products SET name = 'Caffe Mocha' WHERE sku = 'VN-1'",
+        [],
+    )
+    .unwrap();
+
+    let rows = s.voided_items("2000-01-01", "2099-12-31", 5).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].name, "Caffe Latte",
+        "the void report must keep the name the product had at sale time"
+    );
+    assert_eq!(rows[0].qty, 2);
+}
+
+#[test]
+fn voided_items_splits_rows_when_sku_is_reused() {
+    // A deleted product whose sku is handed to a new product must not have
+    // its old voids relabelled as the new product. top_products already
+    // splits these eras; the void report must too.
+    let conn = fresh();
+    let s = store(&conn);
+    let money = Money {
+        minor_units: 100,
+        currency: usd(),
+    };
+    let void_sale = |sku: &str, name: &str, qty: i64, unit: i64| {
+        s.create_product(sku, name, money, None, None, 100, None)
+            .unwrap();
+        let mut cart = Cart::new(usd());
+        cart.add_line(CartLine::new(Sku::new(sku), qty, price(unit)))
+            .unwrap();
+        let mut sale = Sale::from_cart(&cart).unwrap();
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        sale.created_at = now.clone();
+        sale.updated_at = now;
+        s.create_sale(&sale).unwrap();
+        s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
+        s.update_sale_status(&sale.id, SaleStatus::Voided).unwrap();
+    };
+    void_sale("REUSE-V", "Old Widget", 1, 400);
+    conn.execute("DELETE FROM products WHERE sku = 'REUSE-V'", [])
+        .unwrap();
+    void_sale("REUSE-V", "New Widget", 3, 600);
+
+    let rows = s.voided_items("2000-01-01", "2099-12-31", 5).unwrap();
+    assert_eq!(rows.len(), 2, "each sale era keeps its own snapshot label");
+    let old = rows.iter().find(|r| r.name == "Old Widget").unwrap();
+    let new = rows.iter().find(|r| r.name == "New Widget").unwrap();
+    assert_eq!(old.qty, 1);
+    assert_eq!(new.qty, 3);
+}
 
 // ── Average basket size ────────────────────────────────────────
 

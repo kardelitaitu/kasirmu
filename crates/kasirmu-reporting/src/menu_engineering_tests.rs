@@ -388,6 +388,74 @@ fn menu_engineering_zero_unit_price_product() {
     assert_eq!(result.rows[0].total_margin_minor, 0);
 }
 
+#[test]
+fn menu_engineering_keeps_snapshot_name_after_rename() {
+    // REP-05 residue: the matrix must label each row with the name the
+    // product had when it sold, not whatever products.name says now.
+    let conn = fresh();
+    seed_product(&conn, "RN-E", 500, 200);
+    conn.execute(
+        "UPDATE products SET name = 'Caffe Latte' WHERE sku = 'RN-E'",
+        [],
+    )
+    .unwrap();
+    complete_sale(&conn, "RN-E", 2, 500);
+    conn.execute(
+        "UPDATE products SET name = 'Caffe Mocha' WHERE sku = 'RN-E'",
+        [],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(
+        result.rows[0].name, "Caffe Latte",
+        "the menu matrix must keep the name the product had at sale time"
+    );
+}
+
+#[test]
+fn menu_engineering_splits_rows_when_sku_is_reused() {
+    // Two products that shared a sku must keep two rows, one per sale era.
+    // Before the fix the merge key was the sku, so the eras fused into a
+    // single row carrying whichever name the join happened to return.
+    let conn = fresh();
+    seed_product(&conn, "REUSE-E", 400, 100);
+    conn.execute(
+        "UPDATE products SET name = 'Old Widget' WHERE sku = 'REUSE-E'",
+        [],
+    )
+    .unwrap();
+    complete_sale(&conn, "REUSE-E", 1, 400);
+    conn.execute("DELETE FROM products WHERE sku = 'REUSE-E'", [])
+        .unwrap();
+    seed_product(&conn, "REUSE-E", 600, 100);
+    conn.execute(
+        "UPDATE products SET name = 'New Widget' WHERE sku = 'REUSE-E'",
+        [],
+    )
+    .unwrap();
+    complete_sale(&conn, "REUSE-E", 1, 600);
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(
+        result.rows.len(),
+        2,
+        "each sale era keeps its own snapshot row"
+    );
+    let old = result
+        .rows
+        .iter()
+        .find(|r| r.name == "Old Widget")
+        .expect("the deleted product era must keep its own label");
+    assert_eq!(old.total_revenue_minor, 400);
+    let new = result
+        .rows
+        .iter()
+        .find(|r| r.name == "New Widget")
+        .expect("the reused sku era must carry the new label");
+    assert_eq!(new.total_revenue_minor, 600);
+}
 /// `median_of` correctly handles negative values. Pins the
 /// algorithm contract for loss-leader menu engineering: medians
 /// can be negative when many products lose money.

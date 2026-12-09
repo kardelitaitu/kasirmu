@@ -30,7 +30,9 @@ R-1 RESOLVED 2026-10-04 by documentation, the audit's second option:
 //! product's cost later never restates historical margins. The query prefers
 //! the per-line snapshot and falls back to the product's current cost (and 0)
 //! for legacy rows and lines whose product is missing/deleted. The display
-//! name likewise falls back to the SKU when the product is unknown.
+//! name follows the same rule (REP-05): the `sale_lines.product_name`
+//! snapshot first, then the current product name, then the SKU — so a rename
+//! never rewrites a past margin report.
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -86,7 +88,7 @@ pub fn query_sale_lines_with_margin(
 ) -> Result<Vec<SaleLineMargin>, CoreError> {
     let mut stmt = conn.prepare(
         "SELECT sl.id, sl.sku,
-                COALESCE(p.name, sl.sku) AS name,
+                COALESCE(sl.product_name, p.name, sl.sku) AS name,
                 sl.qty,
                 sl.unit_minor,
                 sl.line_minor,

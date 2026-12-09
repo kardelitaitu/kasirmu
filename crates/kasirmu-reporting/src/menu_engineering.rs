@@ -26,7 +26,8 @@ R-1 RESOLVED 2026-10-04 by documentation, the audit's second option:
 //! This module provides SQL-backed aggregation queries that calculate:
 //!
 //! - **Total volume** — `SUM(sl.qty)` per product over a date range
-//! - **Contribution margin** — `SUM((sl.unit_minor - p.cost_minor) * sl.qty)`
+//! - **Contribution margin** —
+//!   `SUM((sl.unit_minor - COALESCE(sl.cost_minor, p.cost_minor, 0)) * sl.qty)`
 //!   per product over a date range
 //!
 //! The menu engineering matrix classifies each product into one of four
@@ -193,9 +194,15 @@ impl MenuEngineeringResult {
 /// earlier version of that test kept its own literal and stayed green when the
 /// production predicate was reverted to the non-sargable form.
 ///
+/// REP-05 residue: identity and label come from the sale-line snapshots
+/// (`product_id`, `product_name`) with the mutable `products` row as the
+/// legacy fallback, and both are GROUP BY keys. Reading `p.id`/`p.name`
+/// alone relabelled past sales after a rename and fused two products that
+/// shared a sku into one row labelled with whichever product still existed.
+///
 /// // REP-A, C22 and O-M54 comments live at the call site below.
-const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(p.id, sl.sku) AS product_id, sl.sku AS sku,
-                COALESCE(p.name, sl.sku) AS name,
+const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku) AS product_id, sl.sku AS sku,
+                COALESCE(sl.product_name, p.name, sl.sku) AS name,
                 sl.currency AS currency,
                 COALESCE(SUM(sl.qty), 0) AS total_volume,
                 sl.unit_minor AS unit_price_minor,
@@ -208,7 +215,8 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(p.id, sl.sku) AS product_id,
          LEFT JOIN products p ON sl.sku = p.sku
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < date(?2, '+1 day')
-         GROUP BY COALESCE(p.id, sl.sku), sl.currency, sl.unit_minor
+         GROUP BY COALESCE(sl.product_id, p.id, sl.sku), sl.currency, sl.unit_minor,
+                  COALESCE(sl.product_name, p.name, sl.sku), sl.sku
          ORDER BY total_revenue_minor DESC";
 
 /// Run the menu engineering aggregation query for a date range.
@@ -291,17 +299,31 @@ pub fn query_menu_engineering(
 
 /// Merge rows that belong to the same product sold at different prices.
 ///
-/// The key is `(sku, currency)`, not `sku` alone: C22's whole point is
-/// that a product sold in two currencies is two different amounts of money,
-/// and keying on the SKU would fuse them straight back together after the
-/// SQL had separated them.
+/// The key is `(product_id, sku, currency)`, and every component is load
+/// bearing:
+///
+/// - `currency` (C22) — a product sold in two currencies is two different
+///   amounts of money, and keying on anything that ignores the currency
+///   would fuse them straight back together after the SQL had separated
+///   them.
+/// - `product_id` (REP-05) — the SQL resolves the identity from the
+///   `sale_lines.product_id` snapshot, so two products that shared a sku
+///   keep two identities. Keying on the SKU alone fused those sale eras
+///   into one row carrying whichever name the current `products` row
+///   happened to hold.
+/// - `sku` — a product whose sku was edited after the sale keeps one row per
+///   sale-time sku instead of picking one of them arbitrarily.
 fn merge_same_product_rows(rows: Vec<MenuEngineeringRow>) -> Vec<MenuEngineeringRow> {
-    let mut merged: std::collections::HashMap<(String, String), MenuEngineeringRow> =
+    let mut merged: std::collections::HashMap<(String, String, String), MenuEngineeringRow> =
         std::collections::HashMap::new();
 
     for row in rows {
         use std::collections::hash_map::Entry;
-        match merged.entry((row.sku.clone(), row.currency.clone())) {
+        match merged.entry((
+            row.product_id.clone(),
+            row.sku.clone(),
+            row.currency.clone(),
+        )) {
             Entry::Occupied(mut existing) => {
                 let existing = existing.get_mut();
                 existing.total_volume += row.total_volume;
