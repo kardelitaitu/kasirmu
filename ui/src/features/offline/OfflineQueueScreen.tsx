@@ -154,6 +154,44 @@ export default function OfflineQueueScreen({ embedded = false }: OfflineQueueScr
   const syncingRef = useRef(false);
   /** Item ids whose requeue is in flight — see the per-row guard in `handleRequeue`. */
   const requeuePendingRef = useRef(new Set<string>());
+  /**
+   * Mirror of the session the screen is CURRENTLY on. A fire-and-forget read
+   * (the best-effort plan read in `load`) outlives the effect that issued it,
+   * so its `.then`/`.catch` cannot trust the `sessionToken` their closure
+   * captured — that value is always the one they started with. They compare
+   * against THIS instead, which a new session updates before any new read can
+   * be issued.
+   *
+   * SYNC-12: without it a cashier hot-swap left two plan reads in flight and
+   * the DESTROYED session's answer landing last, overwriting the row the new
+   * session had painted.
+   */
+  const sessionTokenRef = useRef(sessionToken);
+  // Declared before the data-loading effect below so the mirror is already
+  // updated when that effect re-runs for a new session. Runs on every token
+  // change, which is exactly when a stale write becomes possible.
+  useEffect(() => { sessionTokenRef.current = sessionToken; }, [sessionToken]);
+
+  /**
+   * The two write arms of ONE fire-and-forget plan read issued under
+   * `planToken`. Both are async callbacks into `setSyncPlan`, and both must
+   * decline to write once a newer session has taken over.
+   *
+   * SYNC-12: the plan read is issued from two places — the best-effort read in
+   * `load` (:212 before this change) and the 10-second poll (:267) — and both
+   * are fire-and-forget, so their `.then`/`.catch` run long after the effect
+   * that issued them. A poll's own `gen !== pollGenRef.current` guard does NOT
+   * cover this: it sits BEFORE the read is issued, so it proves the read was
+   * allowed to START, not that it is still current when it answers. The
+   * `load` site had no guard at all. Either way a late answer from a destroyed
+   * session wrote that tenant's plan (`.then`) or erased the live one
+   * (`.catch`), on the row an operator reads to decide whether the queue can
+   * sync at all.
+   */
+  const planWriter = (planToken: string) => ({
+    ok: (plan: SyncPlanResult) => { if (planToken === sessionTokenRef.current) setSyncPlan(plan); },
+    failed: () => { if (planToken === sessionTokenRef.current) setSyncPlan(null); },
+  });
   const [syncResult, setSyncResult] = useState<SyncResult | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [conflictCount, setConflictCount] = useState<number>(0);
@@ -208,8 +246,10 @@ export default function OfflineQueueScreen({ embedded = false }: OfflineQueueScr
         setQueueSummary(summary);
       }
       // Best-effort plan read — never fail the screen if the server is
-      // unreachable or sync isn't configured.
-      getSyncPlanScoped(sessionToken).then(setSyncPlan).catch(() => setSyncPlan(null));
+      // unreachable or sync isn't configured. See `planWriter` for why both
+      // arms of this read check the session before they write.
+      const writer = planWriter(sessionToken);
+      getSyncPlanScoped(sessionToken).then(writer.ok).catch(writer.failed);
       // Write a value ONLY when the call produced one. A failed read sets
       // null — UNKNOWN, rendered by the section's own error path below —
       // because a stale list is not a current one either. The next
@@ -264,7 +304,10 @@ export default function OfflineQueueScreen({ embedded = false }: OfflineQueueScr
           setConflictCount(summary.conflictCount);
           setQueueSummary(summary);
         }
-        getSyncPlanScoped(sessionToken).then(setSyncPlan).catch(() => setSyncPlan(null));
+        // Same fire-and-forget hazard as `load`'s read, and the gen guard
+        // above does NOT cover it — see `planWriter`.
+        const writer = planWriter(sessionToken);
+        getSyncPlanScoped(sessionToken).then(writer.ok).catch(writer.failed);
         pollFailuresRef.current = 0;
         setPollStale(false);
         setLastPolledAt(new Date());

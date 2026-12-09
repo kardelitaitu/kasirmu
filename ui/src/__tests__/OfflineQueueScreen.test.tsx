@@ -2,9 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
+import { withFluent } from '@/i18n/test-utils';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 import offlineFtl from '@/locales/offline.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import OfflineQueueScreen from '@/features/offline/OfflineQueueScreen';
+import type { SyncPlanResult } from '@/api/offline';
 
 // ── Mocks ────────────────────────────────────────────────────────────
 
@@ -611,6 +614,82 @@ describe('OfflineQueueScreen', () => {
 
     release?.();
     await waitFor(() => expect(mockRetryOfflineSync).toHaveBeenCalledTimes(1));
+  });
+
+  it('never lets a superseded session\'s plan read overwrite the current plan row', async () => {
+    // SYNC-12 (round 1): `getSyncPlanScoped(sessionToken).then(setSyncPlan)`
+    // in `load` (:212) and in the poll (:267) is fire-and-forget with NO
+    // session/epoch guard — the ONLY unguarded state write on the screen.
+    //
+    // After a cashier hot-swap the poll effect re-runs with the NEW token
+    // (deps `[sessionToken]`, cleanup bumps `pollGenRef`) and `load` is
+    // re-created (deps `[l10n, sessionToken]`). Two reads are therefore in
+    // flight at once: one for the destroyed session, one for the live one.
+    // The destroyed session's read is the one that can answer LAST — it was
+    // issued first — and when it does it writes its own tenant's plan over
+    // the row the live session already painted correctly.
+    //
+    // This is the screen whose stated job is sync observability, under the
+    // heading "show the tenant's plan" (the render comment at :398). Painting
+    // session A's plan while session B is signed in is not a cosmetic race:
+    // it is the tier badge an operator reads to decide whether the queue can
+    // sync at all. `null` on the catch arm is the same defect in the other
+    // direction (erases a plan the live session proved exists).
+    //
+    // MEASURED: the write is now guarded by a live-token check — before that,
+    // the late resolution landed and `Pro` rendered under session B.
+    const safeWorkspaceDefault = vi.mocked(useWorkspace)();
+    const liveToken = { current: 'session-A' };
+    vi.mocked(useWorkspace).mockImplementation(
+      () => ({ ...safeWorkspaceDefault, sessionToken: liveToken.current }),
+    );
+
+    // Session A's plan read answers LAST; session B's answers immediately with
+    // the honest "unknown" — `plan:null, ok:false` leaves the row hidden,
+    // which is the correct rendering for a session with no plan endpoint.
+    const planUnknown: SyncPlanResult = { ok: false, plan: null, status: 'no plan endpoint' };
+    let releaseDestroyed: ((plan: SyncPlanResult) => void) | undefined;
+    mockGetSyncPlan.mockImplementation((token: string) => {
+      if (token !== 'session-A') return Promise.resolve(planUnknown);
+      return new Promise<SyncPlanResult>((resolve) => { releaseDestroyed = resolve; });
+    });
+
+    try {
+      const view = renderScreen();
+
+      // Session A's read is issued by `load` and by the first poll; neither may
+      // write until the second session exists to prove the write can be stale.
+      await waitFor(() => expect(releaseDestroyed).toBeInstanceOf(Function));
+
+      // The cashier hot-swap: FastPINOverlay calls swapSessionToken, which
+      // destroys session A's token and hands the screen a new one. Every read
+      // issued afterwards is a read for a DIFFERENT session.
+      liveToken.current = 'session-B';
+      await act(async () => {
+        view.rerender(withFluent(<OfflineQueueScreen />, offlineFtl, sharedFtl));
+        await Promise.resolve();
+      });
+
+      // Session B is live and readable, and its honest answer is "no plan".
+      await waitFor(() => expect(mockGetSyncPlan).toHaveBeenCalledWith('session-B'));
+      expect(screen.queryByTestId('offline-queue-plan-row')).toBeNull();
+
+      // Session A's read answers now — after its session is destroyed.
+      await act(async () => {
+        releaseDestroyed?.({ ok: true, plan: 'pro', status: 'ok' });
+        await Promise.resolve();
+      });
+
+      // The row must still reflect session B only. Before the fix this
+      // rendered 'Pro' on the strength of a destroyed session's answer.
+      expect(mockGetSyncPlan).toHaveBeenLastCalledWith('session-B');
+      expect(screen.queryByTestId('offline-queue-plan-row')).toBeNull();
+      expect(screen.queryByText('Pro')).toBeNull();
+    } finally {
+      // The global `test-setup` stub is `() => safeWorkspaceDefault`; restoring
+      // that exact closure leaves the rest of this file byte-identical.
+      vi.mocked(useWorkspace).mockImplementation(() => safeWorkspaceDefault);
+    }
   });
 
   it('shows the localized plan-required prompt instead of a fake success on Sync All (ADR sync-plan-gating)', async () => {
