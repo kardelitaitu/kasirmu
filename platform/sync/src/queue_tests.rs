@@ -469,6 +469,128 @@ fn apply_remote_atomic_replay_changes_stock_once() {
     assert!(store.is_remote_item_applied(&remote.id).unwrap());
 }
 
+/// A replicated sale line must not stamp the cross-location AGGREGATE over the
+/// default location row.
+///
+/// The arm used to call adjust_stock_in_tx (the deprecated legacy writer) for
+/// every line, whatever the install shape. That writer reads inventory.qty -
+/// the AGGREGATE over every location - adds the delta, and then writes the
+/// result into stock_summary at the canonical DEFAULT location. On an install
+/// that already keeps per-location rows this replaces the default location own
+/// quantity with the whole tenant stock: 5 at the default and 45 at a second
+/// branch (50 in total) become 48 at the default and 45 at the branch for a
+/// 2-unit sale, so the locations sum to 93 while inventory says 48. The
+/// checkout availability reader and stock_at_locations serve the per-location
+/// rows, so the default location gains 45 phantom units it can sell. The
+/// sibling stock.adjusted arm already dispatches by install shape for exactly
+/// this reason (apply_stock_adjustment_delta_in_tx); this test is the
+/// sale-line twin.
+#[test]
+fn apply_remote_complete_sale_keeps_per_location_stock_in_aggregate() {
+    const DEFAULT_LOCATION: &str = "01926b3a-0000-7000-8000-000000000001";
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    // Two tracked locations holding COFFEE: 5 at the canonical default and 45
+    // at a second branch, summing to the seeded inventory.qty of 50.
+    store
+        .conn()
+        .execute(
+            "INSERT INTO inventory_locations (id, name, type) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["loc-branch-b", "Branch B", "store"],
+        )
+        .unwrap();
+    for (location, qty) in [(DEFAULT_LOCATION, 5_i64), ("loc-branch-b", 45_i64)] {
+        store
+            .conn()
+            .execute(
+                "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params!["prod-coffee", location, qty, "2025-01-01T00:00:00.000Z"],
+            )
+            .unwrap();
+    }
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem {
+        id: "remote-sale-multiloc".into(),
+        action: "complete_sale".into(),
+        payload: r#"{"line_items":[{"sku":"COFFEE","qty":2}]}"#.into(),
+        ..OfflineQueueItem::new("complete_sale", "{}")
+    };
+
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+
+    let per_location_total: i64 = store
+        .conn()
+        .query_row(
+            "SELECT SUM(qty) FROM stock_summary WHERE item_id = ?1",
+            rusqlite::params!["prod-coffee"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        per_location_total, 48,
+        "the per-location rows must still sum to the aggregate inventory"
+    );
+    let default_qty: i64 = store
+        .conn()
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+            rusqlite::params!["prod-coffee", DEFAULT_LOCATION],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        default_qty, 3,
+        "an unlocated sale line deducts at the canonical default location (5 - 2), not from the aggregate"
+    );
+    let branch_qty: i64 = store
+        .conn()
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+            rusqlite::params!["prod-coffee", "loc-branch-b"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(branch_qty, 45, "another location row is untouched");
+    assert_eq!(inventory_qty(&store, "COFFEE"), 48);
+}
+
+/// A replicated sale line with a NEGATIVE qty is a stock CREDIT.
+///
+/// The deduction is minus line.qty, so a payload line of qty -5 calls the
+/// writer with +5: the peer stock RISES by five while the receipt records the
+/// sale as applied. Nothing validated the sign. The producer cannot emit one
+/// (SaleCompletedLine.qty is required and always the checked-out quantity),
+/// which is exactly why refusing it is the fail-closed direction rather than a
+/// behaviour change: a malformed payload dead-letters for an operator instead
+/// of inventing stock.
+#[test]
+fn apply_remote_complete_sale_refuses_a_negative_line_qty() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem {
+        id: "remote-sale-negative-qty".into(),
+        action: "complete_sale".into(),
+        payload: r#"{"line_items":[{"sku":"COFFEE","qty":-5}]}"#.into(),
+        ..OfflineQueueItem::new("complete_sale", "{}")
+    };
+
+    let result = queue.apply_remote_atomic(&store, &remote);
+    assert!(
+        result.is_err(),
+        "a negative line quantity is a malformed payload, not a stock credit"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "nothing may be credited, and no receipt may claim the item applied"
+    );
+    assert!(!store.is_remote_item_applied(&remote.id).unwrap());
+}
+
 #[test]
 fn apply_remote_atomic_failure_rolls_back_mutation_and_receipt() {
     let store_conn = migrations::fresh_db();
