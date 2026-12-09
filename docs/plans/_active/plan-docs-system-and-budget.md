@@ -152,8 +152,12 @@ this file** — the last reorg died of six homes for one concept.
 - [x] Write `scripts/check-docs-budget.py`: B1 (2,000-line cap + dated allowlist), B3 (records
       retention scan: closed-stamped audits >90d not in `superseded/`), and a report mode that prints
       the §1.1 table on demand. *Earned (`b4cbee2d2`), plus two later patches.*
-- [ ] Wire into `scripts/check.sh` and the CI static-gates job — **coordinated with the checks'
-      owner**; this plan edits only its own script plus the two call sites if they are not owned.
+- [x] Wire into `scripts/check.sh` and the CI static-gates job. *Earned 2026-12-08 (`docs-budget`):
+      one step in `check.sh`, one step in `dev-ci.yml#static-gates`, one row in `scripts/gates.json`.
+      `docs/README.md` had called the budget "enforced" since 2026-12-07 while no runner called the
+      checker — the claim is now true. The checker still declares no in-file `--self-test`, so
+      `census-checker-contracts.py` excludes it; that limitation is recorded in the gate's
+      `_note` rather than hidden.*
 - [x] Run it on the current tree → record the red baseline here as a dated block. A green day-0 run
       means the checker is blind, not the tree clean. *Earned: day-0 red was the 14-file list, recorded;
       the live baseline is §8's per-round guard passes.*

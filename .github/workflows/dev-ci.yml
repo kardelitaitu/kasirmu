@@ -1716,6 +1716,9 @@ jobs:
       # The map is a GENERATED document; freshness is a byte comparison, not a review.
       - name: Codebase map freshness
         run: python3 scripts/verify-component-docs.py --check
+      # Docs budget: B1 (2,000-line cap + dated allowlist) and B3 (90-day record retention).
+      - name: Docs budget
+        run: python3 scripts/check-docs-budget.py
       # Doc uniqueness: 0.1s, standard library only, guards conflicting-authority doc copies.
       - name: Doc uniqueness
         run: python3 scripts/verify-doc-uniqueness.py

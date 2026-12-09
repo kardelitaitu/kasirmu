@@ -29,7 +29,8 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 > | **RECORDS** — dated evidence | `records/{audits,findings,snapshots,benchmarks,releases,journal,campaigns,superseded}/` | append-mostly; never edited for accuracy |
 > | **GENERATED** — never hand-edited | `records/README.md`, `src/`, [`architecture/codebase-map.md`](./architecture/codebase-map.md) | regenerate, don't edit; freshness is a check, not a promise (see the row below) |
 >
-> **Budgets — enforced by `scripts/check-docs-budget.py` and `scripts/verify-root-policy.py`.** No
+> **Budgets — enforced by `scripts/check-docs-budget.py` and `scripts/verify-root-policy.py`** (steps
+> `docs budget` and `root policy` in `scripts/check.sh`, and the `static-gates` job in CI). No
 > tracked `.md` over 2,000 lines without a dated allowlist entry (AGENTS.md E4) — three are
 > allowlisted as of 2026-12-08, each with its reason and its promise: the open-findings
 > register, `operations/agent-gates.md` (line-pinned by five documents) and the Manager-2

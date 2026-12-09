@@ -1905,7 +1905,7 @@ is not:
 and the visibility line on a bare `--shell desktop` run reports `tablet: 0 unguarded call site(s)
 across 0 file(s) and 0 command(s), 64 cleared` — the tablet half was repaired between `e6d211b98`
 (2026-09-16) and now. The wiring moved too: `scripts/check.sh:251` and the `Unguarded ambient IPC call sites` step
-(`.github/workflows/dev-ci.yml:1745-1746`) run `--shell desktop,tablet`, so neither section is left
+(the `Unguarded ambient IPC call sites` step of `dev-ci.yml#static-gates`) run `--shell desktop,tablet`, so neither section is left
 ungraded by the required gate, and the "defaults to desktop, and that is what CI runs" bullet
 describes an older invocation rather than today's. The reasoning above is unchanged and still the
 reason the fourth line stays: a gate must announce an ungraded section rather than hide it, which is

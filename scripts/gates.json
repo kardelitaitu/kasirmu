@@ -318,6 +318,24 @@
       }
     },
     {
+      "id": "docs-budget",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Docs budget"
+        ]
+      },
+      "label": "Docs budget (B1 line cap, B3 record retention)",
+      "status": "required",
+      "_note": "Wired 2026-12-08 so docs/README.md's word \"enforced\" is true: scripts/check-docs-budget.py existed since 2026-12-07 (P0 of docs/plans/_active/plan-docs-system-and-budget.md) but no runner called it, so the B1 cap and the B3 90-day retention rule were promises. B1: no tracked markdown over 2,000 lines without a dated allowlist entry (three today, each with its reason and its revisit condition). B3: a closed, stamped record older than 90 days moves to records/superseded/ -- the first cohort becomes eligible 2026-12-28, so today's run is green and the sweep stays a dated task. LIMIT, stated so nobody reads this as more than it is: the checker declares no in-file --self-test, so census-checker-contracts.py excludes it from its population and nothing proves the checker can fail. Its own history is the evidence that it can (the day-0 red baseline was 14 files; it crashed on a mid-flight rename in round 11 and was patched). Adding a self-test is the next step for its owner.",
+      "runners": {
+        "check.sh": [
+          "docs budget"
+        ]
+      }
+    },
+    {
       "id": "dockerfile-workspace",
       "label": "Dockerfile workspace parity",
       "status": "required",

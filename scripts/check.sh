@@ -129,6 +129,12 @@ step "component docs self-test" "python3 scripts/verify-component-docs.py --self
 # The map is GENERATED, so freshness is a byte comparison against a fresh render -- a
 # hand edit must fail here rather than be reviewed as a claim.
 step "codebase map freshness" "python3 scripts/verify-component-docs.py --check" python3 scripts/verify-component-docs.py --check
+# Docs budget (P0 of docs/plans/_active/plan-docs-system-and-budget.md): B1, no tracked
+# markdown over 2,000 lines without a dated allowlist entry (AGENTS.md E4), and B3, a
+# closed record older than 90 days must live under records/superseded/. docs/README.md
+# has called this "enforced" since 2026-12-07; the checker existed but no runner called
+# it. Wired 2026-12-08 so the claim is true.
+step "docs budget" "python3 scripts/check-docs-budget.py" python3 scripts/check-docs-budget.py
 
 # ── Rust (mirrors CI `cargo-check` + `cargo-nextest` jobs) ──────────────────────────────────────────
 step "cargo fmt" "cargo fmt --all -- --check" cargo fmt --all -- --check
