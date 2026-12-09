@@ -1055,3 +1055,144 @@ fn high_water_mark_does_not_overflow_at_the_extremes() {
     let wide = median_of(&[i64::MIN, i64::MAX], |&x| x);
     assert_eq!(wide.high_water_mark(), 0);
 }
+
+// ── REP-03: the day is the STORE's day, not UTC ────────────────────
+
+/// A day selected on the screen is a STORE-LOCAL day, and the sale times it
+/// has to match are UTC instants. This query used to compare the two directly:
+/// `created_at >= '2026-12-09' AND created_at < date('2026-12-09', '+1 day')`.
+/// For a WIB store (Asia/Jakarta, +07:00 -- the zone the setup wizard writes)
+/// the report therefore started seven hours LATE on the start day and ended
+/// seven hours late on the end day, so up to seven hours of takings were
+/// reported one calendar day off -- and disagreed with every other report
+/// screen, which all bucket with `DATE(created_at, <store offset>)`.
+///
+/// The fixture straddles both edges of local 2026-12-09 in WIB:
+///
+///   2026-12-08T20:00:00Z = 2026-12-09 03:00 WIB  -- IN  (would be missed)
+///   2026-12-09T16:00:00Z = 2026-12-09 23:00 WIB  -- IN
+///   2026-12-09T17:30:00Z = 2026-12-10 00:30 WIB  -- OUT (would be counted)
+///
+/// RED before the fix: volume 1 / revenue 1000, i.e. the first sale missing and
+/// the third counted -- the day shifted by seven hours in both directions.
+#[test]
+fn menu_engineering_buckets_the_day_in_the_stores_zone() {
+    let conn = fresh();
+    let updated = conn
+        .execute(
+            "INSERT INTO locations (id, name, timezone, is_primary)
+             VALUES ('store-tz', 'TZ Store', 'Asia/Jakarta', 1)
+             ON CONFLICT(id) DO UPDATE SET timezone = excluded.timezone, is_primary = 1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(updated, 1, "the fixture must install a primary store zone");
+    seed_product(&conn, "KOPI", 1000, 0);
+    seed_sale_at(
+        &conn,
+        "me-wib-early",
+        "KOPI",
+        "2026-12-08T20:00:00.000Z",
+        1000,
+    );
+    seed_sale_at(
+        &conn,
+        "me-wib-late",
+        "KOPI",
+        "2026-12-09T16:00:00.000Z",
+        1000,
+    );
+    seed_sale_at(
+        &conn,
+        "me-wib-next-day",
+        "KOPI",
+        "2026-12-09T17:30:00.000Z",
+        4000,
+    );
+
+    let result = query_menu_engineering(&conn, "2026-12-09", "2026-12-09").unwrap();
+
+    assert_eq!(result.rows.len(), 1, "one product, one currency, one row");
+    let row = &result.rows[0];
+    assert_eq!(
+        row.total_volume, 2,
+        "both sales inside the WIB day must be counted, and the 00:30 WIB sale of the \
+         next day must not; got {}",
+        row.total_volume
+    );
+    assert_eq!(
+        row.total_revenue_minor, 2000,
+        "1000 (03:00 WIB) + 1000 (23:00 WIB); the 4000 of 00:30 WIB belongs to 2026-12-10; \
+         got {}",
+        row.total_revenue_minor
+    );
+}
+
+/// The zone is read from the STORE, not the host: two stores that differ only in
+/// `locations.timezone` must report different days for the same instants. This
+/// is the half a device-local `strftime('%H')` implementation would fail.
+#[test]
+fn menu_engineering_day_depends_on_the_store_zone() {
+    let conn = fresh();
+    seed_product(&conn, "KOPI", 1000, 0);
+    seed_sale_at(&conn, "me-zone", "KOPI", "2026-12-09T16:00:00.000Z", 1000);
+
+    conn.execute(
+        "INSERT INTO locations (id, name, timezone, is_primary)
+         VALUES ('store-tz', 'TZ Store', 'UTC', 1)
+         ON CONFLICT(id) DO UPDATE SET timezone = excluded.timezone, is_primary = 1",
+        [],
+    )
+    .unwrap();
+    let utc = query_menu_engineering(&conn, "2026-12-09", "2026-12-09").unwrap();
+    assert_eq!(utc.rows[0].total_volume, 1, "16:00Z is inside the UTC day");
+
+    conn.execute(
+        "UPDATE locations SET timezone = 'Asia/Jakarta' WHERE id = 'store-tz'",
+        [],
+    )
+    .unwrap();
+    let wib = query_menu_engineering(&conn, "2026-12-09", "2026-12-09").unwrap();
+    assert_eq!(
+        wib.rows[0].total_volume, 1,
+        "16:00Z is 23:00 WIB, still inside the same local day"
+    );
+    let next_wib_day = query_menu_engineering(&conn, "2026-12-10", "2026-12-10").unwrap();
+    assert!(
+        next_wib_day.rows.is_empty(),
+        "the sale must not move to the next day: 16:00Z is 23:00 WIB on the 9th"
+    );
+}
+
+/// The offset is inverted on purpose: store-local midnight is the UTC instant
+/// MINUS the offset. A WEST-of-UTC store is where the inversion is visible,
+/// because its day starts on the PREVIOUS UTC day — with the sign left alone,
+/// the window would start five hours too late and lose the sale entirely.
+#[test]
+fn menu_engineering_handles_a_west_of_utc_store() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO locations (id, name, timezone, is_primary)
+         VALUES ('store-tz', 'TZ Store', '-05:00', 1)
+         ON CONFLICT(id) DO UPDATE SET timezone = excluded.timezone, is_primary = 1",
+        [],
+    )
+    .unwrap();
+    seed_product(&conn, "KOPI", 1000, 0);
+    // 2026-12-10T02:00:00Z is 21:00 on 2026-12-09 in UTC-05:00.
+    seed_sale_at(&conn, "me-est", "KOPI", "2026-12-10T02:00:00.000Z", 1000);
+
+    let day = query_menu_engineering(&conn, "2026-12-09", "2026-12-09").unwrap();
+    assert_eq!(
+        day.rows.len(),
+        1,
+        "the 21:00 local sale belongs to 2026-12-09, whose UTC window starts at 2026-12-09T05:00Z",
+    );
+    assert_eq!(day.rows[0].total_volume, 1, "one sale, one unit");
+
+    let next = query_menu_engineering(&conn, "2026-12-10", "2026-12-10").unwrap();
+    assert!(
+        next.rows.is_empty(),
+        "2026-12-10 local starts at 2026-12-10T05:00Z, after the sale"
+    );
+}

@@ -194,6 +194,11 @@ impl MenuEngineeringResult {
 /// earlier version of that test kept its own literal and stayed green when the
 /// production predicate was reverted to the non-sargable form.
 ///
+/// REP-03: `?1`/`?2` are UTC INSTANTS, not calendar dates — the store's
+/// calendar day is converted to its UTC edges by [`store_day_bounds`] before
+/// the query runs. Comparing the date strings directly made a day mean
+/// `00:00Z..24:00Z` for every store, which is only the store's day on UTC.
+///
 /// REP-05 residue: identity and label come from the sale-line snapshots
 /// (`product_id`, `product_name`) with the mutable `products` row as the
 /// legacy fallback, and both are GROUP BY keys. Reading `p.id`/`p.name`
@@ -214,7 +219,7 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
          JOIN sales s ON sl.sale_id = s.id
          LEFT JOIN products p ON sl.sku = p.sku
          WHERE s.status = 'completed'
-           AND s.created_at >= ?1 AND s.created_at < date(?2, '+1 day')
+           AND s.created_at >= ?1 AND s.created_at < ?2
          GROUP BY COALESCE(sl.product_id, p.id, sl.sku), sl.currency, sl.unit_minor,
                   COALESCE(sl.product_name, p.name, sl.sku), sl.sku
          ORDER BY total_revenue_minor DESC";
@@ -240,11 +245,20 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
 /// `YYYY-MM-DD`, which is BELOW every timestamp sharing that date prefix — so
 /// the upper bound excludes the whole end day and only that day).
 /// `menu_engineering_range_is_half_open_on_calendar_days` pins the boundary.
+///
+/// REP-03 (store timezone): the stored `created_at` values are UTC instants
+/// while both bounds name the STORE's calendar days. `store_day_bounds`
+/// converts them through the primary location's zone, so a WIB store's
+/// `2026-12-09` means `2026-12-08T17:00:00Z .. 2026-12-09T17:00:00Z` instead
+/// of the UTC day it used to mean. An unresolvable zone still falls back to
+/// UTC, with the logged warning `Store::tz_modifier` already emits, so a
+/// misconfigured store reports the pre-REP-03 buckets rather than an error.
 pub fn query_menu_engineering(
     conn: &rusqlite::Connection,
     start_date: &str,
     end_date: &str,
 ) -> Result<MenuEngineeringResult, CoreError> {
+    let (start_instant, end_instant) = store_day_bounds(conn, start_date, end_date)?;
     let mut stmt = conn.prepare(
         // REP-A: LEFT JOIN, keyed on the SKU (which is what sale_lines carries)
         // with the SKU as the name/id fallback. An INNER join erased the whole
@@ -261,7 +275,7 @@ pub fn query_menu_engineering(
     )?;
 
     let mut rows: Vec<MenuEngineeringRow> = stmt
-        .query_map(params![start_date, end_date], |row| {
+        .query_map(params![start_instant, end_instant], |row| {
             Ok(MenuEngineeringRow {
                 product_id: row.get("product_id")?,
                 sku: row.get("sku")?,
@@ -295,6 +309,50 @@ pub fn query_menu_engineering(
         median_volume,
         median_margin: margin_median.high_water_mark(),
     })
+}
+
+/// Convert the inclusive store-local day window `[start_date, end_date]` into
+/// the half-open UTC instant range the query compares `created_at` against.
+///
+/// The zone comes from `Store::tz_modifier` — the same `locations.timezone`
+/// resolution every other report buckets with — so menu engineering cannot
+/// disagree with the revenue screens about which day a sale fell on. A fixed
+/// offset is applied to the naive local midnight: local midnight is UTC
+/// midnight MINUS the offset, which is why the modifier is the negated offset.
+/// SQLite formats the result as `YYYY-MM-DDTHH:MM:SS.sssZ`, byte-identical to
+/// the stored `created_at` shape, so the lexicographic comparison is exact.
+///
+/// An unreadable connection propagates the error rather than silently
+/// reporting the wrong day — the main query would fail on the same connection
+/// anyway, and the pre-REP-03 fallback (bare UTC days) is exactly the defect
+/// this helper exists to remove.
+fn store_day_bounds(
+    conn: &rusqlite::Connection,
+    start_date: &str,
+    end_date: &str,
+) -> Result<(String, String), CoreError> {
+    let inverse = negate_offset(&kasirmu_core::db::Store::new(conn).tz_modifier());
+    let bounds = conn.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1 || 'T00:00:00Z', ?3), strftime('%Y-%m-%dT%H:%M:%fZ', ?2 || 'T00:00:00Z', ?3, '+1 day')",
+        params![start_date, end_date, inverse],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    Ok(bounds)
+}
+
+/// The offset that turns a naive local midnight into its UTC instant.
+///
+/// `Store::tz_modifier` returns `+HH:MM` / `-HH:MM`; the instant is the local
+/// wall time MINUS that offset, so the two signs swap. A `UTC` spelling (which
+/// the modifier never returns, but a future caller might) becomes `+00:00`.
+fn negate_offset(tz: &str) -> String {
+    match tz.strip_prefix('+') {
+        Some(rest) => format!("-{rest}"),
+        None => match tz.strip_prefix('-') {
+            Some(rest) => format!("+{rest}"),
+            None => "+00:00".to_string(),
+        },
+    }
 }
 
 /// Merge rows that belong to the same product sold at different prices.

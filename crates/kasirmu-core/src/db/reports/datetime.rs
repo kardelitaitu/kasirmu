@@ -122,7 +122,12 @@ pub(crate) fn check_date_bound(field: &'static str, v: &str) -> Result<(), CoreE
 impl Store<'_> {
     /// Resolve the primary store's fixed UTC offset for SQLite date
     /// modifiers (REP-03). Shared by every date-bucketed query in the
-    /// `db` module tree (analytics, popularity, sales, shifts).
+    /// `db` module tree (analytics, popularity, sales, shifts) and, since
+    /// REP-03 reached the reporting crate, by
+    /// [`kasirmu_reporting::menu_engineering::query_menu_engineering`] —
+    /// which is why this is `pub` rather than `pub(crate)`: a report that
+    /// buckets by `DATE(created_at, <offset>)` must resolve the SAME offset
+    /// the rest of the suite uses, and re-deriving it would drift.
     ///
     /// Contract: `locations.timezone` holds `'+HH:MM'` / `'-HH:MM'` /
     /// `'UTC'` / an IANA zone name — the last resolved through
@@ -135,7 +140,7 @@ impl Store<'_> {
     /// The returned string is always `±HH:MM` — validated by
     /// [`parse_utc_offset`] on the way out — so embedding it in
     /// `format!`-built SQL cannot inject anything beyond a date modifier.
-    pub(crate) fn tz_modifier(&self) -> String {
+    pub fn tz_modifier(&self) -> String {
         let raw: Option<String> = self
             .conn
             .query_row(
