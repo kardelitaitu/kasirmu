@@ -2119,6 +2119,60 @@ violation yes; busy / locked / read-only / disk-full / I/O / memory no). Scoped 
 grep -n "fn sqlite_error_is_row_verdict\|fn pg_error_is_store_failure\|PG_STORE_FAILURE_CLASSES" apps/cloud-server/src/sync_store.rs
 cargo test -p kasirmu-cloud --bin kasirmu-cloud -- sync_store::
 ```
+## SYNC-12 — a superseded session's sync plan still painted on the offline queue (`CLOSED 2026-12-10`, landed in `a839a24b9`, added 2026-12-10 round 1)
+
+**Was:** `OfflineQueueScreen` read the tenant's sync plan fire-and-forget —
+`getSyncPlanScoped(sessionToken).then(setSyncPlan).catch(() => setSyncPlan(null))` at two
+sites: the best-effort read in `load` (`ui/src/features/offline/OfflineQueueScreen.tsx:250-252`
+before the fix, then `:212`) and the 10-second poll (then `:267`). Neither write checked which
+session it belonged to, so after a cashier hot-swap (`FastPINOverlay` → `swapSessionToken`,
+which destroys the old token) the destroyed session's reads — issued FIRST, and therefore able
+to answer LAST — wrote that tenant's plan over the live session's row, and on the `.catch`
+arm erased a plan the live session had proved exists. The read is the screen's only
+unguarded state write: `load`'s four `Promise.all` reads are settled in one `await`, and the
+poll's other writes sit behind an `ERR-07` generation check.
+
+**Why the poll's existing guard did not cover it.** The poll's `gen !== pollGenRef.current`
+check runs at (then) `:261`, BEFORE the plan read is issued — it proves the read was allowed
+to START, never that it is still current when it ANSWERS. Measured rather than assumed: an
+`load`-only fix left the new RED test failing, so the poll was the site the test actually
+caught.
+
+**Why it is not cosmetic.** The row carries the free/pro badge and the "Upgrade to sync to the
+cloud" hint (`:415-419` before the fix), on the screen whose stated job — per the render
+comment at `:398` — is "show the tenant's plan so operators see free/pro and the upgrade
+prompt without running a sync". It is the value an operator reads to decide whether the
+queue can sync at all, so this is the SYNC-11 family: a state write from a read the screen
+has already superseded.
+
+**Fix:** one `sessionTokenRef` (mirrored by an effect declared before the data-loading effect,
+so a new session updates it before any new read can be issued) plus a `planWriter` helper
+(constructed per read with the token it was issued under, both arms declining to write once a
+newer session has taken over) and one call site each in `load` and the poll —
+`ui/src/features/offline/OfflineQueueScreen.tsx:169-193` (`sessionTokenRef`, the mirror effect,
+`planWriter`), `:251-252` (load), `:309-310` (poll). Both arms are guarded by the same
+helper rather than by a second generation bump, because the failure is "two reads in flight,
+only one current" and the token is the fact that distinguishes them.
+
+**Proven by** `never lets a superseded session's plan read overwrite the current plan row`
+(`ui/src/__tests__/OfflineQueueScreen.test.tsx:619`): holds the destroyed session's read pending
+across a token swap, lets the live session answer honestly (`plan: null, ok: false` → no row,
+the correct rendering for a session with no plan endpoint), then resolves the stale read with
+`plan: 'pro'` and requires the row to stay absent — it failed on the pre-fix code with
+`expected <div …>…</div> to be null` and passes now. Scoped run:
+`npx vitest run src/__tests__/OfflineQueueScreen.test.tsx` → 35 passed, 0 failed (34
+pre-existing + 1 new); `npm run lint` and `npm run typecheck` clean. RED proof of the
+detector: reverting only the poll site to the unguarded form fails the new test with the same
+message while the other 34 stay green; the guarded file was restored byte-identically before
+the green run.
+
+**Re-derive, verbatim:**
+
+```bash
+grep -n "sessionTokenRef\|planWriter\|getSyncPlanScoped" ui/src/features/offline/OfflineQueueScreen.tsx
+npx vitest run src/__tests__/OfflineQueueScreen.test.tsx
+```
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

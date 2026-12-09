@@ -1569,6 +1569,55 @@ kasirmu-bridge --all-targets -- -D warnings`: passed; `cargo fmt --all -- --chec
 repair because the affected crate suite covers the failure and took 13 minutes; the prior full
 workspace run's four failures were all in this crate and are now covered by the green rerun.
 
+## 2026-12-10 — Repair: a superseded session's plan no longer paints on the offline queue
+
+**Problem:** `OfflineQueueScreen` read the tenant's sync plan fire-and-forget —
+`getSyncPlanScoped(sessionToken).then(setSyncPlan).catch(() => setSyncPlan(null))` at two
+sites: the best-effort read in `load` (then `:212`) and the 10-second poll (then `:267`).
+Neither write checked which session it belonged to. After a cashier hot-swap
+(`FastPINOverlay` → `swapSessionToken`, which destroys the old token) both a new
+`load` (deps `[l10n, sessionToken]`) and a new poll (deps `[sessionToken]`) run for the live
+session, while the destroyed session's reads are still in flight — and since they were issued
+FIRST, they are the ones that can answer LAST. When one did, its tenant's plan overwrote the
+row the live session had painted; on the `.catch` arm it erased a plan the live session had
+proved exists. The row carries the free/pro badge and the "Upgrade to sync to the cloud"
+hint — the one screen whose job is sync observability, under the heading "show the tenant's
+plan" — so a wrong value there is a wrong answer to "can this queue sync at all", not a
+cosmetic race.
+
+**Why the poll's own guard did not cover it.** The poll already had the ERR-07
+`gen !== pollGenRef.current` check, and the first instinct is that this is already guarded.
+It is not, and the reason is worth recording: that check sits at `:261`, BEFORE the plan
+read is issued, so it proves the read was allowed to START, never that it is still current
+when it ANSWERS. The `load` site had no guard at all. Both writes needed the same guard,
+which is why the fix is one helper at two call sites rather than a second gen bump.
+
+**Solution:** `sessionTokenRef` (mirrored by an effect declared before the data-loading
+effect, so a new session updates it before any new read can be issued) plus `planWriter`,
+whose two arms decline to write once a newer session has taken over. The RED test that found
+it — `never lets a superseded session's plan read overwrite the current plan row` — holds the
+destroyed session's read pending across a token swap, lets the live session answer honestly
+(`plan: null, ok: false` → no row, the correct rendering), then resolves the stale read with
+`plan: 'pro'` and requires the row to stay absent.
+
+**Commits:** `a839a24b9` — `fix(ui): guard the offline-sync plan read against a superseded session`.
+
+**Test counts:** `npx vitest run src/__tests__/OfflineQueueScreen.test.tsx` → 35 passed,
+0 failed (34 pre-existing + 1 new); `npm run lint` and `npm run typecheck` clean.
+RED proof of the detector: reverting ONLY the poll site to the unguarded form fails the new
+test with `expected <div …>…</div> to be null` while the other 34 stay green, and the
+`load`-only fix does NOT pass it either — which is how the poll turned out to be the site
+the test actually caught. Guarded file restored byte-identically (`cp` back, hash-matched)
+before the green run.
+
+**Remaining risks / follow-ups:** Within ONE session the two reads can still land out of
+order (an older 10s-poll answer overwriting a newer `load` answer), which is harmless while
+the server only changes a plan through billing, but it is the same last-write-wins shape
+with the session guard now missing. The tablet shell's own copy of the plan read was not
+swept in this pass. `null` on the catch arm is now session-guarded but still an
+indistinguishable "unknown" from "never read" in `syncPlan` — not a defect, yet it would
+be useful to separate.
+
 ## 2026-12-10 — Repair: a transient cloud store failure no longer strands queued sales
 
 **Problem:** `SyncStore::push_batch`'s per-item fallback loops reported ANY statement error
