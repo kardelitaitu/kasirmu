@@ -2396,6 +2396,54 @@ cargo test -p platform-sync
 
 **Follow-up (recorded, not fixed):** the sale payload carries no per-line location (`SaleCompletedLine`, `foundation/src/events.rs`; producer `platform/startup/src/event_handlers.rs:70-76`), so a peer still cannot know where the origin deducted. Canonical-default is the same rule a location-less `stock.adjusted` delta takes, but it means a replicated sale whose default location holds less than the sold quantity now fails closed (`InsufficientStockAtLocation`, permanent → dead-letter, visible in the remote-failure list) rather than corrupting the per-location rows. Carrying `deduction_locations` in `sale_completed` is the real repair: producer, applier, and a wire-compatibility decision on whether location ids are portable across terminals at all.
 
+## LIC-01 — a failed webhook delivery was answered “duplicate”, so the paid licence was never minted (`CLOSED 2026-12-10`, landed in `4ecbb82b6`, added 2026-12-10 round 10)
+
+**Was:** both payment webhooks recorded the provider event id BEFORE doing the work it acknowledges. Paddle: `paddleDedup.seen(ev.EventID)` (`apps/license-server/paddle_webhook.go:622`, now check-only) was the writer: it inserted the id into an in-process map with a 24h TTL and returned false on first sight, and the switch that follows runs `paddleProvision` (`:638`), which answers 500 on an unmapped price, an unresolvable email, or a provisioning failure. Midtrans had the same shape, plus a redundant `remember` (`midtrans_webhook.go:342` `midtransDedup.seen`, then `:346` `midtransProvision`). The contract in both handlers says a 500 makes the provider retry until the operator fixes the config (`paddle_webhook.go:581-587`), and the store doc argued the id could be remembered at first sight because “provisioning is idempotent anyway (paddle_sub_id upserts)” (`paddle_webhook.go:66-69`). The retry never reached provisioning: it hit the recorded id and got `200 {"status":"duplicate"}`, so the provider stopped retrying and the paid licence was never minted. Recorded-before-done turns the retry the 500 promises into a silent drop.
+
+**Fix:** `seen` is now CHECK-ONLY on both stores (it still prunes expired entries) and a separate `remember` records the id. Paddle routes every success through one closure, `acknowledge := func(payload map[string]any) error { paddleDedup.remember(ev.EventID); return e.JSON(http.StatusOK, payload) }`, defined right after the duplicate check; all nine former `{"status": "ok"}` returns call it, and the duplicate branch keeps its own literal 200 because that id is already recorded. Midtrans calls `remember` only after `midtransProvision` returns nil. The store docs now state the rule: the TTL means “the provider may stop retrying”, so it may only be written once the retry would be pointless.
+
+**Proven by** (`apps/license-server/paddle_webhook_test.go`, `apps/license-server/midtrans_webhook_test.go`):
+- `TestPaddleWebhook_FailedProvisioningDoesNotBurnEventID` — delivers `paddleCreatedBody(…, "pri_unknown_plan")` twice with a valid signature; requires 500 on BOTH. RED before the fix: the retry answered 200 `{"status":"duplicate"}`; GREEN after, and `tenants` is still empty.
+- `TestMidtransWebhook_FailedProvisioningDoesNotBurnTransactionID` — delivers a signed notification whose `custom_field1` disagrees with the amount (deterministic 500) twice; requires 500 on both and no `license_keys` row. RED before the fix on the same 200 duplicate; GREEN after.
+- The pins the fix must not break stayed green: `TestPaddleWebhook_DuplicateEventID_Noop` (a REPLAY of a successful event is still a 200 duplicate) and `TestMidtransWebhook_DuplicateReplay`.
+
+**Re-derive, verbatim:**
+
+```bash
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'FailedProvisioningDoesNotBurn' -count=1 ./...
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 143.6s, ok
+```
+
+**Limits / follow-ups:** the dedupe map is per-process and in-memory, so two replicas of the licence server each keep their own window — unchanged by this fix and true of the old code too; the window only ever suppresses work, never admits a second charge, so the failure mode of a replica split is a repeated (idempotent) provision, not a duplicate licence. The Go 1.25 pin in the re-derive is load-bearing: under the host toolchain (Go 1.27.4) PocketBase 0.39.6 stack-overflows while decoding its own collection JSON, which reproduces in isolation on untouched tests.
+
+## LIC-02 — a revoked machine kept consuming the tenant’s seat quota (`CLOSED 2026-12-10`, landed in `d75576be3`, added 2026-12-10 round 10)
+
+**Was:** `machineLimitExceeded` counted every `tenant_machines` row for the tenant — `FindRecordsByFilter("tenant_machines", "tenant_id = {:tenant_id}", ...)` (`apps/license-server/activate.go:270-276`) — and refused activation when `len(machines) >= max`. Revocation only sets `revoked_at` (`web_dashboard.go:220-225`, `admin_tenant_lifecycle.go:394-410`), the row is never deleted, so every revoked device consumed a seat forever. On the free tier (one seat, `maxMachinesForTier`, `expiry.go:62-77`) one retired device left the tenant with no way to activate a replacement. Both enforcement points were affected: first activation (`activate.go:866`) and re-activation (`:443`). The rule is stated in `SCHEMA.md:104` (“a revoked machine no longer counts against the seat quota”) and the detector already applied it (`quota_effect.go:93-95`, `revoked_at = null`), so the two halves of the same contract disagreed.
+
+**Fix:** the enforcement query now reads `tenant_id = {:tenant_id} && revoked_at = null`. The `= null` spelling is deliberate — PocketBase’s filter parser rejects SQL’s `IS NULL` outright, a trap `quota_effect.go:80-95` documents after the active-device statistic silently read zero. The doc comment gained the rule and a note that the already-registered lookup compares the record ID, which `registerMachine` sets to the machine fingerprint (`activate.go:299-303`), so it matches the same value the caller sent.
+
+**Proven by** (`apps/license-server/machine_limit_test.go`):
+- `TestMachineLimitCountsOnlyUnrevokedMachines` — two machines registered through `registerMachine`, one revoked, plus tier: a third machine must be admitted. RED before the fix: `machine limit reached (2 machines allowed on plus tier)`; GREEN after. The same test pins both directions of the repair: at a cap of one a NEW machine is still refused, and re-activating the live machine is still allowed.
+- `TestMachineLimitAllowsANewMachineWhenEverySeatWasRevoked` — both rows revoked, free tier: a new machine must be admitted. RED before: `machine limit reached (1 machines allowed on free tier)`; GREEN after.
+
+**Re-derive, verbatim:**
+
+```bash
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'TestMachineLimit' -count=1 ./...
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'Activate|Activation|Machine|StatusHandler|TrialLock' -count=1 ./...   # 25.8s
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 143.6s, ok
+```
+
+**Follow-up (recorded, not fixed):** the query error is discarded (`machines, _ := …`), so an unreadable `tenant_machines` collection reads as zero seats and admits the activation — the same fail-open shape the detector’s `countRecordsByFilter` had to be repaired for. Admitting an activation is the cheaper direction to fail, but it is an assumption, not a decision written down anywhere.
+
+## LIC-03 — an enterprise approval code is marked redeemed AFTER the key is minted, and a failed mark is ignored (`OPEN`, filed 2026-12-10 round 10)
+
+**Was:** `handleEnterpriseTrial` mints the 30-day Enterprise key (`apps/license-server/enterprise_trial.go:170-187`), then marks the approval code redeemed and treats a failed save as a warning: `codeRec.Set("status", "redeemed"); if saveErr := app.Save(codeRec); saveErr != nil { log.Printf(…); // Non-fatal }` (`:189-194`). If that save fails, the code stays `unused`, the one-time gate at `:120-124` passes again, and every replay mints another Enterprise key — an entitlement leak, not a cosmetic one. The file’s own package doc says the code is redeemed exactly once (`enterprise_trial.go:16-19`, `:48-51`). The B45 mutex (`:110-111`) serializes the check-and-redeem critical section within one process, so this is a durability failure, not a race.
+
+**Fix sketch (not applied):** claim the code BEFORE minting (after tenant resolution), return 500 if the claim save fails, and restore `status = unused` if the key save fails afterwards — the code is the entitlement, so its write must fail closed and precede the mint.
+
+**Re-derive:** `sed -n '180,200p' apps/license-server/enterprise_trial.go`. A regression test needs a hook-forced `app.Save` failure on `enterprise_approvals`; no test in the package simulates a save failure today.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
