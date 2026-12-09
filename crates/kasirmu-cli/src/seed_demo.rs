@@ -1,15 +1,17 @@
 /*
 last audited 25-07-26 by RSA-Agent (kasirmu-cli slice B: seed_demo deep read)
 crate: kasirmu-cli | status: SAFE | lint: CLEAN
-findings: clean demo seeder — fixed table allowlist in copy_reference_data (no injection), schema columns from PRAGMA table_info, parameterized inserts; FK pragma toggled off/on per connection with documented rationale; chrono unwraps on bounded ranges carry SAFETY comments (RUST-07 impossible-invariant policy); per-store db seeding matches store-*.sqlite excluding WAL/SHM siblings; autocommit bulk inserts acceptable for a dev seeder
-next: none | perf: autocommit inserts fine for ~10k demo rows
+findings: clean demo seeder — fixed table allowlist in copy_reference_data (no injection), schema columns from PRAGMA table_info, parameterized inserts; FK pragma toggled off/on per connection with documented rationale; chrono unwraps on bounded ranges carry SAFETY comments (RUST-07 impossible-invariant policy); per-store db seeding matches store-*.sqlite excluding WAL/SHM siblings; each seed slice runs in ONE rusqlite transaction (SC-1) so a refused insert rolls the whole slice back
+next: none | perf: one transaction for ~10k demo rows (faster than autocommit, and atomic)
 */
 //! Demo data seeder for analytics and report development.
 //!
 //! Generates realistic retail and restaurant POS data with time-series
 //! patterns suitable for testing reports, dashboards, and analytics.
 //!
-//! Uses direct SQL inserts for performance (~10k sales in ~2s).
+//! Uses direct SQL inserts for performance (~10k sales in ~2s), one transaction per
+//! slice, and tenders mapped to the `payments.method` CHECK vocabulary rather
+//! than the classifier names (`debit` -> `card_debit`, `split` -> two rows).
 
 use anyhow::{Context, Result};
 use rand::Rng;
@@ -41,6 +43,33 @@ fn restaurant_payment_method(roll: u32) -> &'static str {
         40..=69 => "qris",
         70..=89 => "debit",
         _ => "split",
+    }
+}
+
+/// Map a demo sale's payment classification to the schema-valid tender rows
+/// the `payments` table accepts.
+///
+/// The two classifiers above answer "how did this demo sale pay" (`debit`,
+/// `split`); `payments.method` has its own CHECK vocabulary
+/// (`crates/kasirmu-core/migrations/20261107_payments_gift_card_method.sql`):
+/// `card_debit`, never `debit`, and no `split` at all. That gap made every
+/// `seed-demo` run die on a CHECK constraint once a sale drew the 20% debit
+/// slice. A split sale carries several tenders that sum to the total, which
+/// is exactly how checkout records one.
+fn demo_tender_rows(payment_method: &str, total_minor: i64) -> Vec<(&'static str, i64)> {
+    match payment_method {
+        "cash" => vec![("cash", total_minor)],
+        "qris" => vec![("qris", total_minor)],
+        "debit" => vec![("card_debit", total_minor)],
+        // A total of one minor unit cannot be split into two non-zero tenders.
+        "split" if total_minor < 2 => vec![("cash", total_minor)],
+        "split" => vec![
+            ("cash", total_minor / 2),
+            ("card_debit", total_minor - total_minor / 2),
+        ],
+        // The classifiers above are the only producers; fall back to cash
+        // rather than writing a method the schema would reject.
+        _ => vec![("cash", total_minor)],
     }
 }
 
@@ -250,6 +279,12 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
     let mut rng = rand::thread_rng();
     let now = chrono::Utc::now().to_rfc3339();
 
+    // One transaction for the whole slice (AGENTS.md: SQLite writes live inside a
+    // rusqlite transaction). A refused insert halfway through used to leave the
+    // demo database populated but inconsistent -- categories and products in,
+    // half the sale graph missing.
+    let tx = conn.unchecked_transaction()?;
+
     // ── Categories ──────────────────────────────────────────────
     let categories = [
         ("cat-electronics", "Electronics", "#3b82f6", "zap"),
@@ -262,7 +297,7 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
         ("cat-stationery", "Stationery", "#6366f1", "pen"),
     ];
     for (id, name, colour, _icon) in &categories {
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO categories (id, name, colour, created_at, updated_at) VALUES (?1,?2,?3,?4,?4)",
             params![id, name, colour, now],
         )?;
@@ -271,7 +306,7 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
 
     // ── Tax rate ────────────────────────────────────────────────
     let tax_id = "tax-ppn-11";
-    conn.execute(
+    tx.execute(
         "INSERT OR IGNORE INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, created_at, updated_at) VALUES (?1,'PPN 11%',1100,0,0,?2,?2)",
         params![tax_id, now],
     )?;
@@ -282,7 +317,7 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
         "cat-health",
         "cat-stationery",
     ] {
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO category_taxes (category_id, tax_rate_id) VALUES (?1,?2)",
             params![cat, tax_id],
         )?;
@@ -342,12 +377,12 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
     let mut product_ids: Vec<String> = Vec::new();
     for (sku, name, price, cat_id, stock) in products {
         let pid = uuid::Uuid::now_v7().to_string();
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',0,?5,'retail',?6,?6)",
             params![pid, sku, name, price, cat_id, now],
         )?;
         if *stock > 0 {
-            conn.execute(
+            tx.execute(
                 "INSERT INTO inventory (product_id, qty, updated_at) VALUES (?1,?2,?3)",
                 params![pid, stock, now],
             )?;
@@ -393,7 +428,7 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
     let mut customer_ids: Vec<String> = Vec::new();
     for (name, email, phone) in &customer_data {
         let cid = uuid::Uuid::now_v7().to_string();
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at) VALUES (?1,?2,?3,?4,'',0,0,'IDR',?5,?5)",
             params![cid, name, email, phone, now],
         )?;
@@ -456,7 +491,7 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
 
                 let line_id = uuid::Uuid::now_v7().to_string();
                 let _pid = &product_ids[idx];
-                conn.execute(
+                tx.execute(
                     "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES (?1,?2,?3,?4,?5,?6,'IDR',?7)",
                     params![line_id, sale_id, sku, qty, price_minor, line_total, line_idx + 1],
                 )?;
@@ -475,17 +510,18 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
             };
             let _cashier = &staff_ids[0];
 
-            conn.execute(
+            tx.execute(
                 "INSERT INTO sales (id, status, total_minor, line_count, currency, payment_method, user_id, customer_id, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,?7,?8,?8)",
                 params![sale_id, status, total_minor, line_count as i64, payment_method, None::<&str>, customer_id, sale_time],
             )?;
 
             if status == "completed" {
-                let pmt_id = uuid::Uuid::now_v7().to_string();
-                conn.execute(
-                    "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at) VALUES (?1,?2,?3,?4,'IDR',?5)",
-                    params![pmt_id, sale_id, payment_method, total_minor, sale_time],
-                )?;
+                for (method, amount) in demo_tender_rows(payment_method, total_minor) {
+                    tx.execute(
+                        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at) VALUES (?1,?2,?3,?4,'IDR',?5)",
+                        params![uuid::Uuid::now_v7().to_string(), sale_id, method, amount, sale_time],
+                    )?;
+                }
             }
             total_sales += 1;
         }
@@ -500,6 +536,7 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
     }
     eprintln!("  ✅ {total_sales} sales over {days} days");
 
+    tx.commit()?;
     Ok(())
 }
 
@@ -511,6 +548,12 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
     let mut rng = rand::thread_rng();
     let now = chrono::Utc::now().to_rfc3339();
 
+    // One transaction for the whole slice (AGENTS.md: SQLite writes live inside a
+    // rusqlite transaction). A refused insert halfway through used to leave the
+    // demo database populated but inconsistent -- categories and products in,
+    // half the sale graph missing.
+    let tx = conn.unchecked_transaction()?;
+
     // ── Categories ──────────────────────────────────────────────
     let categories = [
         ("cat-makanan", "Makanan", "#ef4444", "utensils"),
@@ -521,7 +564,7 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
         ("cat-special", "Menu Spesial", "#ec4899", "star"),
     ];
     for (id, name, colour, _icon) in &categories {
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO categories (id, name, colour, created_at, updated_at) VALUES (?1,?2,?3,?4,?4)",
             params![id, name, colour, now],
         )?;
@@ -529,11 +572,11 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
     eprintln!("  ✅ {} categories", categories.len());
 
     // ── Tax rates ───────────────────────────────────────────────
-    conn.execute(
+    tx.execute(
         "INSERT OR IGNORE INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, created_at, updated_at) VALUES ('tax-ppn-11','PPN 11%',1100,0,0,?1,?1)",
         params![now],
     )?;
-    conn.execute(
+    tx.execute(
         "INSERT OR IGNORE INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, created_at, updated_at) VALUES ('tax-service-5','Service 5%',500,0,0,?1,?1)",
         params![now],
     )?;
@@ -545,8 +588,8 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
         "cat-appetizer",
         "cat-special",
     ] {
-        conn.execute("INSERT OR IGNORE INTO category_taxes (category_id, tax_rate_id) VALUES (?1,'tax-ppn-11')", params![cat])?;
-        conn.execute("INSERT OR IGNORE INTO category_taxes (category_id, tax_rate_id) VALUES (?1,'tax-service-5')", params![cat])?;
+        tx.execute("INSERT OR IGNORE INTO category_taxes (category_id, tax_rate_id) VALUES (?1,'tax-ppn-11')", params![cat])?;
+        tx.execute("INSERT OR IGNORE INTO category_taxes (category_id, tax_rate_id) VALUES (?1,'tax-service-5')", params![cat])?;
     }
 
     // ── Menu items ──────────────────────────────────────────────
@@ -586,7 +629,7 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
     let mut menu_ids: Vec<String> = Vec::new();
     for (sku, name, price, cat_id) in menu {
         let pid = uuid::Uuid::now_v7().to_string();
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,'retail',?7,?7)",
             params![pid, sku, name, price, *price * 40 / 100, cat_id, now],
         )?;
@@ -597,7 +640,7 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
     // ── Tables ──────────────────────────────────────────────────
     for t in 1..=12 {
         let tid = format!("table-{t:02}");
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO tables (id, name, capacity, status) VALUES (?1,?2,4,'available')",
             params![tid, format!("Table {}", t)],
         )?;
@@ -652,7 +695,7 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
             let drink_qty = rng.gen_range(1i64..3);
             total_minor += drink_price * drink_qty;
             let dlid = uuid::Uuid::now_v7().to_string();
-            conn.execute(
+            tx.execute(
                 "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES (?1,?2,?3,?4,?5,?6,'IDR',1)",
                 params![dlid, order_id, drink_sku, drink_qty, drink_price, drink_price * drink_qty],
             )?;
@@ -663,7 +706,7 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
                 let qty = rng.gen_range(1i64..3);
                 total_minor += price * qty;
                 let lid = uuid::Uuid::now_v7().to_string();
-                conn.execute(
+                tx.execute(
                     "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES (?1,?2,?3,?4,?5,?6,'IDR',?7)",
                     params![lid, order_id, sku, qty, price, price * qty, i + 2],
                 )?;
@@ -678,16 +721,18 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
             let _table = format!("table-{:02}", rng.gen_range(1u32..13));
             let _cashier = &staff_ids[0];
 
-            conn.execute(
+            tx.execute(
                 "INSERT INTO sales (id, status, total_minor, line_count, currency, payment_method, user_id, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,?7,?7)",
                 params![order_id, status, total_minor, line_count as i64, payment_method, None::<&str>, order_time],
             )?;
 
             if status == "completed" {
-                conn.execute(
-                    "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at) VALUES (?1,?2,?3,?4,'IDR',?5)",
-                    params![uuid::Uuid::now_v7().to_string(), order_id, payment_method, total_minor, order_time],
-                )?;
+                for (method, amount) in demo_tender_rows(payment_method, total_minor) {
+                    tx.execute(
+                        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at) VALUES (?1,?2,?3,?4,'IDR',?5)",
+                        params![uuid::Uuid::now_v7().to_string(), order_id, method, amount, order_time],
+                    )?;
+                }
             }
             total_orders += 1;
         }
@@ -702,6 +747,7 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
     }
     eprintln!("  ✅ {total_orders} orders over {days} days");
 
+    tx.commit()?;
     Ok(())
 }
 
