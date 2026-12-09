@@ -2174,6 +2174,68 @@ grep -n "sessionTokenRef\|planWriter\|getSyncPlanScoped" ui/src/features/offline
 npx vitest run src/__tests__/OfflineQueueScreen.test.tsx
 ```
 
+## COR-25R — a read failure in the kasbon, BOM-cost or stock readers read as zero (`CLOSED 2026-12-10`, landed in `084b4b745`, added 2026-12-10 round 8)
+
+**Was:** three production readers collapsed a `rusqlite` error into `0` with `.unwrap_or(0)` on
+a `query_row`, the same shape COR-25 (`docs/records/findings/audit-closed-findings.md:76-78`) and
+MSL-28 already repaired elsewhere in this crate — a read error read as a plausible number instead
+of failing closed.
+
+1. `close_shift` cash-from-kasbon (`crates/kasirmu-core/src/db/shifts.rs:312-322`):
+   `SELECT COALESCE(SUM(amount_minor), 0) FROM receivable_payments …` ends in `.unwrap_or(0)`.
+   Because an aggregate always returns exactly one row, the default could never absorb
+   `QueryReturnedNoRows`; it absorbed every other failure. `expected_cash` then omitted the cash
+   the cashier physically took in on receivables, and the same function persists
+   `expected_cash_minor` / `cash_difference_minor` while it closes the shift — so the wrong drawer
+   figure became permanent.
+2. `insert_sale_line` BOM cost (`crates/kasirmu-core/src/db/sales.rs:243-252`): the
+   recipe-cost `SUM` ends in `.unwrap_or(0)`, so a read failure produced `bom_cost = 0`, the line
+   was inserted with `cost_minor = NULL`, COGS read zero, and the reported profit for that line was
+   permanently inflated.
+3. `stock_at_locations` (`crates/kasirmu-core/src/db/sales_checkout.rs:25-31`): the
+   `stock_summary` read ends in `.unwrap_or(0)`, so a read failure became "the store holds none of
+   this product" and surfaced as a stock-shortfall dialog for stock the store owns, blocking the
+   sale. Here the default is partly legitimate — a missing row genuinely means the product was never
+   stocked at that location — so absence and failure had to be separated rather than both
+   propagated.
+
+**Fix:** propagate where the result must exist (`?`), and keep the default for absence only:
+`receivable_cash` and `bom_cost` now use `?`; `stock_at_locations` uses `.optional()?` then
+`.unwrap_or(0)`, which defaults on `QueryReturnedNoRows` and propagates every other error. Each site
+carries a comment naming the residue. Doc comments were not duplicated into the tests; behaviour is
+pinned by the tests below.
+
+**Proven by** three new tests, each RED first for the right reason and GREEN after:
+`close_shift_fails_closed_when_receivable_cash_is_unreadable`
+(`crates/kasirmu-core/src/db/shifts_tests.rs`) renames `receivable_payments` away and requires
+`close_shift` to return an error naming the table and to leave the shift `open` — on the pre-fix
+code it returned `Ok` with `expected_cash_minor = 10000` and `status = "closed"`.
+`insert_sale_line_fails_closed_when_the_bom_cost_read_is_unreadable`
+(`crates/kasirmu-core/src/db/sales_tests.rs`) seeds a cost-unset BOM parent, inserts the parent sale
+row so nothing else can fail, renames `product_recipes`, and requires an error naming it — pre-fix it
+returned `Ok(())` with a NULL cost snapshot. `complete_sale_deduction_fails_closed_when_stock_cannot_be_read`
+(same file) renames `stock_summary` and requires a non-`Validation{field: "stock"}` error naming the
+table — pre-fix it produced the shortfall JSON with `primaryQtyAvailable: 0`. Scoped run:
+`cargo test -p kasirmu-core --lib fails_closed_when` → 7 passed; full crate suite
+`cargo test -p kasirmu-core --lib` → 3718 passed, 0 failed, 0 ignored (123.98s);
+`rustfmt --check --edition 2024` clean over all five paths.
+
+**Re-derive, verbatim:**
+
+```bash
+grep -n "optional()?" crates/kasirmu-core/src/db/sales_checkout.rs | head -3
+grep -n "COR-25 residue" crates/kasirmu-core/src/db/shifts.rs crates/kasirmu-core/src/db/sales.rs
+cargo test -p kasirmu-core --lib fails_closed_when
+```
+
+**Follow-up, deliberately not fixed here (display-only, lower value):**
+`row_to_sale_header` (`crates/kasirmu-core/src/db/sales_crud.rs:178-183`) reads
+`discount_percent` as `row.get(..).unwrap_or(Some(0)).unwrap_or(0)`, so a column read error renders
+a discounted sale as 0 percent. The correct form is `row.get(..)?` then `.unwrap_or(0)`. It is not
+money and not persisted; the three money/stock sites above were fixed first.
+
+**Class census done with this finding:** `image_refs.rs:319` (`.optional()?` then default) and
+`audit.rs:355` (`.ok()` on a settings read) are correct and were left alone.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

@@ -1702,3 +1702,39 @@ same honest limit REP-05 recorded. The five tests cover the rename and sku-reuse
 a category move on the void report has no direct test (that report does not expose category).
 The REP-06 forecast gap (`popularity.rs` INNER JOIN) remains open and untouched.
 
+## 2026-12-10 — Repair: unreadable kasbon, BOM-cost and stock reads fail closed (COR-25 residue)
+
+**Problem:** three production readers in `crates/kasirmu-core` still ended a `query_row` in
+`.unwrap_or(0)`, the class COR-25 and MSL-28 had already repaired elsewhere — a failed read became a
+plausible number instead of an error. `close_shift` omitted cash collected on receivables from
+`expected_cash` and then persisted that figure while closing the shift
+(`crates/kasirmu-core/src/db/shifts.rs:312-322`). `insert_sale_line` snapshotted a NULL BOM cost, so
+COGS read zero and profit was inflated permanently (`crates/kasirmu-core/src/db/sales.rs:243-252`).
+`stock_at_locations` reported an unreadable `stock_summary` as zero on hand, which surfaced as a
+shortfall dialog for stock the store owns (`crates/kasirmu-core/src/db/sales_checkout.rs:25-31`).
+
+**Solution:** `receivable_cash` and `bom_cost` now propagate with `?` — both are aggregates, so
+`QueryReturnedNoRows` cannot be the legitimate answer. `stock_at_locations` uses `.optional()?` then
+`.unwrap_or(0)`, keeping zero for a genuinely absent location row and propagating every other error.
+Each site carries a comment naming the residue; the register entry is COR-25R.
+
+**Commits:** `084b4b745` — `fix(core-db): fail closed when a money or stock read errors`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib fails_closed_when` → 7 passed. Full crate suite
+`cargo test -p kasirmu-core --lib` → 3718 passed, 0 failed, 0 ignored (123.98s). RED proven first:
+`close_shift_fails_closed_when_receivable_cash_is_unreadable` returned `Ok` with
+`expected_cash_minor: Some(10000)` and `status: "closed"`;
+`insert_sale_line_fails_closed_when_the_bom_cost_read_is_unreadable` returned `Ok(())` with a NULL
+cost; `complete_sale_deduction_fails_closed_when_stock_cannot_be_read` returned
+`Validation{field: "stock"}` naming COFFEE with `primaryQtyAvailable: 0`.
+`rustfmt --check --edition 2024` clean over all five paths; clippy and the workspace suite are
+pre-push only and were not run.
+
+**Remaining risks / follow-ups:** the same shape survives in `row_to_sale_header`
+(`crates/kasirmu-core/src/db/sales_crud.rs:178-183`) for `discount_percent` — display-only, not
+money, not persisted; recorded in the register entry rather than fixed here. The stock test proves the
+`stock_summary` read through `complete_sale_deduction`; the helper is also reached from the
+multi-location path, which the same fix covers but which has no dedicated failing test. Kasbon
+collections with `recorded_by IS NULL` remain credited to every closer in the window — unreachable
+from production (the only caller passes the session user) and unchanged.
+
