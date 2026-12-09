@@ -917,6 +917,36 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
         expect(mockCreateFakturPenggantiScoped).toHaveBeenCalledWith('session-1', sampleDetail.id);
       });
     });
+
+    it('offers no e-Faktur write on a sale that never settled', async () => {
+      const user = userEvent.setup();
+      // A manager holds sales:process (stamp + pengganti) and sales:void, so the only
+      // thing that can hide the write actions below is the sale's own status.
+      mockIsManager.current = true;
+      mockPermissions.current = ['sales:process', 'sales:view', 'sales:void'];
+      const voidedDetail = { ...sampleDetail, status: 'voided' };
+      mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+      mockListStaff.mockResolvedValue([]);
+      mockGetSaleScoped.mockResolvedValue(voidedDetail);
+      mockListRefunds.mockResolvedValue([]);
+
+      renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+      await waitFor(() => {
+        expect(screen.getAllByText('View').length).toBeGreaterThan(0);
+      });
+      await user.click(screen.getAllByText('View')[0]!);
+
+      await waitFor(() => {
+        expect(screen.getByText('Sale Detail')).toBeInTheDocument();
+      });
+      // The section still explains the state...
+      expect(screen.getByText('Belum ada e-Faktur (Unstamped)')).toBeInTheDocument();
+      // ...but a voided sale cannot take an NSFP: the number is issued for a taxable
+      // supply, and the core refuses any status but completed. Offering a button that
+      // always fails is the defect this pins.
+      expect(screen.queryByText('Input e-Faktur NSFP')).toBeNull();
+    });
+
     // A double tap on Create Faktur Pengganti must not burn TWO revisions.
     //
     // This is NOT a duplicate-row defect and it is not refused by the backend. A pengganti

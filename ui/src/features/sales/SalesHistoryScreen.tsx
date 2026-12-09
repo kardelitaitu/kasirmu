@@ -1989,7 +1989,14 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
                         </div>
                       )}
                     </div>
-                    {session && canCreatePengganti && (
+                    {/* Only a settled sale can carry an e-Faktur: the NSFP is issued for a
+                        taxable supply, and the core refuses every other status
+                        (crates/kasirmu-core/src/db/faktur_pajak.rs). `detail.status` is the
+                        lowercase wire spelling — the same spelling mismatch that once left
+                        every badge on this screen's `default` branch (statusBadgeVariant
+                        above). A voided or open-bill sale still shows the section, it just
+                        offers no way to write a number onto one. */}
+                    {session && canCreatePengganti && detail.status === 'completed' && (
                       <div className="sales-history-efaktur-actions">
                         {detail.fakturPajak ? (
                           <Button
