@@ -26,9 +26,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 use super::preview::checkout_discount_percent;
-use super::{
-    PaymentKind, resolve_runtime_stock_target, resolve_runtime_stock_targets, tax_scope_now,
-};
+use super::{PaymentKind, resolve_runtime_stock_targets, tax_scope_now};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -352,7 +350,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
         .await?;
-    let stock_target_instance_id = {
+    let stock_target_instance_ids = {
         let global_db = ctx.lock_global().await;
         // §B: when the offline grace window has fully lapsed, the register
         // is read-only — new sales are rejected until the subscription is
@@ -361,10 +359,11 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
             .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?;
         sub.verify_signature()?;
         sub.enforce_pos_writable()?;
-        resolve_runtime_stock_target(&global_db, &session.store_id, &session.instance_id)?
+        resolve_runtime_stock_targets(&global_db, &session.store_id, &session.instance_id)?
     };
-    let deduction_instance_id = stock_target_instance_id
-        .as_deref()
+    let deduction_instance_id = stock_target_instance_ids
+        .first()
+        .map(String::as_str)
         .unwrap_or(&session.instance_id);
     let conn = ctx
         .db_manager
@@ -470,17 +469,27 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
     let sale_id = sale.id.clone();
 
     // ── Lock: Compute tax + execute the resolved deduction ────────
-    let (receipt_number, statutory_number) = {
+    let (receipt_number, statutory_number, stock_warnings) = {
         let db = conn
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db);
-        if let Some(target_instance_id) = stock_target_instance_id.as_deref() {
-            kasirmu_core::location_resolver::resolve_primary_location(
+        // The retry must allocate over the SAME route the first pass used
+        // (topology runtime plan order, primary first). Passing only the
+        // deduction instance made every unresolved line deduct at one
+        // location, so a cart whose stock is split across locations failed
+        // with InsufficientStockAtLocation even though the first attempt
+        // had accepted it.
+        let mut stock_locations = Vec::with_capacity(stock_target_instance_ids.len());
+        for target_instance_id in &stock_target_instance_ids {
+            let location = kasirmu_core::location_resolver::resolve_primary_location(
                 &db,
                 target_instance_id,
                 None,
             )?;
+            if !stock_locations.contains(&location) {
+                stock_locations.push(location);
+            }
         }
 
         // Compute tax (same as first command)
@@ -523,7 +532,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         // Multi-terminal: terminal_id is passed to complete_sale so that
         // the sale record tracks which terminal processed it. This enables
         // per-terminal reporting and cash drawer isolation.
-        let deduct = store.complete_sale_with_resolved_shortfalls(
+        let deduct = store.complete_sale_with_resolved_shortfalls_in_locations(
             &sale,
             Some(deduction_instance_id),
             &splits,
@@ -531,8 +540,13 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
             Some(&session.terminal_id),
             &args.resolutions,
             &checkout_applications,
+            &stock_locations,
         )?;
-        (Some(deduct.receipt_number), deduct.statutory_number)
+        (
+            Some(deduct.receipt_number),
+            deduct.statutory_number,
+            deduct.stock_warnings,
+        )
     };
 
     // Promotion-reduced payable (cart.total() would ignore promotions).
@@ -571,7 +585,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         line_count,
         receipt_number,
         statutory_number,
-        stock_warnings: vec![], // cashier explicitly resolved allocations
+        stock_warnings, // kitchen shortfalls the retry could not cover
     })
 }
 

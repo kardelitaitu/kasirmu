@@ -5792,3 +5792,188 @@ fn insert_sale_line_fails_closed_when_the_bom_cost_read_is_unreadable() {
         "the error must name the unreadable table, got: {err}"
     );
 }
+
+// ── COR-26R: the shortfall retry must allocate like the first pass ─────
+//
+// A cart whose stock is split across the topology route opens the Stock
+// Shortfall dialog for one line; every OTHER line has to be deducted from the
+// SAME route the first pass used. Before the fix every unresolved line was
+// written to the primary location alone, so the retry refused with
+// InsufficientStockAtLocation a cart the first pass had accepted.
+
+#[test]
+fn complete_sale_with_resolved_shortfalls_and_locations_spreads_unresolved_lines_across_the_route()
+{
+    use crate::inventory::{CANONICAL_DEFAULT_LOCATION_UUID, LocationId};
+    let conn = fresh();
+    let s = store(&conn);
+    setup_locations_with_stock(
+        &conn,
+        "BAGEL",
+        CANONICAL_DEFAULT_LOCATION_UUID,
+        3,
+        "loc-wh",
+        5,
+    );
+
+    let sale = make_single_line_sale("BAGEL", 6, 450);
+    let route = vec![
+        LocationId::from(CANONICAL_DEFAULT_LOCATION_UUID),
+        LocationId::from("loc-wh"),
+    ];
+    let result = s
+        .complete_sale_with_resolved_shortfalls_in_locations(
+            &sale,
+            None,
+            &tender(2700),
+            "cashier-1",
+            None,
+            &[],
+            &[],
+            &route,
+        )
+        .expect("the route covers the line, so the retry must settle");
+    assert_eq!(result.status, SaleStatus::Completed);
+
+    let stock_at = |loc: &str| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(qty, 0) FROM stock_summary WHERE item_id = (SELECT id FROM products WHERE sku = ?2) AND location_id = ?1",
+            rusqlite::params![loc, "BAGEL"],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        stock_at(CANONICAL_DEFAULT_LOCATION_UUID),
+        0,
+        "3 of 6 came from the route head"
+    );
+    assert_eq!(
+        stock_at("loc-wh"),
+        2,
+        "the other 3 came from the second route location"
+    );
+
+    let deduction_locations: String = conn
+        .query_row(
+            "SELECT deduction_locations FROM sales WHERE id = ?1",
+            rusqlite::params![sale.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&deduction_locations).unwrap();
+    let entries = parsed["lines"][0]["deductions"].as_array().unwrap();
+    assert_eq!(
+        entries.len(),
+        2,
+        "provenance must name both locations: {deduction_locations}"
+    );
+}
+
+#[test]
+fn complete_sale_with_resolved_shortfalls_and_locations_spreads_a_kitchen_shortfall() {
+    use crate::inventory::{CANONICAL_DEFAULT_LOCATION_UUID, LocationId};
+    let conn = fresh();
+    let s = store(&conn);
+    let (_, bun_id) = seed_bom_composite(&conn, "BURGER-RT", "BUN-RT", 2, 3);
+    conn.execute(
+        "INSERT OR IGNORE INTO inventory_locations (id, name, type) VALUES (?1, ?1, ?2)",
+        rusqlite::params!["loc-wh", "warehouse"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 10)",
+        rusqlite::params![bun_id, "loc-wh"],
+    )
+    .unwrap();
+
+    // 3 burgers x 3 buns = 9 required; the route head holds 2 and the
+    // warehouse 10, so the first pass split it 2 + 7. The retry must match.
+    let sale = make_single_line_sale("BURGER-RT", 3, 1000);
+    let route = vec![
+        LocationId::from(CANONICAL_DEFAULT_LOCATION_UUID),
+        LocationId::from("loc-wh"),
+    ];
+    let result = s
+        .complete_sale_with_resolved_shortfalls_in_locations(
+            &sale,
+            None,
+            &tender(3000),
+            "cashier-1",
+            None,
+            &[],
+            &[],
+            &route,
+        )
+        .expect("the ingredients are coverable across the route");
+    assert_eq!(result.status, SaleStatus::Completed);
+    assert!(
+        result.stock_warnings.is_empty(),
+        "the route covered the requirement: {:?}",
+        result.stock_warnings
+    );
+
+    let stock_at = |loc: &str| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(qty, 0) FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+            rusqlite::params![bun_id, loc],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        stock_at(CANONICAL_DEFAULT_LOCATION_UUID),
+        0,
+        "2 of 9 came from the route head"
+    );
+    assert_eq!(
+        stock_at("loc-wh"),
+        3,
+        "the other 7 came from the second route location"
+    );
+}
+
+#[test]
+fn complete_sale_with_resolved_shortfalls_in_locations_still_refuses_when_the_route_cannot_cover() {
+    use crate::inventory::{CANONICAL_DEFAULT_LOCATION_UUID, LocationId};
+    let conn = fresh();
+    let s = store(&conn);
+    setup_locations_with_stock(
+        &conn,
+        "BAGEL",
+        CANONICAL_DEFAULT_LOCATION_UUID,
+        2,
+        "loc-other",
+        0,
+    );
+    let sale = make_single_line_sale("BAGEL", 6, 450);
+    let route = vec![LocationId::from(CANONICAL_DEFAULT_LOCATION_UUID)];
+    let err = s
+        .complete_sale_with_resolved_shortfalls_in_locations(
+            &sale,
+            None,
+            &tender(2700),
+            "cashier-1",
+            None,
+            &[],
+            &[],
+            &route,
+        )
+        .expect_err("a route that cannot cover the line must refuse, not overdraw");
+    match err {
+        CoreError::InsufficientStockAtLocation {
+            sku, available_qty, ..
+        } => {
+            assert_eq!(sku, "BAGEL");
+            assert_eq!(available_qty, 2);
+        }
+        other => panic!("expected InsufficientStockAtLocation, got {other:?}"),
+    }
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        sales, 0,
+        "the refused retry must roll the whole transaction back"
+    );
+}

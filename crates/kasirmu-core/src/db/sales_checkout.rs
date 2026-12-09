@@ -14,7 +14,12 @@ use crate::SaleStatus;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 
-fn stock_at_locations(
+/// Live stock for one product at each route location, in route order.
+///
+/// `pub(super)` so the resolved-shortfall retry
+/// (`db::sales_lifecycle`) reads availability through the SAME helper as the
+/// first pass instead of re-deriving it.
+pub(super) fn stock_at_locations(
     tx: &rusqlite::Transaction<'_>,
     product_id: &str,
     locations: &[crate::inventory::LocationId],
