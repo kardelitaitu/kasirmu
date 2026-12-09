@@ -2572,6 +2572,64 @@ cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-reporting menu_en
 ```
 
 **Follow-up (recorded, not fixed):** two further P2 defects in the same aggregation were found by the same audit but left open because both need an owner decision rather than a repair. (a) `margin_median_of` is computed over ALL rows while rows are grouped per currency (the C22 rule), so one scalar median is applied to IDR and USD margins alike — `MenuEngineeringResult::median_margin`'s doc claims per-currency minor units, so either the median becomes per-currency or the field binds to a display currency. (b) `MENU_ENGINEERING_SQL` selects bare `COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor` and `(sl.unit_minor - COALESCE(...)) AS margin_per_unit` while the `GROUP BY` omits cost, so a group spanning two different HPP snapshots reports an arbitrary line's unit cost and margin (the `total_margin_minor` SUM is correct). The cloud email reports still bucket in UTC too — that is the separate REP-03 parity item recorded above, which needs a per-tenant timezone column that does not exist in the cloud schema.
+## TAX-01 — The setup wizard wrote PPN 11% into the global DB, so every sale was taxed at 0 (`CLOSED 2026-12-10`, landed in `1dbe580b6`, added 2026-12-10 round 11)
+
+**Was:** `provision_device` step 5c (`crates/kasirmu-core/src/db/provisioning.rs:561-595`)
+wrote the wizard tax preset into the GLOBAL identity DB on the connection the wizard
+holds (`crates/kasirmu-bridge/src/setup.rs:381` `ctx.lock_global()`): `PPN 11%` at 1100 bps
+as the default, the `ppn11_service5` pair, or a 0% Non-PKP row. The POS however computes
+tax from the STORE DB — `compute_sale_tax_for_location` (`crates/kasirmu-bridge/src/pos/checkout.rs`
+-> `crates/kasirmu-core/src/db/sales_tax.rs`) -> `get_default_tax_rate` on the store
+connection — and the store file is created EMPTY by `open_store`
+(`platform/core/src/database/manager.rs:80`), with no seeder for `tax_rates`
+(`seed_provisioned_baseline` writes none; grep count 0). The only global-to-store copies
+were users and the starter catalog. Measured shape on a fresh LOCAL install: global
+`tax_rates` = 1, store `tax_rates` = 0, so `get_default_tax_rate` returned `None` and
+`sale.tax_total = 0` for every completed sale. The wizard had promised PPN 11%; the
+receipt printed zero tax; the merchant still owed the state. Settings → Taxes read the
+same empty store table, so the config the operator had just chosen was invisible there
+too.
+
+**Fix:** new module `platform/core/src/database/starter_tax_rates.rs`,
+`ensure_starter_tax_rates_in_store(global, store, terminal_id) -> Result<usize, PlatformError>`.
+It reads `provisioning.mode` for the terminal: only `local` is seeded, because a `linked`
+install receives the licence snapshot, whose importer upserts the authoritative
+`tax_rates` BY ID and never deletes (`platform/sync` `import_snapshot`), and a seeded
+local default beside it would leave two `is_default = 1` rows while
+`get_default_tax_rate` has no ORDER BY. It copies only UNSCOPED rows (`legal_entity_id IS
+NULL AND location_id IS NULL` — what provisioning writes, and the only rows whose entity
+and location ids are guaranteed to exist in a fresh store), only when the store holds NO
+`tax_rates` row at all, in one transaction with `ON CONFLICT (id) DO NOTHING`. Wired into
+BOTH `create_session` implementations — `crates/kasirmu-bridge/src/auth.rs` and
+`apps/mobile-tauri/src/commands/auth.rs` — immediately after the starter-catalog seed and
+inside the same store/global lock block, keyed on `args.terminal_id`. Non-fatal, logged:
+a seed failure must not cost the operator a session.
+
+**Proven by** `crates/kasirmu-bridge/src/auth_tests.rs`
+`create_session_seeds_the_provisioned_tax_preset_into_the_store_db` (local terminal: the
+store must hold exactly one rate at 1100 bps after minting) and
+`create_session_leaves_a_linked_store_to_the_licence_snapshot` (linked: zero store rates),
+plus six unit tests in `platform/core/src/database/starter_tax_rates_tests.rs` (seed;
+linked no-op; configured store untouched; idempotent second login; no provisioning row or
+empty terminal id; scoped-only global rows). RED before the wiring: the local seam test
+panicked with `a local session must carry the provisioned tax preset into the store DB /
+left: 0 / right: 1`.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p platform-core --lib -- database::starter_tax_rates
+cargo test -p kasirmu-bridge --lib provisioned_tax_preset
+cargo test -p kasirmu-bridge --lib leaves_a_linked_store
+```
+
+**Follow-up:** (1) a `linked` terminal that has never received a licence snapshot still
+sells untaxed — a sync-ordering problem, recorded rather than papered over here. (2)
+`get_default_tax_rate` (`crates/kasirmu-core/src/db/tax/rates.rs:121-139`) still has no
+ORDER BY, so any store holding two `is_default = 1` rows applies an arbitrary rate; latent
+today and the reason the seed is local-mode only. (3) a second store created later on a
+local terminal is seeded on its first login for that store; a linked second store has the
+same snapshot dependency as (1).
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

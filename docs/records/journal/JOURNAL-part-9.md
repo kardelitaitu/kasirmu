@@ -190,3 +190,42 @@ HPP snapshots reports an arbitrary line's unit margin. Both need an owner
 ruling on what the field means, so neither was repaired here. (2) The cloud
 email reports still bucket in UTC; that is the recorded REP-03 parity item and
 needs a per-tenant timezone column the cloud schema does not have.
+
+## 2026-12-10 — The wizard taxed the global database and the POS read the store
+
+**Problem:** `provision_device` step 5c wrote the wizard tax preset — `PPN 11%`, the
+`ppn11_service5` pair, or the 0% Non-PKP row — into the GLOBAL identity DB. The POS
+computes tax from the STORE DB (`compute_sale_tax_for_location` -> `sales_tax` ->
+`get_default_tax_rate`), and nothing copied `tax_rates` between the two. A fresh LOCAL
+install whose wizard promised PPN 11% therefore held one global rate and zero store
+rates: every completed sale carried `tax_total = 0` and every receipt printed zero tax,
+while the merchant collected the 11% they owe the state. The store DB does not exist at
+provisioning time — `open_store` creates it — which is why the preset could not simply
+be written twice.
+
+**Solution:** a new `platform_core::database::starter_tax_rates` module with
+`ensure_starter_tax_rates_in_store(global, store, terminal_id)`, called from both
+`create_session` implementations immediately after the starter-catalog seed (the same
+seam, for the same reason: `create_session` is the first moment the store DB exists).
+It copies only the UNSCOPED rates provisioning writes, only when the store holds no tax
+rate at all, in one transaction with `ON CONFLICT (id) DO NOTHING`. It is a no-op for a
+`linked` terminal: that install takes its tax config from the licence snapshot, which
+upserts by id and never deletes, so seeding a local default beside it would leave two
+`is_default = 1` rows and `get_default_tax_rate` has no ORDER BY. Non-fatal at the call
+site (a seed must not cost the operator a session), logged on failure.
+
+**Commits:** `1dbe580b6` `fix(core): seed the provisioned tax preset into the store db`
+
+**Test counts:** `cargo test -p platform-core --lib -- database::starter_tax_rates` ->
+6 passed; `cargo test -p kasirmu-bridge --lib provisioned_tax_preset` -> 1 passed;
+`... --lib leaves_a_linked_store` -> 1 passed. RED before the wiring: the local test
+panicked at `auth_tests.rs:2261` with `a local session must carry the provisioned tax
+preset into the store DB / left: 0 / right: 1`.
+
+**Remaining risks / follow-ups:** (1) a `linked` terminal that has never received a
+licence snapshot still sells untaxed; that is a sync-ordering problem, not a copy, and
+is deliberately not mixed into this fix. (2) `get_default_tax_rate` still has no ORDER
+BY, so any store holding two `is_default = 1` rows applies an arbitrary rate — latent
+today, and the reason this seed is local-mode only. (3) a second store created later on
+a local terminal is seeded on its first login for that store, but a linked second store
+has the same snapshot dependency as (1).
