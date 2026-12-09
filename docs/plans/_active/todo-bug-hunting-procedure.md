@@ -4,6 +4,8 @@
 **Date:** 2026-12-09 · **Branch:** `0.0.42` · **Owner lane:** whoever runs a round.
 **Companion:** `.agents/skills/bug-hunt/SKILL.md` is the agent-facing short form. This
 file is the normative one.
+**Round 1 scope:** sync + offline queue (§10) — repointed 2026-12-10 from money /
+settlement at the operator's choice; the money charter is kept as the queued round 2.
 
 ## 1. Why this file exists
 
@@ -145,9 +147,58 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 
 | Round | Charter | Outcome |
 |---|---|---|
-| — | — | *(no round has run under this procedure yet)* |
+| 1 | Sync + offline queue — repointed 2026-12-10 from money / settlement | not yet run |
+| 2 (queued) | Money / settlement — charter below, unchanged | not yet run |
 
-### Round 1 charter — money / settlement (written 2026-12-09, not yet run)
+### Round 1 charter — sync + offline queue (repointed 2026-12-10, not yet run)
+
+**Charter.** When a terminal pushes offline-queue items, every item reaches the cloud
+exactly once, in an order the cloud can replay, and the terminal's own status never
+claims otherwise; when the cloud drains those items into `sales` / `sale_lines` /
+`refunds`, it does so inside the push transaction, idempotently on the terminal's sale
+id — the ADR-69 contract (`docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md`).
+
+**Why this surface.** It holds the one live architectural finding whose decision is
+already taken (ARCH-01), its last defect class — sync outcomes written to the database
+they were not read from — was found and fixed in this tree (`78276320f`), and its
+operator-facing screen is a live route (`offline-queue`, `audit-open-findings.md:1989`).
+
+**Seed queue (verified 2026-12-10):**
+
+- `audit-open-findings.md:43` — **ARCH-01, OPEN**: terminals push offline_queue items to
+  `/api/sync/push`, but the cloud stores them store-and-forward with **no runtime
+  drain** into `sales` / `sale_lines` / `refunds`, so terminal sales never reach cloud
+  email reports. ADR-69 decides the shape — the cloud owns the drain, inside the push
+  transaction, idempotent on the terminal's sale id via `sale_idempotency`, one
+  materializer shared with `POST /api/v1/sales` — and §6 of the ADR is the
+  (post-freeze) work. The finding stays open.
+- `audit-open-findings.md:190` — flagged follow-ups: `sale_lines` carries `tenant_id`
+  but the REST insert does not populate it (RLS stays off there — write-path work), and
+  `scripts/rls-cutover.sql` role grants may lag the curated RLS list.
+- `audit-open-findings.md:135` — the queue-ordering invariant: `offline_queue` orders
+  `created_at ASC, id ASC` and is safe **only because both ids are UUID v7**. Probe the
+  invariant (a non-v7 queue id re-opens recency risk), not a defect.
+
+**Hunt invariants — each is a past finding class, not a hypothesis:**
+
+| Class | Proven by | What to probe |
+|---|---|---|
+| Sync outcomes hit the database they were read from | the tablet manual-sync retry read the store queue and wrote outcomes to `state.db` — CLOSED `78276320f` (`audit-open-findings.md:2025`) | every outcome write re-resolves the store scope (`apps/mobile-tauri/src/commands/offline.rs`, `crates/kasirmu-bridge/src/offline.rs`) |
+| A failed push records `Failed`, never `Synced` | `retry_offline_sync_scoped_records_a_push_failure_without_marking_synced` (`audit-open-findings.md:2038`) | any status write not sourced from a real server outcome |
+| Critical items drain before an earlier low-priority one | `retry_offline_sync_scoped_pushes_critical_before_an_earlier_low_item` (`audit-open-findings.md:2034`) | queue ordering across priorities |
+| Every IPC command the screen calls is registered in both shells | the offline-queue screen logged *"Command offline_queue_status_summary_scoped not found"* twice per visit (`JOURNAL-part-8.md:1342`) | an ambient read the shell does not register (§8's `verify-scoped-reads.py`) |
+| A queue status read never renders silent-empty | LOY-05's class (`audit-open-findings.md:29`) | a failed load presented as "0 pending" |
+
+**Sync vocabulary (cite these, do not re-derive):** the queue model is
+`platform/sync/src/queue.rs` (`OfflineQueueItem` gained `origin_terminal_id`,
+`JOURNAL-part-8.md:62`); the cloud side is `apps/cloud-server/src/sync_store/*`
+(`JOURNAL-part-8.md:899`); the shells are `crates/kasirmu-bridge/src/offline.rs` and
+`apps/mobile-tauri/src/commands/offline.rs`, with the tablet's RED-proven suite
+`apps/mobile-tauri/src/commands/offline_tests.rs` (pinned by the two tests above,
+`audit-open-findings.md:2034`); the drain decision is ADR-69
+(`docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md`).
+
+### Round 2 (queued) — money / settlement (written 2026-12-09, repointed 2026-12-10)
 
 **Charter.** When a sale settles in any currency, the amount that moves — the tender
 snapshot, the base-currency settlement, and the rate that converted them — must be
