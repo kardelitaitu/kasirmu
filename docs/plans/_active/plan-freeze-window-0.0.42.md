@@ -234,11 +234,44 @@ not when the checklist above is full.
   `Test timeout of 90000ms exceeded` at the 1.6–2.0 min mark, and every one passing alone in
   under 3s — contention from 4 local workers against a cold Vite dev server, so the local
   worker pool is capped at 2 (`5b7061cc4`); a re-run took the same suite from 38 failures to
-  1. (c) The same re-run exposed the guard that had been hiding all of this:
-  `run-e2e.mjs` judges an image stale from *uncommitted changes* in its build context, so the
-  order that works is commit → `e2e -- --build` → `check:all`.
+  1. (c) The same re-run exposed the guard that had been hiding all of this, and the
+  measured cause is subtler than it reads: `run-e2e.mjs`'s `classifyImages()` compares
+  `docker image inspect <image> --format {{.Created}}` against
+  `git log -1 --format=%ct -- <ctx>`, and a **fully-cached BuildKit build re-exports a
+  config whose `.Created` is inherited from the previous build** — a controlled rebuild
+  reported exit 0 with 15 CACHED layers and the SAME
+  `2026-12-08T08:49:46.925633988+07:00` timestamp before and after, so `--build` could
+  never advance the clock the guard reads, and every later run refused images it had just
+  rebuilt. (`hasUncommittedChanges()` is a second, independent clause in the same verdict,
+  not the whole story.) Fixed in `949bbc73b`: `run-e2e.mjs` now keeps a local, gitignored
+  stamp map at `.e2e-image-stamps.json` written by `buildServices()` and folds it in through
+  the pure helper `effectiveBuildMs(dockerMs, stampedMs) = Math.max(...)` — a FLOOR, never
+  an override, so a stamp behind an externally-built image is ignored and a lost stamp only
+  re-arms the stale verdict. Four `node:test` cases in
+  `scripts/__tests__/run-e2e.test.mjs` pin the semantics (37 green). That also changes the
+  working order to commit → `e2e -- --build` → `check:all`, because the second clause still
+  reads uncommitted changes.
   BR-S2 (`docs/records/findings/audit-open-findings.md`) is closed in the same window: both
   brand-logo setters refused to accept a path they could not validate instead of storing the
   caller's string verbatim when no app data directory was resolvable, so the H-3 containment
   rule now binds the caller rather than the shell — `2111993e7`, 17 tests green in
   `kasirmu-bridge` and 6 in the tablet shell.
+
+- **2026-12-10, closing — §6's acceptance line is satisfied gate-by-gate.**
+  `bash scripts/check.sh` had already gone green end to end in round 1 (exit 0, 226 steps,
+  776s). The `cd ui && npm run check:all` half now also holds: `npm run e2e -- --build`
+  → exit 0, **612 passed / 48 skipped / 0 failed, 13.5m**
+  (`/tmp/kasirmu-e2e-build-4.log`; one earlier 611/1 on `e2e-shift-reconciliation.spec.ts:34`
+  was contention — it passes alone in 19.4s and did not recur), and the full `check:all`
+  run (`/tmp/kasirmu-ui-check-all-3.log`, 1069.8s) reports **7 passed / 3 failed**, with the
+  stamp fix carrying the E2E gate inside it for the first time (E2E 838.3s PASS, perf smoke
+  11.7s PASS, plus data-testid, i18n, FTL dedupe and both bundle budgets). The three
+  failures — ESLint, TypeScript, vitest — were all one file,
+  `ui/src/__tests__/OfflineQueueScreen.test.tsx`, that was **dirty and uncommitted** when
+  the run read it (an unused `HARNESS_SESSION_TOKEN`, a `TS2345` at :691, and a
+  superseded-session plan-row assertion at :688) and that belongs to a concurrent lane: once
+  `a839a24b9`/`8be0376e1` landed, all three gates were re-run individually and are green
+  (`npm run lint` exit 0, `npm run typecheck` exit 0, `npm run test` exit 0, 828 test files /
+  13140 passed / 3 skipped / 1 todo). Nothing of mine was committed in that lane, and its
+  remaining dirty files were left untouched. Window closes with BR-S2 closed and six defects
+  fixed across two rounds; no push without an explicit order.
