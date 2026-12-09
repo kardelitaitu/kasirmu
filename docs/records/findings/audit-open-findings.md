@@ -2533,6 +2533,26 @@ cd "$(git rev-parse --show-toplevel)" && rm -rf /tmp/seed-smoke && mkdir -p /tmp
 
 **Follow-up (recorded, not fixed):** SC-2 and SC-3 stay open in the same area; and `sales.payment_method` still stores the classifier spelling (`debit`, `split`) while `payments.method` stores the wire vocabulary, so a report that groups on the sale column sees a different vocabulary from one that groups on the tender column. That split is the app behaviour (checkout writes the sale header from the tender kind and the rows from the wire method), not a seeder invention, so it was left alone.
 
+## IMP-01 — Restoring a package aborted on the first categorized product, and a products-only package aborted on any category (`CLOSED 2026-12-10`, landed in `83c8e742c`, added 2026-12-10 round 11)
+
+**Was:** `import_data` (`crates/kasirmu-bridge/src/data.rs`) imported the products arm BEFORE the categories arm, inside one `unchecked_transaction`, while `products.category_id` is a real foreign key (`crates/kasirmu-core/migrations/20260813_init.sql:447` `REFERENCES categories(id)`) and every application connection turns enforcement on (`apps/desktop-tauri/src/state/db_open.rs:38` `conn.pragma_update(None, "foreign_keys", "ON")`). A fresh install restoring a full package therefore died on the first product that carried a category — with `sqlite: FOREIGN KEY constraint failed` — even though the package carried exactly the `categories` row that product references. The CLI lane (`crates/kasirmu-cli/src/commands/kasirpkg.rs`) did order categories first, but both lanes then wrote `product.category_id` through verbatim, so a package that never carried the category (an independent export arm: `kasir export --types products`, or an older or hand-edited package) aborted the WHOLE import on the CLI lane too instead of landing the products. Both halves lost the entire restore.
+
+**Fix:** the bridge moves the categories arm ahead of the products arm and loads `existing_categories` before either, so a package-provided category exists by the time a product references it. Both lanes then resolve each `category_id` against the set of categories that the package and the target together provide: a reference present there is written as-is, and a reference absent from both is written as NULL with a warning naming the SKU and the dangling category (bridge `tracing::warn!`, CLI a post-commit `eprintln!` counting the affected products). Aborting a whole restore is strictly worse than landing the product uncategorised and telling the operator to file it.
+
+**Proven by** (`crates/kasirmu-bridge/src/data_tests.rs`, `crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`):
+- `import_data_lands_categorized_products_into_a_store_without_categories` — a package carrying one category and one product that points at it must import into a fresh `TestBridge` store and keep `category_id = "cat-1"`. RED before the ordering fix, for exactly the defect: `a package that carries its categories must import into a fresh store: Core { sub_kind: Db, message: "sqlite: FOREIGN KEY constraint failed" }`. GREEN after.
+- `import_data_lands_a_products_only_package_without_its_category` — a products-only package whose product points at `cat-missing` must import with `categories_imported == 0`, `products_imported == 1` and a NULL stored category. RED against a temporarily restored raw pass-through with the same `FOREIGN KEY constraint failed`; GREEN after.
+- `kasirpkg_imports_a_products_only_package_without_its_category` — the CLI twin, requiring `run_import_kasirpkg` to succeed and `sku/category_id` to read back `PRD-9` / `NULL`. RED against a temporarily restored raw pass-through: `a products-only package must import without its category: FOREIGN KEY constraint failed / Error code 787`. GREEN after.
+
+**Re-derive, verbatim:**
+
+```bash
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-bridge --lib import_data_lands
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-cli -- kasirpkg_imports_a_products_only
+```
+
+**Follow-up (recorded, not fixed):** the categories arm still runs before the users arm but roles are NOT an exported type, so a package whose users carry a custom `role_id` the target store lacks still aborts the whole import on the `users.role_id` foreign key; the CLI test helper only exists because the target is hand-seeded with `role-1` (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:858-866`). Whether custom role ids are reachable from production is not established, so it was left open rather than guessed at. Separately, the five `serde_json::from_value::<T>` arms in the CLI import still swallow decode failures with `if let Ok(..)` and count nothing, so a package written by a build whose row shape drifted imports zero rows of that type and still exits 0 — the export side was already hardened against that shape by O-M50, the import side is not.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
