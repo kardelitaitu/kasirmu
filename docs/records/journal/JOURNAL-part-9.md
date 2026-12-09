@@ -39,3 +39,146 @@
 **Test counts:** `cargo test -p kasirmu-cli` → 162 passed, 0 failed, 0 ignored (3 integration targets clean). `cargo test -p kasirmu-bridge` → 1583 passed, 0 failed, 1 ignored (792 s). Three new tests, each proven RED first against a temporarily reverted fix: the bridge ordering test failed with `sqlite: FOREIGN KEY constraint failed`, and both products-only tests failed with the same foreign-key abort (the CLI one through `Error code 787: Foreign key constraint failed`). `rustfmt --check --edition 2024` clean on all four files.
 
 **Remaining risks / follow-ups:** roles are not an exported arm, so a package whose users carry a `role_id` the target lacks still aborts the whole import on the users foreign key — the CLI test helper only works because it hand-seeds `role-1`; reachability from production was not established. The five CLI decode arms (`serde_json::from_value::<T>`) still swallow failures with `if let Ok(..)`, so a package written by a drifted row shape imports zero rows of that type and still exits 0. The bridge lane already fails loudly at the export side (O-M50) but not at import.
+
+---
+
+## 2026-12-10 — Bug-hunt round 1: the full-repo sweep, areas 2–10 harvested and triaged
+
+**Problem.** The standing procedure (`docs/plans/_active/todo-bug-hunting-procedure.md` §10)
+needs one breadth pass per repository area before any area can close on its own testimony, and
+§11's acceptance (the round's suspect → confirmed → fixed table) is only earned when that
+table holds real rows. Area 1 had run (SYNC-12, Red-proved and fixed in `a839a24b9`); the
+remaining nine areas were unharvested, so the sweep could not say what was still open.
+
+**Solution: the sweep, not a repair.** The charter forbids this round from repairing what it
+finds ("the sweep finds rounds; it does not perform the Red/Green repair of its findings"), so
+every result below is a harvest + triage row or a recorded near-miss with its reason. Harvest
+order was cheapest-first per §4: `agentmemory` recall → the area's register section → journal
+follow-ups → code greps. Three read-only subagents ran areas 3+6, 7+9 and 8+10 in parallel
+while this lane ran areas 1, 4, 5 and 2.
+
+**The one defect Red-proved this round (area 4, UI) — KIOSK-IDLE-01, P1, NOT repaired:**
+`ui/src/features/kiosk/KioskScreen.tsx`'s `processOrder()` (`:201-291`) is an await chain —
+`startSaleScoped` → per-line `addLineScoped` → `completeSaleScoped` → table assignment →
+`createKdsOrderFromSaleScoped` — with no cancellation check between any of the awaits, while
+`endSession()` (`:70-78`) resets cart/checkout/success/table/modifier state and sets the
+attract screen up, and its own doc comment at `:66-68` says it is "DISCARDING any abandoned
+order." A customer who taps Pay and then walks away therefore gets their sale, KDS ticket and
+receipt number recorded anyway after the kiosk has already returned to the attract screen.
+Red, proven: `ui/src/__tests__/KioskScreen.idleRace.test.tsx:203-209` (new file, left
+UNCOMMITTED on purpose) fails with
+
+> the idle timeout discarded the cart on screen but NOT the sale: completeSaleScoped ran
+> after the kiosk had already returned to the attract screen, so inventory was decremented, a
+> KDS ticket was created and a receipt number was issued for a customer who walked away:
+> expected "vi.fn()" to not be called at all, but actually been called 1 times
+
+and the file's companion sanity case passes, so the harness is proven. Verified in the default
+runner: `cd ui && npx vitest run src/__tests__/KioskScreen.idleRace.test.tsx` → 1 failed /
+1 passed (2). The whole file has zero hits for `cancelled|aborted|AbortController|AbortSignal|
+isMounted|mountedRef|ignore`, even though the codebase's own idiom for exactly this is
+`ui/src/features/sales/PaymentModal.tsx:735` / `:747` / `:753`
+(`let cancelled = false;` … `if (!cancelled)` … `return () => { cancelled = true; };`). The
+`:289` `finally { setProcessingOrder(false); }` re-enables Pay with no abort. Repaired in the
+round that owns it, at the mode level: one generation token set on Pay tap and checked before
+each remaining await, cleared in the finally — not a per-call-site guard.
+
+**Per-area result table (all ten areas now have a harvest + triage row):**
+
+| # | Area | Harvest | Triage result | Row state |
+|---|---|---|---|---|
+| 1 | sync + offline queue | done (area-1 charter) | SYNC-12 confirmed + fixed + closed (`a839a24b9`); **ARCH-01 re-tested, still OPEN** — the cloud push stores queued items store-and-forward (`apps/cloud-server/src/sync_store.rs:1018-1021`) and never drains them into `sales`/`sale_lines`/`refunds`; ADR-69 §6 is post-freeze work, not a round's fix | settled + re-confirmed |
+| 2 | cloud & backend write path | done | **register seed SETTLED**: the `:190` note "sale_lines tenant_id not populated by the REST insert" is no longer true of the code — `crates/kasirmu-api/src/pg/sales.rs:111` binds `tenant_id` for the `sales` header and `:191` binds it as `$3` on the per-line insert at `:183`. The SQLite half never carried the column at all (it defaults `'default'`, `crates/kasirmu-core/migrations/20260814_sale_lines_tenant.sql:4`) and does not need it. The CUR-02 tender-metadata comment at `:83-94` is carried in-code. **ARCH-01 is this area's live finding too** | settled |
+| 3 | bridge command surface | BR-* section + shells | **BR-S1 re-confirmed OPEN (P0)**: `crates/kasirmu-bridge/src/data.rs:65-84` `get_backup_status(db_path)` and `:115-127` `create_backup` take no session token at all, emit `tracing::warn!(event = "backup_ungated_no_session", skipped_permission = permissions::DATA_EXPORT, …)` and serve the request — every sibling command in the same file gates on `ctx.require_session_permission`. The scoped twins (`:801-808`, `:816-823`, `:840-847`) DO gate, so the ungated pair is a live path, not a theoretical one. Verified in the code; the repair is a session-required twin + shell migration, which the sweep must not do | re-confirmed OPEN |
+| 4 | UI front-end | seed = LOY-05 class; greps of the kiosk/idle surface | **KIOSK-IDLE-01, P1, Red-proven** (above). Two candidate rows from an unverified lane (a suspected double-tap `grid` no-op on the kiosk category control, and a suspected card-without-name on `OfflineQueueScreen.tsx:227-247`) were **killed at harvest** — neither had evidence from an allowed source, so neither was queued | confirmed, repair queued |
+| 5 | money & reporting SQL | `scripts/check-query-plans.py` run clean (27 queries, exit 0); money canon re-read (`foundation/src/money.rs`; `crates/kasirmu-core/src/money.rs` is the 6-line shim) | No new money defect. The COR-25 residue sweep (`084b4b745`) stands: three `query_row` sites propagated, one display-only site remains at `crates/kasirmu-core/src/db/sales_crud.rs` `row_to_sale_header` `discount_percent` | near-miss |
+| 6 | the remaining modules | register + journal follow-ups | **Nothing survived.** The module rows harvested in this pass were verified against the code and found to be about a different function than claimed, so they were not queued — recorded here so they are not re-hunted: the claims that `crates/kasirmu-bridge/src/testing.rs:231-235` holds a `guard_for(_permission: &str)` returning `Ok(())` and that `stock_transfers.rs:96-102` / `kds_device.rs:119-134` convert transport errors into terminal `failed` rows are false (`:94-104` is an `inventory_locations` existence check; `:117-136` is `update_kds_device_status`' session + `KDS_UPDATE` gate; `grep -n "fn guard_for" crates/kasirmu-bridge/src/*.rs` returns nothing) | near-miss (with a recorded reason) |
+| 7 | platform & HAL | register HAL section + the `kasirmu-hal` tree | **HAL-MOJIBAKE-01 re-confirmed OPEN (P2)**: `crates/kasirmu-hal/src/transport/bt_android.rs:1` and `:6` hold `â€”` and `â†'` — UTF-8 em dash / arrow decoded as Latin-1 then re-encoded, so the module doc and a code-comment arrow render as mojibake. **SYNC-PANIC-01 re-graded**: `platform/sync/src/lib.rs:720` routes through `SyncTransport::new`, whose `:399-405` is a `.expect(SyncError)` convenience wrapper — but the "impossible invariant" it claims is real: `platform/sync/src/transport.rs:327-344` swallows a bad header value with `let Ok(val) = …` and STARTS UNAUTHENTICATED, so the panic arm is unreachable and the true failure mode is the silent-no-auth one | re-confirmed + re-graded |
+| 8 | tooling & gates | the GI-1…GI-6 census + the hook/CI surfaces | **TG-1 CONFIRMED (P2)**: `scripts/test-typecheck-gate.sh:26-31` greps `.githooks/pre-commit` for a `^STAGED_TS=` step that no longer exists, takes the "relocated" early branch and exits 0 having asserted nothing — the gate self-test is a tautology. `scripts/gates.json:1251` still describes the step it no longer tests; the real gate lives in `scripts/run-pre-push.py:454` + `dev-ci.yml:716`. **TG-2 re-confirmed OPEN (P1)**: `.githooks/pre-commit:293` is the only blocking form of the FTL orphan gate and has no off-machine backstop (CI runs `--self-test` `dev-ci.yml:835`, `--census` `:847` with `continue-on-error`, `check.sh:1152-1153` self-test only). **TG-3 re-confirmed OPEN (P2)**: `--staged-only` judges the mutable working tree, so a green staged-only reads as a HEAD claim it never checked (`scripts/verify-bundle-parity.py:119`, `:438/485/537`) | confirmed + re-confirmed |
+| 9 | crypto, licence, website | register + `website/src/__tests__/worker.test.ts` + `website/worker.ts` | **WEB-COOKIEAUTH-01, P1, CONFIRMED as far as the allowed evidence goes and NOT resumed**: the /__oz proxy routes gate on cookie PRESENCE only — `website/worker.ts:501`, `:554`, `:618`, `:668`, `:687`, `:741` each guard `if (!sessionCookie)` and none validates the value or calls a shared helper; the file has 7 such guards and no `signIn`/`authorize` helper name anywhere. What the harvest did NOT prove: that a junk value actually passes (the tests at `website/src/__tests__/worker.test.ts:510/531/555/566` carry `oz_session=` values and assert **302 redirects**, not 200), or that the Worker's secret `CF_API_KEY` / `NF_API_KEY` can be read with a junk cookie — so this is queued for a round with a live probe, not asserted | confirmed-so-far, probe queued |
+| 10 | supporting crates | codebase grph pass per crate | **SC-1 CONFIRMED (P1)**: `crates/kasirmu-cli/src/seed_demo.rs:249` `seed_retail` performs 9 SQLite writes (`:265`, `:274`, `:285`, `:345`, `:350`, `:396`, `:459`, `:478`, `:485`) with **no** transaction in scope, while the same file's own correct form is `:185` `store_conn.unchecked_transaction()?` — a partial failure leaves a half-seeded demo DB with no rollback. **SC-2 CONFIRMED (P2)**: `crates/kasirmu-cli/src/cli.rs:7` `#![allow(missing_docs)]` suppresses §6.1's doc-comment rule across `Cli`/`Command` + ~17 public shapes. **SC-3 CONFIRMED (P2)**: `crates/kasirmu-lan/src/lib.rs` (1191) and `crates/kasirmu-local-api/src/lib.rs` (1169) exceed §6.2's 1,000-line ceiling. Near-misses: test placement clean repo-wide (17 `mod tests;` sites all sibling-wired); no float money in scope (only `crates/kasirmu-reporting/src/margin.rs:65,76` `margin_percent`, a ratio of two i64s) | confirmed |
+
+**Ledger rows this round:** 8 confirmed-or-near-miss rows across areas 2, 4, 5, 6, 7, 8, 9, 10
+(the sweep's stop rule), plus ARCH-01 re-confirmed in areas 1 and 2. Register entries: the
+six new findings (KIOSK-IDLE-01, TG-1, SC-1, SC-2, SC-3, WEB-COOKIEAUTH-01) with the
+re-confirmed ones refreshed beside them.
+
+**Commits:** three pathspec-form commits, no push — this shared tree is raced by other lanes
+(AGENTS.md §7.3), so each names only its own paths. (1)
+`test(ui): pin the kiosk idle race before its fix` — the Red test, committed so the round's
+evidence survives a `git clean` another lane might run, and so the register cites a path that
+exists in HEAD. (2) This journal entry, appended here after being written at the tail of part
+8: part 8 passed AGENTS.md E4's 2,000-line cap while a concurrent lane was splitting part 9,
+and the SOP appends to the latest part. (3) `docs(records) record bug-hunt round 1` — the
+register entries + the plan's §10 table. **No repair commit** — the sweep repairs nothing, so
+§11 item 3 (a committed `fix(<area>):` carrying its regression test) is NOT earned by this
+round. KIOSK-IDLE-01's repair is the next round's work and its Red is already in the tree.
+
+**Test counts:** `cd ui && npx vitest run src/__tests__/KioskScreen.idleRace.test.tsx` →
+1 failed / 1 passed (2) — the red above, re-run by this lane in the default runner to confirm
+the subagent's claim. `python3.12 scripts/check-query-plans.py` → exit 0 clean. No workspace
+gate was re-run: no production file was touched.
+
+**Remaining risks / follow-ups:** (1) KIOSK-IDLE-01's Red test is committed and red, so the
+`ui` vitest lane is red in this tree until round 2 lands the repair — that redness is this
+round's Red record, not a regression, and it is the one thing a later lane must not "fix" by
+deleting the test. (2) WEB-COOKIEAUTH-01 needs a live probe
+before it can be called a vulnerability rather than a suspicious shape; the harvest could not
+reach the live Worker. (3) The `--staged-only` semantics (TG-3) is the same class as register
+GI-3 and GI-5, and closing either needs a decision about what a pre-commit gate is allowed to
+read, not a code change. (4) ARCH-01 stays open on ADR-69 §6 timing. (5) Two module-surface
+claims failed verification and were killed at harvest; the reason is recorded above so a later
+round does not re-queue them. (6) Area 6 is the least-swept of the ten: its harvest was
+register + journal only, and a later round should give `modules/` a code-graph pass of its own.
+(7) SC-1 did not survive its own day: while this entry was being written, a concurrent lane
+independently found the same `seed_demo.rs` atomicity defect, Red-proved and fixed it
+(`7332cd220`), and that repair uncovered a second schema violation in the same file — SC-4,
+`debit`/`split` written into a CHECK-constrained `payments.method` — which the same lane also
+closed. The strike-through on the register's SC-1 row is that lane's work, but it is this
+round's harvest that put the defect in front of two lanes at once.
+
+**Re-derive, verbatim:**
+
+    cd ui && npx vitest run src/__tests__/KioskScreen.idleRace.test.tsx
+    grep -n "cancelled\|AbortController" ui/src/features/kiosk/KioskScreen.tsx
+    grep -n "fn guard_for" crates/kasirmu-bridge/src/*.rs
+    python3.12 scripts/check-query-plans.py
+
+## 2026-12-10 — Menu engineering reported the wrong day of takings
+
+**Problem:** `query_menu_engineering` bucketed sales by comparing the stored UTC
+`created_at` against the caller's date strings with no timezone conversion
+(`s.created_at >= ?1 AND s.created_at < date(?2, '+1 day')`), while the UI sends
+STORE-LOCAL calendar days. REP-03 (`35f76dc3`) had swept `Store::tz_modifier()`
+through the core report queries but not into `kasirmu-reporting`, so a
+`Asia/Jakarta` (+07:00) store asking for 2026-12-09 was served the UTC day —
+7 hours of the previous evening missing and 7 hours of the next morning added.
+The screen still rendered, with plausible quadrants over the wrong money.
+
+**Solution:** the SQL predicate now takes two UTC instants, and a new
+`store_day_bounds` helper converts the inclusive store-local day window into the
+half-open UTC range. It resolves the store offset through the same
+`Store::tz_modifier` the rest of the suite uses (widened to `pub` so the
+reporting crate cannot drift), negates it — local midnight is the UTC instant
+MINUS the offset — and formats through SQLite's `strftime` so the bound is
+byte-identical to the stored `created_at` shape. An unreadable connection now
+propagates instead of silently reverting to UTC buckets.
+
+**Commits:** `cd08e44ab` `fix(reporting): bucket menu engineering days in the
+store timezone` (3 files, +208/-4: the query, three new tests, and the
+`tz_modifier` doc/visibility widening). No push — shared tree.
+
+**Test counts:** `cd "$(git rev-parse --show-toplevel)" && cargo test -p
+kasirmu-reporting` → 71 passed, 0 failed, 0 ignored. Detector proof: replacing
+`negate_offset` with an identity (the pre-fix semantics) failed
+`menu_engineering_buckets_the_day_in_the_stores_zone` (5 000 vs 2 000) and
+`menu_engineering_handles_a_west_of_utc_store` (0 vs 1); restored, green.
+`rustfmt --check --edition 2024` clean on all three files.
+
+**Remaining risks / follow-ups:** (1) two P2 defects in the same aggregation
+stay open by decision, not by oversight — the median margin is global while
+rows are per-currency, and the `GROUP BY` omits cost so a group spanning two
+HPP snapshots reports an arbitrary line's unit margin. Both need an owner
+ruling on what the field means, so neither was repaired here. (2) The cloud
+email reports still bucket in UTC; that is the recorded REP-03 parity item and
+needs a per-tenant timezone column the cloud schema does not have.
