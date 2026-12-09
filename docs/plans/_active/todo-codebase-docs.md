@@ -196,7 +196,29 @@ rung stays green in `check.sh` because a gate that starts red gets disabled, and
 
 ## 8. Log
 
-**2026-12-08 — the full `scripts/check.sh` run (218 steps), and what it found.**
+**2026-12-08 (later) — the full matrix, end to end: 222 steps, 0 FAIL, EXIT=0.**
+
+`bash scripts/check.sh` ran continuously to completion on a clean worktree of the commit
+this entry is committed on, with the documented host toolchain:
+
+- **3.12 first on `PATH`.** `check.sh` calls bare `python3` in most steps; this host's is
+  3.9.6, and `check-dead-refs.py` needs ≥3.11.
+- **PyYAML present** (installed into a throwaway venv, not the host): step 129
+  `verify-workflow-syntax.py` exits with "PyYAML is unavailable" without it.
+- **Homebrew bash 5.3 on `PATH`.** `verify-quota-coverage.sh --self-test` uses an empty
+  array under `set -u`; bash 3.2 reports "unbound variable" (exit 1), bash 5.3 passes.
+  Not changed: it is a shell-version condition in another lane's script.
+- **`npm ci` and `npm run build` in `ui/`.** A fresh worktree has neither, and steps 35
+  (`exhaustive-deps`, needs `.bin/eslint`) and 59 (app-shell tests, need `ui/dist`) fail
+  without them, each with a message that says so.
+
+One flake was seen and is NOT this plan's: `kasirmu-lan::crdt_replication_tests::
+crdt_delta_broadcast_replicates_to_peer_terminals` failed once and was rescued by a
+retry (step 57 reports that correctly). Re-run three times on its own: 2 pass, 1 flaky,
+so it is a genuine race in that test (`crates/kasirmu-lan/tests/crdt_replication_tests.rs:99`),
+not a docs defect. The final run did not hit it.
+
+**2026-12-08 — the first full `scripts/check.sh` pass, and what it found.**
 
 Run on this host with the documented toolchain: 3.12 first on PATH (AGENTS.md §5),
 PyYAML present, and Homebrew bash 5.3 for the steps that are not 3.2-safe. The run was
