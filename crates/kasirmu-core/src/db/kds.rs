@@ -20,6 +20,7 @@ next: none | perf: queue filter in Rust post-query, fine at KDS scale
 use crate::db::Store;
 use crate::error::CoreError;
 use crate::{CreateKdsLineItemInput, CreateKdsOrderInput, KdsLineItem, KdsModifier, KdsOrder};
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 // F-011 split: cohesive impl-Store groups moved to sibling part files;
@@ -331,26 +332,72 @@ impl Store<'_> {
             params![order.sale_id],
         )?;
 
+        // ── Progress must never move backwards ─────────────────────────────
+        // LAN ingest is at-least-once: the offline replay buffer hands a
+        // reconnecting peer every buffered event again, and a discovery
+        // snapshot can be older than progress this terminal already recorded
+        // (a bump whose broadcast the serving POS missed). `update_kds_status`
+        // refuses regressions and treats a same-state replay as a no-op that
+        // preserves `started_at`; a blind INSERT OR REPLACE here undid exactly
+        // that, resetting a ready ticket to pending, wiping its timestamps and
+        // restarting every line. Ingest therefore merges: content columns come
+        // from the payload, while the status/timestamp block keeps whichever
+        // side is further along and a NULL never clears a stamped timestamp.
+        let local_order: Option<KdsProgress> = tx
+            .query_row(
+                "SELECT status, started_at, ready_at, served_at, prep_time_seconds FROM kds_orders WHERE id = ?1",
+                params![order.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        let (merged_status, merged_started, merged_ready, merged_served, merged_prep) =
+            merge_kds_progress(
+                local_order.as_ref(),
+                (
+                    order.status.as_str(),
+                    order.started_at.clone(),
+                    order.ready_at.clone(),
+                    order.served_at.clone(),
+                    order.prep_time_seconds,
+                ),
+            );
+
         tx.execute(
-            "INSERT OR REPLACE INTO kds_orders (
+            "INSERT INTO kds_orders (
                 id, sale_id, store_id, target_instance_id, status, items_summary, item_count,
                 display_number, received_at, started_at, ready_at, served_at,
                 prep_time_seconds, kitchen_zone, notes, table_number, priority, ticket_prefix
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            ON CONFLICT (id) DO UPDATE SET
+                store_id = excluded.store_id,
+                target_instance_id = excluded.target_instance_id,
+                items_summary = excluded.items_summary,
+                item_count = excluded.item_count,
+                display_number = excluded.display_number,
+                kitchen_zone = excluded.kitchen_zone,
+                notes = excluded.notes,
+                table_number = excluded.table_number,
+                priority = excluded.priority,
+                ticket_prefix = excluded.ticket_prefix,
+                status = ?5,
+                started_at = ?10,
+                ready_at = ?11,
+                served_at = ?12,
+                prep_time_seconds = ?13",
             params![
                 order.id,
                 order.sale_id,
                 order.store_id,
                 order.target_instance_id,
-                order.status,
+                merged_status,
                 order.items_summary,
                 order.item_count,
                 order.display_number,
                 order.received_at,
-                order.started_at,
-                order.ready_at,
-                order.served_at,
-                order.prep_time_seconds,
+                merged_started,
+                merged_ready,
+                merged_served,
+                merged_prep,
                 order.kitchen_zone,
                 order.notes,
                 order.table_number,
@@ -362,11 +409,41 @@ impl Store<'_> {
         for item in lines {
             let modifiers_json =
                 serde_json::to_string(&item.modifiers).unwrap_or_else(|_| "[]".to_string());
+            let local_line: Option<KdsProgress> = tx
+                .query_row(
+                    "SELECT item_status, started_at, ready_at, served_at, 0 FROM kds_line_items WHERE id = ?1",
+                    params![item.id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?;
+            let (merged_status, merged_started, merged_ready, merged_served, _) =
+                merge_kds_progress(
+                    local_line.as_ref(),
+                    (
+                        item.item_status.as_str(),
+                        item.started_at.clone(),
+                        item.ready_at.clone(),
+                        item.served_at.clone(),
+                        0,
+                    ),
+                );
             tx.execute(
-                "INSERT OR REPLACE INTO kds_line_items (
+                "INSERT INTO kds_line_items (
                     id, kds_order_id, sku, display_name, qty, course, modifiers_json,
                     line_position, item_status, started_at, ready_at, served_at, created_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                ON CONFLICT (id) DO UPDATE SET
+                    kds_order_id = excluded.kds_order_id,
+                    sku = excluded.sku,
+                    display_name = excluded.display_name,
+                    qty = excluded.qty,
+                    course = excluded.course,
+                    modifiers_json = excluded.modifiers_json,
+                    line_position = excluded.line_position,
+                    item_status = ?9,
+                    started_at = ?10,
+                    ready_at = ?11,
+                    served_at = ?12",
                 params![
                     item.id,
                     item.kds_order_id,
@@ -376,10 +453,10 @@ impl Store<'_> {
                     item.course,
                     modifiers_json,
                     item.line_position,
-                    item.item_status,
-                    item.started_at,
-                    item.ready_at,
-                    item.served_at,
+                    merged_status,
+                    merged_started,
+                    merged_ready,
+                    merged_served,
                     item.created_at,
                 ],
             )?;
@@ -394,6 +471,65 @@ impl Store<'_> {
 
         tx.commit()?;
         Ok(())
+    }
+}
+
+/// The status/timestamp block of a KDS order or line as stored locally.
+///
+/// `(status, started_at, ready_at, served_at, prep_time_seconds)`; the last
+/// field is always zero for a line item, which has no prep timer.
+type KdsProgress = (String, Option<String>, Option<String>, Option<String>, i64);
+
+/// Rank of a KDS status in the kitchen workflow (higher means further along).
+///
+/// `served` and `cancelled` share the top rank because both end the ticket: a
+/// later snapshot may not move a cancelled ticket into `served` or back again.
+fn kds_progress_rank(status: &str) -> u8 {
+    match status {
+        "pending" => 0,
+        "preparing" => 1,
+        "ready" => 2,
+        "served" | "cancelled" => 3,
+        _ => 0,
+    }
+}
+
+/// Merge the progress block of one ingested ticket or line with the row on disk.
+///
+/// LAN ingest is at-least-once (the offline replay buffer replays every
+/// buffered event to a reconnecting peer, and a discovery snapshot can lag
+/// this terminal), so ingest may only ever move a ticket forward. The further
+/// status wins; a NULL in the winning block is filled from the loser instead of
+/// clearing a stamped timestamp, and the prep timer keeps the larger value.
+fn merge_kds_progress(
+    local: Option<&KdsProgress>,
+    incoming: (&str, Option<String>, Option<String>, Option<String>, i64),
+) -> KdsProgress {
+    let Some((local_status, local_started, local_ready, local_served, local_prep)) = local else {
+        return (
+            incoming.0.to_owned(),
+            incoming.1,
+            incoming.2,
+            incoming.3,
+            incoming.4,
+        );
+    };
+    if kds_progress_rank(incoming.0) > kds_progress_rank(local_status) {
+        (
+            incoming.0.to_owned(),
+            incoming.1.or_else(|| local_started.clone()),
+            incoming.2.or_else(|| local_ready.clone()),
+            incoming.3.or_else(|| local_served.clone()),
+            incoming.4.max(*local_prep),
+        )
+    } else {
+        (
+            local_status.clone(),
+            local_started.clone().or(incoming.1),
+            local_ready.clone().or(incoming.2),
+            local_served.clone().or(incoming.3),
+            (*local_prep).max(incoming.4),
+        )
     }
 }
 
