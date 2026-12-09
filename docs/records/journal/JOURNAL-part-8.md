@@ -1568,3 +1568,43 @@ kasirmu-bridge --all-targets -- -D warnings`: passed; `cargo fmt --all -- --chec
 **Remaining risks / follow-ups:** The full workspace suite was not rerun after the bridge-only
 repair because the affected crate suite covers the failure and took 13 minutes; the prior full
 workspace run's four failures were all in this crate and are now covered by the green rerun.
+
+## 2026-12-10 — Repair: a transient cloud store failure no longer strands queued sales
+
+**Problem:** `SyncStore::push_batch`'s per-item fallback loops reported ANY statement error
+that was not a duplicate id as `PushOutcome::Rejected { reason: "database error: …" }`.
+The terminal routes every non-duplicate `Rejected` to `mark_offline_failed`, which
+writes `status = 'failed'` — and nothing in this repo ever writes `status = 'pending'`
+again, while `list_pending_offline` selects pending rows only. One transient store
+condition (`SQLITE_BUSY` / `LOCKED` / `READONLY` / `FULL` / `IOERR`, or a PG
+serialization failure / statement timeout / dropped connection / disk full) during a push page
+therefore permanently stranded every queued sale in that page on the terminal, silently, while
+the cloud had stored nothing. The multirow fast paths were not at fault: they returned `Err`,
+the handler answered 500, and the client kept the rows pending via `undelivered_batch`.
+
+**Solution:** The two fallback loops now distinguish a verdict on the ROW from a failure of the
+STORE. `sqlite_error_is_row_verdict` accepts only
+`rusqlite::ErrorCode::ConstraintViolation`; `pg_error_is_store_failure` accepts SQLSTATE
+classes `08 25 40 53 57 58 XX` plus the no-`DbError` case, and deliberately excludes
+class `23` and `P0` so a CHECK / trigger rejection stays a per-row verdict (an existing
+PG integration test asserts exactly that). A store failure returns `Err` from `push_batch`,
+which rolls the page back and makes the handler answer 500 — the answer every deployed client
+already reads as "never delivered, keep it pending and retry", so no client change is needed.
+Both contract doc comments gained the reasoning, naming `apply_sync_outcomes` /
+`mark_offline_failed` so the next editor cannot re-conflate the two by accident.
+
+**Commits:** `ae3a55857` — `fix(cloud-sync): keep push rows pending when the cloud store cannot write`.
+
+**Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- sync_store::`: 39 passed,
+0 failed, 8 ignored (the PG integration tests skip without `OZ_TEST_PG_URL`); the red proof
+(guard reverted) failed `sqlite_push_batch_aborts_the_page_when_the_store_cannot_write` with the
+expected message before the fix was restored. `rustfmt --check --edition 2024` clean on both
+edited files; clippy and the workspace suite are pre-push only and were not run.
+
+**Remaining risks / follow-ups:** The PG half of the predicate is covered by review and by the
+source-level exclusion of `23`/`P0`, not by a behavioural test — forcing a real PG
+statement timeout in an integration test would be the stronger pin. Separately, `failed` is
+still a terminal queue state with no requeue path (`retry_count` increments but no code
+resets `status = 'pending'`), so any OTHER producer of a wrong `failed` verdict still
+strands rows; that is a product decision, recorded in the register under SYNC-11.
+

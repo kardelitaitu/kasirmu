@@ -2065,6 +2065,60 @@ grep -n "fn retry_offline_sync_scoped" crates/kasirmu-bridge/src/offline.rs
 cargo test -p kasirmu-mobile offline
 ```
 
+## SYNC-11 — a transient cloud store failure stranded every sale in the push page (`CLOSED 2026-12-10`, landed in `ae3a55857`, added 2026-12-10 round 3)
+
+**Was:** `SyncStore::push_batch`'s per-item fallback loops turned ANY statement error that was
+not a duplicate id into `PushOutcome::Rejected { reason: "database error: …" }` (SQLite and PG
+arms of `apps/cloud-server/src/sync_store.rs`). The terminal treats every non-duplicate
+`Rejected` as terminal: `apply_sync_outcomes` routes it to `mark_offline_failed`
+(`crates/kasirmu-core/src/sync_client.rs:134-138`), which writes `status = 'failed'` and bumps
+`retry_count`, and **nothing in this repo ever writes `status = 'pending'` again**;
+`list_pending_offline` selects pending rows only. So one transient store condition during a
+push page — `SQLITE_BUSY` / `LOCKED` / `READONLY` / `FULL` / `IOERR`, or a PG
+serialization failure / statement timeout / dropped connection / disk full — permanently
+stranded every queued sale in that page on the terminal while the cloud had stored nothing.
+Silent: the queue showed `failed`, never "never delivered".
+
+**Why the fallback loops were the only wrong place.** The multirow fast paths already returned
+`Err`, which `push_handler` maps to 500, and every push caller already maps a 500 to
+`undelivered_batch` — rows stay `pending` and the next cycle retries. Only the fallback loop
+converted a store failure into a per-item verdict. There is no `CHECK` and no `TRIGGER` on
+`offline_queue` (`crates/kasirmu-core/migrations/20260813_init.sql:353-362`; a full
+CHECK/TRIGGER census over `crates/kasirmu-core/migrations/` has zero hits on this table), so the
+duplicate id was the only realistic per-item verdict and every other per-item error could only
+be a store condition.
+
+**Fix:** two predicates now name the distinction, and both fallbacks consult them —
+
+- `sqlite_error_is_row_verdict` (`apps/cloud-server/src/sync_store.rs`): only
+  `ErrorCode::ConstraintViolation` is a verdict on the row; `DatabaseBusy`,
+  `DatabaseLocked`, `ReadOnly`, `DiskFull`, `SystemIoFailure` and
+  `OutOfMemory` are not. A non-verdict error now returns
+  `Err("offline_queue insert aborted: …")`, so dropping `tx` rolls the page back and the
+  handler answers 500.
+- `pg_error_is_store_failure` (same file): SQLSTATE classes `08 25 40 53 57 58 XX`
+  (connection, invalid transaction state, serialization/rollback, insufficient resources,
+  operator intervention / statement timeout, system error, internal error), plus the
+  no-`DbError` case (connection dropped mid-statement). Class `23` (integrity) and `P0`
+  (`RAISE EXCEPTION` from a trigger) stay per-row verdicts — deliberately, because
+  `pg_integration_push_batch_data_error_does_not_abort_batch` (`apps/cloud-server/src/sync_store_tests.rs:776`)
+  asserts a poison row yields an outcome rather than `Err`.
+
+**Proven by** `sqlite_push_batch_aborts_the_page_when_the_store_cannot_write` (sets
+`PRAGMA query_only = ON`, then a two-item `push_batch` must be `Err` naming the store and
+must leave no rows behind — it fails on the pre-fix code with "a store that cannot write must
+not produce per-item verdicts", re-verified by reverting the guard) and
+`sqlite_only_a_constraint_violation_is_a_row_verdict` (pins the predicate itself: constraint
+violation yes; busy / locked / read-only / disk-full / I/O / memory no). Scoped run:
+`cargo test -p kasirmu-cloud --bin kasirmu-cloud -- sync_store::` → 39 passed, 0 failed,
+8 ignored (PG integration needs `OZ_TEST_PG_URL`).
+
+**Re-derive, verbatim:**
+
+```bash
+grep -n "fn sqlite_error_is_row_verdict\|fn pg_error_is_store_failure\|PG_STORE_FAILURE_CLASSES" apps/cloud-server/src/sync_store.rs
+cargo test -p kasirmu-cloud --bin kasirmu-cloud -- sync_store::
+```
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
