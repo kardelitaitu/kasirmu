@@ -2,8 +2,10 @@
 
 **Status:** OPEN — the procedure has now run one complete §3 cycle end-to-end (preflight →
 charter → harvest → triage → Red → Green → verify → prove the detector → record → close) and
-produced SYNC-12 in area 1 of the round-1 sweep. §11 is NOT earned: a full sweep round is ten
-areas, and nine are untouched.
+produced SYNC-12 in area 1 plus the full round-1 sweep (§10) across all ten areas, which found
+KIOSK-IDLE-01 (Red-proved, repair queued as round 2), WEB-COOKIEAUTH-01, TG-1 and SC-2/SC-3, and
+re-confirmed BR-S1, HAL-MOJIBAKE-01 and the GI-3/GI-5 tooling gaps. §11 is NOT earned: a sweep
+round produces no `fix(<area>):` commit of its own.
 **Date:** 2026-12-09 · **Branch:** `0.0.42` · **Owner lane:** whoever runs a round.
 **Companion:** `.agents/skills/bug-hunt/SKILL.md` is the agent-facing short form. This
 file is the normative one.
@@ -162,11 +164,47 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 
 ### Round 1 progress (2026-12-10)
 
+**Status: the full-repo sweep is complete — all ten areas have a harvest + triage row** (areas
+2–10 harvested and triaged this day; area 1 earlier). Per-area table and every confirmed
+finding's register entry are in `JOURNAL-part-9.md`'s 2026-12-10 sweep section (appended there
+when part 8 passed the 2,000-line cap while a concurrent lane was splitting part 9) and in the
+register's "Bug-hunt round 1" section. The sweep's stop rule fired at 8 ledger rows. §11 is
+**not** earned: this round produced **no** `fix(<area>):` commit — the charter forbids the
+sweep from repairing what it finds, so KIOSK-IDLE-01's Red-proved repair is the next round's
+work; its failing test is committed (`ui/src/__tests__/KioskScreen.idleRace.test.tsx`), so the
+`ui` vitest lane is deliberately red until that repair lands. §11 items 1, 2 and 4 hold; item
+3 does not.
+
+**Queued next — round 2 (the first sweep finding's repair):** KIOSK-IDLE-01, P1, area 4 —
+`KioskScreen.processOrder()` survives the idle timeout mid-await. The fix shape is recorded in
+the register (one mode-level generation token set on the Pay tap, checked before each remaining
+await, cleared in the `finally`). **Update 2026-12-10 06:16 — a concurrent lane has that repair
+in flight, uncommitted:** `ui/src/features/kiosk/KioskScreen.tsx` is ` M` at +40/−9 with
+`sessionIsCurrent()` checked at `:226`, `:247`, `:251` and `:300`/`:320` — the recorded shape —
+and the registered Red (`0bb02d48f`) is green against it. Round 2 therefore becomes: confirm
+that repair (the `ui` gates plus the full suite) and commit it as the `fix(ui):` §11 item 3
+asks for; the detector is already in the tree. After it, the open queue is BR-S1 (P0 — the
+ungated backup pair), WEB-COOKIEAUTH-01's live probe, TG-1's tautological gate self-test, then
+SC-2/SC-3 and HAL-MOJIBAKE-01.
+
+| Area | Harvest | Triage | Result |
+|---|---|---|---|
+| 1 — sync + offline queue | done (register SYNC rows, journal SYNC-11 entry, area-1 charter's hunt invariants) | done | SYNC-12 confirmed + fixed + closed (`a839a24b9`); ARCH-01 re-tested and re-confirmed OPEN (ADR-69 §6 is post-freeze work, not a round's fix); the area-1 charter's other invariants probed clean |
+| 2 — cloud & backend write path | done | done | register seed at `audit-open-findings.md:190` **settled** — `crates/kasirmu-api/src/pg/sales.rs:111,191` populate `tenant_id` on both the header and per-line inserts; ARCH-01 is this area's live finding too |
+| 3 — bridge command surface | done (BR-* section, both shells' registries) | done | **BR-S1 re-confirmed OPEN (P0)** — the ungated backup pair (`crates/kasirmu-bridge/src/data.rs:65-84`, `:115-127`) serves with no session, logging `backup_ungated_no_session`; the scoped twins gate, which is what makes it live |
+| 4 — UI front-end | done (LOY-05 class as seed, kiosk/idle surface grepped) | done | **KIOSK-IDLE-01 confirmed (P1), Red-proved, repair queued** — `KioskScreen.processOrder()` survives the idle timeout mid-await; two unverified module-side candidates killed at harvest |
+| 5 — money & reporting SQL | done (`scripts/check-query-plans.py` exit 0 clean; money canon re-read) | done | near-miss — no new money defect; COR-25R residue stands, one display-only site remains (`crates/kasirmu-core/src/db/sales_crud.rs`) |
+| 6 — the remaining modules | done (register + journal follow-ups only — a later round should give it a code-graph pass) | done | near-miss with recorded reasons — the harvested module rows were verified against the code and found to be about different functions; none queued |
+| 7 — platform & HAL | done (register HAL section + the `kasirmu-hal` tree) | done | **HAL-MOJIBAKE-01 re-confirmed OPEN (P2)** at `crates/kasirmu-hal/src/transport/bt_android.rs:1,:6`; the suspected sync-transport panic **re-graded** — the real failure mode there is silent no-auth, not a panic |
+| 8 — tooling & gates | done (GI-1…GI-6 census + hook/CI surfaces) | done | **TG-1 confirmed (P2)** — the UI-typecheck gate self-test is a tautology (`scripts/test-typecheck-gate.sh:26-31`); **TG-2/TG-3 re-confirmed OPEN** (GI-5 item 2 and GI-3) |
+| 9 — crypto, licence, website | done (register + `website/worker.ts` + its suite) | done | **WEB-COOKIEAUTH-01, P1, confirmed-so-far** — seven `/__oz` guards gate on cookie presence only; the vulnerability half needs a live probe round before it is asserted |
+| 10 — supporting crates | done (one code-graph pass per crate) | done | **SC-1 confirmed (P1)** — `seed_retail`'s 9 SQLite writes carry no transaction (**closed the same day by a concurrent lane**, `7332cd220`, whose repair also uncovered SC-4 in the same file: `debit`/`split` written into a CHECK-constrained `payments.method`); **SC-2 / SC-3 confirmed (P2), still open** — `#![allow(missing_docs)]` in `kasirmu-cli/src/cli.rs:7`, and `kasirmu-lan`/`kasirmu-local-api` over §6.2's line ceiling |
+
 | Area | Harvest | Triage | Result |
 |---|---|---|---|
 | 1 — sync + offline queue | done (register SYNc rows, journal SYNC-11 entry, area-1 charter's hunt invariants) | done | SYNC-12 confirmed + fixed + closed (`a839a24b9`); ARCH-01 re-tested and re-confirmed OPEN (the ADR-69 §6 work is post-freeze, not a round's fix); the area-1 charter's other invariants probed as clean |
-| 2 — Cloud & backend write path | done (`audit-open-findings.md:191` flagged follow-up read first, then the cutover's GRANT set compared against the generator's curated `RLS_TABLES`; the money path traced from the router merge to the insert) | done | RLS-01 confirmed + fixed + closed (`083814bc5`): the cutover granted `oz_app` DML on 23 of the 29 protected tables; six had none — `sale_idempotency`, `locations`, `edc_terminals`, `receipt_number_counters`, `entity_index_cursors`, `entity_index_tombstones`. New step 2f grants them; a new non-PG `include_str!` test pins the coverage against the generator so the drift cannot recur silently. Near-misses: the deferred FORCE decision for the same tables is a *documented* owner-bypass state in `rls-cutover-force-remaining.sql` and was deliberately left alone; the cutover's own prose-count test (`db_tests.rs:955`) only grades the rollback array, not grant coverage |
-| 3-10 | not started | — | — |
+| 2 — Cloud & backend write path | done (`audit-open-findings.md:190` flagged follow-up read first, then the cutover's GRANT set compared against the generator's curated `RLS_TABLES`; the money path traced from the router merge to the insert) | done | RLS-01 confirmed + fixed + closed (`083814bc5`): the cutover granted `oz_app` DML on 23 of the 29 protected tables; six had none — `sale_idempotency`, `locations`, `edc_terminals`, `receipt_number_counters`, `entity_index_cursors`, `entity_index_tombstones`. New step 2f grants them; a new non-PG `include_str!` test pins the coverage against the generator so the drift cannot recur silently. Near-misses: the deferred FORCE decision for the same tables is a *documented* owner-bypass state in `rls-cutover-force-remaining.sql` and was deliberately left alone; the cutover's own prose-count test (`db_tests.rs:955`) only grades the rollback array, not grant coverage. (Superseded for area 2's outcome by the sweep table above, which also settles the `sale_lines.tenant_id` seed.) |
+| 3-10 | harvested and triaged this day — see the superseding table above | — | see above |
 
 **Near-misses recorded from area 1 (each with its reason), so they are not re-hunted:**
 - The tablet shell's own copy of the sync-plan read was not swept — it lives outside

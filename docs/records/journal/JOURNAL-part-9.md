@@ -119,10 +119,12 @@ round. KIOSK-IDLE-01's repair is the next round's work and its Red is already in
 the subagent's claim. `python3.12 scripts/check-query-plans.py` → exit 0 clean. No workspace
 gate was re-run: no production file was touched.
 
-**Remaining risks / follow-ups:** (1) KIOSK-IDLE-01's Red test is committed and red, so the
-`ui` vitest lane is red in this tree until round 2 lands the repair — that redness is this
-round's Red record, not a regression, and it is the one thing a later lane must not "fix" by
-deleting the test. (2) WEB-COOKIEAUTH-01 needs a live probe
+**Remaining risks / follow-ups:** (1) KIOSK-IDLE-01's Red test is committed, and it is
+**green at commit time**: a concurrent lane had the repair in flight (uncommitted, ` M`
++40/−9, `sessionIsCurrent()` at `:226`/`:247`/`:251` and `:300`/`:320`) while this round was
+still recording. The register entry stays OPEN until that repair is committed, and the test
+must fail again if the guard is ever reverted — the one thing no lane may do is delete the
+test to make a reverted tree green. (2) WEB-COOKIEAUTH-01 needs a live probe
 before it can be called a vulnerability rather than a suspicious shape; the harvest could not
 reach the live Worker. (3) The `--staged-only` semantics (TG-3) is the same class as register
 GI-3 and GI-5, and closing either needs a decision about what a pre-commit gate is allowed to
@@ -135,7 +137,13 @@ independently found the same `seed_demo.rs` atomicity defect, Red-proved and fix
 (`7332cd220`), and that repair uncovered a second schema violation in the same file — SC-4,
 `debit`/`split` written into a CHECK-constrained `payments.method` — which the same lane also
 closed. The strike-through on the register's SC-1 row is that lane's work, but it is this
-round's harvest that put the defect in front of two lanes at once.
+round's harvest that put the defect in front of two lanes at once. (8) Two more of this
+round's outputs were adopted by concurrent lanes before this entry was committed: the sweep's
+journal section and its register section were swept into `35fa59644` (the shared-index hazard
+of AGENTS.md §7.3, benign — the text landed verbatim), and a lane picked up KIOSK-IDLE-01's
+repair from the register's recorded fix shape while it was still in flight. That is the
+procedure working as designed: the register carries the fix shape precisely so the lane that
+lands the repair does not have to re-derive it.
 
 **Re-derive, verbatim:**
 
