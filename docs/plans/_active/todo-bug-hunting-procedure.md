@@ -4,8 +4,10 @@
 **Date:** 2026-12-09 · **Branch:** `0.0.42` · **Owner lane:** whoever runs a round.
 **Companion:** `.agents/skills/bug-hunt/SKILL.md` is the agent-facing short form. This
 file is the normative one.
-**Round 1 scope:** sync + offline queue (§10) — repointed 2026-12-10 from money /
-settlement at the operator's choice; the money charter is kept as the queued round 2.
+**Round 1 scope:** full-repo sweep by area (§10) — repointed 2026-12-10 at the
+operator's choice, from sync + offline queue (itself repointed from money /
+settlement the same day). Both earlier charters are kept below: the sync charter is
+the sweep's area-1 input, the money charter is the queued round 2.
 
 ## 1. Why this file exists
 
@@ -23,6 +25,11 @@ exists; it invents nothing.
   pick the area's prefix (PG / KDS / admin / oz-core / …) and continue its own numbering.
 - **Not** for a single reproduced defect — that is a `tdd` cycle, not a round. Nor for
   docs work, dependency bumps, or mechanical renames.
+- A **full-repo sweep by area** (§10) is the shape for a first executed round, or for
+  when no single surface is known to be broken: breadth first, one harvest pass per
+  area, depth only where a Red is earned. A finding it produces still takes its own
+  area's lineage prefix and that lineage's next number — the sweep is a way to *find*
+  rounds, not a way to escape the register's numbering.
 
 ## 3. The round model
 
@@ -147,10 +154,51 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 
 | Round | Charter | Outcome |
 |---|---|---|
-| 1 | Sync + offline queue — repointed 2026-12-10 from money / settlement | not yet run |
+| 1 | Full-repo sweep by area — repointed 2026-12-10 from sync + offline queue | not yet run |
 | 2 (queued) | Money / settlement — charter below, unchanged | not yet run |
 
-### Round 1 charter — sync + offline queue (repointed 2026-12-10, not yet run)
+### Round 1 charter — full-repo sweep by area (repointed 2026-12-10, not yet run)
+
+**Charter.** Every area of the repository earns one honest harvest pass against the
+cheapest evidence first, and every suspect that survives dedupe either fails a test or
+is written down as a near-miss with its reason — no area closes on its own testimony,
+and no area is skipped because it looks quiet.
+
+**Why this shape.** The operator chose breadth over depth for the first executed round.
+The single-surface charters written earlier the same day are kept, not discarded: the
+sync charter becomes this sweep's area-1 input and the money charter stays the queued
+round 2, so the sweep inherits their verified seeds and invariants instead of
+re-deriving them.
+
+**Area order — evidence-weighted, roster verified 2026-12-10 against the tree:**
+
+| # | Area | Paths | First evidence source |
+|---|---|---|---|
+| 1 | Sync + offline queue | `platform/sync/`, `apps/cloud-server/src/sync_store/`, `apps/mobile-tauri/src/commands/offline.rs`, `crates/kasirmu-bridge/src/offline.rs` | the area-1 charter below — ARCH-01 (`audit-open-findings.md:43`) |
+| 2 | Cloud & backend write path | `apps/cloud-server/`, `apps/unified/`, `crates/kasirmu-api/`, `crates/kasirmu-local-api/` | `audit-open-findings.md:190` — `sale_lines.tenant_id` unpopulated by the REST insert; `scripts/rls-cutover.sql` grants |
+| 3 | Bridge command surface | `crates/kasirmu-bridge/`, `apps/desktop-tauri/src/commands/`, `apps/mobile-tauri/src/commands/` | the BR-* entries (`audit-open-findings.md:212`); the unregistered-command defect (`JOURNAL-part-8.md:1342`) |
+| 4 | UI front-end | `ui/src/` | the LOY-05 silent-empty class (`audit-open-findings.md:29`); the i18n census (`audit-open-findings.md:200`) |
+| 5 | Money & reporting SQL | `crates/kasirmu-core/`, `crates/kasirmu-reporting/`, `crates/kasirmu-payment/`, `modules/sales/`, `modules/terminal/`, `modules/currency/` | the round-2 money invariants (below) |
+| 6 | The remaining modules | `modules/*/` (everything area 5 does not take) | per-module journal follow-ups |
+| 7 | Platform & HAL | `platform/core/`, `platform/kernel/`, `platform/startup/`, `platform/instance-guard/`, `crates/kasirmu-hal/` | the mock-parity requirement (AGENTS.md §6.4) |
+| 8 | Tooling & gates | `scripts/` | the hunter inventory (§8) — the detectors are huntable too |
+| 9 | Crypto, licence, website | `crates/kasirmu-crypto/`, `apps/license-server/`, `website/` | the fail-closed PEM path (AGENTS.md §4) |
+| 10 | Supporting crates | `crates/kasirmu-cli/`, `crates/kasirmu-lan/`, `crates/kasirmu-logging/`, `crates/kasirmu-lua/`, `crates/kasirmu-media/`, `crates/kasirmu-notification/`, `crates/kasirmu-plugin/`, `crates/kasirmu-security/`, `crates/kasirmu-test-support/`, `qris-core/` | the register carries no open entry for these — one graph pass each |
+
+**Per-area budget and stopping rule.** One area = one harvest pass (agentmemory →
+that area's register section → its journal follow-ups → the code graph) plus one
+triage. A suspect continues only if it earns a Red; everything else is a recorded
+near-miss. The sweep ends when all ten areas complete harvest + triage, or when the
+ledger holds 8 confirmed-or-near-miss rows, whichever comes first — past that the round
+stops and re-plans (AGENTS.md §1) instead of grinding. **A clean sweep does not earn
+§11 item 3 on its own:** record the clean areas in the journal and say so, the way an
+archive says ARCHIVED, NOT EARNED.
+
+**Recording.** One journal entry for the whole sweep carrying a per-area table, register
+entries per confirmed finding exactly as §7 requires, and one `memory_save` per
+confirmed pattern (not per test run).
+
+### Sweep input — area 1 charter: sync + offline queue (written for round 1, kept for the sweep)
 
 **Charter.** When a terminal pushes offline-queue items, every item reaches the cloud
 exactly once, in an order the cloud can replay, and the terminal's own status never
