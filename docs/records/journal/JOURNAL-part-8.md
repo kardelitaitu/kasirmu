@@ -1858,3 +1858,79 @@ the status that refused the stamp.
 
 **Remaining risks / follow-ups:** if `app.Delete` itself fails, the key survives behind a 500 and a later retry mints a second one; repairing that needs a durable per-code marker or a transactional store the PocketBase record API does not expose. The `GOTOOLCHAIN=go1.25.0` pin remains required — under the host Go 1.27.4 the package stack-overflows in PocketBase’s collection JSON decode before any test runs.
 
+## 2026-12-10 — The Postgres cutover left six RLS-protected tables unreachable
+
+**Problem:** `scripts/rls-cutover.sql` created the `oz_app` role and granted it DML on the tables
+named in its step 2 (22 tables), step 2b (6 — `sale_lines`, `inventory`, `stock_movements`,
+`stock_summary`, `categories`, `roles`) and step 2e (2 — `processed_webhooks`, `payments`).
+The generator's curated `RLS_TABLES` (`scripts/generate-pg-migration.py`) names **29** protected
+tenant tables. The grants covered **23** of them, so six had no `oz_app` grant at all:
+`sale_idempotency`, `locations`, `edc_terminals`, `receipt_number_counters`,
+`entity_index_cursors` and `entity_index_tombstones`. This is precisely the drift the register
+already predicted in prose — `audit-open-findings.md:191` flags *"scripts/rls-cutover.sql role
+grants may lag the curated RLS_TABLES list"* — and nothing checked it, because no test anywhere
+compares the cutover's GRANT set against the generator's table list.
+
+**Why it is not a documented deferral.** `scripts/rls-cutover-force-remaining.sql` is the separate
+completion script that FORCEs those same seven tables. Its own header states the run order is
+`rls-cutover.sql` FIRST — *"it creates the roles and the grants"* — and it contains no GRANT
+statement of any kind. So the two questions are independent: FORCE is an owner-bypass decision that
+stays in the completion script, GRANT is a reachability decision the cutover owns. Step 2b's comment
+had coupled them, arguing `sale_lines`' *"FORCE (and main-list grant move) is deferred … same
+deferral bucket as locations / media_assets / user_location_access"*, which is how the six ended up
+grant-less: the reasoning error was the coupling, not any individual table.
+
+**Why it mattered on the money path.** `build_router_with_plan_cache`
+(`apps/cloud-server/src/main.rs:993`) merges the whole `kasirmu_api::router`, which mounts
+`POST /api/v1/sales` (`crates/kasirmu-api/src/lib.rs:378`). On the PG branch that route calls
+`claim_sale_idempotency` (`crates/kasirmu-api/src/routes/sales.rs:311`) and the helper inserts
+`INSERT INTO sale_idempotency (tenant_id, key, sale_id) VALUES ($1, $2, $3)`
+(`crates/kasirmu-api/src/pg/sales.rs:317`) before any sale row is written. The insert is correctly
+GUC-scoped (`set_config` at `pg/sales.rs:311` precedes it), so tenant isolation held — but with no
+GRANT, a retried idempotent write answered `permission denied for table sale_idempotency` instead
+of returning the original receipt. The same shape blocked per-location stock writes (`locations`)
+and EDC terminal reads (`edc_terminals`). After the cutover, none of those words reach a reader in
+the ordinary logs: the request fails, the sale is not written, and no error line names the cause.
+
+**Solution:** RED first, per the procedure. New test
+`rls_cutover_grants_cover_every_protected_table` (`apps/cloud-server/src/db_tests.rs:109`) — a
+NON-PG `include_str!` test, so it runs without a cluster: it parses `RLS_TABLES` out of the
+generator, parses every `FOREACH t IN ARRAY ARRAY[...]` block whose EXECUTE format string carries
+`TO oz_app` out of both cutover scripts, and requires every protected name to be granted. Red,
+verbatim: *"RLS_TABLES names 29 protected tables, but the documented cutover sequence
+(rls-cutover.sql, then rls-cutover-force-remaining.sql) grants oz_app DML on only 23 of them —
+MISSING: ["edc_terminals", "entity_index_cursors", "entity_index_tombstones",
+"receipt_number_counters", "sale_idempotency", "locations"]"*. The GREEN fix is a new step **2f** in
+`scripts/rls-cutover.sql` (after step 2e, before step 3) granting
+`GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app` on the six missing tables, with a comment
+recording the measured 29/23 gap, the grant/FORCE decoupling, and the `sale_idempotency` money
+path with its file:line citations. Step 2b's coupling comment was corrected in the same commit.
+
+**Commits:** `083814bc5` — `fix(pg): grant oz_app DML on the six protected tables the cutover
+missed` (2 files, +196/-6).
+
+**Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud` (whole bin) → **415 passed /
+0 failed / 40 ignored** in 8.23s; `rls_cutover` filter → 2 passed / 0 failed / 2 ignored; `db::` →
+33/0/8; `rls` → 12/0/6 (includes `db_rls_tests`' pin that the generator still names 29);
+`cargo test -p kasirmu-api` → 374 passed / 0 failed / 14 ignored, idempotency filter 10 passed (the
+SQLite half of the same contract untouched). `rustfmt --edition 2024 --check` clean on
+`db_tests.rs`. `cargo test -p kasirmu-cloud --tests` → every `pg_*` suite ignored (no cluster);
+the two tests that execute the cutover verbatim (`apps/cloud-server/src/sync_store_tests.rs:1600`
+and `apps/cloud-server/src/webhooks_tests.rs:964`) are pg-gated and therefore not exercised here —
+the added SQL is idempotent and structurally identical to the blocks they already run.
+`cargo clippy -p kasirmu-cloud --all-targets` → one pre-existing `clippy::err_expect` warning at
+`apps/cloud-server/src/sync_store_tests.rs:2804`, in a file this commit does not touch; noted for
+the owner, not fixed.
+
+**Remaining risks / follow-ups:** the FORCE decision for the six tables is still deferred to
+`scripts/rls-cutover-force-remaining.sql` (unchanged, and deliberately so — a deferred FORCE is a
+documented owner-bypass state, while a missing GRANT was an accident). The new test is static and
+non-PG, so it proves the SQL files' content, not that a live role can read the tables; the pg-gated
+cutover roundtrip suites are the only thing that can prove that, and they need a cluster. Clippy's
+one pre-existing warning is not mine. Bug-hunt sweep area 2 of 10 is now harvested; areas 3-10
+remain.
+
+**Re-derive, verbatim:**
+
+    cargo test -p kasirmu-cloud --bin kasirmu-cloud rls_cutover_grants_cover_every_protected_table
+    grep -n "GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app" scripts/rls-cutover.sql

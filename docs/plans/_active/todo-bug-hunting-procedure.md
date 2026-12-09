@@ -157,7 +157,7 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 
 | Round | Charter | Outcome |
 |---|---|---|
-| 1 | Full-repo sweep by area — repointed 2026-12-10 from sync + offline queue | IN PROGRESS — area 1 (sync + offline queue) harvested and triaged: **1 finding, SYNC-12** (a superseded session's sync plan row, P1), Red-proved, fixed in `a839a24b9`, closed in the register. Areas 2-10 not started. |
+| 1 | Full-repo sweep by area — repointed 2026-12-10 from sync + offline queue | IN PROGRESS — area 1 (sync + offline queue) harvested and triaged: **1 finding, SYNC-12** (a superseded session's sync plan row, P1), Red-proved, fixed in `a839a24b9`, closed in the register. Area 2 (cloud & backend write path) harvested 2026-12-10: **1 finding, RLS-01** (six RLS-protected tables with no `oz_app` grant — `sale_idempotency` on the POST /api/v1/sales idempotency path), Red-proved, fixed in `083814bc5`, closed in the register. Areas 3-10 not started. |
 | 2 (queued) | Money / settlement — charter below, unchanged | not yet run |
 
 ### Round 1 progress (2026-12-10)
@@ -165,7 +165,8 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 | Area | Harvest | Triage | Result |
 |---|---|---|---|
 | 1 — sync + offline queue | done (register SYNc rows, journal SYNC-11 entry, area-1 charter's hunt invariants) | done | SYNC-12 confirmed + fixed + closed (`a839a24b9`); ARCH-01 re-tested and re-confirmed OPEN (the ADR-69 §6 work is post-freeze, not a round's fix); the area-1 charter's other invariants probed as clean |
-| 2-10 | not started | — | — |
+| 2 — Cloud & backend write path | done (`audit-open-findings.md:191` flagged follow-up read first, then the cutover's GRANT set compared against the generator's curated `RLS_TABLES`; the money path traced from the router merge to the insert) | done | RLS-01 confirmed + fixed + closed (`083814bc5`): the cutover granted `oz_app` DML on 23 of the 29 protected tables; six had none — `sale_idempotency`, `locations`, `edc_terminals`, `receipt_number_counters`, `entity_index_cursors`, `entity_index_tombstones`. New step 2f grants them; a new non-PG `include_str!` test pins the coverage against the generator so the drift cannot recur silently. Near-misses: the deferred FORCE decision for the same tables is a *documented* owner-bypass state in `rls-cutover-force-remaining.sql` and was deliberately left alone; the cutover's own prose-count test (`db_tests.rs:955`) only grades the rollback array, not grant coverage |
+| 3-10 | not started | — | — |
 
 **Near-misses recorded from area 1 (each with its reason), so they are not re-hunted:**
 - The tablet shell's own copy of the sync-plan read was not swept — it lives outside
@@ -176,6 +177,20 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 - Within a single session, the two plan reads can still land out of order; harmless while the
   server changes a plan only through billing, and deliberately out of scope for the smallest
   fix. Recorded in the journal's **Remaining risks / follow-ups:** block.
+
+**Near-misses recorded from area 2 (each with its reason), so they are not re-hunted:**
+- The seven tables `scripts/rls-cutover-force-remaining.sql` FORCEs are the same population the
+  grant gap came from, but FORCE is an owner-bypass decision and is *documented as deferred* there.
+  A deferred FORCE is a known state; a missing GRANT was the accident. Not "fixed" by making them
+  non-owner-bypassable — that is a separate change with its own rationale.
+- `rls_cutover_prose_counts_match_its_own_arrays` (`apps/cloud-server/src/db_tests.rs:34`)
+  grades only the rollback prose count against step 3's FORCE array, and
+  `db_rls_tests` pins `RLS_TABLES = 29` against the generator. Neither compares grants to tables,
+  which is exactly why RLS-01 could sit silently behind two healthy checkers. The new test closes
+  that seam rather than either existing one changing.
+- The cloud-server pg suite's shared-container deadlock flake under parallel test threads (noted
+  `audit-open-findings.md:191`) was not reproduced this pass — no cluster was available, so every
+  `pg_*` suite was ignored. It stays filed, unexamined.
 
 ### Round 1 charter — full-repo sweep by area (repointed 2026-12-10, not yet run)
 
