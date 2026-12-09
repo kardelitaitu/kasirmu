@@ -1,0 +1,196 @@
+# Bug hunting — the standing procedure
+
+**Status:** OPEN — the procedure is written and unproven; no round has run under it.
+**Date:** 2026-12-09 · **Branch:** `0.0.42` · **Owner lane:** whoever runs a round.
+**Companion:** `.agents/skills/bug-hunt/SKILL.md` is the agent-facing short form. This
+file is the normative one.
+
+## 1. Why this file exists
+
+Bug hunting here is continuous but undocumented. PG rounds 2–11, KDS rounds 1–5, admin
+rounds 2–10 and the oz-core rounds A–S exist only as journal entries in
+`docs/records/journal/JOURNAL-part-5.md` and
+`docs/records/journal/JOURNAL-part-6.md` — no document states how a round runs and no
+session skill covers it. Every previous round re-derived the method from the `tdd` skill
+and the registers. This file writes it down once. It codifies practice that already
+exists; it invents nothing.
+
+## 2. When to run a round
+
+- A numbered round when one surface needs a systematic sweep. Keep the repo's lineage:
+  pick the area's prefix (PG / KDS / admin / oz-core / …) and continue its own numbering.
+- **Not** for a single reproduced defect — that is a `tdd` cycle, not a round. Nor for
+  docs work, dependency bumps, or mechanical renames.
+
+## 3. The round model
+
+| # | Phase | Exit artifact |
+|---|-------|---------------|
+| 0 | **Preflight** | `codebase-memory` `list_projects` + `index_status` answered (quote the index generation beside every number you report); `agentmemory` reachable on localhost:3111; the register's tail and the latest `JOURNAL-part-N.md` read |
+| 1 | **Charter** | one sentence — "When X, the system must Y" — plus target surface, severity bar and timebox, written into the round's journal entry |
+| 2 | **Harvest** | a suspect list, cheapest sources first (§4) |
+| 3 | **Triage + dedupe** | the work queue: ID · suspect · layer · evidence · P-level (§5) |
+| 4 | **Red** | a failing test in the layer's convention (§6), failing for the RIGHT reason |
+| 5 | **Green** | the smallest fix that passes, layer conventions kept |
+| 6 | **Verify, scoped** | scoped gates green + `bash scripts/wtree-guard.sh check` clean |
+| 7 | **Prove the detector** | for any checker added this round: `--self-test` green, and a sabotage run notices the blanked predicate |
+| 8 | **Record** | all three ledgers written (§7) |
+| 9 | **Close** | the round's suspect → confirmed → fixed table in §10 |
+
+Never invert 4 and 5. A Green without a Red is not a fix; it is a guess that happened to
+be green.
+
+## 4. Harvest — cheapest source first
+
+| Order | Source | Why it is cheap |
+|---|---|---|
+| 1 | `agentmemory` recall (localhost:3111) | patterns this repo already learned |
+| 2 | `docs/records/findings/audit-open-findings.md` | the register of known-open findings — re-finding one of these is a process failure |
+| 3 | `**Remaining risks / follow-ups:**` blocks in the journal parts | last rounds' deliberate debts |
+| 4 | `codebase-memory` graph | structure-level suspects (fan-in hot paths, unexercised branches) |
+| 5 | the hunter scripts (§8) | static evidence, no test authoring |
+| 6 | per-crate `cargo clippy` | last, because it is the slowest |
+
+A suspect that survives triage without evidence from one of these is a hypothesis, and
+hypotheses are not queued.
+
+## 5. Triage — the evidence bar and the severity ladder
+
+**Evidence bar.** A suspect enters the queue only with a failing test, a log line, or an
+audit entry. "This looks wrong" is not evidence. The `tdd` skill's rule 4 is the bar:
+*"I think this is slow/broken" is not a finding.*
+
+**Severity ladder** (write the level into the queue row):
+
+| Level | Meaning | Example from the register |
+|---|---|---|
+| **P0** | money, data loss, or security | a money write that is not idempotent (`audit-open-findings.md:24`, LOY-02); a quota door reachable through a second transition (the staff reactivation bypass, `JOURNAL-part-8.md:14`) |
+| **P1** | user-visible wrong behavior | a load failure rendered as empty data (`audit-open-findings.md:29`, LOY-05); a guard that must refuse but fails open (`JOURNAL-part-8.md:449`) |
+| **P2** | polish, consistency, docs-shaped | locale/theme gaps (`audit-open-findings.md:57`, CUR-09/CUR-11) |
+
+**Dedupe rules.** An ID already struck through in the register is closed — never re-add
+it; a closed ID re-entering the queue means the close was false, which is itself a
+finding about the register. A suspect that will not reproduce is killed immediately with
+a recorded reason; a non-repro left in the queue is worse than an unfound bug because it
+consumes the round.
+
+## 6. Red — the failing test comes first, in the layer's convention
+
+| Layer | Test lives in | Assertion style |
+|---|---|---|
+| Rust crate | sibling `*_tests.rs`, wired `#[cfg(test)] #[path = …] mod tests;` at the bottom of the production file | behavior at the boundary, not implementation |
+| UI | `ui/src/__tests__/` | what the user sees, never a translation key (`scripts/check-raw-key-assertions.py` exists for this) |
+| HAL | the mock driver (`crates/kasirmu-hal/src/drivers/mock.rs`) | the device trait's contract |
+| IPC | an `api-*-contract.test.ts` | the wire shape the UI actually calls |
+
+Assert behavior, not implementation; confirm the failure is for the right reason before
+touching production code. The register shows why this matters: BR-C4's pin is structural
+(a lock scope is not observable from a test), so its anti-regression device is the scope
+block itself, named in the entry (`audit-open-findings.md:349-356`).
+
+## 7. Record — three ledgers, every confirmed finding
+
+1. **The register** — `docs/records/findings/audit-open-findings.md`. Open entry on
+   discovery; on close, strike the entry through and name the resolving commit beside it
+   (never delete — the original text survives, `audit-open-findings.md:1`). A fix that
+   landed inside a foreign commit is labelled as such.
+2. **The journal** — append to the latest part; the split map is the "The parts" table in
+   `docs/records/journal/JOURNAL.md`, which makes part-8 the current and last part.
+   Shape: `## YYYY-MM-DD — Title` with bold
+   **Problem:** / **Solution:** / **Commits:** / **Test counts:** / **Remaining risks /
+   follow-ups:** blocks (live example, `JOURNAL-part-8.md:9`).
+3. **`agentmemory`** — one `memory_save` per confirmed pattern (not per test run): the
+   invariant, the hunt class it belongs to, and the file:line that proves it. This is the
+   ledger that makes round 2 cheaper than round 1.
+
+## 8. The hunter inventory (measured 2026-12-09)
+
+Run from the repo root with `python3.12` (AGENTS.md §5; the system `python3` cannot parse
+the gate scripts).
+
+| Script | What it hunts |
+|---|---|
+| `scripts/scan-unwrap-panic.py` | workspace-wide panic surface in production code |
+| `scripts/check-state-closure-after-await.py` | state setters fed by a stale closure |
+| `scripts/check-reentry-guards.py` | write handlers whose only busy-guard is state |
+| `scripts/check-dead-controls.py` | buttons with no handler of their own |
+| `scripts/check-query-plans.py` | a production query scanning a large table (exit 0 clean / 1 finding / 2 probe could not run) |
+| `scripts/verify-scoped-reads.py` + `scripts/classify-finding-reachability.py` | an ambient IPC read the shell does not register — and whether the offending code can run at all |
+| `scripts/verify-migration-column-types.py` | float-typed columns holding exact-decimal values |
+
+**Proving the hunter (phase 7).** A checker nobody can kill is a checker nobody needs:
+`scripts/verify-selftest-sweep.py` runs every checker's `--self-test` in one roster,
+`scripts/sabotage-selftests.py` blanks each core predicate and asks whether its self-test
+notices, and `scripts/prove-ladder-kills.py` proves a ladder's first rung actually kills.
+`scripts/verify-selftests-wired.py` catches checkers whose self-test nobody invokes.
+Run all four after adding or editing a checker in a round.
+
+Loop tooling: `bash scripts/test-tdd.sh -p <crate-dir>` (a directory, not a package
+name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from `ui/`
+`npm run test -- <file>`. Full `scripts/check.sh` is pre-push or explicit-request only.
+
+## 9. Commit protocol — shared tree, every time
+
+- One line, explicit pathspec, never `git add`/`-a`/`--amend`/`stash` (AGENTS.md §7.3):
+  `git commit -m "<type>(<area>): <subject>" -- path/one path/two`.
+- New files: one chained line, `git add -- <new paths> && git commit -m "…" -- <same paths>`.
+- `bash scripts/wtree-guard.sh check` immediately before committing — the guard detects
+  foreign hunks and does not prevent them, so it must run after the last edit, not before
+  the first.
+- Never push. This procedure ends at commit, exactly like `tdd`.
+- Verify the commit landed as intended with `git show --stat`; if the commit reports
+  nothing to commit, check `git show --stat HEAD` before concluding anything was lost.
+
+## 10. Round log
+
+| Round | Charter | Outcome |
+|---|---|---|
+| — | — | *(no round has run under this procedure yet)* |
+
+### Round 1 charter — money / settlement (written 2026-12-09, not yet run)
+
+**Charter.** When a sale settles in any currency, the amount that moves — the tender
+snapshot, the base-currency settlement, and the rate that converted them — must be
+exact, and the rate must be the one effective at payment time.
+
+**Seed queue (open register items, verified 2026-12-09):**
+
+- `audit-open-findings.md:57` — **CUR-09 / CUR-11** remain open (locale/theme gaps;
+  bounded-rate API + e2e coverage).
+- `audit-open-findings.md:58` — currency **exponent-aware settlement rounding**, and a
+  **lossless string/decimal IPC representation** for values beyond JavaScript's safe
+  integer range.
+- `audit-open-findings.md:50` — the sector status itself still requires settlement
+  follow-up.
+
+**Hunt invariants — each is a past finding class, not a hypothesis:**
+
+| Class | Proven by | What to probe |
+|---|---|---|
+| Money writes are idempotent | LOY-02 (`audit-open-findings.md:24`, unique earn/redeem index at `crates/kasirmu-core/src/db/loyalty_tests.rs:556`) | every money-moving projection has a replay guard |
+| Money writes join the caller's transaction | LOY-06 (`audit-open-findings.md:25`) | a money write outside its state transition can strand |
+| Reversals cap at the not-yet-reversed remainder, in-tx | LOY-03 (`audit-open-findings.md:27`) | cumulative refunds clawing back past the award |
+| The rate is the one effective at payment time | CUR-02/CUR-04 (`audit-open-findings.md:53-54`) | `list_exchange_rates` ordering; no-session fallback |
+| A money-configuration guard refuses | `JOURNAL-part-8.md:449` | a guard that must refuse, proven by a Red test |
+| Rate ladders are money-shaped | `JOURNAL-part-8.md:403` | a wrong tier rate misprices every line |
+| Load failure never renders as empty | LOY-05 (`audit-open-findings.md:29`) | a failed money read presented as "0" or stale |
+| Quota gates fail closed on a DB fault | BR-C7 (`audit-open-findings.md:387-392`) | a faulted counter read as zero usage |
+
+**Money vocabulary (cite these, do not re-derive):** `Money` is `i64` minor units and
+lives canonically at `foundation/src/money.rs`; `crates/kasirmu-core/src/money.rs` is a
+six-line re-export shim (see `.agents/skills/skill-drift-guard/SKILL.md:166-170`). Never
+float; SQLite writes only inside a rusqlite transaction (AGENTS.md §3).
+
+## 11. Acceptance — what earns `done-`
+
+This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
+four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
+classification is not an acceptance):
+
+1. one full round executed end-to-end under §3, with its charter in §10;
+2. a journal entry appended in the `JOURNAL-part-N.md` shape naming the round;
+3. at least one committed `fix(<area>):` commit carrying its regression test, with the
+   register entry closed by struck-through text naming that commit;
+4. the round's suspect → confirmed → fixed table filled in §10 above.
+
+Until then the procedure is a proposal, and this file stays `todo-`.
