@@ -271,3 +271,15 @@ left: "pending" / right: "preparing"` at `kds_tests.rs:3982`. `cargo check -p ka
 nothing reconciles the ids. (2) Replaying `OrderPlaced` is still the transport behaviour; ingest is
 idempotent now, which is the right place to absorb it. (3) Station routing (`kds_order_targets`) is
 still `INSERT OR IGNORE` only, so a payload that drops a station leaves the stale target behind.
+
+## 2026-12-10 — A floor-plan status change stopped at the other terminal screen
+
+**Problem:** Tables are replicated over the LAN and never through the cloud, so the `table.status_changed` wire event is the only way one terminal learns that another seated, reserved or released a table. Both receive paths treated it as a display hint: the desktop uplink arm threw the payload away and emitted a bare `null`, and the tablet LAN client emitted the row without writing it. The receiving terminal screen showed the new status until anything reloaded it from its own store DB, which still had the old one — and the desktop discovery provider hands that same stale row back to a reconnecting tablet.
+
+**Solution:** `Store::apply_remote_table_status` now applies a remote transition to the local DB, guarded by the remote `occurred_at` against the local `updated_at` so a delayed or replayed line cannot roll the floor plan backwards; an unseen table is left to discovery because the event carries no store key. Both shell arms call it and emit the row they actually applied.
+
+**Commits:** `e5f7c8254` fix(tables): apply remote floor-plan status transitions to the local DB.
+
+**Test counts:** 4 new core unit tests (`db::tables::tests::apply_remote*`), all passing; the stale/replay one was proven red by removing the monotone guard (measured `a delayed LAN line must not roll the floor plan back`). Full `cargo test -p kasirmu-core --lib`: 3730 passed, 0 failed, 0 ignored. `cargo check -p kasirmu-app` and `cargo check -p kasirmu-mobile`: clean.
+
+**Remaining risks / follow-ups:** (1) the tablet discovery apply still writes `update_table` unconditionally, so an older discovery snapshot can overwrite a newer local change; (2) creation is not replicated — a table created on a tablet does not reach the desktop; (3) the desktop applies a remote status to every open store and stops at whichever holds the id.

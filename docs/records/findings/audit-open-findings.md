@@ -2685,6 +2685,27 @@ instead of the old silent delete-and-replace. That is the safer failure, but not
 two ids. (2) The replay buffer still replays `OrderPlaced`; ingest is now idempotent, which makes
 that tolerable rather than free. (3) `kds_order_targets` remains `INSERT OR IGNORE` and still keeps
 a station a later payload dropped.
+## LAN-01 — A tablet status change reached the other terminal screen but never its database (`CLOSED 2026-12-10`, landed in `e5f7c8254`, added 2026-12-10 round 13)
+
+**Was:** The floor plan is replicated over the LAN, not through the cloud (`grep -rn tables apps/cloud-server/src/sync_store* apps/cloud-server/src/sync_store.rs` finds no table reader). Both receive paths for `TableSyncEvent::StatusChanged` treated the event as a UI-only notification:
+
+- `apps/desktop-tauri/src/lib.rs` (uplink handler) matched `StatusChanged(_)`, discarded the payload, and emitted `tables:status-changed` with `serde_json::Value::Null` plus `tabs:changed`.
+- `apps/mobile-tauri/src/lib.rs` (LAN client) emitted `sc.table` to the UI and wrote nothing to the store DB.
+
+So a status change made on terminal A reached terminal B screen only until the next `list_tables_scoped` reloaded B own store DB, which still held the old row. The desktop discovery provider (`table_provider`, `apps/desktop-tauri/src/lib.rs:1055-1076`) serves `list_tables(None)` from that same stale DB, so a reconnecting tablet could also be rolled back to the old status. Introduced with the protocol in `e8ffe4550`; no later change touched either arm.
+
+**Fix:** new `Store::apply_remote_table_status(&self, table: &Table, occurred_at: &str) -> Result<Option<Table>, CoreError>` in `crates/kasirmu-core/src/db/tables.rs` — validates the status name, applies only when `occurred_at` is strictly newer than the local `updated_at` (a replayed or delayed LAN line cannot roll the floor plan back), leaves a table this terminal has never seen alone (`Ok(None)`: the event carries no store key, so creation belongs to discovery), and runs the freshness read, UPDATE and read-back in one transaction. Both shell arms now call it and emit the applied row (or `null` when nothing applied).
+
+**Proven by** `cargo test -p kasirmu-core --lib -- db::tables::tests::apply_remote` — 4 passed: `apply_remote_table_status_records_a_newer_transition`, `..._ignores_a_stale_or_replayed_transition`, `..._ignores_an_unknown_table`, `..._rejects_an_unknown_status`. The stale/replay test fails with `a delayed LAN line must not roll the floor plan back` when the monotone guard is removed (measured, then restored). Full `cargo test -p kasirmu-core --lib` 3730 passed, 0 failed, 0 ignored (110.93s). `cargo check -p kasirmu-app` and `cargo check -p kasirmu-mobile` clean; `rustfmt --check --edition 2024` clean on all four files.
+
+**Re-derive, verbatim:**
+
+```bash
+grep -n 'StatusChanged' apps/desktop-tauri/src/lib.rs apps/mobile-tauri/src/lib.rs
+cargo test -p kasirmu-core --lib -- db::tables::tests::apply_remote
+```
+
+**Follow-up:** (1) discovery still overwrites unconditionally on the tablet (`apps/mobile-tauri/src/lib.rs` `table_states` loop calls `update_table`), so a snapshot older than a local change can still win; `apply_remote_table_status` is the guard to route it through. (2) Creation is not replicated: a table created on a tablet never reaches the desktop, because `TableStatusChanged` carries no store key. (3) The desktop applies to every open store; with several stores open the first one holding the id wins, which is correct only while ids are globally unique.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
