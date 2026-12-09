@@ -638,6 +638,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Engineering Journal - part 6 of 8](journal/JOURNAL-part-6.md) | — |
 | general | [Engineering Journal - part 7 of 8](journal/JOURNAL-part-7.md) | — |
 | general | [Engineering Journal - part 8 of 8](journal/JOURNAL-part-8.md) | — |
+| general | [Engineering Journal - part 9](journal/JOURNAL-part-9.md) | — |
 | general | [Engineering Journal - index](journal/JOURNAL.md) | — |
 | general | [Note on b0e7d28a6](notes-2026-10-23-commit-message-discrepancy.md) | — |
 | general | [kasir.mu 0.0.25](releases/CHANGELOG-0.0.25.md) | — |

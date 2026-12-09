@@ -1,0 +1,17 @@
+# Engineering Journal - part 9
+
+**Continues [part 8](JOURNAL-part-8.md) from 2026-12-10.** Part 8 passed the AGENTS.md E4 cap (2,000 lines), so new entries are appended here instead of there. The parent index, carrying the line-to-part map for the 2026-10-02 split and the reading recipe for legacy `JOURNAL.md:<line>` citations, is [JOURNAL.md](JOURNAL.md).
+
+---
+
+## 2026-12-10 — The shortfall retry was stricter than the checkout it retried
+
+**Problem:** when the first checkout pass found a retail line short, it rolled the whole sale back and returned `PartialStockResult` — the Stock Shortfall dialog — so the cashier could choose where the stock comes from. The retry that resolved it (`Store::complete_sale_with_resolved_shortfalls`) re-deducted every OTHER line at one location, the resolved primary, both for finished goods and for BOM ingredients. The first pass had split those very same lines across the sale's topology route and had let a kitchen ingredient shortfall through as a warning. So a cart that legitimately opened the dialog for one line could never be settled: the second pass raised `InsufficientStockAtLocation` for a different line that the first pass had accepted, and the cashier looped between pay and the dialog.
+
+**Solution:** the retry now plans its deductions the way the first pass does. The public method became a wrapper over `complete_sale_with_resolved_shortfalls_in_locations`, which takes the checkout route; the route head is the primary, unresolved retail lines allocate across the route with `allocate_stock_in_route_order`, unresolvable kitchen requirements fall back to the available quantity plus a `StockWarning`, and `deduction_locations` records the per-location split. The bridge resolves the runtime targets with the plural `resolve_runtime_stock_targets` — the same source `complete_sale_scoped` uses — so checkout and its retry read one route, not two.
+
+**Commits:** `50403d804` `fix(core): allocate resolved-shortfall retries over the checkout route` (4 files, +390/−60: `crates/kasirmu-core/src/db/sales_checkout.rs`, `crates/kasirmu-core/src/db/sales_lifecycle.rs`, `crates/kasirmu-core/src/db/sales_tests.rs`, `crates/kasirmu-bridge/src/pos/checkout.rs`). Records in this commit.
+
+**Test counts:** `cargo test -p kasirmu-core --lib` → 3724 passed, 0 failed, 0 ignored (120.11 s). `cargo test -p kasirmu-bridge` → 1581 passed, 0 failed, 1 ignored (900.14 s). Scoped `cargo test -p kasirmu-core --lib -- complete_sale_with_resolved_shortfalls` → 15 passed. Both new spread tests were RED first against a temporarily reverted single-location read, failing with exactly the defect (`InsufficientStockAtLocation { sku: BAGEL, requested_delta: 6, available_qty: 3 }` and `StockWarning { sku: BUN-RT, requested_qty: 9, qty_available: 2, deficit: 7 }`), then green after restoring the route read. `rustfmt --check --edition 2024` clean on all four files.
+
+**Remaining risks / follow-ups:** a line that carries an explicit resolution still skips its own recipe ingredients (`crates/kasirmu-core/src/db/sales_lifecycle.rs:349`); this needs a retail product with a recipe, which only a crafted `set_recipe_scoped` call can create today. The bridge route comes from the runtime topology setting, so a sale completed with the topology plan unreadable would fail at transport construction rather than silently deduct at the default — the pre-existing fail-closed behaviour, unchanged here.
