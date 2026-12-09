@@ -226,3 +226,19 @@ not when the checklist above is full.
   sabotage registry account (`04fc15a0a`), plus an O-M02 parity fix in the PG popularity
   twin (`3a4534318`). §3.1 has no triage row to add yet: no defect was reported to the
   burn-down during this round, only gates that were lying about their own health.
+- **2026-12-10 — `check:all` was re-run end to end (§6's second half), and its first three
+  defects were in the harness, not the product.** (a) `lint-i18n` died with
+  `../scripts/python-env.sh: No such file or directory` because the script `cd`s first and
+  then sources a *relative* `$0`; the fix captured `SCRIPT_DIR` before any `cd` and is
+  committed as `77097a235`. (b) E2E then failed 38 tests, every one of them
+  `Test timeout of 90000ms exceeded` at the 1.6–2.0 min mark, and every one passing alone in
+  under 3s — contention from 4 local workers against a cold Vite dev server, so the local
+  worker pool is capped at 2 (`5b7061cc4`); a re-run took the same suite from 38 failures to
+  1. (c) The same re-run exposed the guard that had been hiding all of this:
+  `run-e2e.mjs` judges an image stale from *uncommitted changes* in its build context, so the
+  order that works is commit → `e2e -- --build` → `check:all`.
+  BR-S2 (`docs/records/findings/audit-open-findings.md`) is closed in the same window: both
+  brand-logo setters refused to accept a path they could not validate instead of storing the
+  caller's string verbatim when no app data directory was resolvable, so the H-3 containment
+  rule now binds the caller rather than the shell — `2111993e7`, 17 tests green in
+  `kasirmu-bridge` and 6 in the tablet shell.

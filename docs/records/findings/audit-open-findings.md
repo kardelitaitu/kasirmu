@@ -237,11 +237,22 @@ sibling lane may shift them, so re-grep the symbol before trusting a number.
   `:294`, target derived at `crates/kasirmu-bridge/src/data.rs:148` (`set_extension("backup.db")`);
   `DATA_EXPORT` is held only by the twins `crates/kasirmu-bridge/src/data.rs:712` and `:725`.
   Not scope-aware, so it stays not scope-aware.
-- **BR-S2** — **[PBD]** `set_brand_logo_path` writes an **unvalidated** path whenever no
+- ~~**BR-S2** — `set_brand_logo_path` writes an **unvalidated** path whenever no
   `AppHandle` is present, under a comment skipping validation "for backward
   compatibility" — `crates/kasirmu-bridge/src/branding.rs:188-192` (comment `:189-190`) — and the
   scoped twin repeats the same skip at `crates/kasirmu-bridge/src/branding.rs:254-256`, so the
-  H-3 containment rule (`branding.rs:71-74`) is conditional on the shell, not on the caller.
+  H-3 containment rule (`branding.rs:71-74`) is conditional on the shell, not on the caller~~ —
+  **CLOSED 2026-12-10** (`2111993e7 fix(bridge): refuse an unvalidated brand logo path when no app data dir is available`).
+  Both logo setters now REFUSE a non-empty path when the application data directory cannot be
+  resolved, so the H-3 containment rule binds the caller rather than the shell; the empty
+  (clear) write is still allowed. `validate_logo_path` became `pub` and the tablet shell's own
+  `set_brand_logo_path_scoped` (`apps/mobile-tauri/src/commands/branding.rs`) calls it instead of
+  writing raw, closing the same skip on that shell. Pinned by
+  `set_brand_logo_path_{scoped_}refuses_an_unvalidated_path_without_an_app_handle` and
+  `set_brand_logo_path_still_allows_the_empty_clear_without_an_app_handle` in
+  `crates/kasirmu-bridge/src/branding_tests.rs` (17 passed, 0 failed), mirrored by
+  `set_brand_logo_path_scoped_still_allows_the_empty_clear_without_an_app_handle` in
+  `apps/mobile-tauri/src/commands/branding_tests.rs` (6 passed, 0 failed).
 - ~~**BR-S3** — `set_brand_logo_path_scoped` gates `SETTINGS_EDIT` and persists to global instead of store db~~ —
   **CLOSED 2026-09-27** (`83b2f6c1f1 fix(branding): write the scoped logo where its scoped reader reads`).
   `set_brand_logo_path_scoped` in `crates/kasirmu-bridge/src/branding.rs:240-268` binds the store connection
