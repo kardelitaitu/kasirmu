@@ -202,3 +202,27 @@ not when the checklist above is full.
 - **§3.3 landed 2026-12-08** — E2E published-port defaults are no longer hostile; full
   suite green with no environment variables set (612/0/48). See §3.3 for the evidence and
   the intent-ordering rule.
+- **2026-12-09, pre-window — the matrix itself was unrunnable, and that is now fixed.**
+  `bash scripts/check.sh` could not reach a verdict on this macOS dev host: every gate step
+  is invoked as a bare `python3`, and `/usr/bin/python3` here is 3.9.6, which cannot even
+  PARSE `list[dict] | None` (PEP 604). The first run died at step 02 with
+  `TypeError: __init__() got an unexpected keyword argument 'ignore_cleanup_errors'`;
+  ~180 steps were therefore green by never running. Repaired in tree, not on the host:
+  `scripts/python-env.sh` (the one sourceable home, the same ladder `.githooks/pre-commit`
+  already walks) is now sourced by `check.sh`, `lint-i18n.sh` and
+  `check-auditor-selftests.sh`, and `scripts/python-interpreter.mjs` is the Node-side
+  resolver for the two `node --test` fixtures that spawn a checker. Commits `8cf536462`,
+  `6c1454c8b`.
+- **2026-12-09 — two more red steps were real defects, both fixed and committed.** The
+  `cite-lines` gate (step 200) reported one DRIFTED and one SYMBOL-GONE citation
+  (`check.sh:251` → the step actually lives at :275; the authorization-floor citation named
+  a file that has no `run_shell`) — fixed in `467f3c586`. The `script tests` step (204)
+  failed all three of `verify-ci-docs-drift.test.mjs`'s exit-contract cases against the
+  3.9 interpreter — that is the host defect above wearing a second hat.
+- **2026-12-09 — full matrix re-run end to end: all checks passed, exit 0, 226 steps,
+  776s** (`/tmp/kasirmu-check-matrix9.log`; step 52's `--all-features` nextest pass needs
+  the `oz-pg-test-15432` container up, and it was). Also fixed during the same sweep: a
+  load-sensitive LAN CRDT broadcast timeout (step 59 flake, `4fcb5d9d6`) and a stale
+  sabotage registry account (`04fc15a0a`), plus an O-M02 parity fix in the PG popularity
+  twin (`3a4534318`). §3.1 has no triage row to add yet: no defect was reported to the
+  burn-down during this round, only gates that were lying about their own health.
