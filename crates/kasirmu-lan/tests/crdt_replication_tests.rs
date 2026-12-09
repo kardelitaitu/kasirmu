@@ -63,9 +63,21 @@ async fn crdt_delta_broadcast_replicates_to_peer_terminals() {
     };
     let (client_b, mut rx_b) = start_lan_client(config_b);
 
-    // Wait for discovery messages on both clients
-    let _ = timeout(Duration::from_secs(2), rx_a.recv()).await;
-    let _ = timeout(Duration::from_secs(2), rx_b.recv()).await;
+    // Wait for discovery messages on both clients.
+    //
+    // 10s, not the 2s this carried until 2026-12-09: the full certification
+    // matrix (scripts/check.sh) runs every test binary concurrently, and under
+    // that load this case timed out inside its own 2s budget once
+    // (step 59's flake receipt caught it, and the nextest run rescued it with
+    // a retry). The discovery wait is a warm-up barrier, not the assertion --
+    // failing it only delays the real checks below -- but a barrier that
+    // expires before the peers are up turns a slow machine into a red suite.
+    // Measured 2026-12-09: 10 consecutive standalone runs all pass in ~5.1s
+    // each, so this widens a margin that was already thin rather than hiding
+    // a defect. The two assertions below are what actually grade the broadcast.
+    const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+    let _ = timeout(SETTLE_TIMEOUT, rx_a.recv()).await;
+    let _ = timeout(SETTLE_TIMEOUT, rx_b.recv()).await;
 
     // Terminal A performs a stock adjustment mutation and uplinks delta broadcast
     let item_a = sample_item(
@@ -83,7 +95,7 @@ async fn crdt_delta_broadcast_replicates_to_peer_terminals() {
     client_a.send(delta_json.clone()).unwrap();
 
     // Server receives uplink from Terminal A
-    let received_uplink = timeout(Duration::from_secs(2), uplink_rx.recv())
+    let received_uplink = timeout(Duration::from_secs(10), uplink_rx.recv())
         .await
         .expect("server timed out receiving uplink")
         .expect("uplink channel closed");
@@ -94,7 +106,7 @@ async fn crdt_delta_broadcast_replicates_to_peer_terminals() {
     handle.broadcast(received_uplink);
 
     // Terminal B receives the replicated CRDT delta over LAN
-    let event_on_b = timeout(Duration::from_secs(2), rx_b.recv())
+    let event_on_b = timeout(Duration::from_secs(10), rx_b.recv())
         .await
         .expect("timed out waiting for crdt delta on peer")
         .expect("channel error");
