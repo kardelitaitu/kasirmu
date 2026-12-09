@@ -732,6 +732,40 @@ pub async fn create_session(
                 "failed to seed the starter catalog; the store will render an empty menu"
             ),
         }
+        // ADR-69 / F14a, the tax half: `provision_device` step 5c writes the
+        // wizard TAX PRESET (`PPN 11%`, the `ppn11_service5` pair, or the 0%
+        // Non-PKP row) into the GLOBAL identity DB, but the POS computes tax from
+        // the STORE DB (`compute_sale_tax_for_location` -> `get_default_tax_rate`).
+        // Measured 2026-12-10: a fresh LOCAL install held 1 global rate and 0
+        // store rates, so every completed sale was stamped `tax_total = 0` while
+        // the wizard had promised PPN 11% -- the merchant collects tax they owe
+        // the state and the receipt says zero.
+        //
+        // LOCAL mode only. A linked terminal receives the licence snapshot, which
+        // upserts the authoritative `tax_rates` by id and never deletes; seeding
+        // the preset beside those rows would leave two `is_default = 1` rows, and
+        // `get_default_tax_rate` has no ORDER BY, so a sale would pick arbitrarily.
+        //
+        // Non-fatal on purpose, exactly like the catalog above: a tax seed is not
+        // worth the operator session. A no-op unless the store has NO tax rate at
+        // all, so a configured store is never reseeded.
+        match platform_core::database::starter_tax_rates::ensure_starter_tax_rates_in_store(
+            &global,
+            &store_guard,
+            &args.terminal_id,
+        ) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(
+                store_id = %args.store_id,
+                rows = n,
+                "seeded the provisioned tax preset into a fresh store"
+            ),
+            Err(e) => tracing::warn!(
+                store_id = %args.store_id,
+                error = %e,
+                "failed to seed the provisioned tax preset; the store will sell untaxed"
+            ),
+        }
     }
 
     // ADR #5: the tenant subscription gates which workspace types a session

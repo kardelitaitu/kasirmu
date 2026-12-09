@@ -2187,3 +2187,149 @@ async fn l194_switch_organization_happy_path_returns_label_and_token() {
             .contains_key(&switched.session_token)
     );
 }
+
+/// MEASURED 2026-12-10: `provision_device` step 5c writes the wizard tax preset
+/// (`PPN 11%` and friends) into the GLOBAL identity DB, but the POS computes
+/// tax from the STORE DB. A fresh LOCAL install therefore held one tax rate in
+/// the global DB and zero in the store, so every completed sale carried
+/// `tax_total = 0` while the wizard had promised PPN 11%.
+///
+/// The invariant: a LOCAL session seeds the store from the provisioned preset,
+/// once, and a second login is a no-op.
+#[tokio::test]
+async fn create_session_seeds_the_provisioned_tax_preset_into_the_store_db() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    // What the setup wizard writes: the provisioning row plus the PPN preset in
+    // the global DB.
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: None,
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive)
+         VALUES ('rate-ppn11', 'PPN 11%', 1100, 1, 0)",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let (count, rate_bps): (i64, i64) = guard
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MAX(rate_bps), -1) FROM tax_rates",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("reading the store tax rates");
+    assert_eq!(
+        count, 1,
+        "a local session must carry the provisioned tax preset into the store DB"
+    );
+    assert_eq!(
+        rate_bps, 1100,
+        "the store must sell at the PPN 11% the wizard promised"
+    );
+}
+
+/// The other half of the mode gate: a LINKED terminal receives the licence
+/// snapshot, which upserts the tenant authoritative `tax_rates` by id and never
+/// deletes. Seeding the wizard preset beside those rows would leave two
+/// `is_default = 1` rows, and `get_default_tax_rate` has no ORDER BY.
+#[tokio::test]
+async fn create_session_leaves_a_linked_store_to_the_licence_snapshot() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: Some("tenant-1".into()),
+            location_id: None,
+            owner_user_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Linked,
+            device_id: Some("dev-1".into()),
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive)
+         VALUES ('rate-ppn11', 'PPN 11%', 1100, 1, 0)",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let count: i64 = guard
+        .query_row("SELECT COUNT(*) FROM tax_rates", [], |r| r.get(0))
+        .expect("counting the store tax rates");
+    assert_eq!(
+        count, 0,
+        "a linked store must keep the licence snapshot as its only tax authority"
+    );
+}
