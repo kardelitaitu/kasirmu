@@ -55,7 +55,7 @@ Recorded so the next reader does not re-derive them:
 | `check-replay-fork.py` | has a companion test, wired at `check.sh:808` (self-test `:813`) |
 | `check-ui.mjs` | an AGGREGATOR (runs lint/tsc/vitest); it has no detector of its own |
 | `check-font-claims.mjs` | 15 `check()` rows; 7 of them are liveness guards (`if (!probe.ran) exit 2`) and the rest assert an exact count, so an empty corpus lands on a false predicate rather than a pass |
-| `verify-scoped-coverage.sh` / `verify-scoped-authorization.sh` | corpus floors: coverage passes two per shell — a twin floor of 1 and a registered-command floor of 50, in `run_shell` (`scripts/verify-scoped-coverage.sh:431-432`) — and authorization fails below 150 scanned commands (`scripts/verify-scoped-authorization.sh:135`) |
+| `verify-scoped-coverage.sh` / `verify-scoped-authorization.sh` | corpus floors: coverage passes two per shell — a twin floor of 1 and a registered-command floor of 50, in `run_shell` (`scripts/verify-scoped-coverage.sh:431-432`) — and authorization fails when its awk floor sees fewer than 150 scanned `_scoped` fns (`scripts/verify-scoped-authorization.sh:135`) |
 | `check-query-plans.py` / `check-scratch-leaks.py` | run a proof before grading (see above) |
 
 ## The one rule
