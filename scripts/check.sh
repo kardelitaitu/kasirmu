@@ -135,6 +135,7 @@ step "codebase map freshness" "python3 scripts/verify-component-docs.py --check"
 # has called this "enforced" since 2026-12-07; the checker existed but no runner called
 # it. Wired 2026-12-08 so the claim is true.
 step "docs budget" "python3 scripts/check-docs-budget.py" python3 scripts/check-docs-budget.py
+step "docs budget self-test" "python3 scripts/check-docs-budget.py --self-test" python3 scripts/check-docs-budget.py --self-test
 
 # ── Rust (mirrors CI `cargo-check` + `cargo-nextest` jobs) ──────────────────────────────────────────
 step "cargo fmt" "cargo fmt --all -- --check" cargo fmt --all -- --check

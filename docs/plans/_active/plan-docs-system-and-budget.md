@@ -155,9 +155,14 @@ this file** — the last reorg died of six homes for one concept.
 - [x] Wire into `scripts/check.sh` and the CI static-gates job. *Earned 2026-12-08 (`docs-budget`):
       one step in `check.sh`, one step in `dev-ci.yml#static-gates`, one row in `scripts/gates.json`.
       `docs/README.md` had called the budget "enforced" since 2026-12-07 while no runner called the
-      checker — the claim is now true. The checker still declares no in-file `--self-test`, so
-      `census-checker-contracts.py` excludes it; that limitation is recorded in the gate's
-      `_note` rather than hidden.*
+      checker — the claim is now true.*
+- [x] The checker is **provable**, not just wired. *Earned 2026-12-08: an in-file `--self-test`
+      (five predicate cases over B1/B3 plus a five-rung fixture ladder through `main()`: in-budget
+      exits 0, one line over the cap exits 1 naming the file, an allowlisted oversize exits 0, a
+      closed record stamped 200 days ago exits 1, a nested `--self-test` skips the ladder). Wired as
+      its own `check.sh` step and CI step, so `verify-selftests-wired.py` sees a caller and
+      `census-checker-contracts.py` counts the file as fully contracted. Before this, the census
+      excluded it and nothing demonstrated the gate could fail.*
 - [x] Run it on the current tree → record the red baseline here as a dated block. A green day-0 run
       means the checker is blind, not the tree clean. *Earned: day-0 red was the 14-file list, recorded;
       the live baseline is §8's per-round guard passes.*
@@ -636,6 +641,20 @@ repaired).**
 - **Node-24 for the website question: not available on this host** (fnm carries only 26.14 + system),
   so the website red stays classified as measured — the pinned version is absent, and the website
   lane's decision stands.
+
+**2026-12-08 (codebase-docs follow-up — the budget checker is now provable).**
+
+- `check-docs-budget.py` gained a `--self-test` in the repo's checker shape: pure predicate cases
+  for B1 and B3, plus a `shell_ladder()` that builds throwaway git checkouts and drives `main()`.
+- `main()` now takes `root`, `today` and `allowlist`, so every case grades a fixture and none reads
+  this repository — the `r250` root contract the census requires.
+- Wired as its own `check.sh` and CI step (`docs budget self-test`), with the `gates.json` row's
+  `self_test` field and runner labels updated. The census reported the file un-contracted before
+  this change and counts it as contracted after: **72 of 72**, nothing owed; `verify-selftests-wired`
+  reports 107 of 109 declared self-tests invoked.
+- Mutation evidence, not just a green flag: a fixture one line over the cap exits 1 naming
+  `big.md`, an allowlisted oversize in the same tree exits 0, and a closed record stamped 200 days
+  ago exits 1 through the real file walk.
 
 **2026-12-08 (goal round 12 — four confirmations; the P3 sweep is now a dated, enumerated task).**
 

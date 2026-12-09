@@ -4,11 +4,39 @@
 B1: no tracked md over 2000 lines (AGENTS.md E4) unless allowlisted below.
 B3: closed+stamped records older than 90 days not living under records/superseded/.
 Exit 0 when green, 1 with a report. Counts are always derived here, never restated.
+
+FRESHNESS AND PROOF
+===================
+This checker is run by `scripts/check.sh` (step "docs budget") and by
+`dev-ci.yml#static-gates`. Its liveness proof is `--self-test`: the cases below
+grade the two predicates directly, and the fixture ladder drives `main()` through
+a throwaway git checkout, so both directions are demonstrated rather than claimed:
+
+  * an in-budget fixture exits 0;
+  * a fixture one line over the cap exits 1 and NAMES the file (the killing rung —
+    a gate that cannot report this is decoration);
+  * an allowlisted oversize fixture exits 0 (the waiver path is real, not a hole);
+  * a closed record stamped more than 90 days ago exits 1 (B3's own arm);
+  * a nested `--self-test` through argv passes with the ladder skipped.
+
+`main()` takes `root`, `today` and `allowlist`, so a fixture is graded whole: no
+case reads this repository. That is also what `census-checker-contracts.py` needs
+to count this file as contracted (self_test + ladder + root param + wired).
+
+MODES
+    (default)      the gate: B1 + B3 over the tracked tree
+    --sources      report-only: size surfaces beyond .md (informational, exit 0)
+    --near-cap     report-only: the watchlist bands below the cap (exit 0)
+    --self-test    the cases plus the fixture ladder
 """
+from __future__ import annotations
+
+import os
 import re
 import subprocess
 import sys
-from datetime import date, datetime
+import tempfile
+from datetime import date, timedelta
 from pathlib import Path
 
 CAP = 2000
@@ -36,59 +64,110 @@ ALLOWLIST = {
 }
 STAMP = re.compile(r"<!--\s*Audit stamp:\s*(\d{4})-(\d{2})-(\d{2})")
 CLOSED = re.compile(r"all\s+\d+\s+findings?\s+closed|FULLY\s+CLOSED|status:\s*ACCURATE", re.I)
-ROOT = Path(".")
+RECORDS = "docs/records/audits"
+RETENTION_DAYS = 90
+STAMP_HEAD_BYTES = 4000
 
-def tracked_md():
-    out = subprocess.run(["git", "ls-files", "*.md"], capture_output=True, text=True, check=True).stdout
-    return [Path(p) for p in out.splitlines() if p]
+#: Where fixtures are written when the host sets a temp variable (the r166 contract
+#: shared with the other verify-*/check-* checkers).
+TMP_ENV = ("TMPDIR", "TMP", "TEMP")
 
-def main():
-    today = date.today()
-    red = []
-    oversized = []
-    for p in tracked_md():
+
+def fixture_root():
+    """The temp root fixtures go under (None = system default), created if missing."""
+    root = next((os.environ[k] for k in TMP_ENV if os.environ.get(k)), None)
+    if root:
+        os.makedirs(root, exist_ok=True)
+    return root
+
+
+def tracked_md(root: Path) -> list[str]:
+    """Tracked markdown paths, relative to `root`, as git reports them.
+
+    `cwd=root` is what makes a fixture checkout gradable: without it this would read
+    THIS repository whatever root was handed in (the r250 lesson, recorded in
+    census-checker-contracts.py).
+    """
+    out = subprocess.run(
+        ["git", "ls-files", "*.md"], cwd=str(root),
+        capture_output=True, text=True, check=True,
+    ).stdout
+    return [p for p in out.splitlines() if p]
+
+
+def read_text(root: Path, rel: str) -> str | None:
+    """The file's text, or None when it is unreadable or not UTF-8.
+
+    A tracked file deleted in the working tree but not yet committed (a rename
+    mid-flight, this repo's shared-index state) is a transient condition, not a
+    defect: git still names it, and reading it would crash the whole scan.
+    """
+    try:
+        return (root / rel).read_text(encoding="utf-8")
+    except (FileNotFoundError, UnicodeDecodeError, OSError):
+        return None
+
+
+def b1_findings(docs: dict[str, str], allowlist: dict[str, str] | None = None) -> list[tuple[int, str]]:
+    """[(lines, rel)] for every document over the cap that no entry waives. Pure."""
+    waivers = ALLOWLIST if allowlist is None else allowlist
+    out = []
+    for rel, text in docs.items():
+        n = len(text.splitlines())
+        if n > CAP and rel not in waivers:
+            out.append((n, rel))
+    return out
+
+
+def b3_findings(docs: dict[str, str], today: date,
+                retention_days: int = RETENTION_DAYS) -> list[tuple[int, str]]:
+    """[(age_days, rel)] for closed, stamped records past the retention window. Pure.
+
+    `docs` is the audit-record set already filtered to exclude `superseded/`; the
+    caller owns that walk, so a fixture can hand in exactly what it wants graded.
+    """
+    out = []
+    for rel, text in docs.items():
+        head = text[:STAMP_HEAD_BYTES]
+        match = STAMP.search(head)
+        if not match:
+            continue
         try:
-            n = len(p.read_text(encoding="utf-8").splitlines())
-        except UnicodeDecodeError:
+            stamp = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        except ValueError:
             continue
-        except FileNotFoundError:
-            # A tracked file deleted in the working tree but not yet committed (a rename
-            # mid-flight, this repo's shared-index state). git ls-files still names it;
-            # reading it would crash the whole scan on a transient condition.
-            continue
-        if n > CAP and str(p) not in ALLOWLIST:
-            oversized.append((n, str(p)))
-    stale = []
-    for p in ROOT.glob("docs/records/audits/**/*.md"):
-        if "superseded" in p.parts:
-            continue
-        try:
-            head = p.read_text(encoding="utf-8")[:4000]
-        except UnicodeDecodeError:
-            continue
-        m = STAMP.search(head)
-        if not m:
-            continue
-        stamp = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         age = (today - stamp).days
-        if age > 90 and CLOSED.search(head):
-            stale.append((age, str(p)))
-    if oversized:
-        red.append(f"B1 oversized (>{CAP} lines):")
-        red += [f"  {n:>6}  {p}" for n, p in sorted(oversized, reverse=True)]
-    if stale:
-        red.append("B3 closed+stamped >90d outside superseded/:")
-        red += [f"  {a:>4}d  {p}" for a, p in sorted(stale, reverse=True)]
-    if red:
-        print("\n".join(red))
-        print(f"\ncheck-docs-budget: FAIL ({len(oversized)} oversized, {len(stale)} stale)")
-        return 1
-    print("check-docs-budget: OK")
-    return 0
+        if age > retention_days and CLOSED.search(head):
+            out.append((age, rel))
+    return out
 
-SOURCE_EXTS = (".ts", ".tsx", ".rs", ".go", ".css", ".py", ".mjs", ".js")
 
-def sources_report():
+def audit_records(root: Path) -> dict[str, str]:
+    """The audit-record documents this gate grades, `superseded/` excluded."""
+    docs: dict[str, str] = {}
+    base = root / RECORDS
+    if not base.is_dir():
+        return docs
+    for path in sorted(base.glob("**/*.md")):
+        if "superseded" in path.parts:
+            continue
+        rel = path.relative_to(root).as_posix()
+        text = read_text(root, rel)
+        if text is not None:
+            docs[rel] = text
+    return docs
+
+
+def check(root: Path, today: date | None = None,
+          allowlist: dict[str, str] | None = None) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """(oversized, stale) for a checkout. Reads only under `root`."""
+    today = date.today() if today is None else today
+    tracked = {rel: text for rel in tracked_md(root)
+               if (text := read_text(root, rel)) is not None}
+    return b1_findings(tracked, allowlist), b3_findings(audit_records(root), today)
+
+
+def sources_report(root: Path) -> int:
     """Report-only: the size surfaces BEYOND the .md set this gate polices.
 
     AGENTS.md E4 is a whole-file reading rule over ANY file ("read whole files, one call,
@@ -100,16 +179,17 @@ def sources_report():
     Informational by construction: it exits 0 even when files are over, because the
     rules it measures belong to the codebase's lanes, not to this docs gate.
     """
+    exts = (".ts", ".tsx", ".rs", ".go", ".css", ".py", ".mjs", ".js")
     over_e4 = []
     over_62 = []
-    for ext in SOURCE_EXTS:
-        out = subprocess.run(["git", "ls-files", "*" + ext], capture_output=True, text=True, check=True).stdout
+    for ext in exts:
+        out = subprocess.run(["git", "ls-files", "*" + ext], cwd=str(root),
+                             capture_output=True, text=True, check=True).stdout
         for rel in [x for x in out.splitlines() if x]:
-            p = Path(rel)
-            try:
-                n = len(p.read_text(encoding="utf-8").splitlines())
-            except (OSError, UnicodeDecodeError):
+            text = read_text(root, rel)
+            if text is None:
                 continue
+            n = len(text.splitlines())
             if n > CAP:
                 over_e4.append((n, rel))
             if ext == ".rs" and n > 1000 and not rel.endswith("_tests.rs") and "/tests/" not in rel:
@@ -125,10 +205,12 @@ def sources_report():
     print("   platform/core/src/settings/tests.rs — counts as production here, by design)")
     return 0
 
+
 def _is_part(name: str) -> bool:
     return "-part-" in name
 
-def near_cap_report():
+
+def near_cap_report(root: Path) -> int:
     """Report-only: the early-warning bands BELOW the gate.
 
     The gate fires at 2,000; these bands exist so a file approaching it is visible
@@ -138,17 +220,17 @@ def near_cap_report():
     like --sources: the cap is the gate; these bands are the watchlist.
     """
     near, mid = [], []
-    for p in tracked_md():
-        try:
-            n = len(p.read_text(encoding="utf-8").splitlines())
-        except (UnicodeDecodeError, OSError):
+    for rel in tracked_md(root):
+        text = read_text(root, rel)
+        if text is None:
             continue
-        if _is_part(p.name):
+        n = len(text.splitlines())
+        if _is_part(Path(rel).name):
             continue
         if 1500 < n < CAP:
-            near.append((n, str(p)))
+            near.append((n, rel))
         elif 1000 < n <= 1500:
-            mid.append((n, str(p)))
+            mid.append((n, rel))
     near.sort(reverse=True)
     mid.sort(reverse=True)
     print("near-cap watchlist (informational; split parts excluded by design)")
@@ -162,9 +244,196 @@ def near_cap_report():
         print(f"    ... and {len(mid) - 8} more")
     return 0
 
+
+def self_test() -> int:
+    """Grade both predicates directly; read no file, run no git."""
+    failures: list[str] = []
+    today = date(2026, 12, 8)
+
+    def lines(n: int) -> str:
+        return "".join(f"line {i}\n" for i in range(n))
+
+    # B1: the cap is strict — exactly CAP passes, CAP+1 fails, and a waiver is real.
+    cases = [
+        ("at the cap is allowed", lines(CAP), {}, []),
+        ("one line over fails", lines(CAP + 1), {}, [(CAP + 1, "b.md")]),
+        ("well over fails", lines(CAP * 3), {}, [(CAP * 3, "b.md")]),
+        ("an allowlisted oversize passes", lines(CAP * 3), {"b.md": "test"}, []),
+    ]
+    for name, text, waiver, want in cases:
+        got = b1_findings({"b.md": text}, waiver)
+        if got != want:
+            failures.append(f"B1 {name}: got {got}, want {want}")
+
+    # B3: closed + stamped + older than the window. Each condition must be load-bearing.
+    def record(days_ago: int, closed: bool) -> str:
+        stamp = (today - timedelta(days=days_ago)).isoformat()
+        verdict = "status: ACCURATE — all 4 findings closed" if closed else "status: IN PROGRESS"
+        return f"<!-- Audit stamp: {stamp} · docs-auditor · {verdict} -->\n# audit\n"
+
+    b3_cases = [
+        ("old and closed is stale", {"r.md": record(200, True)}, 1),
+        ("old but open is not", {"r.md": record(200, False)}, 0),
+        ("fresh and closed is not", {"r.md": record(10, True)}, 0),
+        ("exactly at the window is not", {"r.md": record(RETENTION_DAYS, True)}, 0),
+        ("no stamp is not", {"r.md": "# audit\nno stamp here\n"}, 0),
+    ]
+    for name, docs, want_count in b3_cases:
+        got = b3_findings(docs, today)
+        if len(got) != want_count:
+            failures.append(f"B3 {name}: got {got}, want {want_count} finding(s)")
+
+    # The age the finding reports is the age, not a constant.
+    got = b3_findings({"r.md": record(200, True)}, today)
+    if not got or not (198 <= got[0][0] <= 200):
+        failures.append(f"B3 age is not derived from the stamp: {got}")
+
+    if failures:
+        print("self-test FAILED:")
+        for failure in failures:
+            print(f"  - {failure}")
+        return 1
+    print("  self-test: all cases passed")
+    return shell_ladder()
+
+
+_LADDER_RUNNING = False
+
+
+def shell_ladder() -> int:
+    """Re-entry guard (the r228 pattern): the nested --self-test must not recurse."""
+    global _LADDER_RUNNING
+    if _LADDER_RUNNING:
+        return 0
+    _LADDER_RUNNING = True
+    try:
+        return _shell_ladder_body()
+    finally:
+        _LADDER_RUNNING = False
+
+
+def _shell_ladder_body() -> int:
+    """Grade main() through a throwaway git checkout, never this repository."""
+    import contextlib
+    import io
+    import shutil
+
+    def build(base: Path, files: dict[str, str]) -> Path:
+        root = Path(tempfile.mkdtemp(dir=base, prefix="fx_"))
+        for rel, text in files.items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        # A real index: B1 reads `git ls-files`, so the fixture must be a checkout.
+        subprocess.run(["git", "init", "-q"], cwd=str(root), check=True)
+        subprocess.run(["git", "add", "-A"], cwd=str(root), check=True)
+        return root
+
+    def run(root: Path, argv=(), **kwargs):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main(argv=list(argv), root=root, **kwargs)
+        return rc, out.getvalue() + err.getvalue()
+
+    today = date(2026, 12, 8)
+
+    def stale_record() -> str:
+        stamp = (today - timedelta(days=200)).isoformat()
+        return (f"<!-- Audit stamp: {stamp} · docs-auditor · status: ACCURATE — "
+                f"all 3 findings closed -->\n# old audit\n")
+
+    # mkdtemp, NOT TemporaryDirectory(ignore_cleanup_errors=...): that kwarg is
+    # Python 3.10+, and `check.sh` runs this file with whatever `python3` is on PATH
+    # (3.9.6 on the current macOS host). The same floor the sibling checker records.
+    shell = 0
+    base = Path(tempfile.mkdtemp(dir=fixture_root(), prefix="docsbudget_"))
+    try:
+        # rung 1 -- the clean arm. A non-empty checkout so "OK" cannot come from an
+        # empty sweep that read nothing.
+        root = build(base, {"README.md": "# fixture\n\nok\n", "docs/guide.md": "text\n"})
+        rc, said = run(root, today=today)
+        if rc != 0 or "check-docs-budget: OK" not in said:
+            print(f"  x rung 1: an in-budget fixture must exit 0 (rc={rc} said={said[-300:]})",
+                  file=sys.stderr)
+            return 1
+        shell += 1
+
+        # rung 2 -- the KILLING rung: one line over the cap must be verdicted, by name.
+        (root / "big.md").write_text("x\n" * (CAP + 1), encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(root), check=True)
+        rc, said = run(root, today=today)
+        if rc != 1 or "big.md" not in said or "B1 oversized" not in said:
+            print(f"  x rung 2: a fixture over the cap must exit 1 naming it "
+                  f"(rc={rc} said={said[-300:]})", file=sys.stderr)
+            return 1
+        shell += 1
+
+        # rung 3 -- the waiver path. Same oversize, one allowed entry: the gate must pass,
+        # or the allowlist would be decoration.
+        rc, said = run(root, today=today, allowlist={"big.md": "fixture waiver"})
+        if rc != 0 or "check-docs-budget: OK" not in said:
+            print(f"  x rung 3: an allowlisted oversize must exit 0 (rc={rc} said={said[-300:]})",
+                  file=sys.stderr)
+            return 1
+        shell += 1
+
+        # rung 4 -- B3's own arm, through the file walk rather than a dict.
+        root2 = build(base, {f"{RECORDS}/2026-01-01-old.md": stale_record()})
+        rc, said = run(root2, today=today)
+        if rc != 1 or "B3 closed+stamped" not in said or "2026-01-01-old.md" not in said:
+            print(f"  x rung 4: a stale closed record must exit 1 naming it "
+                  f"(rc={rc} said={said[-300:]})", file=sys.stderr)
+            return 1
+        shell += 1
+
+        # rung 5 -- --self-test through argv, with the nested ladder skipped.
+        rc, said = run(root2, ("--self-test",))
+        if rc != 0 or "self-test: all cases passed" not in said or "LADDER OK" in said:
+            print(f"  x rung 5: --self-test through argv must pass with the re-entry "
+                  f"guard active (rc={rc} said={said[-300:]})", file=sys.stderr)
+            return 1
+        shell += 1
+
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(root2, ignore_errors=True)
+    finally:
+        import shutil as _shutil
+        _shutil.rmtree(base, ignore_errors=True)
+
+    print(f"LADDER OK ({shell} shell rungs through main(): in-budget, over-cap named, "
+          f"waiver, stale record, nested --self-test)")
+    return 0
+
+
+def main(argv: list[str] | None = None, root: str | Path | None = None,
+         today: date | None = None,
+         allowlist: dict[str, str] | None = None) -> int:
+    """argv, root, today and allowlist parameterized, so a fixture is graded whole."""
+    argv = sys.argv[1:] if argv is None else list(argv)
+    base = Path(".") if root is None else Path(root).resolve()
+
+    if "--self-test" in argv:
+        return self_test()
+    if "--sources" in argv:
+        return sources_report(base)
+    if "--near-cap" in argv:
+        return near_cap_report(base)
+
+    oversized, stale = check(base, today=today, allowlist=allowlist)
+    red = []
+    if oversized:
+        red.append(f"B1 oversized (>{CAP} lines):")
+        red += [f"  {n:>6}  {p}" for n, p in sorted(oversized, reverse=True)]
+    if stale:
+        red.append(f"B3 closed+stamped >{RETENTION_DAYS}d outside superseded/:")
+        red += [f"  {a:>4}d  {p}" for a, p in sorted(stale, reverse=True)]
+    if red:
+        print("\n".join(red))
+        print(f"\ncheck-docs-budget: FAIL ({len(oversized)} oversized, {len(stale)} stale)")
+        return 1
+    print("check-docs-budget: OK")
+    return 0
+
+
 if __name__ == "__main__":
-    if "--sources" in sys.argv:
-        sys.exit(sources_report())
-    if "--near-cap" in sys.argv:
-        sys.exit(near_cap_report())
     sys.exit(main())

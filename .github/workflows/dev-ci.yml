@@ -1719,6 +1719,8 @@ jobs:
       # Docs budget: B1 (2,000-line cap + dated allowlist) and B3 (90-day record retention).
       - name: Docs budget
         run: python3 scripts/check-docs-budget.py
+      - name: Docs budget self-test
+        run: python3 scripts/check-docs-budget.py --self-test
       # Doc uniqueness: 0.1s, standard library only, guards conflicting-authority doc copies.
       - name: Doc uniqueness
         run: python3 scripts/verify-doc-uniqueness.py
