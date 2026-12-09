@@ -2279,6 +2279,36 @@ fn complete_sale_deduction_unknown_sku_shortfall() {
     }
 }
 
+/// RED: an unreadable stock ledger must fail the sale loudly, not report the
+/// product as out of stock. `stock_at_locations` reads one row per location and
+/// `.unwrap_or(0)` used to turn any database failure into qty 0 -- a missing
+/// row IS legitimate (the product was never stocked there), so the read must
+/// distinguish "no row" (zero) from "cannot read" (error).
+#[test]
+fn complete_sale_deduction_fails_closed_when_stock_cannot_be_read() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "COFFEE", 10);
+    let sale = make_single_line_sale("COFFEE", 1, 350);
+
+    conn.execute_batch("ALTER TABLE stock_summary RENAME TO stock_summary_hidden;")
+        .unwrap();
+
+    let err = s
+        .complete_sale_deduction(&sale, None, &[], "cashier-1", None)
+        .unwrap_err();
+    match &err {
+        CoreError::Validation { field, .. } if *field == "stock" => {
+            panic!("a broken stock ledger must not read as empty stock: {err:?}")
+        }
+        _ => {}
+    }
+    assert!(
+        err.to_string().contains("stock_summary"),
+        "the error must name the unreadable table, got: {err}"
+    );
+}
+
 #[test]
 fn complete_sale_deduction_multi_line_partial_shortfall() {
     let conn = fresh();
@@ -5726,4 +5756,39 @@ fn a_free_tier_store_with_no_rail_surface_still_sells_cash() {
         )
         .expect("a Free store with no rails configured must still take cash");
     assert_eq!(result.status, SaleStatus::Pending);
+}
+
+/// RED: when the BOM ingredient-cost read fails, the sale line must not be
+/// written with a NULL cost snapshot. `SUM` over an aggregate always returns
+/// one row, so the `.unwrap_or(0)` that used to sit here turned any failure
+/// into "this dish costs nothing": the line is then inserted with
+/// `cost_minor = NULL`, COGS reads zero, and the reported profit for that
+/// sale is permanently inflated.
+#[test]
+fn insert_sale_line_fails_closed_when_the_bom_cost_read_is_unreadable() {
+    let conn = fresh();
+    // The parent cost is unset (0 normalizes to NULL), so the BOM branch is
+    // the one that runs; the ingredient carries the real cost in production.
+    seed_bom_composite(&conn, "BOM-COST-FAIL", "BOM-ING-FAIL", 10, 2);
+    let sale = make_single_line_sale("BOM-COST-FAIL", 1, 1000);
+    let line = sale.lines.into_iter().next().expect("one line");
+    // The parent sale row exists, so the only thing that can fail below is
+    // the BOM cost read itself -- not a foreign key on the line insert.
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status) \
+         VALUES (?1, 1000, 'USD', 1, 'pending')",
+        rusqlite::params![line.sale_id],
+    )
+    .unwrap();
+
+    conn.execute_batch("ALTER TABLE product_recipes RENAME TO product_recipes_hidden;")
+        .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = insert_sale_line(&tx, &line)
+        .expect_err("unreadable recipe must fail the line, not snapshot a zero cost");
+    assert!(
+        err.to_string().contains("product_recipes"),
+        "the error must name the unreadable table, got: {err}"
+    );
 }

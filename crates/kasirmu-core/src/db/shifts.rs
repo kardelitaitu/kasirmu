@@ -309,17 +309,22 @@ impl Store<'_> {
         // Include cash collected from customer receivables (piutang / kasbon)
         // during this shift. Cash paid by customers toward their debts physically enters
         // the cash drawer and must feed expected cash to prevent false shortage/overage.
-        let receivable_cash: i64 = tx
-            .query_row(
-                "SELECT COALESCE(SUM(amount_minor), 0)
-                 FROM receivable_payments
-                 WHERE method = 'cash'
-                   AND (recorded_by = ?1 OR recorded_by IS NULL)
-                   AND paid_at >= ?2 AND paid_at <= ?3",
-                params![shift.user_id, shift.opened_at, now],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
+        //
+        // COR-25 residue: this is an aggregate, so the query always returns
+        // exactly one row and `QueryReturnedNoRows` cannot be a legitimate
+        // answer. The earlier `.unwrap_or(0)` therefore did not absorb an empty
+        // result -- it turned every read failure into "no kasbon cash was
+        // collected", understating expected cash and persisting the wrong
+        // difference in the same statement that closes the shift. Propagate.
+        let receivable_cash: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(amount_minor), 0)
+             FROM receivable_payments
+             WHERE method = 'cash'
+               AND (recorded_by = ?1 OR recorded_by IS NULL)
+               AND paid_at >= ?2 AND paid_at <= ?3",
+            params![shift.user_id, shift.opened_at, now],
+            |row| row.get(0),
+        )?;
 
         let expected_cash = shift.opening_balance_minor + total_cash + receivable_cash
             - cash_refunds

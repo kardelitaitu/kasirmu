@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::SaleStatus;
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 
 fn stock_at_locations(
@@ -22,12 +22,19 @@ fn stock_at_locations(
     locations
         .iter()
         .map(|location_id| {
+            // A missing row is legitimate: the product was never stocked at
+            // this location, and zero is the right answer. A read failure is
+            // not -- `.unwrap_or(0)` used to collapse it into "out of stock",
+            // which surfaced as a shortfall dialog for stock the store owns.
+            // Keep the default for absence only (`.optional()`), propagate
+            // everything else.
             let qty: i64 = tx
                 .query_row(
                     "SELECT COALESCE(qty, 0) FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
                     rusqlite::params![product_id, location_id.as_str()],
                     |row| row.get(0),
                 )
+                .optional()?
                 .unwrap_or(0);
             let location_name: String = tx
                 .query_row(

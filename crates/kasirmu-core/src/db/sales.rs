@@ -240,16 +240,19 @@ fn insert_sale_line(tx: &rusqlite::Transaction<'_>, line: &SaleLine) -> Result<(
     let cost_minor = if let Some(c) = cost_minor {
         Some(c)
     } else if let Some(ref pid) = product_id {
-        let bom_cost: i64 = tx
-            .query_row(
-                "SELECT COALESCE(SUM(pr.quantity_required * p.cost_minor), 0) \
-                 FROM product_recipes pr \
-                 JOIN products p ON p.id = pr.ingredient_product_id \
-                 WHERE pr.parent_product_id = ?1",
-                params![pid],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
+        // COR-25 residue: an aggregate always returns exactly one row, so
+        // `.unwrap_or(0)` here did not absorb "no recipe" -- it turned every
+        // read failure into a zero BOM cost, and the caller then snapshotted
+        // `cost_minor = NULL` onto the line. COGS read that as zero and the
+        // reported profit for the line was inflated permanently. Propagate.
+        let bom_cost: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(pr.quantity_required * p.cost_minor), 0) \
+             FROM product_recipes pr \
+             JOIN products p ON p.id = pr.ingredient_product_id \
+             WHERE pr.parent_product_id = ?1",
+            params![pid],
+            |row| row.get(0),
+        )?;
         if bom_cost > 0 { Some(bom_cost) } else { None }
     } else {
         None
