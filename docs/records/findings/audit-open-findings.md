@@ -2436,13 +2436,17 @@ cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 143.6s
 
 **Follow-up (recorded, not fixed):** the query error is discarded (`machines, _ := …`), so an unreadable `tenant_machines` collection reads as zero seats and admits the activation — the same fail-open shape the detector’s `countRecordsByFilter` had to be repaired for. Admitting an activation is the cheaper direction to fail, but it is an assumption, not a decision written down anywhere.
 
-## LIC-03 — an enterprise approval code is marked redeemed AFTER the key is minted, and a failed mark is ignored (`OPEN`, filed 2026-12-10 round 10)
+## LIC-03 — an enterprise approval code was marked redeemed AFTER the key was minted, and a failed mark was ignored (`CLOSED 2026-12-10`, landed in `7c028d617`, added 2026-12-10 round 10)
 
 **Was:** `handleEnterpriseTrial` mints the 30-day Enterprise key (`apps/license-server/enterprise_trial.go:170-187`), then marks the approval code redeemed and treats a failed save as a warning: `codeRec.Set("status", "redeemed"); if saveErr := app.Save(codeRec); saveErr != nil { log.Printf(…); // Non-fatal }` (`:189-194`). If that save fails, the code stays `unused`, the one-time gate at `:120-124` passes again, and every replay mints another Enterprise key — an entitlement leak, not a cosmetic one. The file’s own package doc says the code is redeemed exactly once (`enterprise_trial.go:16-19`, `:48-51`). The B45 mutex (`:110-111`) serializes the check-and-redeem critical section within one process, so this is a durability failure, not a race.
 
-**Fix sketch (not applied):** claim the code BEFORE minting (after tenant resolution), return 500 if the claim save fails, and restore `status = unused` if the key save fails afterwards — the code is the entitlement, so its write must fail closed and precede the mint.
+**Fix:** the failed redeem write now fails closed (`:191-204`): the key just minted is deleted (`app.Delete(keyRec)`, `:197`) and the request answers 500 (`:201-203`), so the code stays `unused`, the retry re-enters the redemption, and exactly one key can exist per code. The order stays mint-then-mark deliberately: claiming the code before minting would leave it redeemed with no key if the mint then failed, locking the customer out instead of leaking a key.
 
-**Re-derive:** `sed -n '180,200p' apps/license-server/enterprise_trial.go`. A regression test needs a hook-forced `app.Save` failure on `enterprise_approvals`; no test in the package simulates a save failure today.
+**Proven by:** `apps/license-server/enterprise_trial_test.go` `TestEnterpriseTrial_FailedRedeemSaveRollsBackTheMintedKey` — an `OnRecordUpdateExecute("enterprise_approvals")` hook returns an error on the first redemption; that POST must answer 500 with zero `license_keys` rows and the code still `unused`, and the retry (hook disarmed) must answer 200 with exactly one row. RED first, for the right reason: `enterprise_trial_test.go:348: a failed redemption write must answer 500, got 200: {"status":"trial_key_minted",…}` — the leak reproduced end-to-end. `GOTOOLCHAIN=go1.25.0 go test -count=1 ./...` → ok 150.539s; `gofmt -l` clean.
+
+**Re-derive:** `sed -n '188,205p' apps/license-server/enterprise_trial.go` shows the delete-and-500 arm; `GOTOOLCHAIN=go1.25.0 go test -run TestEnterpriseTrial_FailedRedeemSaveRollsBackTheMintedKey -count=1 ./...` re-runs the pin, whose fault injection is the hook-forced save failure.
+
+**Limits / follow-up:** if `app.Delete` itself fails, the minted key survives while the response is 500 — the operator sees two log lines and the next retry mints a second key. Making that failure recoverable needs a durable per-code marker or a transactional store the PocketBase record API does not expose.
 
 ## How to close these
 
