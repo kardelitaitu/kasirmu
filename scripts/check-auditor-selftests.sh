@@ -16,6 +16,7 @@
 # 2026-09-29 once its classification was split out of main() as a pure function, so its
 # cases need no filesystem and survive the crate renames that silenced it once.
 set -e
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 cd "$(git rev-parse --show-toplevel)"
 
 # Same interpreter resolution the full matrix uses (scripts/check.sh sources it for
@@ -23,7 +24,7 @@ cd "$(git rev-parse --show-toplevel)"
 # >= 3.12 -- a bare `python3` is 3.9.6 on the current macOS host, the same trap that
 # stopped the full matrix at step 02. Sourced here too so a standalone run does not
 # inherit the matrix's environment; this script is invoked on its own as well.
-. "$(dirname -- "$0")/python-env.sh"
+. "$SCRIPT_DIR/python-env.sh"
 
 # EXPLICIT CALLS, not a `for t in ...; do python3 ".../$t.py" --self-test; done` loop.
 # The loop was correct and unreadable to every tool that audits wiring: a checker looking

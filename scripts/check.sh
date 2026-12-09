@@ -41,7 +41,9 @@
 
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+
+cd "$SCRIPT_DIR/.."
 # The repo root, captured once: later blocks cd into ui/ and website/ and a
 # guard that assumes it is still here silently degrades instead (measured
 # 2026-11-08: the UI coverage-floors guard below never ran its steps).
@@ -55,14 +57,14 @@ repo_root_dir=$PWD
 # The go lane needs the same treatment from the other direction: go derives its
 # caches from LOCALAPPDATA/USERPROFILE, which stripped runners also remove
 # (measured 2026-11-08, step 103). Inert when the env is healthy.
-. "$(dirname -- "$0")/go-env.sh"
+. "$SCRIPT_DIR/go-env.sh"
 
 # Python for every gate step below. Resolved ONCE here and exported, so the
 # steps (and the wrapper scripts they shell out to) all run the same
 # interpreter. A bare `python3` is 3.9.6 on the current macOS host and cannot
 # run half of these gates -- see the helper's header for the measurement that
 # took the matrix down at step 02. Sourced for the whole matrix.
-. "$(dirname -- "$0")/python-env.sh"
+. "$SCRIPT_DIR/python-env.sh"
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'

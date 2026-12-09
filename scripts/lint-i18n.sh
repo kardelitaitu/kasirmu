@@ -38,7 +38,9 @@
 
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+
+cd "$SCRIPT_DIR/.."
 
 # ── Pre-flight: bundle parity (FAIL-CLOSED since the Fluent audit) ───
 #
@@ -65,7 +67,7 @@ trap 'rm -f "$OUT" "$PARITY_OUT"' EXIT
 # on the current macOS host. Sourced here too, so a standalone run does not
 # inherit the matrix's environment -- this script is a pre-push entry point and
 # is invoked on its own, not only from check.sh.
-. "$(dirname -- "$0")/python-env.sh"
+. "$SCRIPT_DIR/python-env.sh"
 "$PYTHON" scripts/verify-bundle-parity.py --full-census > "$PARITY_OUT" 2>&1
 if grep -qE '^verify-bundle-parity: [1-9][0-9]* missing' "$PARITY_OUT"; then
     cat "$PARITY_OUT" >&2
