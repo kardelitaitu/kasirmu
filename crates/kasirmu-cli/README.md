@@ -40,11 +40,16 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 No claim on this page had drifted. Every count and coordinate was re-derived from source, and the
 subcommand table still has one row per variant.
 
-**The table matches the enum exactly.** `pub enum Command` at `crates/kasirmu-cli/src/cli.rs:40`
-closes at `:109` and holds **17** variants — `Migrate`, `InitDb`, `Product`, `Backup`, `ExportCsv`,
+**The table matches the enum exactly.** `pub enum Command` at `crates/kasirmu-cli/src/cli.rs:48`
+closes at `:117` and holds **17** variants — `Migrate`, `InitDb`, `Product`, `Backup`, `ExportCsv`,
 `Category`, `Inventory`, `Sale`, `Customer`, `User`, `Restore`, `Export`, `Import`, `SeedDemo`,
 `CredentialDeltas`, `StockVariance`, `Rekey` — and the table carries a row for each, plus the
 `kasir --version` row clap adds for free.
+
+**Re-pointed 2026-12-10.** `cli.rs` gained 8 lines above the enum in `68ba905d8` (SC-2 documented
+this file's public surface and swapped `#![allow(missing_docs)]` for `#![deny(missing_docs)]`), so
+every cli.rs coordinate on this page moved: `:40`→`:48`, `:109`→`:117`, `:74`→`:82`, `:86`→`:94`, and
+the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lines added inside the struct).
 
 **The seeds are still what the page says.** `init-db` inserts **39** currencies and 39 distinct
 ones at that, from the block opening `INSERT OR IGNORE INTO currencies` at
@@ -67,10 +72,10 @@ and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:5
 **The database default and the legacy extension are both still live.**
 
 - The `Cli` database field is `db`, carrying the `default_value` `var/kasir.db`
-  at `crates/kasirmu-cli/src/cli.rs:33`.
+  at `crates/kasirmu-cli/src/cli.rs:39`.
 - `Export` documents the legacy extension in its help at
-  `crates/kasirmu-cli/src/cli.rs:74`.
-- `Import` documents it at `crates/kasirmu-cli/src/cli.rs:86`.
+  `crates/kasirmu-cli/src/cli.rs:82`.
+- `Import` documents it at `crates/kasirmu-cli/src/cli.rs:94`.
 
 **Why this stamp was rewritten rather than extended.** The 2026-10-11 stamp carried every
 coordinate as bare `cli.rs:32`-style text with no backticks, and `check-cite-lines.py` only
