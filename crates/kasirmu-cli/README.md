@@ -61,11 +61,11 @@ keys, `role-staff` with three); and the four presets really are the `--preset` a
 **The two guarded commands still refuse what they promise.**
 
 - `NON_DURABLE_REFUSAL` states the non-durable-keychain refusal before the check
-  at `crates/kasirmu-cli/src/commands/rekey.rs:129`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:150`.
 - `require_rekey_database` refuses a database path it would have to create
-  at `crates/kasirmu-cli/src/commands/rekey.rs:539`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:721`.
 - The keychain line prints `NOT DURABLE` right after `LONG_HELP`
-  at `crates/kasirmu-cli/src/commands/rekey.rs:590`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:763`.
 - `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
 and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:550`.
 

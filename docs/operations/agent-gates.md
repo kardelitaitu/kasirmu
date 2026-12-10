@@ -2030,9 +2030,12 @@ were always the likeliest thing to have disturbed:
 - `check-audit-stamps.py` — the footer of a `done-` plan read `11-10-26` while its newest stamp said
   `2026-10-23`. Under-reports, the dangerous class: the field people read to decide whether a doc
   needs work said the doc was audited three weeks AFTER the stamp it under-reports.
-- `check-cite-lines.py` — `module-boot-sequence.md:8` cited `scripts/check.sh:708` for the namespace
-  `--strict` step and `:731` for capability parity. Both are now `:745` and `:768`; check.sh grew by
-  29 and 37 lines. The citation names no symbol, so it graded DRIFTED on the file alone.
+- `check-cite-lines.py` — `module-boot-sequence.md:8` cited the namespace `--strict` step by
+  coordinate rather than by symbol, and that coordinate had already moved when this was
+  re-derived. <!-- dead-ref: ok: historical "before" value of that 2026 repair, not a claim about
+  today's tree --> `scripts/check.sh:708` is what that repair corrected; the step a reader should
+  open today is the `namespace governance` line of `scripts/check.sh`. The citation names no
+  symbol, so it graded DRIFTED on the file alone.
 
 Two one-line edits, both gates green, both committed (`c6e99ade1`). The lesson is the same one this
 file has recorded since round 84: a coordinate is a claim about the tree at a moment, and the tree
@@ -2956,9 +2959,10 @@ info[tablet-unrequested]: 10 of 440 ... (same shape)
 ```
 
 `verify-ipc-parity.py` prints both lines on **every run**. It is not a gap in coverage; it is an
-inventory nobody has acted on. Worse, `docs/records/findings/audit-open-findings.md:475-491`
-already discusses two of the names in detail -- including two CORRECTIONS to its own earlier
-claims about them. The territory is charted.
+inventory nobody has acted on. Worse, the ledger already discusses two of the names in detail --
+and corrects itself twice on them. `get_active_cart_scoped` and
+`list_active_carts_scoped` are the two, and their territory is charted in BR-D4's closure note and
+the 2026-09-13 addendum (`docs/records/findings/audit-open-findings.md:487-531`).
 
 **My own second pass was wrong in the instructive way.** I filtered the 23 down to five with
 "no Rust caller either", searching `crates/` and `platform/`. All five have real implementations

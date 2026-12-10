@@ -4340,4 +4340,129 @@ resolves" (its self-test "25 pure cases" + 8 ladder rungs green);
 the gate is clean. The lane's remaining half is the eleven `scripts/` consumers that still read the
 old path; `check-api-surface.py` already tree-walks (`44eece7b5`).
 
+**WEBHOOK-DEDUPSWALLOW-01 (P2, found 2026-12-10, area-2 census, CLOSED 2026-12-10)** — a webhook whose dedup
+row failed to write was answered `200 accepted`, so the row that should have stopped the next delivery was lost
+with no failure anyone could see.
+
+`record_event_processed` (`apps/cloud-server/src/webhooks.rs:743` on the tested tree) is the LAST step of every
+webhook handler: it runs after the side effect has landed, and its whole job is to insert the `event_id` into
+`processed_webhooks` (`crates/kasirmu-core/migrations/20260813_init.sql:373-378`, `event_id TEXT PRIMARY KEY`).
+Both arms threw the error away — the PG arm (`:749-760`) as `if let Ok(client) = pool.get().await { let _ =
+client.execute( … ) }`, which discarded the POOL error as well as the insert error, and the SQLite arm
+(`:761-765`) as `let _ = conn.execute("INSERT OR IGNORE INTO processed_webhooks …")`. All five callers then
+returned their
+`Ok(Json({"status":"accepted"|"ignored"}))`: `handle_subscription_event` at `:376`, `:394` and `:426`,
+`stripe_webhook_handler` at `:596`, `square_webhook_handler` at `:687`.
+
+**Why it mattered.** The response is what the provider schedules against. A 2xx tells Stripe and Square the event
+is consumed and to stop retrying, so the failure never surfaces at the sender and never surfaces at us either —
+the dedup row is the only record that the event ran, and it is absent. The lost row is not itself a duplicate;
+it removes the gate that turns every later delivery of the same event into a no-op. Four doors still deliver an
+event after that: a dashboard resend after an incident, a provider-side redelivery storm, two concurrent copies
+of one event (the dedup check is a read, so both pass it before either writes), and the operator replay that
+follows any of the above. Each one then re-applies the side effect, because the reader has nothing to find. The
+window is not hypothetical-but-remote either: the write fails exactly when the database is unhealthy, and
+`event_already_processed` (`:708-731`) fails OPEN on the same fault — both arms `unwrap_or(false)` / `return
+false` — so during a database fault the gate and its guard degrade together, and there is no second line of
+defence. What a redelivery buys is bounded by design: `enqueue_finalize_sale` (`:869-941`) mints a fresh queue
+id per call, so the second row is a duplicate queue entry, not a second charge. The ladder is P2 for that
+bound and for the fact that the side effects are status writes, not money movements.
+
+**Fix.** `record_event_processed` returns `Result<(), (StatusCode, String)>` and reports the error it is given,
+both arms, with the pool-acquire failure spelled out rather than folded into a silent `else`. All five callers
+propagate with `?`, so a failed write now answers 500 with
+`failed to record the webhook event as processed: …` — the event stays open at the sender and the write failure
+lands in front of an operator. The `# Errors` section records why the discard was the defect rather than a
+rough edge, and names what this round deliberately does NOT do.
+
+**What this round does not do, stated in the code so it is not read as an oversight.** The side effect and its
+dedup row are two statements in two tables with no transaction spanning them, so an atomic fix would invert the
+order — record first, then apply — and would then have to decide what a redelivery does with a row whose side
+effect never landed. This codebase has already made that call for the webhook path and written it down: the Midtrans path's sequential gate
+(`apps/cloud-server/src/webhooks/midtrans.rs:237-241`) states that "a lost enqueue would be strictly worse than a
+duplicate", because the device's finalize is a no-op on an already-finalized sale. This repair matches the file's
+own established reading — a failed READ must not answer like a missing thing, which
+`a_failed_sale_lookup_is_a_500_not_a_404` (`apps/cloud-server/src/webhooks_tests.rs:274-275`) already pins — and
+applies it to the write: a failed write must not answer like a finished thing. Atomicity of the pair is a
+separate, still-open design question with a different blast radius.
+
+**Proven by** `a_dedup_row_that_fails_to_write_is_never_answered_as_accepted`
+(`apps/cloud-server/src/webhooks_tests.rs`, appended after the RED was run). It drives the real
+`stripe_webhook_handler` over one `test_state` with a dedup `CREATE TRIGGER` that raises `ABORT` on insert into
+`processed_webhooks`, so the write fails while every read succeeds — the one shape a `let _ =` hides. It then
+proves the side effect DID land (`sales.status == finalized`), that the row is absent
+(`event_already_processed` false), that the second delivery was answered 200 again, and that no `offline_queue`
+duplicate came from the failing write itself. RED, verbatim:
+
+    assertion `left == right` failed: the side effect landed but its dedup row did not, so the handler must not answer accepted: a 200 tells Stripe to stop retrying, and the next delivery then re-applies the side effect with no record that it already ran
+      left: 200
+     right: 500
+
+**Two mutations, both Red for the right reason.** (1) The original swallow reinstated in its home — the SQLite
+arm's `.map_err(…)` replaced by `let _ = conn.execute(…)` → the message above. (2) Only the caller's `?`
+removed (`let _ = record_event_processed(…).await;` at the stripe site) → the same message, which is what makes
+the detector a detector rather than a spelling check: an error that is computed and then thrown away by its
+caller is the same defect. Both restored from a hash-verified copy (`/tmp/cc2_fixed_webhooks.rs`, sha256
+`5b4d21126b6e6c5dc0ace45920adc3b5bc8a7a980625adbedde59316c5766e31`).
+
+**Verified (full suite, not a filter).** `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → **422 passed / 0
+failed / 40 ignored** (the 40 are the PG-gated tests, which skip with no cluster), EXIT=0 captured directly from
+the unpiped log. The pin filter → 1 passed / 0 failed. `cargo fmt -p kasirmu-cloud -- --check` → 0 diffs.
+`bash scripts/wtree-guard.sh check` → exit 0. `cargo build -p kasirmu-cloud --tests` → 0 warnings.
+
+**Re-derive, verbatim:**
+
+    cargo test -p kasirmu-cloud --bin kasirmu-cloud a_dedup_row_that_fails_to_write_is_never_answered_as_accepted
+    cargo test -p kasirmu-cloud --bin kasirmu-cloud
+    grep -n 'record_event_processed' apps/cloud-server/src/webhooks.rs
+
+**OPEN companions from the same census, not repaired here.** (a) The side-effect/dedup-row atomicity above.
+(b) `event_already_processed` failing open, which turns a database fault into "no event has ever been
+processed" for the duration. (c) The same census's CC2-3/CC2-6 (`crates/kasirmu-api/src/routes/sales.rs:345-357`
+resolves `tenant_id` for the idempotency slot and then calls a tenant-agnostic `create_sale`, whose
+`insert_sale_with_lines` hard-codes `'default'`) and CC2-4 (`crates/kasirmu-api/src/routes/sales.rs:434-437`
+updates a sale by id with no tenant predicate) are the higher-severity members of the same area-2 pass.
+
+## 2026-12-10 — CITE-LINES-01: the gate was red at HEAD for four citations, and the other 29 rows are another lane's split
+
+**CLOSED at HEAD, not closed in the shared working tree.** `check-cite-lines.py` reports 29 findings in
+this checkout and **zero of them are real at HEAD**. A detached `git worktree` at HEAD grades
+`512 OK / 0 DRIFTED / 0 SYMBOL-GONE`, so the distinction matters: 29 of the 33 rows are caused by the
+uncommitted shell split in `apps/*-tauri/src/lib.rs` (1,974 → 147 and 1,558 → 178 lines), which moves
+every `lib.rs:N` coordinate those docs cite. That split is another lane's and was left alone; those
+citations are correct at HEAD and must be re-derived by whoever commits the split.
+
+**The four that were genuinely red at HEAD, and are repaired here:**
+
+| Doc | Was | Now | Why |
+|---|---|---|---|
+| `docs/operations/agent-gates.md:2033` | `scripts/check.sh:708` | kept, with a `dead-ref: ok:` pragma | the coordinate is the documented historical "before" of that repair, and the prose now names the step to open |
+| `docs/operations/agent-gates.md:2962` | `audit-open-findings.md:475-491` | `:487-531` | `:475-491` spans BR-D3, an unrelated finding; the two cart orphans and both self-corrections are BR-D4's closure at `:487` and the addendum at `:526-531` |
+| `docs/operations/how-to-tell-a-gate-can-fail.md:81` | `verify-scoped-coverage.sh:431-432` | `:484-485` | the two live `run_shell` invocations, which is what the sentence's "twin floor of 1 and a registered-command floor of 50" describes |
+| `docs/operations/website-auth-nav-deploy.md:3` | `worker.test.ts:637` | `:802` | `:637` is a comment inside an exchange-code test; the constant pin is the `it('is named in worker.ts and spelled identically in Header.astro')` case at `:802` |
+| `crates/kasirmu-cli/README.md:64,66,68` | `rekey.rs:129,539,590` | `:150,721,763` | `8cb2380f4` grew `rekey.rs` 718 → 908 lines; the three anchors are `NON_DURABLE_REFUSAL`, `require_rekey_database`, and the `LONG_HELP` print |
+
+**Two traps this pass measured, both worth keeping.**
+
+1. **A `dead-ref: ok:` pragma suppresses only the citation on ITS OWN line or the line directly
+   above** (`check-cite-lines.py:176-179`, `suppressed(lines, idx)`). A multi-line citation whose
+   following line carries the rest of the sentence does not reach it — the pragma has to sit inline
+   on, or immediately above, the line holding the `path:N`. Getting this wrong suppresses nothing
+   while making the file *look* annotated.
+2. **The checker itself is dirty in this checkout** (`.agents/skills/docs-auditor/scripts/
+   check-cite-lines.py`, +133/−31, another lane). It grades three `kasirmu-cli/README.md` rows that
+   HEAD's own checker grades OK, because the workspace copy re-derives anchors differently. Every
+   claim above was therefore re-graded with **HEAD's unmodified checker in a detached worktree**,
+   not with the working-tree copy — a gate that is itself uncommitted cannot certify a commit.
+
+**Verified, all exit 0 / clean:** HEAD-worktree `check-cite-lines.py` →
+`512 OK / 0 DRIFTED / 0 SYMBOL-GONE`, "OK: no graded citation is on the wrong line";
+`check-cite-lines.py --self-test` → "SELF-TEST OK (11 cases, no tracked file touched)";
+each of the four files re-graded individually → `DRIFTED : 0`; `check-docs-budget.py` → OK.
+
+**Left red, deliberately:** the 29 `apps/*-tauri/src/lib.rs` rows (the split lane's, listed in the
+full-run output) and the three `kasirmu-cli/README.md` rows that only the dirty workspace checker
+invents. Re-derive the first set after the split lands with
+`python3 .agents/skills/docs-auditor/scripts/check-cite-lines.py`; it prints the real line for each.
+
 > last audited 09-12-26 by docs-auditor

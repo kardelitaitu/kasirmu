@@ -78,7 +78,7 @@ something it should have failed.**
      now names which guard says what.
      FINDING 3 — the scoped-floor row gave one floor per script ("< 50 / < 150"). Coverage
      passes TWO floors per shell, a twin floor of 1 and a registered-command floor of 50
-     (`run_shell`, `scripts/verify-scoped-coverage.sh:431-432`); the "< 50" reading silently
+     (`run_shell`, `scripts/verify-scoped-coverage.sh:484-485`); the "< 50" reading silently
      dropped the twin floor, which is the one that catches a dead twin scan. Authorization's
      150 is correct (`scripts/verify-scoped-authorization.sh:135`).
      RE-VERIFIED AND KEPT: `verify-shell-syntax.py --self-test` is wired as its own step
