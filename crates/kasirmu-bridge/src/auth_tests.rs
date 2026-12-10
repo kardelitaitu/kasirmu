@@ -1453,7 +1453,7 @@ async fn staff_login_on_free_records_only_because_a_debug_build_promotes_it() {
     // `Store::record_security_event` skips on `ent.loaded &&
     // tier.audit_retention_days().is_none()` (db/audit_security.rs:389-391).
     // That is the documented rule that **Free keeps no tenant-facing audit
-    // records; paid tiers keep them** (db/audit_security.rs:344-345) — so the
+    // records; paid tiers keep them** (db/audit_security.rs:400) — so the
     // skip needs a CONFIRMED Free row, not merely an unverifiable one.
     //
     // Before the ruling release had no confirmed row at all: the

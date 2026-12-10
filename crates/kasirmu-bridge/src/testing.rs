@@ -179,7 +179,7 @@ pub fn temp_conn() -> Connection {
 /// # Scope limit — this answers about the SUBSCRIPTION READ only
 ///
 /// It does NOT extend to the settings pair `get_license_status` reads. That pair
-/// (`license.payload` / `license.signature`, `license.rs:590-591`) is a different
+/// (`license.payload` / `license.signature`, `license.rs:664-665`) is a different
 /// seed shape on a different table, and `temp_conn()` seeds NEITHER key:
 /// `kasirmu_core::migrations::fresh_db` applies `20260813_init.sql`, which inserts the
 /// `tenant_subscription` default row (`:1513`) and no `license.payload` or
