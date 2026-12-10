@@ -1881,7 +1881,7 @@ deferral bucket as locations / media_assets / user_location_access"*, which is h
 grant-less: the reasoning error was the coupling, not any individual table.
 
 **Why it mattered on the money path.** `build_router_with_plan_cache`
-(`apps/cloud-server/src/main.rs:993`) merges the whole `kasirmu_api::router`, which mounts
+(`apps/cloud-server/src/main.rs:937`) merges the whole `kasirmu_api::router`, which mounts
 `POST /api/v1/sales` (`crates/kasirmu-api/src/lib.rs:378`). On the PG branch that route calls
 `claim_sale_idempotency` (`crates/kasirmu-api/src/routes/sales.rs:311`) and the helper inserts
 `INSERT INTO sale_idempotency (tenant_id, key, sale_id) VALUES ($1, $2, $3)`
@@ -1934,3 +1934,75 @@ remain.
 
     cargo test -p kasirmu-cloud --bin kasirmu-cloud rls_cutover_grants_cover_every_protected_table
     grep -n "GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app" scripts/rls-cutover.sql
+
+## 2026-12-10 — The updater's pre-update safety backup is never reachable, and wiring it naively would destroy post-update data
+
+**Problem:** `queue_pre_update_restore_candidate` (`crates/kasirmu-bridge/src/data.rs`) is the bridge
+half of C8/S6: it validates the just-made backup and writes the **same**
+`<db>.restore-request.json` the boot consumer already reads. It has **no caller anywhere** — grep
+over `apps`, `ui` and `crates` (`--include=*.rs --include=*.ts --include=*.tsx`) returns only its own
+definition, its two bridge tests, and one shell test. The updater never queues:
+`handleInstall` (`ui/src/app/UpdateBanner.tsx:153`) calls the ungated `create_backup()` at :172 and
+stops, then persists
+`updater.previous_version` / `updater.last_backup_path` into **localStorage** while the tablet twin
+writes the same two settings into the store. So the pre-update backup is exactly what defect review
+14.1 item 4 already named — a file no restore path offers and a setting no code consults. The code
+comment on the function asserted otherwise (`// wired by the updater lane; the boot consumer is the
+reader`), and a plan doc still asserts the same:
+`docs/plans/_active/manager-codebase-review-checklist.md:103` says "S6 IS IMPLEMENTED (2026-09-26)",
+true of the bridge half and false of the wiring half. Both are now corrected/documented; the plan doc
+belongs to another lane and was deliberately left alone.
+
+**Why it is not simply wired.** The boot consumer runs from the setup closure before `AppState::new`
+opens anything — `consume_pending_restore` at desktop
+`apps/desktop-tauri/src/lib.rs:179` and tablet `apps/mobile-tauri/src/lib.rs:238` — and
+`apps/mobile-tauri/src/lib.rs:238` — and promotes the backup with no knowledge of whether the update
+it preceded succeeded. `Outcome::Restored { candidate, snapshot }`
+(`apps/desktop-tauri/src/recovery.rs`) is a full database swap, so an unconditional queue would
+restore the PRE-update backup on the first successful boot and discard every write made since. The
+tablet's window is unbounded: `prepare_and_launch_update`
+(`apps/mobile-tauri/src/commands/updater.rs:438-504`) returns to its caller and the APK is launched
+by hand later, so a queued request would sit on disk across arbitrary post-update use — and
+`apps/mobile-tauri/src/lib.rs:32` notes the boot module's body is compiled out unless `cfg(test)`, so
+the tablet consumer is test-only today and the naive wiring could not be validated on device at all.
+Completing it needs a success discriminator (record that the new build booted, and only then consume
+the request) — a design decision for the owner, not a one-line call site. That is why this round
+DOCUMENTED the hazard and corrected the false comment instead of adding the call.
+
+**Why it mattered.** The one thing the missing wiring does not do is lose data: the ordinary boot
+simply never restores, and `list_restore_candidates`
+(`crates/kasirmu-bridge/src/data/restore.rs:124`) still enumerates the backup generations beside the
+db — verdict per generation, `Corrupt` included — so an operator can hand-restore through the gated
+`restore_prepare`. Hence P2 in reachability, not P1. The actual damage was the comment: the single
+place a future reader would trust to learn that this path is inert asserted it was wired.
+
+**Solution:** correct the claim and record the hazard where the next reader will look. The stale
+attribute comment became `#[allow(dead_code)] // no caller yet; the hazard that blocks wiring is
+recorded under UPDR-01` and data.rs gained a `# Why nothing calls it yet (UPDR-01)` doc section
+naming the zero caller count, the UpdateBanner stop, the localStorage/store divergence, the
+boot-consumer hazard with both shell lines, the unbounded tablet window and the required success
+discriminator.
+
+**Commits:** `67348e96a` — `docs(bridge): correct the stale wiring claim on
+queue_pre_update_restore_candidate and record the hazard that keeps it unwired` (1 file, +36/-3).
+
+**Test counts:** `cargo test -p kasirmu-bridge --lib` → **1587 passed / 0 failed / 1 ignored**
+(915.61s; a full bridge run takes over 15 minutes and belongs in a background job);
+`cargo check -p kasirmu-bridge` → exit 0; `rustfmt --edition 2024 --check
+crates/kasirmu-bridge/src/data.rs` → 0 diffs (the two pre-existing rustfmt diffs are in
+`data_tests.rs`, another lane's dirty file, never staged). One concurrent lane's new test in that
+dirty file was run alone and passes (`import_data_reimport_keeps_a_live_accounts_active_flag`, 1
+passed); its production arm is the `is_active` rule at `crates/kasirmu-bridge/src/data.rs:769`.
+
+**Remaining risks / follow-ups:** the wiring itself is owner-design work (the success discriminator
+above). The plan doc at `docs/plans/_active/manager-codebase-review-checklist.md:103` still claims S6
+is implemented and was left untouched because it is another lane's file. The related gate question —
+that the UNGATED `create_backup` is registered on desktop at
+`apps/desktop-tauri/src/lib.rs:1458-1461` and allowlisted at `scripts/verify-scoped-coverage.sh:379`, while the tablet registers no updater plugin at all — stays
+open as the BR-S1 register row, which ADR #49 forbids repairing inside an extraction.
+
+**Re-derive, verbatim:**
+
+    grep -rn 'queue_pre_update_restore_candidate' --include=*.rs --include=*.ts --include=*.tsx apps ui crates
+    git show --stat 67348e96a
+
