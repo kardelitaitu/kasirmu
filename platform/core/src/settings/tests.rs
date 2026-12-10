@@ -1636,11 +1636,11 @@ fn brand_primary_colour_roundtrip_and_clear() {
 // Five typed getters in `typed.rs` read a secret as
 // `decrypt(value).unwrap_or(value)`:
 //
-//   typed.rs:335  get_sync_api_key          -> decrypt_sync_api_key
-//   typed.rs:366  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
-//   typed.rs:453  get_pg_sync_password      -> decrypt_pg_sync_password
-//   typed.rs:579  get_rate_sync_api_key     -> decrypt_rate_api_key
-//   typed.rs:675  get_lan_server_psk        -> decrypt_lan_psk
+//   typed.rs:381  get_sync_api_key          -> decrypt_sync_api_key
+//   typed.rs:412  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
+//   typed.rs:499  get_pg_sync_password      -> decrypt_pg_sync_password
+//   typed.rs:625  get_rate_sync_api_key     -> decrypt_rate_api_key
+//   typed.rs:721  get_lan_server_psk        -> decrypt_lan_psk
 //
 // That `unwrap_or` is load-bearing, not sloppiness. An install whose row
 // predates the setters encrypting still holds a PLAINTEXT `sync_api_key`,

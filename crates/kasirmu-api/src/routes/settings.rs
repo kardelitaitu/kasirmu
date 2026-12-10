@@ -296,7 +296,8 @@ pub async fn put_settings_handler(
                 // "not-an-email" were all accepted and stored, while the cloud
                 // report loop refuses to send anything that fails this same
                 // validate() (apps/cloud-server/src/email.rs:49-51; the PG lane
-                // reaches it through the same send_email at email_pg.rs:244).
+                // reaches it through the same send_email at email.rs:39, from
+                // email_pg/queue_worker.rs:213).
                 // So nothing rejected here was ever SENDABLE on this lane — the
                 // write only moved the failure from the console to 08:00. It
                 // runs before the merge and long before write_settings, so the
