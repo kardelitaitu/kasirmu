@@ -160,7 +160,8 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 | Round | Charter | Outcome |
 |---|---|---|
 | 1 | Full-repo sweep by area — repointed 2026-12-10 from sync + offline queue | IN PROGRESS — area 1 (sync + offline queue) harvested and triaged: **1 finding, SYNC-12** (a superseded session's sync plan row, P1), Red-proved, fixed in `a839a24b9`, closed in the register. Area 2 (cloud & backend write path) harvested 2026-12-10: **1 finding, RLS-01** (six RLS-protected tables with no `oz_app` grant — `sale_idempotency` on the POST /api/v1/sales idempotency path), Red-proved, fixed in `083814bc5`, closed in the register. Areas 3-10 not started. |
-| 2 (queued) | Money / settlement — charter below, unchanged | not yet run |
+| 2 (executed 2026-12-10) | Repair round 1's queue head — BR-S1 (P0, bridge command surface) | BR-S1 **RE-GRADED, not a missing gate** (documented ADR-backed affordance: scoped twins at `data.rs:855,:870`, UI fallback at `useBackupStatus.ts:52-67`) and stays OPEN pending an owner decision; the blind spot behind the misread yielded **BR-S2 (P2)**, FOUND & FIXED — `98ae1cf0f`, Red-proved. Queue below it untouched. |
+| 3 (queued) | Money / settlement — charter below, unchanged | not yet run |
 
 ### Round 1 progress (2026-12-10)
 
@@ -175,7 +176,11 @@ work; its failing test is committed (`ui/src/__tests__/KioskScreen.idleRace.test
 `ui` vitest lane is deliberately red until that repair lands. §11 items 1, 2 and 4 hold; item
 3 does not.
 
-**Queued next — round 2 (the first sweep finding's repair):** KIOSK-IDLE-01, P1, area 4 —
+**Queued next — round 2 (the first sweep finding's repair):** KIOSK-IDLE-01, P1, area 4 — REPLACED 2026-12-10: a concurrent lane landed that repair, and round 2 ran as the
+queue-item repair round instead (see the table below and the round-2 section at the end of
+§10). The queue it inherited is unchanged apart from BR-S1/BR-S2.
+
+KIOSK-IDLE-01, P1, area 4 —
 `KioskScreen.processOrder()` survives the idle timeout mid-await. The fix shape is recorded in
 the register (one mode-level generation token set on the Pay tap, checked before each remaining
 await, cleared in the `finally`). **Update 2026-12-10 06:16 — a concurrent lane has that repair
@@ -353,6 +358,35 @@ lives canonically at `foundation/src/money.rs`; `crates/kasirmu-core/src/money.r
 six-line re-export shim (see `.agents/skills/skill-drift-guard/SKILL.md:166-170`). Never
 float; SQLite writes only inside a rusqlite transaction (AGENTS.md §3).
 
+### Round 2 (executed 2026-12-10) — BR-S1 repair round, turned into a re-grade plus a class repair
+
+**Charter.** Repair the highest-priority finding round 1 left open — BR-S1, the ungated
+backup pair — or prove it does not need repairing. Both halves of the round-1 row ("needs a
+session-required twin", "needs a shell migration") are already in the tree; the row was
+written from the backup pair's line ranges and never saw the third ungated entry point
+(`export_data_without_session`, `data.rs:303`), which is where the round's real defect lived.
+
+**Suspect → confirmed → fixed (§11 item 4):**
+
+| Suspect | Evidence | Verdict | Fix |
+|---|---|---|---|
+| BR-S1 — the backup pair serves with no session (P0 as queued) | the pair serves ungated and warns (`data.rs:65-84`, `:115-127`); the scoped twins gate at `:855`, `:870`; `useBackupStatus.ts:52-67` deliberately prefers the scoped call and falls back for offline installs; the fallback is reasoned in comments | **re-graded, stays OPEN** — a documented ADR-backed affordance, not a missing gate; the repair as written would break the offline path the comment protects | none this round — the owner decides whether an offline install may back up without a token |
+| the export twin's event names the permission it skipped | RED at `data_tests.rs:160`: `left: Some("data:export") / right: Some("settings:edit")`, because `export_data` checks `SETTINGS_EDIT` (`data.rs:277-279`) while the twin's event recorded `DATA_EXPORT` | **confirmed (BR-S2, P2)** | `data.rs:310` renamed to `permissions::SETTINGS_EDIT`, reason recorded in the doc comment so it is not "restored" by symmetry |
+| loudness of the rest of the ungated surface is untested | the `Capture` subscriber covered `get_backup_status` only — nothing failed if `create_backup` or the export twin went silent or carried payload | **confirmed (BR-S2, same row)** | three tests: the write arm's exactly-one-event, the export twin's shape+permission, and zero export events on the gated path after a one-event warm-up through the same capture (the twins share a body; the warning must never move into it) — `assert_event_shape` generalised rather than duplicated |
+
+**Test counts.** `cargo test -p kasirmu-bridge --lib data_tests::` RED: 57 passed / 1 failed
+(export twin's permission assertion). Green after the one-field fix: 58 passed / 0 failed /
+0 ignored, 1533 filtered out (50.34 s). `rustfmt --check --edition 2024` clean on both
+changed files; `bash scripts/wtree-guard.sh check` → nothing claimed. Ledgers: register
+(`BR-S2` struck through with `98ae1cf0f`), journal (round-2 entry), agentmemory (one
+pattern: the ungated twin's event must name the permission its gated twin checks, plus the
+per-ungated-entry-point detector rule).
+
+**Remaining risks / follow-ups:** `UpdateBanner.tsx:184` is the one unconditional ungated
+`create_backup` caller and fires before any session exists — a UX/order question, not a gate
+one. The inherited queue below BR-S1 is untouched: WEB-COOKIEAUTH-01's live probe, TG-1's
+tautological gate self-test, SC-2/SC-3, HAL-MOJIBAKE-01.
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
@@ -366,3 +400,13 @@ classification is not an acceptance):
 4. the round's suspect → confirmed → fixed table filled in §10 above.
 
 Until then the procedure is a proposal, and this file stays `todo-`.
+
+**Status 2026-12-10, after round 2:** items 1, 2 and 4 hold — a full round ran end-to-end
+under §3 (charter in §10, all ten phases including the Red-before-Green proof), the journal
+carries its entry in the required shape, and §10's round-2 table is filled. Item 3 holds
+too, with one caveat recorded here rather than in the filename: the `fix(bridge):` commit
+`98ae1cf0f` closes **BR-S2**, and its register row is struck through naming that commit.
+**BR-S1 is not closed by it** — it was re-graded to an owner decision, so it is the reason
+the procedure stays `todo-`. Round 2 also showed the four-item list needs a fifth: a
+confirmed defect discovered while repairing a *different* row (BR-S2 through BR-S1) is still
+a round's fix, and it earns its ledger rows exactly as a sweep finding does.
