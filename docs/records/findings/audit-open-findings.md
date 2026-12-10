@@ -2844,6 +2844,71 @@ cargo test -p kasirmu-bridge --lib -- create_session_seeds_the_provisioned_curre
 
 **Follow-up:** (1) an install already provisioned stays on the hardcoded fallbacks until its next login, when the seed writes the store row — self-healing, but the wrong IDR card is visible until then. (2) The guard leaves a store whose currency a Settings save already wrote alone, so this repairs only stores with no row; a store that was re-denominated by the fused draft is not repaired. (3) One currency per install: a multi-store install with deliberately different per-store currencies needs the scoped setter (CUR-03 commands already write the store row), not this seed. (4) The value is copied trimmed but verbatim, with no ISO re-validation — the wizard parsed it and the global DB is authoritative.
 
+## LOC-01 — The wizard location never reached the store, so a Jakarta store reported in UTC (CLOSED 2026-12-10, landed in 9921a2823, added 2026-12-10 round 20)
+
+**Was:** the setup wizard creates the merchant location in the GLOBAL identity DB
+(`provision_device` step 3 inserts `locations` with the wizard name, currency and
+timezone; step 6 binds it to the terminal through `provisioning.location_id`). Every
+store-scoped reader reads the STORE DB instead, and a store DB is baselined by
+`seed_provisioned_baseline` with exactly one row: `id "default"`, `name "Default
+Store"`, and the column defaults `currency "USD"` / `timezone "UTC"`. Nothing copied
+the wizard row across, so every fresh install kept the baseline.
+
+Consequences measured on a Jakarta install: `Store::tz_modifier`
+(`crates/kasirmu-core/src/db/reports/datetime.rs:143-161`) resolves the reporting day
+from `locations.timezone` on the store connection; `UTC` parses cleanly as `+00:00`, so
+`daily_revenue`, the analytics staff series, the shift hourly labels, the popularity
+trend and menu engineering all bucketed the business day seven hours off, silently —
+only an UNRESOLVABLE offset is logged. `get_primary_location_scoped` returned the
+baseline row, so the UI hook `ui/src/hooks/useStoreTimezone.ts` anchored every
+"today"/"last N days" window to UTC too, and `ui/src/features/analytics/analytics-data.ts:120`
+falls back to `FALLBACK_STORE_TZ = "UTC"`. The Regional settings card showed
+`UTC`/`USD` on an install the wizard had just described as "Set up in IDR
+(Asia/Jakarta)", and `list_locations_scoped` listed `Default Store` instead of the name
+the merchant typed.
+
+This is the location axis of the same seam as TAX-01/CUR-12: the wizard writes the
+global DB, the readers read the store DB, and no seeder bridged the two.
+
+**Fix:** new `platform/core/src/database/starter_location.rs`
+(`pub fn ensure_primary_location_in_store(global, store, terminal_id) -> Result<bool, PlatformError>`):
+reads the location id from the `provisioning` row (the unambiguous pointer — a second
+terminal may carry `is_primary = 0`), reads name/currency/timezone from the global
+`locations` row, then seeds the store ONLY while it is still the untouched baseline:
+exactly one location, id `default`, name `Default Store`, currency `USD`, timezone
+`UTC`. A blank wizard currency or timezone keeps the column default. Wired non-fatally
+into both `create_session` implementations (`crates/kasirmu-bridge/src/auth.rs`,
+`apps/mobile-tauri/src/commands/auth.rs`) immediately after the CUR-12 currency seed,
+every mode — the licence snapshot carries no locations, so a linked store has the same
+gap.
+
+**Proven by** `crates/kasirmu-bridge/src/auth_tests.rs`
+`create_session_carries_the_provisioned_location_into_the_store_db` (RED before the
+wiring: `left: "Default Store" / right: "Toko Utama"`) and
+`create_session_leaves_a_configured_store_location_alone`, plus nine module tests in
+`platform/core/src/database/starter_location_tests.rs` (seed a fresh store; seed a
+non-primary location; leave a renamed location; leave a configured timezone; leave a
+two-location store; no provisioning row; blank terminal id; blank wizard name; missing
+wizard location row).
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p platform-core --lib -- database::starter_location::
+cargo test -p kasirmu-bridge --lib -- create_session_carries_the_provisioned_location
+cargo test -p kasirmu-bridge --lib -- create_session_leaves_a_configured_store_location
+```
+
+**Follow-up:** (1) installs provisioned before this fix self-heal on the next login
+while their store row is still the baseline literal; (2) the identity DB can also hold
+a `Default Store` baseline row of its own, which is why the seeder follows
+`provisioning.location_id` instead of `is_primary`; (3) `locations.locale` is not
+seeded (the regional card inherits organization scope for locale — a separate axis);
+(4) the wizard never collects per-location address/tax id, so there is nothing else to
+copy; (5) a store whose baseline currency/timezone the schema default changes under
+would stop matching the guard — the literals are pinned to init.sql and should be
+revisited if those defaults move.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

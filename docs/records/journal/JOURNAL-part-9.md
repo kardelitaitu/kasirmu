@@ -447,3 +447,27 @@ re-measure rather than trust the row.
 **Test counts:** `cargo test -p kasirmu-bridge --lib` → **1593 passed, 0 failed, 1 ignored** (860.40s). One new test, `create_backup_to_scopes_the_global_guard_to_the_snapshot_alone`, RED first with `BR-C4: get_disk_space( runs inside the global connection guard's scan scope in create_backup_to, so a slow or network filesystem stalls every other command while this one is only asking for disk space; move it outside the guard`. `rustfmt --check --edition 2024` clean on both files.
 
 **Remaining risks / follow-ups:** the pin is a source scan, so it guards the text and not the runtime — a future refactor that moves the probe into a *helper function* called from inside the guard would not be caught (the scan sees one call site). The scan is also crate-local; nothing detects the same shape in the desktop twin or in `platform/instance-guard` producers. The desktop `create_backup_direct` shape is unchanged by this commit and was the model, not the suspect.
+## 2026-12-10 — A Jakarta store reported in UTC because the wizard location never reached the store
+
+**Problem:** the setup wizard wrote the merchant location into the global identity DB,
+but every store-scoped reader reads the store DB, whose baseline location row is
+`Default Store` / `USD` / `UTC` (the schema column defaults). `Store::tz_modifier`
+resolved the reporting day from that row and `UTC` parses cleanly as `+00:00`, so every
+report day bucket, the analytics windows and the Regional card agreed with each other
+and disagreed with the merchant by seven hours. Nothing bridged the two databases.
+
+**Solution:** `platform/core/src/database/starter_location.rs` seeds the provisioned
+location (name, currency, timezone) into the store DB at `create_session`, the same
+seam as the catalog, tax and currency seeders, guarded by the untouched-baseline
+sentinel so a configured store is never overwritten. Wired into both shells, every
+mode, non-fatally.
+
+**Commits:** `9921a2823` — fix(core): seed the provisioned location into a fresh store.
+
+**Test counts:** `platform-core` 9 new module tests (9 passed); `kasirmu-bridge`
+`create_session_carries_the_provisioned_location_into_the_store_db` (RED before the
+wiring, GREEN after) and `create_session_leaves_a_configured_store_location_alone`.
+
+**Remaining risks / follow-ups:** pre-fix installs self-heal on the next login while
+the baseline literal is intact; `locations.locale` stays unseeded; the guard literals
+are pinned to the current `init.sql` column defaults.
