@@ -500,3 +500,39 @@ keeps the stale assignment until that member is saved or the package is imported
 again; `expires_at` is deliberately untouched; no schema rule prevents a future
 writer from re-diverging the pair.
 
+## 2026-12-10 — A portable package restored a restaurant catalogue as retail
+
+**Problem:** `kasir export` serialises the whole `Product` struct, but both
+import lanes wrote only the eight legacy columns. A package restored into a fresh
+install put every product back at `product_type = 'retail'`, `track_serial = 0`,
+`cost_minor = 0`, `is_active = 1`, and dropped brand, rack location, notes, unit
+and the price stamp. Because `ProductType::tracks_inventory()` is true only for
+Retail and checkout reads the stored type, a restaurant/service catalogue
+restored this way demanded finished-goods stock it never tracks, and COGS went
+to zero on every future sale. The export side was never the problem: the values
+were in the package and thrown away on the way in (`data.rs` and
+`kasirpkg.rs`).
+
+**Solution:** both lanes write the catalogue columns on INSERT and UPDATE.
+`price_updated_at` follows the price: it moves only when the import changes
+`price_minor` or `currency` (a CASE against the stored row), and an older
+package's empty sentinel is stamped with the import time. `is_active` and
+`version` stay INSERT-only so a retired product cannot be revived by a package,
+the IMPORT-01 policy applied to products. `default_supplier_id` stays out of
+both arms because suppliers are not a package type and the foreign key would
+abort the import. Tests: two bridge tests and two CLI tests, plus the CLI
+stale-row test extended to stale the catalogue columns and prove the UPDATE arm
+moves them while the local active flag survives.
+
+**Commits:** 3e9954560 — fix(import): keep the product catalogue columns a package
+carries.
+
+**Test counts:** `cargo test -p kasirmu-bridge --lib -- data::` 62 passed, 0
+failed; `cargo test -p kasirmu-cli --lib -- kasirpkg` 23 passed, 0 failed;
+`rustfmt --check --edition 2024` clean on the four touched files.
+
+**Remaining risks / follow-ups:** an install that already restored a flattened
+package keeps it until the same package is re-imported (forward repair only);
+packages still carry no suppliers; pre-fix packages stamp imported products with
+the import time rather than the original price date; the CLI arm restores
+`version` on INSERT, so an imported row can start above 1.

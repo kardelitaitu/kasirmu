@@ -2967,6 +2967,75 @@ same role the upsert writes; (3) the users arm still does not restore `pin_hash`
 or `is_active` on purpose (IMPORT-01), and this fix does not change that; (4)
 nothing at the schema level prevents a future writer from re-diverging the pair.
 
+## IMPORT-03 — A package restore reset every product's catalogue attributes to the column defaults (CLOSED 2026-12-10, landed in 3e9954560, added 2026-12-10 round 22)
+
+**Was:** the portable export serialises the WHOLE `Product` struct
+(`crates/kasirmu-bridge/src/data.rs:351-359` calls `serde_json::to_value(&store.list_products()?)`),
+and `Product` (`foundation/src/inventory.rs:140-194`) carries `product_type`,
+`track_serial`, `cost_minor`, `brand`, `rack_location`, `notes`, `unit`,
+`price_updated_at` and `version` on top of the eight legacy columns. Neither
+import lane wrote any of them. The bridge arm (`crates/kasirmu-bridge/src/data.rs`)
+inserted nine columns and updated six; the CLI arm
+(`crates/kasirmu-cli/src/commands/kasirpkg.rs`) used one eight-column
+`INSERT ... ON CONFLICT(tenant_id, sku) DO UPDATE SET name, price_minor,
+currency, category_id, barcode, updated_at`. The products DDL defaulted the rest
+(`product_type 'retail'`, `track_serial 0`, `cost_minor 0`, `is_active 1`,
+`price_updated_at ''` — `crates/kasirmu-core/migrations/20260813_init.sql:439-457`,
+with no CHECK on `product_type`), so a package restored into a fresh install —
+the documented move/restore flow — silently rewrote the catalogue: every
+restaurant or service product came back `retail`, `ProductType::tracks_inventory()`
+is true only for Retail (`foundation/src/inventory.rs:133-135`), and
+`complete_sale_deduction_core` reads the stored `product_type`, so the restored
+catalogue demanded finished-goods stock it never tracks. `cost_minor = 0` zeroed
+COGS on every future sale, and `track_serial`, brand, rack location, notes, unit
+and the price stamp were lost. Introduced with the original import arms; the CLI
+arm had only ever been touched by two renames (`0df01d81a`, `36e47f5d7`).
+
+**Fix:** both lanes now write the catalogue columns on INSERT and UPDATE,
+`price_updated_at` included. On a re-import the price stamp moves only when the
+import actually changes `price_minor` or `currency` (`CASE WHEN price_minor <> ?2
+OR currency <> ?3 THEN ?14 ELSE price_updated_at END` in the bridge,
+`products.price_minor <> excluded.price_minor OR products.currency <>
+excluded.currency` in the CLI), mirroring `create_product`
+(`crates/kasirmu-core/src/db/products_crud.rs:488`). An older package (or
+`Product::new`) carries an empty `price_updated_at`, so the row takes the import
+time instead of the empty sentinel. `is_active` and `version` are INSERT-only:
+whether a retired product stays retired is a local merchandising decision, the
+same policy IMPORT-01 pins for `users.is_active`, and a re-import is not a CAS
+write. `default_supplier_id` is deliberately absent from BOTH arms — suppliers
+are not a package type, so the id may name a row that does not exist here and the
+foreign key would abort the whole import.
+
+**Proven by** four tests plus one extended fixture. Bridge:
+`crates/kasirmu-bridge/src/data_tests.rs`
+`import_data_keeps_the_catalog_attributes_a_package_carries` (RED before the fix:
+`the package product_type must survive the import / left: "retail" / right:
+"restaurant"` at `data_tests.rs:2019`) and
+`import_data_reimport_moves_catalog_attributes_but_keeps_is_active_local` (RED:
+`left: "retail" / right: "service"` at `data_tests.rs:2129`). CLI:
+`kasirpkg_import_keeps_the_catalog_attributes_a_package_carries` and
+`kasirpkg_reimport_moves_catalog_attributes_but_keeps_is_active_local` (RED:
+`left: ["retail", "0", "<null>", "0"] / right: ["service", "900", "box", "0"]`
+at `kasirpkg_tests.rs:1093`), and
+`kasirpkg_reimport_updates_a_stale_local_row` now stales the catalogue columns
+and asserts the UPDATE arm moves them while `is_active = 0` and `version = 1`
+survive.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-bridge --lib -- catalog_attributes
+cargo test -p kasirmu-cli --lib -- kasirpkg
+```
+
+**Follow-up:** (1) an install that already restored a package keeps the flattened
+catalogue until it re-imports the same package — the fix repairs forward only;
+(2) packages still do not carry suppliers, so `default_supplier_id` cannot be
+restored and this fix does not pretend otherwise; (3) packages written before the
+fix carry an empty `price_updated_at` for untouched products, so a re-import
+stamps them with the import time rather than their original price date; (4) the
+CLI arm also restores `version` on INSERT, so an imported row can start above 1;
+no reader treats version as monotonic across installs.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
