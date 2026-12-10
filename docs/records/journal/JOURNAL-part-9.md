@@ -1526,4 +1526,25 @@ not a hunt row. CC7-4/CC7-5 verified as written, no defect against the tree.
 **Verification.** `cargo test -p kasirmu-hal --all-targets` 467 passed / 0 failed across four
 suites; `rustfmt --edition 2024 --check` clean on both changed paths; `bash scripts/wtree-guard.sh
 check` exit 0. `cargo test -p kasirmu-bridge --lib` (the crate whose tests consume the mock) was
-started and is still running at commit time — its result is carried forward, not claimed.
+started at commit time and settled after it: **1600 passed / 0 failed / 1 ignored, 800.80s, EXIT=0** (`cargo test -p kasirmu-bridge --lib`) — the HAL mock doc repair touches no bridge test.
+
+## 2026-12-10 — The gate that ran the smallest population it could have run
+
+**Problem.** Two gates census the same three checker directories. The one that RUNS the self-tests
+admitted two name families; the one that only checks their wiring admitted four. The difference was
+three checkers whose `--self-test` nothing in the meta layer ran, and one of them —
+`scripts/classify-finding-reachability.py`, red in rounds 18/19 because its self-test graded this
+checkout's real `generate_handler!` lists — sat inside that blind spot for two rounds while the
+running gate printed a clean tree. Round 20's own journal entry called widening the census "a roster
+decision, not a repair"; this round executes it.
+
+**Solution.** `scripts/verify-selftest-sweep.py` — widen `CHECKER_RE` at :78 to the wired gate's four
+families, after running the three by hand (all exit 0), and record the reason on the constant. The
+roster moves from 105 to 108 self-tests across 111 checkers.
+
+**Test counts.** Sweep self-test exit 0; bare sweep exit 0; wired gate unchanged; sabotage slice
+`--skip 77` KILLED exit 0 -> 1.
+
+**Remaining risks.** The three newly-swept checkers are green today; the gap is closed by
+enumeration, not by a cross-check that keeps the two gates' scopes equal. A future gate that censuses
+by hand-written list would reintroduce it, and only the sabotage sweep would notice.
