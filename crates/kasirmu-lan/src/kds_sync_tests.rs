@@ -360,7 +360,7 @@ fn old_schema_hello_still_deserializes() {
         #[serde(default)]
         device_id: Option<String>,
     }
-    // Verbatim pre-kds-sync hello line (HelloMsg in lib.rs gains exactly
+    // Verbatim pre-kds-sync hello line (HelloMsg in peer.rs gains exactly
     // these two defaulted fields).
     let line = r#"{"op":"hello","psk":"s3cret"}"#;
     let probe: OldHelloProbe = serde_json::from_str(line).unwrap();
@@ -384,7 +384,7 @@ fn old_schema_discover_still_deserializes() {
         #[serde(default)]
         device_id: Option<String>,
     }
-    // Verbatim pre-kds-sync discover line (DiscoverMsg in lib.rs gains
+    // Verbatim pre-kds-sync discover line (DiscoverMsg in peer.rs gains
     // exactly these defaulted fields).
     let line = r#"{"op":"discover"}"#;
     let probe: OldDiscoverProbe = serde_json::from_str(line).unwrap();

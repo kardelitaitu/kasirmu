@@ -23,7 +23,7 @@ pub(crate) const NOISE_MAGIC_BYTE: u8 = 0x01;
 /// mixed into message 3: the PSK never crosses the wire, and a peer
 /// without it cannot complete the handshake (unlike the legacy hello,
 /// which sends the PSK in cleartext JSON — see the DC-1 note on
-/// `psk_matches` in `lib.rs`).
+/// `psk_matches` in `peer.rs`).
 pub(crate) const NOISE_PATTERN: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
 
 /// Maximum frame (ciphertext) size — the Noise protocol hard cap
