@@ -2911,6 +2911,59 @@ async fn plugin_discount_with_sales_discount_succeeds() {
     );
 }
 
+#[tokio::test]
+async fn a_queued_plugin_discount_labels_the_sale_with_a_description_not_the_target_token() {
+    // PLG-DLABEL-01: the checkout drained a plugin-queued discount and handed
+    // `pd.target` straight to `cart.set_discount` as the LABEL. That field is
+    // the sale's user-visible discount description (Sale::from_cart copies
+    // cart.discount_label, and the receipt/POS print it), so a plugin calling
+    // `oz.apply_discount("cart", 20)` wrote the machine token `"cart"` onto
+    // every receipt it discounted -- and a `"line:<SKU>"` target wrote the
+    // internal target spelling instead. The legacy hook path already defaults
+    // to "Lua Rule"; this door must do the same.
+    let dir = plugin_dir(
+        "labeller",
+        "oz.apply_discount(\"cart\", 20)\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+
+    let bridge = plugin_gate_bridge(
+        "role-plugin-label",
+        "user-plugin-label",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let settled = settle_plugin_gate_cart(&ctx).await;
+
+    let result = match settled {
+        Ok(result) => result,
+        Err(err) => panic!(
+            "a plugin discount WITH SALES_DISCOUNT must settle exactly as before, got: {err:?}"
+        ),
+    };
+
+    let store_conn = bridge.db_manager().open_store("store-plugin-gate").unwrap();
+    let db = store_conn.lock().unwrap();
+    let stored = Store::new(&db)
+        .get_sale(&result.sale_id)
+        .unwrap()
+        .expect("the settled sale must be readable");
+    assert_eq!(
+        stored.discount_percent, 20,
+        "the plugin's discount must survive the permission gate"
+    );
+    assert_eq!(
+        stored.discount_label.as_deref(),
+        Some("Lua Rule"),
+        "a plugin-queued discount must label the sale with the same human description the \
+         legacy hook path uses, never the machine target token \"cart\" or \"line:<SKU>\" -- got {:?}",
+        stored.discount_label
+    );
+}
+
 // ── C2: the shortfall door passes the plugin tax overrides ──────────
 
 #[tokio::test]

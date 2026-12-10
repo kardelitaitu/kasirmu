@@ -766,7 +766,15 @@ pub async fn complete_sale_scoped(
                         pd.percent
                     )));
                 }
-                plugin_discount = Some((pd.percent, pd.target));
+                // PLG-DLABEL-01: the drained discount used to carry `pd.target`
+                // into the sale as its LABEL. `Sale::from_cart` copies
+                // `cart.discount_label()` and the receipt/POS print it, so a
+                // plugin calling `oz.apply_discount("cart", 20)` wrote the machine
+                // token `"cart"` onto every discounted receipt (and a
+                // `"line:<SKU>"` target wrote the internal target spelling). The
+                // queued discount has no author-supplied label, so it takes the
+                // same default the legacy hook path uses above.
+                plugin_discount = Some((pd.percent, "Lua Rule".into()));
             }
         }
     }
