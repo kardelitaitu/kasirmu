@@ -693,7 +693,12 @@ impl Store<'_> {
         // One statement, not two mutually exclusive arms: a NULL
         // `expected_version` disables the CAS predicate, a value turns it into
         // `version = ?9`. Same semantics, one SQL path to keep atomic.
-        let rows = tx.execute(
+        // CATFK-01: the UPDATE writes `category_id` too, so an edit that
+        // points at a category deleted in another session fails with
+        // SQLITE_CONSTRAINT_FOREIGNKEY. Left on the `?`, that surfaced as a
+        // raw `Db("FOREIGN KEY constraint failed")` -- a storage fault for a
+        // stale form value, in the same shape the create arm had.
+        let rows = match tx.execute(
             "UPDATE products
              SET name = ?1, price_minor = ?2, currency = ?3,
                  category_id = ?4, barcode = ?5, updated_at = ?6,
@@ -712,8 +717,20 @@ impl Store<'_> {
                 sku,
                 expected_version,
             ],
-        )?;
-
+        ) {
+            Ok(rows) => rows,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation
+                    && e.extended_code == SQLITE_CONSTRAINT_FOREIGNKEY =>
+            {
+                tx.rollback()?;
+                return Err(CoreError::Validation {
+                    field: "category_id",
+                    message: "no category exists with that id".into(),
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
         if rows == 0 {
             // Nothing was written on this path — both arms are the single
             // UPDATE above — so the rollback only releases the write lock now

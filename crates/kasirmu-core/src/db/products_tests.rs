@@ -3325,3 +3325,33 @@ fn create_product_rejects_an_unknown_category() {
         other => panic!("expected a category_id validation error, got {other:?}"),
     }
 }
+
+/// CATFK-01, update half: the same stale-form case on the EDIT path.
+///
+/// `update_product` writes `category_id` too, so an edit naming a category
+/// deleted in another session failed the UPDATE with a FK violation and
+/// reached the caller as a raw `Db("FOREIGN KEY constraint failed")` -- a
+/// storage fault for a stale form value. The create arm had the same shape and
+/// reported it as a SKU conflict; both now say which field is wrong.
+#[test]
+fn update_product_rejects_an_unknown_category() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    s.create_product("CAT-UPD", "Edit me", price(100), None, None, 0, None)
+        .expect("seed product");
+    let err = s
+        .update_product(
+            "CAT-UPD",
+            "Edit me",
+            price(100),
+            Some("no-such-category"),
+            None,
+            None,
+            None,
+        )
+        .expect_err("an unknown category id must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "category_id"),
+        other => panic!("expected a category_id validation error, got {other:?}"),
+    }
+}
