@@ -53,7 +53,12 @@ RULES = (
         "id": "ipc-command",
         "why": "a new or changed IPC command needs its registration, capability, census pin and "
                "(for a shell that does not register it) an allowlist entry, in one commit",
-        "trigger_paths": ("apps/*-tauri/src/lib.rs", "apps/*-tauri/src/commands/**",
+        # 2026-12-10: app_builder.rs joined this list -- the shell split moved
+        # generate_handler![...] out of lib.rs, so a registration added there would match no
+        # trigger path and this rule would stop firing silently. Widening the path list is
+        # safe because trigger_added still has to match an ADDED line.
+        "trigger_paths": ("apps/*-tauri/src/lib.rs", "apps/*-tauri/src/app_builder.rs",
+                          "apps/*-tauri/src/commands/**",
                           "crates/kasirmu-bridge/src/**", "ui/src/api/**"),
         "trigger_added": (r"#\[tauri::command\]", r"generate_handler!",
                           r"\b(?:loggedInvoke|invoke)\s*[<(]"),
@@ -288,6 +293,10 @@ def self_test():
          ("ipc-command",), ()),
         ("a ui invoke string fires ipc-command",
          {"ui/src/api/data.ts": ["  return loggedInvoke<BackupResult>('create_backup_to', {});"]},
+         ("ipc-command",), ("ipc-command",)),
+        ("a registration added in app_builder.rs fires ipc-command (the 2026-12-10 split)",
+         {"apps/desktop-tauri/src/app_builder.rs":
+          [".invoke_handler(tauri::generate_handler!["]},
          ("ipc-command",), ("ipc-command",)),
         ("an untouched website file fires nothing",
          {"website/src/components/AccountView.tsx": ["const effectiveTier = 'free';"]},
