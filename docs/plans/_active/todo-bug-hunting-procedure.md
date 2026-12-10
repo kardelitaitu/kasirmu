@@ -572,6 +572,59 @@ both branches and only one of them emits it. That is a consequence of design dec
 
 **Follow-ups:** the signed-in **hint** cookie `oz_signed_in` remains apex-scoped on the marketing host (`signedInHintHeader`, website/worker.ts:137) — deliberate, it carries no authority and nothing on admin.kasir.mu reads it, but it is named here so the next cookie-scope audit does not re-derive it. The fix narrows future mints only; a cookie already in a browser keeps its scope until it expires, which is what the double logout clear exists for.
 
+### Round 8 (executed 2026-12-10) — area 10 (supporting crates): PLG-DLABEL-01, the plugin discount that
+labelled every receipt with the word "cart"
+
+**Harvest.** Area 10 of the sweep — `crates/kasirmu-cli`, `crates/kasirmu-lan`, `crates/kasirmu-lua`,
+`crates/kasirmu-plugin`, `crates/kasirmu-security`, `crates/kasirmu-test-support`, `crates/qris-core`,
+`crates/kasirmu-logging`, `crates/kasirmu-media`, `crates/kasirmu-notification` — which carries no register entry
+of its own. Harvested in §4 order: the register (0 open rows for any of these crates), then whole-file reads of the
+two crates that touch money and privilege — `qris-core` and `kasirmu-lua`/`kasirmu-plugin`.
+
+**Cleared, well-built (reasons, not verdicts):**
+
+- `crates/qris-core/src/amount.rs` — `parse_amount` truncates the `".00"` form the QRIS spec allows, and
+  `calculate_percentage_fee` is INTEGER-ONLY: `parse_percent` returns an exact (numerator, power-of-ten) pair and
+  the fee is `ceil(base * num / (100 * scale))` in `u128`. The doc examples re-derived by hand: 0.01% of
+  350_000 = 35 and of 350_000_000 = 35_000 — no float anywhere on the percentage path.
+- `crates/qris-core/src/crc.rs` — `verify` slices with `split_at_checked` (QRIS-C), so a payload whose last four
+  bytes land mid-codepoint returns `CrcMismatch` instead of panicking; `crc16_ccitt` is the table form.
+- `crates/qris-core/src/tlv.rs` — byte-length TLV with UTF-8 validation, and `encode_field` returns
+  `FieldTooLong` rather than asserting (QRIS-B), so an over-long merchant name cannot abort the process from a
+  safe public API.
+- `crates/kasirmu-lua/src/lib.rs` — `#![deny(unsafe_code)]` at the crate root; the sandbox removes
+  `io`/`loadfile`/`dofile`/`require`/`package`/`debug`/`rawget`/`rawset`/`rawequal`/`rawlen`/`collectgarbage`/
+  `module`/`load` and `coroutine` (LUA-C: a coroutine runs on a new thread the instruction hook never sees),
+  reduces `os` to date/time/clock, and caps the VM at 100K instructions and 10 MiB.
+  `parse_tax_override` tests `contains_key("is_inclusive")` explicitly, because `nil -> bool` SUCCEEDS as `false`
+  in mlua while `nil -> i64` fails — the asymmetry that made a first attempt at that fix a silent no-op.
+- `crates/kasirmu-plugin/src/manager.rs` — plugin signatures are RSA-2048 PKCS1v15/SHA-256 over a
+  length-prefixed SHA-256 of id + version + canonicalised permissions + each script's relative path and exact
+  bytes (PLG-DIGEST-01), the permission whitelist, the at-least-one-permission rule, the operator grant gate
+  (fail closed, naming the file and the exact JSON to write), the capability-gated `oz` table built ONLY from
+  granted permissions, and per-plugin isolated `_ENV`s with `__index` chaining and `_G` repointed (PLG-04).
+- `crates/kasirmu-plugin/src/bridge.rs` — callback ownership is scoped (`register_for`, `remove_owner`,
+  `off_for`), so a plugin can only ever unsubscribe its own callbacks.
+
+**The defect earned (RED first, then GREEN): PLG-DLABEL-01.** The checkout drained a plugin-queued discount and
+carried `pd.target` into `cart.set_discount` as the LABEL — the sale's user-visible discount description, which
+`Sale::from_cart` copies into `discount_label` and the receipt prints. A plugin calling
+`oz.apply_discount("cart", 20)` — the exact line the plugin guide's own example uses — labelled every discounted
+receipt with the machine token `"cart"`; a `"line:<SKU>"` target printed the internal spelling instead. RED
+verbatim: `left: Some("cart")`, `right: Some("Lua Rule")`. GREEN: the drained discount takes the same human
+default the legacy hook path already uses, so both plugin doors describe a plugin discount identically; the
+percent, the C13 `SALES_DISCOUNT` gate and the payable total are unchanged.
+
+**Verified:** `cargo test -p kasirmu-bridge --lib plugin_discount` → 3 passed / 0 failed (the two existing C13 gate
+tests plus the new one); `rustfmt --edition 2024 --check` on both paths → 0 diffs;
+`cargo clippy -p kasirmu-bridge --all-targets` → exit 0. Baselines for the two harvested crates before the change:
+`cargo test -p qris-core` exit 0 and `cargo test -p kasirmu-lua` exit 0 (71 + 1 doctest, 0 failed).
+
+**Follow-ups:** the queue's `target` is otherwise IGNORED — the checkout applies whatever it drains as a
+cart-level percentage, so `oz.apply_discount("line:<SKU>", 20)` discounts the whole basket and not the line,
+even though `docs/guides/developer/plugin-guide.md:177` advertises that spelling. Either per-line discounts get
+implemented or the guide must stop advertising a contract the runtime does not keep; recorded OPEN as an
+owner-design decision rather than changed mid-hunt, the same treatment UPDR-01 gets.
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
