@@ -3745,6 +3745,8 @@ elsewhere all refer to the pre-split journal, not to the index table).
 itself is not repaired and is not pretended to be — part 8 stands at 2,066 lines under a dated
 deferral, and the entry above carries the shape of the fix for whoever takes it.
 
+**Follow-up, same day**: the deferral is now recorded where the plan's own §6.1 requires it — the docs-budget plan's 2026-12-10 log entry, `docs/plans/_active/plan-docs-system-and-budget.md` (commit `c99cbe7a6`). That plan's §7 acceptance comment was corrected in the same commit: the raw find sees 4 oversized files and all four are allowlisted, so the expected line reads 0 non-allowlisted + 0 un-allowlisted, not 3 + 0.
+
 ## 2026-12-10 — SPLIT-LIBRS-01: three desktop tests still read the registry and the window setup from lib.rs
 
 The 2026-12-10 shell split moves the Tauri command registry out of `apps/desktop-tauri/src/lib.rs` and `apps/mobile-tauri/src/lib.rs` into sibling modules, and nothing on the test side was moved with it. Measured against the split lane's working tree at 11:18 (its `src/` is dirty, so these are the shapes the committing lane will land, not HEAD):
