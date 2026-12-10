@@ -51,7 +51,7 @@ mechanical renames.
 | 3 | Triage + dedupe | queue rows: ID · suspect · layer · evidence · P-level |
 | 4 | Red | failing test in the layer's convention, failing for the RIGHT reason |
 | 5 | Green | smallest fix that passes, layer conventions kept |
-| 6 | Verify, scoped | scoped gates green + `bash scripts/wtree-guard.sh check` clean |
+| 6 | Verify, scoped | scoped gates green + `own` → `verify` → `check` reporting a non-empty claim and exit 0 |
 | 7 | Prove the detector | self-test green and a sabotage run noticing the blanked predicate |
 | 8 | Record | all three ledgers written |
 | 9 | Close | suspect → confirmed → fixed table in the plan's round log |
@@ -124,8 +124,11 @@ cd ui && npm run test -- <file>
 - One line, explicit pathspec, and nothing else: see the single permitted form below.
   Never a bare commit, never `-a`, never amend, never stash (AGENTS.md §7.3).
 - New files go through one chained line whose `add` lists only the untracked paths.
-- `bash scripts/wtree-guard.sh check` immediately before committing — after the last
-  edit, not before the first. It detects foreign hunks; it does not prevent them.
+- `bash scripts/wtree-guard.sh own <your paths>` → `verify <same paths>` → `check`
+  immediately before committing — after the last edit, not before the first. It detects
+  foreign hunks; it does not prevent them. All three steps, in that order: a `check`
+  reporting "nothing claimed" is a guard that compared zero files, and before round 32's
+  repair it answered that with exit 0.
 - Confirm with `git show --stat` that the file list is exactly yours.
 
 ```bash

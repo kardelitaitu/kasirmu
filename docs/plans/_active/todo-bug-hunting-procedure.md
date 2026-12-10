@@ -46,7 +46,7 @@ exists; it invents nothing.
 | 3 | **Triage + dedupe** | the work queue: ID · suspect · layer · evidence · P-level (§5) |
 | 4 | **Red** | a failing test in the layer's convention (§6), failing for the RIGHT reason |
 | 5 | **Green** | the smallest fix that passes, layer conventions kept |
-| 6 | **Verify, scoped** | scoped gates green + `bash scripts/wtree-guard.sh check` clean |
+| 6 | **Verify, scoped** | scoped gates green + `bash scripts/wtree-guard.sh own <paths>` → `verify <paths>` → `check` **reporting a non-empty claim and exit 0** (`check` names every file it compared; "nothing claimed" is exit 1 from round 32's repair) |
 | 7 | **Prove the detector** | for any checker added this round: `--self-test` green, and a sabotage run notices the blanked predicate |
 | 8 | **Record** | all three ledgers written (§7) |
 | 9 | **Close** | the round's suspect → confirmed → fixed table in §10 |
@@ -149,9 +149,13 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 - One line, explicit pathspec, never `git add`/`-a`/`--amend`/`stash` (AGENTS.md §7.3):
   `git commit -m "<type>(<area>): <subject>" -- path/one path/two`.
 - New files: one chained line, `git add -- <new paths> && git commit -m "…" -- <same paths>`.
-- `bash scripts/wtree-guard.sh check` immediately before committing — the guard detects
-  foreign hunks and does not prevent them, so it must run after the last edit, not before
-  the first.
+- `bash scripts/wtree-guard.sh own <your paths>` → `verify <same paths>` → `check`
+  immediately before committing — the guard detects foreign hunks and does not prevent
+  them, so it must run after the last edit, not before the first. **All three steps, in
+  that order.** A `check` that says "nothing claimed" is a guard that compared zero
+  files, and it answered that with exit 0 until round 32 (`WGUARD-NOCLAIM-01`) made it
+  exit 1 — so on an older tree the only way to tell an empty verdict from a green one is
+  to have run `own` and `verify` yourself. Read the output, not just the exit code.
 - Never push. This procedure ends at commit, exactly like `tdd`.
 - Verify the commit landed as intended with `git show --stat`; if the commit reports
   nothing to commit, check `git show --stat HEAD` before concluding anything was lost.
@@ -166,6 +170,9 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 | 4 (executed 2026-12-10) | Repair round 1's queue head — HAL-MOJIBAKE-01 (P2, platform & HAL) | **HAL-MOJIBAKE-01 CLOSED** in `67400333c` — three corruption shapes, not the two the row named (a 421-run box-drawing class in `platform/core/src/settings/tests.rs`), repaired byte-exact, and a per-crate source-hygiene detector that derives its signature from a rule instead of a table |
 | Money / settlement (still queued) | The charter below, unchanged | not yet run |
 | 14 (executed 2026-12-10) | Repair round 1's queue head — SALES-TENANT-01 (P1, area 2 SQLite arm of the settled tenant seed) | **SALES-TENANT-01 CLOSED** in `43c81ba43` — `create_sale`/`get_sale`/`update_sale_status` each gained a `_for_tenant` twin, the tenant is hoisted above the SQLite/PG branch and bound on the header and every line, and the two read arms now scope on both engines; 6 pins Red-proved, and the fix's own first attempt failed them before it could be called green |
+| 31 (executed 2026-12-10) | Area 7 — platform & HAL census (the operator's sweep) | **HAL-MOCKDOC-01 CLOSED** in `4ddb9e7ce` — `MockReceiptPrinter::set_next_error` is documented sticky and is one-shot; two doc contracts and a pin (`printer_mock_error_slot_is_shared_by_both_write_paths_and_one_shot`) repaired under the tdd skill's pure-docs carve-out. Four other area-7 candidates rejected: the strongest is a real defect with NO signal — `RateSyncDaemon::last_error` is written by production and read by nobody, both `init_rate_sync_at` callers discarding the return. |
+| 32 (executed 2026-12-11) | Area 8 — tooling & gates census | **WGUARD-NOCLAIM-01 + WGUARD-RESTAMP-01 CLOSED** in `23647d769` — `cmd_check` answered exit 0 while grading an empty population and `cmd_own`'s merge branch re-stamped files it was not given, laundering the drift it had caught. New `scripts/test-wtree-guard.sh` (20 assertions, RED 5). **The guard this procedure has named in every round line was the defect** — six journal entries recorded its green verdict with `own` never run. |
+| 33 (executed 2026-12-11) | Round 32's named follow-up — give the guard a backstop | **WIRED** — the new self-test now has a `wtree-guard` row in `scripts/gates.json` (the only door), a `step` in `scripts/check.sh` and an off-machine step in `dev-ci.yml#static-gates`; four checkers grade it green and two mutations (the CI step name, the check.sh step label) each fail with a named assertion. §3 row 6 and §9 corrected in this file and both SKILL mirrors: the guard line is only green with `own` → `verify` → `check` run in that order. |
 
 ### Round 1 progress (2026-12-10)
 

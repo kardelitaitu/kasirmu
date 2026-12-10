@@ -1639,3 +1639,73 @@ wording is now true of this one in a way it was not before, and
 **Committed with the guard used as intended this time.** `own` + `verify` on all
 four paths before the commit, `check` → clean, exit 0 — the first round in this
 sweep whose guard line graded a non-empty population.
+
+## 2026-12-11 — Round 33: the self-test finally has an off-machine backstop (round 32's named follow-up)
+
+Round 32 closed WGUARD-NOCLAIM-01 and WGUARD-RESTAMP-01 and left one sentence
+hanging: the new `scripts/test-wtree-guard.sh` was wired to no runner, which is the
+same state round 148 found the core-size ratchet in and the same state the
+sweep's own census row calls a defect. A self-test only run by hand is a
+self-test that can rot, and the rot is invisible — the cases still pass when
+someone runs them, and nothing tells anyone that nobody does. So round 33 does
+exactly the follow-up round 32 named, and the roster is where the work is.
+
+**`scripts/gates.json` is the only door.** Its own description line is
+explicit: "Adding a gate here is the ONLY way to add a gate", and
+`scripts/verify-gate-completeness.py` enforces the other side by demanding an
+EXACT claim — while `scripts/check-gate-runners.py` enforces this side, that
+every label the roster declares resolves to a real step. The two are
+deliberately asymmetric: prefix matching is rejected by the first ("while the
+`migration` row declared the bare label 'migration', the resolver reported
+`migration smoke test` as claimed by prefix while `migration idempotency` was
+claimed by nothing at all"). So a new `step "..."` in `scripts/check.sh` is not
+wired until a row names it, and a row is not valid until the CI step it claims
+exists in the job it names.
+
+**Wired in three paths, all of which the four checkers that police exactly this
+now grade:** a roster row `wtree-guard` (`scripts/gates.json`, label
+`wtree guard`, required, declaring both a `runners.check.sh` step and a
+`ci.steps` name inside `dev-ci.yml#static-gates`), the step itself in
+`scripts/check.sh` beside its four siblings with the two defects spelled out in
+the comment block the job's other self-tests carry, and the off-machine step
+`Wtree guard self-test` in `.github/workflows/dev-ci.yml#static-gates`. The
+self-test proves its own wiring rather than trusting it: the guard is now
+graded by four checkers, green (155 gate(s) after the row, 128 required, 0 drift item(s)),
+and the run itself is exit 0 on the exact command both runners invoke.
+
+**Proved the roster row is graded, not merely present — the detector half the
+task demands.** Three mutations, each red for the named reason and each restored
+from a blob hash and re-run green:
+
+- `dev-ci.yml`'s `Wtree guard self-test` renamed → `  bad ci claim:
+  wtree-guard: ci.steps 'Wtree guard self-test' is not a step in
+  dev-ci.yml/static-gates` (`verify-gate-completeness.py`, exit 1) *and*
+  `wtree-guard -> ci: 'Wtree guard self-test'` (`check-gate-runners.py`,
+  exit 1). Two independent checkers see the row, which is what makes it a
+  roster row rather than prose. Restored from
+  `6e69e8b3ffc90329dbbe5a50757e713b97428a0e`.
+- `scripts/check.sh`'s `step "wtree guard"` renamed → `  unclaimed step:
+  'wtree guardXX' -- no gates.json row names it` (`verify-gate-completeness.py`,
+  exit 1) and `note: wtree-guard -> check.sh runs 'wtree guard' inline, not via
+  step()` from the other checker. The exact-claim rule catching a rename is the
+  whole reason that checker exists.
+
+**One checker did NOT see the CI mutation, and it is worth recording rather than
+smoothing over.** `verify-ci-docs-drift.py` graded the mutated workflow as
+`0 drift item(s)` and printed no wtree line at all: it reads the roster against
+the docs and the workflow *file list*, not against each declared
+`ci.steps` name. `verify-gate-completeness.py` covers that axis and caught it,
+so coverage exists and the gap is one checker's scope rather than a hole in the
+tree — but the next reader who wires a gate on the strength of the drift checker
+alone has no such catcher. Recorded here, not filed: the census already carries
+one hook guard (`cbm-hook-guard`) whose reason for being is the same class, and
+filing it would need its own round.
+
+**The register entry is still blocked, for a different reason now.** The
+`docs/records/findings/audit-open-findings.md` diff is no longer only the other
+lane's `TOOLING-INDEXREFUSE-01`; my round-33 journal edit and the census row are
+in the same file, so the three of them would land as one pathspec commit. Per
+§7.3 the pathspec form cannot collect only mine out of a file two people have
+written in, and committing it would sweep their uncommitted entry under my
+subject. Still on disk, still uncommitted, and the journal now says the wiring
+is done.

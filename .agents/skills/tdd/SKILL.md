@@ -144,6 +144,9 @@ bash scripts/test-changed.sh                 # only crates touched vs origin/mai
 bash scripts/test-ui-changed.sh              # only UI tests affected by changed files
 cargo fmt --all -- --check                   # formatting gate
 bash scripts/wtree-guard.sh check            # nothing changed under you since you verified
+                                           # — with `own`/`verify` already run: an empty
+                                           # claim is exit 1, and before round 32's repair
+                                           # it was exit 0
 ```
 
 `-p` takes a crate **directory** (`crates/kasirmu-core`), not a package name. The script resolves cargo across PowerShell / Git Bash / WSL PATHs; if it cannot find one, set `CARGO=/path/to/cargo` rather than editing the script.

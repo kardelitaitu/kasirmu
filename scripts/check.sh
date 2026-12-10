@@ -1701,6 +1701,22 @@ step "typecheck tripwire" "bash scripts/test-typecheck-tripwire.sh" bash scripts
 # Gate: scripts/gates.json -> "cbm-hook-guard".
 step "cbm hook guard" "bash scripts/test-cbm-hook.sh" bash scripts/test-cbm-hook.sh
 
+# scripts/wtree-guard.sh is the drift guard named in every round's verification line --
+# it compares the working-tree blob against a stamp taken before the tests ran -- and its
+# self-test is what makes that verdict worth reading. Two defects it now pins, both of
+# which produced a confident wrong answer: cmd_check answered "wtree-guard: nothing
+# claimed" with exit 0 while the sibling cmd_verify treats the identical condition as exit
+# 1, so skipping `own` yielded a green verdict from a comparison of ZERO files (six
+# journal entries recorded that line green with `own` never run); and cmd_own's merge
+# branch re-snapshotted every file it was NOT given, so `own b.txt` laundered the drift it
+# had just caught on a.txt and turned DRIFT/exit 1 into `OK a.txt`/`clean`/exit 0. The test
+# drives the LIVE script against a REAL throwaway git repo rather than re-implementing its
+# logic, because that logic is git-dir state; verdicts are read from exit codes only, and
+# the two mutations (the check branch and the merge branch) each fail named assertions and
+# nothing else. Measured ~1s, writing only inside a mktemp dir.
+# Gate: scripts/gates.json -> "wtree-guard".
+step "wtree guard" "bash scripts/test-wtree-guard.sh" bash scripts/test-wtree-guard.sh
+
 # ── AGENTS.md mirror truthfulness ──────────────────────────────────────────
 # Root AGENTS.md is the only copy of the agent rules today: .agents/management/AGENTS.md
 # was deleted 2026-09-24 (5ec0ca164) and .prime/AGENTS.md went with the .prime/ tree on

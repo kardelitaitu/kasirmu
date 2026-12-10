@@ -1182,6 +1182,13 @@ jobs:
         run: bash scripts/restore-db.sh --self-test
       - name: No hardcoded money formatting
         run: python3 scripts/verify-no-hardcoded-money-format.py
+      # Gate: scripts/gates.json -> "wtree-guard". The drift guard the whole sweep's
+      # verification lines are named after, and the same two defects as its siblings above
+      # pin: `check` answering exit 0 while grading an empty population, and `own`'s merge
+      # branch re-stamping files it was not given so a caught drift vanished. Off-machine
+      # backstop for the check.sh step, which is manual.
+      - name: Wtree guard self-test
+        run: bash scripts/test-wtree-guard.sh
       # Every real `unsafe` construct must carry a `// SAFETY:` justification. Added
       # here 2026-10-14: the gate existed since 2026-09-28 but was LOCAL-ONLY, and
       # by the time it was wired it had been failing on three constructs (#[unsafe(

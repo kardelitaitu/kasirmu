@@ -1326,6 +1326,24 @@
       }
     },
     {
+      "id": "wtree-guard",
+      "label": "wtree guard",
+      "status": "required",
+      "_note": "Added by round 32 of the bug sweep. scripts/wtree-guard.sh is the drift guard named in every round's verification line -- it compares the working-tree blob against a stamp taken before the tests -- and its self-test scripts/test-wtree-guard.sh is what makes its verdict worth reading. Two defects the self-test now pins: cmd_check answered 'wtree-guard: nothing claimed' with exit 0 while the sibling cmd_verify treats the identical condition as exit 1, so skipping `own` yielded a green verdict from a comparison of zero files (six journal entries recorded that line green with `own` never run), and cmd_own's merge branch re-snapshotted every file it was NOT given, so `own b.txt` laundered the drift it had just caught on a.txt and turned DRIFT/exit 1 into `OK a.txt`/`clean`/exit 0. The test drives the LIVE script against a REAL throwaway git repo rather than re-implementing its logic, because that logic is git-dir state; verdicts are read from exit codes only, and the two mutations (the check branch and the merge branch) each fail named assertions and nothing else. Local run measured at ~1s and it writes only inside a mktemp dir.",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Wtree guard self-test"
+        ]
+      },
+      "runners": {
+        "check.sh": [
+          "wtree guard"
+        ]
+      }
+    },
+    {
       "id": "cbm-hook-guard",
       "label": "post-commit index guard",
       "status": "required",
