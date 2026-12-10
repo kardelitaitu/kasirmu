@@ -4862,4 +4862,35 @@ instead of a seventh copy; that refactor was kept out of this repair because it 
 have moved `scripts/run-e2e.mjs`'s tail in the same commit as its correctness fix, and
 `run-e2e.mjs` owns the E2E freshness guard `949bbc73b` built.
 
+
+### MISC-TAXSCOPE-READS-ONLY (OBSERVATION, 2026-12-10 — recorded, NOT a defect, no fix)
+
+Round 12/13 read the tax money path whole (area 6: `modules/tax` + `crates/kasirmu-core/src/db/sales.rs`
+`compute_line_tax`, `sales_tax.rs`, `regional.rs` and the two scoped readers in
+`db/tax/rates.rs` and `db/tax/scopes.rs`) and found the shape correct. Two near-observations were
+carried out of the harvest because they are the pair a later lane would otherwise re-derive:
+
+1. **`regional.rs:778-803` re-parses the statutory spelling with a permissive fallback while
+   `rates.rs:276-290` refuses an unparseable one.** `load_active_market_profile` maps
+   `Some("truncate") => Truncate` and `_ => HalfUp`, so a hand-edited row outside the alphabet
+   (`"trunc"`, `"HALF_UP"`) silently reads as `HalfUp`; the authoritative reader rejects it with a
+   structured `CoreError`. The asymmetry is INTENTIONAL for a boot-time profile read — `HalfUp` is
+   the recommended default (`foundation/src/tax.rs:22-31`), the migration's CHECK constraint
+   the migration's CHECK constraint (the 20260929 migration in
+   `crates/kasirmu-core/src/migrations.rs`) already refuses the write of such a value, and the
+   sale path itself never consults `statutory_rounding`: it re-reads the row through
+   `list_tax_rate_rounding_modes`, which does refuse. Filed as an observation only, because the
+   permissive arm sits on a read path whose failure direction is the recommended default, while the
+   authoritative arm guards the write.
+2. **The tax write doors accept a tenant-global `is_default` row only.** `create_tax_rate` /
+   `update_tax_rate` (`rates.rs:142`, `:187`) can only clear and mint a `TaxRateScope::Global`
+   default (`clear_tier_default(&tx, &TaxRateScope::Global)` at `:162` and `:208`), which is correct —
+   those callers carry no scope input, and a scoped default is authored through the scoped writers.
+   The consequence worth naming once: an operator archiving the store's only default rate is not
+   blocked (`delete_tax_rate` guards scoped coverage, and deliberately exempts the global tier,
+   `scopes.rs:587-598`), so a tenant can end a round with no default rate and a resolver that
+   returns `Ok(None)`. That is the documented way to turn tax off, not an accounting hole.
+
+Severity: **none** — P2-polish at most, on the permissive-fallback arm. No sale total, no money
+write and no gate depends on either shape.
 > last audited 09-12-26 by docs-auditor
