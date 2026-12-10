@@ -1660,7 +1660,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // while some course still has a fireable line. A barcode-scanned line has no
   // course, so the text was absent whether or not the bar mounted -- an assertion that
   // could not fail. The observable is the CONTAINER `div.pos-cart-course-bar`, which
-  // mounts on exactly this guard's condition (CartPanel.tsx:961); asserting on it is the
+  // mounts on exactly this guard's condition (CartPanel.tsx:1054); asserting on it is the
   // established idiom (CartPanel.test.tsx:316/:324).
   //
   // Also note the argument order in that test: `getSettingScoped(token, key)`, so the key

@@ -1165,7 +1165,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   //
   // The container `div.pos-cart-course-bar` mounts whenever
   // `lines.length > 0 && activeWorkspace === 'restaurant-pos' && courseFiringEnabled
-  // !== false` (CartPanel.tsx:961), which is this guard's own condition. It is the
+  // !== false` (CartPanel.tsx:1054), which is this guard's own condition. It is the
   // observable, and asserting on it is the established idiom here
   // (CartPanel.test.tsx:316/:324).
   it('ignores a slower course-firing read from the previous store', async () => {
@@ -1191,7 +1191,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     //      mount-time restore key instead;
     //   2. the bar lives in CartPanel, and portrait skips it (`:1789`). jsdom's 1024x768
     //      is landscape, so the harness answers the orientation query and this one holds;
-    //   3. `courseFiringEnabled !== false` (`CartPanel.tsx:961`), and an UNSET key resolves
+    //   3. `courseFiringEnabled !== false` (`CartPanel.tsx:1054`), and an UNSET key resolves
     //      to false (`:1223`). So read 1 must answer 'true' or the bar is hidden by design.
     //
     // The case only ever appeared to pass because a RETAIL case earlier in the file left
@@ -1255,7 +1255,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     // ⚠️ THE OBSERVABLE IS THE SECTION, NOT THE BAR (corrected 2026-10-19).
     // `CartPanel` wraps the bar in `<section className="pos-cart-course-bar-area">`
     // and only `<CourseSelectorBar>` inside it emits `.pos-cart-course-bar`
-    // (CourseSelectorBar.tsx:37). The nine-round search for `.pos-cart-course-bar`
+    // (CourseSelectorBar.tsx:69). The nine-round search for `.pos-cart-course-bar`
     // measured the wrong element: a line holding no course and no `hold` status
     // renders the bar with zero fireable buttons, but the SECTION's own gate
     // (`lines.length > 0 && restaurant-pos && courseFiringEnabled !== false`) is
