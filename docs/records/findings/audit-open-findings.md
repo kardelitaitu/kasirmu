@@ -5326,4 +5326,71 @@ gates occupy. Landed in `b97630c19` (`.github/workflows/dev-ci.yml` +30,
 `scripts/gates.json` +6/-2).
 
 
+### PG-BASELINE-01 — the PG skip-arm census tripwire was stale at HEAD, so a green tree read red for every lane (CLOSED 2026-12-10, landed in `ad9dff051`)
+
+**Symptom.** One defect, three false reds, on an unmodified HEAD: `python3.12
+scripts/verify-pg-tests-ran.py --self-test` exited 1, so `python3.12
+scripts/verify-selftest-sweep.py` exited 1 with "104 passed, 1 FAILED", so the full
+sabotage sweep logged the checker `PATH ALREADY RED` — the state where a checker is red
+before any mutation, which also makes its row unmeasurable. Three separate lanes read the
+same false red and each had reason to think it belonged to another.
+
+**Measurement.** The census is deliberately a filesystem walk rather than `git ls-files` —
+`scripts/verify-pg-tests-ran.py:71-73` — "subprocess with captured stdio is denied under some
+agent sandboxes, and a guard that cannot run is not a guard" — so `git status` proves nothing
+about it and the working tree being clean proved nothing either. The instrument that does:
+import the checker's own `count_source_arms()` through `importlib` and point it at an extracted
+tree. Against `git archive HEAD apps crates platform modules foundation` it returns **97 arms
+across 16 test files in 3 crates**, per file IDENTICAL to the working tree — `apps/cloud-server`
+15 files, `crates/kasirmu-api` 2 (`pg_tests.rs` 21, `settings_tests.rs` 1), `platform/sync` 1
+(8) — while the stated baseline is 95.
+
+**Attribution.** The baseline was correct when it was set. Extracted at `d9d2f09e2` ("chore(tooling):
+update pg skip arm baseline to 95") the same walk returns exactly 95, with `pg_tests.rs` at 19.
+Per-commit extraction of that single file: `448d6e250` 19, `d32121f0c` 20, `0df08b108` 21, HEAD
+21. So the +2 is COMMITTED growth in ONE file — two bug-fix commits each adding one PG skip
+arm — not any lane's uncommitted edit, which is why it was correctly nobody's work to notice
+and incorrectly nobody's work to fix.
+
+**Fix.** `scripts/verify-pg-tests-ran.py:110` — `ARM_BASELINE = 95`, moved to 97 with the census
+history extended (`64 -> 66 -> 68 -> 84 -> 88 -> 95 -> 97`) and the +2 attributed by hash. The
+floor is deliberately NOT moved: `ARM_FLOOR = 65` stays, so the headroom grows to 32, because
+receiving arms is the direction this guard exists to tolerate and re-raising the floor would
+spend the headroom that absorbs a legitimate conversion. The floor-breach message's date is
+re-dated 2026-10-22 -> 2026-12-10 and the mutant-rung comment's arm count corrected. No
+counting logic was touched.
+
+**Verification, exit codes read from unpiped runs.** `python3.12
+scripts/verify-pg-tests-ran.py --self-test` exit 0 (was exit 1; the case that fails is
+`scripts/verify-pg-tests-ran.py:908` — `tree census still equals the stated baseline`).
+`python3.12 scripts/verify-selftest-sweep.py` exit 0 — "105 self-test(s) across 107 checker(s);
+2 declare none and were skipped" (was "104 passed, 1 FAILED"). The edit did not weaken the
+detector, which is the failure mode a baseline move invites: `python3.12
+scripts/sabotage-selftests.py --skip 66 --limit 1` reports `verify-pg-tests-ran.py  _arm_body
+KILLED  exit 0 -> 1` and the row's `PATH ALREADY RED` is gone. Full sweep rerun at the
+committed state: 119 checkers, 0 SURVIVED, 3 PATH ALREADY RED -> 2 (the two that remain are
+not this round's: `classify-finding-reachability.py` and `retire-legacy-commands.py`, which
+fails with `TypeError: Path.read_text() got an unexpected keyword argument 'newline'`).
+
+**Two misattributed write-through warnings, attribution checked both times.** The sweep's
+closing `STAGED WRITE-THROUGH` guard DETECTS tracked dirt and blames itself for it, so its
+verdict on its own hygiene is only as good as the attribution check that follows. Across this
+round's two runs it named, first, a concurrent lane's `TOPOLOGY-AUDIT-02` register entry for
+their commit `c154b3ee5` (committed 2026-12-10 20:45:20, DURING the first run), and second, a
+concurrent lane's in-flight INV-BOM-01 fix in `modules/inventory/src/handlers.rs` — +44/-22 of
+reasoned doc comments and a new guarded logic change, which a staged mutant is not: a mutant
+guts a function body. That lane's own comment cites `foundation/src/inventory.rs:130` —
+`"Restaurant items are prepared to order in the kitchen and consume stock"` — as the reason
+`Restaurant` and `Service` are not the same. The generalisation recorded here is the rule that
+matters: never repair the tree on the sweep's accusation, and never trust its table until the
+named dirt is attributed.
+
+**The plain-mode run is a separate, environmental story.** `python3.12
+scripts/verify-pg-tests-ran.py` without flags also exits 1 here — "RUN: 1402 passed; 2 failed;
+4 ignored" plus 4 silent skip events — because this host has no Postgres container; the arms
+are graded against `dev-ci.yml:205-220` — the `postgres:17-alpine` service with `OZ_TEST_PG_URL`
+— which is the environment that actually runs them. That half is unchanged by this fix and is
+recorded here so the next lane does not re-file it as a code defect.
+
+
 > last audited 09-12-26 by docs-auditor
