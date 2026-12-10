@@ -838,3 +838,33 @@ The 2xx is what the provider schedules against, so it stops retrying; and the de
 **Test counts:** pin `a_dedup_row_that_fails_to_write_is_never_answered_as_accepted` → 1 passed / 0 failed; full `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → **422 passed / 0 failed / 40 ignored** (the 40 are PG-gated and skip with no cluster), EXIT=0 read from the unpiped log (a run piped into `tail` reports tail's status); `cargo fmt -p kasirmu-cloud -- --check` → 0 diffs; `bash scripts/wtree-guard.sh check` → exit 0; `cargo build -p kasirmu-cloud --tests` → 0 warnings.
 
 **Remaining risks / follow-ups:** two mutations, both red for the right reason and both restored from a hash-verified copy (`/tmp/cc2_fixed_webhooks.rs`, sha256 `5b4d21126b6e6c5dc0ace45920adc3b5bc8a7a980625adbedde59316c5766e31`) — the original swallow reinstated in its home, and only the caller's `?` removed. The second is the load-bearing one: an error computed and then discarded by its caller is the same defect, so the test cannot be satisfied by an error that merely exists. Still open from the same census: `event_already_processed` failing open under a database fault; the side-effect/dedup-row atomicity above; and the two higher-severity sales-arm rows — CC2-3/CC2-6 (`crates/kasirmu-api/src/routes/sales.rs:345-357` resolves `tenant_id` for the idempotency slot then calls a tenant-agnostic `create_sale` whose `insert_sale_with_lines` hard-codes `'default'`) and CC2-4 (`crates/kasirmu-api/src/routes/sales.rs:434-437` updates a sale by id with no tenant predicate).
+## 2026-12-10 — The sabotage survey gutted a fixture builder and called the checker weak
+
+**Problem:** `scripts/sabotage-selftests.py` is the meta-gate that asks, per checker, "would your own
+`--self-test` notice if a detector's body were removed?" Its survey blanked only the FIRST candidate
+function — the code said so in a comment, then indexed `cands[0]`. Every checker in this repo opens
+with `fixture_root()`, a fixture builder, so 48 of the 50 SURVIVED rows had never gutted a detector
+while their prose claimed one had been gutted and gone unnoticed. The proof was direct: gutting
+`check-dead-controls.py`'s real detector `scan_text` makes its `--self-test` exit 1, yet its row read
+SURVIVED. So the gate was false, permanently red, and hiding real weakness — which is exactly the
+always-failing-control failure mode the project's legend warns about, arrived at through a sampling
+bug rather than an absent control.
+
+**Solution:** `mutate_each_candidate(cands, blank, run)` — a pure, injection-graded helper — blanks
+every top-level candidate in turn until one gutting fails the self-test, returns the killer's name,
+that run's exit code, and the count tried; `survey()` names the killing function on the row. A
+follow-on reports a genuine SURVIVED as the exit pair it measured rather than a `-1` that would read
+as "could not run". Both commits are one-line pathspec commits on `scripts/sabotage-selftests.py`.
+
+**Test counts:** `python3.12 scripts/sabotage-selftests.py --self-test` → EXIT=0, "SELF-TEST OK (140
+cases, one alliance self-test runs: verify-selftests-wired)". Post-fix full sweep → 118 checkers, 3
+SURVIVED / 112 killed / 1 RELOCATION-SENSITIVE / 0 NO MUTATABLE / 2 PATH ALREADY RED (pre-fix: 50
+SURVIVED). Commits `6fcd035ac` and `55f3e806f`.
+
+**Remaining risks / follow-ups:** the three genuine survivors — `scripts/check-testid.mjs` (20
+candidates, all exit 0 when gutted), `scripts/check-font-bundle.mjs`,
+`website/scripts/verify-deploy.mjs` — have fixture-based self-tests that genuinely notice nothing,
+and repairing them is its own round. A sweep run on a shared tree can report a false STAGED
+WRITE-THROUGH if another lane dirties a checker mid-sweep; re-run on a quiet tree before believing
+the table.
+
