@@ -50,7 +50,7 @@ vi.mock('@/features/sales/useBarcodeScanner', async () => {
 // One impl behind one name. This const used to be wired under BOTH `lookupByBarcode` and
 // `lookupByBarcodeScoped` in the factory below, so that assertions written against either name
 // saw the same calls -- which is how four cases in this file ended up unable to fail (T21 round
-// 41): the component calls the scoped door (PosScreen.tsx:290), the assertions named the other
+// 41): the component calls the scoped door (PosScreen.tsx:747), the assertions named the other
 // one, and the alias made that indistinguishable. The alias is gone; the assertions are repinned
 // to the scoped name and now also see the token argument it carries.
 const mockLookupByBarcode = vi.hoisted(() => vi.fn((_code: string) => Promise.resolve(null)));

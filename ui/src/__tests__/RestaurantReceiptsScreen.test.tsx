@@ -233,7 +233,7 @@ describe('RestaurantReceiptsScreen — toggles & tax', () => {
     //
     // The case above states the intent: "The preview mirrors the printed receipt, which
     // renders the major part verbatim (no thousands grouping)". The printer agrees with
-    // that — `format_money` (kasirmu-hal/src/drivers/receipt.rs:251) delegates to
+    // that — `format_money` (kasirmu-hal/src/drivers/receipt.rs:350) delegates to
     // `foundation::format_minor`, and the printer's own cases assert the ungrouped
     // string (`receipt_tests.rs`: IDR 4_450_000 -> "4450000" under every separator).
     //
@@ -258,7 +258,7 @@ describe('RestaurantReceiptsScreen — toggles & tax', () => {
 
   it('does NOT append fractional units for IDR, whatever Show Decimals says', async () => {
     // IDR is an exp-0 currency: the printer's `format_money`
-    // (kasirmu-hal/src/drivers/receipt.rs:251) uses the currency's canonical exponent, so
+    // (kasirmu-hal/src/drivers/receipt.rs:350) uses the currency's canonical exponent, so
     // the paper never prints a fraction for Rupiah. The preview used to append `,00`
     // here, claiming a precision the printer cannot produce — and `ReceiptConfig`
     // (:98-117) has no `showDecimals` field, so the toggle could not reach it either way.
@@ -700,7 +700,7 @@ describe('RestaurantReceiptsScreen — back nav & save', () => {
   // The cases above drive the BACK BUTTON. Escape is a DIFFERENT code path: the
   // button calls `handleRequestBack` directly, while Escape goes through a
   // `document`-level listener that competes with `PosScreen`'s own Escape cascade
-  // (`PosScreen.tsx:2001`). Measured 2026-10-18: this screen had ZERO Escape
+  // (`PosScreen.tsx:2087`). Measured 2026-10-18: this screen had ZERO Escape
   // coverage, so only a manual run asserted the race.
   it('opens the unsaved-changes dialog on Escape, not just on the back button', async () => {
     const user = userEvent.setup();

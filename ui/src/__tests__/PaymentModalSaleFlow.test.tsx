@@ -1228,7 +1228,7 @@ describe('PaymentModal — sale flow', () => {
         });
       }
       // `getPointsValue` resolves a PLAIN NUMBER of minor units (api/loyalty.ts:111);
-      // the modal BigInt()s it directly at PaymentModal.tsx:562. Returning an object
+      // the modal BigInt()s it directly at PaymentModal.tsx:748. Returning an object
       // here throws inside the .then and the discount silently stays 0n, which is
       // why the redemption never fired in the first version of this test.
       if (cmd === 'get_points_value' || cmd === 'get_points_value_scoped') {
@@ -1575,7 +1575,7 @@ describe('PaymentModal — shortfall resolution', () => {
           // The RETRY must spell the tender the same way the first submission does.
           // `bbc530642` lowercased the first path; the retry kept `method.toUpperCase()`,
           // and the backend normalises only `payment_splits` — the scalar
-          // `sales.payment_method` is written verbatim (sales_checkout.rs:549). So the
+          // `sales.payment_method` is written verbatim (sales_checkout.rs:794). So the
           // two paths disagreed on the same field for the same attempt: this sale pays
           // by CARD, so the retry used to send 'CARD' while the first send was 'card'.
           paymentMethod: 'card',

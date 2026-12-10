@@ -79,7 +79,7 @@ test('a shift cannot be closed while a customer tab is open', async ({ page }, t
   // is precisely the state the OLD guard read as "nothing outstanding".
   //
   // Cleared with the operator's own button rather than by seeding state, and `resetCart`
-  // does NOT touch `activeOpenBillId` (PosScreen.tsx:1819 passes it straight through), so
+  // does NOT touch `activeOpenBillId` (PosScreen.tsx:2393 passes it straight through), so
   // the tab survives the clear — which is the assertion below.
   await page.locator('.pos-cart-clear-btn').click();
   await expect(page.locator('[data-testid="cart-panel-line-item"]')).toHaveCount(0, {

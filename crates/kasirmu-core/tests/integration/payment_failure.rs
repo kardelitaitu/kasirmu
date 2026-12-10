@@ -20,7 +20,7 @@ use rusqlite::Connection;
 ///
 /// `fresh_db()` is migrations only — no `locations`, no `workspace_instances`.
 /// `complete_sale_deduction` resolves a primary location BEFORE it looks at stock at
-/// all (`location_resolver::resolve_primary_location`, sales_checkout.rs:86), so with
+/// all (`location_resolver::resolve_primary_location`, sales_checkout.rs:122), so with
 /// no binding every test in this file failed at that lookup instead of at the behaviour
 /// it is named for. Measured 2026-10-01: all 13 failed with
 ///

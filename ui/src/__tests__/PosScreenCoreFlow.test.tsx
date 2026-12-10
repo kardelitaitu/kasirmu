@@ -830,7 +830,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   //    so the `if (activeOpenBillId)` delete at PosScreen.tsx:1000 is never entered
   //    here.'
   //
-  // `handlePaymentComplete` (PosScreen.tsx:809) settles a paid tab with a delete whose
+  // `handlePaymentComplete` (PosScreen.tsx:960) settles a paid tab with a delete whose
   // refresh raced it:
   //
   //   deleteHeldCartScoped(token, activeOpenBillId).catch(() => { ...toast });
@@ -853,7 +853,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   //    waits on Print/Skip (:2070-2072). Dismissing the receipt is a required step.
   it('re-reads the open bills when a paid tab fails to delete', async () => {
     // Scan in store-pos (the barcode handler is `activeWorkspace !== 'restaurant-pos'`,
-    // PosScreen.tsx:611), then switch — the two-step the split case uses (:611-620).
+    // PosScreen.tsx:734), then switch — the two-step the split case uses (:734-743).
     wsState.activeWorkspace = 'store-pos';
     wsState.scopeTypeKey = 'restaurant-pos';
 

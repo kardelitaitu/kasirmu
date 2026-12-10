@@ -196,7 +196,7 @@ UI_FALLBACK_TERNARY_RE = re.compile(
 #     const start = sessionToken ? (id: string) => startScannerScoped(sessionToken, id) : startScanner
 # did not match at all, while `? () => stopScannerScoped(sessionToken) : stopScanner` did -- and the
 # leg under-reported its own population because of it: `start_scanner` and `lookup_by_barcode` sit in
-# exactly that shape at ui/src/features/sales/useBarcodeScanner.ts:63 and :83 and never appeared in
+# exactly that shape at ui/src/features/sales/useBarcodeScanner.ts:63 and :83 AS OF 7fc74552c^ (the no-session arms 7fc74552c retired; the scoped calls sit at :73 and :84) and never appeared in
 # the counts the T21 decision was going to be made from. Same shape as the round-24 near-miss, where
 # requiring `wrapper(` hid every bare `: listScanners`: a matcher written against the FIRST form it
 # saw reads as a clean census of a family it cannot see. `[^)]*` cannot cross the closing paren of

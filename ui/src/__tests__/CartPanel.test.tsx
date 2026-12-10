@@ -192,7 +192,7 @@ describe('CartPanel — order type vs the table field', () => {
   //
   // The handler (`CartPanel.tsx:768-776`) clears `activeOpenBillId`, the table and the
   // customer, and releases the lease — but NOT `appliedPromotions`. Promotions are not
-  // cosmetic: they ride to checkout as `promotionIds` (`PosScreen.tsx:2210`) and
+  // cosmetic: they ride to checkout as `promotionIds` (`PosScreen.tsx:2594`) and
   // pre-select in the promotions modal (`:2249`). So starting a new tab after a
   // discounted one carries that tab's discounts into the NEXT sale, and the operator
   // has no reason to look — the cart is empty and the banner is gone.
