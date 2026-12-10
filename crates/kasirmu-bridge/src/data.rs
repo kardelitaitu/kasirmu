@@ -193,7 +193,29 @@ async fn create_backup_direct(
 /// The backup is validated before the request is written. A candidate the boot path
 /// would refuse leaves NO request on disk, so a failed update cannot queue a restore
 /// that would refuse at the next boot and confuse the operator.
-#[allow(dead_code)] // wired by the updater lane; the boot consumer is the reader
+///
+/// # Why nothing calls it yet (UPDR-01)
+///
+/// This function has NO caller in the tree. It is reachable only from its own tests
+/// (`data_tests.rs`) and the shell's C8/S6 test (`apps/desktop-tauri/src/recovery_tests.rs`),
+/// which prove the two halves fit; the updater itself never queues.
+/// `ui/src/app/UpdateBanner.tsx:172` calls the ungated `create_backup` and stops there --
+/// it persists `updater.previous_version` / `updater.last_backup_path` (the latter into
+/// localStorage, so not even into the store the tablet writes) and installs, so the
+/// pre-update safety net is still exactly the decorative defect review 14.1 item 4 named.
+///
+/// The reason it stays unwired is a HAZARD, not an omission. The boot consumer swallows
+/// a pending request on the NEXT start whatever caused it: `consume_pending_restore` runs
+/// from the setup closure before `AppState::new` opens anything
+/// (`apps/desktop-tauri/src/lib.rs:179`, tablet `apps/mobile-tauri/src/lib.rs:238`) and
+/// promotes the backup with no idea whether the update it preceded succeeded. So wiring
+/// this unconditionally would restore the PRE-update backup on the first successful boot,
+/// discarding every write made since the update -- and on the tablet the window is
+/// unbounded, because `prepare_and_launch_update` returns to the caller and the APK is
+/// launched by hand later (`apps/mobile-tauri/src/commands/updater.rs:474-504`). The
+/// completion needs a success discriminator (record that the new build booted, and only
+/// then drop the request), which is tracked in `docs/records/findings/audit-open-findings.md`.
+#[allow(dead_code)] // no caller yet; the hazard that blocks wiring is recorded under UPDR-01
 pub async fn queue_pre_update_restore_candidate(
     db_path: &Path,
 ) -> Result<QueueRestoreCandidateResult, BridgeError> {
@@ -739,9 +761,20 @@ pub async fn import_data(
             if let Ok(user) = serde_json::from_value::<kasirmu_core::User>(val) {
                 let exists = existing_users.contains(&user.id);
                 if exists {
+                    // IMPORT-01: `is_active` is deliberately NOT updated.
+                    // Whether an account may log in is a LOCAL provisioning
+                    // decision — an operator deactivates a departing member —
+                    // while a package carries whatever flag the exporting
+                    // install happened to hold. Writing it here let a routine
+                    // import lock a live account out (package said inactive)
+                    // or revive one the operator had disabled. The CLI twin
+                    // has always left the column alone:
+                    // `kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`
+                    // (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1131`)
+                    // pins the same policy for this repo.
                     tx.execute(
-                        "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, is_active = ?4, updated_at = ?5 WHERE id = ?6",
-                        rusqlite::params![user.username, user.display_name, user.role_id, user.is_active, &now, user.id],
+                        "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, updated_at = ?4 WHERE id = ?5",
+                        rusqlite::params![user.username, user.display_name, user.role_id, &now, user.id],
                     )?;
                 } else {
                     // The package DOES carry `pin_hash` (the egress arm above
