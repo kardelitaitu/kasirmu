@@ -988,6 +988,60 @@ tooling re-visit, not new ground. The open owner-design items are unchanged: UPD
 PLG-LINETARGET-01, and the two residual reds this round deliberately did not touch.
 
 
+
+### Round 20 (executed 2026-12-10) — tooling: the sweep's two residual red checkers were the checkers' own defects, not another lane's
+
+**Charter.** The two `PATH ALREADY RED` rows the round-19 table left standing, both attributed to
+other lanes. Each bare run looked innocent, so the charter was: run each bare, then its
+`--self-test`, and separate a real defect from another lane's red.
+
+**Defect 1 — a 3.13-only stdlib kwarg on a 3.12 floor.**
+`python3.12 scripts/retire-legacy-commands.py --self-test` exited 1 with a hard traceback, not a
+case failure: `scripts/retire-legacy-commands.py:817` — `sys.exit(self_test() if
+`"--self-test" in sys.argv[1:] else main())` — down to `verify_on_disk`, where
+`scripts/retire-legacy-commands.py:194` read `mod.read_text(encoding="utf-8", newline=None)`
+and raised `TypeError: Path.read_text() got an unexpected keyword argument 'newline'`. The
+`newline` parameter of `Path.read_text()` is **Python 3.13+**; AGENTS.md §5 pins `python3.12` and
+the host is 3.12.16, so the self-test crashed for everyone on the floor the repo declares. The
+bare run exits 2 (usage: `--module` is required), which is how it hid for two rounds.
+
+**Defect 2 — a self-test that graded this checkout instead of a fixture.**
+`python3.12 scripts/classify-finding-reachability.py --self-test` exited 1 on `the desktop list
+is non-empty expected True, got False` and `the desktop registers the email commands expected
+True, got False`. The cases called the no-arg form of
+`scripts/classify-finding-reachability.py:173` — `def shell_registrations(root=None):` — which
+reads the real `apps/desktop-tauri/src/lib.rs` (`scripts/classify-finding-reachability.py:87`
+names it in `SHELL_HANDLERS`). A concurrent lane is mid-refactor of that file (the untracked
+`apps/desktop-tauri/src/{app_builder,app_setup,setup_cloud,setup_daemons,setup_lan,setup_local_api}.rs`
+siblings), so the registration moved and the expectation no longer held. The root parameter has
+existed since r166 so a fixture's shells answer a fixture finding —
+`scripts/classify-finding-reachability.py:184` — `base = REPO if root is None else
+os.path.abspath(root)` — and `report()` already passes it
+(`scripts/classify-finding-reachability.py:298` — `shells = shell_registrations(root)`); only
+the self-test's five cases ignored it.
+
+**Fixes.** `scripts/retire-legacy-commands.py:198` is now `back = mod.read_text(encoding="utf-8")`
+with the floor written above the call; the kwarg is the 3.12 default anyway (universal-newline
+translation IS `newline=None`), the change is behaviour-preserving, and a repo-wide
+`read_text(` census over `scripts .agents apps crates platform modules foundation` found no
+other `newline=` occurrence. The five shell cases now write their own two `lib.rs` fixtures and
+call `scripts/classify-finding-reachability.py:400` — `shells = shell_registrations(tmp)` — with
+the desktop fixture registering `save_report_schedule`, the tablet fixture not registering it,
+and `start_and_store` called outside the desktop list so the discriminator still binds.
+
+**Verification, all at the committed state.** Both self-tests exit 0 (13 cases and 11 cases + a
+4-case shell ladder). Neither repair weakened its detector: `--skip 38 --limit 1` reports
+`classify-finding-reachability.py  graded_ui_src  KILLED  exit 0 -> 1` and `--skip 117 --limit
+1` reports `retire-legacy-commands.py  load_leg  KILLED  exit 0 -> 1`, both 0 SURVIVED. Full
+sweep (job `bash-d8b55333ee394509`, /tmp/kasirmu-sweep-r20.log): 119 checker(s), 0 SURVIVED, 118
+killed, 1 RELOCATION-SENSITIVE (`verify-migration-column-types.py`), 0 NO MUTATABLE, **0 PATH
+ALREADY RED** — the first clean table in this sweep's history. Meta gates:
+`verify-selftest-sweep.py`, `verify-selftests-wired.py` and `check-gate-runners.py` all exit 0.
+
+**Coverage ledger.** Areas 1-10 all harvested; this round is a tooling re-visit that closes the
+two rows the round-19 ledger left open, so the sweep now has **no** red row and no unhunted
+area. The open owner-design items are unchanged: UPDR-01's wiring, PLG-LINETARGET-01.
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
