@@ -935,6 +935,59 @@ Verification, every exit code read from an unpiped run. `python3.12 scripts/veri
 No parity work was owed and none was invented: `docs/operations/ci-pipeline.md` enumerates jobs, not steps (grep for `Mojibake scan`, `Doc uniqueness` and `Unguarded ambient IPC call sites`, all long-standing static-gates steps, returns nothing), and `docs/operations/agent-gates.md` names no per-step label at all, the same parity position `data-testid-compliance` and `font-claims` occupy. The known limitation stands unchanged from round 17 and is recorded in the checker's header: a compare routed through a helper call is invisible to a line-local census, which is why the answer to a finding is the shared module rather than a smarter regex.
 
 **Registers.** Findings register: a dated UPDATE paragraph on the TOOLING-SYMLINKGUARD-01 entry (+55). Journal: "A gate that only ran locally was advisory for a reason that no longer applied" (+17), with the part-9 index row refreshed to 1351 lines / 169 KB. The sweep's own row is this one; the closing verification set is the five meta gates plus the two gates above.
+
+
+### Round 19 (executed 2026-12-10) — tooling: the PG skip-arm census baseline was stale at HEAD, so every lane read a green tree as red
+
+**Charter.** Re-run the full sabotage sweep to confirm the CI-wired entry-point guard still
+kills its mutant in its new CI shape, then fix the one remaining red meta-gate.
+
+**The sweep.** `check-entry-point-guard.mjs  maskCode  KILLED  exit 0 -> 1` — the guard that
+round 18 wired into `dev-ci.yml#static-gates` still measured its own coverage in the new CI
+shape, so promotion did not cost it anything. The sweep's closing `STAGED WRITE-THROUGH`
+warning was PROVEN A MISATTRIBUTION, not accepted as fact: the tracked dirt it named was a
+concurrent lane's `TOPOLOGY-AUDIT-02` register entry for their commit `c154b3ee5` (committed
+2026-12-10 20:45:20, DURING the run), and a staged mutant cannot author register prose citing
+its own hash. The lesson generalises: the sweep's final guard DETECTS dirt and blames itself
+for it, so its verdict on its own hygiene is only as good as the attribution check that
+follows it.
+
+**The defect (PG-BASELINE-01, CLOSED in `ad9dff051`).** `scripts/verify-pg-tests-ran.py`'s
+`ARM_BASELINE = 95` was accurate at `d9d2f09e2` and stale at HEAD: the census returns **97**
+arms at HEAD, identical per file to the working tree, with the +2 in one file
+(`crates/kasirmu-api/src/pg_tests.rs` 19 -> 21, one arm each from `d32121f0c` and
+`0df08b108`). One stale constant produced three false reds — `--self-test` exit 1,
+`verify-selftest-sweep.py` exit 1 ("104 passed, 1 FAILED"), and the sweep's `PATH ALREADY
+RED` — on a tree nobody had touched. Measured by importing the checker's own
+`count_source_arms()` through `importlib` and pointing it at `git archive` extractions, which
+is the only instrument that separates committed growth from a lane's in-flight edit.
+
+**Fix and its one refusal.** `ARM_BASELINE` 95 -> 97 with the census history extended
+(`64 -> 66 -> 68 -> 84 -> 88 -> 95 -> 97`) and the +2 attributed by hash; the floor is
+deliberately left at 65, headroom 30 -> 32, because receiving arms is the direction the guard
+exists to tolerate and re-raising the floor spends the headroom that absorbs a legitimate
+conversion. No counting logic was touched.
+
+**The second misattribution.** The rerun's closing `STAGED WRITE-THROUGH` warning named
+`modules/inventory/src/handlers.rs` (+44/-22) — inspected, it is a concurrent lane's in-flight
+INV-BOM-01 fix of reasoned doc comments and a new guarded logic change whose own comment
+cites `foundation/src/inventory.rs:130` — `"Restaurant items are prepared to order in the kitchen`
+`and consume stock"` — for why `Restaurant` and `Service` are not the same. A staged mutant guts
+a function body, so that dirt is theirs and the accusation is the sweep's reflex: DETECT dirt,
+blame itself. Never repair the tree on that accusation alone.
+
+**Verification, all at the committed state.** `verify-pg-tests-ran.py --self-test` exit 0 (its
+`tree census still equals the stated baseline` case at `:908` included);
+`verify-selftest-sweep.py` exit 0 — "105 self-test(s) across 107 checker(s); 2 declare none
+and were skipped"; `sabotage-selftests.py --skip 66 --limit 1` -> `verify-pg-tests-ran.py
+_arm_body  KILLED  exit 0 -> 1`, which is the proof the baseline move did not weaken the
+detector; full sweep rerun -> 119 checkers, 0 SURVIVED, 2 PATH ALREADY RED (both other lanes').
+
+**Coverage ledger.** Areas 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 all harvested; this round is a
+tooling re-visit, not new ground. The open owner-design items are unchanged: UPDR-01's wiring,
+PLG-LINETARGET-01, and the two residual reds this round deliberately did not touch.
+
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
