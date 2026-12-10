@@ -1,6 +1,6 @@
 ---
 name: bug-hunt
-description: Bug-hunting rounds for kasir.mu — the 10-phase round model (preflight, charter, harvest, triage, Red, Green, verify, prove the detector, record, close), the evidence bar (a failing test, log line, or audit entry — never a hunch), the hunter inventory under scripts/, the three ledgers (audit-open-findings.md, JOURNAL-part-N.md, agentmemory on localhost:3111), and the shared-tree commit protocol. Use when hunting for bugs, triaging suspects, reproducing a defect, or starting a numbered bug-hunt round (the PG/KDS/admin/oz-core lineage). Normative text lives in docs/plans/_active/todo-bug-hunting-procedure.md.
+description: Bug-hunting rounds for kasir.mu — the 10-phase round model (preflight, charter, harvest, triage, Red, Green, verify, prove the detector, record, close), the evidence bar (a failing test, log line, or audit entry — never a hunch), the hunter inventory under scripts/, the three ledgers (audit-open-findings.md, JOURNAL-part-N.md, agentmemory on localhost:3111), and the shared-tree commit protocol. Use when hunting for bugs, triaging suspects, reproducing a defect, or starting a numbered bug-hunt round (the PG/KDS/admin/bridge lineage). Normative text lives in docs/plans/_active/todo-bug-hunting-procedure.md.
 ---
 
 <!-- Authored 2026-12-09 by lead. The procedure codifies hunt rounds that already exist
@@ -19,7 +19,7 @@ is the working form an agent loads mid-round.
 ## When to use
 
 - A numbered sweep of one surface (continue the area's own round numbering: PG / KDS /
-  admin / oz-core / …).
+  admin / bridge / …).
 - Triage of a suspect list — anything with a report, a log line, or a scan hit.
 - Reproducing a defect before fixing it.
 
@@ -31,7 +31,7 @@ mechanical renames.
 | # | Rule | Why |
 |---|------|-----|
 | 1 | **Red before Green, always.** | A Green without a Red is a guess that happened to be green. |
-| 2 | **Evidence or it is not a finding.** | A failing test, a log line, or an audit entry — never "this looks wrong". |
+| 2 | **Evidence or it is not a finding.** | A failing test, a log line, or an audit entry — never "this looks wrong". A delegation's REPORT is not evidence either: the file at the named line is. A report that cites files which do not exist reads exactly like a scan that ran. |
 | 3 | **Dedupe against the register first.** | Re-finding an open finding is a process failure; re-adding a closed one is a false close. |
 | 4 | **Non-repro is killed, with a reason.** | A dead suspect in the queue consumes the round. |
 | 5 | **Smallest valuable slice.** | One behavior per Red/Green cycle; big surfaces are many cycles. |
@@ -47,7 +47,7 @@ mechanical renames.
 |---|-------|---------------|
 | 0 | Preflight | `codebase-memory` `list_projects` + `index_status` answered (quote the index generation beside every number you report); `agentmemory` reachable on localhost:3111; register tail + latest journal part read |
 | 1 | Charter | one sentence — "When X, the system must Y" — plus target surface, severity bar, timebox |
-| 2 | Harvest | suspect list, cheapest sources first |
+| 2 | Harvest | suspect list, cheapest sources first — every row carries a `file:line` the hunter has READ themselves, never one a report merely named |
 | 3 | Triage + dedupe | queue rows: ID · suspect · layer · evidence · P-level |
 | 4 | Red | failing test in the layer's convention, failing for the RIGHT reason |
 | 5 | Green | smallest fix that passes, layer conventions kept |
@@ -69,6 +69,16 @@ Severity: **P0** money / data loss / security · **P1** user-visible wrong behav
 4. The `codebase-memory` graph — fan-in hot paths, unexercised branches.
 5. The hunter scripts below.
 6. Per-crate `cargo clippy` — slowest, so last.
+
+> **A delegated harvest is read before it is queued.** A subagent's candidate enters the
+> queue only after the hunter opens the cited `file:line` and finds the described code.
+> Measured 2026-12-11: an area-2 harvest reported twelve candidates with confident
+> `file:line` cites and API-surface names that do not exist anywhere in this checkout
+> (`routes/sales.rs:686-701` in a 486-line file; `unsupported_month`, `FeatureGate`,
+> `download_sift_stream` with zero repo-wide hits). One candidate of the twelve was real.
+> The report read as a census; it was a reconstruction. Its cost was a round of chasing
+> fiction, and had it been trusted the cost would have been a "fix" to code that has no
+> lines.
 
 ## Layer conventions for the Red test
 
