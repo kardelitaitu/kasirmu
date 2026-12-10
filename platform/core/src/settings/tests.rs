@@ -2,7 +2,7 @@ use super::test_helpers::fresh;
 use super::*;
 use rusqlite::{Connection, params};
 
-// â”€â”€ Raw get / set / remove â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Raw get / set / remove ───────────────────────────────────
 
 #[test]
 fn get_returns_none_for_missing_key() {
@@ -42,7 +42,7 @@ fn remove_missing_key_returns_false() {
     assert!(!Settings::remove(&conn, "nope").unwrap());
 }
 
-// â”€â”€ Batch â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Batch ────────────────────────────────────────────────────
 
 #[test]
 fn set_batch_inserts_multiple() {
@@ -80,7 +80,7 @@ fn set_batch_overwrites_existing_keys() {
     assert_eq!(Settings::get(&conn, "k").unwrap(), Some("new".into()));
 }
 
-// â”€â”€ Typed store config â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Typed store config ───────────────────────────────────────
 
 #[test]
 fn store_name_default_is_none() {
@@ -161,7 +161,7 @@ fn get_default_currency_default_none() {
     assert_eq!(Settings::get_default_currency(&conn).unwrap(), None);
 }
 
-// â”€â”€ Global Currency settings tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Global Currency settings tests ──────────────────────────
 
 #[test]
 fn currency_format_default_is_symbol() {
@@ -272,7 +272,7 @@ fn set_default_currency_cleans_up_old_key() {
     );
 }
 
-// â”€â”€ Receipt settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Receipt settings ─────────────────────────────────────────
 
 #[test]
 fn receipt_show_currency_default_false() {
@@ -377,7 +377,7 @@ fn set_receipt_show_table_number_false() {
     assert!(!Settings::get_receipt_show_table_number(&conn).unwrap());
 }
 
-// â”€â”€ Sync settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€-
+// ── Sync settings ───────────────────────────────────────────-
 
 #[test]
 fn sync_server_url_default_none() {
@@ -471,7 +471,7 @@ fn set_empty_value() {
     assert_eq!(Settings::get(&conn, "empty.key").unwrap(), Some("".into()));
 }
 
-// â”€â”€ Exchange Rate Auto-Sync â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Exchange Rate Auto-Sync ─────────────────────────────────
 
 #[test]
 fn rate_sync_enabled_default_false() {
@@ -538,7 +538,7 @@ fn overwrite_with_same_value() {
     assert_eq!(Settings::get(&conn, "k").unwrap(), Some("same".into()));
 }
 
-// â”€â”€ Bug: get_redis_cache_ttl silent parse failure â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Bug: get_redis_cache_ttl silent parse failure ───────────
 
 #[test]
 fn get_redis_cache_ttl_returns_error_on_invalid_value() {
@@ -565,7 +565,7 @@ fn get_redis_cache_ttl_valid_value() {
     assert_eq!(Settings::get_redis_cache_ttl(&conn).unwrap(), 600);
 }
 
-// â”€â”€ Delta ledger tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Delta ledger tests ──────────────────────────────────────
 
 /// Helper that creates the `setting_updated` table needed by delta tests.
 fn fresh_with_delta() -> Connection {
@@ -599,7 +599,7 @@ fn write_delta_creates_row_with_version_one() {
 #[test]
 fn write_delta_increments_version_per_key_terminal() {
     let conn = fresh_with_delta();
-    // Write twice to same (key, terminal) â€” versions 1, 2.
+    // Write twice to same (key, terminal) — versions 1, 2.
     Settings::write_delta(&conn, "receipt.footer", "v1", "term-a").unwrap();
     Settings::write_delta(&conn, "receipt.footer", "v2", "term-a").unwrap();
     assert_eq!(
@@ -627,7 +627,7 @@ fn write_delta_different_keys_track_separate_versions() {
 #[test]
 fn write_delta_different_terminals_track_separate_versions() {
     let conn = fresh_with_delta();
-    // Same key, different terminals â€” independent version counters.
+    // Same key, different terminals — independent version counters.
     Settings::write_delta(&conn, "receipt.footer", "v-a", "term-a").unwrap();
     Settings::write_delta(&conn, "receipt.footer", "v-b", "term-b").unwrap();
     Settings::write_delta(&conn, "receipt.footer", "v-a2", "term-a").unwrap();
@@ -716,30 +716,30 @@ fn set_tracked_is_idempotent_same_value_same_version() {
     );
 }
 
-// â”€â”€ Delta ledger resilience & edge cases â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Delta ledger resilience & edge cases ───────────────────
 
 /// Verify that `set_tracked` still persists the setting value even when
 /// the `setting_updated` table does not exist (delta write fails).
-/// The ADR specifies delta loss is non-fatal â€” the settings table write
+/// The ADR specifies delta loss is non-fatal — the settings table write
 /// must succeed regardless.
 #[test]
 fn set_tracked_survives_missing_delta_table() {
     // Fresh DB WITHOUT the `setting_updated` table.
     let conn = fresh();
     let result = Settings::set_tracked(&conn, "receipt.footer", "NoDelta!", "term-a");
-    // Should succeed â€” delta failure is caught and logged, not propagated.
+    // Should succeed — delta failure is caught and logged, not propagated.
     assert!(result.is_ok());
     // The setting value must still be persisted.
     assert_eq!(
         Settings::get(&conn, "receipt.footer").unwrap(),
         Some("NoDelta!".into())
     );
-    // The delta write must have failed â€” version lookup will fail
+    // The delta write must have failed — version lookup will fail
     // because the `setting_updated` table does not exist.
     assert!(Settings::get_version(&conn, "receipt.footer", "term-a").is_err());
 }
 
-/// Empty terminal_id is valid â€” `set_tracked` should not panic or error.
+/// Empty terminal_id is valid — `set_tracked` should not panic or error.
 #[test]
 fn set_tracked_empty_terminal_id() {
     let conn = fresh_with_delta();
@@ -754,7 +754,7 @@ fn set_tracked_empty_terminal_id() {
     );
 }
 
-/// `set_batch_tracked` with an empty slice is a no-op â€” no panic, no error.
+/// `set_batch_tracked` with an empty slice is a no-op — no panic, no error.
 #[test]
 fn set_batch_tracked_empty_batch() {
     let conn = fresh_with_delta();
@@ -769,9 +769,9 @@ fn set_batch_tracked_empty_batch() {
 fn write_delta_special_characters() {
     let conn = fresh_with_delta();
     let key = "store.name";
-    let value = "Caf\u{00e9} \"OZ\" â€” 100% natural";
+    let value = "Caf\u{00e9} \"OZ\" — 100% natural";
     Settings::write_delta(&conn, key, value, "term-\u{2603}").unwrap();
-    // The version should be 1 â€” special chars don't affect SQL execution.
+    // The version should be 1 — special chars don't affect SQL execution.
     assert_eq!(
         Settings::get_version(&conn, key, "term-\u{2603}").unwrap(),
         Some(1)
@@ -786,7 +786,7 @@ fn write_delta_works_inside_outer_transaction() {
     let conn = fresh_with_delta();
     // Start an outer transaction.
     let outer_tx = conn.unchecked_transaction().unwrap();
-    // Call `write_delta()` â€” it internally creates another
+    // Call `write_delta()` — it internally creates another
     // `unchecked_transaction()` which becomes a SAVEPOINT.
     Settings::write_delta(&conn, "store.name", "nested-val", "term-nest").unwrap();
     // Commit the outer transaction.
@@ -799,7 +799,7 @@ fn write_delta_works_inside_outer_transaction() {
 }
 
 /// Prove that a `write_delta()` inside an outer transaction that gets
-/// rolled back also rolls back the delta â€” confirming the SAVEPOINT
+/// rolled back also rolls back the delta — confirming the SAVEPOINT
 /// is nested within the outer transaction.
 #[test]
 fn write_delta_rolls_back_with_outer_transaction() {
@@ -808,7 +808,7 @@ fn write_delta_rolls_back_with_outer_transaction() {
     {
         let _outer_tx = conn.unchecked_transaction().unwrap();
         Settings::write_delta(&conn, "receipt.footer", "rollback-me", "term-rb").unwrap();
-        // _outer_tx dropped â†’ ROLLBACK
+        // _outer_tx dropped → ROLLBACK
     }
     // Delta must NOT be visible after rollback.
     assert_eq!(
@@ -850,7 +850,7 @@ fn set_tracked_monotonic_version_sequence() {
     }
 }
 
-// â”€â”€ Transaction atomicity proof & concurrency safety â”€â”€â”€â”€â”€â”€
+// ── Transaction atomicity proof & concurrency safety ──────
 
 /// Prove that `conn.execute()` inside an `unchecked_transaction()`
 /// is truly transactional: if the transaction is dropped (rolled back),
@@ -862,7 +862,7 @@ fn conn_execute_is_part_of_active_transaction() {
     {
         let _tx = conn.unchecked_transaction().unwrap();
         Settings::set(&conn, "tx.key", "should-rollback").unwrap();
-        // _tx dropped here â†’ ROLLBACK
+        // _tx dropped here → ROLLBACK
     }
     // Value must NOT be visible after rollback.
     assert_eq!(Settings::get(&conn, "tx.key").unwrap(), None);
@@ -964,7 +964,7 @@ fn set_tracked_concurrent_threads_independent_keys() {
 /// settings and the succeeding deltas. Partial failure = non-fatal.
 #[test]
 fn set_batch_tracked_partial_delta_failure() {
-    // DB without `setting_updated` â€” all delta writes will fail.
+    // DB without `setting_updated` — all delta writes will fail.
     let conn = fresh();
     let rows: Vec<(String, String)> = vec![
         ("key.1".into(), "val1".into()),
@@ -980,7 +980,7 @@ fn set_batch_tracked_partial_delta_failure() {
 }
 
 /// Verify that `set_tracked`'s error does NOT roll back the `set()`.
-/// The ADR specifies delta loss is non-fatal â€” the setting persists
+/// The ADR specifies delta loss is non-fatal — the setting persists
 /// even if the delta write failed. This is the production behavior.
 ///
 /// (Already proven by `set_tracked_survives_missing_delta_table`;
@@ -988,7 +988,7 @@ fn set_batch_tracked_partial_delta_failure() {
 #[test]
 fn set_tracked_delta_failure_does_not_rollback_set() {
     let conn = fresh();
-    // 5 keys, all without delta table â€” all delta writes fail.
+    // 5 keys, all without delta table — all delta writes fail.
     for i in 0..5 {
         let key = format!("fail.{i}");
         let val = format!("val{i}");
@@ -998,7 +998,7 @@ fn set_tracked_delta_failure_does_not_rollback_set() {
     assert_eq!(Settings::load_all(&conn).unwrap().len(), 5);
 }
 
-/// Prove that `get_version` is case-sensitive â€” SQLite uses BINARY
+/// Prove that `get_version` is case-sensitive — SQLite uses BINARY
 /// collation by default. 'Key' and 'key' are different keys.
 #[test]
 fn get_version_case_sensitive_keys() {
@@ -1032,7 +1032,7 @@ fn write_delta_with_large_version_count() {
     }
     tx.commit().unwrap();
 
-    // Now call write_delta â€” it should compute version 101.
+    // Now call write_delta — it should compute version 101.
     Settings::write_delta(&conn, "key.v", "latest", "term-bulk").unwrap();
     assert_eq!(
         Settings::get_version(&conn, "key.v", "term-bulk").unwrap(),
@@ -1148,7 +1148,7 @@ fn write_delta_near_version_overflow() {
         params![i64::MAX],
     )
     .unwrap();
-    // `write_delta` should still succeed â€” the version computation
+    // `write_delta` should still succeed — the version computation
     // wraps around, but the method should not panic.
     let result = Settings::write_delta(&conn, "overflow.key", "post-max", "term-of");
     assert!(result.is_ok(), "write_delta should not panic near i64::MAX");
@@ -1219,10 +1219,10 @@ fn keys_constants_are_non_empty() {
     assert!(!keys::LAN_SERVER_PSK.is_empty());
 }
 
-// â”€â”€ ADR #22 resilience & correctness tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── ADR #22 resilience & correctness tests ───────────────────
 
 /// SQL-injection-like strings in keys/values should be handled
-/// safely by parameterized queries â€” no syntax errors, no data leaks.
+/// safely by parameterized queries — no syntax errors, no data leaks.
 #[test]
 fn write_delta_sql_injection_resilience() {
     let conn = fresh_with_delta();
@@ -1258,7 +1258,7 @@ fn set_tracked_sql_injection_resilience() {
     );
 }
 
-/// Empty string key is valid in SQLite â€” `write_delta` should
+/// Empty string key is valid in SQLite — `write_delta` should
 /// handle it without panicking.
 #[test]
 fn write_delta_empty_string_key() {
@@ -1270,7 +1270,7 @@ fn write_delta_empty_string_key() {
     );
 }
 
-/// Empty string terminal_id should work â€” it's a valid default.
+/// Empty string terminal_id should work — it's a valid default.
 #[test]
 fn write_delta_empty_terminal_id() {
     let conn = fresh_with_delta();
@@ -1303,13 +1303,13 @@ fn write_delta_created_at_is_populated() {
 ///
 /// Instead, verify that a successful write_delta followed by another
 /// write on the same key correctly increments (proving the savepoint
-/// lifecycle is clean â€” no stale savepoints).
+/// lifecycle is clean — no stale savepoints).
 #[test]
 fn write_delta_savepoint_cleanup_allows_reuse() {
     let conn = fresh_with_delta();
-    // First write â€” savepoint created, released.
+    // First write — savepoint created, released.
     Settings::write_delta(&conn, "sp.k", "v1", "term-sp").unwrap();
-    // Second write â€” new savepoint, must not collide with stale state.
+    // Second write — new savepoint, must not collide with stale state.
     Settings::write_delta(&conn, "sp.k", "v2", "term-sp").unwrap();
     assert_eq!(
         Settings::get_version(&conn, "sp.k", "term-sp").unwrap(),
@@ -1318,7 +1318,7 @@ fn write_delta_savepoint_cleanup_allows_reuse() {
 }
 
 /// Single-quote (apostrophe) in key names is a common real-world
-/// edge case â€” e.g. store names like "Joe's Caf\u{00e9}".
+/// edge case — e.g. store names like "Joe's Caf\u{00e9}".
 #[test]
 fn write_delta_single_quote_in_key() {
     let conn = fresh_with_delta();
@@ -1330,7 +1330,7 @@ fn write_delta_single_quote_in_key() {
     );
 }
 
-// â”€â”€ ADR #22 error-path bug hunting â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── ADR #22 error-path bug hunting ──────────────────────────
 
 /// `write_delta` should not panic when the `setting_updated` table
 /// does not exist. The ROLLBACK path must execute cleanly.
@@ -1338,14 +1338,14 @@ fn write_delta_single_quote_in_key() {
 /// and works correctly.
 #[test]
 fn write_delta_rolls_back_cleanly_on_missing_table() {
-    // DB without `setting_updated` â€” SELECT will fail.
+    // DB without `setting_updated` — SELECT will fail.
     let conn = fresh();
     let result = Settings::write_delta(&conn, "k", "v", "term-rb");
     // write_delta should return an error, not panic.
     assert!(result.is_err(), "write_delta should error on missing table");
     // The settings table should be unaffected (no partial writes).
     assert!(Settings::load_all(&conn).is_ok());
-    // Connection must still be usable after the savepoint rollback â€”
+    // Connection must still be usable after the savepoint rollback —
     // a subsequent write to the settings table should succeed.
     Settings::set(&conn, "recovery.key", "recovered").unwrap();
     assert_eq!(
@@ -1359,7 +1359,7 @@ fn write_delta_rolls_back_cleanly_on_missing_table() {
 /// This proves the batch-level error resilience.
 #[test]
 fn set_batch_tracked_survives_all_delta_failures() {
-    // DB without `setting_updated` â€” all delta writes will fail.
+    // DB without `setting_updated` — all delta writes will fail.
     let conn = fresh();
     let rows: Vec<(String, String)> = vec![
         ("batch.a".into(), "va".into()),
@@ -1367,7 +1367,7 @@ fn set_batch_tracked_survives_all_delta_failures() {
         ("batch.c".into(), "vc".into()),
     ];
     let result = Settings::set_batch_tracked(&conn, &rows, "term-batch");
-    // Should succeed â€” delta failures are non-fatal.
+    // Should succeed — delta failures are non-fatal.
     assert!(
         result.is_ok(),
         "set_batch_tracked should succeed despite delta failures"
@@ -1376,19 +1376,19 @@ fn set_batch_tracked_survives_all_delta_failures() {
     assert_eq!(Settings::get(&conn, "batch.a").unwrap(), Some("va".into()));
     assert_eq!(Settings::get(&conn, "batch.b").unwrap(), Some("vb".into()));
     assert_eq!(Settings::get(&conn, "batch.c").unwrap(), Some("vc".into()));
-    // No deltas should have been written â€” the delta table doesn't exist.
+    // No deltas should have been written — the delta table doesn't exist.
     assert!(Settings::get_version(&conn, "batch.a", "term-batch").is_err());
     assert!(Settings::get_version(&conn, "batch.b", "term-batch").is_err());
     assert!(Settings::get_version(&conn, "batch.c", "term-batch").is_err());
 }
 
 /// `set_tracked` should return an error (not panic) when the
-/// `settings` table itself is missing â€” the outer transaction
+/// `settings` table itself is missing — the outer transaction
 /// must roll back cleanly.
 #[test]
 fn set_tracked_errors_when_settings_table_missing() {
     let conn = Connection::open_in_memory().unwrap();
-    // No tables at all â€” `set()` will fail.
+    // No tables at all — `set()` will fail.
     let result = Settings::set_tracked(&conn, "k", "v", "term");
     assert!(
         result.is_err(),
@@ -1396,7 +1396,7 @@ fn set_tracked_errors_when_settings_table_missing() {
     );
 }
 
-// â”€â”€ ADR #22 completeness: timestamps, batch edges, stress â”€â”€â”€â”€â”€
+// ── ADR #22 completeness: timestamps, batch edges, stress ─────
 
 /// The `settings` table has an `updated_at` column with a DEFAULT
 /// that should be populated automatically on INSERT.
@@ -1442,7 +1442,7 @@ fn settings_updated_at_changes_on_overwrite() {
 }
 
 /// `set_batch_tracked` with an empty terminal_id should work
-/// â€” empty string is a valid terminal identifier.
+/// — empty string is a valid terminal identifier.
 #[test]
 fn set_batch_tracked_empty_terminal_id() {
     let conn = fresh_with_delta();
@@ -1482,7 +1482,7 @@ fn set_batch_does_not_affect_delta_table() {
         Settings::get_version(&conn, "ind.k", "term-ind").unwrap(),
         Some(1)
     );
-    // Now use set_batch on the same key â€” no delta should be written.
+    // Now use set_batch on the same key — no delta should be written.
     let rows: Vec<(String, String)> = vec![("ind.k".into(), "v1".into())];
     Settings::set_batch(&conn, &rows).unwrap();
     // Setting value should be updated.
@@ -1505,7 +1505,7 @@ fn remove_preserves_delta_history() {
     assert!(Settings::remove(&conn, "rm.k").unwrap());
     // Setting should be gone.
     assert_eq!(Settings::get(&conn, "rm.k").unwrap(), None);
-    // But delta history must survive â€” 2 versions still exist.
+    // But delta history must survive — 2 versions still exist.
     assert_eq!(
         Settings::get_version(&conn, "rm.k", "term-rm").unwrap(),
         Some(2)
