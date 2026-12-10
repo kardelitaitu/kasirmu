@@ -4,7 +4,7 @@
 //! the route and the scaffold shell stay here, the feature keeps its own component.
 //!
 //! ROUND 159 mounted this. The backend has been live and unreachable: the desktop shell
-//! AUTO-STARTS the loopback server at boot (apps/desktop-tauri/src/lib.rs:1296-1349, behind
+//! AUTO-STARTS the loopback server at boot (apps/desktop-tauri/src/lib.rs:1296-1349 AS OF 749a9fa19, behind
 //! the `local_api.enabled` setting) and registers six management commands
 //! (lib.rs:1405-1410) -- and no screen could reach any of them. The 15-key settings
 //! rebuild dropped the section, as it had dropped `appearance` and `email-reports` before

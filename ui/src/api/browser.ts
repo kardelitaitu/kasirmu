@@ -77,7 +77,7 @@ export const openProductImagesScoped = async (
  * Open a Google Images search for a product on the TABLET shell.
  *
  * The tablet registers open_product_images and NOT the scoped twin (measured
- * 2026-10-25: apps/mobile-tauri/src/lib.rs:1204 registers the unscoped command;
+ * 2026-10-25: apps/mobile-tauri/src/lib.rs:1204 AS OF 749a9fa19 registers the unscoped command;
  * the scoped twin has ZERO registrations there). The tablet command is a
  * global-db read because the tablet AppState cannot build a BridgeCtx yet, and
  * its own module doc names the desktop command as the other half.
