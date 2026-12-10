@@ -23,7 +23,7 @@
  * Never prints file CONTENTS — only line numbers and reasons (these files
  * hold secrets by design).
  */
-import { readFileSync, existsSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -135,4 +135,7 @@ function cli() {
 
 export { validateText, validateFile };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) cli();
+// realpath on both sides: import.meta.url resolves a symlinked invocation to the real
+// path while process.argv[1] keeps the name the caller typed, so the raw compare made
+// this file answer "valid" without reading anything when invoked through a symlink.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) cli();

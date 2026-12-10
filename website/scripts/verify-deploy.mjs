@@ -356,6 +356,28 @@ async function runMain({ toml, extra = [], fetchStatus }) {
 }
 
 const CASES = [
+  // The invocation guard: it compared process.argv[1] with import.meta.url as raw
+  // strings, and import.meta.url resolves a symlinked invocation to the REAL path
+  // (/tmp -> /private/tmp on macOS), so `node /tmp/stage/verify-deploy.mjs --self-test`
+  // exited 0 having run NOTHING and the sabotage survey scored every mutant clean.
+  {
+    name: 'a symlinked invocation runs the checker instead of exiting 0 silently',
+    run: async () => {
+      if (process.env.KASIRMU_SYMLINK_CASE_CHILD) return;
+      const os = await import('node:os');
+      const { spawnSync } = await import('node:child_process');
+      const stage = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'verify-deploy-guard-'));
+      const link = path.join(stage, 'verify-deploy.mjs');
+      fs.symlinkSync(fileURLToPath(import.meta.url), link);
+      const spawned = spawnSync(process.execPath, [link, '--self-test'], {
+        encoding: 'utf8', env: { ...process.env, KASIRMU_SYMLINK_CASE_CHILD: '1' },
+      });
+      fs.rmSync(stage, { recursive: true, force: true });
+      const out = spawned.stdout || '';
+      assert(spawned.status === 0, `child exit ${spawned.status}`);
+      assert(out.includes('case(s) passed'), `child produced ${out.length} byte(s) of self-test output -- the guard must resolve the symlink, not compare the string the caller typed`);
+    },
+  },
   // ── route parsing ──────────────────────────────────────────────────
   {
     name: 'parses the four declared routes, in order, from the real config shape',
@@ -714,7 +736,10 @@ async function selfTest() {
   console.log(`verify-deploy --self-test: ${CASES.length} case(s) passed`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// realpath on BOTH sides: import.meta.url resolves a symlinked invocation to the real
+// path while process.argv[1] keeps the name the caller typed, so the raw string compare
+// made this file exit 0 without running when invoked through a symlink.
+if (process.argv[1] && fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url))) {
   if (process.argv.includes('--self-test')) {
     await selfTest();
   } else {

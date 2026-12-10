@@ -8,7 +8,7 @@
 // Both must agree with modules/ownership.json; the parity is what stops a
 // fourth hand-maintained list from appearing.
 
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 
@@ -168,4 +168,7 @@ export { parseSource, render, compareWithTarget, writeTarget };
 
 // Guarded so the module can be imported by its tests: an unguarded main()
 // would rewrite the real ownership.rs from a test process.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// realpath on both sides: import.meta.url resolves a symlinked invocation to the real
+// path while process.argv[1] keeps the name the caller typed, so the raw compare made
+// this file write nothing and report success when invoked through a symlink.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

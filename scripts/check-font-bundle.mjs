@@ -25,6 +25,7 @@
  *         (the self-test reads no build, so it never exits 2)
  */
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
@@ -522,6 +523,26 @@ function syntheticBundle(files, data = 0, swapFaces = files + data) {
 }
 
 export const SELF_TEST_CASES = [
+  // ---- guard: the checker must RUN whatever path it was invoked through -------------
+  // import.meta.url resolves a symlinked invocation to the real path while
+  // process.argv[1] keeps the name the caller typed, so the raw string compare made
+  // `node /tmp/stage/check-font-bundle.mjs --self-test` exit 0 having run NOTHING --
+  // which the sabotage survey scored as a clean self-test for every mutant.
+  ['guard', 'a symlinked invocation runs the checker instead of exiting 0 silently', () => {
+    if (process.env.KASIRMU_SYMLINK_CASE_CHILD) {
+      return { ok: true, detail: 'deferred (env guard breaks the child recursion)' };
+    }
+    const stage = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'font-bundle-guard-'));
+    const link = path.join(stage, 'check-font-bundle.mjs');
+    fs.symlinkSync(fileURLToPath(import.meta.url), link);
+    const spawned = spawnSync(process.execPath, [link, '--self-test'], {
+      encoding: 'utf8', env: { ...process.env, KASIRMU_SYMLINK_CASE_CHILD: '1' },
+    });
+    fs.rmSync(stage, { recursive: true, force: true });
+    const out = spawned.stdout || '';
+    const ok = spawned.status === 0 && out.includes('case row(s) passed');
+    return { ok, detail: 'exit ' + spawned.status + ', ' + out.length + ' byte(s) of self-test output' };
+  }],
   // ---- blocks: the unit is an OCCURRENCE, never a line ---------------------------
   ['blocks', 'two blocks on one minified line are two faces', () => {
     const n = faceBlocks(face('x.woff2') + face('y.woff2')).length;
@@ -713,5 +734,10 @@ export const SELF_TEST_CASES = [
     return { ok: /verdict: STALE/.test(text), detail: 'a dirty tree with 0 commits renders STALE, not "current with HEAD"' };
   }],
 ];
-const invoked = process.argv[1] ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) : false;
+// realpath on BOTH sides: import.meta.url resolves a symlinked invocation to the real
+// path while process.argv[1] keeps the name the caller typed, so the raw string compare
+// made this file exit 0 without running when invoked through a symlink.
+const invoked = process.argv[1]
+  ? fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url))
+  : false;
 if (invoked) process.exit(main());

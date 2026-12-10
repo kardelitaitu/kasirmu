@@ -19,7 +19,9 @@
  *   node scripts/check-testid.mjs --self-test  # spec section 6 fixtures
  */
 
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -536,6 +538,33 @@ function selfTest() {
   const empty = runCheck([]);
   add('synthetic (C8)', '0 files scanned', 'exit 2', 'exit ' + empty.exit + ' -- ' + empty.lines[0], empty.exit === EXIT.CANNOT_RUN);
 
+  // The invocation guard. It compared process.argv[1] with import.meta.url as raw
+  // strings, and import.meta.url resolves a symlinked invocation to the REAL path
+  // (/tmp -> /private/tmp on macOS): `node /tmp/stage/check-testid.mjs --self-test`
+  // answered exit 0 having run NOTHING, which the sabotage survey scored as a clean
+  // self-test. Spawn ourselves through a symlink and insist the banner arrives.
+  if (process.env.KASIRMU_SYMLINK_CASE_CHILD) {
+    add('invocation guard (symlinked path still runs)', 'node <symlink> --self-test',
+        'the spawned child defers to this row', 'deferred (env guard breaks the recursion)', true);
+  } else {
+    try {
+      const stage = mkdtempSync(join(realpathSync(os.tmpdir()), 'check-testid-guard-'));
+      const link = join(stage, 'check-testid.mjs');
+      symlinkSync(fileURLToPath(import.meta.url), link);
+      const spawned = spawnSync(process.execPath, [link, '--self-test'], {
+        encoding: 'utf8', env: { ...process.env, KASIRMU_SYMLINK_CASE_CHILD: '1' },
+      });
+      const out = spawned.stdout || '';
+      const ran = spawned.status === 0 && out.includes('fixture rows passed');
+      add('invocation guard (symlinked path still runs)', 'node <symlink> --self-test',
+          'exit 0 with the fixture banner', 'exit ' + spawned.status + ', ' + out.length + ' byte(s)', ran);
+      rmSync(stage, { recursive: true, force: true });
+    } catch (err) {
+      add('invocation guard (symlinked path still runs)', 'node <symlink> --self-test',
+          'exit 0 with the fixture banner', 'threw: ' + err.message, false);
+    }
+  }
+
   console.log('');
   console.log('check-testid.mjs --self-test -- spec section 6 fixtures');
   console.log('');
@@ -576,5 +605,10 @@ export function main(argv) {
   return res.exit;
 }
 
-const invoked = process.argv[1] ? resolve(process.argv[1]) === fileURLToPath(import.meta.url) : false;
+// realpath on BOTH sides: import.meta.url resolves a symlinked invocation to the real
+// path while process.argv[1] keeps the name the caller typed, so the raw string compare
+// made this file exit 0 without running when invoked through a symlink.
+const invoked = process.argv[1]
+  ? realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))
+  : false;
 if (invoked) process.exit(main(process.argv.slice(2)));
