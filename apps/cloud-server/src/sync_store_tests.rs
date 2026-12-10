@@ -1145,6 +1145,77 @@ async fn sqlite_auto_merge_falls_back_when_a_delta_is_not_a_number() {
     );
 }
 
+/// SYNC-15: a causally NEWER push from the SAME terminal must replace the
+/// stored body, not be recorded as if the stored one had won.
+///
+/// `classify` returns `Decision::Apply` when the incoming vector strictly
+/// dominates the stored one (`conflict_resolution.rs:226`, whose doc reads
+/// "The incoming mutation strictly dominates the stored one. Apply it.").
+/// `decide` matched only `LastWriterWins { winner_is_remote: true }` and
+/// `AutoMerge`, and sent EVERYTHING else -- `Apply` included -- to
+/// `_ => stored_payload.clone()`. So the vector advanced while the body froze
+/// at the entity's FIRST push: the ordinary case of one terminal pushing the
+/// same entity twice (counter 1, then 2) wrote the 5000 body back over the
+/// 7500 one. A later concurrent push from a peer is then flagged with
+/// `local_payload` = that stale 5000, which is the body the review screen
+/// shows and the manager "accepts"; an `AutoMerge` of stock deltas sums
+/// against the stale side and silently omits every intervening delta.
+#[tokio::test]
+async fn sqlite_a_dominated_push_replaces_the_stored_body() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+
+    // Same terminal, consecutive counters: the second push causally follows
+    // the first, so `classify` says `Apply`.
+    let first = platform_sync::crdt::stamp_payload(&money_body("gc-9", 5_000), "t1", 1);
+    let second = platform_sync::crdt::stamp_payload(&money_body("gc-9", 7_500), "t1", 2);
+
+    store
+        .push_batch(
+            &[detection_item("ap-a", "gift_card.redeem", &first)],
+            "tenant-a",
+        )
+        .await
+        .unwrap();
+    store
+        .push_batch(
+            &[detection_item("ap-b", "gift_card.redeem", &second)],
+            "tenant-a",
+        )
+        .await
+        .unwrap();
+
+    // A causally ordered pair is not a conflict, so no review row.
+    assert!(
+        store
+            .list_conflicts("tenant-a", None, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a strictly newer push is not a conflict"
+    );
+
+    let live: String = {
+        let db = conn.lock().await;
+        db.query_row(
+            "SELECT last_payload FROM sync_entity_vectors \
+             WHERE tenant_id = 'tenant-a' AND entity_type = 'gift_card.redeem' \
+               AND entity_id = 'gc-9'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the entity row must exist after a resolving push")
+    };
+    assert!(
+        live.contains("7500"),
+        "the applied body must be the newer one, not the first push (got: {live})",
+    );
+    assert!(
+        !live.contains("5000"),
+        "the superseded body must not survive as the stored side (got: {live})",
+    );
+}
+
 /// C19: when `LastWriterWins` picks the STORED side, the incoming payload
 /// must NOT be persisted.
 ///
