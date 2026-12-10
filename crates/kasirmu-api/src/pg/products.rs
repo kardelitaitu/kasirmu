@@ -19,7 +19,7 @@ use kasirmu_core::{Currency, Money, Product, ProductWithDetails, Sku};
 use super::PgError;
 use super::helpers::{
     CANONICAL_DEFAULT_LOCATION_UUID, PG_IN_CHUNK, PG_LEAD_PARAMS, bump_snapshot_version,
-    currency_str, is_unique_violation, now_rfc3339, pg_bool, pg_placeholders,
+    currency_str, is_fk_violation, is_unique_violation, now_rfc3339, pg_bool, pg_placeholders,
 };
 
 /// Maximum number of products one page of [`list_products_page`] returns when
@@ -688,6 +688,17 @@ pub async fn create_product(
     {
         if is_unique_violation(&e) {
             return Err(PgError::Conflict);
+        }
+        // CATFK-01: `products.category_id` is `REFERENCES categories(id)`
+        // (`20260813_init.pg.sql:2551`), so a category deleted in another
+        // session fails this INSERT with a FK violation. It reached the caller
+        // as `PgError::Db` -> HTTP 500, i.e. a storage fault for a stale form
+        // value. `pg/users.rs:96` and `pg/tax_rates.rs:354` already map it to
+        // `Validation`; this arm did not.
+        if is_fk_violation(&e) {
+            return Err(PgError::Validation(
+                "no category exists with that id".into(),
+            ));
         }
         return Err(PgError::Db(e.to_string()));
     }

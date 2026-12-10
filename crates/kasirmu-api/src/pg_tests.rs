@@ -2896,3 +2896,56 @@ async fn pg_list_products_page_restarts_the_walk_when_the_cursor_row_is_gone() {
         .await
         .expect("drop throwaway database should succeed");
 }
+
+/// CATFK-01: an unknown `category_id` must be a 4xx, not a 500.
+///
+/// `products.category_id` is `REFERENCES categories(id)` (`20260813_init.pg.sql`
+/// :2551), so the INSERT fails with a FK violation when the category was
+/// deleted -- and the create arm only mapped `is_unique_violation`, sending
+/// everything else to `PgError::Db` -> HTTP 500. The sibling handlers
+/// (`pg/users.rs:96`, `pg/tax_rates.rs:354`) already map it to `Validation`.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_create_product_rejects_an_unknown_category() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_cat").await
+    else {
+        eprintln!("PG category test skipped: throwaway_test_pool returned None ({url})");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+
+    let tenant = unique_id("pg-cat");
+    let currency: Currency = "USD".parse().unwrap();
+    let err = create_product(
+        &pool,
+        &tenant,
+        "PG-CAT-404",
+        "Ghost category",
+        Money {
+            minor_units: 100,
+            currency,
+        },
+        Some("no-such-category"),
+        None,
+        0,
+    )
+    .await
+    .expect_err("an unknown category id must be refused");
+    assert!(
+        matches!(err, PgError::Validation(_)),
+        "an unknown category is caller error (422), not a storage fault (500); got {err:?}"
+    );
+
+    drop(pool);
+    admin_pool
+        .get()
+        .await
+        .expect("cleanup admin client")
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database should succeed");
+}

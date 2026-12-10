@@ -3295,3 +3295,33 @@ fn get_product_track_serial_and_batch_direct_lookups() {
     let empty = s.get_products_track_serial_batch(&[]).unwrap();
     assert!(empty.is_empty());
 }
+
+/// CATFK-01: an unknown category id is a CALLER error, not a storage fault.
+///
+/// `products.category_id` is `REFERENCES categories(id)` and `foreign_keys` is
+/// ON on every connection path, so the INSERT fails with a FK violation. The
+/// create arm mapped EVERY constraint violation to `Conflict { field: "sku or
+/// barcode" }`, so a form whose category had just been deleted in another
+/// session was told the SKU or barcode was taken -- the CUST-11 shape, in a
+/// second table. The PG arm of the same route was worse: it mapped the FK
+/// violation to `PgError::Db`, i.e. HTTP 500.
+#[test]
+fn create_product_rejects_an_unknown_category() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    let err = s
+        .create_product(
+            "CAT-404",
+            "Ghost category",
+            price(100),
+            Some("no-such-category"),
+            None,
+            0,
+            None,
+        )
+        .expect_err("an unknown category id must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "category_id"),
+        other => panic!("expected a category_id validation error, got {other:?}"),
+    }
+}

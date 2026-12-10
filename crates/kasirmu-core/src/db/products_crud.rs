@@ -42,6 +42,10 @@ fn normalise_barcode(barcode: Option<&str>) -> Option<String> {
 
 // ── Product CRUD ─────────────────────────────────────────────────────
 
+/// SQLite extended result code for a foreign-key violation
+/// (`SQLITE_CONSTRAINT_FOREIGNKEY`). Spelled out rather than imported so the
+/// check reads the same in every crate that needs it (CATFK-01).
+const SQLITE_CONSTRAINT_FOREIGNKEY: i32 = 787;
 impl Store<'_> {
     /// List all products, ordered by name, with category and stock.
     pub fn list_products(&self) -> Result<Vec<ProductWithDetails>, CoreError> {
@@ -378,6 +382,21 @@ impl Store<'_> {
         );
 
         match result {
+            // CATFK-01: `category_id` is `REFERENCES categories(id)` and
+            // `foreign_keys` is ON on every connection path, so a category
+            // deleted in another session fails this INSERT with
+            // SQLITE_CONSTRAINT_FOREIGNKEY. Mapping EVERY constraint
+            // violation to a SKU/barcode conflict told the caller the wrong
+            // thing entirely -- the CUST-11 shape, in a second table.
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation
+                    && e.extended_code == SQLITE_CONSTRAINT_FOREIGNKEY =>
+            {
+                return Err(CoreError::Validation {
+                    field: "category_id",
+                    message: "no category exists with that id".into(),
+                });
+            }
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
