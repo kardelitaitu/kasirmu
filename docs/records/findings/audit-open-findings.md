@@ -2733,6 +2733,22 @@ cargo test -p kasirmu-core --lib -- db::recovery::
 
 **Follow-up:** (1) a live database held open by another process now fails the snapshot fast with `SQLITE_BUSY` (the backup API error, not a restore-shaped message) instead of producing a torn snapshot; (2) the CLI checkpoint is now belt and braces — see the updated comment in `crates/kasirmu-cli/src/commands/backup.rs`.
 
+## IMPORT-01 — A portable package could deactivate (or revive) a live staff account (CLOSED 2026-12-10, landed in 67348e96a, added 2026-12-10 round 14)
+
+**Was:** `import_data`'s users UPDATE arm (`crates/kasirmu-bridge/src/data.rs`) wrote the PACKAGE's `is_active` over the receiving install's local flag: `UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, is_active = ?4, updated_at = ?5 WHERE id = ?6`. A routine re-import therefore deactivated a live account whenever the package came from an install where that member was inactive — the staff member could no longer log in — and revived an account the receiving operator had deliberately disabled. `pin_hash` was already left alone, so a revived row could log in with the PIN its holder already knew. The CLI lane has always pinned the opposite policy (`kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`, `crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1131`), so the two import lanes disagreed on a security-relevant column.
+
+**Fix:** the bridge UPDATE no longer names `is_active`; it writes username, display_name, role_id and updated_at only (`crates/kasirmu-bridge/src/data.rs:764-778`, with a comment naming IMPORT-01 and the CLI pin). New rows still land INACTIVE with an empty verifier, unchanged. The arm itself was swept into `67348e96a` — another lane's `git commit -- crates/kasirmu-bridge/src/data.rs` picked up the dirty working-tree file — and the regression tests landed separately in `a677b1c5c`.
+
+**Proven by** `crates/kasirmu-bridge/src/data_tests.rs::import_data_reimport_keeps_a_live_accounts_active_flag` and `::import_data_reimport_keeps_a_disabled_account_disabled`. Both were RED against the old arm: `left: (…, 0) right: (…, 1)` ("a re-import must neither blank a live verifier nor change the local active flag") and `left: 1 right: 0` ("a re-import must not revive an account the operator disabled").
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-bridge --lib -- data::data_tests::import_data_reimport_keeps
+```
+
+**Follow-up:** the users INSERT arm still hardcodes `is_active 0` and an empty `pin_hash` (deliberate: an imported member must be re-invited); the customers arm still follows the old fixed loyalty/total-spent/currency values, matching the CLI twin's documented behaviour — not filed.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

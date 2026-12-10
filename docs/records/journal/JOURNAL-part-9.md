@@ -295,3 +295,15 @@ still `INSERT OR IGNORE` only, so a payload that drops a station leaves the stal
 **Test counts:** 2 new tests; `db::recovery::` 12 passed; full `cargo test -p kasirmu-core --lib` 3732 passed, 0 failed, 0 ignored (119.58s). RED with the legacy copy back: `left: None / right: Some("uncheckpointed")` at `recovery_inline_tests.rs:649`.
 
 **Remaining risks / follow-ups:** a live database held open by another process now fails the snapshot with the backup API's `SQLITE_BUSY` instead of silently producing a torn file; the CLI checkpoint is retained as belt and braces.
+
+## 2026-12-10 — A routine data import could lock a live account out
+
+**Problem:** `import_data`'s UPDATE arm for an existing user wrote the portable package's `is_active` column over the receiving install's local value. Whether an account may log in is a local provisioning decision — an operator deactivates a departing member — while a package carries whatever flag the exporting install held. A re-import therefore deactivated a live account (package said inactive: the member was locked out) or revived one the operator had disabled (package said active, and the local PIN verifier was untouched, so the member could log in again). The CLI import lane had always left both `pin_hash` and `is_active` alone and pinned it in `kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`; only the bridge lane disagreed.
+
+**Solution:** the bridge UPDATE arm now writes username, display_name, role_id and updated_at only, with a comment pointing at the CLI pin. New rows keep their old shape (empty verifier, inactive) so an imported member must still be re-invited. Two regression tests pin both directions: a live account stays active with its verifier, a disabled account stays disabled.
+
+**Commits:** `67348e96a` (the arm itself, swept into another lane's pathspec commit for the same file) and `a677b1c5c` (the two regression tests).
+
+**Test counts:** `cargo test -p kasirmu-bridge --lib` — 1587 passed, 0 failed, 1 ignored (978.09s). Both new cases failed for the right reason against the old arm before the fix.
+
+**Remaining risks / follow-ups:** the shared-tree protocol has a reverse hazard — a pathspec commit takes the whole working-tree file, so another lane's commit swept this fix in with an unrelated message; a finding must be recorded against the commit that actually shaped the arm, not only the one that added its tests.
