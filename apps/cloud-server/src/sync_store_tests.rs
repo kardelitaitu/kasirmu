@@ -2968,8 +2968,7 @@ async fn sqlite_push_batch_aborts_the_page_when_the_store_cannot_write() {
             "tenant-store-down",
         )
         .await
-        .err()
-        .expect("a store that cannot write must not produce per-item verdicts");
+        .expect_err("a store that cannot write must not produce per-item verdicts");
     let lower = err.to_lowercase();
     assert!(
         lower.contains("readonly") || lower.contains("read-only"),

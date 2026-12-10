@@ -1267,7 +1267,6 @@ fn kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched() {
     // Cleanup is `_dir`'s Drop, not a trailing remove_file.
 }
 
-#[test]
 /// A re-import must move the ASSIGNMENT, not only the displayed column (IMPORT-02).
 ///
 /// `authorize_with` resolves the role through the user assignment first
@@ -1350,6 +1349,7 @@ fn kasirpkg_import_creates_the_assignment_for_a_new_user() {
     );
 }
 
+#[test]
 fn kasirpkg_reimport_is_row_for_row_idempotent() {
     // Two imports of one package leave a byte-identical database. This is the
     // cheap, total form of "update, not skip-and-drift, and not insert-twice":

@@ -4,7 +4,6 @@ use kasirmu_test_support::tempdir;
 use kasirmu_core::db::Store;
 use kasirmu_core::migrations;
 use platform_core::StoreDatabaseManager;
-use tauri::Manager as _;
 
 /// Global identity DB with an owner (role-owner carries the `["*"]` grant), a
 /// temp-dir store manager, and a session for `store-a` seeded into the store.

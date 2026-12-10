@@ -1972,6 +1972,7 @@ async fn import_data_keeps_the_catalog_attributes_a_package_carries() {
     assert_eq!(result.products_imported, 1);
 
     let conn = ctx.db.lock().await;
+    #[allow(clippy::type_complexity)]
     let (
         product_type,
         track_serial,
