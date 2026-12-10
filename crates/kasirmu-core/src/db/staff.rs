@@ -869,8 +869,10 @@ impl Store<'_> {
     /// restore issues a fresh one: [`Self::soft_delete_user`] releases the number
     /// for recycling, so a code the shop handed to a new member in the meantime
     /// cannot be pulled back. `index_id` is allocated lowest-free, so a member
-    /// restored before their number was reused gets the same badge back. The refusal is `NotFound`, the answer an absent or purged
-    /// row already gets: the trash is not a way to prove a row exists.
+    /// restored before their number was reused gets the same badge back.
+    ///
+    /// The refusal is `NotFound`, the answer an absent or purged row already
+    /// gets: the trash is not a way to prove a row exists.
     pub fn restore_user(&self, id: &str) -> Result<User, CoreError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(TRASH_RETENTION_DAYS))
