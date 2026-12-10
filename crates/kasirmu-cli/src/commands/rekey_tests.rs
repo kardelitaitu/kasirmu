@@ -34,10 +34,13 @@ use super::*;
 use rusqlite::{Connection, params};
 
 use kasirmu_core::crypto::{
-    AtRestFamily, decrypt_lan_psk, decrypt_local_api_secret, decrypt_profile_field,
-    decrypt_sync_api_key, encrypt_lan_psk, encrypt_local_api_secret, encrypt_profile_field,
-    encrypt_smtp_at_rest, encrypt_sync_api_key, set_install_key,
+    AtRestFamily, decrypt_cloud_export_secret, decrypt_lan_psk, decrypt_local_api_secret,
+    decrypt_payment_gateway_config, decrypt_profile_field, decrypt_sync_api_key,
+    encrypt_cloud_export_secret, encrypt_lan_psk, encrypt_local_api_secret,
+    encrypt_payment_gateway_config, encrypt_profile_field, encrypt_smtp_at_rest,
+    encrypt_sync_api_key, opens_under_current_key_only, set_install_key,
 };
+use kasirmu_core::export::cloud_destination::CLOUD_EXPORT_SETTINGS_KEY;
 use kasirmu_core::settings::keys;
 
 fn fresh_db() -> Connection {
@@ -88,6 +91,64 @@ fn read_profile(conn: &Connection, user_id: &str, column: &str) -> Option<String
     .expect("read a profile column")
 }
 
+/// Insert a payment gateway row. `name` is unique per tenant, so the id doubles
+/// as the name here.
+fn add_gateway(conn: &Connection, id: &str, config_json: &str) {
+    conn.execute(
+        "INSERT INTO payment_gateways (id, tenant_id, name, is_active, config_json) \
+         VALUES (?1, 'default', ?1, 1, ?2)",
+        params![id, config_json],
+    )
+    .expect("insert a payment gateway row");
+}
+
+fn read_gateway_config(conn: &Connection, id: &str) -> String {
+    conn.query_row(
+        "SELECT config_json FROM payment_gateways WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )
+    .expect("read a gateway config")
+}
+
+/// A `cloud_export_config` blob with a BigQuery destination and the given value
+/// in the sealed service-account-key field.
+fn bigquery_export_blob(service_account_key: &str) -> String {
+    format!(
+        r#"{{"enabled":true,"destination":{{"BigQuery":{{"project_id":"proj-1","dataset":"analytics","table":"sales","service_account_key_b64":"{service_account_key}","location":"US"}}}},"include_all_reports":true,"report_types":[]}}"#
+    )
+}
+
+/// A `cloud_export_config` blob with a Snowflake destination and the given value
+/// in the sealed password field.
+fn snowflake_export_blob(password: &str) -> String {
+    format!(
+        r#"{{"enabled":true,"destination":{{"Snowflake":{{"account_url":"https://acct.snowflakecomputing.com","warehouse":"WH","database":"DB","schema":"PUBLIC","table":"SALES","username":"svc","password":"{password}"}}}},"include_all_reports":false,"report_types":["sales"]}}"#
+    )
+}
+
+/// The label a family is reported under, stated as a match with NO wildcard arm.
+///
+/// That is the point: adding a variant to `AtRestFamily` breaks THIS file at
+/// compile time, which is the only way a new install-key-derived family can
+/// announce itself to the sweep. REKEY-SCOPE-01 is what happens without it —
+/// `CloudExportAtRest` and `PaymentGatewayAtRest` were added to the enum and
+/// never reached the walk, and nothing failed.
+fn family_label(family: AtRestFamily) -> &'static str {
+    match family {
+        AtRestFamily::SyncApiKey => "sync_api_key",
+        AtRestFamily::SyncTerminalSecret => "sync_terminal_secret",
+        AtRestFamily::PgSyncPassword => "pg_sync_password",
+        AtRestFamily::RateApiKey => "rate_api_key",
+        AtRestFamily::LanPsk => "lan_psk",
+        AtRestFamily::LocalApiSecret => "local_api_secret",
+        AtRestFamily::SmtpAtRest => "smtp_password_field",
+        AtRestFamily::ProfileAtRest => "profile_column",
+        AtRestFamily::CloudExportAtRest => "cloud_export_credential_field",
+        AtRestFamily::PaymentGatewayAtRest => "payment_gateway_config",
+    }
+}
+
 // ── The family mapping ───────────────────────────────────────────────────────
 
 /// The six whole-row families map, and nothing else does.
@@ -110,6 +171,7 @@ fn settings_family_maps_exactly_the_six_whole_row_families() {
 
     for key in [
         keys::SMTP_CONFIG,
+        CLOUD_EXPORT_SETTINGS_KEY,
         keys::LICENSE_API_KEY,
         keys::STORE_NAME,
         "sync.auth_token",
@@ -141,6 +203,8 @@ fn family_lookup_folds_case_and_whitespace_so_a_variant_row_is_not_walked_past()
     );
     assert!(is_smtp_config_key("SMTP_CONFIG"));
     assert!(is_smtp_config_key(" smtp_config "));
+    assert!(is_cloud_export_config_key(CLOUD_EXPORT_SETTINGS_KEY));
+    assert!(is_cloud_export_config_key(" CLOUD_EXPORT_CONFIG "));
     // A scoped suffix is NOT folded: `credential_base` is suffix-blind by
     // decision, so a scoped name resolves to no family and is left alone rather
     // than guessed at.
@@ -202,6 +266,78 @@ fn rebuild_smtp_blob_replaces_only_the_password_member() {
     );
 }
 
+// ── The cloud export blob ────────────────────────────────────────────────────
+
+/// Only a non-empty string member counts as a sealed credential, and only for
+/// the one destination variant the blob actually holds.
+#[test]
+fn cloud_export_credential_field_reads_only_the_sealed_member_of_the_chosen_destination() {
+    assert_eq!(
+        cloud_export_credential_field(&bigquery_export_blob("sealed-bq")).as_deref(),
+        Some("sealed-bq")
+    );
+    assert_eq!(
+        cloud_export_credential_field(&snowflake_export_blob("sealed-sf")).as_deref(),
+        Some("sealed-sf")
+    );
+    for blob in [
+        // No destination at all, and the destination not being an object.
+        r#"{"enabled":true}"#,
+        r#"{"destination":"BigQuery"}"#,
+        // An unknown destination variant: the sweep must not guess which field
+        // is the sealed one.
+        r#"{"destination":{"Redshift":{"password":"p"}}}"#,
+        // A known variant whose sealed member is missing, empty, null or not a
+        // string.
+        r#"{"destination":{"BigQuery":{"project_id":"p"}}}"#,
+        r#"{"destination":{"BigQuery":{"service_account_key_b64":""}}}"#,
+        r#"{"destination":{"Snowflake":{"password":null}}}"#,
+        r#"{"destination":{"Snowflake":{"password":123}}}"#,
+        // Two variants in one blob is not a shape the app writes, and a sweep
+        // that picked one would re-seal half the credentials.
+        r#"{"destination":{"BigQuery":{"service_account_key_b64":"a"},"Snowflake":{"password":"b"}}}"#,
+        "not json at all",
+        "[1,2,3]",
+    ] {
+        assert_eq!(cloud_export_credential_field(blob), None, "blob = {blob}");
+    }
+}
+
+/// Rewriting the credential must not disturb the destination it belongs to.
+///
+/// `cloud_export_config` is one row holding an entire export configuration, only
+/// one field of which is sealed. A rewrite that lost the project id would break
+/// a working export.
+#[test]
+fn rebuild_cloud_export_blob_replaces_only_the_credential_member() {
+    let rebuilt =
+        rebuild_cloud_export_blob(&snowflake_export_blob("old"), "new").expect("the blob rebuilds");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&rebuilt).expect("the rebuilt blob is JSON");
+    assert_eq!(parsed["destination"]["Snowflake"]["password"], "new");
+    assert_eq!(parsed["destination"]["Snowflake"]["warehouse"], "WH");
+    assert_eq!(parsed["destination"]["Snowflake"]["username"], "svc");
+    assert_eq!(parsed["report_types"][0], "sales");
+    assert_eq!(parsed["include_all_reports"], false);
+}
+
+/// A blob whose destination carries no sealed credential is not in scope: it
+/// cannot depend on the outgoing key, so counting it would inflate the
+/// operator picture of what a rotation risks.
+#[test]
+fn a_cloud_export_config_without_a_credential_field_is_not_in_scope() {
+    let conn = fresh_db();
+    set_setting(
+        &conn,
+        CLOUD_EXPORT_SETTINGS_KEY,
+        r#"{"enabled":false,"destination":{"BigQuery":{"project_id":"p"}}}"#,
+    );
+
+    let tally = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Skip)).expect("the walk runs");
+    assert_eq!(tally.cloud_export_rows, 0);
+    assert_eq!(tally.total_rows(), 0);
+}
+
 // ── The walk: which rows are in scope ────────────────────────────────────────
 
 /// The whole point of the three shapes: every install-key-derived row is found,
@@ -228,6 +364,15 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
     // material is the installation fingerprint, and a plain non-credential key.
     set_setting(&conn, keys::LICENSE_API_KEY, "machine-bound");
     set_setting(&conn, keys::STORE_NAME, "Kafe Lima");
+    // A cloud export destination holding one sealed credential field, and two
+    // payment gateways whose whole config column is sealed.
+    set_setting(
+        &conn,
+        CLOUD_EXPORT_SETTINGS_KEY,
+        &bigquery_export_blob("a-sealed-service-account-key"),
+    );
+    add_gateway(&conn, "gw-midtrans", "a-sealed-gateway-config");
+    add_gateway(&conn, "gw-stripe", "another-sealed-gateway-config");
     // u-1 carries both sealed columns; u-2 carries neither.
     add_user(&conn, "u-1", Some("sealed-id"), Some("sealed-pay"));
     add_user(&conn, "u-2", None, Some(""));
@@ -245,8 +390,16 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
         tally.profile_rows, 2,
         "u-1's two columns only: u-2's are NULL and empty"
     );
-    assert_eq!(tally.total_rows(), 9);
-    assert_eq!(seen.len(), 9);
+    assert_eq!(
+        tally.cloud_export_rows, 1,
+        "the cloud_export_config credential field"
+    );
+    assert_eq!(
+        tally.gateway_rows, 2,
+        "both payment_gateways config columns"
+    );
+    assert_eq!(tally.total_rows(), 12);
+    assert_eq!(seen.len(), 12);
 
     assert!(
         !seen.iter().any(|target| matches!(
@@ -268,6 +421,76 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
             .iter()
             .any(|target| matches!(target, SweepTarget::ProfileColumn { user_id, .. } if user_id == "u-2")),
         "a NULL or empty profile column carries nothing sealed"
+    );
+}
+
+/// The structural guard: every install-key-derived family is reached by the walk.
+///
+/// `AtRestFamily` is the authoritative list of at-rest families, and all ten of
+/// its variants derive from the install key, so a rotation that walks fewer than
+/// ten leaves rows under a key it is about to retire. That is REKEY-SCOPE-01:
+/// `CloudExportAtRest` and `PaymentGatewayAtRest` were added to the enum, no walk
+/// shape was added for them, and every test still passed because none of them
+/// asked how many families exist.
+///
+/// The label list below is the second half of the pin. `family_label` has no
+/// wildcard arm, so a NEW variant breaks this file at compile time; the
+/// assertion here then fails until a fixture row and its label are added.
+#[test]
+fn every_at_rest_family_is_reached_by_the_walk() {
+    let conn = fresh_db();
+    for key in [
+        keys::SYNC_API_KEY,
+        keys::SYNC_TERMINAL_SECRET,
+        keys::PG_SYNC_PASSWORD,
+        keys::RATE_SYNC_API_KEY,
+        keys::LAN_SERVER_PSK,
+        keys::LOCAL_API_SECRET,
+    ] {
+        set_setting(&conn, key, "a-whole-row-value");
+    }
+    set_setting(
+        &conn,
+        keys::SMTP_CONFIG,
+        r#"{"host":"mail","password":"a-sealed-password"}"#,
+    );
+    set_setting(
+        &conn,
+        CLOUD_EXPORT_SETTINGS_KEY,
+        &bigquery_export_blob("a-sealed-service-account-key"),
+    );
+    add_user(&conn, "u-1", Some("sealed-id"), None);
+    add_gateway(&conn, "gw-1", "a-sealed-gateway-config");
+
+    let mut families: Vec<AtRestFamily> = Vec::new();
+    walk_at_rest_rows(&conn, |target, _| {
+        families.push(target.family());
+        Ok(VisitOutcome::Skip)
+    })
+    .expect("the walk runs");
+
+    let mut labels: Vec<&str> = families
+        .iter()
+        .map(|family| family_label(*family))
+        .collect();
+    labels.sort_unstable();
+    labels.dedup();
+    assert_eq!(
+        labels,
+        vec![
+            "cloud_export_credential_field",
+            "lan_psk",
+            "local_api_secret",
+            "payment_gateway_config",
+            "pg_sync_password",
+            "profile_column",
+            "rate_api_key",
+            "smtp_password_field",
+            "sync_api_key",
+            "sync_terminal_secret",
+        ],
+        "a rotation must reach every install-key-derived family, or it retires \
+         the outgoing key while rows still depend on it"
     );
 }
 
@@ -331,6 +554,15 @@ fn the_sweep_re_encrypts_every_shape_under_the_installed_key() {
         &format!(r#"{{"host":"mail","password":"{legacy_smtp}"}}"#),
     );
     add_user(&conn, "u-1", Some(&legacy_id), Some(&legacy_pay));
+    let legacy_bq = encrypt_cloud_export_secret("legacy-bq-key").expect("encrypt pre-install");
+    let legacy_gateway = encrypt_payment_gateway_config(r#"{"server_key":"legacy-gw"}"#)
+        .expect("encrypt pre-install");
+    set_setting(
+        &conn,
+        CLOUD_EXPORT_SETTINGS_KEY,
+        &bigquery_export_blob(&legacy_bq),
+    );
+    add_gateway(&conn, "gw-1", &legacy_gateway);
 
     // 2. Install the key. This is what the boot path does, and it is what makes
     //    the rows above "pre-install".
@@ -350,8 +582,10 @@ fn the_sweep_re_encrypts_every_shape_under_the_installed_key() {
     assert_eq!(outcome.swept.settings_rows, 3, "sync, local_api, lan");
     assert_eq!(outcome.swept.smtp_rows, 1);
     assert_eq!(outcome.swept.profile_rows, 2);
+    assert_eq!(outcome.swept.cloud_export_rows, 1);
+    assert_eq!(outcome.swept.gateway_rows, 1);
     assert_eq!(
-        outcome.swept.rewritten, 6,
+        outcome.swept.rewritten, 8,
         "every in-scope row is rewritten, including the one already under the \
          current key"
     );
@@ -405,6 +639,44 @@ fn the_sweep_re_encrypts_every_shape_under_the_installed_key() {
         )
         .expect("read back"),
         "5000000"
+    );
+
+    // 6b. The two at-rest families the sweep used to walk past (REKEY-SCOPE-01).
+    //     The cloud export destination keeps its legible identifiers while its
+    //     credential field moves and still reads back.
+    let blob = read_setting(&conn, CLOUD_EXPORT_SETTINGS_KEY);
+    let sealed_bq = cloud_export_credential_field(&blob).expect("the credential field is present");
+    assert_ne!(
+        sealed_bq, legacy_bq,
+        "a pre-install cloud export credential must have been re-encrypted"
+    );
+    assert!(
+        opens_under_current_key_only(AtRestFamily::CloudExportAtRest, &sealed_bq),
+        "the cloud export credential must open under the new key alone, or the          outgoing key cannot be retired"
+    );
+    assert_eq!(
+        decrypt_cloud_export_secret(&sealed_bq).expect("read back"),
+        "legacy-bq-key"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&blob).expect("the blob stays JSON");
+    assert_eq!(
+        parsed["destination"]["BigQuery"]["project_id"], "proj-1",
+        "a rotation must not disturb the destination identifiers"
+    );
+
+    // 6c. And the gateway config column.
+    let gateway = read_gateway_config(&conn, "gw-1");
+    assert_ne!(
+        gateway, legacy_gateway,
+        "a pre-install gateway config must have been re-encrypted"
+    );
+    assert!(opens_under_current_key_only(
+        AtRestFamily::PaymentGatewayAtRest,
+        &gateway
+    ));
+    assert_eq!(
+        decrypt_payment_gateway_config(&gateway).expect("read back"),
+        r#"{"server_key":"legacy-gw"}"#
     );
 
     // 7. `national_id_hash` is not a sealed value and must be untouched by a
