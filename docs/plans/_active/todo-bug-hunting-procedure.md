@@ -708,6 +708,22 @@ The test drives the real handler over one `test_state` with a `CREATE TRIGGER` t
 
 **Coverage ledger after this round:** areas 1, 2, 3, 4, 5, 7, 8, 9, 10 harvested (round 11 re-visited area 2); area 6 (`modules/*/` remainder) is the only genuinely unhunted area remaining.
 
+### Round 13 (executed 2026-12-10) — area 8, Tooling & gates: the gate that answered CLEAN without running
+
+**Charter (one sentence, as §3 requires):** *the round-12 follow-on was "repair the three self-tests that notice nothing" — this round proved those three self-tests had never run at all.*
+
+**Harvest.** Round 12 left three genuine SURVIVED rows: `scripts/check-testid.mjs`, `scripts/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`. The first probe re-gutted every candidate of `check-testid.mjs` by hand and measured the opposite of the sweep's verdict — gutting `parseSource`, `scanText`, `analyze`, `isExcluded`, `dedupeRecords` or `runCheck` each made the self-test exit 1. So the harness was mutating a file whose detector was fine while the run it graded exited 0: the sweep stages its copies in a `tempfile.TemporaryDirectory()`, which on macOS sits under `/var` → `/private/var`.
+
+**The defect earned (RED first, then GREEN): TOOLING-SYMLINKGUARD-01.** Six scripts decided "am I the entry point?" with `resolve(process.argv[1]) === fileURLToPath(import.meta.url)` — a typed path against a realpath. `const invoked` (pre-fix line 579 of `scripts/check-testid.mjs`; it now sits at :610 after the repair) read false for `/tmp/symstage/check-testid.mjs`, so the module evaluated, the guard suppressed `main()`, and the process answered exit **0 with 0 bytes of output**. Measured for all three carriers: real path 5212 / 36 rows / 32 cases of output, symlinked path 0 / 0 / 0. Three further carriers with no `--self-test` (outside the sweep) sat on the same trap: `scripts/validate-env.mjs`, `scripts/generate-ownership-map.mjs`, `scripts/run-e2e.mjs`.
+
+**RED, verbatim** (instrumented mutant, `console.error("DBG invoked=", invoked)`): `DBG invoked= false` — and the survey row it produced, `check-testid.mjs - SURVIVED exit 0 -> 0`.
+
+**Green.** realpath on BOTH sides of all six guards, plus a self-test case per carrier that spawns itself through a symlink and demands the output (`KASIRMU_SYMLINK_CASE_CHILD=1` breaks the recursion). One commit: `9d953008d` fix(tooling), 6 files, +105/-10.
+
+**Verified:** full sweep → 118 checkers, **0 SURVIVED**, 115 killed, 1 RELOCATION-SENSITIVE, 0 NO MUTATABLE FUNCTION, 2 PATH ALREADY RED; per-checker slices → `check-testid.mjs` KILLED `isExcluded` (exit 0 -> 1), `check-font-bundle.mjs` KILLED `faceBlocks` (exit 0 -> 1), `verify-deploy.mjs` KILLED `routePatterns` (exit 0 -> 2); `verify-selftest-sweep.py` and `verify-selftests-wired.py` exit 0; `node --test scripts/__tests__/run-e2e.test.mjs` 37/0; `generate-ownership-map.mjs --check` ok; `validate-env.mjs` clean.
+
+**Coverage ledger after this round:** areas 1, 2, 3, 4, 5, 7, 8, 9, 10 harvested; area 6 (`modules/*/` remainder) is the only genuinely unhunted area remaining.
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
