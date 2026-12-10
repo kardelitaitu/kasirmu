@@ -3473,6 +3473,60 @@ cargo test -p kasirmu-cloud --bin kasirmu-cloud -- outbox
 
 **Follow-up:** (1) the lease compares wall clocks, so a backwards clock step can expire a live lease and deliver a row twice — the trade every lease-based queue makes, and the handler must stay idempotent. (2) The Postgres half has no behavioural test: it needs a real Postgres, which this suite skips without `OZ_TEST_PG_URL`; the reclaim SQL is the `$1` twin of the tested SQLite statement, and the `delivering` marking loop is exercised only by reading. (3) Dead-lettered rows still have no operator route to inspect or replay them. (4) `deliver_outbox_entry_pg` (`apps/cloud-server/src/outbound_webhooks.rs:628`) routes only `webhook`, so a PG `email_report` row would dead-letter on "unknown outbox topic" — the PG email path sends synchronously and never enqueues one, which is why it has not bitten.
 
+## SYNC-15 — A push that causally followed what was stored advanced the version vector but kept the old body (`CLOSED 2026-12-10`, landed in `448d6e250`, added 2026-12-10 round 28)
+
+**Was:** `fn decide` in `apps/cloud-server/src/sync_store/conflicts.rs` had arms for
+`Decision::LastWriterWins { winner_is_remote: true }` and `Decision::AutoMerge` only.
+Everything else fell to `_ => stored_payload.clone()`, and that catch-all was written for
+the two decisions where keeping the stored body is right (`LastWriterWins` with
+`winner_is_remote: false`, and `Flag`, where the review row carries both payloads).
+`Decision::Apply` fell in with them. `classify`
+(`apps/cloud-server/src/conflict_resolution.rs:226`) returns `Apply` when the incoming
+vector strictly dominates the stored one -- its own doc says "The incoming mutation
+strictly dominates the stored one. Apply it." That is the ORDINARY case, not an edge one:
+a terminal pushing the same entity twice, counter 1 then counter 2, is exactly a dominated
+pair. So `detect_and_record` advanced `sync_entity_vectors` to the merged vector while
+`last_payload` stayed at the entity's FIRST push. Measured: 5000 survived over 7500.
+
+Two consequences, both silent: (1) a later concurrent push from a peer is flagged with
+`local_payload` = the stale body, which is the side the review screen shows and a manager
+"accepts" (`ui/src/features/sync/components/ConflictDiffViewer.tsx:66`); (2)
+`merge_additive_deltas` (`conflicts.rs:1356-1366`) sums `stored.delta + incoming.delta`
+against the stale side, so every intervening same-terminal delta is dropped from the
+merged quantity with no error anywhere.
+
+**Fix:** `conflicts.rs` gained the missing arm immediately before the catch-all:
+`Decision::Apply => Some(incoming_payload.to_string()),`, with a comment naming this
+entry and why `Apply` must not share the catch-all. `448d6e250` (2 files, +80).
+
+**Proven by:** `sqlite_a_dominated_push_replaces_the_stored_body`
+(`apps/cloud-server/src/sync_store_tests.rs:1164`) pushes `gc-9` at 5000 (t1, counter 1)
+then 7500 (t1, counter 2), requires no conflict row, then reads the live
+`sync_entity_vectors.last_payload` and requires `7500` present and `5000` absent.
+RED, verbatim, before the arm:
+
+```
+thread panicked at apps/cloud-server/src/sync_store_tests.rs:1209:5:
+the applied body must be the newer one, not the first push
+(got: {"_terminal":"t1","_vector":{"t1":1},"amount_minor":5000,"entity_id":"gc-9"})
+```
+
+GREEN: `cargo test -p kasirmu-cloud --bin kasirmu-cloud` -> 426 passed, 0 failed,
+40 ignored (the PG integration tests skip without `OZ_TEST_PG_URL`).
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-cloud --bin kasirmu-cloud -- sqlite_a_dominated_push
+```
+
+**Follow-up:** `Decision::Identical` (equal vectors) still keeps the stored body, which is
+correct but now depends on `classify` never returning `Identical` for two DIFFERENT bodies
+with the same vector -- a peer re-pushing an edited body under an unchanged counter would
+be dropped. Not reachable from the terminal's push path (it always increments), worth a
+pin if a second producer ever appears. Also still open from the same audit: the server
+never emits `PushOutcome::Conflict`, so the client-side resolver in
+`platform/sync/src/conflict.rs` has no production caller.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

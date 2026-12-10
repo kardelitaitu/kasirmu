@@ -1062,3 +1062,28 @@ The Postgres arm had the mirror-image gap. It relied on `FOR UPDATE SKIP LOCKED`
 **Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- outbox` 18 passed, 0 failed; full bin suite 425 passed, 0 failed, 40 ignored (the PG integration tests skip without `OZ_TEST_PG_URL`); `rustfmt --check --edition 2024` clean on both files. The three new tests were RED first: with the reclaim statement replaced by `let reclaimed = 0usize;` the retry test failed at `outbox_tests.rs:444` (`left: 0 / right: 1`, "the reclaimed row must be delivered in the same cycle") and the dead-letter test at `:490` (`left: "delivering" / right: "dead_letter"`).
 
 **Remaining risks / follow-ups:** (1) the lease is a wall-clock comparison against `next_attempt_at`, so a backwards clock step can expire a live lease and deliver the row twice — the same trade every lease-based queue makes, and the handler must stay idempotent; (2) the PG half of the fix has no behavioural test (it needs a real Postgres, which the suite skips without `OZ_TEST_PG_URL`) — the SQL is the `$1` twin of the tested SQLite statement, and the marking loop is exercised only by reading; (3) an operator still has no route to inspect or replay dead-lettered rows; (4) `deliver_outbox_entry_pg` routes only `webhook`, so a PG `email_report` row would dead-letter on "unknown outbox topic" — the PG email path never enqueues one, which is why it has not bitten.
+
+## 2026-12-10 — The push the cloud accepted and then ignored
+
+**Problem:** `decide()` in the cloud conflict store had a catch-all `_ => stored_payload.clone()`
+written for the two decisions that genuinely keep the stored body. `Decision::Apply` fell
+into it. `Apply` means the incoming version vector strictly dominates the stored one --
+the ordinary second push from the same terminal. The vector advanced and the payload did
+not, so the cloud's idea of an entity froze at its first push. A manager reviewing a later
+conflict saw the stale side, and an additive stock merge summed against it and dropped the
+deltas in between.
+
+**Solution:** added the missing `Decision::Apply` arm so a dominated push stores its own
+body. `448d6e250`.
+
+**Commits:** `448d6e250` fix(cloud-sync): apply the body of a push that dominates what is
+stored.
+
+**Test counts:** cloud bin suite 426 passed, 0 failed, 40 ignored. RED first: the stored
+`last_payload` was still the 5000 body after the 7500 push, panic at
+`sync_store_tests.rs:1209`.
+
+**Remaining risks / follow-ups:** `Identical` still keeps the stored body, which is only
+safe while every push increments its counter. The server still never emits
+`PushOutcome::Conflict`, so the client-side resolver remains dead code -- that is a design
+question, not a patch.
