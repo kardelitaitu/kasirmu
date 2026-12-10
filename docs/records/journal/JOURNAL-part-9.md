@@ -609,3 +609,15 @@ correct alarm for a list that may not be split. The desktop's `test_only_app_bui
 attach_steps_have_mock_twin_tests` name is now stale in a different way: it still scans by
 command-registration module, so a future file holding both a builder and its sweep will pass
 the scan while its name argues otherwise — a name, not a verdict.
+
+## 2026-12-10 — A scheduled report could arrive three times
+
+**Problem:** The scheduled-report de-dup compared two different calendars. `record_sent_timestamp` stores `last_report_sent_at` as a UTC RFC-3339 instant, while `should_send_scheduled_with_last_sent` compared the first ten characters of that stamp (the UTC date) with the date in `schedule.timezone`. For a store whose local day differs from the UTC day at send time — Asia/Jakarta before 07:00 local, America/New_York after 19:00 local — the stamp never matched, so the report was treated as not yet sent on every poll inside the scheduler two-minute due window (60s polls, plus or minus 120s). Up to three identical report emails per period reached every recipient; the cloud SQLite lane enqueued up to three `email_report` outbox rows. The desktop loop (`crates/kasirmu-notification/src/email_scheduler.rs:60`, spawned at `apps/desktop-tauri/src/lib.rs:521`) and `apps/cloud-server/src/email.rs:144` both use this helper; the PG lane ran the same due-check but its `sent_reports` period claim already made sends at-most-once.
+
+**Solution:** The due-check now compares periods in the schedule timezone. `should_send_scheduled_at(schedule, last_sent, now)` parses the stamp as RFC-3339, converts it into the schedule offset, and compares the store-local day (`daily`), ISO week (`weekly`) or store-local `%Y-%m` (`monthly`) with the same period of the evaluated instant. An unparseable stamp is warned and treated as unsent, so a corrupt settings value cannot silence the report. `resolve_time_in_timezone(tz_name, now)` was split from `resolve_now_in_timezone` so the tests pin `now`; `schedule_period` is the single period-key helper.
+
+**Commits:** `de06c31ab` fix(email): dedup scheduled reports in the store timezone (2 files, +178/-29: `crates/kasirmu-core/src/export/email_sender.rs`, `crates/kasirmu-core/src/export/email_sender_tests.rs`); this records commit.
+
+**Test counts:** RED first at `email_sender_tests.rs:86` and `:107` (both mismatch directions); GREEN `cargo test -p kasirmu-core --lib -- export::email_sender::` 15 passed, 0 failed; full `cargo test -p kasirmu-core --lib` 3741 passed, 0 failed, 0 ignored (119.22s); `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- email` 13 passed, 0 failed; `rustfmt --check --edition 2024` clean on both files.
+
+**Remaining risks / follow-ups:** a failed `record_sent_timestamp` after a successful send still allows the next two polls to re-send inside the window (bounded to two minutes). The timezone table is fixed-offset with no DST, an existing documented limitation. Weekly de-dup now covers the whole ISO week rather than only the Monday, which is the intended cadence period.

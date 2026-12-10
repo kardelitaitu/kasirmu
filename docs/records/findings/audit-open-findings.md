@@ -3036,6 +3036,21 @@ fix carry an empty `price_updated_at` for untouched products, so a re-import
 stamps them with the import time rather than their original price date; (4) the
 CLI arm also restores `version` on INSERT, so an imported row can start above 1;
 no reader treats version as monotonic across installs.
+## SCHED-01 — A scheduled report could arrive up to three times because de-dup compared a UTC date with a store-local date (CLOSED 2026-12-10, landed in `de06c31ab`, added 2026-12-10 round 22)
+
+**Was:** `should_send_scheduled_with_last_sent` (`crates/kasirmu-core/src/export/email_sender.rs`) read `last_report_sent_at` — written by `record_sent_timestamp` as a UTC RFC-3339 instant — and compared its first ten characters (the UTC calendar date) with the store-local date derived from `schedule.timezone`. Whenever the store-local day differed from the UTC day at send time the comparison read "not sent yet": Asia/Jakarta (UTC+7) sending before 07:00 local, America/New_York (UTC-5) sending after 19:00 local, and the same shape for every other offset in the table. The scheduler polls every 60s and treats a plus or minus 120s window around `send_at_time` as due, so one daily report went out on each of the up to three polls inside that window — duplicate report emails to every recipient, and on the cloud SQLite lane duplicate `email_report` outbox rows. Reached from `crates/kasirmu-notification/src/email_scheduler.rs:60` (the desktop `run_scheduler_loop`, spawned at `apps/desktop-tauri/src/lib.rs:521`) and `apps/cloud-server/src/email.rs:144`. The PG lane (`apps/cloud-server/src/email_pg/queue_worker.rs:187`) shared the wrong due-check, but its `sent_reports` period claim already made sends at-most-once.
+
+**Fix:** `should_send_scheduled_at(schedule, last_sent, now)` now compares PERIODS in the schedule timezone: the store-local day for `daily`, the ISO week for `weekly`, the store-local `%Y-%m` for `monthly`. The stamp is parsed as RFC-3339, converted with `with_timezone(now_tz.offset())`, and only an equal period suppresses the send. An unparseable stamp is logged and treated as unsent — a missing report is worse than one duplicate. `resolve_time_in_timezone(tz_name, now)` was split out of `resolve_now_in_timezone` so tests pin the instant instead of racing the wall clock; `schedule_period` is the new helper.
+
+**Proven by** `crates/kasirmu-core/src/export/email_sender_tests.rs`: `dedup_blocks_a_resend_when_the_utc_date_differs_from_the_store_date` (RED at `:86`, 06:00 Asia/Jakarta is 23:00Z the previous day) and `dedup_blocks_a_resend_when_the_store_date_is_behind_utc` (RED at `:107`, 20:00 America/New_York is 01:00Z the next day); `dedup_still_sends_for_a_previous_store_local_day` and `dedup_treats_an_unparseable_stamp_as_unsent` pin the non-suppression side. GREEN: `cargo test -p kasirmu-core --lib -- export::email_sender::` 15 passed; full `cargo test -p kasirmu-core --lib` 3741 passed, 0 failed; `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- email` 13 passed, 0 failed.
+
+**Re-derive, verbatim:**
+```bash
+cargo test -p kasirmu-core --lib -- export::email_sender::
+```
+
+**Follow-up:** (1) a failed `record_sent_timestamp` AFTER a successful send still lets the next two polls re-send inside the window — bounded to the two-minute window, not filed. (2) `resolve_time_in_timezone` remains a fixed-offset table with no DST (`europe/london` = UTC), already documented. (3) weekly de-dup now covers the whole ISO week rather than the single Monday, which is the intended period.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
