@@ -6,7 +6,7 @@
  * copies of all three:
  *   KdsHamburgerPanel.tsx:315  Math.max(1, settings.density - 1)
  *   KdsHamburgerPanel.tsx:317  Math.min(5, settings.density + 1)
- *   KdsMainContent.tsx:132     settings.density <= 2 ? ' kds--compact' : ''
+ *   KdsMainContent.tsx:132     settings.density <= 2 ? ' kds--compact' : ''  (extracted verbatim)
  *
  * A FOURTH copy, found 2026-10-09 and not known when this module was written, sat in
  * `WorkspaceKdsSettings.tsx:119` as `Math.min(5, Math.max(1, …))` — the settings card
