@@ -31,9 +31,12 @@ Extraction rules (mirrors the ADR #7 command layout):
   under the production `ui/src` trees (api, hooks, frontend, components,
   contexts, features, utils). `__tests__/` is excluded — the dev-mock
   there registers its own superset and would mask real gaps (F-008).
-- Shell side: the single `generate_handler![...]` block in
-  `apps/<shell>-client/src/lib.rs`; entries are `commands::mod::fn`
-  paths or bare `fn` names; the last path segment is the command name.
+- Shell side: the single `generate_handler![...]` block under
+  `apps/<shell>-tauri/src/`, resolved by CONTENT (the entry point `lib.rs`,
+  else the sibling file a split moved it into -- measured 2026-12-10, when
+  the shell split moved it into `app_builder.rs` and this gate read an empty
+  registry from lib.rs); entries are `commands::mod::fn` paths or bare `fn`
+  names; the last path segment is the command name.
 - Dev-mock side: every `.ts`/`.tsx` file under `ui/src/dev-mock/`, read
   recursively, because that surface is a tree now and not a file -- the
   gate walks the whole tree as of cb0175ce26, and read only the router
@@ -476,12 +479,11 @@ def ui_runtime_files(root=None) -> list[tuple[str, str]]:
     return out
 
 
-def extract_handlers(lib_path: Path) -> list[str]:
-    """Return the command names registered in one shell's lib.rs."""
-    text = lib_path.read_text(encoding="utf-8")
+def handlers_in(text: str) -> list[str]:
+    """The command names in one generate_handler![...] block ([] when absent)."""
     start = text.find("generate_handler![")
     if start < 0:
-        raise SystemExit(f"error: no generate_handler![] in {lib_path}")
+        return []
     end = text.find("]", start)
     block = text[start + len("generate_handler![") : end]
     # Strip comments line-wise BEFORE splitting on commas: `$` without
@@ -495,6 +497,41 @@ def extract_handlers(lib_path: Path) -> list[str]:
         if ENTRY_RE.match(entry):
             names.append(entry.split("::")[-1])
     return sorted(set(names))
+
+
+def registry_source(lib_path: Path) -> str:
+    """The text of whichever file under the shell's src/ holds the registry.
+
+    The registry has lived in the shell's lib.rs since the crate was created, but the
+    shell split of 2026-12-10 moved `generate_handler![...]` into
+    `apps/<shell>-tauri/src/app_builder.rs` while lib.rs kept only the module doc -- at
+    which point this gate read an EMPTY registry from lib.rs and refused with "no
+    generate_handler![] in .../lib.rs" about a tree that has one. The entry point is
+    therefore resolved by CONTENT: its own text when it yields a non-empty block, else
+    any non-test `.rs` beside it in the same `src/` that does. A prose mention is not a
+    holder -- the text must parse to at least one entry.
+    """
+    text = lib_path.read_text(encoding="utf-8")
+    if handlers_in(text):
+        return text
+    for candidate in sorted(lib_path.parent.glob("*.rs")):
+        if candidate == lib_path or candidate.name.endswith("_tests.rs"):
+            continue
+        try:
+            other = candidate.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if handlers_in(other):
+            return other
+    return text
+
+
+def extract_handlers(lib_path: Path) -> list[str]:
+    """Return the command names registered by one shell, wherever its registry sits."""
+    names = handlers_in(registry_source(lib_path))
+    if not names:
+        raise SystemExit(f"error: no generate_handler![] in {lib_path}")
+    return names
 
 
 COMMAND_ATTR_RE = re.compile(r"""^\s*#\[(?:tauri::)?command(?:\([^\]]*\))?\]\s*$""")
@@ -2852,6 +2889,22 @@ def self_test() -> int:
     answer_without = answerable_sets(per_tree, None)[0] | aliasable_none
     case("case 5  alias pass absent collapses to empty", aliasable_none == set())
     case("case 5  present and absent answers differ", answer_with != answer_without)
+
+    # 5b: the registry file is resolved by CONTENT. The shell split of 2026-12-10 moved
+    # `generate_handler![...]` out of `apps/<shell>-tauri/src/lib.rs` into a sibling
+    # `app_builder.rs`; a gate that reads only lib.rs reads an EMPTY registry, and an empty
+    # registry is indistinguishable from "every command is unregistered" -- this gate
+    # refused with "no generate_handler![] in .../lib.rs" on a tree that has one.
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "src"
+        src.mkdir(parents=True)
+        (src / "lib.rs").write_text("//! entry point only\n", encoding="utf-8")
+        (src / "app_builder.rs").write_text(
+            "tauri::generate_handler![\n    commands::sales::alpha,\n"
+            "    commands::sales::beta,\n]\n", encoding="utf-8")
+        split_names = extract_handlers(src / "lib.rs")
+        case("case 5b the registry is found in a sibling file",
+             {"alpha", "beta"} <= set(split_names))
 
     # Location independence, both directions: the pass is found wherever it sits under the
     # tree, and a commented-out pass is NOT found.
