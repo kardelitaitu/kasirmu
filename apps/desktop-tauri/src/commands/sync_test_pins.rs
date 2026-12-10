@@ -7,6 +7,8 @@
 //! (`crates/kasirmu-bridge/src/sync_tests.rs`) since commit 9b14d9d0b moved the
 //! `sync_tests.rs` sibling out of this shell.
 
+use super::*;
+
 /// COR-31: both conflict commands must build their HTTP client through the
 /// bounded helper. A bare `reqwest::Client::new()` has no timeout, so a hung
 /// conflict list/resolve pins the command forever and the operator's spinner
@@ -64,4 +66,43 @@ fn wave_f_adapters_point_at_the_real_test_file() {
         .exists(),
         "if a local sync_tests.rs returns, update this pin to point at it",
     );
+}
+
+// ── CONFLICT-RESOLVE-STATUS: only a 404 is "someone else got there first" ──
+
+/// The review screen turns `Ok(false)` into "This conflict was already
+/// resolved elsewhere. Refreshing." Every non-2xx used to collapse into that
+/// answer, so a plan gate or a server fault told the operator a still-open
+/// conflict had been handled and they moved on. Only a 404 may say it.
+#[test]
+fn only_a_missing_row_reports_a_conflict_as_already_resolved() {
+    assert_eq!(
+        conflict_resolve_outcome(reqwest::StatusCode::NO_CONTENT).unwrap(),
+        true,
+        "a recorded resolution is a success",
+    );
+    assert_eq!(
+        conflict_resolve_outcome(reqwest::StatusCode::OK).unwrap(),
+        true,
+    );
+    assert_eq!(
+        conflict_resolve_outcome(reqwest::StatusCode::NOT_FOUND).unwrap(),
+        false,
+        "an unknown or already-closed row is the only false",
+    );
+    for status in [
+        reqwest::StatusCode::FORBIDDEN,
+        reqwest::StatusCode::UNAUTHORIZED,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        reqwest::StatusCode::BAD_GATEWAY,
+        reqwest::StatusCode::CONFLICT,
+    ] {
+        let err = conflict_resolve_outcome(status)
+            .expect_err("a refused resolution must not look like an already-resolved one");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(status.as_str()),
+            "the error must name the HTTP status, got: {rendered}",
+        );
+    }
 }
