@@ -419,7 +419,19 @@ pub async fn update_kds_status_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
-    let order = store.update_kds_status_for_instance(id, status, &session.instance_id)?;
+    // KDS-02: the Expo recall is the one BACKWARD move an operator can make.
+    // `update_kds_status` stays forward-only on purpose (a stale LAN replay must
+    // not resurrect a ticket the pass already cleared), so a served ticket asked
+    // back to preparing/ready takes the dedicated recall writer instead.
+    let order = if matches!(status, "preparing" | "ready")
+        && store
+            .get_kds_order_for_instance(id, &session.instance_id)?
+            .is_some_and(|order| order.status == "served")
+    {
+        store.recall_kds_order_for_instance(id, status, &session.instance_id)?
+    } else {
+        store.update_kds_status_for_instance(id, status, &session.instance_id)?
+    };
     drop(db);
 
     // Push real-time update to all KDS displays (1a: real-time push).

@@ -388,6 +388,108 @@ fn update_kds_status_served_is_terminal() {
     assert_eq!(after.status, "served");
 }
 
+/// KDS-02: the Expo recall puts a served ticket back on the pass through the
+/// dedicated operator writer, line items included, while the forward-only
+/// machine keeps refusing the same move.
+#[test]
+fn recall_kds_order_puts_a_served_ticket_back_on_the_pass() {
+    let conn = fresh();
+    let s = store(&conn);
+    let (order, _sale) = seed_completed_sale_to_kds(&s);
+
+    let items = s
+        .create_kds_line_items(
+            &order.id,
+            &[
+                crate::CreateKdsLineItemInput {
+                    sku: "KDS-SKU".into(),
+                    display_name: "Burger".into(),
+                    qty: 1,
+                    course: Some("main".into()),
+                    modifiers: vec![],
+                },
+                crate::CreateKdsLineItemInput {
+                    sku: "KDS-SKU".into(),
+                    display_name: "Fries".into(),
+                    qty: 1,
+                    course: Some("side".into()),
+                    modifiers: vec![],
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    for item in &items {
+        for step in ["preparing", "ready", "served"] {
+            s.update_kds_line_item_status(&item.id, step).unwrap();
+        }
+    }
+
+    s.update_kds_status(&order.id, "preparing").unwrap();
+    s.update_kds_status(&order.id, "ready").unwrap();
+    let served = s.update_kds_status(&order.id, "served").unwrap();
+    assert!(
+        served.served_at.is_some(),
+        "the ticket must start out served"
+    );
+
+    // The forward-only machine still refuses the backward move — that refusal
+    // is what stops a stale LAN replay from resurrecting a cleared ticket.
+    let refused = s.update_kds_status(&order.id, "ready").unwrap_err();
+    assert!(matches!(refused, CoreError::Validation { .. }));
+
+    let recalled = s.recall_kds_order(&order.id, "preparing").unwrap();
+    assert_eq!(recalled.status, "preparing");
+    assert_eq!(recalled.served_at, None, "a recalled ticket is not served");
+    assert_eq!(recalled.ready_at, None, "it is back on the kitchen pass");
+    assert!(recalled.started_at.is_some());
+    assert_eq!(recalled.prep_time_seconds, 0, "the prep timer restarts");
+
+    for line in s.get_kds_order_lines(&order.id).unwrap() {
+        assert_eq!(
+            line.item_status, "preparing",
+            "line {} must follow the ticket back",
+            line.display_name
+        );
+        assert_eq!(line.served_at, None);
+        assert_eq!(line.ready_at, None);
+    }
+
+    // The ticket is a normal active ticket again, so the ladder runs forward.
+    s.update_kds_status(&order.id, "ready").unwrap();
+    let served_again = s.update_kds_status(&order.id, "served").unwrap();
+    assert_eq!(served_again.status, "served");
+    assert!(served_again.served_at.is_some());
+}
+
+/// KDS-02: recall is only for a served ticket, and only back to preparing or
+/// ready — `pending` would discard the fact that the kitchen worked it.
+#[test]
+fn recall_kds_order_refuses_a_ticket_that_is_not_served() {
+    let conn = fresh();
+    let s = store(&conn);
+    let (order, _sale) = seed_completed_sale_to_kds(&s);
+
+    s.update_kds_status(&order.id, "preparing").unwrap();
+    let err = s.recall_kds_order(&order.id, "ready").unwrap_err();
+    assert!(matches!(err, CoreError::Validation { .. }), "got: {err:?}");
+
+    s.update_kds_status(&order.id, "ready").unwrap();
+    s.update_kds_status(&order.id, "served").unwrap();
+    for target in ["pending", "served", "cancelled"] {
+        let err = s.recall_kds_order(&order.id, target).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { .. }),
+            "recall to {target} must be refused, got: {err:?}"
+        );
+    }
+    let after = s.get_kds_order(&order.id).unwrap().unwrap();
+    assert_eq!(
+        after.status, "served",
+        "a refused recall must not move the ticket"
+    );
+}
+
 /// RED: cancelled is terminal — a cancelled order must not be resurrected.
 #[test]
 fn update_kds_status_cancelled_is_terminal() {

@@ -472,6 +472,47 @@ async fn staff_can_update_kds_status() {
     assert!(result.is_ok(), "staff has KDS_UPDATE permission");
 }
 
+/// The Expo screen puts a wrongly-served ticket back on the pass by calling
+/// `update_kds_status_scoped(id, "ready")` — a BACKWARD move
+/// (`ui/src/features/kds/ExpoScreen.tsx`, restoreOrder). The order state
+/// machine is forward-only, so before the recall writer existed every press
+/// of Restore failed with `invalid KDS status transition: served -> ready` and
+/// the operator only saw `kds-expo-recall-failed`.
+#[tokio::test]
+async fn update_kds_status_scoped_restores_a_served_ticket_for_the_expo_recall() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+
+    let created = create_kds_order_in_store(&app, &test_kds_order("o1"));
+    for status in ["preparing", "ready", "served"] {
+        update_kds_status_scoped(&app.ctx(), "tok", &created.id, status)
+            .await
+            .unwrap();
+    }
+    let served = get_kds_order_scoped(&app.ctx(), "tok", &created.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(served.status, "served");
+    assert!(served.served_at.is_some());
+
+    let recalled = update_kds_status_scoped(&app.ctx(), "tok", &created.id, "ready")
+        .await
+        .expect("the Expo recall must put a served ticket back on the pass");
+    assert_eq!(recalled.status, "ready");
+    assert_eq!(
+        recalled.served_at, None,
+        "a recalled ticket is no longer served, so it leaves the recall strip"
+    );
+
+    // The forward ladder still works from the recalled state.
+    let served_again = update_kds_status_scoped(&app.ctx(), "tok", &created.id, "served")
+        .await
+        .unwrap();
+    assert_eq!(served_again.status, "served");
+}
+
 // ── Tests for kds_device.rs scoped commands ─────────────────────
 
 #[tokio::test]
