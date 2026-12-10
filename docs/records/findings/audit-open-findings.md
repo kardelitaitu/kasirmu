@@ -5126,6 +5126,61 @@ that census reads only SRC_TREES = ["apps", "crates", "platform", "modules", "fo
 website/scripts/ .mjs files) cannot reach. The drift belongs to another lane's uncommitted
 Rust edits in those trees; it is recorded here so the red is not re-attributed to this module.
 
+### TOOLING-SYMLINKGUARD-01 — UPDATE (2026-12-10, round 17): a gate refuses a seventh raw copy of the compare
+
+The consolidation above closed the drift that had already happened; this update closes the possibility.
+`scripts/check-entry-point-guard.mjs` (new) fails when any `.mjs` file in the repo compares
+`process.argv[1]` with `import.meta.url` as raw strings, so a seventh copy of the compare cannot be
+written silently. It is wired into `scripts/check.sh` as two steps, immediately after the node
+self-test block:
+`scripts/check.sh:1306` is the gate — `step "entry-point guard" "node scripts/check-entry-point-guard.mjs" ...`
+`scripts/check.sh:1307` is its liveness proof — `node scripts/check-entry-point-guard.mjs --self-test`
+Its roster row in `scripts/gates.json` is advisory for the C25 reason the data-testid-compliance row
+records: no workflow invokes it, so a required label would claim an
+enforcement nothing performs. Wiring it into `dev-ci.yml` and promoting the label is the open follow-up
+this round leaves behind.
+
+**How the detector works, because the obvious version is wrong twice.** A regex over the raw source is
+fooled by a compare hidden inside a comment, a string literal or a template hole, so `maskCode` first
+replaces comment bodies, string literals and template TEXT with spaces while preserving every length and
+newline (a `/` in expression position opens a regex literal, so a pattern holding `//` cannot blank the
+rest of its line). It then splits every equality operator on a line that holds either token into balanced
+operands, stopping at `; , { } & | ? =` at depth 0, and asks whether one operand is argv-derived and the
+other module-derived, in either order. An operand qualifies through `assignmentTraces`, which follows a
+`const` assigned from an expression holding the token, so a spelling that was split across two lines
+(`if (seeded === own)`) is caught too. The sanctioned call `invokedAsMain(process.argv[1],
+import.meta.url)` has no equality operator on its line and never matches. An empty population exits 2
+(`could not run`), never 0 — a broken walk must read as "could not run". A one-line pragma
+`entry-point-guard: allow <reason>` suppresses a genuine exception, the same idiom as `dead-ref: ok:`.
+
+**Three defects in the checker itself, each caught by its own self-test and fixed before it shipped.**
+(1) The operand walkers stopped only at `; , { } ( ) [ ]`, so the historical spelling
+`process.argv[1] && import.meta.url === pathToFileURL(...).href` put both tokens inside one operand and
+matched nothing; the stop set gained `& | ? =`. (2) The candidate fast path skipped lines holding neither
+token, so the const-split spelling was invisible; the path now also tests an identifier traced by
+`assignmentTraces`. (3) The pragma window checked the match line and the one above it, so a note placed
+on the compare line of a split spelling was missed; the window is now the line above, the match line and
+the line below. All three are the same failure mode as the finding above: a property test that does not
+assert the thing it was built to catch.
+
+**Verified.** `node scripts/check-entry-point-guard.mjs --self-test` exits 0 with 17/17 fixture rows
+(13 ladder cases, 3 integration rows, 1 skip-directory row). A bare scan of the tree exits 0 reporting 60
+`.mjs` files and 0 findings — the gate starts green, which is the condition a new gate must meet before
+anyone is asked to run it. A fixture tree seeding the two historical spellings (`legacy-a.mjs`,
+`legacy-b.mjs`) exits 1 and names both lines with the sanctioned replacement. `--root` pointed at an
+unreadable or empty directory exits 2. Run through a symlink, `--self-test` still prints its banner and
+exits 0 rather than silently, and a dirty tree still exits 1 — the guard this finding repaired cannot
+swallow this checker's own run.
+
+**Meta gates and the sweep.** `python3.12 scripts/verify-gate-completeness.py` exits 0 ("every check.sh
+step is named by a gates.json runner label"), `python3.12 scripts/check-gate-runners.py` exits 0, and
+`python3.12 scripts/verify-selftests-wired.py` exits 0 with "OK — 109 of 111 checker(s) in scope declare
+a self-test and every one is invoked by a runner", up from 108 of 110. The full sabotage sweep now
+reports **119 checker(s), 0 SURVIVED, 115 killed** and this checker's row is
+`check-entry-point-guard.mjs  maskCode  KILLED  exit 0 -> 1` — gutting its first candidate kills it, so it
+is not a checker that passes no matter what it is given. The 3 PATH ALREADY RED rows are the other lanes'
+pre-existing ones, bounded in the round-16 entry above.
+
 ## SALES-VOID-01 — the sale void answered success for a sale it never touched (`CLOSED 2026-12-10`, landed in `1f8a757a6` + `595143a7f`, added 2026-12-10 round 16)
 
 `SaleRepository::update_sale_status` (`modules/sales/src/repository.rs:280-283` at the round's start) ran `UPDATE sales SET status = ?, version = version + 1 WHERE id = ?` and returned `Ok(())` without reading rusqlite's rows-affected count. Three consequences through one door:
