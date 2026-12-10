@@ -3108,6 +3108,62 @@ cargo test -p kasirmu-core --lib -- db::image_refs::
 
 **Follow-up:** the guard is checked per hash, so it is one indexed `COUNT(*)` per swept hash — fine at current volumes, but a tenant with thousands of expiring hashes turns the sweep into thousands of queries inside one `spawn_blocking` closure; batching it into one `SELECT hash FROM image_refs WHERE refcount > 0 AND hash IN (...)` would be the next step if the sweep ever gets slow. Not fixed: the underlying design still lets one tenant's cleanup decide a file's fate, and the file is only ever deleted after the LAST reference anywhere is gone — which is correct, but it also means a hash that one tenant keeps forever is never reclaimed even if everyone else is done with it (that is the intended cost of content addressing, not a defect).
 
+## STAFF-BADGE — A restored staff member came back without their badge code, for good (`CLOSED 2026-12-10`, landed in `2228643e1`, added 2026-12-10 round 26)
+
+**Was:** `Store::soft_delete_user` (`crates/kasirmu-core/src/db/staff.rs:805`) stamps the
+trash row with `index_id = NULL` on purpose — the allocator
+(`allocate_entity_index_with_ceiling_on_conn`, `crates/kasirmu-core/src/db/receipt_code.rs:168`)
+recycles the LOWEST free number, and `idx_users_tenant_index_id` is UNIQUE on
+`(tenant_id, index_id)` WHERE `index_id IS NOT NULL`, so a trashed row holding a number would
+block the next hire. `Store::restore_user` (`:874`) put back only `deleted_at` and `updated_at`,
+and nothing anywhere reallocates `index_id` for an existing user, so the returning member kept a
+NULL `index_id` for the life of the database. Every reader downstream then read that NULL as
+"this member has no badge": `Store::get_staff_code` (`:347`) answers `None`,
+`list_staff_codes_map` skips them (`WHERE deleted_at IS NULL AND index_id IS NOT NULL`),
+`crates/kasirmu-bridge/src/staff.rs:699` and `:916` plus `crates/kasirmu-bridge/src/staff/trash.rs:124`
+and `:162` stamp `dto.staff_code = None`, and `ui/src/features/staff/components/StaffRoster.tsx:313`
+and `:324` render no `#code` badge beside the name — while the roster's own code search at
+`:198` (`member.staff_code?.toLowerCase().includes(needle)`) can no longer find them. A member
+who was ever sent to the trash and brought back was permanently invisible to the one search
+field built to find people by the number on their badge.
+
+**Fix:** `restore_user` now re-issues the code as part of the same unit of work. The UPDATE is
+wrapped in the `is_autocommit` / `unchecked_transaction` idiom `soft_delete_user` already uses,
+and after the `rows == 0` NotFound return it calls
+`self.allocate_entity_index_on_conn(self.conn, "default", EntityIndexKind::User, &now)?` and
+writes the result back with `UPDATE users SET index_id = ?1 WHERE id = ?2`, then
+`persist_over_quota_markers()?` and commits. Lowest-free allocation is what makes this safe in
+both directions: a number nobody recycled comes back unchanged, and a number the shop already
+handed to a new member is never pulled out from under them. The doc comment on `restore_user`
+records the reasoning.
+
+**Proven by** `crates/kasirmu-core/src/db/staff_tests.rs::restore_issues_a_staff_code_for_the_returning_member`:
+seeds codes 01/02/03 on user-1/user-2/user-3, deactivates and soft-deletes user-3 (asserting the
+code is released), hires Dave through `create_user` who recycles 03, then restores user-3 and
+requires `Some("04")` for user-3 while Dave keeps `Some("03")`. RED measured with the fix
+reverted, verbatim:
+
+```
+assertion `left == right` failed: the restored member must carry a code again, and the next free one is 04
+  left: None
+ right: Some("04")
+```
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- db::staff::
+```
+
+75 passed, 0 failed, 0 ignored; the full `cargo test -p kasirmu-core --lib` suite is 3743 passed,
+0 failed, 0 ignored.
+
+**Follow-up:** the first draft of the test asserted the SAME code came back and failed with
+`left: Some("01")` — the seeded fixtures insert `users` rows with a NULL `index_id`, so 01 was
+genuinely the lowest free number and the assertion, not the code, was wrong. The test was
+rewritten to seed real codes and to pin the recycle-then-next-free contract instead, which is the
+honest one. No follow-up code work is known: every other trash/restore pair in the schema
+(`roles`) carries no per-row identity number.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

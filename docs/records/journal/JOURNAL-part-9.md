@@ -705,3 +705,30 @@ the line, even though the guide advertises that spelling at `plugin-guide.md:177
 implemented or the guide must stop advertising a contract the runtime does not keep; recorded OPEN as an
 owner-design decision rather than changed mid-hunt, the same treatment UPDR-01 gets.
 
+
+## 2026-12-10 — A restored staff member came back without their badge
+
+**Problem:** `soft_delete_user` clears `index_id` when it trashes a member — deliberately, because
+the badge allocator recycles the lowest free number and the unique index would otherwise refuse a
+new hire a number a tombstone still held. Nothing put one back. `restore_user` un-trashed the row
+and stopped there, so the returning member carried a NULL `index_id` for good: no `#code` badge in
+the roster, skipped by `list_staff_codes_map`, and invisible to the roster's own code search, while
+every live peer had one. The trash was effectively a one-way door for identity.
+
+**Solution:** the restore re-issues the code inside the same transaction that un-trashes the row,
+using the same lowest-free allocator the create path uses. Because allocation is lowest-free, a
+number nobody reused comes back unchanged and a number the shop already gave a new hire is never
+taken from them — the two properties that make re-issue correct where copying a stored value would
+not be. Test pins both: the returning member gets 04 after Dave recycled their 03.
+
+**Commits:** `2228643e1` fix(staff): give a restored member their badge code back.
+
+**Test counts:** RED `cargo test -p kasirmu-core --lib -- db::staff::tests::restore_issues_a_staff_code`
+→ 1 failed / 0 passed, `left: None`, `right: Some("04")`. GREEN `cargo test -p kasirmu-core --lib --
+db::staff::` → 75 passed / 0 failed; full `cargo test -p kasirmu-core --lib` → 3743 passed / 0 failed /
+0 ignored; `rustfmt --check --edition 2024` on both paths → 0 diffs.
+
+**Remaining risks / follow-ups:** the first version of the test asserted the same code came back and
+failed with `left: Some("01")` — the seeded fixtures insert NULL `index_id`, so 01 really was the
+lowest free number. The assertion was wrong, not the code, and the rewritten test pins the honest
+contract (recycle-aware) rather than the convenient one.
