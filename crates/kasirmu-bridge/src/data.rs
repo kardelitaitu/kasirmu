@@ -797,8 +797,27 @@ pub async fn import_data(
                          VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
                         rusqlite::params![user.id, user.username, "", user.display_name, user.role_id, &now, &now],
                     )?;
-                    existing_users.insert(user.id);
+                    existing_users.insert(user.id.clone());
                 }
+                // IMPORT-02: `authorize_with` resolves the role through the
+                // ASSIGNMENT first and falls back to `users.role_id` only for
+                // a legacy account with no row
+                // (`crates/kasirmu-core/src/db/staff.rs:484`). Writing
+                // `role_id` on `users` alone therefore changed the role the
+                // Staff screen SHOWED while leaving the permissions the
+                // account actually HELD, so an import could neither demote
+                // nor promote. `update_user_in_tx` keeps the pair in sync on
+                // every other write (spec 0048: the assignment mirrors the
+                // role); this arm must too. ON CONFLICT writes ONLY the role
+                // and `updated_at`, so an existing branch/workspace scope
+                // survives the import, and the INSERT form seeds the same
+                // global/all/all default the staff editor uses.
+                tx.execute(
+                    "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, updated_at)
+                     VALUES (?1, ?2, 'global', 'all', 'all', ?3)
+                     ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at",
+                    rusqlite::params![user.id, user.role_id, &now],
+                )?;
                 users_imported += 1;
             }
         }

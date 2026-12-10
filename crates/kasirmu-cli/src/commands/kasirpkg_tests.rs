@@ -1153,6 +1153,88 @@ fn kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched() {
 }
 
 #[test]
+/// A re-import must move the ASSIGNMENT, not only the displayed column (IMPORT-02).
+///
+/// `authorize_with` resolves the role through the user assignment first
+/// (`crates/kasirmu-core/src/db/staff.rs:484`), so the `users.role_id` this
+/// upsert has always written changed the role the Staff screen showed while
+/// leaving the permissions the account actually held. The local row below
+/// starts on a different role from the package, so the move is observable.
+#[test]
+fn kasirpkg_reimport_moves_the_assignment_the_permission_gate_reads() {
+    let conn = import_target_db();
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES (?1, ?2, ?3)",
+        rusqlite::params!["role-2", "cashier", "[]"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params!["user-1", "alice", "", "Alice", "role-2"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id) VALUES (?1, ?2)",
+        rusqlite::params!["user-1", "role-2"],
+    )
+    .unwrap();
+
+    let (path, _dir) = package_for(&first_import_payload());
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT role_id FROM assignments WHERE user_id = 'user-1'"
+        ),
+        vec!["role-1"],
+        "a re-import must move the assignment role with the displayed role"
+    );
+}
+
+/// A user CREATED by an import must arrive with the assignment too (IMPORT-02).
+///
+/// The INSERT arm had the same gap in the other direction: the account landed
+/// on the package role in `users` with no assignment, so it fell back to that
+/// column until some later edit wrote the pair. Seeding the assignment here
+/// makes the first login enforce the role the package named.
+#[test]
+fn kasirpkg_import_creates_the_assignment_for_a_new_user() {
+    let conn = import_target_db();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(user_fixture("user-new", "newbie", "Newbie", "role-1")).unwrap(),
+        ]),
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM assignments WHERE user_id = 'user-new'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        count, 1,
+        "a newly imported user must get the assignment the permission gate reads"
+    );
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT role_id FROM assignments WHERE user_id = 'user-new'"
+        ),
+        vec!["role-1"],
+        "the created assignment must carry the role the package named"
+    );
+}
+
 fn kasirpkg_reimport_is_row_for_row_idempotent() {
     // Two imports of one package leave a byte-identical database. This is the
     // cheap, total form of "update, not skip-and-drift, and not insert-twice":

@@ -607,6 +607,16 @@ pub(crate) fn run_import_kasirpkg(
                  role_id = excluded.role_id,
                  updated_at = excluded.updated_at",
         )?;
+        // IMPORT-02: the assignment is what the permission gate reads first
+        // (`crates/kasirmu-core/src/db/staff.rs:484`), so the `role_id` written
+        // above must reach it too. Mirrors `update_user_in_tx`: ON CONFLICT
+        // moves ONLY the role and `updated_at`, leaving any branch/workspace
+        // scope alone, and the INSERT form seeds the global/all/all default.
+        let mut assignments = tx.prepare_cached(
+            "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, updated_at)
+             VALUES (?1, ?2, 'global', 'all', 'all', ?3)
+             ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at",
+        )?;
         for val in users {
             if let Ok(user) = serde_json::from_value::<kasirmu_core::User>(val) {
                 upsert.execute(rusqlite::params![
@@ -617,6 +627,7 @@ pub(crate) fn run_import_kasirpkg(
                     now,
                     now,
                 ])?;
+                assignments.execute(rusqlite::params![user.id, user.role_id, now])?;
                 total.set(total.get() + 1);
             }
         }

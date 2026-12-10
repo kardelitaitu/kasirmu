@@ -2059,6 +2059,116 @@ async fn import_data_reimport_keeps_a_disabled_account_disabled() {
     );
 }
 
+/// A re-import must move the ASSIGNMENT, not only the displayed column (IMPORT-02).
+///
+/// `authorize_with` resolves the role through the user assignment first and
+/// falls back to `users.role_id` only for a legacy account with no row
+/// (`crates/kasirmu-core/src/db/staff.rs:484`). Writing `role_id` on `users`
+/// alone therefore changed the role the Staff screen SHOWED while leaving the
+/// permissions the account actually HELD: a package that demoted a manager
+/// could not take the elevation away, and one that promoted a cashier could
+/// not grant it. The live account below starts elevated (its pin role gains
+/// staff:create) and the package demotes it, so before the fix the assignment
+/// keeps the old role and `require_permission` still grants.
+///
+/// The target is the account `token_granting` seeds, so it is already counted
+/// against the Free-tier staff cap and the import adds no new staff row.
+#[tokio::test]
+async fn import_data_reimport_moves_the_assignment_the_gate_reads() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let slug = permissions::SETTINGS_EDIT.replace('.', "-");
+    let live_id = format!("user-pin-{slug}");
+    let live_role = format!("role-pin-{slug}");
+    let live_username = format!("pin-{slug}");
+    const PACKAGE_ROLE: &str = "role-imported-cashier";
+
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        let elevated =
+            serde_json::json!([permissions::SETTINGS_EDIT, permissions::STAFF_CREATE]).to_string();
+        conn.execute(
+            "UPDATE roles SET permissions = ?1 WHERE id = ?2",
+            rusqlite::params![elevated, live_role],
+        )
+        .expect("elevate the live role");
+        conn.execute(
+            "INSERT INTO roles (id, name, permissions) VALUES (?1, ?2, ?3)",
+            rusqlite::params![PACKAGE_ROLE, "Imported cashier", "[]"],
+        )
+        .expect("seed the package role");
+        conn.execute(
+            "INSERT INTO assignments (user_id, role_id) VALUES (?1, ?2)",
+            rusqlite::params![live_id, live_role],
+        )
+        .expect("seed the live assignment");
+        let store = Store::new(&conn);
+        store
+            .require_permission(&live_id, permissions::STAFF_CREATE)
+            .expect("precondition: the seeded assignment grants staff:create");
+    }
+
+    let mut package_user = kasirmu_core::User::new(&live_username, "", "Pin user", PACKAGE_ROLE);
+    package_user.id = live_id.clone();
+    package_user.is_active = true;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(&package_user).expect("user serializes"),
+        ]),
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["users".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-user-assignment");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the package must import");
+
+    let conn = ctx.db.lock().await;
+    let assigned: String = conn
+        .query_row(
+            "SELECT role_id FROM assignments WHERE user_id = ?1",
+            rusqlite::params![live_id],
+            |r| r.get(0),
+        )
+        .expect("read back the assignment");
+    assert_eq!(
+        assigned, PACKAGE_ROLE,
+        "a re-import must move the assignment role with the displayed role"
+    );
+    let store = Store::new(&conn);
+    assert!(
+        matches!(
+            store.require_permission(&live_id, permissions::STAFF_CREATE),
+            Err(kasirmu_core::CoreError::PermissionDenied(_))
+        ),
+        "a demoting import must actually take the permission away, not only relabel the user"
+    );
+}
+
 // -- BR-C4: the tablet twin must not hold the global guard across a probe --
 
 /// `create_backup_to` - the tablet's ONLY backup door - must scope the global
