@@ -5393,4 +5393,80 @@ are graded against `dev-ci.yml:205-220` — the `postgres:17-alpine` service wit
 recorded here so the next lane does not re-file it as a code defect.
 
 
+### TOOLING-REDCHECKER-01 — the sweep's two residual `PATH ALREADY RED` checkers were red for the checkers' own reasons, not another lane's (CLOSED 2026-12-10, landed in `3da13c721` and `d4ed405b5`)
+
+**Symptom.** Both rows had been carried in the sweep table as "another lane's red" across two
+rounds, because each BARE run looks innocent. Run properly — bare, then `--self-test` — each
+separates into a real defect of the checker itself, and neither concerns any other lane's tree.
+The generalisation costs one call: **before attributing a red row to a lane, run that checker's
+self-test.**
+
+**Defect 1 — a gate script used a stdlib kwarg that does not exist on the repo's own Python.**
+`python3.12 scripts/retire-legacy-commands.py --self-test` exited 1 with a hard traceback, not a
+case failure: `scripts/retire-legacy-commands.py:817` — `sys.exit(self_test() if
+"--self-test" in sys.argv[1:] else main())` — down through `self_test()` -> `run()` -> `main()`
+-> `verify_on_disk`, where `scripts/retire-legacy-commands.py:194` read
+`mod.read_text(encoding="utf-8", newline=None)` and raised `TypeError: Path.read_text() got an
+unexpected keyword argument 'newline'`. The `newline` parameter of `Path.read_text()` was added
+in **Python 3.13**; this repo's floor is 3.12 — AGENTS.md §5 names `python3.12` for the gate
+scripts and the host is 3.12.16 — so the self-test crashed for everyone on the only Python any
+checker here is guaranteed to run under. The bare invocation exits 2 (a usage error, `--module`
+is required), which is exactly how it hid: nothing looks wrong until the self-test runs.
+
+**Defect 2 — a self-test graded THIS CHECKOUT's registration state instead of a fixture.**
+`python3.12 scripts/classify-finding-reachability.py --self-test` exited 1 on two cases — `the
+desktop list is non-empty expected True, got False` and `the desktop registers the email
+commands expected True, got False`. The cases called the no-arg form of
+`scripts/classify-finding-reachability.py:173` — `def shell_registrations(root=None):` — which
+reads the real `apps/desktop-tauri/src/lib.rs` (`scripts/classify-finding-reachability.py:87`
+names it in `SHELL_HANDLERS`) and asserted that `save_report_schedule` IS in its
+`generate_handler!` list. A concurrent lane is mid-refactor of that file — the untracked
+`apps/desktop-tauri/src/{app_builder,app_setup,setup_cloud,setup_daemons,setup_lan,setup_local_api}.rs`
+siblings — so the registration moved and the expectation no longer held. `shell_registrations`
+has carried a root parameter since r166 so that a fixture's shells answer a fixture finding —
+`scripts/classify-finding-reachability.py:184` — `base = REPO if root is None else
+os.path.abspath(root)` — and `report()` already uses it
+(`scripts/classify-finding-reachability.py:298` — `shells = shell_registrations(root)`); only
+the self-test's five cases ignored it.
+
+**Fixes.** `scripts/retire-legacy-commands.py:198` is now `back = mod.read_text(encoding="utf-8")`
+with the floor written above the call; the kwarg is the 3.12 default anyway (universal-newline
+translation IS `newline=None`), so the change is behaviour-preserving, and a repo-wide census of
+`read_text(` over `scripts .agents apps crates platform modules foundation` finds NO other
+`newline=` occurrence, so this was the single site. The five shell cases now write their own two
+`lib.rs` fixtures under the self-test's temp root and call
+`scripts/classify-finding-reachability.py:400` — `shells = shell_registrations(tmp)` — so the
+desktop fixture registers `save_report_schedule` (and calls `start_and_store` OUTSIDE its list,
+which is what keeps the discriminator alive) and the tablet fixture does not. The
+discriminator's prose was re-pointed at the fixture; the case itself is unchanged.
+
+**Verification, exit codes read from unpiped runs.** Both self-tests exit 0:
+`python3.12 scripts/retire-legacy-commands.py --self-test` — "RETIRE SHELL LADDER OK (13 cases
+through argv and root, no repository file touched)"; `python3.12
+scripts/classify-finding-reachability.py --self-test` — "self-test: PASS" plus
+"CLASSIFY-FINDING-REACHABILITY SHELL LADDER OK (4 cases through argv and root, no repository
+file graded)". Neither repair weakened its detector, which is what a self-test repair is most
+often accused of: `python3.12 scripts/sabotage-selftests.py --skip 38 --limit 1` reports
+`classify-finding-reachability.py  graded_ui_src  KILLED  exit 0 -> 1` and `--skip 117 --limit
+1` reports `retire-legacy-commands.py  load_leg  KILLED  exit 0 -> 1`, both with 0 SURVIVED.
+Meta gates at the committed state: `verify-selftest-sweep.py` exit 0 — "105 self-test(s) across
+107 checker(s); 2 declare none and were skipped"; `verify-selftests-wired.py` exit 0 — "109 of
+111"; `check-gate-runners.py` exit 0.
+
+**Full sweep at the committed state** (job `bash-d8b55333ee394509`,
+/tmp/kasirmu-sweep-r20.log): 119 checker(s), 0 SURVIVED, 118 killed, 1 RELOCATION-SENSITIVE, 0
+NO MUTATABLE, **0 PATH ALREADY RED** — the first clean table this sweep has produced: the two
+previous rounds carried 2 and 3 red rows, and both of this round's checkers now report
+`classify-finding-reachability.py  graded_ui_src  KILLED  exit 0 -> 1` and
+`retire-legacy-commands.py  load_leg  KILLED  exit 0 -> 1`. The one RELOCATION-SENSITIVE row is
+`verify-migration-column-types.py`, unchanged and not this round's.
+
+**Why the meta gate stayed green while both rows were red.** The two censuses disagree in scope
+by design of their regexes: `scripts/verify-selftest-sweep.py:78` is `CHECKER_RE = re.compile(r"^(?:verify|check)-[A-Za-z0-9_-]+\.(?:py|mjs|sh)$")`, which admits
+only `verify-`/`check-` names
+names (107 checkers), while `scripts/verify-selftests-wired.py` also admits `classify-` and
+`census-` (111). Both of this round's checkers carry a `--self-test` and live in the second
+census only, so the one gate that RUNS the self-tests could not see them and only the sabotage
+sweep's `PATH ALREADY RED` label did. Recorded as an observation, not a defect: widening the
+first census is a roster decision, not a repair.
 > last audited 09-12-26 by docs-auditor
