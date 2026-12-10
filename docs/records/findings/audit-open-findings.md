@@ -4560,4 +4560,63 @@ backticked citations. The first version of this fix explained the bug by quoting
 inline, and the gate re-flagged both: a corrected document cannot mention what it corrected. The
 explanation now says "one of the two named a file … never committed" and names neither.
 
+## 2026-12-10 — CORE-SIZE-01: the ratchet was red by 398 lines, and the raise is attributable rather than slack
+
+**CLOSED 2026-12-10.** `scripts/verify-core-size.py` was **RED at a pristine HEAD** — 41,298
+against a 40,900 ceiling — and it is the last gate in the docs/tooling sweep that was red for a
+reason no other lane had claimed. `scripts/core-size-baseline.json` was clean in git, so the fix
+belongs to whoever found it.
+
+**Attribution, measured with the gate's own masker at both ends** rather than read off a raw diff,
+because the raw diff counts comments the measure strips. Re-running `mask_comments_and_strings` +
+`strip_test_modules` over every production file at the baseline commit `b26ee7168` and at HEAD:
+**+402 / −4 across 308 commits**, concentrated in six files.
+
+| File | Growth | What the commit did |
+|---|---|---|
+| `crates/kasirmu-core/src/db/sales_lifecycle.rs` | 566 -> 663 (+97) | `50403d804` allocates resolved-shortfall retries over the checkout route |
+| `crates/kasirmu-core/src/db/kds.rs` | 282 -> 360 (+78) | `0928fccd4` stops LAN ingest from resetting kitchen progress |
+| `crates/kasirmu-core/src/db/recovery.rs` | 292 -> 350 (+58) | `c9031dff9` takes the pre-restore snapshot through the WAL |
+| `crates/kasirmu-core/src/db/tables.rs` | 301 -> 341 (+40) | `e5f7c8254` applies remote floor-plan status transitions locally |
+| `crates/kasirmu-core/src/db/audit.rs` | 743 -> 779 (+36) | `ef27150aa` re-anchors the hash chain across a retention sweep |
+| `crates/kasirmu-core/src/export/email_sender.rs` | 223 -> 258 (+35) | `de06c31ab` de-dups scheduled reports in the store timezone |
+
+The largest single contributor is **24%** of the delta and the top three sum to 233 (59%) — the same
+distributed shape every earlier raise in that file recorded, which is the evidence that there is no
+one misplaced module to extract.
+
+**Extraction was refused on this file's own recorded measurement, not on a fresh judgement.** The
+measure counts production lines across the whole of `crates/kasirmu-core/src`, so splitting a file
+into a submodule moves the number by **zero**; the 2026-10-24 note in the baseline proved that on
+this exact gate. The instrument that can answer the split question is the per-file budget added
+earlier the same day, and it is **green in this run**: `per-file: longest 863 lines, 0 over the
+1000-line §6.2 limit`, with the crate's largest file at 834 masked lines (1,205 raw). So there is
+neither an oversize file nor a misplaced module — only incremental work on existing ones.
+
+**The raise keeps the partition honest.** `db_ceiling` 27,670 -> 28,033, `non_db_ceiling` 13,230 ->
+13,265, and the whole-crate `ceiling` 40,900 -> 41,298, so 28,033 + 13,265 = 41,298 exactly and the
+`ceiling` stays the sum of its two halves. `measured_files` moved 178 -> 181 to match the gate's
+own `--json` `baseline_files`, which is what the field is compared against.
+
+**Verified** on a detached worktree at HEAD with the new baseline copied in:
+`verify-core-size.py` exit 0, "measured 41298 vs ceiling 41298 (0 lines, headroom 0)", split
+`db 28033 (+0) + non-db 13265 (+0)`; `--self-test` "31/31 passed" and "ladder: 15/15 rungs
+passed"; `--json` reports `"ok": true` with both deltas 0.
+
+**The caveat this file's baseline now records for the fourth time.** The gate had been red for an
+unknown period because `scripts/check.sh` stops at its first red step and this one is step 113,
+behind earlier steps that are red on a host without PostgreSQL. It was found by running the checker
+directly against a pristine worktree, not by walking `check.sh`. A ceiling that is only ever moved
+after the fact is a changelog rather than a ratchet, and this entry is deliberate about which one it
+is: a ratchet raise for shipped bug fixes, made by a lane that did not write the code, on the
+strength of the attribution above.
+
+**One live tree is deliberately NOT the number this raised.** Run in the shared working tree
+immediately after this commit, the gate reports **41,314 (+16)** — because another lane has
+uncommitted edits in `crates/kasirmu-core/src/db/sales.rs` and `sales_crud.rs`. That +16 is not
+baked into this ceiling and should not be: the ceiling grades committed code, and treating the
+working tree as the repository is precisely the defect DEAD-REFS-01 records directly above, one
+directory over. When that lane commits, it owes its own raise of +16 with its own attribution, the
+same way every earlier entry in the baseline file does.
+
 > last audited 09-12-26 by docs-auditor
