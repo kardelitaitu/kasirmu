@@ -4465,4 +4465,55 @@ full-run output) and the three `kasirmu-cli/README.md` rows that only the dirty 
 invents. Re-derive the first set after the split lands with
 `python3 .agents/skills/docs-auditor/scripts/check-cite-lines.py`; it prints the real line for each.
 
+## 2026-12-10 — SABOTAGE-FIRSTFUNC-01: the sabotage survey gutted the first function in every checker, so 48 of its 50 SURVIVED rows were false
+
+**What the tool is.** `scripts/sabotage-selftests.py` answers one question per checker — "if a
+detector's body were removed, would this checker's own `--self-test` notice?" — and it is a phase-7
+meta-gate over the whole `scripts/` inventory (118 checkers censused today, invoked by
+`scripts/check.sh`). `survey_exit` returns 1 for any row that is not KILLED, so a red survey is the
+always-failing-control failure the project's own §7 legend warns about.
+
+**The defect.** `survey(limit, skip)` blanked only the FIRST candidate function — the code read
+`# Mutate only the FIRST candidate: enough to answer "can this self-test fail".` and then
+`name, s0, e0 = cands[0]` (both at ~:1244 pre-fix). This repo's checker convention opens EVERY
+checker file with `fixture_root()` — a test-fixture builder, not a detector — so for 48 of the 50
+SURVIVED rows the detector was never gutted at all, while the row's second column named
+`fixture_root` and the summary line read "their self-test did not notice the gutted detector".
+
+**Proof the row was false.** Staging a copy of `scripts/check-dead-controls.py` with its real
+detector `scan_text` gutted makes that checker's own `--self-test` exit 1 (`TypeError: object of
+type 'NoneType' has no len()` at self_test's `got = len(scan_text(src))`), while its survey row had
+read SURVIVED — because the row had blanked `fixture_root` instead. All 50 pre-fix survivors were
+re-parsed from the sweep log with `ast`: 48 of 50 carry `blanked=fixture_root firstfn=fixture_root`.
+
+**Why it mattered.** The row labels and the exit-1 summary were false noise, so an operator reading
+"50 checkers have weak self-tests" was reading a number about nothing; the gate was permanently
+red; and a genuinely weak self-test HID BEHIND the noise, because the detector was never probed.
+
+**Fix.** `mutate_each_candidate(cands, blank, run) -> (name|None, exit|None, tried)` — a pure helper
+graded by injection — now blanks EVERY top-level candidate in turn until one gutting makes the
+self-test fail, naming the KILLING function on the row and counting candidates tried;
+`survey()`'s mutation block became two inner closures plus one call to it, the row carries
+`name or "-"`, and the summary line reads "their self-test did not notice any candidate being
+gutted" (the graded prefix `SURVIVED (their self-test did not notice` still matches). A follow-on
+makes the row honest in the other direction too: a genuine SURVIVED prints the exit pair it
+measured (`exit 0 -> 0`) instead of a `-1` that would read as "could not run". Both landed in
+`6fcd035ac` and `55f3e806f`.
+
+**Verified.** `python3.12 scripts/sabotage-selftests.py --self-test` → EXIT=0, "SELF-TEST OK (140
+cases, one alliance self-test runs: verify-selftests-wired)". The post-fix full sweep (8.5 min,
+unpiped) → **118 checkers, 3 SURVIVED, 112 killed, 1 RELOCATION-SENSITIVE
+(`verify-migration-column-types.py`), 0 NO MUTATABLE FUNCTION, 2 PATH ALREADY RED
+(`classify-finding-reachability.py`, `retire-legacy-commands.py`)** — down from 50 false survivors.
+A first sweep attempt reported a FALSE "STAGED WRITE-THROUGH" for two register paths: another lane
+made them dirty DURING the sweep and committed them mid-run, so the re-run on a quiet tree is the
+trustworthy table. The same ten-checker slice that pre-fix had 6 SURVIVED is now 10 KILLED.
+`bash scripts/wtree-guard.sh check` → exit 0 before each commit; `git show --stat` after.
+
+**The three genuine survivors, now visible instead of hidden.** `scripts/check-testid.mjs`,
+`scripts/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`. Probing every candidate of
+`check-testid.mjs` (20 of them) exits 0 under all 20 guttings, so its fixture-based self-test
+genuinely notices nothing — that weakness was real before this round and is what the 48 false rows
+were covering. Improving those three self-tests is not part of this round's fix and stays open.
+
 > last audited 09-12-26 by docs-auditor
