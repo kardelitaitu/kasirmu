@@ -3633,6 +3633,53 @@ already passed validation at export time, and the delete arm writes NULL, so nei
 the guard. A cross-tenant category id still passes the FK (the constraint is on
 `categories(id)`, not `(tenant_id, id)`); that is the same per-tenant-uniqueness gap the
 barcode index has, and needs a schema change plus a ruling.
+## CONFLICT-RESOLVE-01 — A refused conflict resolution was reported as "already resolved elsewhere" (`CLOSED 2026-12-10`, landed in `4039a45f4`, added 2026-12-10 round 28)
+
+**Was:** `resolve_sync_conflict_scoped` on both shells answered the sync server with
+
+```rust
+if response.status() == reqwest::StatusCode::NOT_FOUND {
+    return Ok(false);
+}
+Ok(response.status().is_success())
+```
+
+so **every** non-2xx status other than 404 collapsed into `Ok(false)`:
+
+* `403 {"error":"plan_required"}` from the sync router's `plan_middleware` (`apps/cloud-server/src/sync_api.rs:412-457`) when the tenant is on the Free tier;
+* `401` from a rotated or revoked sync key;
+* `500` from the conflict store, and any gateway failure.
+
+The review screen turns `false` into one sentence (`ui/src/features/sync/SyncConflictReviewScreen.tsx:99-105`): *"This conflict was already resolved elsewhere. Refreshing."* So a manager whose plan does not include conflict review, or whose sync key had been rotated, was told a still-open divergence had been handled — and the screen reloaded the same open row, which reads as "the list is broken", not "the write was refused". Nothing was recorded and nothing said so.
+
+**Fix:** both twins (`apps/desktop-tauri/src/commands/sync.rs`, `apps/mobile-tauri/src/commands/sync.rs`) now route the status through one predicate, `fn conflict_resolve_outcome(status: reqwest::StatusCode) -> Result<bool, AppError>`, placed immediately above the command:
+
+* `2xx` -> `Ok(true)`;
+* `404` -> `Ok(false)` — unknown row, another tenant, or already closed, which is the one legitimate "someone else got there first";
+* anything else -> `Err(AppError::Internal(format!("the sync server refused the conflict resolution (HTTP {status})")))`, which the screen already renders through `l10nErrorMessage` and which `ui/src/utils/app-error.ts` maps to a user-safe generic, so no raw backend text leaks.
+
+The command doc comment gained the third bullet, because the previous wording ("Returns `false` when the row was not open") read as if `false` covered every refusal.
+
+**Proven by** `only_a_missing_row_reports_a_conflict_as_already_resolved` (`apps/desktop-tauri/src/commands/sync_test_pins.rs`, `apps/mobile-tauri/src/commands/sync_tests.rs`): `200`/`204` -> `true`; `404` -> `false`; and `403`, `401`, `500`, `502`, `409` each must be `Err` whose text names the status.
+
+RED, measured with the old mapping restored in the helper:
+
+```text
+thread 'commands::sync::test_pins::only_a_missing_row_reports_a_conflict_as_already_resolved' panicked at apps/desktop-tauri/src/commands/sync_test_pins.rs:100:52:
+a refused resolution must not look like an already-resolved one: false
+```
+
+GREEN: `cargo test -p kasirmu-app --lib -- commands::sync` 3 passed, 0 failed; `cargo test -p kasirmu-mobile --lib -- commands::sync` 28 passed, 0 failed; `cargo check -p kasirmu-app -p kasirmu-mobile` clean; `rustfmt --check --edition 2024` clean on all four files.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-app --lib -- only_a_missing_row
+cargo test -p kasirmu-mobile --lib -- only_a_missing_row
+```
+
+**Follow-up:** the sibling `list_sync_conflicts_scoped` still decodes the body without looking at the status, so a `403 plan_required` there surfaces as "conflict list decode failed" rather than "your plan does not include this" — same class, different sentence, and the screen shows no rows either way. Filed here rather than fixed because the list's copy is a product decision (it is the one place a Free tenant could be told to upgrade). The same status-collapsing shape was not audited in the other cloud-backed commands.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

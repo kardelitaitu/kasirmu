@@ -1226,3 +1226,15 @@ rather than trusting that the six copies stay one module.
 97. That census reads only the five trees `SRC_TREES` names (`scripts/verify-pg-tests-ran.py:75`),
 a scope this round's scripts/ and website/scripts/ diff cannot touch; the drift
 belongs to another lane's uncommitted Rust edits.
+
+## 2026-12-10 — A refused conflict resolution told the manager the conflict was already handled
+
+**Problem:** both shells' `resolve_sync_conflict_scoped` returned `Ok(false)` for every non-2xx answer except 404, and the review screen renders `false` as "This conflict was already resolved elsewhere. Refreshing." A `403 plan_required` (Free tier), a `401` from a rotated sync key, or a `500` therefore all read to the operator as *someone else already handled this* — while the conflict was still open, nothing had been written, and the list reloaded the same row. The one message the screen could give that is factually wrong was the one it gave for every failure.
+
+**Solution:** one predicate per shell, `conflict_resolve_outcome(status) -> Result<bool, AppError>`, with three distinct answers: 2xx -> `true` (recorded), 404 -> `false` (the only "already gone"), anything else -> `Err` naming the HTTP status. The screen's existing `catch` already routes an error through `l10nErrorMessage`, which maps `AppError::Internal` to user-safe copy, so no new UI branch and no raw backend text. The command doc comment now says that every other refusal is an `Err`.
+
+**Commits:** `4039a45f4` fix(sync): stop reporting a refused conflict resolution as already resolved.
+
+**Test counts:** `cargo test -p kasirmu-app --lib -- commands::sync` 3 passed, 0 failed; `cargo test -p kasirmu-mobile --lib -- commands::sync` 28 passed, 0 failed; `cargo check -p kasirmu-app -p kasirmu-mobile` clean; `rustfmt --check --edition 2024` clean. RED measured by restoring the old mapping: `a refused resolution must not look like an already-resolved one: false` at `sync_test_pins.rs:100`.
+
+**Remaining risks / follow-ups:** `list_sync_conflicts_scoped` still ignores the status and lets a `403` fail at JSON decode, so a Free tenant reads "conflict list decode failed" instead of a plan message — recorded as this entry's follow-up, not fixed because the copy is a product decision. The other cloud-backed commands were not swept for the same collapse.
