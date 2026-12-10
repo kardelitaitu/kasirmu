@@ -1,145 +1,173 @@
 #!/usr/bin/env bash
-# Asserts the UI typecheck gate in .githooks/pre-commit actually fires, and fires only
-# when it should.
+# Asserts the UI typecheck gate STILL EXISTS and still discriminates.
 #
-# Why extract from the hook instead of reimplementing the condition: a test that carries its
-# own copy of the trigger logic passes forever while the real gate silently never runs. Same
-# reason test-eol-guard.sh pulls the live guard out of the hook. The failure mode defended
-# against is specifically the quiet one -- a pathspec that matches nothing, a variable that
-# never gets set, a step placed after an `exit`.
+# 2026-12-10 repair (TG-1, register `audit-open-findings.md:1041`): the gate moved.
+# It used to be a bash step inside .githooks/pre-commit (`STAGED_TS=...`), and this
+# self-test pulled that step out of the hook VERBATIM and drove it against a
+# throwaway repo with a stubbed npm. When the step relocated to pre-push
+# (scripts/run-pre-push.py) plus dev-ci.yml, this file took an early branch --
+# "UI typecheck relocated to pre-push ... TYPECHECK GATE: PASS" -- and exited 0
+# having asserted NOTHING. A self-test whose subject moved reads as coverage while
+# enforcing none, which is the GI-4 shape pointed at a detector. A relocation is a
+# FAILURE here, not a pass, and the exit names the file that has to change.
 #
-# Why a REAL fixture repo rather than a stubbed `git`: the thing under test is git's own
-# pathspec matching (`ui/src/*.ts`). A stub that echoes a canned list "passes" without ever
-# exercising it -- which is exactly what the first version of this file did, reporting that a
-# staged .css file triggered the gate. So: real git, real index, real pathspec; only `npm`
-# is stubbed, which keeps the run under a second and free of ui/node_modules.
+# What the gate is now, and therefore what this test owns:
+#   1. scope -- which pushes owe a typecheck: the route flag in .githooks/pre-push
+#      (`want '^ui/|^shared-ui/locales/'` -> --ui). Extracted VERBATIM from the hook
+#      and driven here. A re-implementation is forbidden: a copy of the trigger
+#      logic passes forever while the real one silently never runs.
+#   2. verdict -- scripts/run-pre-push.py's planner: routed vs skipped vs NAMED
+#      skip, and a drop that can never read as a total. The planner carries its own
+#      live copy of those assertions (--self-test), so this file RUNS IT rather
+#      than restating them.
+#   3. backstop -- dev-ci.yml still carries a ui typecheck step, so the gate is not
+#      local-only (the GI-5 shape: a gate with no off-machine backstop).
+#
+# What this test deliberately no longer owns: `KASIRMU_SKIP_TYPECHECK` (no reader
+# anywhere in the tree since the relocation -- asserting on it would be a second
+# tautology) and the old "npm aborts the commit" cases (a pre-push gate aborts a
+# push, not a commit, and the planner's --self-test already pins that a failed
+# task fails the run).
 set -u
 
-HOOK=".githooks/pre-commit"
+HOOK=".githooks/pre-push"
+ORCH="scripts/run-pre-push.py"
+CI=".github/workflows/dev-ci.yml"
 [ -f "$HOOK" ] || { echo "FATAL: $HOOK not found (run from repo root)"; exit 1; }
+[ -f "$ORCH" ] || { echo "FATAL: $ORCH not found (run from repo root)"; exit 1; }
 
 REPOROOT="$(pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# ── Extract the live step ───────────────────────────────────────────────
-START=$(grep -n '^STAGED_TS=' "$HOOK" | head -1 | cut -d: -f1 || true)
-if [ -z "$START" ]; then
-  echo "UI typecheck relocated to pre-push (scripts/run-pre-push.py) and dev-ci.yml#ui-test for multi-agent velocity."
-  echo "TYPECHECK GATE: PASS (relocated to pre-push)"
-  exit 0
-fi
-END=$(awk -v s="$START" 'NR<=s{next} /^fi[[:space:]]*$/{print NR; exit}' "$HOOK")
-[ -n "${END:-}" ] || { echo "FATAL: no closing ^fi after L$START"; exit 1; }
-sed -n "${START},${END}p" "$HOOK" > "$TMP/step.sh"
-NLINES=$(wc -l < "$TMP/step.sh" | tr -d ' ')
-if [ "$NLINES" -gt 40 ] || [ "$NLINES" -lt 8 ]; then
-  echo "FATAL: extracted $NLINES lines (expected 8..40) -- extraction is wrong"; exit 1
-fi
-echo "extracted ${NLINES} lines of live gate (hook L${START}-L${END})"
+FAIL=0
+expect() { # what, condition
+  if [ "$2" = 1 ]; then echo "      FAIL $1"; FAIL=1; else echo "      ok   $1"; fi
+}
+fatal() { echo "FATAL: $1"; FAIL=1; }
 
-# ── Fixture repo ────────────────────────────────────────────────────────
+# ── 1. The gate exists where this test thinks it does ───────────────────────
+# Every anchor below is a relocation detector. If one moves, this test FAILS and
+# names the new owner instead of passing over the gap.
+echo "anchors (a move here is a FAILURE, not a pass):"
+
+[ -f "$CI" ] || fatal "$CI missing -- the gate has no CI backstop at all"
+grep -q '^def plan_area_tasks(' "$ORCH" \
+  || fatal "the planner's decision function plan_area_tasks is gone from $ORCH"
+# NOTE: '"ui typecheck"' occurs five times in the orchestrator -- twice as a
+# task list, once in the self-test's own fixture copy of that list, and twice
+# more as summary-fixture strings. The anchor must match the PRODUCTION
+# builder, not the fixture, so it pins the npm-variable form that only the real
+# builder uses. Matching the fixture would let production stop building the
+# check while the anchor still passed -- the GI-4 shape again, one layer down.
+grep -qE '"ui typecheck", \[npm, "run", "typecheck"\]' "$ORCH" \
+  || fatal "the ui typecheck task is no longer built by $ORCH (production task list)"
+grep -q '"run", "typecheck"' "$ORCH" \
+  || fatal "the typecheck command itself changed -- check it still runs tsc"
+grep -q -- '--self-test' "$ORCH" \
+  || fatal "$ORCH lost its --self-test; the live planner assertions are gone"
+grep -qE "\^ui/\|\^shared-ui/locales/" "$HOOK" \
+  || fatal "the --ui route predicate moved in $HOOK -- re-point this test"
+grep -q 'name: UI typecheck' "$CI" \
+  || fatal "dev-ci.yml no longer names a UI typecheck step -- the gate is local-only (GI-5)"
+
+# ── 2. The live planner's own self-test ────────────────────────────────────
+# Not a copy: run-pre-push.py's --self-test is the live routing/skip/accounting
+# assertion set. A green here means the verdict half of the gate is intact.
+PY=python3.12
+command -v "$PY" >/dev/null 2>&1 || PY=python3
+echo ""
+echo "live planner self-test ($PY $ORCH --self-test):"
+if "$PY" "$ORCH" --self-test > "$TMP/planner.log" 2>&1; then
+  echo "      ok   the planner's own assertions pass ($(grep -c 'ok  ' "$TMP/planner.log") checks)"
+else
+  cat "$TMP/planner.log"
+  fatal "the planner self-test failed -- see above"
+fi
+
+# ── 3. Extract the LIVE route block from the hook, verbatim ─────────────────
+# `want()` plus the FLAGS dispatch that turns a changed-file list into route
+# flags. Extracted, never re-implemented: the block below is the hook's own text
+# with one printf appended so its verdict is observable.
+START=$(grep -n '^want() {' "$HOOK" | head -1 | cut -d: -f1 || true)
+[ -n "$START" ] || fatal "could not find the route helper want() in $HOOK"
+END=$(awk -v s="$START" 'NR<=s{next} /^fi[[:space:]]*$/{print NR; exit}' "$HOOK")
+[ -n "${END:-}" ] || fatal "no closing ^fi after the want() helper at L$START"
+sed -n "${START},${END}p" "$HOOK" > "$TMP/drive.sh"
+printf 'printf "%%s\\n" "$FLAGS"\n' >> "$TMP/drive.sh"
+grep -q -- '--ui' "$TMP/drive.sh" \
+  || fatal "the extracted block does not contain --ui: extraction is wrong (hook L${START}-L${END})"
+echo ""
+echo "extracted $(wc -l < "$TMP/drive.sh" | tr -d ' ') lines of live route logic (hook L${START}-L${END})"
+
+# ── 4. Drive it against a real fixture repo ─────────────────────────────────
 FIX="$TMP/fix"
 mkdir -p "$FIX" && cd "$FIX" || exit 1
 git init -q .
 git config user.email t@t; git config user.name t
-# core.autocrlf on the host would otherwise rewrite every fixture file and bury the output
-# in "LF will be replaced by CRLF" warnings.
 git config core.autocrlf false
-mkdir -p ui/src/features/kds ui/src/api apps/desktop-tauri/src .github/workflows docs
-printf 'export const a = 1;\n'      > ui/src/features/kds/A.tsx
-printf 'export const b = 1;\n'      > ui/src/api/kds.ts
-printf '.x { color: red }\n'        > ui/src/features/kds/KdsScreen.css
-printf 'fn main() {}\n'             > apps/desktop-tauri/src/lib.rs
-printf 'name: dev-ci\n'             > .github/workflows/dev-ci.yml
-printf '# d\n'                      > docs/x.md
-printf 'x\n'                        > README.md
+mkdir -p ui/src/features/kds ui/src/api shared-ui/locales \
+         apps/desktop-tauri/src .github/workflows docs
+printf 'export const a = 1;\n'   > ui/src/features/kds/A.tsx
+printf 'export const b = 1;\n'   > ui/src/api/kds.ts
+printf '.x { color: red }\n'     > ui/src/features/kds/KdsScreen.css
+printf 'export const l = 1;\n'   > shared-ui/locales/en.ftl
+printf 'fn main() {}\n'          > apps/desktop-tauri/src/lib.rs
+printf 'name: dev-ci\n'          > .github/workflows/dev-ci.yml
+printf '# d\n'                   > docs/x.md
+printf 'x\n'                     > README.md
 git add -A && git commit -q -m "chore: fixture base"
-# The gate branches on `[ -d ui/node_modules ]`. Without this directory present the step
-# takes its warn-and-skip branch for EVERY case, so all the "must trigger" assertions fail
-# for a reason that has nothing to do with the gate. Create it; one case removes it again.
-mkdir -p ui/node_modules
 
-# npm stub on PATH; exit code and "did it run" are both observable.
-mkdir -p "$TMP/bin"
-cat > "$TMP/bin/npm" <<'NPM'
-#!/usr/bin/env bash
-echo "STUB-NPM-RAN"
-exit "${NPM_EXIT:-0}"
-NPM
-chmod +x "$TMP/bin/npm"
-export PATH="$TMP/bin:$PATH"
-
-FAIL=0
-# stage_and_run <label> <files...>   -- MODIFIES then stages exactly those paths.
-# The modify step is not cosmetic: everything was committed in the fixture base, so
-# `git add` of an unchanged file stages no diff at all, `git diff --cached` comes back
-# empty, and every case reports "skipped" -- which the first run of this file did, and
-# which looks identical to a gate that never fires. A staged change has to be a change.
-stage_and_run() {
-  local label="$1"; shift
-  git reset -q -- .                                   # clear the index back to HEAD
-  for f in "$@"; do
-    [ -f "$f" ] && printf '// touched %s\n' "$RANDOM$RANDOM" >> "$f"
-    git add -- "$f" 2>/dev/null
-  done
-  OUT=$(KASIRMU_SKIP_TYPECHECK="${SKIP:-0}" NPM_EXIT="${NPMX:-0}" \
-        bash "$TMP/step.sh" 2>&1); RC=$?
-  local ran=no
-  printf '%s' "$OUT" | grep -q 'STUB-NPM-RAN' && ran=yes
-  printf '  %-44s rc=%s  %s\n' "$label" "$RC" \
-    "$([ "$ran" = yes ] && echo 'typecheck RAN' || echo 'typecheck skipped')"
-  LAST_RAN="$ran"
+CHANGED="$FIX/.git/changed.txt"
+route_flags() { # route_all, files...   -> writes the flag string to $LAST_FLAGS
+  : > "$CHANGED"
+  local f
+  for f in "${@:2}"; do printf '%s\n' "$f" >> "$CHANGED"; done
+  LAST_FLAGS=$(ROUTE_ALL="$1" CHANGED_FILE="$CHANGED" bash "$TMP/drive.sh" 2>&1)
 }
-expect() { # what, condition
-  if [ "$2" = 1 ]; then echo "      FAIL $1"; FAIL=1; else echo "      ok   $1"; fi
-}
+has_ui() { printf '%s' "$LAST_FLAGS" | grep -q -- '--ui'; }
 
 echo ""
-echo "cases:"
+echo "cases (a push's changed files -> does it owe a typecheck):"
 
-stage_and_run "staged nested .tsx" ui/src/features/kds/A.tsx
-expect "nested .tsx must trigger" $([ "$LAST_RAN" = yes ] && echo 0 || echo 1)
-expect "must not abort on success" $([ "$RC" = 0 ] && echo 0 || echo 1)
+route_flags 0 ui/src/features/kds/A.tsx
+echo "  ui/src/features/kds/A.tsx                       -> '$LAST_FLAGS'"
+expect "nested .tsx route -> --ui" $(has_ui && echo 0 || echo 1)
 
-stage_and_run "staged .ts" ui/src/api/kds.ts
-expect ".ts must trigger" $([ "$LAST_RAN" = yes ] && echo 0 || echo 1)
+route_flags 0 ui/src/api/kds.ts
+echo "  ui/src/api/kds.ts                               -> '$LAST_FLAGS'"
+expect ".ts route -> --ui" $(has_ui && echo 0 || echo 1)
 
-stage_and_run "staged CSS only" ui/src/features/kds/KdsScreen.css
-expect "CSS alone must NOT trigger" $([ "$LAST_RAN" = no ] && echo 0 || echo 1)
+# The route is AREA-based, not extension-based: any path under ui/ owes a
+# typecheck, so a stylesheet edit ships too. Pinned because the pre-commit step
+# this replaced was extension-based and the difference is a real regression risk.
+route_flags 0 ui/src/features/kds/KdsScreen.css
+echo "  ui/src/features/kds/KdsScreen.css               -> '$LAST_FLAGS'"
+expect "a .css under ui/ still routes --ui (area, not extension)" $(has_ui && echo 0 || echo 1)
 
-stage_and_run "staged Rust + CI + docs" apps/desktop-tauri/src/lib.rs .github/workflows/dev-ci.yml docs/x.md
-expect "non-TS alone must NOT trigger" $([ "$LAST_RAN" = no ] && echo 0 || echo 1)
+route_flags 0 shared-ui/locales/en.ftl
+echo "  shared-ui/locales/en.ftl                        -> '$LAST_FLAGS'"
+expect "the shared Fluent corpus routes --ui" $(has_ui && echo 0 || echo 1)
 
-git reset -q -- .
-OUT=$(KASIRMU_SKIP_TYPECHECK=0 bash "$TMP/step.sh" 2>&1); RC=$?
-ran=no; printf '%s' "$OUT" | grep -q 'STUB-NPM-RAN' && ran=yes
-printf '  %-44s rc=%s  %s\n' "nothing staged" "$RC" \
-  "$([ "$ran" = yes ] && echo 'typecheck RAN' || echo 'typecheck skipped')"
-expect "empty index must NOT trigger" $([ "$ran" = no ] && echo 0 || echo 1)
+# THE case the old test owned: a pathspec that matches nothing. A Rust/CI/docs
+# push must not owe a typecheck, and must not report one either.
+route_flags 0 apps/desktop-tauri/src/lib.rs .github/workflows/dev-ci.yml docs/x.md README.md
+echo "  rust + ci + docs + readme                       -> '$LAST_FLAGS'"
+expect "non-UI paths route --ui OFF" $(has_ui && echo 1 || echo 0)
 
-SKIP=1 stage_and_run "TS staged + KASIRMU_SKIP_TYPECHECK=1" ui/src/api/kds.ts
-expect "the documented skip must skip" $([ "$LAST_RAN" = no ] && echo 0 || echo 1)
-SKIP=0
+route_flags 0
+echo "  (empty index)                                   -> '$LAST_FLAGS'"
+expect "an empty index routes --ui OFF" $(has_ui && echo 1 || echo 0)
 
-# A failing typecheck must abort the commit with rc=1 and name the escape hatch.
-NPMX=2 stage_and_run "typecheck FAILS -> commit aborts" ui/src/api/kds.ts
-expect "must abort with rc=1" $([ "$RC" = 1 ] && echo 0 || echo 1)
-expect "message names KASIRMU_SKIP_TYPECHECK" \
-  $(printf '%s' "$OUT" | grep -q 'KASIRMU_SKIP_TYPECHECK=1' && echo 0 || echo 1)
-expect "message warns against --no-verify" \
-  $(printf '%s' "$OUT" | grep -q -- '--no-verify' && echo 0 || echo 1)
-NPMX=0
+route_flags 1 README.md
+echo "  ROUTE_ALL=1                                     -> '$LAST_FLAGS'"
+# The whole-tree route emits --all, not --ui; scripts/run-pre-push.py treats
+# --all as "route every area" (run_ui = "--ui" in argv or "--all" in argv).
+# Pinned as the literal string, so the hook renaming the flag is a FAILURE here.
+expect "ROUTE_ALL=1 (new branch / whole-tree push) still owes a typecheck" \
+       $(printf '%s' "$LAST_FLAGS" | grep -qE -- '--ui|--all' && echo 0 || echo 1)
 
-# Missing ui/node_modules must warn loudly, not pass silently.
-rmdir ui/node_modules 2>/dev/null
-stage_and_run "no ui/node_modules -> warn, do not block" ui/src/api/kds.ts
-expect "must NOT run typecheck" $([ "$LAST_RAN" = no ] && echo 0 || echo 1)
-expect "must NOT abort the commit" $([ "$RC" = 0 ] && echo 0 || echo 1)
-expect "must emit a warning" \
-  $(printf '%s' "$OUT" | grep -qi 'warning' && echo 0 || echo 1)
-mkdir -p ui/node_modules
-
+cd "$REPOROOT" || exit 1
 echo ""
 [ "$FAIL" = 0 ] && { echo "TYPECHECK GATE: PASS"; exit 0; }
 echo "TYPECHECK GATE: FAIL"; exit 1
