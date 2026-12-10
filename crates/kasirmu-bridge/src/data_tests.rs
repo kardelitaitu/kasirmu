@@ -2440,46 +2440,91 @@ async fn import_data_reimport_moves_the_assignment_the_gate_reads() {
     );
 }
 
-// -- BR-C4: the tablet twin must not hold the global guard across a probe --
+// -- BR-C4: no command may hold the global guard across a filesystem call --
 
-/// `create_backup_to` - the tablet's ONLY backup door - must scope the global
-/// connection guard to the snapshot alone (BR-C4).
+/// Every filesystem ACCESS that can block, as the BR-C4 probe list.
 ///
-/// The desktop twin records why: `create_backup_direct` takes the guard, writes
-/// the snapshot, and DROPS it before the `metadata` stat, because the guard is
-/// one mutex around the database connection that every other command waits on,
-/// and a filesystem probe can block on a slow or network volume. The tablet
-/// twin re-introduced exactly the shape that was removed: it takes the guard
-/// first and then runs the disk-space preflight (and the size stat) inside its
-/// scope, so the tablet's single backup command can stall every other command
-/// on a `statfs` - which on Android is a probe of whatever directory the save
-/// dialog handed back.
-///
-/// The check is a SOURCE pin rather than a behavioural one for the same reason
-/// `import_data_propagates_every_row_write` is: the defect is a SCOPE, and the
-/// only way to assert a scope is to read where it starts and ends. It is
-/// written as "the guard's scope" (from the acquisition to the brace that
-/// closes it) rather than as source order, so the fix may reorder the function
-/// freely as long as the probe leaves the scope.
-#[test]
-fn create_backup_to_scopes_the_global_guard_to_the_snapshot_alone() {
-    let src = include_str!("data.rs");
+/// The guard is ONE mutex around the database connection that every other
+/// command waits on, so a command that asks the filesystem a question while
+/// holding it stalls the whole app for a question about the filesystem - and
+/// on Android the "filesystem" is whatever directory the save dialog handed
+/// back. The list is the accesses, not callee names, because the defect is
+/// not a spelling: ANY filesystem call between taking the guard and releasing
+/// it is the same bug, however it is typed. The zip entries are in the list
+/// for the same reason the disk probes are - an archive write is not a quick
+/// one either.
+const BR_C4_PROBES: &[&str] = &[
+    "get_disk_space(",
+    "std::fs::metadata(",
+    "std::fs::read_dir(",
+    "std::fs::read_to_string(",
+    "std::fs::remove_file(",
+    "std::fs::rename(",
+    "std::fs::write(",
+    "zip.start_file(",
+    "zip.write_all(",
+];
 
-    // Locate the command, then its body: from the `pub async fn` line to the
-    // next line that is exactly `}`. The same parse the bridge's own gate
-    // sweep uses, and the reason a raw `find` over the whole file is not
-    // enough - the floor below must not be satisfiable by a probe that lives in
-    // a DIFFERENT function.
+/// The module's own sources, for the helper-aware scan below: the data module
+/// and the two siblings it delegates path work to.
+const BR_C4_SOURCES: &[(&str, &str)] = &[
+    ("data.rs", include_str!("data.rs")),
+    ("diagnostics.rs", include_str!("diagnostics.rs")),
+    ("data/helpers.rs", include_str!("data/helpers.rs")),
+    ("data/restore.rs", include_str!("data/restore.rs")),
+];
+
+/// A function's source text, whitespace-stripped, located by the start of its
+/// signature line.
+///
+/// The needle is the name plus the opening paren, and the definition is told
+/// from a call site by what precedes the needle: `fn ` for every form of
+/// declaration (`fn`, `pub fn`, `pub async fn`, ...) and nothing else, so
+/// `create_backup_direct(` cannot be answered by the line that CALLS it. The
+/// body runs to the line where the brace depth first returns to zero - NOT to
+/// the first line that is exactly `}`, which belongs to a nested block and
+/// would scan half a body while looking like a whole one. The signature line
+/// itself carries no brace, so the depth check is armed by `opened`.
+///
+/// The result is stripped of every whitespace character because rustfmt wraps
+/// this crate's guard acquisition as `ctx\n    .lock_global()\n    .await`, so
+/// the needle does not survive even a space-normalised join.
+fn br_c4_find_def(lines: &[&str], needle: &str) -> Option<usize> {
+    lines.iter().position(|l| {
+        let t = l.trim_start();
+        match t.find(needle) {
+            // A definition, not a call site: the needle is preceded by `fn `,
+            // which every declaration form (`fn`, `pub fn`, `pub async fn`)
+            // carries and a call line never does.
+            Some(idx) => t[..idx].ends_with("fn "),
+            None => false,
+        }
+    })
+}
+
+fn br_c4_stripped(body: &str) -> String {
+    body.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// A function's source text, located by the start of its signature line.
+///
+/// The needle is the name plus the opening paren, and the definition is told
+/// from a call site by what precedes the needle: `fn ` for every form of
+/// declaration (`fn`, `pub fn`, `pub async fn`, ...) and nothing else, so
+/// `create_backup_direct(` cannot be answered by the line that CALLS it. The
+/// body runs to the line where the brace depth first returns to zero - NOT to
+/// the first line that is exactly `}`, which belongs to a nested block and
+/// would scan half a body while looking like a whole one. The signature line
+/// itself carries no brace, so the depth check is armed by `opened`.
+///
+/// The result keeps its whitespace: the scope extractor below needs the real
+/// brace positions, and every consumer that matches a needle strips the copy
+/// it reads, because rustfmt wraps this crate's guard acquisition as
+/// `ctx\n    .lock_global()\n    .await`, which no normalised join survives.
+fn br_c4_fn_body(src: &str, needle: &str, label: &str) -> String {
     let lines: Vec<&str> = src.lines().collect();
-    let start = lines
-        .iter()
-        .position(|l| l.trim_start().starts_with("pub async fn create_backup_to("))
-        .expect("create_backup_to must exist in data.rs - the tablet's only backup door");
-
-    // Brace-depth tracking, not "the next line that is exactly `}`": the first
-    // inner brace in this function belongs to the disk-space preflight's own
-    // `if let`, and stopping there would scan half a body while looking like a
-    // whole one. The function ends where the depth first returns to zero.
+    let start = br_c4_find_def(&lines, needle)
+        .unwrap_or_else(|| panic!("{label} must exist - its pin cannot pass vacuously"));
     let mut depth = 0isize;
     let mut opened = false;
     let mut end = start;
@@ -2494,60 +2539,145 @@ fn create_backup_to_scopes_the_global_guard_to_the_snapshot_alone() {
                 _ => {}
             }
         }
-        // Only stop once a body has actually OPENED and closed again: the
-        // signature line carries no brace at all, so an unguarded depth check
-        // would break on line one and scan a single line while calling it a
-        // body.
         if opened && depth == 0 {
             end = offset;
             break;
         }
     }
-    assert!(opened && depth == 0, "create_backup_to must be closed");
+    assert!(opened && depth == 0, "{label} must be closed");
+    lines[start..=end].join("\n")
+}
 
-    // WHITESPACE-STRIPPED, not merely normalised, and for a harder reason
-    // than the sibling import scan records: rustfmt wraps THIS call as
-    // `ctx\n    .lock_global()\n    .await?`, so the needle
-    // `ctx.lock_global().await` does not survive even a space-normalised join.
-    // Dropping every whitespace character makes the scan independent of
-    // wrapping AND of how the braces are indented.
-    let body: String = lines[start..=end]
-        .iter()
-        .flat_map(|l| l.chars())
-        .filter(|c| !c.is_whitespace())
-        .collect();
-
-    // A FLOOR, so the scan cannot pass by finding nothing: both halves of the
-    // contract must be present in the body, or a rename that stops the pattern
-    // matching would read as a clean sweep.
-    assert!(
-        body.contains("ctx.lock_global().await"),
-        "the snapshot must still take the global guard - without it the scan would pass vacuously"
-    );
-    assert!(
-        body.contains("store.backup("),
-        "the command must still write the snapshot - without it the scan would pass vacuously"
-    );
-
-    // The guard's scope: from its acquisition to the brace that closes it. The
-    // LAST acquisition is the snapshot's, which is the one the invariant is
-    // about (an earlier acquisition that only reads PRAGMAs is not a scope a
-    // probe can stall, provided the probe follows the drop).
-    let guard_at = body
+/// The guard's scope: from its LAST acquisition to the brace that closes the
+/// block holding it.
+///
+/// The last acquisition is the snapshot's, which is the one the invariant is
+/// about (an earlier acquisition that only reads PRAGMAs is not a scope a
+/// probe can stall, provided the probe follows its release). The end is where
+/// the brace depth first drops BELOW the depth the acquisition sits at, NOT
+/// the first `}` after it: a guard block that contains nested braces - the
+/// diagnostics export runs its queries inside `if let Ok(mut stmt)` blocks -
+/// closes those inner blocks before it closes itself, and stopping at the
+/// first one would scan a nested block and call it the whole scope.
+fn br_c4_guard_scope(body: &str) -> String {
+    let at = body
         .rfind("ctx.lock_global().await")
         .expect("the guard acquisition must be in the body");
-    let rest = &body[guard_at..];
-    let scope_end = rest.find('}').unwrap_or(rest.len());
+    let after = &body[at..];
+    let mut depth = 0isize;
+    for (idx, ch) in after.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return after[..idx].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    after.to_string()
+}
 
-    for probe in [
-        "get_disk_space(",
-        "std::fs::metadata(",
-        "std::fs::remove_file(",
-        "std::fs::rename(",
-    ] {
+/// Every identifier CALLED inside `scope`, with any module path stripped, so
+/// `zip.write_all(` and `helpers::human_size(` are both found by their name.
+fn br_c4_call_names(scope: &str) -> Vec<&str> {
+    let bytes = scope.as_bytes();
+    let mut names: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'(' {
+                let last = &scope[start..i];
+                let name = last.rsplit("::").next().unwrap_or(last);
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    names
+}
+
+/// BR-C4 as one assertion, applied to every command that takes the global
+/// connection guard: NO filesystem access may run between taking the guard
+/// and releasing it - not in the command's own body, and not in a helper of
+/// its own module that the scope calls.
+///
+/// The helper half exists because of the follow-up the round-5 pin recorded
+/// on itself: a scan of a command's own body passes the moment the probe moves
+/// behind a helper that the scope still calls, so this scan follows one level
+/// of same-module call and reads that helper's body too.
+fn assert_guard_scope_holds_no_probe(name: &str, label: &str, floors: &[&str]) {
+    // The subject is looked up in every source, because the commands that
+    // take the global guard do not all live in one file: the backups are in
+    // the data module and the diagnostics export is its sibling.
+    let subject = BR_C4_SOURCES
+        .iter()
+        .find(|(_, src)| br_c4_find_def(&src.lines().collect::<Vec<_>>(), name).is_some())
+        .unwrap_or_else(|| panic!("{label} must exist - its pin cannot pass vacuously"));
+    let subject_raw = br_c4_fn_body(subject.1, name, label);
+    let body = br_c4_stripped(&subject_raw);
+    for floor in floors {
         assert!(
-            !rest[..scope_end].contains(probe),
-            "BR-C4: {probe} runs inside the global connection guard's scope in create_backup_to, so a slow or network filesystem stalls every other command while this one is only asking for disk space; move it outside the guard"
+            body.contains(floor),
+            "{label} must still contain {floor} - without it the scan would pass vacuously"
         );
     }
+    let scope = br_c4_stripped(&br_c4_guard_scope(&subject_raw));
+    for probe in BR_C4_PROBES {
+        assert!(
+            !scope.contains(probe),
+            "BR-C4: {probe} runs inside the global connection guard's scope in {label}, so a slow or network filesystem stalls every other command while this one is only asking the filesystem a question; move it outside the guard"
+        );
+    }
+    for name in br_c4_call_names(&scope) {
+        let needle = format!("{name}(");
+        for (helper_file, helper_src) in BR_C4_SOURCES {
+            // Only a helper DEFINED in one of these files is followed: the
+            // names the scope also contains (`lock_global`, `prepare`,
+            // `query`, ...) live in other crates and have no body to read
+            // here, which is a skip and not a finding.
+            if br_c4_find_def(&helper_src.lines().collect::<Vec<_>>(), &needle).is_none() {
+                continue;
+            }
+            let helper = br_c4_stripped(&br_c4_fn_body(
+                helper_src,
+                &needle,
+                &format!("{name} in {helper_file}"),
+            ));
+            for probe in BR_C4_PROBES {
+                assert!(
+                    !helper.contains(probe),
+                    "BR-C4: {probe} runs inside the global connection guard's scope in {label} through the helper `{name}` it calls from {helper_file}, so the filesystem work still happens while the connection is held; move the helper call, or the probe, outside the guard"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn no_backup_command_holds_the_global_guard_across_a_filesystem_call() {
+    assert_guard_scope_holds_no_probe(
+        "create_backup_direct(",
+        "create_backup_direct (the desktop twin)",
+        &["ctx.lock_global().await", "store.backup("],
+    );
+    assert_guard_scope_holds_no_probe(
+        "create_backup_to(",
+        "create_backup_to (the tablet twin)",
+        &["ctx.lock_global().await", "store.backup("],
+    );
+    assert_guard_scope_holds_no_probe(
+        "export_diagnostics(",
+        "export_diagnostics",
+        &["ctx.lock_global().await", "zip.write_all("],
+    );
 }
