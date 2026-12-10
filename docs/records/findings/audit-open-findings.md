@@ -3608,4 +3608,38 @@ the docs-budget plan are untouched. That plan's scope card, "2 oversized files .
 measured grounds" (re-derived 2026-12-08), and its round table's "docs-budget | 1 — the 3
 lane-blocked files (intended)" both predate this file.
 
+## 2026-12-10 — ROOT-01: the root-policy gate was red at step 01 on the E2E build-stamp file, now allowlisted
+
+**CLOSED 2026-12-10 in `693eb011f`.** `bash scripts/check.sh` stopped at its first step this
+round: `python3.12 scripts/verify-root-policy.py` exited **1** with exactly one finding — "stray
+root file: .e2e-image-stamps.json" — and the chain aborts there, so nothing after step 01 had run.
+
+**Cause, not scratch.** The file is written at the root by `scripts/run-e2e.mjs` (its
+`BUILD_STAMPS_PATH`, line 477 of that file) so a fully cached `docker build` can still clear the
+stale-image freshness guard. It is gitignored (.gitignore line 25) and advisory by its own reader's
+comment: losing a stamp "re-arms the stale verdict, it never produces a false-fresh one, so a
+read-only checkout still runs E2E". The writer and the .gitignore line arrived together in
+`949bbc73b` (02:04 today, another lane) and the gate's allowlist was not updated with them — so
+every local check.sh after an E2E run reddens at step 01 until the file is deleted, and it is
+recreated by the next run. A REGENERATING artifact at the root is precisely the class this gate
+exists to catch, which is why the fix is an allowlist entry and not a deletion: the checker already
+names this class one block above the new entry — `skill-drift-report.md` ("writes it at the repo
+root by design ... it is sanctioned tool state") and the two codebase-memory indexes. The stamp file
+joins them, with a comment naming its writer, the gitignore line and the `949bbc73b` origin.
+
+**Pinned by the self-test, not only by the allowlist.** A new case builds a tempdir holding
+`.e2e-image-stamps.json` alone and fails the suite if the checker flags it, so removing the entry
+reddens the ladder rather than only a local check.sh — the difference between a repair and a
+look-the-other-way.
+
+**Verified:** `python3.12 scripts/verify-root-policy.py --self-test` -> "self-test: all cases
+passed" plus "LADDER OK (5 shell rungs through main(): stray verdict, empty-dir second detector,
+clean roster, nested --self-test, scope refusal)", exit 0; `python3.12 scripts/verify-root-policy.py`
+-> "root policy: clean - allowlist holds, no empty directories", exit 0;
+`python3.12 scripts/census-checker-contracts.py` -> "nothing owed -- every checker in scope is
+contracted".
+
+**Not touched:** the checker's scope and its CI wiring are unchanged, and the docs-budget red that
+JOURNAL-01 records above is unaffected.
+
 > last audited 09-12-26 by docs-auditor
