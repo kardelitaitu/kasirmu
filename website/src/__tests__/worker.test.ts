@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import worker from '../../worker';
 import { RUNTIME_CONFIG_EVENT } from '../lib/runtime-config';
@@ -623,6 +623,107 @@ describe('Cloudflare Worker — worker.ts', () => {
     expect(res.headers.get('X-Frame-Options')).toBe('DENY');
     expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  });
+
+  // ── WEB-COOKIEAUTH-01: a cookie that merely EXISTS is not a session ──
+  //
+  // These routes relay a Worker secret (NF_API_KEY / CF_API_KEY) or probe the
+  // internet from the edge. The measured defect (live, 2026-12-10) was that
+  // each one guarded on `if (!sessionCookie)` alone, so any request carrying
+  // `Cookie: kasirmu_session=<anything>` reached Northflank/Cloudflare with
+  // the Worker's own key. Presence is not authentication: the token must be
+  // validated against the license server that minted it.
+
+  describe('session validation on the privileged /__oz routes', () => {
+    const SECRET_RELAY_PATHS = [
+      '/__oz/nf-logs',
+      '/__oz/cf-deploys',
+      '/__oz/nf-status',
+      '/__oz/uptime',
+      '/__oz/worker-logs',
+      '/__oz/traffic',
+    ];
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('rejects a fabricated cookie on every secret-relaying route without touching upstream', async () => {
+      for (const path of SECRET_RELAY_PATHS) {
+        // The license server says no; the upstream providers would say yes if
+        // they were ever called (they are mocked 200 below).
+        const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url === 'https://license.test.kasir.mu/api/v1/web/me') {
+            return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+          }
+          return new Response(JSON.stringify({ ok: true, data: [] }), { status: 200 });
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const res = await worker.fetch(new Request(`https://admin.kasir.mu${path}`, {
+          headers: { Cookie: 'kasirmu_session=probe-not-a-real-token' },
+        }), { ...mockEnv, NF_API_KEY: 'nf-key', CF_API_KEY: 'cf-key' });
+
+        expect(res.status, path).toBe(401);
+        expect(await res.json(), path).toEqual({ error: 'not signed in' });
+        // Exactly one outbound call — the session check — and no upstream relay.
+        expect(fetchMock.mock.calls.length, path).toBe(1);
+        expect(String(fetchMock.mock.calls[0][0]), path).toBe('https://license.test.kasir.mu/api/v1/web/me');
+        const init = fetchMock.mock.calls[0][1] as RequestInit;
+        expect((init.headers as Record<string, string>).Authorization, path).toBe('Bearer probe-not-a-real-token');
+      }
+    });
+
+    it('relays to the provider when the license server accepts the session', async () => {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === 'https://license.test.kasir.mu/api/v1/web/me') {
+          return new Response(JSON.stringify({ tenant: { id: 'tenant-1' } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await worker.fetch(new Request('https://admin.kasir.mu/__oz/nf-status', {
+        headers: { Cookie: 'kasirmu_session=real.jwt.token' },
+      }), { ...mockEnv, NF_API_KEY: 'nf-key' });
+
+      expect(res.status).toBe(200);
+      const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+      expect(urls).toEqual([
+        'https://license.test.kasir.mu/api/v1/web/me',
+        'https://api.northflank.com/v1/projects/oz-pos/services/cloud',
+      ]);
+      const upstreamInit = fetchMock.mock.calls[1][1] as RequestInit;
+      expect((upstreamInit.headers as Record<string, string>).Authorization).toBe('Bearer nf-key');
+    });
+
+    it('fails closed when the session check cannot reach the license server', async () => {
+      const fetchMock = vi.fn(async () => {
+        throw new Error('network down');
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await worker.fetch(new Request('https://admin.kasir.mu/__oz/traffic', {
+        headers: { Cookie: 'kasirmu_session=real.jwt.token' },
+      }), { ...mockEnv, CF_API_KEY: 'cf-key' });
+
+      expect(res.status).toBe(401);
+      expect(fetchMock.mock.calls.length).toBe(1);
+    });
+
+    it('rejects a missing cookie without asking the license server', async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await worker.fetch(new Request('https://admin.kasir.mu/__oz/nf-status'), {
+        ...mockEnv, NF_API_KEY: 'nf-key',
+      });
+
+      expect(res.status).toBe(401);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   // ── Signed-in hint cookie ─────────────────────────────────────────
