@@ -4619,4 +4619,73 @@ working tree as the repository is precisely the defect DEAD-REFS-01 records dire
 directory over. When that lane commits, it owes its own raise of +16 with its own attribution, the
 same way every earlier entry in the baseline file does.
 
+
+---
+
+### TOOLING-SYMLINKGUARD-01 — the invocation guard compared a typed path against a realpath, so six checker scripts answered CLEAN without running (CLOSED 2026-12-10, landed in `9d953008d`)
+
+Six Node scripts decided "am I the entry point?" by comparing `process.argv[1]` with
+`import.meta.url` as raw strings. Node resolves `import.meta.url` to the REAL path, so a
+symlinked invocation never matched: on macOS `/tmp` is a symlink to `/private/tmp` and
+`/var` to `/private/var`, while `process.argv[1]` keeps exactly the name the caller typed.
+The guard answered false, the module finished evaluating, the process exited 0 — having run
+NOTHING. Three of the six are `--self-test` carriers that the sabotage sweep depends on,
+and the sweep stages its copies inside `tempfile.TemporaryDirectory()`, i.e. through that
+symlink on every macOS run.
+
+Measured 2026-12-10 on branch 0.0.42 BEFORE the fix (direct path vs symlinked path, both
+`--self-test`, exit codes read from UNPIPED runs):
+
+| script | guard | real path | through a symlink |
+|---|---|---|---|
+| `scripts/check-testid.mjs` | :579 | exit 0, 5212 bytes | **exit 0, 0 bytes** |
+| `scripts/check-font-bundle.mjs` | :716 | exit 0, 36 rows | **exit 0, 0 bytes** |
+| `website/scripts/verify-deploy.mjs` | :717 | exit 0, 32 cases | **exit 0, 0 bytes** |
+
+The 0-byte column is the whole defect: those three are exactly the SURVIVED rows round 12
+recorded (`scripts/check-testid.mjs`, `scripts/check-font-bundle.mjs`,
+`website/scripts/verify-deploy.mjs`), and each of their self-tests had never executed even
+once during the sweep — every mutation exit 0 was "the script did nothing". The three
+survivors of that round were therefore NOT weak self-tests needing repair; they were the
+same blind spot as the first-function bug before it, and the follow-on charter inherited
+that misreading. The other three carriers (no `--self-test`, so outside the sweep's scope)
+sat on the same trap: `scripts/validate-env.mjs` answered "valid" without reading the
+`.env` it was asked to check, `scripts/generate-ownership-map.mjs` reported success while
+writing nothing, and — worst direction — `scripts/run-e2e.mjs` would exit 0 having started
+no test at all, a green E2E that ran nothing.
+
+Severity: **P1** — a GREEN answer from a checker that ran nothing, on a shared tree where
+every gate is trusted and nobody re-reads the output byte count. Not P0: no money path and
+no data loss; the failing direction is a false pass, not a wrong write.
+
+**The repair (`9d953008d`, 6 files, +105/-10).** Each guard now compares `realpath` on BOTH
+sides — `fs.realpathSync(resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url))`
+— which is the only comparison that survives a symlinked, junctioned or case-differing
+invocation. Each of the three self-test carriers also gained a case that spawns ITSELF
+through a fresh symlink and demands the run's output: the child is launched with
+`KASIRMU_SYMLINK_CASE_CHILD=1` so the spawned run defers that row and the recursion
+terminates. That case is the regression pin: before the fix it FAILs (`exit 0, 0 byte(s)`,
+`scripts/check-testid.mjs` row "invocation guard (symlinked path still runs)"), after it
+passes (`exit 0, 5425 byte(s)`).
+
+**Verified after the fix:**
+
+- Full sweep, unpiped, quiet tree: `python3.12 scripts/sabotage-selftests.py` → **118 checkers, 0 SURVIVED, 115 killed, 1 RELOCATION-SENSITIVE (`scripts/verify-migration-column-types.py`), 0 NO MUTATABLE FUNCTION, 2 PATH ALREADY RED** — the three survivors of round 12 are gone, and each of the three now reports the FIRST function it kills: `check-testid.mjs` KILLED `isExcluded` (exit 0 -> 1), `check-font-bundle.mjs` KILLED `faceBlocks` (exit 0 -> 1), `verify-deploy.mjs` KILLED `routePatterns` (exit 0 -> 2).
+- `python3.12 scripts/verify-selftest-sweep.py` → exit 0, "104 self-test(s) across 106 checker(s)"; `python3.12 scripts/verify-selftests-wired.py` → exit 0, 108 of 110 in scope.
+- `node --test scripts/__tests__/run-e2e.test.mjs` → 37 passed / 0 failed (the run-e2e guard is one of the six).
+- `node scripts/generate-ownership-map.mjs --check` → exit 0, "ok: crates/kasirmu-core/src/db/ownership.rs matches modules/ownership.json"; `node scripts/validate-env.mjs` → exit 0.
+- All three carriers re-run through a symlink now produce their full self-test output (5710 / 2609 / 5425 bytes).
+
+**Re-derive, verbatim:**
+
+    ln -sf /Users/mac/Developer/kasirmu/scripts/check-testid.mjs /tmp/symstage/check-testid.mjs
+    node /tmp/symstage/check-testid.mjs --self-test      # 31 fixture rows, guard row PASS
+    python3.12 scripts/sabotage-selftests.py --skip 32 --limit 1   # KILLED isExcluded exit 0 -> 1
+
+**Follow-up, deliberate and unchanged:** the checkers are still six independent copies of
+one idiom. The next lane to touch a seventh script should import a shared guard helper
+instead of a seventh copy; that refactor was kept out of this repair because it would
+have moved `scripts/run-e2e.mjs`'s tail in the same commit as its correctness fix, and
+`run-e2e.mjs` owns the E2E freshness guard `949bbc73b` built.
+
 > last audited 09-12-26 by docs-auditor
