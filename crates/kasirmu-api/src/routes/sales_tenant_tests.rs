@@ -168,7 +168,7 @@ async fn a_sale_booked_by_a_scoped_token_is_stored_under_that_tenant() {
 
     let db = ctx.db.lock().await;
     let header: String = db
-        .query_row("SELECT tenant_id FROM sales WHERE id = ?1", &[&id], |r| {
+        .query_row("SELECT tenant_id FROM sales WHERE id = ?1", [&id], |r| {
             r.get(0)
         })
         .unwrap();
@@ -179,7 +179,7 @@ async fn a_sale_booked_by_a_scoped_token_is_stored_under_that_tenant() {
     let wrong_lines: i64 = db
         .query_row(
             "SELECT COUNT(*) FROM sale_lines WHERE sale_id = ?1 AND tenant_id <> ?2",
-            &[&id, TENANT_A],
+            [&id, TENANT_A],
             |r| r.get(0),
         )
         .unwrap();

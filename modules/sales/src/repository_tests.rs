@@ -244,7 +244,7 @@ fn update_sale_status_refuses_to_overwrite_an_unreadable_stored_status() {
         .expect_err("an unreadable stored status must be refused, not overwritten");
 
     assert!(
-        matches!(err, SalesError::Validation { ref field, .. } if *field == "status"),
+        matches!(err, SalesError::Validation { field, .. } if field == "status"),
         "expected a Validation error on `status`, got {err:?}"
     );
 

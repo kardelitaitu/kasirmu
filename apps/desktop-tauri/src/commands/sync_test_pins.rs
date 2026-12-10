@@ -76,18 +76,15 @@ fn wave_f_adapters_point_at_the_real_test_file() {
 /// conflict had been handled and they moved on. Only a 404 may say it.
 #[test]
 fn only_a_missing_row_reports_a_conflict_as_already_resolved() {
-    assert_eq!(
+    // bool_assert_comparison: assert_eq! against a literal bool hides the
+    // value in a failure diff; assert! states it directly.
+    assert!(
         conflict_resolve_outcome(reqwest::StatusCode::NO_CONTENT).unwrap(),
-        true,
         "a recorded resolution is a success",
     );
-    assert_eq!(
-        conflict_resolve_outcome(reqwest::StatusCode::OK).unwrap(),
-        true,
-    );
-    assert_eq!(
-        conflict_resolve_outcome(reqwest::StatusCode::NOT_FOUND).unwrap(),
-        false,
+    assert!(conflict_resolve_outcome(reqwest::StatusCode::OK).unwrap(),);
+    assert!(
+        !conflict_resolve_outcome(reqwest::StatusCode::NOT_FOUND).unwrap(),
         "an unknown or already-closed row is the only false",
     );
     for status in [
