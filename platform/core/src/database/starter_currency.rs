@@ -1,6 +1,6 @@
 //! Default-currency replication from the global identity DB into a store DB.
 //!
-//! THE DEFECT THIS EXISTS FOR (CUR-01, measured 2026-12-10 -- the third and
+//! THE DEFECT THIS EXISTS FOR (CUR-12, measured 2026-12-10 -- the third and
 //! last seam of the F14a/TAX-01 family). The setup wizard writes the merchant
 //! DEFAULT CURRENCY into the GLOBAL identity DB (write_provisioning_settings
 //! -> Settings::set_default_currency). Every store-scoped reader reads the

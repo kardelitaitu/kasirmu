@@ -766,7 +766,7 @@ pub async fn create_session(
                 "failed to seed the provisioned tax preset; the store will sell untaxed"
             ),
         }
-        // ADR-69 / F14a, the currency half (CUR-01): the setup wizard writes
+        // ADR-69 / F14a, the currency half (CUR-12): the setup wizard writes
         // the merchant DEFAULT CURRENCY into the GLOBAL identity DB, but every
         // store-scoped reader reads the STORE DB -- the General settings card,
         // the receipt digit grouping, the AR/AP aging labels and the POS

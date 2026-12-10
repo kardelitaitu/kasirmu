@@ -1,5 +1,5 @@
 //! Tests for ensure_default_currency_in_store -- the global-to-store copy of
-//! the wizard default currency (CUR-01).
+//! the wizard default currency (CUR-12).
 
 use super::*;
 
