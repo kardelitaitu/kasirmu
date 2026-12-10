@@ -3745,4 +3745,21 @@ elsewhere all refer to the pre-split journal, not to the index table).
 itself is not repaired and is not pretended to be — part 8 stands at 2,066 lines under a dated
 deferral, and the entry above carries the shape of the fix for whoever takes it.
 
+## 2026-12-10 — SPLIT-LIBRS-01: three desktop tests still read the registry and the window setup from lib.rs
+
+The 2026-12-10 shell split moves the Tauri command registry out of `apps/desktop-tauri/src/lib.rs` and `apps/mobile-tauri/src/lib.rs` into sibling modules, and nothing on the test side was moved with it. Measured against the split lane's working tree at 11:18 (its `src/` is dirty, so these are the shapes the committing lane will land, not HEAD):
+
+- `apps/desktop-tauri/src/lib.rs` 147 lines, holding none of the moved artefacts; the registry is at `apps/desktop-tauri/src/app_builder.rs:29` (desktop) and `apps/mobile-tauri/src/app_builder.rs:54` (tablet) as `.invoke_handler(tauri::generate_handler![ … ])`, and the window show-after-restore pair `get_webview_window("main")` + `app.manage(state)` is in `apps/desktop-tauri/src/app_setup.rs` — a whole-tree grep over `apps/desktop-tauri/src` for those two patterns returns exactly that one file (2 hits).
+
+Three consumers still read `src/lib.rs`, all in the split lane's own crate:
+
+1. `apps/desktop-tauri/tests/wiring_audit.rs`. `find_lib_rs()` (lines 91-106) joins `src/lib.rs` for both app dirs, and both tests built on it — `desktop_client_no_duplicate_handler_commands` (line 108) and `tablet_client_no_duplicate_handler_commands` (line 136) — already refuse an empty read with `assert!(!commands.is_empty(), "no generate_handler commands found in {lib_rs:?}")`. With the macro only in `app_builder.rs`, both now fail on that assertion. (The extraction helper is not silent — it was hardened earlier for exactly this, at line 42's comment about an empty slice passing every duplicate assertion.)
+2. `apps/desktop-tauri/tests/window_visibility.rs` line 58 (`lib_rs_shows_main_window_after_setup`, lines 53-75) reads `src/lib.rs` and requires both `get_webview_window("main")` and `app.manage(state)` there, plus their relative order. Both now live in `app_setup.rs`.
+3. `apps/desktop-tauri/tests/gate_audit.rs` line 110 carries a stale comment — "the three restore IPC commands are now registered in apps/desktop-tauri/src/lib.rs" — a `.rs` comment cite, the unpoliced class recorded in `docs/records/audits/2026-12-10-rust-comment-line-cites-unpoliced.md`.
+
+Not repaired in this entry, by design: all three files, and the module layout they describe, belong to the commit that lands the split, and editing them from outside it would race the lane that is still moving the code. The fix shape is the one that lane already uses elsewhere — read whichever file holds the artefact (its `src/commands/registration_gate_tests.rs` walks `src/**/*.rs` for the macro) or point the reader at `app_builder.rs` / `app_setup.rs` — and the table-audit consumers named in the 2026-12-10 round-6 recon (`scripts/check-api-drift-table.py`, `scripts/retire-legacy-commands.py`, `scripts/classify-finding-reachability.py`, `scripts/verify-shell-registration.py`, `scripts/verify-ipc-parity.py`, `scripts/verify-invoke-parity.py`, `scripts/check-chokepoints.py`) still need that same reading before the split can be called green.
+
+The docs-auditor half of this class is already repaired: `check-api-surface.py` read only `src/lib.rs` and reported `registered desktop=0 tablet=0` with 527 discrepancies; it now walks the tree and refuses (exit 2) when no file holds the macro — commit `44eece7b5`. Re-derive the remaining set with `grep -rn 'src/lib.rs' apps/desktop-tauri/tests/ apps/mobile-tauri/tests/`.
+
+
 > last audited 09-12-26 by docs-auditor
