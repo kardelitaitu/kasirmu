@@ -1990,6 +1990,47 @@ fn inventory_turnover_uses_stock_summary_and_range() {
     assert_eq!(row.stock_on_hand, 30);
 }
 
+/// The analytics Inventory card is store-wide: its units-sold numerator
+/// counts every sale line in the store, so the denominator has to count every
+/// location's stock too. An empty `location_id` means "every location".
+#[test]
+fn inventory_turnover_sums_every_location_when_none_is_named() {
+    let conn = fresh();
+    let s = store(&conn);
+    let money = Money {
+        minor_units: 100,
+        currency: usd(),
+    };
+    let product = s
+        .create_product("A", "Alpha", money, None, None, 10, None)
+        .unwrap();
+    let branch = s.create_inventory_location("Branch", "store", "").unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 12)",
+        params![product.id, branch],
+    )
+    .unwrap();
+
+    let store_wide = s
+        .inventory_turnover("2000-01-01", "2099-12-31", "")
+        .unwrap();
+    assert_eq!(
+        store_wide.stock_on_hand, 22,
+        "a store-wide turnover must count every location, not none of them"
+    );
+
+    let at_default = s
+        .inventory_turnover(
+            "2000-01-01",
+            "2099-12-31",
+            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+        )
+        .unwrap();
+    assert_eq!(
+        at_default.stock_on_hand, 10,
+        "naming a location still reports that location only"
+    );
+}
 #[test]
 fn inventory_trend_returns_daily_units() {
     let conn = fresh();

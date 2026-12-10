@@ -420,7 +420,12 @@ pub async fn get_discounts_summary_scoped(
 }
 
 #[tauri::command]
-/// Get a stock-turnover snapshot for the session's store at one location.
+/// Get a stock-turnover snapshot for the session's store.
+///
+/// An EMPTY `location_id` counts stock at EVERY location (the analytics
+/// card's store-wide reading); a real `inventory_locations` id narrows it to
+/// that location. A location-PROFILE id such as `"default"` matches no
+/// stock row at all (TURNOVER-01).
 pub async fn get_inventory_turnover_scoped(
     session_token: String,
     start_date: String,

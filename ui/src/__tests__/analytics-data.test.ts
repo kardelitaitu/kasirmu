@@ -909,6 +909,18 @@ describe('loaders — raw rows mapped to card shapes', () => {
     expect(turnover.units_sold).toBe(0); // untouched turnover row
   });
 
+  // The Inventory card is store-wide: units_sold counts every sale line in the
+  // store, so the stock denominator must count every location too. A
+  // location-PROFILE id ("default") is not an inventory_locations id, so the
+  // stock subquery matched nothing and the card read turnover 0 forever.
+  it('loadInventory asks for store-wide stock, not a location-profile id', async () => {
+    const { getInventoryTurnover } = await import('@/api/reports');
+    await loadInventory({
+      workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-29', sessionToken: 's',
+    });
+    const call = (getInventoryTurnover as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1);
+    expect(call).toEqual(['2026-07-27', '2026-07-29', 's', '']);
+  });
   it('loadInventory rolls a custom range up to weekly buckets', async () => {
     const { getInventoryTrend } = await import('@/api/reports');
     (getInventoryTrend as ReturnType<typeof vi.fn>).mockResolvedValue([
