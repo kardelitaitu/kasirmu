@@ -510,7 +510,7 @@ auth-email-failed = Could not sign in. Check the address and your connection, th
 auth-phone-label = Phone Number
 auth-phone-placeholder = 08123456789
 auth-license-label = License Key
-auth-license-placeholder = OZ-PRO-XXXX-XXXX-XXXX
+auth-license-placeholder = OZ-PRO-XXXX-XXXX-XXXX-XXXX
 # Accessible names for the icon-only clear (×) buttons on each field of the
 # license activation form. Resolved via l10n.getString() at the render
 # boundary, so a missing key here leaves the button unnamed, not English.

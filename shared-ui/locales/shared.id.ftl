@@ -466,7 +466,7 @@ auth-email-failed = Tidak dapat masuk. Periksa alamat email dan koneksi Anda, la
 auth-phone-label = Nomor Telepon
 auth-phone-placeholder = 08123456789
 auth-license-label = Kunci Lisensi
-auth-license-placeholder = OZ-PRO-XXXX-XXXX-XXXX
+auth-license-placeholder = OZ-PRO-XXXX-XXXX-XXXX-XXXX
 # Accessible names for the icon-only clear (×) buttons on each field of the
 # license activation form (see shared.ftl).
 auth-clear-email = Hapus alamat email
