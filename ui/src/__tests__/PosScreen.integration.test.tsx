@@ -14,11 +14,11 @@
 //   · undo stack cap of 5 ......... useAnimatedUndoStack.test.ts:63
 //     ("drops the oldest entry when exceeding maxSize"); the 5 comes from
 //     usePosCartActions.ts:219.
-//   · deduction badge + FastPIN ... PosScreenDeductionLocation.test.tsx:135
-//     (badge renders), :359 (badge click opens the FastPIN overlay);
+//   · deduction badge + FastPIN ... PosScreenDeductionLocation.test.tsx:189
+//     (badge renders), :420 (badge click opens the FastPIN overlay);
 //     FastPINOverlay.test.tsx / FastPINOverlayKeyboard.test.tsx.
-//   · course bar + fire buttons .. CourseSelectorBar.test.tsx:109,139
-//     (fire-course-* testids), :151-162 (fireCourse('dessert') /
+//   · course bar + fire buttons .. CourseSelectorBar.test.tsx:112,140
+//     (fire-course-* testids), :177-184 (fireCourse('dessert') /
 //     fireAllCourses actually called); courseFiring.test.tsx:75.
 //   · price override modal ........ PriceOverrideModal.test.tsx plus
 //     PriceOverrideModalSync / -KeyboardEdgeCases / -PriceStep.

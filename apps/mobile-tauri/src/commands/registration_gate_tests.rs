@@ -1782,7 +1782,7 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
     // in the opposite direction: a command would read as RBAC-gated because it calls
     // something that says "require".
     let exemptions: BTreeMap<&str, &str> = BTreeMap::from([
-        // commands/audit.rs:103. Returns AppError::PermissionDenied, but it inspects
+        // commands/audit.rs:81. Returns AppError::PermissionDenied, but it inspects
         // build_entitlements(...).tier -- the SUBSCRIPTION plan, not the caller's role.
         // A Premium-plan user holding no audit:read passes it, so it cannot stand as
         // evidence that the seven audit commands check permissions.

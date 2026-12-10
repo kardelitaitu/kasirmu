@@ -2560,8 +2560,8 @@ const SCREENS: ScreenEntry[] = [
     // memo/MemoBanner.css, landed 2026-10-07 (BASELINE_UNCITED 22 -> 21).
     // MemoBanner is a COMPONENT, not a screen: it has no route, no registerPage
     // and no nav item, and it is mounted from the shells rather than any one page
-    // (AppLayout.tsx:388, AppShell.tsx:623/660/688/703/729/747/773/789 and
-    // TabletAppLayout.tsx:127, TabletAppShell.tsx:547/578/591/604/617). None of
+    // (AppLayout.tsx:388, AppShell.tsx:646/683/711/726/741/759/774/790 and
+    // TabletAppLayout.tsx:127, TabletAppShell.tsx:553/584/598/611/625/638/651). None of
     // those hosts is itself registered, so the entry is the component's own —
     // the same shape 34 other non-Screen entries already use (StockCountDetail,
     // TerminalStatusPanel, SalesHistoryScreen's siblings, …).

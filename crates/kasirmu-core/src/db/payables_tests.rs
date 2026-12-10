@@ -349,14 +349,14 @@ fn create_payable_in_tx_joins_the_callers_transaction() {
 
 /// `paid_minor + amount` must not be able to WRAP past the over-payment guard.
 ///
-/// payables.rs:231 computes `let new_paid = payable.paid.minor_units +
-/// amount.minor_units;` with a bare `+`, and :232 then refuses only if
+/// payables.rs:247 computes `let new_paid = payable.paid.minor_units +
+/// amount.minor_units;` with a bare `+`, and :255 then refuses only if
 /// `new_paid > payable.amount.minor_units`. On overflow `new_paid` becomes
 /// NEGATIVE, so the guard reads false and an over-sized payment is ACCEPTED --
 /// the same COR-29 failure the purchase-order receive path already fixed with
 /// `checked_add` (purchase_orders.rs:508).
 ///
-/// SUPERSEDED IN PART, 2026-10-05: payables.rs:231 now uses `checked_add`, so
+/// SUPERSEDED IN PART, 2026-10-05: payables.rs:250 now uses `checked_add`, so
 /// the production arithmetic no longer wraps and the refusal is a field-named
 /// Validation rather than a driver error from the constraint. The arithmetic half of
 /// this test still holds and is still worth pinning -- it shows the SCHEMA would stop a

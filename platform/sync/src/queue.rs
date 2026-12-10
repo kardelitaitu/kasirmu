@@ -639,7 +639,7 @@ impl SyncQueue {
             // "Non-production" is MEASURED, not inferred from the name. `apply_remote`
             // (this fn) has ZERO production callers — every production path goes
             // through `apply_remote_atomic` / `apply_remote_atomic_full`
-            // (`lib.rs:742`, `daemon_tick.rs:776`, `pg_daemon.rs:904`), and this
+            // (`lib.rs:947`, `daemon_tick.rs:954`, `pg_daemon.rs:1153`), and this
             // function is reached only from `queue_tests.rs`. The LIVE
             // `product.created` arm above dispatches to
             // `create_product_if_absent_with_tx`, which probes with
