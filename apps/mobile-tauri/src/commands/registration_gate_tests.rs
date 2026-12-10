@@ -1739,6 +1739,16 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
             "require_role_assignable",
             "role-assignment validity check in the store layer",
         ),
+        // commands/updater.rs: require_pre_update_backup is a fail-closed preflight
+        // around the pre-update `VACUUM INTO` snapshot, not a permission check: it
+        // refuses an update whose safety backup could not be written. The command's
+        // real RBAC gate is `require_permission_for_session(.., SETTINGS_EDIT)`,
+        // which the sweep already counts, so marking this as a gate would only
+        // relabel a preflight as authorization.
+        (
+            "require_pre_update_backup",
+            "fail-closed pre-update backup preflight, not a per-user permission check",
+        ),
     ]);
 
     let sweep = run_sweep();

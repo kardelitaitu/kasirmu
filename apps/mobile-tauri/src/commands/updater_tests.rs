@@ -116,3 +116,30 @@ fn test_deserialize_manifest_json() {
     let asset = manifest.platforms.get("android-arm64-v8a").unwrap();
     assert_eq!(asset.size_bytes, 62450120);
 }
+
+/// UPDR-01 / the desktop-tablet asymmetry: `VACUUM INTO` failing must REFUSE the
+/// update, exactly as the desktop shell refuses when `create_backup` rejects.
+/// The update card already turns this refusal into a localized error and installs
+/// nothing (`executeInstall` in `ui/src/features/settings/screens/UpdateSettingsCard.tsx`),
+/// so failing closed costs the operator one readable message instead of an
+/// unrecoverable APK swap.
+#[test]
+fn a_failed_pre_update_backup_refuses_the_update() {
+    assert!(
+        require_pre_update_backup(None).is_ok(),
+        "an update whose safety backup exists must proceed"
+    );
+
+    let error = require_pre_update_backup(Some("disk I/O error")).expect_err(
+        "an update whose pre-update safety backup could not be written must be refused",
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("safety backup"),
+        "the refusal must name what failed, got: {message}"
+    );
+    assert!(
+        message.contains("recovery point"),
+        "the refusal must say why it matters, got: {message}"
+    );
+}

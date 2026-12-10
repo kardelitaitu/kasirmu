@@ -435,6 +435,29 @@ pub async fn start_apk_download(
     Ok(target_path.to_string_lossy().to_string())
 }
 
+/// Whether an update may proceed when its pre-update safety backup could not be
+/// written. `None` means the backup exists; `Some(_)` carries the writer's error.
+///
+/// Fail closed, for the same reason the desktop shell does: `create_backup` rejects and
+/// `handleInstall` in `ui/src/app/UpdateBanner.tsx:153` leaves the banner up instead of
+/// installing, and this command takes the tablet's ONLY pre-update backup — the one whose
+/// only recovery route is by hand (UPDR-01). A tablet update that installs with no
+/// recovery point is the state UPDR-01 in `docs/records/findings/audit-open-findings.md`
+/// exists to describe, and a logcat warning is not a refusal anyone can act on.
+///
+/// The refusal is cheap: `executeInstall` in
+/// `ui/src/features/settings/screens/UpdateSettingsCard.tsx` already turns this command's
+/// error into a localized message and installs nothing, so the operator reads one
+/// sentence instead of losing the ability to roll back an APK swap.
+fn require_pre_update_backup(backup_error: Option<&str>) -> Result<(), AppError> {
+    match backup_error {
+        None => Ok(()),
+        Some(error) => Err(AppError::Internal(format!(
+            "the pre-update safety backup failed ({error}); refusing to install an update with no recovery point"
+        ))),
+    }
+}
+
 /// Create safety SQLite backup snapshot before installing update.
 #[command]
 pub async fn prepare_and_launch_update(
@@ -473,13 +496,12 @@ pub async fn prepare_and_launch_update(
 
     let backup_result = db_guard.execute("VACUUM INTO ?1", rusqlite::params![backup_str]);
 
-    let backup_path_opt = match backup_result {
-        Ok(_) => Some(backup_str.clone()),
-        Err(e) => {
-            tracing::warn!("VACUUM INTO pre-update backup warning: {e}");
-            None
-        }
-    };
+    let backup_error = backup_result.as_ref().err().map(ToString::to_string);
+    if let Err(e) = &backup_result {
+        tracing::warn!("VACUUM INTO pre-update backup warning: {e}");
+    }
+    require_pre_update_backup(backup_error.as_deref())?;
+    let backup_path_opt = backup_result.ok().map(|_| backup_str.clone());
 
     // Save previous version and backup path in settings
     let _ = db_guard.execute(
