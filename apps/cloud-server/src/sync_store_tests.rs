@@ -2087,6 +2087,173 @@ async fn sqlite_pull_filter_applies_to_all_three_query_shapes() {
     assert_eq!(limited.len(), 1, "LIMIT semantics are untouched");
 }
 
+/// A push must stay reachable on the pull stream for a peer that has ALREADY
+/// pulled past the tenant high-water mark.
+///
+/// The cloud stores the terminal-supplied `created_at` verbatim and the pull
+/// cursor compares it, so an item whose client stamp is older than the peer's
+/// persisted anchor is stored, answered `Accepted`, and then never pulled by
+/// that peer. The daemon produces exactly that shape on its own:
+/// `compare_for_push` sends Critical items before an older Normal row and the
+/// push page is bounded at 100 items, so one backlog crosses several cycles and
+/// the later cycle carries the older stamp.
+#[tokio::test]
+async fn sqlite_pull_returns_an_item_pushed_behind_a_peers_persisted_anchor() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+
+    // Cycle 1: the high-priority row, newest client stamp.
+    let mut first = sample_item("anchor-first");
+    first.tenant_id = "tenant-anchor".into();
+    first.created_at = "2026-06-01T12:00:00Z".into();
+    assert!(matches!(
+        store.push_item(&first, "tenant-anchor").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+
+    // The peer pulls that page and persists the anchor exactly as
+    // `apply_pulled_page` does: the newest `created_at` it saw, plus the id.
+    let page = store
+        .pull_items("tenant-anchor", None, None, None, 501)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    let newest = page.iter().map(|i| i.created_at.clone()).max().unwrap();
+    assert_eq!(newest, "2026-06-01T12:00:00Z");
+    let cursor = (newest.as_str(), first.id.as_str());
+
+    // Cycle 2: the older, lower-priority backlog row from the same terminal.
+    let mut second = sample_item("anchor-second");
+    second.tenant_id = "tenant-anchor".into();
+    second.created_at = "2026-06-01T10:00:00Z".into();
+    assert!(matches!(
+        store.push_item(&second, "tenant-anchor").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+
+    // The peer resumes from its own anchor. It must still receive the row: the
+    // cloud accepted it, so it has to be reachable on the pull stream.
+    let resumed = store
+        .pull_items("tenant-anchor", None, Some(cursor.0), Some(cursor), 501)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = resumed.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["anchor-second"],
+        "a peer past the tenant high-water mark must still receive a later push"
+    );
+}
+
+/// A whole push page can land behind the anchor a peer already persisted, and
+/// EVERY row of it has to stay deliverable, in the order the page carried them.
+///
+/// This is the same defect as the single-row case above, in the shape the
+/// daemon actually produces: one cycle carries a page whose stamps are all older
+/// than what the peer pulled in an earlier cycle.
+#[tokio::test]
+async fn sqlite_pull_delivers_a_whole_backdated_page_in_push_order() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+
+    let mut first = sample_item("page-first");
+    first.tenant_id = "tenant-page".into();
+    first.created_at = "2026-06-01T12:00:00Z".into();
+    assert!(matches!(
+        store.push_item(&first, "tenant-page").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+    let page = store
+        .pull_items("tenant-page", None, None, None, 501)
+        .await
+        .unwrap();
+    let newest = page.iter().map(|i| i.created_at.clone()).max().unwrap();
+    let cursor = (newest, first.id.clone());
+
+    // Two older rows, in one page, in push order.
+    let mut later = sample_item("page-later");
+    later.tenant_id = "tenant-page".into();
+    later.created_at = "2026-06-01T10:30:00Z".into();
+    let mut earlier = sample_item("page-earlier");
+    earlier.tenant_id = "tenant-page".into();
+    earlier.created_at = "2026-06-01T10:00:00Z".into();
+    let outcomes = store
+        .push_batch(&[later, earlier], "tenant-page")
+        .await
+        .unwrap();
+    assert!(outcomes.iter().all(|o| matches!(o, PushOutcome::Accepted)));
+
+    let resumed = store
+        .pull_items(
+            "tenant-page",
+            None,
+            Some(cursor.0.as_str()),
+            Some((cursor.0.as_str(), cursor.1.as_str())),
+            501,
+        )
+        .await
+        .unwrap();
+    let ids: Vec<&str> = resumed.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["page-later", "page-earlier"],
+        "the whole backdated page must arrive, in push order"
+    );
+    // Distinct, strictly increasing stamps: the cursor is compared as text, so
+    // a page that shares one stamp would page by id instead of by time.
+    assert!(
+        resumed[0].created_at < resumed[1].created_at,
+        "rewritten stamps must increase: {:?}",
+        resumed.iter().map(|i| &i.created_at).collect::<Vec<_>>()
+    );
+}
+/// A terminal with a broken clock must not be able to freeze the pull stream
+/// (and the retention horizon) decades ahead of the cloud.
+#[tokio::test]
+async fn sqlite_push_clamps_a_future_dated_client_stamp_to_the_receipt_time() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+
+    let mut ahead = sample_item("clock-ahead");
+    ahead.tenant_id = "tenant-clock".into();
+    ahead.created_at = "2099-01-01T00:00:00Z".into();
+    assert!(matches!(
+        store.push_item(&ahead, "tenant-clock").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+
+    let page = store
+        .pull_items("tenant-clock", None, None, None, 501)
+        .await
+        .unwrap();
+    let stored = chrono::DateTime::parse_from_rfc3339(&page[0].created_at)
+        .expect("the stored stamp is still RFC 3339")
+        .with_timezone(&chrono::Utc);
+    let ahead_by = (stored - chrono::Utc::now()).num_seconds();
+    assert!(
+        ahead_by <= MAX_CLOCK_SKEW_SECS + 60,
+        "a stamp 70 years ahead must be clamped to the receipt time, got {ahead_by}s ahead"
+    );
+}
+
+/// The mixed-precision guard in `stamp_after`: a second-precision floor sorts
+/// ABOVE a millisecond stamp of the same second as text, so the rewrite has to
+/// leave the same-second range entirely.
+#[test]
+fn stamp_after_beats_a_second_precision_floor_as_text() {
+    let floor = "2026-06-01T12:00:00Z";
+    let after = stamp_after(floor);
+    assert!(
+        after.as_str() > floor,
+        "{after} must sort after {floor} as text"
+    );
+    let parsed = chrono::DateTime::parse_from_rfc3339(&after).expect("still RFC 3339");
+    let floor_at = chrono::DateTime::parse_from_rfc3339(floor).unwrap();
+    assert!(
+        parsed > floor_at,
+        "{after} must also be later in time than {floor}"
+    );
+}
 /// The multi-row push fast path emits one statement per `MULTIROW_CHUNK` rows
 /// and rebuilds its returned-id multiset for each chunk. Every other test in
 /// this file pushes a handful of items, so nothing reaches the second

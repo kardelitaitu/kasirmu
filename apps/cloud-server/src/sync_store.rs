@@ -175,6 +175,66 @@ pub enum SyncStore {
     Postgres(Pool),
 }
 
+/// How far ahead of the cloud clock a terminal stamp may be believed.
+///
+/// Two failure modes meet here. A stamp far in the future breaks retention
+/// (the hourly prune deletes rows older than 90 days, so a row dated 2035 is
+/// never deleted), and it pins the pull stream: every later row has to be
+/// stamped after it to stay deliverable. A terminal whose clock is simply fast
+/// is common, so small skew is honoured; a stamp beyond this ceiling is treated
+/// as a broken clock and clamped to the receipt time.
+const MAX_CLOCK_SKEW_SECS: i64 = 300;
+
+/// Render a UTC instant in the shape stored rows are compared in.
+///
+/// The pull cursor compares `created_at` as TEXT and SQLite writes the column
+/// with `strftime('%Y-%m-%dT%H:%M:%fZ')`, i.e. three fractional digits. Reusing
+/// that shape keeps string order equal to time order for every row this server
+/// stamps itself.
+fn render_stamp(ts: chrono::DateTime<chrono::Utc>) -> String {
+    ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Clamp a stamp that is implausibly far in the future to `ceiling`.
+///
+/// A stamp the parser rejects is returned unchanged: the queue stores opaque
+/// text, and rewriting what it could not read would be a guess.
+fn clamp_future_stamp(stamp: &str, ceiling: chrono::DateTime<chrono::Utc>) -> String {
+    match chrono::DateTime::parse_from_rfc3339(stamp) {
+        Ok(ts) if ts.with_timezone(&chrono::Utc) > ceiling => render_stamp(ceiling),
+        _ => stamp.to_owned(),
+    }
+}
+
+/// The smallest stamp strictly greater than `floor` in BOTH senses the queue
+/// uses: later in time, and greater as a string.
+///
+/// Those are not the same comparison. A second-precision `...:00Z` sorts AFTER
+/// `...:00.001Z`, because `Z` (0x5A) is above `.` (0x2E). Rows written before
+/// the millisecond format was universal can therefore sort oddly against a
+/// rewritten one, and the pull tests the string, so the extra seconds are
+/// required rather than cosmetic.
+fn stamp_after(floor: &str) -> String {
+    let parsed = chrono::DateTime::parse_from_rfc3339(floor)
+        .ok()
+        .map(|ts| ts.with_timezone(&chrono::Utc));
+    let mut candidate = parsed.unwrap_or_else(chrono::Utc::now) + chrono::Duration::milliseconds(1);
+    let mut rendered = render_stamp(candidate);
+    if parsed.is_some() {
+        // Bounded: one extra second always clears a same-second floor, and the
+        // loop exists for a mixed-precision floor rather than for an unbounded
+        // hunt.
+        for _ in 0..3 {
+            if rendered.as_str() > floor {
+                break;
+            }
+            candidate += chrono::Duration::seconds(1);
+            rendered = render_stamp(candidate);
+        }
+    }
+    rendered
+}
+
 impl SyncStore {
     /// Build a SQLite-backed store from the shared connection.
     pub fn sqlite(conn: Arc<Mutex<Connection>>) -> Self {
@@ -209,6 +269,61 @@ impl SyncStore {
         Ok(outcomes
             .pop()
             .expect("push_batch returns one outcome per item"))
+    }
+
+    /// Keep the pull stream append-only by stamping every stored row strictly
+    /// after the tenant high-water mark.
+    ///
+    /// The pull cursor is `(created_at, id)` and it is compared as text, so a row
+    /// stored with an OLDER `created_at` than a peer already pulled is stored,
+    /// answered `Accepted`, and then never delivered to that peer. That is not
+    /// hypothetical: `compare_for_push` orders a push page by priority, so a
+    /// Critical row created at 12:00 leaves before a Normal row created at 10:00,
+    /// and `DEFAULT_MAX_OUTBOX_BATCH_ITEMS` bounds a page at 100 items, so one
+    /// backlog spans several cycles. The peer pulls between cycles, persists the
+    /// 12:00 anchor, and the 10:00 row lands behind it. The same shape appears
+    /// for a retried page after a newer successful batch, and for any terminal
+    /// whose clock is behind the high-water mark.
+    ///
+    /// The envelope time is relay metadata, not event data: every applier reads
+    /// `payload.created_at`, never the queue row, so restamping cannot move an
+    /// event in business time. Retention also ages the row by when the cloud
+    /// received it, which is the only clock the server can defend.
+    ///
+    /// A client stamp that is already ahead is kept verbatim, so the ordinary
+    /// path stores exactly what the terminal sent.
+    ///
+    /// Two concurrent pushes for one tenant can read the same high-water mark
+    /// and compute the same rewritten stamp. That is harmless rather than lucky:
+    /// the cursor is a total order on `(created_at, id)`, and the pull selects
+    /// and orders by that same pair, so rows sharing a stamp page consistently by
+    /// id.
+    ///
+    /// A failed high-water read fails the push (`Err`): without it there is no
+    /// way to know whether a row would be skipped, and the caller answers 500 so
+    /// the terminal retries instead of believing the batch landed.
+    async fn restamp_for_delivery(
+        &self,
+        items: &[OfflineQueueItem],
+        tenant_id: &str,
+    ) -> Result<Vec<OfflineQueueItem>, String> {
+        let ceiling = chrono::Utc::now() + chrono::Duration::seconds(MAX_CLOCK_SKEW_SECS);
+        let mut previous = self
+            .newest_created_at(tenant_id)
+            .await?
+            .map(|stored| clamp_future_stamp(&stored, ceiling));
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let mut item = item.clone();
+            let candidate = clamp_future_stamp(&item.created_at, ceiling);
+            item.created_at = match previous.as_deref() {
+                Some(floor) if candidate.as_str() <= floor => stamp_after(floor),
+                _ => candidate,
+            };
+            previous = Some(item.created_at.clone());
+            out.push(item);
+        }
+        Ok(out)
     }
 
     /// Persist a batch of offline queue items in **one transaction**.
@@ -261,6 +376,12 @@ impl SyncStore {
         if items.is_empty() {
             return Ok(Vec::new());
         }
+
+        // Append-only pull stream: restamp BEFORE either backend writes, so the
+        // multi-row fast path and the per-item fallback cannot disagree. See
+        // `restamp_for_delivery` for the skip this prevents.
+        let restamped = self.restamp_for_delivery(items, tenant_id).await?;
+        let items = restamped.as_slice();
 
         // Conflict detection runs BEFORE the insert, and its failures are
         // logged and swallowed: detection is best-effort metadata work, and a

@@ -137,6 +137,50 @@ impl SyncStore {
         }
     }
 
+    /// The tenant high-water mark on the pull stream.
+    ///
+    /// `MAX(created_at)` over every stored row for the tenant, i.e. the newest
+    /// anchor a peer can already hold. [`Self::push_batch`] uses it to keep the
+    /// stream append-only: a row stored BEHIND this mark is invisible to a peer
+    /// that has already pulled past it, even though the push was answered
+    /// `Accepted`.
+    ///
+    /// `Ok(None)` is a real empty queue. A read failure is `Err`, deliberately
+    /// NOT collapsed into `None`: the caller cannot tell the two apart either,
+    /// and guessing `None` would let a backdated row slip in exactly when the
+    /// store is unhealthy.
+    pub async fn newest_created_at(&self, tenant_id: &str) -> Result<Option<String>, String> {
+        match self {
+            Self::Sqlite(conn) => {
+                let conn = conn.lock().await;
+                conn.query_row(
+                    "SELECT MAX(created_at) FROM offline_queue WHERE tenant_id = ?1",
+                    params![tenant_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .map_err(|e| e.to_string())
+            }
+            Self::Postgres(pool) => {
+                let mut client = pool.get().await.map_err(|e| e.to_string())?;
+                let tx = client.transaction().await.map_err(|e| e.to_string())?;
+                tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let stmt = tx
+                    .prepare_cached(
+                        "SELECT MAX(created_at) FROM offline_queue WHERE tenant_id = $1",
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let row = tx
+                    .query_opt(&stmt, &[&tenant_id])
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(row.and_then(|r| r.try_get::<_, Option<String>>(0).ok().flatten()))
+            }
+        }
+    }
+
     /// Sentinel [`Self::pending_count`] reports when the count could not be read.
     ///
     /// Kept distinct from `0`, which is a real measurement of an empty queue.
