@@ -2197,3 +2197,72 @@ property of a function's signature rather than of a statement's error handling. 
 of a write-heavy area should diff the two arms' signatures against each other, not only their
 `Err` propagation: a pair of arms that mirror in error handling and disagree in transaction shape
 is the shape of this defect.
+
+## 2026-12-11 — Round 37: a delegated harvest that was a reconstruction, and three suspects killed by measurement
+
+**Problem:** round 37 opened on area 2 (`apps/cloud-server/`, `crates/kasirmu-api/`) with a
+twelve-candidate harvest from a subagent, read as a census. It was not one. Of the six sites
+the report named for its top candidate, three files do not exist in this checkout
+(`crates/kasirmu-api/src/routes/sync.rs`, `platform/core/src/stores/store.rs`,
+`platform/core/src/db/metering.rs`), one is cited past its own end
+(`crates/kasirmu-api/src/routes/sales.rs:686-701` in a 486-line file), and the identifiers it
+described the code reading from — `unsupported_month`, `FeatureGate`, `download_sift_stream`,
+`create_sift_stream` — return zero hits repo-wide. One candidate of the twelve corresponded to
+real code, and it had already been repaired in round 35. The harvest was a plausible
+reconstruction of an API this crate does not have, and it was formatted exactly like a scan
+that had run.
+
+**Solution:** the round's output is procedural, and it is now codified where the next hunter
+reads it. The `bug-hunt` skill's evidence bar (golden rule 2) now names the delegation case
+explicitly — *a delegation's REPORT is not evidence either: the file at the named line is* —
+and the harvest phase's exit artifact requires every queue row to carry a `file:line` the
+hunter has read themselves, never one a report merely named. The same caveat is printed above
+the harvest-order list with the measurement behind it. The skill also carried a stale lineage
+name (`oz-core`) that the drift guard flags as a hard failure; it is now `bridge`, which
+matches the round numbering the journal actually uses.
+
+Three further suspects were chased to a measurement rather than to a hunch, and all three are
+recorded here as **killed**, so the next round does not re-open them:
+
+- `crates/kasirmu-api/src/pg/exchange_rates.rs` was the one module under `pg/` whose functions
+  never set `oz.tenant_id`, and its writes took no transaction either — the exact shape of
+  round 36's defect. Measured against the schema it is **deliberately global**: the
+  `exchange_rates` table in `crates/kasirmu-core/migrations/20260813_init.pg.sql:2134-2142`
+  has no `tenant_id` column at all, unlike every other table the `pg` module writes. The
+  outlier shape was correct; the sibling that made it look wrong was the one inSQL.
+- `crates/kasirmu-core/src/db/kds.rs:136` interpolates a timezone into `format!("SELECT
+  strftime('%Y-%m-%d', 'now', '{tz}')")`. It is safe by contract, not by luck:
+  `parse_utc_offset` (`crates/kasirmu-core/src/db/reports/datetime.rs:148`) admits only
+  `±HH:MM`, its doc at `:141` states the injection bound in words, and the unresolvable case
+  logs and falls back to `+00:00`.
+- `crates/kasirmu-core/src/db/kds_lines.rs:421-442` looked like a `format!`-built UPDATE. It is
+  one statement, `timestamp_col` is a closed `match` set, the transition is validated at
+  `:395-401`, `rows == 0` becomes `CoreError::NotFound` at `:433`, and a caller's transaction
+  is committed at `:440` — fail-closed in every direction.
+
+A repo-wide `simple_query|format!("INSERT|UPDATE|DELETE|SELECT` sweep across `crates/` found 54
+hits, all table and column identifiers from `const`/`static` sources; the only production
+*value* interpolations live in `*_tests.rs`.
+
+**Commits:** `77c0bb273` docs(skills): hold a delegation's report to the same evidence bar as a
+scan hit, and drop the stale oz-core lineage name — 1 file, +14/-4.
+
+**Test counts:** `bash .agents/skills/skill-drift-guard/scripts/detect.sh` exit 0 (no drift),
+re-run after the rename; `check-dead-refs.py` on the skill exit 0 with 0 unresolved
+references; `wc -l` part-9 = 2199 lines, unchanged in count by this entry because it replaced
+one trailing line. No Rust lines moved.
+
+**Remaining risks / follow-ups:** **the `wtree-guard` DRIFT lesson recurred for the fourth
+time.** `check` reported `CHECK_EXIT=1` with `drift detected — do NOT commit until
+re-verified` — on `docs/records/journal/JOURNAL.md`, another lane's file, which the guard
+reverted because its working-tree content equalled HEAD — and the commit still ran, because
+the guard was chained with `;`. My own file verified clean before and after (`OK
+.agents/skills/bug-hunt/SKILL.md`, `git show --stat` = exactly that one file). The durable
+lesson from round 36 was to chain with `&&`; it was not applied again. The behavioural fix is
+now narrow enough to state as a rule and is recorded here as one: after the last edit, the
+verify step and the commit step are TWO calls, never one chain — the cost of a split call is
+one roundtrip, and the cost of this mistake is committing a file the guard never confirmed.
+The area-2 perimeter's `exchange_rates` arm should get a one-line pin asserting the table is
+intentionally unscoped, so the next hunter does not re-measure it. Area 2 otherwise has no RED
+candidate left from this round; the next round should start from an area whose census has not
+already been swept twice.
