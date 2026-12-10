@@ -1225,8 +1225,11 @@ def mutate_each_candidate(cands, blank, run):
     `blank(name, s0, e0)` returns the mutated text for one candidate and `run(mutated)`
     writes it where the self-test will run and answers with that run's exit code, or
     None for "could not run". Returns the triple (candidate the self-test noticed,
-    the exit code it noticed it with, candidates tried) -- (None, None, len(cands))
-    when the self-test went green against every gutting.
+    the exit code it noticed it with, candidates tried). When NOTHING kills it the
+    killer is None and the exit code is the LAST candidate's, so a genuine SURVIVED
+    row still prints the pair it measured (exit 0 -> 0) instead of a -1 that would
+    read as "the mutated self-test could not run at all" -- two different facts the
+    row must not conflate.
 
     Pure by injection, so this file's own --self-test grades it without staging a
     repo: the ORDER (first to last), the EARLY EXIT at the first gutting the
@@ -1236,12 +1239,13 @@ def mutate_each_candidate(cands, blank, run):
     as detectors the self-test had failed to protect.
     """
     tried = 0
+    after = None
     for name, s0, e0 in cands:
         tried += 1
         after = run(blank(name, s0, e0))
         if after not in (0, None):
             return name, after, tried
-    return None, None, tried
+    return None, after, tried
 
 
 def survey(limit: int | None, skip: int = 0) -> list[tuple[str, str, int, int, str]]:
@@ -1779,10 +1783,19 @@ def self_test() -> int:
          ("fixture_root", 1, 1))
     want("a self-test that notices NOTHING names no killer and reports the full count",
          mutate_each_candidate(fake_cands, lambda name, s0, e0: "x", lambda mutated: 0),
-         (None, None, 3))
+         (None, 0, 3))
+    want("a genuine SURVIVED row prints the pair it measured, not a could-not-run -1",
+         mutate_each_candidate(fake_cands, lambda name, s0, e0: "x", lambda mutated: 0)[1],
+         0)
     want("a run that could not execute is not a kill",
          mutate_each_candidate(fake_cands, lambda name, s0, e0: "x", lambda mutated: None),
          (None, None, 3))
+    want("a middle run that could not execute does not swallow the row's exit code",
+         mutate_each_candidate(
+             fake_cands,
+             lambda name, s0, e0: name,
+             lambda name: None if name == "fixture_root" else 0),
+         (None, 0, 3))
     want("a non-zero exit code rides back with the killer's name",
          mutate_each_candidate(
              fake_cands,
