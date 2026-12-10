@@ -1164,6 +1164,22 @@ another lane's uncommitted area-table rewrite (§7.3).
 **Tree hygiene note.** This file carried two consecutive identical
 `## 11. Acceptance — what earns `done-`` headings (another lane's earlier insert); the
 duplicate was removed while applying this row, with nothing deleted but the repeated line.
+
+### Round 23 (executed 2026-12-11) — gate health: `check.sh` was red at step 11 from four committed lint failures
+
+`bash scripts/check.sh` fail-fast stopped at `11. checking clippy workspace... FAIL` (`/tmp/k-r22-check.log`, `CHECKSH_EXIT=1`) after ten green steps — a log four lines long that read as a flake. Nine errors in four committed, clean test files (`git status --porcelain -- <path>` empty on each, which is what made the repair mine to make):
+
+- `modules/sales/src/repository_tests.rs:247` — `needless_borrow` on `matches!(err, SalesError::Validation { ref field, .. } if *field == "status")` (landed by `1f8a757a6`, `595143a7f`).
+- `apps/desktop-tauri/src/commands/sync_test_pins.rs:84`, `:88` — `bool_assert_comparison` on `assert_eq!(f(), true, "a recorded resolution is a success")` and the `false` twin (landed by `4039a45f4`).
+- `apps/mobile-tauri/src/commands/sync_tests.rs:944`, `:949`, `:953` — the tablet's copy of the same three asserts.
+- `crates/kasirmu-api/src/routes/sales_tenant_tests.rs:171`, `:182` — `needless_borrows_for_generic_args` on `&[&id]` and `&[&id, TENANT_A]`.
+
+**Why it survived:** clippy is a pre-push gate by policy (AGENTS.md §5.2) and `.githooks/pre-push` runs only `cargo check --workspace` + rustfmt, so no landing lane ran it; the only two readers are the fail-fast local gate (`scripts/check.sh:178`) and `dev-ci.yml#cargo-clippy`, a `required` job per `scripts/gates.json:205` — so the branch's CI has been red.
+
+**Repair** — a spelling change, no behaviour: `assert!(x, "msg")` / `assert!(!x, "msg")` replace the literal-bool `assert_eq!` twins (the value moves into the failure text instead of a diff), and both `&[...]` borrows drop (`&[&str; 1]` and `[&str; 1]` both implement rusqlite's `Params`). No production code, no assertion weakened, dropped or re-scoped.
+
+**Verified** (exit codes from unpiped runs): per-crate `cargo clippy -p <crate> --all-targets -- -D warnings` exit 0 on all four (the sales one was 101 before); `cargo test -p modules-sales` exit 0 (34 + 6 passed), `cargo test -p kasirmu-api --lib a_sale_booked_by` 3 passed, both `only_a_missing_row_reports_a_conflict_as_already_resolved` 1 passed; `cargo fmt --all -- --check` exit 0; then `/tmp/k-r22-check5.log` shows `11. checking clippy workspace... PASS (4s)` and the next red, `12. checking rustdoc (deny warnings)... FAIL` on `apps/desktop-tauri/src/lib.rs:9` (unresolved link to `AppState`) — caused by another lane's dirty in-flight extraction of `app_builder`/`app_setup`/`setup_cloud` from that file, left untouched. **Round-lead lesson:** a fail-fast gate suite says "red at step N, silent about N+1..226", so the honest health statement is a count of green steps, not "one failure"; and every re-run costs a whole-workspace clippy, so the scoped `-p <crate>` reproduction comes first and the full run only confirms. The findings-register draft is parked at `/tmp/k-r22-findings.md` because `audit-open-findings.md` still carries another lane's uncommitted edit.
+
 ## 11. Acceptance — what earns `done-`
 
 
