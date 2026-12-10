@@ -820,7 +820,7 @@ pub async fn topology_publish_handler(
     })
     .to_string();
 
-    let _ = tx.execute(
+    if let Err(e) = tx.execute(
         "INSERT INTO audit_log (
             id, user_id, action, target_type, target_id, details, outcome, created_at
         ) VALUES (
@@ -836,7 +836,18 @@ pub async fn topology_publish_handler(
             "success",
             now_rfc3339,
         ],
-    );
+    ) {
+        // ADR-66 D5: the audit record is the only proof a revision was
+        // published. An unaudited revision must not exist, so this fails the
+        // whole publish — dropping `tx` rolls the revision row back with it,
+        // because the two share one transaction.
+        tracing::error!(error = %e, "failed to insert topology publish audit record");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "audit_log_insert_failed"})),
+        )
+            .into_response();
+    }
 
     // 12. Commit transaction
     if let Err(e) = tx.commit() {

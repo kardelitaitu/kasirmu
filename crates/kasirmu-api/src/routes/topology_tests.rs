@@ -512,6 +512,58 @@ async fn publish_signs_payload_and_writes_audit_trail() {
 }
 
 #[tokio::test]
+async fn publish_fails_closed_when_the_audit_log_table_is_absent() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-no-audit", "enterprise", 100);
+        // `kasirmu-local-api` mounts this same router over the merchant's own
+        // SQLite DB (see routes/products.rs), so a schema that predates
+        // `audit_log` is reachable on a real hub rather than only in theory.
+        conn.execute("DROP TABLE audit_log", []).unwrap();
+    }
+
+    let (nodes, wires) = sample_valid_graph("branch-no-audit");
+    let req_body = serde_json::json!({
+        "branch_id": "branch-no-audit",
+        "org_id": "org-global",
+        "nodes": nodes,
+        "wires": wires,
+        "change_note": "Revision whose audit record cannot be written"
+    })
+    .to_string();
+
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-no-audit"),
+            Some(&req_body),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "an unaudited topology revision must not be reported as published"
+    );
+
+    let conn = db.lock().await;
+    let revs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM topology_revisions WHERE branch_id = 'branch-no-audit'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        revs, 0,
+        "no revision row may survive without its audit record — the two share one transaction"
+    );
+}
+
+#[tokio::test]
 async fn kill_switch_disables_web_authoring_plan_and_publish() {
     let (app, db) = test_app();
     {
