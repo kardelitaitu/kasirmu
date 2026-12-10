@@ -339,6 +339,27 @@
       }
     },
     {
+      "id": "mojibake-scan",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Mojibake scan",
+          "Mojibake scan self-test"
+        ]
+      },
+      "label": "Mojibake scan (double-encoded UTF-8, repo-wide)",
+      "status": "required",
+      "_note": "Repo-wide double-encoded-UTF-8 scan, added 2026-12-10 as follow-up (a) of the HAL-MOJIBAKE-01 register row. Two per-crate Rust detectors covered only crates/kasirmu-hal and platform/core, so the other ~1,400 sources had no detector for the one defect class those detectors exist to catch. Rule: a run of 2+ characters, each what CP1252 renders for a byte >= 0x80, whose CP1252 bytes decode as VALID UTF-8; a single mangled character is not a finding (ordinary Portuguese), the same floor both Rust detectors use. MEASURED 2026-12-10 over `git ls-files --cached --others --exclude-standard`: 5,476 text files, 180 binary (NUL in the first 8 KB) skipped, exactly one deliberate non-UTF-8 file (ui/logo-kasirmu-illustrator.ai, an OPAQUE entry carrying its reason, and a STALE-OPAQUE finding the day that file decodes as UTF-8), 0 findings. PROVEN by the in-file --self-test: 9 predicate cases plus a fixture ladder through main() in which a mangled run exits 1 naming the decoded characters, a suppression comment marked `mojibake-ok: <reason>` clears its line, --strict counts suppressions as findings, a marker with nothing to suppress is STALE-MARKER, and an empty or under-floor corpus REFUSES (exit 2) rather than printing a clean scan. Wired as its own step in check.sh and dev-ci.yml static-gates, so verify-selftests-wired.py sees a caller and census-checker-contracts.py counts it as fully contracted (self_test + ladder + root param + wired).",
+      "self_test": "python3 scripts/check-mojibake.py --self-test",
+      "runners": {
+        "check.sh": [
+          "mojibake scan",
+          "mojibake scan self-test"
+        ]
+      }
+    },
+    {
       "id": "dockerfile-workspace",
       "label": "Dockerfile workspace parity",
       "status": "required",

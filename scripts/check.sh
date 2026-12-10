@@ -146,6 +146,29 @@ step "codebase map freshness" "$PYTHON scripts/verify-component-docs.py --check"
 step "docs budget" "$PYTHON scripts/check-docs-budget.py" "$PYTHON" scripts/check-docs-budget.py
 step "docs budget self-test" "$PYTHON scripts/check-docs-budget.py --self-test" "$PYTHON" scripts/check-docs-budget.py --self-test
 
+# Mojibake gate (2026-12-10): the repo-wide arm of HAL-MOJIBAKE-01. Two per-crate Rust
+# detectors exist (crates/kasirmu-hal, platform/core); neither reads the other ~1,400
+# sources, so a double-encoded character in a .ts/.md/.sql/.ftl file had no detector at
+# all. Rule: a run of 2+ characters, each what CP1252 renders for a byte >= 0x80, whose
+# CP1252 bytes decode as VALID UTF-8 -- the shape of text encoded as UTF-8 twice. A
+# single mangled character is deliberately not a finding (a lone a-circumflex is
+# ordinary Portuguese); same floor as both Rust detectors. A line that must quote the
+# defect literally carries an in-line suppression comment whose text is `mojibake-ok:
+# <reason>` -- it counts only after a comment introducer, so prose that names the marker
+# is not read as a stale marker, and a marker with nothing to suppress is itself a
+# finding.
+# MEASURED 2026-12-10 over `git ls-files --cached --others --exclude-standard`: 5,476
+# text files, 180 binary (NUL in the first 8 KB) skipped, exactly one deliberate
+# non-UTF-8 file (ui/logo-kasirmu-illustrator.ai, an OPAQUE entry carrying its reason;
+# an OPAQUE entry whose file now decodes as UTF-8 is itself a finding), 0 findings.
+# PROVEN by the in-file --self-test: 9 predicate cases plus a fixture ladder driven
+# through main() where a mangled run exits 1 naming the decoded characters, a marker
+# suppresses its line, --strict counts suppressions as findings, a stale marker fails,
+# and an empty or under-floor corpus REFUSES (exit 2) instead of reporting a clean scan.
+# Gate: scripts/gates.json -> "mojibake-scan".
+step "mojibake scan" "$PYTHON scripts/check-mojibake.py" "$PYTHON" scripts/check-mojibake.py
+step "mojibake scan self-test" "$PYTHON scripts/check-mojibake.py --self-test" "$PYTHON" scripts/check-mojibake.py --self-test
+
 # ── Rust (mirrors CI `cargo-check` + `cargo-nextest` jobs) ──────────────────────────────────────────
 step "cargo fmt" "cargo fmt --all -- --check" cargo fmt --all -- --check
 

@@ -1721,6 +1721,12 @@ jobs:
         run: python3 scripts/check-docs-budget.py
       - name: Docs budget self-test
         run: python3 scripts/check-docs-budget.py --self-test
+      # Mojibake scan: repo-wide double-encoded UTF-8 (HAL-MOJIBAKE-01 follow-up (a)).
+      # 5,476 text files today, 0 findings; the --self-test proves it can fail.
+      - name: Mojibake scan
+        run: python3 scripts/check-mojibake.py
+      - name: Mojibake scan self-test
+        run: python3 scripts/check-mojibake.py --self-test
       # Doc uniqueness: 0.1s, standard library only, guards conflicting-authority doc copies.
       - name: Doc uniqueness
         run: python3 scripts/verify-doc-uniqueness.py
