@@ -3466,4 +3466,42 @@ backstop landed in the same change so the GI-5 trap is not repeated.
   as text. Follow-up (c) stands unchanged — the tool that wrote the corruption through a non-UTF-8 pipe was never
   identified, so nothing prevents the next file arriving the same way, only its detection one commit later.
 
+### Dated correction (2026-12-10, 10:33 +07) — GI-5 item 2 REPAIRED, in both of the halves the re-confirmation above named
+
+Both defects are repaired in `scripts/verify-ftl-orphans.py` and in the CI job that was carrying its backstop.
+
+- **(a) The snapshot defect is real, and it failed in BOTH directions.** `--staged-only` took its DIFF from the
+  index and its REFERENCES (the English bundles, the `ui/src` blob, the allowlist) from the working tree. RED
+  recorded before the fix, on the old script, with a throwaway fixture: a staged key whose only reference was an
+  UNSTAGED edit read clean (`staged-only: 1 key(s) added (1 en / 0 id), ... ftl orphans: OK`, rc 0); and a staged
+  deletion of the last reference to a live key also read clean (rc 0) because the working tree still held it. The
+  fix is one `SNAPSHOT` a diff and every reference source are both read through: the index for `--staged-only`,
+  the range's head for the new `--range`. Both directions are pinned by rungs 6 and 7 of the shell ladder.
+- **(b) The CI backstop now exists.** `dev-ci.yml#i18n` gained a blocking **FTL orphan range check** step that runs
+  `--range <base>..<head>` for a pull request, and that job's checkout gained `fetch-depth: 0` — with the default
+  depth-1 fetch the range is unreadable and the step REFUSES (exit 2) rather than grading anything. `--range` is
+  the same two rules over a revision range, and when the right-hand revision does not resolve it refuses with exit
+  2 rather than reporting an empty range as clean.
+- **`--range` is a third mode, not a rename.** `--census` and `--self-test` still read the working tree on
+  purpose: the census asks about the tree as it stands, and the self-test's directions need keys known to be live
+  in THIS checkout. The fixture ladder grew from 5 cases to 7, all driven through `main(argv, root)` on throwaway
+  repositories, so no repository file is touched.
+- **Correction to this register's own earlier note.** There WAS a `scripts/gates.json` row for the gate
+  (`ftl-orphans`, required, `ci.job: i18n`); what it lacked was a `steps` list and a `self_test` entry, so the row
+  named a job without naming what inside it enforced the gate. The row now names all three steps
+  (self-test / range check / census), carries the self-test command, and its `_note`'s "93 honest candidates" is
+  replaced by the measured 2026-12-10 census — `--census` prints 5800 declared en keys, 5800 referenced, 0
+  candidates (0 allowlisted, 0 unaccounted). The same stale claim, in the `dev-ci.yml` comment beside the census
+  step, is corrected with it. `docs/operations/agent-gates.md` step 7 now documents the index snapshot and the
+  range backstop instead of calling the gate "CI stand-in only".
+- **Honest limits, recorded rather than implied.** The push path — a direct push with no pull request — is still
+  hook-only plus the informational census: the range step grades a pull request's base..head, matching the one
+  other range mode in this workflow (`verify-commit-subjects.py`), because a push whose `before` is a
+  force-pushed-away commit has no base left to resolve. The step has not run on GitHub yet; it was proved locally
+  against real commits (a locale-touching range read 1 key added, 1 en / 1 id, rc 0; an unresolvable right side
+  read rc 2 with the refusal text naming it) and by the ladder.
+- **Second ground-truth correction, from building the fixture:** the first version of `_snapshot_texts()` keyed its
+  result by the git object string (`:path`) instead of by the caller's path, so the allowlist read returned `{}`
+  and rung 2 of the ladder caught it — a fixture that had been passing on the pre-fix code. The ladder is the reason
+  the bug did not reach the commit.
 > last audited 09-12-26 by docs-auditor
