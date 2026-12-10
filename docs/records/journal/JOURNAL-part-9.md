@@ -900,3 +900,48 @@ guard helper was deliberately not introduced here because moving `run-e2e.mjs`'s
 fixing its correctness belong in different commits.
 
 
+
+## 2026-12-10 — The Expo recall button could never put a served ticket back on the pass
+
+**Problem:** The Expo screen has a recall strip: a ticket served by mistake can be
+restored to the pass inside a fifteen-minute window. The button called
+`update_kds_status_scoped(sessionToken, order.id, "ready")`, and every layer under it
+went to `Store::update_kds_status`, whose ladder is forward-only — `pending` to
+`preparing` to `ready` to `served`, plus cancellation from any active state. A move out
+of `served` is refused with `CoreError::Validation`, and the screen rendered
+`kds-expo-recall-failed`. The suite already pinned that refusal in
+`update_kds_status_served_is_terminal`, so the button was not a feature with a bug; it
+was dead code that could not succeed on any input. The file header carried a stamped
+limitation admitting nobody had verified the backend half.
+
+The same gap sat on the LAN receive path: a peer that heard `KdsSyncEvent::Recalled`
+called the same forward-only writer and discarded the error with `let _ =`. It was
+dormant only because the origin could never produce the event.
+
+**Solution:** A second, operator-only writer instead of a looser state machine.
+`Store::recall_kds_order` accepts only a currently `served` ticket and only a return to
+`preparing` or `ready`; it clears `served_at`, resets `prep_time_seconds`, restarts
+`started_at` when the ticket goes back to the kitchen, and walks the line items back with
+it so the board dots agree with the ticket. The write is a compare-and-set on
+`status = 'served'`, so a rival transition that lands first becomes a `Conflict` rather
+than a lost update — the same shape and the same reason as the forward machine.
+`update_kds_status` keeps refusing the backward move, which is what stops a stale LAN
+`OrderReady` replay or a delayed offline replay from resurrecting a ticket the pass
+already cleared. `kasirmu_bridge::kds::update_kds_status_scoped` now reads the ticket and
+routes a `served` ticket asked back to `preparing`/`ready` through the recall writer, so
+the Expo call site did not change.
+
+**Commits:** b9ac19faf — `fix(kds): let the Expo recall put a served ticket back on the pass`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::kds::` 119 passed, 0 failed;
+`cargo test -p kasirmu-bridge --lib -- kds::` 39 passed, 0 failed; full
+`cargo test -p kasirmu-core --lib` 3751 passed, 0 failed, 0 ignored.
+
+**Remaining risks / follow-ups:** the LAN receive arms in
+`apps/desktop-tauri/src/setup_lan.rs` and `apps/mobile-tauri/src/setup_lan.rs` still call
+the forward-only writer for `KdsSyncEvent::Recalled` and swallow the error, so a recall
+does not reach a peer board yet — filed as KDS-03 because both files are another lane's
+in-flight `app_setup` split. A recall carries no per-line state, so a peer that applies it
+with the recall writer still resets every served line, which matches the origin. The
+recall window is computed from `served_at` on the client, so a recalled ticket correctly
+leaves the strip.

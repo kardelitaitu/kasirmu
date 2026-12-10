@@ -3353,6 +3353,60 @@ cargo test -p kasirmu-core --lib -- export::email_report
 69 passed, 0 failed. Full `cargo test -p kasirmu-core --lib` 3746 passed, 0 failed, 0 ignored. `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- email` 13 passed. `cargo test -p kasirmu-notification --lib` 38 passed. `rustfmt --check --edition 2024` clean on both files.
 
 **Follow-up:** (1) the plain-text renderer pads columns with `{:<22}`-style widths that count CHARS, not display width, so a wide glyph shifts the plain-text columns — cosmetic, P3, not filed. (2) `format_amount` still has an empty-currency branch that silently assumes USD; no production call site uses it now and the doc names it as defensive, but a future caller can reintroduce the same 100× error. (3) Low Stock Alerts render `current_qty`/`threshold` as bare integers with no unit — they are quantities, not money, so nothing was filed.
+## KDS-02 — The Expo recall button could never put a served ticket back on the pass
+
+(`CLOSED 2026-12-10`, landed in `b9ac19faf`, added 2026-12-10 round 28)
+
+**Was:** `ui/src/features/kds/ExpoScreen.tsx` rendered a recall strip for tickets served
+inside the last fifteen minutes and its Restore action called
+`updateKdsStatusScoped(sessionToken, order.id, "ready")`. That reached
+`kasirmu_bridge::kds::update_kds_status_scoped` and then `Store::update_kds_status`
+(`crates/kasirmu-core/src/db/kds_orders.rs`), a forward-only ladder: `pending` to
+`preparing`, `preparing` to `ready`, `ready` to `served`, cancellation from any active
+state, same-state no-op — and nothing else. Every recall attempt was refused with
+`CoreError::Validation` and the screen showed `kds-expo-recall-failed`. The behaviour was
+pinned by `update_kds_status_served_is_terminal` in
+`crates/kasirmu-core/src/db/kds_tests.rs`, so this was not a feature that broke; the
+button could never succeed. The peer half was the same shape: both LAN receive arms
+handled `KdsSyncEvent::Recalled` by calling the same forward-only writer and discarding
+the error with `let _ =`.
+
+**Fix:** Added `Store::recall_kds_order` and `recall_kds_order_for_instance` — an
+operator-only writer that accepts only a `served` ticket and only a return to
+`preparing` or `ready`, clears `served_at`, resets `prep_time_seconds`, restarts
+`started_at` for a return to the kitchen, walks the ready/served line items back, and
+commits through a compare-and-set on `status = 'served'` so a rival transition produces
+`CoreError::Conflict` instead of a lost update. `update_kds_status` was deliberately NOT
+relaxed: its forward-only rule is the guard that stops a stale LAN `OrderReady` replay or
+a delayed offline replay from resurrecting a cleared ticket.
+`kasirmu_bridge::kds::update_kds_status_scoped` reads the ticket and routes a served
+ticket asked back to `preparing`/`ready` through the recall writer; the Expo call site is
+unchanged.
+
+**Proven by** `recall_kds_order_puts_a_served_ticket_back_on_the_pass` and
+`recall_kds_order_refuses_a_ticket_that_is_not_served` in
+`crates/kasirmu-core/src/db/kds_tests.rs`, plus
+`update_kds_status_scoped_restores_a_served_ticket_for_the_expo_recall` in
+`crates/kasirmu-bridge/src/kds_tests.rs`. The first drives a real two-line ticket to
+`served`, requires the forward machine to keep refusing `served -> ready`, then requires
+the recall to land on `preparing` with `served_at` and `ready_at` cleared and both line
+items back at `preparing`. RED before the fix: the bridge test failed at
+`crates/kasirmu-bridge/src/kds_tests.rs` with the recall rejected, and the core test with
+`a served ticket must come back to the pass`.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- recall_kds_order
+cargo test -p kasirmu-bridge --lib -- kds::
+```
+
+**Follow-up:** KDS-03 — both LAN receive arms still call the forward-only writer for
+`KdsSyncEvent::Recalled` and discard the error, so a recall does not reach a peer board.
+Both files (`apps/desktop-tauri/src/setup_lan.rs`,
+`apps/mobile-tauri/src/setup_lan.rs`) were untracked in another lane's `app_setup` split
+when this landed, so the change belongs to that lane's commit.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
