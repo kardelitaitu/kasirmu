@@ -3930,6 +3930,43 @@ Not repaired in this entry, by design: all three files, and the module layout th
 
 The docs-auditor half of this class is already repaired: `check-api-surface.py` read only `src/lib.rs` and reported `registered desktop=0 tablet=0` with 527 discrepancies; it now walks the tree and refuses (exit 2) when no file holds the macro — commit `44eece7b5`. Re-derive the remaining set with `grep -rn 'src/lib.rs' apps/desktop-tauri/tests/ apps/mobile-tauri/tests/`.
 
+### 2026-12-10 (later) — TEST HALF REPAIRED, uncommitted in the working tree
+
+**State: repaired and verified, NOT committed** — the ledger was clean and the three test files were
+unowned, so the repair landed in the working tree without racing the split lane; it must travel in the
+same commit as that lane's `src/` move, because the new readers are written to pass on **both** HEAD
+and the split tree, so committing them alone is safe too.
+
+All three consumers now read by content instead of by path, the idiom the lane's own
+`src/commands/registration_gate_tests.rs` already uses:
+
+1. `apps/desktop-tauri/tests/wiring_audit.rs` — `find_lib_rs()` replaced by `find_handler_list_rs(app_dir)`,
+   which walks `<app_dir>/src`, skips `*_tests.rs` / `tests.rs`, and requires exactly ONE production file
+   spelling `` `generate_handler![` `` on a non-comment line. Zero holders panics ("an audit that cannot
+   read the list must fail rather than pass without examining anything"); two holders panics ("a split
+   list cannot be audited as one"). All six call sites moved; module doc no longer names `lib.rs`.
+2. `apps/desktop-tauri/tests/window_visibility.rs` — the test that read `src/lib.rs` is now
+   `setup_shows_main_window_after_state_is_managed()`, backed by `setup_file_showing_main_window()`,
+   which requires exactly one production file containing BOTH `get_webview_window("main")` and
+   `app.manage(state)` before asserting `show_pos > manage_pos`. A tree with the pair split across two
+   files fails rather than passing on a fact it can no longer measure.
+3. `apps/desktop-tauri/tests/gate_audit.rs:110` — stale comment now names `src/app_builder.rs`.
+
+**Why content-addressing, not a rename:** HEAD still holds both artefacts in `lib.rs`
+(`apps/desktop-tauri/src/lib.rs:389` `get_webview_window("main")`, `:298` `app.manage(state)`, `:1409`
+the macro; tablet at `apps/mobile-tauri/src/lib.rs:1049`). Naming `app_builder.rs` would have reddened
+the tests on HEAD; these readers are green on HEAD and green on the split tree, so the split can land
+in either order.
+
+**Verified:** `cd apps/desktop-tauri && cargo test --test gate_audit --test wiring_audit --test window_visibility`
+→ gate_audit 26 passed, window_visibility 2 passed, wiring_audit 12 passed, 0 failed (exit 0).
+Red state before the window fix, verbatim: `panicked at apps/desktop-tauri/tests/window_visibility.rs:62:5:
+lib.rs must call get_webview_window("main") to find the window`.
+
+**Not covered:** the eleven `scripts/` consumers listed above still name `src/lib.rs`; they are that
+lane's remaining half, not this one, and `check-api-surface.py` is already tree-walking.
+
+
 
 **WEB-COOKIESCOPE-01 (P1, found 2026-12-10, round-7 sweep, area 9 follow-up (d))** — the marketing host minted its session cookie with a **parent-domain** scope: `website/worker.ts:984` (the marketing mint) called `setCookieHeader(body.token, 30 * 24 * 3600, hostname)` with `hostname` = `kasir.mu`, and `setCookieHeader` ((`website/worker.ts:283`) unconditionally stamped `Domain=<arg>`. An apex `Domain=kasir.mu` cookie is sent by the browser to **every** `*.kasir.mu` host, `admin.kasir.mu` included — so a customer's account-portal token arrived in the admin host's cookie jar, where the host's own gating (`website/worker.ts:875`) is a **presence** check: the admin SPA shell was served, and `/__oz/session` echoed the token back to the SPA (`website/worker.ts:553-556`). The `H4` comment on `setCookieHeader` (`website/worker.ts:283`) had claimed claimed the cookie is "never sent to the marketing site or other subdomains", the exact opposite of what the mint did. The license server's own 403 on the crossed token is the only thing that kept this from being a session-context confusion, so the exposure is a credential crossing hosts, not a secret disclosure (no Worker secret is spent by the affected routes — `PRIVILEGED_OZ_PATHS` now verifies the session). Measured, not assumed: the pre-fix mint produced `kasirmu_session=<token>; Domain=kasir.mu; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` (captured verbatim in the RED run). **Fix:** `setCookieHeader`'s `domain` parameter is now optional and a missing one emits a **host-only** cookie (no `Domain` attribute at all); the marketing mint (`website/worker.ts:984`) passes no domain, and the marketing `/__oz/logout` (`website/worker.ts:1029-1035`) emits **two** Max-Age=0 clears — the host-only scope it now writes plus the legacy apex scope every pre-fix deployment wrote — so a visitor holding a 30-day apex cookie cannot keep reaching `admin.kasir.mu` after signing out. The admin mint (`website/worker.ts:522`) keeps its `Domain=admin.kasir.mu` scope — the two hosts are different origins and must not share a jar. **Proven by** three tests in `website/src/__tests__/worker.test.ts`: `mints the marketing-host session cookie host-only, never Domain=kasir.mu` (RED verbatim: `expected 'kasirmu_session=exchanged.cookie.toke…' not to contain 'Domain='`, received `kasirmu_session=exchanged.cookie.token; Domain=kasir.mu; …`), `still scopes the admin-host session cookie to its own subdomain` (so a careless "drop Domain everywhere" fix cannot pass), and `clears both cookie scopes the marketing host ever wrote`. **Verify:** `cd website && npx vitest run src/__tests__/worker.test.ts` → 63 passed / 0 failed; `npm run check` (astro check) → 0 errors / 0 warnings / 33 hints (pre-existing test-file hints, none in `worker.ts`). Companion census in the same pass: the repo has exactly **one** Worker (`website/wrangler.toml`, entry `website/worker.ts`), and **all ~30** `/api/v1/admin/*` routes in the license server validate their credential through one of three spellings — `adminKeyOK` (admin_dashboard.go:46-57, `subtle.ConstantTimeCompare` against `OZ_ADMIN_KEY`), `adminAuth` (:64-98) or `authenticateAdmin` (addon_admin.go:262-283); no presence-only gate remains in `apps/license-server`.
 

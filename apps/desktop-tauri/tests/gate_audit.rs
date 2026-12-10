@@ -107,8 +107,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // already pinned, so only the count moved.
     //
     // Re-pinned for C8 S5a (7 -> 10, keys gain SETTINGS_READ): the three restore
-    // IPC commands are now registered in apps/desktop-tauri/src/lib.rs and gated
-    // in apps/desktop-tauri/src/commands/data.rs. `restore_prepare` requires
+    // IPC commands are now registered in apps/desktop-tauri/src/app_builder.rs and
+    // gated in apps/desktop-tauri/src/commands/data.rs. `restore_prepare` requires
     // SETTINGS_EDIT (it writes <db>.restore-request.json, the file the boot
     // consumer promotes); `list_restore_candidates` and `restore_status` require
     // SETTINGS_READ — the read half of the same family, so seeing that a restore
