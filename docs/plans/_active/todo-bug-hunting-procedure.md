@@ -457,6 +457,52 @@ owner decision; WEB-COOKIEAUTH-01's live probe ran in its own round and closed.
 
 **Remaining risks / follow-ups:** (1) the detector is per-crate, so `scripts/`, `ui/`, `docs/` and `website/` have no equivalent guard — a repo-wide `--self-test` script is the right shape but needs `scripts/check.sh` + `dev-ci.yml` wiring, a separate lane (the GI-5 local-only trap). (2) Nothing diagnoses the tool that wrote these files through a non-UTF-8 pipe. (3) One assertion per crate carries the check; the register holds the counts so a later reader can re-measure.
 
+### Round 5 (executed 2026-12-10) — BR-C12: the tablet backup twin re-introduced the guard scope BR-C4 removed
+
+**Harvest.** Area 3 continued (bridge command surface). The export/import path in
+`crates/kasirmu-bridge/src/data.rs` was read whole and cleared: `import_preview` (`:507`) and
+`import_data` (`:536`) both gate SETTINGS_EDIT and validate the input path; the quota gates
+(`gate_import_product_batch`, `gate_import_user_batch`) run before the ONE `unchecked_transaction`;
+categories are written (`:611`) before the products that reference them (`:636`) for the real FK;
+sales go through `store.create_sale_in_tx`. A scripted gate sweep over all 377
+`pub (async )?fn *_scoped` bodies in the crate left 8 candidates after the full vocabulary
+(`permissions::`, `require_session_permission`, `require_inventory_permission`,
+`require_inventory_count_permission`, `require_loyalty_permission`, `require_tax_permission`,
+`require_customer_permission`, `require_category_permission`, `require_avatar_write`,
+`require_permission_for_session`, `enforce_pos_writable`) — every one a documented design decision
+by doc comment (`crates/kasirmu-bridge/src/shifts.rs:343`, `currency.rs:72`, `settings.rs:429`/`:725`,
+`avatars.rs:84`/`:128`/`:161`) or a false positive (`insert_topology_revision_scoped`,
+`crates/kasirmu-bridge/src/topology/revisions.rs:837`, is a `pub fn` taking a caller's
+`&Transaction`). BR-S1 (`create_backup` ungated) is by design and emits the
+`backup_ungated_no_session` warning naming DATA_EXPORT.
+
+**Triage.** `create_backup_to` — the tablet's ONLY backup door — held the global connection guard
+across its whole disk-space preflight. The desktop twin `create_backup_direct` (`:135`) carries the
+BR-C4 comment (`:152`) recording why that shape was removed there: a `statfs` can block on a slow
+or network volume, and the guard is one mutex every other command waits on. The tablet twin
+re-introduced the removed shape into the shell whose recovery window is unbounded.
+
+**Red.** `create_backup_to_scopes_the_global_guard_to_the_snapshot_alone`
+(`crates/kasirmu-bridge/src/data_tests.rs:2084`) — a brace-depth, whitespace-stripped source scan
+with FLOOR assertions on the guard acquisition and `store.backup(`, asserting the snapshot's guard
+scope contains no `get_disk_space(`, `std::fs::metadata(`, `std::fs::remove_file(` or
+`std::fs::rename(`. Red, verbatim: *"BR-C4: get_disk_space( runs inside the global connection
+guard's scan scope in create_backup_to, so a slow or network filesystem stalls every other command
+while this one is only asking for disk space; move it outside the guard"*.
+
+**Green.** The PRAGMA size reads run in a dropped block, the preflight runs guard-free, and a small
+block scopes the guard to `store.backup` alone with the size stat last.
+`cargo test -p kasirmu-bridge --lib` → **1593 passed / 0 failed / 1 ignored** (860.40s);
+`create_backup_to_scopes` → 1 passed / 0 failed. `rustfmt --edition 2024 --check` clean on both
+paths. Committed `f19cf8637` `fix(bridge): release the global guard before the tablet backup's disk-space probe (BR-C12)`
+(2 files). Register entry BR-C12 in `audit-open-findings.md`; journal entry in `JOURNAL-part-9.md`.
+
+**Remaining risks / follow-ups:** the pin scans this command's body, so a future refactor that moves
+the probe behind a helper called inside the guard is not caught; the same shape has no equivalent
+detector in the desktop twin or the `platform/instance-guard` producers. The sweep's area-3 harvest
+is otherwise a recorded clean pass (the 8 gate candidates are documented, not defects) — per the
+charter's stopping rule, a clean pass does not earn `done-` on its own.
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all

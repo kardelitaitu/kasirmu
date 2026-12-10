@@ -3197,4 +3197,63 @@ drift_pin` → 9 passed / 0 failed afterwards.
     grep -n 'require_pre_update_backup' apps/mobile-tauri/src/commands/updater.rs
     grep -n 'a_failed_pre_update_backup_refuses_the_update' apps/mobile-tauri/src/commands/updater_tests.rs
 
+### Dated correction (2026-12-10) — BR-C12: the tablet backup twin re-introduced the guard scope BR-C4 removed (CLOSED 2026-12-10, landed in ``f19cf8637``, bug-hunt sweep area 3)
+
+**Was.** `create_backup_to` — the tablet's ONLY backup door, `crates/kasirmu-bridge/src/data.rs:899`,
+registered on the tablet shell at apps/mobile-tauri/src/lib.rs:1143, with the shim `create_backup_to` at `apps/mobile-tauri/src/commands/data.rs:139` — took `let conn = ctx.lock_global().await;` and then ran
+the whole disk-space preflight INSIDE the guard's scope: `platform_instance_guard::get_disk_space(target)`
+(a `statfs` that can block on a slow or network volume, at `:910`), two
+`conn.query_row("PRAGMA page_count/page_size")` reads (`:912-`:919`) and finally
+`std::fs::metadata(target_path)` (`:948`). The guard is one mutex around the database connection that
+every other command waits on, so a command that is only asking the filesystem a question stalled the
+whole app. The desktop twin `create_backup_direct` (`:135`) records in its own BR-C4 comment
+(`:152`) why this shape was removed there — the guard's scope ends with `store.backup` and the size stat
+runs after it is released — so the tablet twin, written afterwards, re-introduced the removed shape
+into the shell where the recovery window is unbounded.
+
+**Why it mattered.** A tablet writes its backup to the app cache on the same volume the store lives
+on, and the cache may be a removable card or a network path on some installs; on those the
+`get_disk_space` probe is the slow call, not `store.backup`. While it ran, every other bridge
+command — every sale, every shift read — blocked behind the same guard, so a slow storage answer
+presented as an unresponsive POS rather than a slow backup. This is the same defect class as the
+closed BR-C4 (which it cites by ID) reached through a different command, and it survived because
+BR-C4's own pin was recorded as structural ("a lock scope is not observable from a test").
+
+**Red first.** New test `create_backup_to_scopes_the_global_guard_to_the_snapshot_alone`
+(`crates/kasirmu-bridge/src/data_tests.rs:2084`) — a source scan, because the shape is a lock scope
+and only the body's text records it. It locates the function by name, brace-depth-tracks to its
+closing line, whitespace-strips the body, FLOOR-asserts that the body still contains the guard
+acquisition AND `store.backup(` (so a rename cannot pass vacuously), takes the LAST
+`ctx.lock_global().await` (the snapshot's acquisition; the first only reads PRAGMAs), slices to the
+next `}`, and asserts that scope contains none of `get_disk_space(`, `std::fs::metadata(`,
+`std::fs::remove_file(`, `std::fs::rename(`. Red, verbatim:
+*"BR-C4: get_disk_space( runs inside the global connection guard's scan scope in create_backup_to,
+so a slow or network filesystem stalls every other command while this one is only asking for disk
+space; move it outside the guard"*.
+
+**Green.** `crates/kasirmu-bridge/src/data.rs`: the PRAGMA size reads now run in their own
+`let db_size = { let conn = ctx.lock_global().await; … };` block that is dropped; the
+`if let Ok(space) = platform_instance_guard::get_disk_space(target)` preflight runs with no guard held;
+`{ let conn = ctx.lock_global().await; let store = Store::new(&conn); store.backup(target_path)?; }`
+scopes the guard to the snapshot alone; the `std::fs::metadata` size stat runs last, outside it.
+
+**Verified (full suite, not a filter).** `cargo test -p kasirmu-bridge --lib` → **1593 passed /
+0 failed / 1 ignored**, 860.40s (the UPDR-01 entry measured 1587 and the plan 1592; +1 is this
+test). The scan-filter run `create_backup_to_scopes` → 1 passed / 0 failed.
+`rustfmt --edition 2024 --check` clean on both paths.
+
+**Scan-hygiene lessons, kept for the next source-scan pin.** (1) Bounding a body by "the next line
+that is exactly `}`" stops at the first inner `if let` brace and scans half a body while looking like
+a whole one — brace-depth tracking fixes it. (2) A depth check that does not track whether a body has
+OPENED breaks on the signature line, which carries no brace. (3) A needle like
+`ctx.lock_global().await` does not survive even a space-normalised join, because rustfmt wraps the
+call as `ctx\n    .lock_global()\n    .await?`; stripping every whitespace character makes the scan
+independent of wrapping AND of brace indentation, and leaves punctuation boundaries intact.
+
+**Re-derive, verbatim:**
+
+    cargo test -p kasirmu-bridge --lib create_backup_to_scopes
+    cargo test -p kasirmu-bridge --lib
+    grep -n 'create_backup_to_scopes_the_global_guard_to_the_snapshot_alone' crates/kasirmu-bridge/src/data_tests.rs
+
 > last audited 09-12-26 by docs-auditor
