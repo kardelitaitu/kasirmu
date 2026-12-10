@@ -1479,3 +1479,51 @@ committed state: 119 checkers, 0 SURVIVED, 118 killed, 1 RELOCATION-SENSITIVE, 0
 scope by the shape of their regexes — `^(?:verify|check)-` for the first, which also admits
 `classify-` and `census-` for the second — so both of this round's checkers carry a self-test
 the first gate cannot see. Widening that census is a roster decision, not a repair.
+---
+
+## Round 31 — HAL-MOCKDOC-01: the printer mock's error switch is documented as sticky and is one-shot (area 7, platform & HAL)
+
+**Charter.** The sweep's 10-area roster left area 7 (platform + HAL) unread by this method.
+`platform/startup/` and `crates/kasirmu-hal/` are 111 production files / 72,775 lines; the
+write census is already recorded in `MISC-AREASWEEP-CENSUS` (area 7 = 28 production SQL write
+sites, 0 swallowed data writes), so this round took the harvest instead and re-measured its five
+ranked candidates at their cited lines before taking any of them.
+
+**The defect.** `MockReceiptPrinter::set_next_error` (`crates/kasirmu-hal/src/drivers/mock.rs:169`)
+promises "the next `print_receipt` ... (and any subsequent calls until cleared)". The body stores
+`Some(err)` and the two consumers `.take()` it, so it is one-shot; there is no `clear_error` in the
+crate. The field doc at `:137` is wrong the other way — "every `print_receipt`" understates it,
+because the same slot also gates `print_raw` (`:202`). Three existing tests already pin the
+one-shot truth and one names the `print_raw` coupling, so the code was right and two docs were
+wrong. Verified: `cargo test -p kasirmu-hal --all-targets` 440 + 21 + 1 + 6 passed / 0 failed.
+
+**Why it earns a ledger row.** `mock.rs` implements every HAL trait and its mocks are the fixture
+for the bridge, both Tauri shells and `tests/mock_integration.rs`. A sticky promise sends the next
+reader to write a retry test in the sticky shape, which fails on a correct mock — and the
+tempting repair (make the mock sticky) then breaks three honest tests and looks like the wrong
+fix. The `print_raw` omission is the same trap inverted: a reader who thinks the slot is
+receipt-only writes a raw assertion that an error programmed for the receipt path silently
+breaks. Both are defects in the documentation of a shared test double, which is where a wrong doc
+costs most and surfaces last.
+
+**The repair.** Both docs corrected to the measured behaviour, with the shared slot, the one-shot
+rule and the absence of a `clear_error` stated explicitly. One pin added,
+`printer_mock_error_slot_is_shared_by_both_write_paths_and_one_shot` in
+`crates/kasirmu-hal/src/drivers/mock_tests.rs`, which programs one error, consumes it through
+`print_receipt`, succeeds on `print_raw` and the next `print_receipt`, and asserts the failed call
+left no capture. No Red phase: the code already behaved correctly, so the pin passes at HEAD and
+what changes is what the docs claim — the TDD skill's "pure docs" carve-out, applied to a doc
+whose wrongness is proven by three passing tests.
+
+**The harvest's other four, re-measured and not taken.** CC7-1 (partial rate-sync upsert failure
+logs while `last_error = None` is set unconditionally, `rate_sync.rs:419`) is real but carries no
+signal: both `app_setup.rs` call sites discard `init_rate_sync_at`'s return value and no command or
+screen reads `status`. CC7-2 (`load_profile`'s `.ok()` at `hardware.rs:130`) is deliberate and
+documented at `:112-117`. CC7-3 (`registry.rs:4`'s "zero callers tree-wide") is accurate for its
+date and stale now — three live test callers at `scale_tests.rs:100,146,150` — a docs-auditor row,
+not a hunt row. CC7-4/CC7-5 verified as written, no defect against the tree.
+
+**Verification.** `cargo test -p kasirmu-hal --all-targets` 467 passed / 0 failed across four
+suites; `rustfmt --edition 2024 --check` clean on both changed paths; `bash scripts/wtree-guard.sh
+check` exit 0. `cargo test -p kasirmu-bridge --lib` (the crate whose tests consume the mock) was
+started and is still running at commit time — its result is carried forward, not claimed.
