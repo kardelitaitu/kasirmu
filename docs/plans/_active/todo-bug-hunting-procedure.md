@@ -1042,6 +1042,37 @@ ALREADY RED** — the first clean table in this sweep's history. Meta gates:
 two rows the round-19 ledger left open, so the sweep now has **no** red row and no unhunted
 area. The open owner-design items are unchanged: UPDR-01's wiring, PLG-LINETARGET-01.
 
+
+### Round 21 (executed 2026-12-10) — tooling: the meta sweep's name-family census left three checker self-tests unrun
+
+**Charter.** The round-20 journal entry named this and deferred it: "Widening that census is a roster
+decision, not a repair." Round 21 runs the decision.
+
+**What was measured.** `scripts/verify-selftest-sweep.py` reported `105 self-test(s) across 107
+checker(s)` beside `scripts/verify-selftests-wired.py`'s `109 of 111 checker(s) in scope`, and the
+difference was exactly three files carrying a `--self-test` no meta gate runs:
+`scripts/census-checker-contracts.py`, `scripts/census-orphan-modules.py` and
+`scripts/classify-finding-reachability.py`. The cause is a regex shape, not a tree fact:
+`scripts/verify-selftest-sweep.py:78` admits `^(?:verify|check)-` where
+`scripts/verify-selftests-wired.py:150` admits `^(?:verify|check|classify|census)-`. Round 18/19's red
+`scripts/classify-finding-reachability.py` lived inside this blind spot.
+
+**Fix.** Commit `3a2cf50e3` — the families now match, the three were run by hand first (all exit 0, the
+widening order the file's own 2026-10-24 note already requires), and the census note names which three
+and what the gap cost.
+
+**Verification.** `108 self-test(s) across 111 checker(s); 3 declare none and were skipped` at exit 0;
+sweep self-test exit 0; wired gate unchanged at 109 of 111; sabotage slice `--skip 77` reports
+`verify-selftest-sweep.py  checkers  KILLED  exit 0 -> 1`.
+
+**Not a defect, recorded so it is not "fixed" later.** `scripts/check-replay-fork.py` declares no
+`--self-test` because its self-test is the sibling `scripts/test-replay-fork.py`, which the wired gate
+counts as invoked by a runner; the sweep's third skip is therefore correct. A declaration-skew probe
+over all 111 in-scope files returned an empty set.
+
+**Open owner-design items unchanged:** UPDR-01's wiring, PLG-LINETARGET-01.
+
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
