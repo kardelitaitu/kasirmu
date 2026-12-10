@@ -918,6 +918,23 @@ grep, and it is why the answer to a finding is the shared module rather than a s
 **Registers.** Findings register: a dated UPDATE paragraph on the TOOLING-SYMLINKGUARD-01 entry.
 Journal: "The gate that refuses a seventh copy of the entry-point compare". The sweep's own row
 for the new checker is recorded with this round's verification set below.
+### Round 18 (executed 2026-12-10) — tooling: run the entry-point guard in CI and promote its label
+
+The round-17 census was declared `advisory` because nothing ran it in CI, which is the C25 ruling `data-testid-compliance` records: a `required` label with no runner claims an enforcement nothing performs. The consequence was that a PR opening a seventh raw `process.argv[1]`/`import.meta.url` compare — the regression TOOLING-SYMLINKGUARD-01 records — saw the gate do nothing, while the same lane was told `bash scripts/check.sh` was green. The gate was not weak; it was invisible where the code is reviewed.
+
+Two edits close it, landed together as `b97630c19` (`.github/workflows/dev-ci.yml` +30, `scripts/gates.json` +6/-2). The workflow gains a section at the end of `static-gates`, directly after `Ownership map parity` and directly before the job's ORDERING RULE comment: the gate step is `- name: Entry-point guard` at `.github/workflows/dev-ci.yml:1787`
+
+and its liveness proof is `- name: Entry-point guard self-test` at `.github/workflows/dev-ci.yml:1789`
+
+Placement is decided by the documented ordering rule, not by preference: that rule parks the two whole-repo scans last because they cost 10s and 11s, and this gate measured 0.07s with a 0.02s self-test, so after the rule would put the job's cheapest steps behind its most expensive. The roster row keeps its two declared labels, read from the row at `scripts/gates.json:2391`
+
+— the same ones `scripts/check.sh:1306` has declared since round 17 — and gains a `ci` block (`dev-ci.yml`/`static-gates`) while its status moves `advisory` -> `required`. The `_note` now records the promotion with its date and reason in place of the ADVISORY sentence, so the next reader learns which direction the C25 rule cuts: it forbids a `required` gate with no coverage, not a covered gate left `advisory`.
+
+Verification, every exit code read from an unpiped run. `python3.12 scripts/verify-workflow-syntax.py` exit 0 (5 workflows parse and declare jobs); `python3.12 scripts/verify-gate-completeness.py` exit 0 (121 ci blocks, every `check.sh` step named or classified); `python3.12 scripts/check-gate-runners.py` exit 0 — the load-bearing one for a CI wiring, because since the 2026-11-08 containment fix it matches declared CI steps against the declared JOB, so green means these two sit inside `static-gates` specifically and not elsewhere in 2,135 lines; `python3.12 scripts/verify-selftests-wired.py` exit 0 (109 of 111, unchanged); `python3.12 scripts/verify-ci-docs-drift.py` exit 0 with 0 drift items — the checker that fails when a `required` gate names a job carrying `continue-on-error: true`, hence the direct proof the promotion is satisfiable. The gates themselves: `node scripts/check-entry-point-guard.mjs` exit 0 (60 `.mjs` files, 0 findings) and `--self-test` exit 0 (17/17 rows).
+
+No parity work was owed and none was invented: `docs/operations/ci-pipeline.md` enumerates jobs, not steps (grep for `Mojibake scan`, `Doc uniqueness` and `Unguarded ambient IPC call sites`, all long-standing static-gates steps, returns nothing), and `docs/operations/agent-gates.md` names no per-step label at all, the same parity position `data-testid-compliance` and `font-claims` occupy. The known limitation stands unchanged from round 17 and is recorded in the checker's header: a compare routed through a helper call is invisible to a line-local census, which is why the answer to a finding is the shared module rather than a smarter regex.
+
+**Registers.** Findings register: a dated UPDATE paragraph on the TOOLING-SYMLINKGUARD-01 entry (+55). Journal: "A gate that only ran locally was advisory for a reason that no longer applied" (+17), with the part-9 index row refreshed to 1351 lines / 169 KB. The sweep's own row is this one; the closing verification set is the five meta gates plus the two gates above.
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all

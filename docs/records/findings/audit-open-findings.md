@@ -5251,4 +5251,63 @@ The same grep that found `TOPOLOGY-AUDIT-01` surfaced one further candidate, and
 
 **Census figures (area 2 = `apps/cloud-server/src/` + `crates/kasirmu-api/src/`, measured 2026-12-10).** 212 write-matches under `apps/cloud-server/src`, 94 under `crates/kasirmu-api/src`, the great majority `*_tests.rs` seeds; 80+ distinct production write sites after those are excluded, of which exactly one swallowed a data write. The three further `let _ =` sites in the area are all test or housekeeping: `crates/kasirmu-api/src/routes/topology_tests.rs:70` (seed helper), `sync_store.rs:517,521` (RELEASE SAVEPOINT) and `prune.rs:343` (SET LOCAL ROLE).
 
+### TOOLING-SYMLINKGUARD-01 — UPDATE (2026-12-10, round 18): the guard runs in CI, so its label is required
+
+**Why the label was advisory, and what released it.** The round-17 roster row shipped as
+`advisory` for the C25 reason `data-testid-compliance` records: a `required` label with no
+runner claims an enforcement nothing performs. Nothing invoked this checker in CI, so the
+label was honest and the gate sat outside every PR. It now runs in CI, so the label
+followed. This is the same C25 rule read in the other direction — what it forbids is a
+`required` gate with no coverage, not a covered gate left `advisory`, and the second is the
+status the other 120 roster rows hold.
+
+**What was added to the workflow.** A 30-line section at the end of `static-gates`, directly
+after the `Ownership map parity` step and directly before the job's ORDERING RULE comment.
+The gate step itself is `- name: Entry-point guard` at `.github/workflows/dev-ci.yml:1787`
+
+and its liveness proof is `- name: Entry-point guard self-test` at
+`.github/workflows/dev-ci.yml:1789`
+
+**Where it sits, and why.** Before the ORDERING RULE, which parks the two whole-repo scans
+behind everything else under an ascending-cost rule. Measured 2026-12-10: the gate is 0.07s
+and the self-test 0.02s — the cheapest steps in the job, so they belong above that rule
+rather than after it. The comment above them records the finding chain (TOOLING-SYMLINKGUARD-01, `9d953008d`, `7c485f41c`), the masking that keeps prose about the idiom and the
+checker's own fixtures from tripping it, both directions of the 17-case ladder, and the
+exit-2 rule that makes a broken walk read as `could not run` rather than clean.
+
+**What the roster row now says.** The runner list is unchanged; the status and the `ci`
+block are the edit. The first declared label is read from
+the `"entry-point guard"` label at `scripts/gates.json:2391`
+
+— the same two labels as before: `scripts/check.sh:1306` is the gate — `step "entry-point guard" "node scripts/check-entry-point-guard.mjs" ...`
+
+and `scripts/check.sh:1307` is its liveness proof — `node scripts/check-entry-point-guard.mjs --self-test`
+
+The row's `_note` now records the
+promotion with its date and reason in place of the ADVISORY sentence, so a future lane
+reading it learns which direction the C25 rule cuts.
+
+**Verification, all measured with exit codes read from unpiped runs.**
+`python3.12 scripts/verify-workflow-syntax.py` exit 0 — 5 live workflows parse and declare
+jobs. `python3.12 scripts/verify-gate-completeness.py` exit 0 — 121 ci blocks checked,
+every `check.sh` step named by a gate or classified. `python3.12
+scripts/check-gate-runners.py` exit 0 — every declared runner resolves, and its CI matching
+is per declared JOB (the 2026-11-08 containment fix), so these two steps resolve inside
+`static-gates` specifically rather than anywhere in the file. `python3.12
+scripts/verify-selftests-wired.py` exit 0, 109 of 111 — unchanged from round 17, the
+checker was already in scope. `python3.12 scripts/verify-ci-docs-drift.py` exit 0 with 0
+drift items — the checker that fails when a `required` gate's job carries
+`continue-on-error: true`, so green here is the direct proof the promotion is satisfiable.
+The gate itself: `node scripts/check-entry-point-guard.mjs` exit 0 (60 `.mjs` files, 0
+findings) and `--self-test` exit 0 (17/17 rows).
+
+**No parity work is owed.** `docs/operations/ci-pipeline.md` enumerates JOBS, not steps —
+grep for `Mojibake scan`, `Doc uniqueness` and `Unguarded ambient IPC call sites`, all
+existing static-gates steps, returns nothing — so a new step inside an existing job is not
+dashboard drift. `docs/operations/agent-gates.md` likewise names no per-step label (grep
+count 0 for `data-testid` and `font-claims`), which is the same parity position those two
+gates occupy. Landed in `b97630c19` (`.github/workflows/dev-ci.yml` +30,
+`scripts/gates.json` +6/-2).
+
+
 > last audited 09-12-26 by docs-auditor
