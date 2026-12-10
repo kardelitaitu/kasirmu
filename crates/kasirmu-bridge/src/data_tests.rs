@@ -43,6 +43,7 @@ struct Fields(Vec<(String, String)>);
 
 const EVENT_KEY: &str = "event";
 const BACKUP_EVENT: &str = "backup_ungated_no_session";
+const EXPORT_EVENT: &str = "export_ungated_no_session";
 const OPERATION_KEY: &str = "operation";
 const PERMISSION_KEY: &str = "skipped_permission";
 const PAYLOAD_NAMES: &[&str] = &[
@@ -81,6 +82,9 @@ impl Fields {
     }
     fn backup_event(&self) -> bool {
         self.get(EVENT_KEY) == Some(BACKUP_EVENT)
+    }
+    fn export_event(&self) -> bool {
+        self.get(EVENT_KEY) == Some(EXPORT_EVENT)
     }
 }
 
@@ -134,10 +138,16 @@ fn temp_store_path(tag: &str) -> (std::path::PathBuf, kasirmu_test_support::Scra
     (scratch.path().join("store.db"), scratch)
 }
 
-fn assert_event_shape(ev: &Fields, expected_operation: &str, dir: &std::path::Path) {
+fn assert_event_shape(
+    ev: &Fields,
+    expected_event: &str,
+    expected_operation: &str,
+    expected_permission: &str,
+    dir: &std::path::Path,
+) {
     assert_eq!(
         ev.get(EVENT_KEY),
-        Some(BACKUP_EVENT),
+        Some(expected_event),
         "asserted on the event field, not the message: {}",
         ev.flat()
     );
@@ -149,7 +159,7 @@ fn assert_event_shape(ev: &Fields, expected_operation: &str, dir: &std::path::Pa
     );
     assert_eq!(
         ev.get(PERMISSION_KEY),
-        Some(permissions::DATA_EXPORT),
+        Some(expected_permission),
         "the event must name the permission actually skipped, from the constant: {}",
         ev.flat()
     );
@@ -188,7 +198,13 @@ async fn ungated_get_backup_status_emits_exactly_one_event() {
         "one ungated call must emit exactly one event; records were {:?}",
         all.iter().map(Fields::flat).collect::<Vec<_>>()
     );
-    assert_event_shape(hits[0], "get_backup_status", db.parent().unwrap());
+    assert_event_shape(
+        hits[0],
+        BACKUP_EVENT,
+        "get_backup_status",
+        permissions::DATA_EXPORT,
+        db.parent().unwrap(),
+    );
 }
 
 /*
@@ -231,6 +247,185 @@ async fn scoped_get_backup_status_emits_zero_events_after_passing_the_check() {
         hits.len(),
         0,
         "a call that presented a session and passed DATA_EXPORT must NOT be reported as ungated; saw {:?}",
+        after.iter().map(Fields::flat).collect::<Vec<_>>()
+    );
+}
+
+// ── The WRITE arm and the export twin are loud too ─────────────────────────
+
+/*
+ * Round 2 of the sweep. The READ arm above (get_backup_status) has a detector;
+ * the WRITE arm (create_backup) and the export twin (export_data_without_session,
+ * ADR #58 §4a Q-A) did NOT, so nothing in this crate failed if those events were
+ * dropped, renamed, or made payload-carrying. Both are ungated by design,
+ * documented as such and registered in the debt ledger — the property this
+ * section protects is that they cannot become ungated QUIETLY, and that property
+ * was untested for two thirds of the surface. A loud bypass is a documented
+ * decision; a silent one is a defect, and only a test can tell the two apart
+ * three months from now.
+ *
+ * One assertion below is RED on purpose at the time of writing: the export
+ * twin's event names `permissions::DATA_EXPORT` as the permission it skipped,
+ * while the gate it bypasses — the one `export_data` enforces at
+ * `data.rs:277-279` — is `permissions::SETTINGS_EDIT`. An event that names the
+ * wrong skipped permission still LOOKS loud while pointing an operator at the
+ * wrong control, so the event is asserted against the permission its gated twin
+ * requires rather than against the constant the backup pair happens to use.
+ */
+
+/// The write arm of the ungated pair: exactly one event, the permission its
+/// gated twin requires, and no payload fields.
+///
+/// The read arm was already covered; without this case the only loudness proof
+/// in the crate was about a command that cannot mutate anything, which is the
+/// half of the pair an operator worries about least.
+#[tokio::test]
+async fn ungated_create_backup_emits_exactly_one_event() {
+    use crate::testing::TestBridge;
+    let (db, _scratch) = temp_store_path("write-arm");
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    let capture = Capture::default();
+    {
+        let _guard = capture.install();
+        create_backup(&ctx, &db)
+            .await
+            .expect("the ungated write arm must still back up");
+    }
+    let all = capture.drain();
+    assert!(
+        !all.is_empty(),
+        "the capture recorded NOTHING, so a count of zero would be meaningless rather than a proof"
+    );
+    let hits: Vec<&Fields> = all.iter().filter(|f| f.backup_event()).collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "one ungated backup must emit exactly one event; records were {:?}",
+        all.iter().map(Fields::flat).collect::<Vec<_>>()
+    );
+    assert_event_shape(
+        hits[0],
+        BACKUP_EVENT,
+        "create_backup",
+        permissions::DATA_EXPORT,
+        db.parent().unwrap(),
+    );
+}
+
+/// The export twin: exactly one event, no payload, and the permission field
+/// that names the permission its GATED twin checks.
+///
+/// The twin is asserted to be loud rather than silent for the same reason the
+/// backup pair is: ADR #58 §4a Q-A keeps it because a revoked tenant must still
+/// be able to read their own data, and that decision is only defensible while it
+/// is visible in a log. The gated sibling requires SETTINGS_EDIT
+/// (`data.rs:277-279`), so the event must name that permission — an event naming
+/// DATA_EXPORT would send an operator to the wrong control.
+#[tokio::test]
+async fn ungated_export_without_session_emits_exactly_one_event() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-loud");
+    let out = dir.path().join("orphan.oze");
+    let capture = Capture::default();
+    {
+        let _guard = capture.install();
+        export_data_without_session(
+            &bridge.ctx(),
+            ExportDataArgs {
+                output_path: out.to_string_lossy().into_owned(),
+                password: "pw".into(),
+                types: vec!["settings".into()],
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await
+        .expect("the ungated export twin must still export");
+    }
+    let all = capture.drain();
+    assert!(
+        !all.is_empty(),
+        "the capture recorded NOTHING, so a count of zero would be meaningless rather than a proof"
+    );
+    let hits: Vec<&Fields> = all.iter().filter(|f| f.export_event()).collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "one ungated export must emit exactly one event; records were {:?}",
+        all.iter().map(Fields::flat).collect::<Vec<_>>()
+    );
+    assert_event_shape(
+        hits[0],
+        EXPORT_EVENT,
+        "export_data_without_session",
+        permissions::SETTINGS_EDIT,
+        dir.path(),
+    );
+}
+
+/// The gated export twin must NOT report itself as ungated.
+///
+/// Same trap as the backup pair above, and it is the trap that makes the count
+/// meaningful: the ungated and gated exports share `export_data_direct`, so if
+/// the warning ever moved into the shared body — or a future author copied the
+/// ungated body into the gated path — every legitimate gated export would log an
+/// ungated event. The warm-up call through the SAME capture first proves the
+/// detector is alive, so a zero here means the gated path is silent rather than
+/// that the subscriber was never installed.
+#[tokio::test]
+async fn gated_export_emits_zero_export_events_after_passing_the_check() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-gated");
+    let out = dir.path().join("gated.oze");
+    let capture = Capture::default();
+
+    let liveness = {
+        let _guard = capture.install();
+        export_data_without_session(
+            &bridge.ctx(),
+            ExportDataArgs {
+                output_path: out.to_string_lossy().into_owned(),
+                password: "pw".into(),
+                types: vec!["settings".into()],
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await
+        .expect("ungated warm-up");
+        capture.drain().iter().filter(|f| f.export_event()).count()
+    };
+    assert_eq!(
+        liveness, 1,
+        "the capture must see the event on the ungated path before a zero on the gated path means anything"
+    );
+
+    {
+        let _guard = capture.install();
+        export_data(
+            &bridge.ctx(),
+            &token,
+            ExportDataArgs {
+                output_path: out.to_string_lossy().into_owned(),
+                password: "pw".into(),
+                types: vec!["settings".into()],
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await
+        .expect("the seeded grant must SATISFY the check, not skip it");
+    }
+    let after = capture.drain();
+    let hits: Vec<&Fields> = after.iter().filter(|f| f.export_event()).collect();
+    assert_eq!(
+        hits.len(),
+        0,
+        "a call that presented a session and passed SETTINGS_EDIT must NOT be reported as ungated; saw {:?}",
         after.iter().map(Fields::flat).collect::<Vec<_>>()
     );
 }

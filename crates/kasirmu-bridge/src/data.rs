@@ -300,6 +300,11 @@ pub async fn export_data(
 /// failure mode of a mis-scoped export is a merchant reading their own data — the outcome
 /// §2.6 exists to produce — whereas the failure mode of a mis-scoped session mask is granting
 /// selling rights to a banned tenant.
+///
+/// **The event names the permission its GATED twin checks** (`SETTINGS_EDIT`, enforced by
+/// `export_data` above), not the one the backup pair happens to use. Both twins gate the
+/// same body, so naming DATA_EXPORT here would send an operator to the wrong control while
+/// still looking loud; `data_tests.rs` pins the field to the constant the gate reads.
 pub async fn export_data_without_session(
     ctx: &BridgeCtx<'_>,
     args: ExportDataArgs,
@@ -307,7 +312,7 @@ pub async fn export_data_without_session(
     tracing::warn!(
         event = "export_ungated_no_session",
         operation = "export_data_without_session",
-        skipped_permission = permissions::DATA_EXPORT,
+        skipped_permission = permissions::SETTINGS_EDIT,
         "ran a data export with no session identity presented: this command takes no token, so the permission was not checked"
     );
     export_data_direct(ctx, args).await
