@@ -650,7 +650,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   it('does not open payment when balancing the remaining tab fails', async () => {
     const user = userEvent.setup();
     // Scan the lines while in store-pos (the barcode handler is
-    // `enabled: activeWorkspace !== 'restaurant-pos'`, PosScreen.tsx:611), then switch to
+    // `enabled: activeWorkspace !== 'restaurant-pos'`, PosScreen.tsx:734), then switch to
     // restaurant-pos — which is what the split modal and the dine-in tab rule require.
     wsState.activeWorkspace = 'store-pos';
 

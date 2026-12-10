@@ -13,7 +13,7 @@
  * | Typed getters + setters | exist (settings/typed.rs:283,293,308) |
  * | Bridge `get_credit_settings(_scoped)` | registered, both shells |
  * | Bridge `set_credit_settings_scoped` | registered, writes all three in ONE transaction |
- * | UI API `getCreditSettingsScoped` / `setCreditSettingsScoped` | BOTH already existed (api/settings.ts:85,89) |
+ * | UI API `getCreditSettingsScoped` / `setCreditSettingsScoped` | BOTH already existed (api/settings.ts:99,103) |
  * | A screen calling either | **none — this is the first** |
  *
  * So the chain was complete except for the surface, which is why a reader could

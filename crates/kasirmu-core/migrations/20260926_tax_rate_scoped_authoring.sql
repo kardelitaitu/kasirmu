@@ -8,14 +8,14 @@
 --   2. uniqueness of `is_default` that means something once scope exists.
 --
 -- This migration lands both. It changes no code: the writers still clear every
--- default row on the table (unscoped, `db/tax.rs:150`/`:193`), so behaviour
+-- default row on the table (unscoped, `db/tax/rates.rs:162`/`:208`), so behaviour
 -- between this slice and the next is exactly what it was — which is the point
 -- of ordering schema before code.
 --
 -- # The both-set guard: a CHECK, reached by rebuild
 --
 -- A row with BOTH `legal_entity_id` and `location_id` set is not a third,
--- narrower scope — the resolver (`db/tax.rs::resolve_tax_rate_for_location`,
+-- narrower scope — the resolver (`db/tax/scopes.rs::resolve_tax_rate_for_location`,
 -- Location -> Entity -> Global) would have to invent a precedence the design
 -- never granted, and a row pulled from the hub in that state silently prices a
 -- location under the wrong entity. `kasirmu_core::db::tax::TaxRateScope` cannot
