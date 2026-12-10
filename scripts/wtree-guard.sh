@@ -20,14 +20,18 @@
 # USAGE
 #   bash scripts/wtree-guard.sh own   <file...>   # claim files, snapshot content
 #   bash scripts/wtree-guard.sh verify            # stamp current content as tested-good
-#   bash scripts/wtree-guard.sh check             # report drift since the stamp (exit 1 if any)
-#   bash scripts/wtree-guard.sh status            # show what is claimed
+#   bash scripts/wtree-guard.sh check             # report drift since the stamp (exit 1 if any, AND exit 1 when nothing is claimed: an empty population is not a clean verdict)
+#   bash scripts/wtree-guard.sh status            # show what is claimed (informational; never fails)
 #   bash scripts/wtree-guard.sh release           # drop the claim
 #
 # TYPICAL LOOP
 #   wtree-guard own crates/kasirmu-core/src/cache.rs
 #   ...edit... ; cargo test ... ; wtree-guard verify
 #   ...later...  wtree-guard check   # <- run IMMEDIATELY before committing
+#                                  # exit 1 also when nothing is claimed: the
+#                                  # check compared zero files, so it cannot
+#                                  # speak for the tree. `status` is the
+#                                  # read that does not judge.
 #
 # State lives in $(git rev-parse --git-dir)/oz-wtree-guard, so it never
 # appears in git status and is never committed.
@@ -79,16 +83,19 @@ cmd_own() {
   done
   # Merge with any existing claim so a second `own` does not erase the first.
   if [ -f "$GUARD_FILE" ]; then
-    awk '
-      /^FILE / { seen[$2] = 1; print }
-      !/^FILE / { next }
-    ' "$GUARD_FILE" >"$tmp.mine" || true
-    # keep previously claimed files that were not re-supplied
-    while read -r _ path _; do
+    grep '^FILE ' "$GUARD_FILE" >"$tmp.mine" || true
+    # Keep previously claimed files that were not re-supplied -- AND KEEP THEIR
+    # STAMP. Re-snapshotting them (what this loop used to do) turned an
+    # unrelated `own` into a silent re-verification: a foreign edit that
+    # `check` had just reported as DRIFT became "OK / clean", which is the
+    # foreign-hunk hazard this script exists for, erased by the tool itself.
+    # `verify` is the only command that restamps, because it is the only one
+    # that means "I tested this content".
+    while read -r _ path stamped; do
       [ -n "${path:-}" ] || continue
       skip=0
       for f in "$@"; do [ "$f" = "$path" ] && skip=1; done
-      [ "$skip" = "0" ] && printf 'FILE %s %s\n' "$path" "$(work_blob "$path")" >>"$tmp"
+      [ "$skip" = "0" ] && printf 'FILE %s %s\n' "$path" "$stamped" >>"$tmp"
     done <"$tmp.mine"
     rm -f "$tmp.mine"
   fi
@@ -110,7 +117,12 @@ cmd_verify() {
 }
 
 cmd_check() {
-  [ -f "$GUARD_FILE" ] || { echo "wtree-guard: nothing claimed"; exit 0; }
+  # No claim means NOTHING WAS COMPARED, which is a failure, not a clean
+  # verdict: `check` is the last step before the commit, and an agent that
+  # skipped `own` must not be told the tree is clean. The sibling `verify`
+  # below has always refused this condition -- this is the same rule. Use
+  # `status` when you want a read that does not judge.
+  [ -f "$GUARD_FILE" ] || { echo "wtree-guard: nothing claimed (run 'own <file...>' first)"; exit 1; }
   local stamped_head drift=0 tag path want have hblob now_head
   stamped_head="$(awk '$1=="HEAD"{print $2}' "$GUARD_FILE")"
   now_head="$(head_sha)"

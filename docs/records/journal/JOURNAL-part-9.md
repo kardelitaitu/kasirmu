@@ -1562,3 +1562,80 @@ The proof that the repair is pinned rather than merely present: a scratch mutant
 **Test counts.** Self-test in place: 8 green = 6 CAUGHT + 2 CLEAN, LADDER OK (7 rungs). Self-test from a staged copy: 8 green = 8 CAUGHT + 0 CLEAN. Before the repair the copy run was exit 2 with 3 red cases. Whole-tree scan exit 0 over 84 migration file(s) (13 float hits, all exempt) and `--staged-only` exit 0 over 0 of 84 — both unchanged, so no corpus verdict moved.
 
 **Remaining risks.** The gate is advisory in CI (its two steps run only through `scripts/check.sh`), so an operator outside a checkout is the only real caller of the repaired branch — that caller now gets a refusal instead of a crash, and the sweep can relocate the checker and measure the detector it was never able to measure. The three `PATH ALREADY RED` checkers of earlier rounds stay red for reasons outside this file.
+
+## Round 32 — the repo's own drift guard passed when it asserted nothing, and its `own` laundered the drift it had caught (area 8, tooling)
+
+**The two defects.** `scripts/wtree-guard.sh` is the tool every round of this
+sweep names in its verification line, and two of its four commands did the
+opposite of what their contract says.
+
+`cmd_check` (`scripts/wtree-guard.sh:112-113`) answered `wtree-guard: nothing
+claimed` with **exit 0** — while the sibling `cmd_verify` at `:99-100` treats the
+*identical* condition as a hard failure (`exit 1`, same words). `check` is the
+command the bug-hunt and TDD skills name as the last step before every commit
+(`.agents/skills/bug-hunt/SKILL.md:54`, `.agents/skills/tdd/SKILL.md:146`), so an
+agent that skipped `own` got a green verdict from a command that compared zero
+files. The damage is not hypothetical: `JOURNAL-part-9.md` records
+`bash scripts/wtree-guard.sh check` → exit 0 as a verification line in BR-C4,
+BR-C5, rounds 16, 17, 30 and 31, and in this session `own` had never been run in
+any of them — every one of those lines graded an empty population. This is the
+TG-4/GI-4 shape from `audit-open-findings.md:1041` pointed at the repo's own
+detector, and it is the most expensive place for it: the guard's whole reason to
+exist is the shared-checkout hazard AGENTS.md §7.3 documents (a pathspec commit
+sweeping another lane's in-flight hunks).
+
+`cmd_own`'s merge branch (`scripts/wtree-guard.sh:87-92`, the loop whose comment
+reads "keep previously claimed files that were not re-supplied") re-snapshotted
+every file it was *not* given. Reproduced first-hand in a throwaway repo: `own
+a.txt` + `verify` stamps `a.txt` at `626799f0…`; a foreign edit makes it `8c1384d8…`;
+`check` correctly reports `DRIFT … exit 1`; then `own b.txt` rewrites `a.txt`'s
+stamp to the current blob and `check` prints `OK a.txt` / `clean` / **exit 0**.
+The foreign-hunk hazard the script's header (`:8-15`) says it exists for, erased
+by the tool itself. `verify` — the only command whose meaning is "I tested this
+content" — was bypassed.
+
+**The repair.** Both commands now refuse the condition that used to pass.
+`cmd_check` exits 1 on no claim, matching `cmd_verify` word for word and exit
+code for exit code; `own`'s merge branch re-emits the recorded stamp instead of
+calling `work_blob` on files it was not given. `status` stays informational
+(`:151-158`, `no claim` → exit 0) so a read that does not judge is still
+available. The header records the new contract at `:23` and `:30-36`.
+
+**The test.** `scripts/test-wtree-guard.sh` is new (20 assertions, 8 sections) and
+drives the REAL script against a REAL throwaway git repo, as
+`scripts/test-typecheck-gate.sh` does — the guard's logic is its git-dir state,
+so a fixture would assert nothing about it. Every verdict is read from the guard's
+own exit code, never from its message.
+
+**Test counts.** RED verbatim (5 failing assertions, exit 1):
+`FAIL check with no claim exits 1 (got 0)`, `FAIL check after release exits 1
+(got 0)`, `FAIL a.txt's stamp is unchanged by owning b.txt (626799f0… vs
+8c1384d8…)`, `FAIL so the foreign edit is still drift (got 0)`, `FAIL and the
+verdict is not 'clean'`. GREEN after both repairs: 20/20 assertions pass,
+`WTREE-GUARD TEST: PASS`, exit 0.
+
+Two red herrings in the test itself were fixed before the run counted, and are
+recorded because they are the same class as the finding: the REVERTED and DELETED
+cases first stamped a CLEAN file, so reverting it was a no-op and the cases passed
+for the wrong reason — the edit has to be in flight BEFORE `own` + `verify`, which
+is the sequence that makes `check` mean anything.
+
+**Detector proved, both mutations red for the right reason and restored from a
+hash-verified copy** (`dca918fb3445e1383df0a0c4ffb69cea6745d158`): reverting only
+`cmd_check`'s no-claim branch to `exit 0` → exactly the two WGUARD-NOCLAIM-01
+assertions fail; reverting only the merge branch to `work_blob` → exactly the
+three WGUARD-RESTAMP-01 assertions fail, with `FAIL a.txt's stamp is unchanged
+… (626799f0… vs 8c1384d8…)` verbatim. Restored and re-run: 0 failures.
+
+**Reachability, stated honestly.** The guard is deliberately NOT wired into
+`.githooks/pre-commit` (`scripts/wtree-guard.sh:35-39`, because the claim file is
+per-repository, not per-agent) and no CI job runs it — it is agent discipline
+only. That is also why this defect was cheap to ship and expensive to trust: the
+only reader of a green `check` is the agent who skipped the step that would have
+made it mean anything. The census row's "a gate with no off-machine backstop"
+wording is now true of this one in a way it was not before, and
+`scripts/check.sh` is the named place for the new self-test to be wired.
+
+**Committed with the guard used as intended this time.** `own` + `verify` on all
+four paths before the commit, `check` → clean, exit 0 — the first round in this
+sweep whose guard line graded a non-empty population.
