@@ -1339,6 +1339,52 @@ past-EOF citations repaired
   function-level citations whose definition moved further than the window. A gate-ready version
   must also read HEAD rather than the working tree — a working-tree gate echoes another lane's
   dirty tree forever, which is the C25 trap again.
+### Round 28 (executed 2026-12-11) — tooling: the citation census learned the record form, sixteen drifts repaired
+
+**Charter (round 27's named follow-up).** The `PUNCT 107` long tail could not be classified
+while the census misread records of moves as drift. Fix the classifier first, then work the
+tail by hand, because the automation cannot guess.
+
+**The census defect (scratch `/tmp/k-r28-census.py`, still not a gate).** The single-line
+punct branch graded by the symbol-window rule alone and never tested `HIST`, and the
+`HIST` vocabulary lacked the `-> was <path>:<n>` arrow form the repo writes. Both fixed:
+the branch tests `HIST` on the citing line and its predecessor first, and the pattern
+gained the arrow form. **Three rows were then proved records, not drift** — `kdsDensity.ts:9`
+and `KdsSettingsConversions.test.ts:26` both record the `settings.density <= 2 ? ' kds--compact' : ''`
+ternary extracted into `compactClass(density)` (`git grep -n 'd <= 2' HEAD` returns one hit,
+the test's own record line), and `scripts/verify-ipc-parity.py:199` was already stamped
+`AS OF 7fc74552c^` and was still misread.
+
+**Repairs.** `ui/src/features/kds/kdsDensity.ts:9` gained `(extracted verbatim)`, the one
+HIST wording the census already knew. Fifteen citations re-anchored in ten files, each
+verified symbol-by-symbol against `git show HEAD:<path>` before the edit:
+
+* `ui/e2e/helpers.ts` (the move destination list filter), `restaurant-cart-line-course.spec.ts`
+  and `restaurant-course-firing.spec.ts` (one row each: the course-bar section gate and the
+  Escape-cascade document listener).
+* `restaurant-table-merge.spec.ts` (3 rows: the candidate list :572 -> :841, the
+  `if (!srcBill || !destBill) return;` guard :589 -> :859, the three-step transaction
+  :616-632 -> :912-930).
+* `restaurant-table-move.spec.ts` (2 rows: :1373 -> :728, :1154 -> :2294),
+  `restaurant-table-release.spec.ts` (:1129 -> :2119),
+  `restaurant-tables-print-bill.spec.ts` and `restaurant-tables-toolbar.spec.ts`
+  (the ARIA-modal pair :1972 -> :2030 and the active-bill guard).
+* `ui/src/__tests__/PosScreenCoreFlow.test.tsx` (3 rows: `CartPanel.tsx:961` -> `:1054`
+  twice, and `CourseSelectorBar.tsx:37` -> `:69` for the `.pos-cart-course-bar` element),
+  `ui/src/features/sales/PosScreen.tsx` (1 row).
+
+**Verification.** `npx eslint` over all ten files -> exit 0. `npx vitest run
+src/__tests__/PosScreenCoreFlow.test.tsx` -> 42 passed / 1 skipped. Census at the
+committed state: 2370 citations / 606 blobs / EOF 0 / HIST 13 / PUNCT 92 / symbol-anchored
+15 / text-and-range OK 2043, from 107 / 2016 at the round's start.
+
+**Deliberately not done.** Three rows refused rather than guessed: the two
+`check-cite-lines.py` worked examples of the DRIFTED class, and
+`CartPanel.test.tsx:196`'s sibling `:2249` whose promotions-modal anchor could not be
+confirmed (`appliedPromotions` lives at PosScreen.tsx:339/449/498). The census stays a
+probe, not a gate — committing it would arm a red gate against a tree with 92 open rows.
+
+
 ## 11. Acceptance — what earns `done-`
 
 

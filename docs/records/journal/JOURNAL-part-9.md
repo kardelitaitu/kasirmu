@@ -2402,3 +2402,73 @@ records the working-tree copy, so committing my entry would sweep theirs in and 
 theirs to me would be the `68cecff21` mistake in a new costume. AGENTS.md §7.3's rule — a
 path dirty with content that is not yours, stop and say so — applies; the register entry
 stays owed until that lane commits.
+
+## 2026-12-11 — The census that learned what a record of a move looks like
+
+**Problem.** The gate-ready citation census built in round 27 graded every single-line
+citation whose target line holds only punctuation by one rule: does a symbol from the
+citing comment sit within eight lines of the cited line. It carried the historical-record
+check (`HIST`) on two other paths — past-EOF and punct-only-RANGE — but not on that
+one. So a comment that deliberately records an extraction was reported as drift whenever
+the line it pointed at happened to be punctuation. Worse, the `HIST` vocabulary knew five
+spellings (`Moved verbatim`, `Extracted verbatim`, `moved out of`, `AS OF <sha>`,
+`fix <sha>`) and the repo writes a sixth it had never seen: `-> was <path>:<n>`.
+
+**Why it survived.** Census false negatives are silent by construction — a probe nobody
+runs cannot be red. This one ran only when a human invoked it, and each invocation had a
+different view: round 26 read the working tree and blamed six rows on a dirty lane;
+round 27 read HEAD and found the same six were stale by design.
+
+**Solution.** Two changes to the probe (scratch, still under `/tmp`). The single-line punct
+branch now tests `HIST` against the citing line AND its predecessor first, and prints an
+explicit `HIST ... (punct-only line, historical record)` row instead of a `PUNCT` one. The
+`HIST` pattern gained the arrow form `-> was <path>:<n>` and its `=>` spelling.
+
+What the upgrade proved: three rows were misclassified, and none of them was drift. The
+density ternary `settings.density <= 2 ? ' kds--compact' : ''` was extracted into
+`compactClass(density)` in `ui/src/features/kds/kdsDensity.ts` (`DENSITY_COMPACT_AT = 2`
+at :44), so both `kdsDensity.ts:9` and `KdsSettingsConversions.test.ts:26` record a move;
+`git grep -n 'd <= 2' HEAD` returns exactly one hit — the test's own record line — which is the
+proof it is a record, not drift. The third, `scripts/verify-ipc-parity.py:199` citing
+`ui/src/features/sales/useBarcodeScanner.ts:63`, was already stamped `AS OF 7fc74552c^` <!-- dead-ref: ok: the AS OF stamp names the pre-refactor spelling on purpose -->
+in round 27 and was still reported `PUNCT` because the check lived on the wrong branch.
+
+With the census honest, its remaining long tail could be worked. Probes that try to
+automate a correction were built and rejected: `propose2.py` (unique backticked symbol
+over the whole file) returns zero rows, because the citing lines name paths inside
+backticks, not symbols; `propose3.py` (quoted code spans containing an operator) returns
+four rows, of which two are the known REJECTED pair in
+`.agents/skills/docs-auditor/scripts/check-cite-lines.py`, which deliberately cites
+`rekey.rs:590` as a worked example of the DRIFTED class. So the long tail is prose
+pointers, not a batch — every row needs one human verification. Sixteen rows were
+verified and repaired by hand, in two clusters:
+
+* The `CartPanel.tsx` course-firing gate moved from :961/:1003 to :1054 (the section gate
+  `{lines.length > 0 && activeWorkspace === 'restaurant-pos' && courseFiringEnabled !== false`)
+  and :1105 (the per-line chip gate); the container `.pos-cart-course-bar` moved out of
+  `CartPanel` into `CourseSelectorBar.tsx:69`, whose own three-line gate now sits at
+  :40-44. Six citing sites across five files.
+* `ui/src/features/tables/TableManagementScreen.tsx` (2985 lines at HEAD) drifted in
+  six numbers across three e2e specs: the Move/Merge `activeBill` guard :1154 -> :2294,
+  the move destination list :1373 -> :728, the release confirmation :1129 -> :2119, the
+  merge guard :589 -> :859, the merge candidate list :572 -> :841, and the merge
+  handler's three-step transaction :616-632 -> :912-930 (`holdCartScoped` at :912,
+  `deleteHeldCartScoped` x2 at :926/:927, `releaseTableScoped` at :930). The ARIA-modal
+  pair :1972 -> :2030.
+
+**Test counts.** `npx vitest run src/__tests__/PosScreenCoreFlow.test.tsx` -> 42 passed
+/ 1 skipped. `npx eslint` over all ten changed files -> exit 0.
+`npx vitest run src/__tests__/KdsSettingsConversions.test.ts` -> 20 passed.
+`npm run typecheck` -> exit 0. Census at the committed state: 2370 citations, 1714 resolved
+pairs, 606 blobs, EOF 0 / HIST 13 / PUNCT 92 / symbol-anchored 15 / text-and-range OK 2043
+(the round started at EOF 0 / HIST 10 / PUNCT 107 / 15 / 2016).
+
+**Remaining risks.** The 92 `PUNCT` rows are prose pointers with no symbol to anchor on,
+so a future re-anchor is one verification per row — there is no shortcut and claiming
+one would be guessing. Two rows stay REJECTED on purpose: `check-cite-lines.py:101` and
+:412 cite `rekey.rs:590` as a demonstration of the DRIFTED class, and that file is
+another lane's dirty tree besides. One row was refused rather than guessed:
+`ui/src/__tests__/CartPanel.test.tsx:196`'s sibling `:2249` describes a pre-select in the
+promotions modal, and no anchor could be confirmed. The census itself remains a probe
+under `/tmp`, not a gate: committing it today would put a new red gate on a tree whose
+open rows are the population, which is the C25 trap again.
