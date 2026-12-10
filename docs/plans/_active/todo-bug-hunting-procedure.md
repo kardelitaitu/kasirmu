@@ -503,6 +503,57 @@ detector in the desktop twin or the `platform/instance-guard` producers. The swe
 is otherwise a recorded clean pass (the 8 gate candidates are documented, not defects) — per the
 charter's stopping rule, a clean pass does not earn `done-` on its own.
 
+### Round 6 (executed 2026-12-10) — money/settlement charter, depth pass: NO DEFECT EARNED
+
+**Harvest.** The round-2 charter *Money / settlement* (still queued at this file's §10) was run as a depth pass, because
+area 5 had already been harvested as a near-miss: the value here is the charter's hunt-invariant table, not a re-run.
+Sources in §4 order: agentmemory (`memory_recall`, 12 hits — the money charter `mem_mxgd3ael_434b02e0ebe4` plus closed rows
+LIC-03, RLS-01, TAX-01, KDS-01, REP-03R), then whole-file reads of the money path.
+
+**Cleared, well-built (reasons recorded, not just verdicts):**
+
+- `crates/kasirmu-core/src/db/loyalty.rs` — `earn_points_with_conn` (`:624`) carries the replay guard (`fetch_earn_txn`
+  BEFORE the award), migration 128's unique projection index as the concurrency guard, a constraint-violation fallback
+  that returns the winning row, and a tier fallback that refuses a default rate on a DB fault. `redeem_points` (`:385`)
+  checks idempotency before the balance check, uses an atomic conditional UPDATE with a `>=` guard, mirrors
+  `customers.loyalty_points` inside the same tx. `reverse_loyalty_on_refund` (`:789`) caps at the not-yet-reversed
+  remainder, uses a deterministic key, and does i128 round-half-up arithmetic — no float on money.
+- `crates/kasirmu-core/src/db/gift_cards.rs` — `redeem_gift_card` has the idempotency lookup with the correct
+  `QueryReturnedNoRows`-only absence rule and an atomic conditional UPDATE with `>=`; `top_up_gift_card` the same plus
+  an overflow guard.
+- `crates/kasirmu-core/src/db/quota_gate.rs` — `resolve_tier_fail_closed` fails CLOSED to Free; `quota_count` REFUSES
+  `KdsScreens`/`TopologyNodes` rather than reading a 0 that would silently allow; `ensure_quota_allows` propagates count
+  errors and calls `persist_over_quota_markers()?` before arming; `take_armed_quota` treats a poisoned lock as disarmed.
+- `crates/kasirmu-core/src/db/refunds.rs` read whole (781 lines) — BOTH cumulative bounds (money per COR-25, quantity per
+  the per-line qty guard) run INSIDE one `TransactionBehavior::Immediate` tx and fail CLOSED on a failed read; the
+  per-line money ceiling is i128-exact with a one-minor-unit tolerance for the UI's own rounding; the claimed-sku
+  identity check closes the mint at the default-location credit arm; the outbox seat is written inside the refund tx.
+  This file is the strongest-built surface in the harvest and is recorded as the round's clean-pass anchor.
+
+**Two suspects, BOTH triaged as BY DESIGN — recorded so the next round does not re-derive them:**
+
+1. *The cloud REST branch `POST /api/v1/products` enforces no product quota.* True as stated:
+   `crates/kasirmu-api/src/routes/products.rs:306-322` returns into the PG branch before the cap check at `:346`, and the
+   api crate has no quota identifier in production code outside that one check. It is NOT a gap. ADR-57 §2.4
+   (`docs/decisions/2026-09-21-adr57-client-tamper-resistance.md:288-293`) states *"Quota enforcement is local — 6 bridge
+   call sites invoke the core quota gates"* and §2.4's response policy (`:315-318`) is deliberately *detect, never
+   auto-terminate*. The cloud's only quota role is `apps/cloud-server/src/quota_detector.rs`, whose C36 pin
+   (`:400-434`) measures that PG product writes arrive via `crates/kasirmu-api/src/pg/products.rs:664` deliberately.
+   The device-side cap is enforced by `enforce_product_quota` (`crates/kasirmu-core/src/db/products_crud.rs:241-252`, `:409`)
+   and the published table at `docs/guides/user/subscription-tiers.md:227` names exactly that site. Removing the local
+   gate to match the cloud would invert the design.
+2. *`products_stock_query.rs:381` (`create_product_if_absent_in_tx`) inserts products with no quota check.* Also by
+   design: it is the replay-tolerant sync/import path (`ON CONFLICT (tenant_id, sku) DO NOTHING`, `:385`), whose
+   idempotency IS its guard — the interactive create path (`create_product_with_attributes`) arms and consumes the
+   tier in-tx. The other production `INSERT INTO products` sites (`sync_pull.rs:312`, `provisioning.rs:697`,
+   `kasirpkg.rs:448`, the two `starter_catalog.rs` seeds, `platform/sync/src/lib.rs:562`) are the same class.
+
+**Round result: clean pass, no Red/Green, no commit.** Per §3's stopping rule a clean pass earns nothing on its own, and
+inventing a defect to justify a round is precisely the failure mode §9 forbids. The one residual observation worth a line:
+the published OpenAPI for `POST /api/v1/products` (`crates/kasirmu-api/src/spec/paths.rs:82-93`) documents 400/401/403/409/500
+but not the 402 the local branch can return — and it CANNOT document 402 globally, because the same served document backs
+both branches and only one of them emits it. That is a consequence of design decision 1 above, not a separate defect.
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
