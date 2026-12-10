@@ -632,3 +632,16 @@ the scan while its name argues otherwise — a name, not a verdict.
 
 **Remaining risks / follow-ups:** the signed-in **hint** cookie (`oz_signed_in`, set by `signedInHintHeader` at worker.ts:137) is still apex-scoped on the marketing host. That is deliberate and safe — it carries a boolean with no authority and nothing on `admin.kasir.mu` reads it — but a reader auditing cookie scopes will meet it, so it is named rather than changed. The fix narrows future mints; it cannot re-scope a cookie already sitting in a browser, which is why the double logout clear exists and why the legacy cookie expires on its own 30-day Max-Age. And the companion census this round is worth recording: the repository has exactly **one** Worker (`website/wrangler.toml`), and **all ~30** `/api/v1/admin/*` license-server routes validate a credential through one of three spellings — `adminKeyOK` (`subtle.ConstantTimeCompare` against `OZ_ADMIN_KEY`), `adminAuth` and `authenticateAdmin` — so follow-up (d) closes with no further presence-only gate in either surface. The census's own near-miss is the lesson: a first pass reported six ungated admin routes purely because the needle list omitted the `authenticateAdmin` spelling; enumerate the spellings, not just one name.
 
+
+## 2026-12-10 — A receipt named the wrong currency when the store did not sell in dollars
+
+**Problem:** `currency_symbol` (`crates/kasirmu-hal/src/drivers/receipt.rs`) ended in `_ => "$"` while its doc comment promised to fall back to the currency code. Eleven codes had a real symbol; every other ISO-4217 code printed a dollar sign, so a CHF, INR, CNY, SAR, SEK or AUD store handed its customers a receipt naming the wrong currency on every amount. Nothing caught it: the on-screen preview (`ui/src/features/restaurant/screens/receiptLogic.ts:124`) prints the currency code for anything that is not IDR, so the two surfaces disagreed and only the paper was wrong.
+
+**Solution:** the fallback arm returns `code` and the signature borrows from the input (`-> &str` instead of a static return), which is what the doc comment had been describing all along. The `unwrap_or("  ")` on the UTF-8 decode became `unwrap_or("")` because a `Currency` can only hold three ASCII letters.
+
+**Commits:** `fca1939a0` fix(hal): print a currency code when no symbol is known.
+
+**Test counts:** `cargo test -p kasirmu-hal --lib -- drivers::receipt::` → 59 passed, 0 failed. Full `cargo test -p kasirmu-hal --lib` → 438 passed, 0 failed, 0 ignored. RED first: `left: "$"` / `right: "CHF"` and `left: "$13.20"` / `right: "CHF13.20"`.
+
+**Remaining risks / follow-ups:** the symbol table is duplicated in spirit on the UI side, and both now agree on the code for unknown currencies but not on spacing (`Rp ` and `CHF ` carry a space on screen; the printer prints `CHF13.20` with none). That spacing divergence predates this fix for every non-IDR currency and is a layout question, not a naming one — recorded, not repaired here.
+

@@ -3051,6 +3051,24 @@ cargo test -p kasirmu-core --lib -- export::email_sender::
 
 **Follow-up:** (1) a failed `record_sent_timestamp` AFTER a successful send still lets the next two polls re-send inside the window — bounded to the two-minute window, not filed. (2) `resolve_time_in_timezone` remains a fixed-offset table with no DST (`europe/london` = UTC), already documented. (3) weekly de-dup now covers the whole ISO week rather than the single Monday, which is the intended period.
 
+## RCP-01 — A receipt printed a dollar sign for a currency the symbol table did not know (`CLOSED 2026-12-10`, landed in `fca1939a0`, added 2026-12-10 round 24)
+
+**Was:** `currency_symbol` in `crates/kasirmu-hal/src/drivers/receipt.rs` mapped USD/SGD/HKD → `$`, EUR/GBP/JPY/IDR/MYR/PHP/THB/KRW/BRL → their marks, and then ended `_ => "$"`. Its own doc comment two lines above promised the opposite — *"Falls back to the code itself if no common symbol is known"* — so the code and its stated contract disagreed, and the code was the one that ran. Any store selling in a currency outside that eleven-code table (CHF, INR, CNY, SAR, SEK, NOK, DKK, PLN, ZAR, AUD, NZD, TWD, VND, …) printed `$13.20` on every line of every receipt whenever `show_currency` was on, while the amount itself was correct. The receipt is the document the customer keeps and hands to an accountant, so the printed currency was wrong on a statutory artefact; the terminal screen and the on-screen preview printed the ISO code correctly, so the divergence was invisible from the till.
+
+**Fix:** the fallback arm now returns `code` and the signature is `fn currency_symbol(currency: &kasirmu_core::Currency) -> &str` (was a static str return) — it borrows from the input for the fallback case, so no allocation and no table grows. The doc comment now records RCP-01 and says the return borrows *because* of the fallback. The `unwrap_or("  ")` on the UTF-8 decode became `unwrap_or("")`: a `Currency` built through `FromStr` admits only three ASCII letters (`foundation/src/money.rs:141-153`), so invalid UTF-8 cannot occur, and an empty fallback is total without inventing a symbol.
+
+**Proven by** two tests in `crates/kasirmu-hal/src/drivers/receipt_tests.rs`: `currency_symbol_falls_back_to_the_iso_code` (CHF and INR resolve to their own codes) and `receipt_prints_the_iso_code_for_a_currency_with_no_common_symbol` (a CHF 13.20 line formats as `CHF13.20` end to end). RED before the fix, measured verbatim: `left: "$"` / `right: "CHF"` at `receipt_tests.rs:625` and `left: "$13.20"` / `right: "CHF13.20"` at `:641`. The pre-existing `currency_symbol_known_codes` still pins `$`/`€`/`Rp`, so the fix cannot be earned by deleting the table.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-hal --lib -- drivers::receipt::
+```
+
+→ 59 passed, 0 failed; the whole HAL lib suite is 438 passed, 0 failed, and `rustfmt --check --edition 2024` is clean on both files.
+
+**Follow-up:** the same table exists on the UI side as a two-branch expression — `ui/src/features/restaurant/screens/receiptLogic.ts:124` renders `Rp ` for IDR and `${currency} ` for everything else, so the preview already printed the code and was right. A store in CHF therefore saw `CHF 13.20` on screen and `$13.20` on paper before this fix, and sees the same digits after it; the paper now agrees on the name. `show_currency` remains the only switch and no store is restyled by the change, because every code that had a symbol keeps it. The remaining divergence is spacing (the preview pads `CHF `, the printer prints `CHF13.20`), which predates this fix for every non-IDR currency and is a layout question, not a naming one.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
