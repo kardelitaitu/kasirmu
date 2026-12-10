@@ -210,7 +210,21 @@ pub struct HeldCartFull {
 /// revenue in reports. NULL snapshots (missing product, or rows written
 /// before the snapshot migration) fall back to the products join via
 /// COALESCE in the reporting layer.
-fn insert_sale_line(tx: &rusqlite::Transaction<'_>, line: &SaleLine) -> Result<(), CoreError> {
+/// Insert one `sale_lines` row, carrying the tenant of the sale it belongs to.
+///
+/// The tenant is a parameter rather than the column default because
+/// `20260814_sale_lines_tenant.sql` denormalized it onto the child table for
+/// exactly the reason `20260910_memo_child_tenant_id.sql` records repo-wide:
+/// isolation that rests on every read joining back to the parent is not
+/// isolation. A line row written with the header's tenant keeps the two
+/// columns agreeing, which is the only state a tenant-filtered line read (and
+/// the PG generator's tenant-coverage tracker, which keys on the column's
+/// presence) can be reasoned about.
+fn insert_sale_line(
+    tx: &rusqlite::Transaction<'_>,
+    line: &SaleLine,
+    tenant_id: &str,
+) -> Result<(), CoreError> {
     let unit_cur =
         std::str::from_utf8(&line.unit_price.currency.0).map_err(|e| CoreError::Validation {
             field: "currency",
@@ -261,8 +275,8 @@ fn insert_sale_line(tx: &rusqlite::Transaction<'_>, line: &SaleLine) -> Result<(
         "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position,
                                  tax_minor, tax_rate_id, tax_breakdown_json,
                                  serial_number, course, modifiers_json, cost_minor,
-                                 product_id, product_name, category_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                                 product_id, product_name, category_id, tenant_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             line.id,
             line.sale_id,
@@ -282,6 +296,7 @@ fn insert_sale_line(tx: &rusqlite::Transaction<'_>, line: &SaleLine) -> Result<(
             product_id,
             product_name,
             category_id,
+            tenant_id,
         ],
     )?;
     Ok(())

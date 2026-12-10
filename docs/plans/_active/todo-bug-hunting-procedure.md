@@ -165,6 +165,7 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 | 3 (executed 2026-12-10) | Repair round 1's queue head — TG-1 (P2, tooling & gates) | **TG-1 CLOSED** in `d9612aecd` — the gate self-test that had learned to pass over its own subject now anchors on all three of the gate's locations and treats a relocation as a FAILURE that names the owner; **TG-4 found & CLOSED in the same round** — the detector the repair delegated to (`run-pre-push.py --self-test`) was itself red on macOS, judged by host path semantics plus a relative candidate from an unset `LOCALAPPDATA`. Detector proved by mutation. |
 | 4 (executed 2026-12-10) | Repair round 1's queue head — HAL-MOJIBAKE-01 (P2, platform & HAL) | **HAL-MOJIBAKE-01 CLOSED** in `67400333c` — three corruption shapes, not the two the row named (a 421-run box-drawing class in `platform/core/src/settings/tests.rs`), repaired byte-exact, and a per-crate source-hygiene detector that derives its signature from a rule instead of a table |
 | Money / settlement (still queued) | The charter below, unchanged | not yet run |
+| 14 (executed 2026-12-10) | Repair round 1's queue head — SALES-TENANT-01 (P1, area 2 SQLite arm of the settled tenant seed) | **SALES-TENANT-01 CLOSED** in `a3b7f7c5f` — `create_sale`/`get_sale`/`update_sale_status` each gained a `_for_tenant` twin, the tenant is hoisted above the SQLite/PG branch and bound on the header and every line, and the two read arms now scope on both engines; 6 pins Red-proved, and the fix's own first attempt failed them before it could be called green |
 
 ### Round 1 progress (2026-12-10)
 
@@ -723,6 +724,50 @@ The test drives the real handler over one `test_state` with a `CREATE TRIGGER` t
 **Verified:** full sweep → 118 checkers, **0 SURVIVED**, 115 killed, 1 RELOCATION-SENSITIVE, 0 NO MUTATABLE FUNCTION, 2 PATH ALREADY RED; per-checker slices → `check-testid.mjs` KILLED `isExcluded` (exit 0 -> 1), `check-font-bundle.mjs` KILLED `faceBlocks` (exit 0 -> 1), `verify-deploy.mjs` KILLED `routePatterns` (exit 0 -> 2); `verify-selftest-sweep.py` and `verify-selftests-wired.py` exit 0; `node --test scripts/__tests__/run-e2e.test.mjs` 37/0; `generate-ownership-map.mjs --check` ok; `validate-env.mjs` clean.
 
 **Coverage ledger after this round:** areas 1, 2, 3, 4, 5, 7, 8, 9, 10 harvested; area 6 (`modules/*/` remainder) is the only genuinely unhunted area remaining.
+
+### Round 14 (executed 2026-12-10) — area 2 follow-up: SALES-TENANT-01, the REST sale path resolved a tenant and threw it away
+
+**Charter (one sentence, as §3 requires):** *round 11 re-visited area 2 and the register called the `sale_lines.tenant_id` seed settled — this round re-read the SQLite half of that seed and found the HTTP surface publishing scoped tokens into a `'default'` write and an unscoped read.*
+
+**Harvest.** The seed's own wording was the entry: "the SQLite half never carried the column and relies on the `'default'` default … which is correct for the local schema". Correct — for the desktop store database, one tenant by construction. The question the row never asked was who else calls the SQLite arm: `routes/sales.rs` resolves `claims.tenant_id` and mints those scoped tokens at `topology.rs:290` and `users.rs:246`, so the SC (single-tenant) mode that makes `None` win is the deployment that never exercises the code under test.
+
+**Suspect → confirmed → fixed (§11 item 4):**
+
+| Suspect | Evidence | Verdict | Fix |
+|---|---|---|---|
+| `POST /api/v1/sales` writes under `'default'` while keying its idempotency slot with the resolved tenant | `insert_sale_with_lines` bound the literal `'default'` for the `sales` header AND snapshotted it onto every `sale_lines` row, while the PG twin (`crates/kasirmu-api/src/pg/sales.rs:111,191`) binds it — two engines, one request, two answers | **confirmed (SALES-TENANT-01, P1)** | `insert_sale_with_lines` / `insert_sale_line` take the tenant; `create_sale` delegates to a new `create_sale_for_tenant`; the route calls the twin with the tenant it already held |
+| `GET /api/v1/sales/{id}` resolves the tenant, then passes only the id | the SQLite arm read the claim, resolved `state.db`, and called the un-suffixed `get_sale` — the PG arm at `routes/sales.rs:408` passes `tenant_id` already, so the isolation existed on one engine only | **confirmed (same row)** | `get_sale_for_tenant(tenant_id, id)`; the claim hoisted **above** the SQLite/PG branch |
+| `PATCH /api/v1/sales/{id}/status` transitions any tenant's row | `update_sale_status` has no tenant predicate (`crates/kasirmu-core/src/db/sales_crud.rs` pre-fix); the PG arm at `routes/sales.rs:437` carries `tenant_id`, so again one engine scoped and its twin not | **confirmed (same row)** | `update_sale_status_for_tenant(tenant_id, id, to)`, tenant-first to match the PG parameter order |
+| the un-suffixed doors could drift from the twins | three doors, two shapes, no stated rule about which lane may use which | **confirmed as the cause, not a symptom** | `create_sale` / `get_sale` / `update_sale_status` are now one delegating line each, and each new door's doc comment names the lane that may use it and the failure the other door produces |
+
+**Red before Green, and the pins earned their place twice.** Six new pins, each failed first against a
+deliberately reverted fix: the three core ones against `insert_sale_with_lines` re-bound to
+`"default"` (3 failed / 68 passed — `sales_crud_tests.rs:366`, `:399`, `:426`), the three route ones
+against the four call sites reverted (3 failed / 21 passed). Both sets green after the fix and red
+again under the same mutations afterwards, which is the difference between a pin and a coincidence.
+The fix's own first attempt failed those pins with `SqliteFailure(… "23 values for 22 columns")` — a
+tenant placed one placeholder too far — and reached the HTTP surface as **500
+`{"error":"internal error"}`** before it reached any green run. That is the round's rule, third
+instance of the same lesson round 3 recorded: a repair on a shared path is not trustworthy until it
+has failed once.
+
+**Test counts.** `cargo test -p kasirmu-core` → 3751 passed / 0 failed (lib, 115.43 s), plus 556 and 3
+in the other targets; `cargo test -p kasirmu-api` → 383 passed / 0 failed, 14 ignored (both re-run
+green after `rustfmt --edition 2024`). `bash scripts/wtree-guard.sh check` → nothing claimed, exit 0.
+Ledgers: register entry SALES-TENANT-01 (struck through naming `a3b7f7c5f`), journal (round-14 entry),
+agentmemory (one pattern — the ledger claim that closes a seed must name the lane, not just the
+default).
+
+**Remaining risks / follow-ups:** `list_sales`, `find_sale_by_idempotency_key` and the
+`sales_checkout` group are other doors with the same `'default'` shape, reachable only from offline
+lanes today — a second HTTP caller would repeat this defect, so the door inventory is the follow-up.
+The claim that the PG half needed the same treatment did **not** survive checking: both PG read arms
+already carried `tenant_id`, which is what makes this a drift-between-twins defect rather than a
+missing one. The seeded question still open for area 2's postgres write path is untouched by this
+round.
+
+**Coverage ledger after this round:** areas 1, 2 (twice — rounds 11 and 14), 3, 4, 5, 7, 8, 9, 10
+harvested; area 6 (`modules/*/` remainder) is the only genuinely unhunted area remaining.
 
 ## 11. Acceptance — what earns `done-`
 

@@ -5785,7 +5785,7 @@ fn insert_sale_line_fails_closed_when_the_bom_cost_read_is_unreadable() {
         .unwrap();
 
     let tx = conn.unchecked_transaction().unwrap();
-    let err = insert_sale_line(&tx, &line)
+    let err = insert_sale_line(&tx, &line, "default")
         .expect_err("unreadable recipe must fail the line, not snapshot a zero cost");
     assert!(
         err.to_string().contains("product_recipes"),

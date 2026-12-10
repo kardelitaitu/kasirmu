@@ -321,3 +321,125 @@ fn a_sale_row_that_cannot_be_read_does_not_default_its_version() {
         "expected the missing column to be named, got {err:?}"
     );
 }
+
+// ── the tenant a caller resolved is not flattened at the write ──────────
+
+/// A pending sale written under one specific tenant, and its id.
+fn seed_pending_sale_in(conn: &Connection, tenant_id: &str) -> String {
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("COFFEE"), 2, price(350)))
+        .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    store(conn)
+        .create_sale_for_tenant(&sale, tenant_id)
+        .unwrap();
+    sale.id
+}
+
+/// A sale written under one tenant is not readable by another — and its line
+/// rows do not ride along on a header that happens to match.
+///
+/// The SQLite arm of the kasirmu-api sales routes resolves `tenant_id` from
+/// the token claim — the same value the idempotency slot at
+/// `crates/kasirmu-api/src/routes/sales.rs` is scoped by — and hands it to
+/// `create_sale` / `get_sale`, neither of which carried a tenant parameter.
+/// Every sale therefore landed in `sales.tenant_id = 'default'` (the literal
+/// the INSERT bound) and every read answered `WHERE id = ?` with no tenant
+/// predicate, so one tenant read another's sale by id. The `_for_tenant`
+/// doors bind and filter the tenant; this pin holds both halves.
+#[test]
+fn a_sale_written_for_one_tenant_is_invisible_to_another() {
+    let conn = migrations::fresh_db();
+    let sale_id = seed_pending_sale_in(&conn, "org-a");
+
+    let read = store(&conn)
+        .get_sale_for_tenant("org-b", &sale_id)
+        .expect("another tenant's read is a miss, not an error");
+    assert!(
+        read.is_none(),
+        "another tenant's id must resolve to None, not to org-a's sale"
+    );
+
+    let mine = store(&conn)
+        .get_sale_for_tenant("org-a", &sale_id)
+        .expect("the owning tenant's read succeeds")
+        .expect("the owning tenant must find its own sale");
+    assert_eq!(mine.id, sale_id);
+    assert_eq!(mine.lines.len(), 1, "the sale's lines come with it");
+}
+
+/// A tenant that cannot read another tenant's sale cannot transition it
+/// either.
+///
+/// The compare-and-set must carry the same tenant predicate its read does,
+/// or the write authorises exactly the cross-tenant transition the read
+/// refused. Before the fix the SQLite `update_sale_status` resolved
+/// `WHERE id = ?1` and updated the row whatever tenant the caller held, so
+/// the tenant that got `NotFound` on the read got `Ok` on the write.
+#[test]
+fn a_sale_written_for_one_tenant_cannot_be_transitioned_by_another() {
+    let conn = migrations::fresh_db();
+    let sale_id = seed_pending_sale_in(&conn, "org-a");
+
+    let err = store(&conn)
+        .update_sale_status_for_tenant("org-b", &sale_id, SaleStatus::Active)
+        .expect_err("another tenant must not be able to transition this sale");
+    assert!(
+        matches!(err, CoreError::NotFound { .. }),
+        "expected NotFound for another tenant's sale, got {err:?}"
+    );
+    assert_eq!(
+        stored_status(&conn, &sale_id),
+        "pending",
+        "the refused transition left the row alone"
+    );
+
+    let updated = store(&conn)
+        .update_sale_status_for_tenant("org-a", &sale_id, SaleStatus::Active)
+        .expect("the owning tenant's transition still lands");
+    assert_eq!(updated.status, SaleStatus::Active);
+}
+
+/// The write binds the tenant on the sale header AND on every line row.
+///
+/// Both columns are real (`20260814_sales_tenant.sql`,
+/// `20260814_sale_lines_tenant.sql`) and both were filled with `'default'`:
+/// the header by a literal in the INSERT, the lines by the column default
+/// because the INSERT never named the column. A tenant-filtered read of
+/// `sale_lines` — which `20260910_memo_child_tenant_id.sql` records as the
+/// repo-wide reason the column exists at all ("isolation that rests on every
+/// read joining back to the parent is not isolation") — therefore saw none
+/// of a non-default tenant's lines, so the rows the tenant DID own were
+/// indistinguishable from another tenant's.
+#[test]
+fn a_sale_created_for_a_tenant_stores_that_tenant_on_the_header_and_every_line() {
+    let conn = migrations::fresh_db();
+    let sale_id = seed_pending_sale_in(&conn, "org-a");
+
+    let header: String = conn
+        .query_row(
+            "SELECT tenant_id FROM sales WHERE id = ?1",
+            params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        header, "org-a",
+        "the header carries the tenant it was written for"
+    );
+
+    let line_tenants: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT tenant_id FROM sale_lines WHERE sale_id = ?1 ORDER BY line_position")
+            .unwrap();
+        let rows = stmt
+            .query_map(params![sale_id], |r| r.get::<_, String>(0))
+            .unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(
+        line_tenants,
+        vec!["org-a"],
+        "every line row carries the sale's tenant, not the column default"
+    );
+}

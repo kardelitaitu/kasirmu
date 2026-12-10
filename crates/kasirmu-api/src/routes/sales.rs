@@ -16,6 +16,19 @@ next: none | perf: N/A
 //! — see `crates/kasirmu-core/migrations/20261001_sale_idempotency.sql`.
 //! `PATCH /api/v1/sales/{id}/status` — transition sale status.
 //! `GET /api/v1/sales/{id}` — get sale detail with line items.
+//!
+//! Every one of the three is scoped by the token's tenant claim on BOTH
+//! branches: the Postgres arm passes `tenant_id` into `crate::pg::*`, and the
+//! SQLite arm — reachable whenever `AppState.pg` is `None`, which
+//! `kasirmu-api`'s own `AppState` documents as "dev, tests, SQLite branch" and
+//! the cloud server's `DbPool::Sqlite` branch selects (`apps/cloud-server/src/main.rs:354`)
+//! — passes it into `Store::{create,get,update*}_for_tenant`, which bind it on
+//! the sales row, every sale_lines row, and both other reads' predicates. A
+//! tenant claim is never substituted with `'default'`: the `'default'`-tenant
+//! doors exist for a store database, which is one tenant by construction, and
+//! this file is not one (the idempotency slot it claims is already scoped by
+//! (tenant_id, key), so the ledger must be too). Isolating which arm and which
+//! door is exercised: `sales_tenant_tests.rs`.
 
 use axum::{
     Extension, Json,
@@ -232,8 +245,13 @@ async fn sale_receipt(pool: &deadpool_postgres::Pool, tenant_id: &str, sale_id: 
 }
 
 /// SQLite twin of `sale_receipt`: same 200, same original body.
-fn sale_receipt_sqlite(store: &Store, sale_id: &str) -> Response {
-    match store.get_sale(sale_id) {
+///
+/// Scoped by tenant exactly like its Postgres twin (`crate::pg::get_sale`):
+/// the replay path resolves a sale id that a *different* tenant may hold, and
+/// answering it with that tenant's body would leak across the isolation the
+/// idempotency slot's (tenant_id, key) scope was built to keep.
+fn sale_receipt_sqlite(store: &Store, tenant_id: &str, sale_id: &str) -> Response {
+    match store.get_sale_for_tenant(tenant_id, sale_id) {
         Ok(Some(sale)) => (StatusCode::OK, Json(sale)).into_response(),
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -305,7 +323,10 @@ pub async fn create_sale(
     let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
 
     // Both branches resolve the guard BEFORE any ledger write, and both scope
-    // it to (tenant_id, key), so the two surfaces answer identically.
+    // it to (tenant_id, key), so the two surfaces answer identically. The
+    // ledger write is scoped by the same tenant, on the same branch, for the
+    // same reason: a slot held out from another tenant is not a licence to
+    // write this tenant's sale.
     if let Some(pool) = &state.pg {
         if let Some(k) = key {
             match crate::pg::claim_sale_idempotency(pool, tenant_id, k, &sale.id).await {
@@ -348,13 +369,13 @@ pub async fn create_sale(
         match claim_sqlite(&db, tenant_id, k, &sale.id) {
             Ok(crate::pg::SaleClaim::Held) => {}
             Ok(crate::pg::SaleClaim::Replay(held)) => {
-                return sale_receipt_sqlite(&store, &held);
+                return sale_receipt_sqlite(&store, tenant_id, &held);
             }
             Err(e) => return store_error_response(e.into()),
         }
     }
 
-    match store.create_sale(&sale) {
+    match store.create_sale_for_tenant(&sale, tenant_id) {
         Ok(()) => {
             if key.is_none()
                 && let Err(e) = note_unguarded_sqlite(&db, tenant_id, &sale.id)
@@ -382,8 +403,8 @@ pub async fn get_sale(
     Extension(claims): Extension<ApiTokenClaims>,
     Path(id): Path<String>,
 ) -> Response {
+    let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
     if let Some(pool) = &state.pg {
-        let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
         return match crate::pg::get_sale(pool, tenant_id, &id).await {
             Ok(Some(sale)) => Json(Some(sale)).into_response(),
             Ok(None) => Json(None as Option<Sale>).into_response(),
@@ -393,7 +414,7 @@ pub async fn get_sale(
     let db = state.db.lock().await;
     let store = Store::new(&db);
 
-    match store.get_sale(&id) {
+    match store.get_sale_for_tenant(tenant_id, &id) {
         Ok(Some(sale)) => Json(Some(sale)).into_response(),
         Ok(None) => Json(None as Option<Sale>).into_response(),
         Err(e) => store_error_response(e),
@@ -411,8 +432,8 @@ pub async fn update_sale_status(
     Path(id): Path<String>,
     Json(body): Json<UpdateSaleStatusRequest>,
 ) -> Response {
+    let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
     if let Some(pool) = &state.pg {
-        let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
         return match crate::pg::update_sale_status(pool, tenant_id, &id, body.status).await {
             Ok(sale) => {
                 let resp = SaleStatusResponse {
@@ -434,7 +455,7 @@ pub async fn update_sale_status(
     let db = state.db.lock().await;
     let store = Store::new(&db);
 
-    match store.update_sale_status(&id, body.status) {
+    match store.update_sale_status_for_tenant(tenant_id, &id, body.status) {
         Ok(sale) => {
             let resp = SaleStatusResponse {
                 id: sale.id,
@@ -459,3 +480,7 @@ mod tests;
 #[cfg(test)]
 #[path = "sales_idempotency_tests.rs"]
 mod idempotency_tests;
+
+#[cfg(test)]
+#[path = "sales_tenant_tests.rs"]
+mod tenant_tests;

@@ -945,3 +945,67 @@ in-flight `app_setup` split. A recall carries no per-line state, so a peer that 
 with the recall writer still resets every served line, which matches the origin. The
 recall window is computed from `served_at` on the client, so a recalled ticket correctly
 leaves the strip.
+
+## 2026-12-10 — Round 14: the REST sale path resolved a tenant and then threw it away
+
+**Problem:** round 14 of the hunting procedure (`docs/plans/_active/todo-bug-hunting-procedure.md`
+§10 area 2) re-visited the seed this register had already called *settled*: `sale_lines` carries
+`tenant_id` but "the REST insert does not populate it", closed because
+`crates/kasirmu-api/src/pg/sales.rs:111,191` binds it on both PG inserts and the SQLite half was
+ruled correct-for-the-local-schema. Re-reading the SQLite half found three defects on one path,
+and the register's own claim was half the reason they survived: it was true for the desktop store
+database (one tenant by construction) and wrong for the HTTP surface, where a scoped token is
+exactly the caller in play.
+
+`POST /api/v1/sales` called `store.create_sale(&sale)` — the `'default'` door — even though the
+same function had just resolved `tenant_id` from the token claim and keyed the idempotency slot
+with it, and `insert_sale_with_lines` hard-coded `'default'` for the `sales` header and
+snapshotted `'default'` onto every `sale_lines` row. The PG twin bound the tenant, so the two
+engines disagreed about the same request. Two reads were worse: `GET /api/v1/sales/{id}` and
+`PATCH /api/v1/sales/{id}/status` resolved the store and then passed only the id, while
+`Store::update_sale_status` has no tenant predicate at all — any authenticated caller naming a
+sale id could read or transition another tenant's sale.
+
+**Solution:** the three doors gained `_for_tenant` twins, parameter order tenant-first to match the
+PG mirrors. `create_sale` / `get_sale` / `update_sale_status` now delegate to them under
+`"default"`, so the un-suffixed shape is one call rather than a second implementation that can
+drift. The routes hoist `let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");`
+**above** the SQLite/PG branch and pass it at all four call sites, which is the actual defect: a
+tenant resolved on one arm was resolved on neither. `insert_sale_line` takes the header's tenant
+as its 19th column instead of letting the column default write `'default'`, so the two tenant
+columns cannot disagree. Each new door's doc comment names the lane that may use it and the
+failure the other door produces, because "which door" is not discoverable from a name.
+
+**Commits:** `a3b7f7c5f` `fix(api): bind the resolved tenant on the REST sale path` (6 files, +294/−5:
+`crates/kasirmu-api/src/routes/sales.rs`, `crates/kasirmu-api/src/routes/sales_tenant_tests.rs` (new),
+`crates/kasirmu-core/src/db/sales.rs`, `crates/kasirmu-core/src/db/sales_crud.rs`,
+`crates/kasirmu-core/src/db/sales_crud_tests.rs`, `crates/kasirmu-core/src/db/sales_tests.rs`).
+Register entry SALES-TENANT-01 in this commit.
+
+**Test counts:** `cargo test -p kasirmu-core` → 3751 passed / 0 failed (lib, 115.43 s) plus 556 and 3
+in the other targets; `cargo test -p kasirmu-api` → 383 passed / 0 failed, 14 ignored. Six new pins,
+each **RED first** — the three core ones against a reverted `insert_sale_with_lines` that bound
+`"default"` again (3 failed / 68 passed, `sales_crud_tests.rs:366`, `:399`, `:426`), the three route
+ones against a reverted four-call-site set (3 failed / 21 passed) — then green, then red again under
+the same mutations after the fix landed, which is what makes them detectors and not coincidence.
+`bash scripts/wtree-guard.sh check` exit 0; `rustfmt --edition 2024 --check` clean on all six files.
+
+**Remaining risks / follow-ups:** the write pins fail before any green run because my own first bind
+put the tenant one placeholder too far — the pins caught it as
+`SqliteFailure(… "23 values for 22 columns")` and as a **500 `{"error":"internal error"}`** through the
+HTTP surface, so a fix on a shared path is not trustworthy until it has failed once. The route harness
+has its own two traps worth writing down: the basket body must be
+`{"lines":[{"sku":…,"qty":1,"unit_price":{"minor_units":…,"currency":"USD"}}]}`
+(`crates/kasirmu-api/src/routes/sales_idempotency_tests.rs:49-58`) or axum's Json extractor answers
+**422**, and the sale id is `json["id"]`, not the quoted body. Still open by design: `list_sales`,
+`find_sale_by_idempotency_key` and the `sales_checkout` group are other doors with the same
+`'default'` shape, so a caller that reaches one from an HTTP lane would repeat this defect — they are
+only reached offline today. Worth writing down because it is the proof of the asymmetry rather than
+an apology for it: `crates/kasirmu-api/src/routes/sales.rs:408` and `:437` show the **PG arms of the
+same two reads already carried `tenant_id`** (`crate::pg::get_sale(pool, tenant_id, &id)`,
+`crate::pg::update_sale_status(pool, tenant_id, &id, body.status)`) before this round — the SQLite
+arms resolved the tenant and dropped it. The defect was never "nobody thought about tenants"; it was
+one engine carrying the isolation and its twin not. That also bounds what is left: the SQLite and PG
+arms of all three doors now agree, so the remaining same-shape doors are the offline-only ones named
+above, not a second HTTP lane. Concurrent lanes: a KDS recall landmark and a bridge diagnostics commit landed on this
+branch while this round ran, so the pins were re-run against both.
