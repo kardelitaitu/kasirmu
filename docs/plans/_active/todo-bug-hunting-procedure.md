@@ -483,7 +483,7 @@ or network volume, and the guard is one mutex every other command waits on. The 
 re-introduced the removed shape into the shell whose recovery window is unbounded.
 
 **Red.** `create_backup_to_scopes_the_global_guard_to_the_snapshot_alone`
-(`crates/kasirmu-bridge/src/data_tests.rs:2084`) — a brace-depth, whitespace-stripped source scan
+(`crates/kasirmu-bridge/src/data_tests.rs:2194`) — a brace-depth, whitespace-stripped source scan
 with FLOOR assertions on the guard acquisition and `store.backup(`, asserting the snapshot's guard
 scope contains no `get_disk_space(`, `std::fs::metadata(`, `std::fs::remove_file(` or
 `std::fs::rename(`. Red, verbatim: *"BR-C4: get_disk_space( runs inside the global connection
