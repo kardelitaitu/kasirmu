@@ -3307,6 +3307,11 @@ scopes the guard to the snapshot alone; the `std::fs::metadata` size stat runs l
 test). The scan-filter run `create_backup_to_scopes` → 1 passed / 0 failed.
 `rustfmt --edition 2024 --check` clean on both paths.
 
+**The crate-wide answer to the remaining risk.** A one-off sweep of every function under
+`crates/kasirmu-bridge/src` that takes `ctx.lock_global()` — brace-depth body extraction, the same
+way the pin extracts `create_backup_to`'s — finds ZERO whose guard scope contains a filesystem
+probe, so the shape is gone from the crate and not merely from the one command this commit fixed.
+
 **Scan-hygiene lessons, kept for the next source-scan pin.** (1) Bounding a body by "the next line
 that is exactly `}`" stops at the first inner `if let` brace and scans half a body while looking like
 a whole one — brace-depth tracking fixes it. (2) A depth check that does not track whether a body has
