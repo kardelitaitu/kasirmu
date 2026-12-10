@@ -1815,3 +1815,87 @@ to the test it names` (1 file, +1/-1).
 round to look for further red at HEAD. `scripts/wtree-guard.sh check` now exits 1 when NOTHING is claimed (`bash scripts/wtree-guard.sh check`
 reports `wtree-guard: nothing claimed (run 'own <file...>' first)` and exit 1) — an empty population is not a clean verdict, so the loop is
 `own <file>` → edit → `verify` → `check` immediately before the commit, then `release`.
+
+## 2026-12-11 — Round 34: a ciphertext-shape gate that read a typed password as corruption (area 9, crypto)
+
+**Problem.** `kasirmu_crypto::looks_like_ciphertext` answered "this is our
+ciphertext" for *any* value that decodes as base64 to at least 28 bytes, because
+it decoded through `base64_decode` (`crates/kasirmu-crypto/src/lib.rs:994`), which
+tries **four** engines — `URL_SAFE_NO_PAD`, `URL_SAFE`, `STANDARD_NO_PAD` and
+`STANDARD` — so the standard `+/=` alphabet was accepted too. `base64_encode`
+(`crates/kasirmu-crypto/src/lib.rs:989`) emits only `URL_SAFE_NO_PAD`, so the gate
+was answering "our format" for values this crate could never have written.
+
+**The injury was availability, not confidentiality.** Nine of ten at-rest
+families gate their legacy passthrough on that predicate
+(`AtRestFamily::accepts_legacy_plaintext`, `crates/kasirmu-crypto/src/lib.rs:865`,
+`_ => !looks_like_ciphertext(value)`), and four readers gate on it directly
+(`crates/kasirmu-crypto/src/lib.rs:552,605,757,779`). A pre-sealing SMTP password
+written in the standard alphabet — an API token, a generated secret — therefore
+read as ciphertext, failed every candidate key, and came back `Err` instead of
+the password the operator typed. `rewrap`
+(`crates/kasirmu-crypto/src/lib.rs:902`) took the same answer and returned
+`Ok(None)`, which the rotation reports as `Unreadable`, so the plaintext
+credential stayed cleartext in `settings.value` for the life of the install.
+
+A second, independent copy of the same predicate carried the identical defect on
+the live read path: `platform/core/src/settings/typed.rs:802`
+`has_ciphertext_shape`, the gate shared by the five portable families' typed
+getters (`decrypt_or_fail_closed`, `:822`). It refused with
+`stored setting \`sync_api_key\` has ciphertext shape but could not be decrypted
+under any known key derivation — it is corrupt or was written by another
+install`, which is a lie about a value the operator typed.
+
+**Red before green, in both crates, with the detector proved by mutation.**
+`crates/kasirmu-crypto/src/lib_tests.rs` gains
+`smtp_legacy_plaintext_in_standard_base64_is_recoverable` (a 40-character
+`+/`-carrying fixture: readable, and sealable by `rewrap` — the second half is
+what makes it a repair rather than a passthrough) and the counter-pin
+`tampered_ciphertext_of_ours_still_fails_closed` (a corrupted ciphertext of ours
+is still tampering, so the narrowing buys no silent-cleartext hole).
+`platform/core/src/settings/tests.rs` gains
+`legacy_plaintext_in_standard_base64_is_returned_not_refused`. Reverting either
+gate to its four-engine form reddens its pin: mutant exit 101, restored exit 0.
+Both counter-pins stay green through the repair, which is the whole safety
+argument — everything this repo writes is URL-safe no-pad, so no tamper
+detection was spent.
+
+**Solution, one narrowing at each of the two live sites.**
+`looks_like_ciphertext` now decodes with the ONE engine `base64_encode` uses
+(`URL_SAFE_NO_PAD`) instead of the union the decoder tolerates, and
+`has_ciphertext_shape` names the URL-safe alphabet with no padding instead of
+including `+/=`. Both doc comments state the reason, the injury and the cost.
+The length floor (38 characters ⇔ 28 bytes ⇔ 12 nonce + 16 tag) is unchanged at
+both sites.
+
+**The third copy of this predicate was deliberately NOT changed, and this is the
+part worth reading.** `crates/kasirmu-cli/src/commands/credential_settings.rs:195`
+`looks_like_ciphertext_shape` has the same mechanics and the same blind spot, but
+the census it feeds treats the case as a documented, disclosed trade rather than
+a defect: `crates/kasirmu-cli/src/commands/credential_deltas_tests.rs:866`
+`a_base64_shaped_plaintext_psk_reads_invalid_and_the_note_says_so` pins the
+misfire on a 44-character padded fixture, and `EXCLUDED_ROWS_NOTE`
+(`:442`) prints "INVALID (ciphertext-shaped, but it would not authenticate, so
+either tampering or a plaintext that merely looks like base64)" plus "A NON-ZERO
+excluded count is the normal case, not a clean bill of health". That instrument
+declines to guess on purpose, says so in its own output, and under-claims
+conservatively; the two readers above returned a *credential* the operator could
+not use. Same predicate, different consequence, so only two of three were
+defects. Narrowing the census too would have broken a pinned decision and moved
+it from disclosed under-claiming to an unsupported claim.
+
+**Two stale citations corrected in passing.** The census test's own
+reimplementation cites the predicate at `crates/kasirmu-crypto/src/lib.rs:311`
+(`crates/kasirmu-core/tests/integration/credential_storage_form.rs:131-134`),
+where it now lives at `:939`; and
+`crates/kasirmu-core/tests/integration/credential_storage_form.rs:53` claims
+`looks_like_ciphertext` is "The only shape predicate in the codebase" when three
+crates hold a copy. Both are recorded here rather than in a commit, because the
+round's diff is the two live gates and their pins.
+
+**Verification (exit codes from UNPIPED runs).** `cargo test -p kasirmu-crypto
+-p platform-core -p kasirmu-core -p kasirmu-cli` → `CARGO_TEST_EXIT=0`, with
+`3754 passed` in kasirmu-core, `556 passed / 1 ignored` in kasirmu-cli, `492` in
+platform-core, `170` in its settings module, `44` unit + 1 integration in
+kasirmu-crypto, and every `test result: ok. 0 failed`.
+`rustfmt --edition 2024 --check` over the four edited paths → exit 0.

@@ -236,6 +236,80 @@ fn looks_like_ciphertext_shape_gate() {
     let encrypted = encrypt_api_key("x", "machine").unwrap();
     assert!(looks_like_ciphertext(&encrypted));
 }
+
+/// **RED (round 34).** A legacy plaintext credential written in a base64
+/// dialect this crate never emits was unreadable AND unrecoverable.
+///
+/// `base64_encode` (`lib.rs:989`) is `URL_SAFE_NO_PAD`, so a stored value
+/// carrying `+`, `/` or `=` is provably NOT this crate's ciphertext. But
+/// `base64_decode` (`lib.rs:994`) accepts the STANDARD engines too, so
+/// [`looks_like_ciphertext`] answered "our format" for it — and every reader
+/// gated on that answer then refused the legacy passthrough its own doc
+/// (`lib.rs:578-581`) promises, returning `Err` for a password the operator
+/// typed. `rewrap` (`lib.rs:902`) took the same answer and returned
+/// `Ok(None)`, which the rotation reports as `Unreadable`, so the plaintext
+/// credential stayed cleartext in `settings.value` for the life of the install.
+///
+/// A tampered ciphertext of OURS keeps URL-safe characters, so narrowing the
+/// gate costs none of the tamper detection F-029 added.
+#[test]
+fn smtp_legacy_plaintext_in_standard_base64_is_recoverable() {
+    // A pre-sealing SMTP password in the STANDARD alphabet: 40 characters
+    // carrying `+` and `/`, decoding to 30 bytes — above the 12+16 floor, and a
+    // length that is a multiple of four so `STANDARD_NO_PAD` accepts it.
+    let legacy = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ab+/";
+    assert_eq!(legacy.len(), 40);
+    assert!(legacy.contains('+') && legacy.contains('/'));
+    // The dialect `base64_encode` actually emits: URL-safe, no padding.
+    assert!(
+        !legacy
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "fixture must carry a STANDARD-alphabet character, or it proves nothing"
+    );
+    assert!(
+        !legacy
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "fixture must carry a STANDARD-alphabet character, or it proves nothing"
+    );
+
+    // 1. The reader must hand back what the operator stored.
+    assert_eq!(decrypt_smtp_at_rest(legacy).unwrap(), legacy);
+
+    // 2. The rotation must be able to SEAL it, not abandon it as `Unreadable`.
+    let sealed = rewrap(AtRestFamily::SmtpAtRest, legacy)
+        .unwrap()
+        .expect("a provably-unwritten value must be recoverable, not Unreadable");
+    assert_ne!(sealed, legacy, "the sealed form must not be the plaintext");
+    assert_eq!(decrypt_smtp_at_rest(&sealed).unwrap(), legacy);
+}
+
+/// **RED (round 34), counter-pin.** The narrowing above must not buy the
+/// readability it promises by giving up the F-029 tamper detection: a
+/// ciphertext this crate actually wrote, corrupted, is still tampering.
+#[test]
+fn tampered_ciphertext_of_ours_still_fails_closed() {
+    let encrypted = encrypt_smtp_at_rest("real-secret").unwrap();
+    assert!(
+        encrypted
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "fixture precondition: everything this crate writes is URL-safe no-pad"
+    );
+    let mut bytes = encrypted.into_bytes();
+    bytes[5] = if bytes[5] == b'A' { b'B' } else { b'A' };
+    let corrupted = String::from_utf8(bytes).unwrap();
+    let err = decrypt_smtp_at_rest(&corrupted).expect_err("tampered ciphertext must fail closed");
+    assert!(err.to_string().contains("decryption failed"));
+
+    // And the rotation still must not silently seal a tampered value.
+    assert!(
+        rewrap(AtRestFamily::SmtpAtRest, &corrupted)
+            .unwrap()
+            .is_none()
+    );
+}
 // ── Derivation-selection report ──────────────────────────────────────
 
 // Truth table for the selection answer, exercised WITHOUT touching the process

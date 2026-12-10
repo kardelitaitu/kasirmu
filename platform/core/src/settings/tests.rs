@@ -1709,6 +1709,45 @@ fn legacy_plaintext_sync_api_key_reads_back_unchanged() {
     );
 }
 
+/// **RED (round 34, platform twin).** The same defect the crypto repair fixes
+/// at [`crates/kasirmu-crypto`], one crate up: `has_ciphertext_shape` accepts the
+/// STANDARD `+/=` alphabet, so a pre-encryption credential written in that
+/// dialect reads as ciphertext, fails every derivation, and
+/// [`decrypt_or_fail_closed`] refuses to return it — the error message
+/// `stored setting ... has ciphertext shape but could not be decrypted` names
+/// a setting whose secret the operator can no longer read.
+///
+/// `base64url_nopad` is the only dialect `kasirmu_crypto::base64_encode` emits,
+/// so a value carrying `+`, `/` or `=` is provably not this repo's ciphertext.
+#[test]
+fn legacy_plaintext_in_standard_base64_is_returned_not_refused() {
+    // 40 URL-safe-and-STANDARD characters: 38 of them alphanumeric, finishing
+    // with `+/` so only the STANDARD engines decode it, to 30 bytes — past the
+    // 12 nonce + 16 tag floor `has_ciphertext_shape` measures.
+    let legacy = "skAbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/";
+    assert_eq!(legacy.len(), 40);
+    assert!(legacy.contains('+') && legacy.contains('/'));
+    assert!(
+        !legacy
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "fixture must carry a STANDARD-alphabet character, or it proves nothing"
+    );
+
+    // The typed getter, not the raw `Settings::get`: the raw getter returns the
+    // stored bytes untouched, and only the typed one routes through
+    // [`decrypt_or_fail_closed`], which is where the refusal happens. The five
+    // portable families listed at typed.rs:8 share that one gate, so one family
+    // pins it for all of them.
+    let conn = fresh();
+    seed_bare_row(&conn, keys::SYNC_API_KEY, legacy);
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap(),
+        Some(legacy.into()),
+        "a stored value this repo never encrypted must read back byte for byte"
+    );
+}
+
 #[test]
 fn legacy_plaintext_sync_terminal_secret_reads_back_unchanged() {
     let conn = fresh();
