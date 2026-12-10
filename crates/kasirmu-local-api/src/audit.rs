@@ -411,14 +411,23 @@ impl StoreAuditSink {
         // trail is alive, not a licence to grow unboundedly when nobody can
         // ever drain it. An overflow is therefore a COUNTED loss, reported at
         // ERROR, not a silent one.
-        let overflowed = PENDING_AUDIT.lock().is_ok_and(|mut q| {
+        // Poison must not become a silent drop: the park queue is the only
+        // thing standing between a busy writer and a LOST audit event, so it
+        // is taken the way the module doc (and the connection mutex above)
+        // take a lock a panic cannot have left in a state worth refusing. A
+        // poisoned queue answers "not overflowed" on the swallowing path and
+        // the event is never parked and never counted - the one loss with no
+        // counter and no log line. Recovering instead keeps the documented
+        // outcome: parked, then published by the next runtime caller.
+        let overflowed = {
+            let mut q = unpoisoned_lock(&PENDING_AUDIT);
             if q.len() >= AUDIT_CHANNEL_CAPACITY {
                 true
             } else {
                 q.push_back(msg);
                 false
             }
-        });
+        };
         if overflowed {
             count_audit_failure(
                 &self.failures,
@@ -438,10 +447,7 @@ impl StoreAuditSink {
     ) {
         // Publish what an earlier runtime-less caller left behind
         // first, so the queue stays in observation order.
-        let parked: Vec<AuditMsg> = PENDING_AUDIT
-            .lock()
-            .map(|mut q| q.drain(..).collect())
-            .unwrap_or_default();
+        let parked: Vec<AuditMsg> = unpoisoned_lock(&PENDING_AUDIT).drain(..).collect();
 
         let write_failures = failures.clone();
         let write_reports = reports.clone();
@@ -470,7 +476,11 @@ impl StoreAuditSink {
         }
         // Anything parked while this task was running.
         loop {
-            let next = PENDING_AUDIT.lock().ok().and_then(|mut q| q.pop_front());
+            // Same hazard as the drain above: `.lock().ok()` turns a poison into
+            // "nothing parked", which strands every parked event for the life
+            // of the process. Recover the guard instead, so a panic cannot
+            // turn into a permanent outage of the trail.
+            let next = unpoisoned_lock(&PENDING_AUDIT).pop_front();
             let Some(next) = next else { return };
             if tx.is_closed() {
                 count_audit_failure(&write_failures, &write_reports, "audit writer is gone");
@@ -611,3 +621,7 @@ impl AuditTarget for AlwaysFails {
         Err("synthetic audit write failure".to_string())
     }
 }
+
+#[cfg(test)]
+#[path = "audit_tests.rs"]
+mod tests;
