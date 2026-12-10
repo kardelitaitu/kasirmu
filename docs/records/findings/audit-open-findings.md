@@ -3371,4 +3371,41 @@ split by another lane into `app_builder.rs` / `app_setup.rs` / `setup_cloud.rs` 
 `README-technical.md`, `docs/security/data-residency-and-retention.md`) is in flight and will need re-pointing once
 that lane commits. Not touched here: those files are that lane's, and the line coordinates will change again.
 
+**Correction 2026-12-10 (round 4, goal continuation): HAL-MOJIBAKE-01's follow-up (a) is CLOSED.** The row above
+recorded the gap as "the detector is per-crate, so `scripts/`, `ui/`, `docs/` and `website/` have no equivalent
+guard — a repo-wide `--self-test` script is the right shape but needs a `scripts/check.sh` + `dev-ci.yml` runner,
+which is a separate lane's change (the GI-5 local-only trap)". It is built, and the local runner and the CI
+backstop landed in the same change so the GI-5 trap is not repeated.
+
+- The checker is `scripts/check-mojibake.py` (standard library only; its fixtures are built from codepoints, so it
+  is 7-bit clean and cannot flag itself). Its rule is the one the two per-crate Rust detectors use, derived rather
+  than tabled: a run of 2 or more characters, each what CP1252 renders for a byte >= 0x80, whose CP1252 bytes
+  decode as VALID UTF-8. A single mangled character is deliberately NOT a finding (a lone a-circumflex is ordinary
+  Portuguese) — the same floor both crate detectors chose, and the reason a one-character mutation passes while a
+  two-character run fails.
+- Wiring: its own step pair in `scripts/check.sh` ("mojibake scan" and "mojibake scan self-test"), a
+  `scripts/gates.json` row with id `mojibake-scan` (status `required`, `ci.steps` "Mojibake scan" /
+  "Mojibake scan self-test", `self_test` recorded), and the same two steps in `dev-ci.yml`'s `static-gates` job
+  beside the docs-budget pair. `verify-ci-docs-drift.py` exits 0 (0 drift items), `verify-selftests-wired.py`
+  exits 0 with the `--self-test` caller found, and `census-checker-contracts.py` counts it fully contracted
+  (self_test + ladder + root param + wired).
+- MEASURED 2026-12-10 over `git ls-files --cached --others --exclude-standard`: 5,476 text files scanned, 180
+  binary skipped (NUL in the first 8 KB), exactly one deliberate non-UTF-8 file (`ui/logo-kasirmu-illustrator.ai`,
+  an OPAQUE entry carrying its reason — and a STALE-OPAQUE finding the day that file decodes as UTF-8),
+  **0 findings**.
+- PROVEN by the in-file `--self-test`: 9 predicate cases plus a fixture ladder driven through `main()`. A mangled
+  run exits 1 naming the decoded characters; a suppression comment whose text carries the marker and a reason
+  clears that line only; `--strict` counts suppressions as findings; a marker on a line with nothing to suppress
+  is itself STALE-MARKER; and an empty or under-floor corpus REFUSES with exit 2 instead of printing a clean scan —
+  the empty-corpus green this register files as GI-5's sibling class. The marker counts only after a comment
+  introducer (`#`, `//`, `/*`, `<!--`, `*`); without that rule the script flagged its own documentation, which is
+  how the rule was found.
+- Limits, recorded rather than implied: the gate reads the WORKING TREE (like every checker here that is not
+  `--staged-only`), so it grades the tree at run time and not the staged snapshot; and the 1,000-file floor makes
+  a truncated corpus a REFUSAL rather than a green scan.
+- Follow-up (b) closes with it: the docs surface that neither crate detector could see now has one, so the next
+  mangled glyph in a `.md`, `.rs` comment, `.ts`, `.sql` or `.ftl` file fails a gate instead of being reviewed
+  as text. Follow-up (c) stands unchanged — the tool that wrote the corruption through a non-UTF-8 pipe was never
+  identified, so nothing prevents the next file arriving the same way, only its detection one commit later.
+
 > last audited 09-12-26 by docs-auditor
