@@ -1248,6 +1248,41 @@ in the grep `grep -rn 'AS OF' ui/src`: the lane that lands the extraction re-poi
 four, to the homes measured 2026-12-11.
 
 
+### Round 25 (executed 2026-12-11) — gate health: a source-comment citation census, and six
+past-EOF citations repaired
+
+- Charter: the UI-CITEDRIFT-01 class (a comment citation at a blank or past-EOF line) had no
+  source-side gate — `ui/src/__tests__/featureCommentPaths.test.ts` covers `ui/` only — so the
+  class's size was unknown. A census came first: `git ls-files` source files, comment lines
+  only, the `path.ext:N[-M]` shape, a resolver that tries the repo root, the citing file's parent
+  and grandparent, then a UNIQUE path-suffix match, and grades the cited line.
+  Measured: **3710 files, 24 EOF citations, 83 punctuation-only citations, 350 unresolvable by
+  design** (log /tmp/k-r25-stale.log). Two discarded resolver shapes are recorded because they
+  read 13/25 and 164: the suffix rule is load-bearing.
+  Six real-drift citations repaired, each verified against the line that actually holds the named
+  fact: `apps/mobile-tauri/src/commands/features.rs:61` → the desktop fn at
+  `apps/desktop-tauri/src/commands/features.rs:95`; `apps/desktop-tauri/tests/gate_audit.rs:118` →
+  `crates/kasirmu-bridge/src/data/restore.rs:191` (the SETTINGS_EDIT line; `data.rs:1044` only
+  re-exports it); `scripts/generate-pg-migration.py:471` →
+  `crates/kasirmu-api/src/pg/memos.rs:238` (the memo_recipients INSERT; `pg.rs` is a module file
+  now); `scripts/verify-ipc-parity.py:4285` → `crates/kasirmu-bridge/src/pos/cart.rs:426` (the
+  SALES_PROCESS gate; the fn is at `:420`, `pos.rs:150` only re-exports it);
+  `apps/desktop-tauri/src/commands/topology/topology_command_tests.rs:2755` →
+  `crates/kasirmu-bridge/src/topology/commands.rs:586` (its `:573` anchor still holds); and
+  `ui/src/api/file-bridge.ts:27` reworded, because `tauri-plugin-fs` is not vendored here and its
+  `src/commands.rs` path shape resolved to an unrelated 82-line file.
+- The 18 EOF rows left are dirty-tree artifacts of two other lanes (10 into
+  `apps/{desktop,mobile}-tauri/src/lib.rs`, 6 into `KdsScreen.tsx`, 2 from the dirty
+  `apps/mobile-tauri/src/commands/refunds.rs`). None is repairable now, and a working-tree gate
+  would echo them forever — the round-26 `AS OF` stamp is the escape hatch.
+- Follow-up (named, NOT done): a gate-ready census must grade the whole RANGE rather than the
+  first line, and read HEAD rather than the working tree. Committing today's probe would put a
+  new red gate on a healthy tree, which is the C25 trap again.
+- Verification: `python3.12 scripts/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72 extra
+  guards); `cargo check -p kasirmu-app --tests` exit 0; `cargo check -p kasirmu-mobile --lib`
+  exit 0. Commit `a130e79d9` docs(citations) — 6 files, +6/-6 — through the
+  wtree-guard own → verify → check → commit → release loop.
+
 ## 11. Acceptance — what earns `done-`
 
 

@@ -2046,3 +2046,72 @@ lesson is already durable: an edit loop that builds its `new_string` by concaten
 silently drop text —
 verify each edit by its before/after echo.
 
+
+## 2026-12-11 — Six comment citations that pointed past the end of their target
+
+**Problem.** The UI-CITEDRIFT-01 class — a source comment citing `path/file.rs:NNN` where line
+NNN is past EOF, or holds only punctuation — had no source-side gate.
+`ui/src/__tests__/featureCommentPaths.test.ts` grades `ui/` only; nothing read the other 3710
+source files. The class's size was unknown, so a census came before any claim about it.
+
+**Method (the census).** The probe walks `git ls-files` source files
+(`.rs/.ts/.tsx/.go/.py/.mjs/.js/.sql/.kt/.sh`, skipping node_modules/target/dist/gen), keeps
+comment lines only (py/sh: a leading `#`; the rest: `//` before any `/*`), matches
+CITE = `([A-Za-z0-9_./-]+\.(?:rs|ts|tsx|go|py|mjs|js|sql|kt|java|swift)):(\d+)(?:-(\d+))?`,
+resolves each target (repo root, then the citing file's parent and grandparent, then a UNIQUE
+path-suffix match — anything ambiguous or foreign is unresolvable and NOT graded), and grades
+the cited line. Two earlier resolver shapes gave wrong numbers and were discarded: without the
+suffix rule the run read 13 EOF / 25 PUNCT; with basename-only matching it read 164 EOF
+(`kasirmu-bridge/src/products.rs:668` resolving to `apps/mobile-tauri/src/commands/products.rs`).
+The trustworthy reading: **3710 files, 24 EOF citations, 83 punctuation-only citations, 350
+unresolvable by design**.
+
+**The six repairs, each verified against the line that actually holds the named fact** (all six
+target files clean at HEAD):
+
+- `apps/mobile-tauri/src/commands/features.rs:61` cited the desktop twin's `features.rs:107`
+  for `list_all_features_scoped`; the fn is at `:95` (the file is 103 lines).
+- `apps/desktop-tauri/tests/gate_audit.rs:118` cited `kasirmu-bridge/src/data.rs:1159` for the
+  bridge's SETTINGS_EDIT gate on `restore_prepare`. `data.rs` (1057 lines) only re-exports it
+  (`pub use restore::{list_restore_candidates, restore_prepare, restore_status};` at `:1044`);
+  the body lives in `crates/kasirmu-bridge/src/data/restore.rs` — fn at `:184`, and the
+  `ctx.require_session_permission(&session, permissions::SETTINGS_EDIT)` the comment asserts
+  is at `:191` (its own note at `restore.rs:123` says restore_prepare is where SETTINGS_EDIT is
+  enforced).
+- `scripts/generate-pg-migration.py:471` cited `crates/kasirmu-api/src/pg.rs:2621` for the
+  memo_recipients INSERT; `pg.rs` is a 157-line module file now and the INSERT is at
+  `crates/kasirmu-api/src/pg/memos.rs:238`.
+- `scripts/verify-ipc-parity.py:4285` cited `crates/kasirmu-bridge/src/pos.rs:505` for
+  `set_line_course_scoped` gated on SALES_PROCESS; the fn is at
+  `crates/kasirmu-bridge/src/pos/cart.rs:420` and the `require_session_permission` line at `:426`
+  (`pos.rs:150` only re-exports it).
+- `apps/desktop-tauri/src/commands/topology/topology_command_tests.rs:2755` cited
+  `commands.rs:584-587`, which resolves to an unrelated 263-line sibling; the real target is
+  already named on the previous line — `crates/kasirmu-bridge/src/topology/commands.rs` (976
+  lines) — whose idempotency note is at `:586`, and whose `:573` anchor still holds the
+  different-Apply message.
+- `ui/src/api/file-bridge.ts:27` cited `tauri-plugin-fs src/commands.rs:1448-1477`, which
+  resolved to an unrelated 82-line in-repo file; the plugin is not vendored in this tree, so the
+  line was reworded to name the dependency and drop the repo-path shape.
+
+**Why it survived.** No gate reads source comments outside `ui/`, and a citation only fails when
+someone opens the target. Two of the six pointed at files legitimately split into modules
+(`data/restore.rs`, `pg/memos.rs`): a refactor moves the code and leaves the words that cite it.
+
+**Test counts.** `python3.12 scripts/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72
+extra guards, 199 assertions; real tree 592 registered + 157 aliasable); `cargo check -p
+kasirmu-app --tests` exit 0; `cargo check -p kasirmu-mobile --lib` exit 0. Commit `a130e79d9`
+docs(citations) re-anchor six source-comment citations that pointed past their targets: 6 files,
++6/-6; the wtree-guard own/verify/check loop reported clean on all six; pre-commit green
+(bundle parity informational — the ui path is outside its feature roots; the pg schema matches
+the generator, 129 tables / 169 indexes).
+
+**Remaining risks.** (1) The 18 EOF rows left are all dirty-tree artifacts of two other lanes:
+10 into `apps/{desktop,mobile}-tauri/src/lib.rs` (148/179 lines on disk vs 1974/1558 at HEAD),
+6 into `KdsScreen.tsx` (717 vs its HEAD size) and 2 from the dirty
+`apps/mobile-tauri/src/commands/refunds.rs`. None is repairable now, and a working-tree gate
+would report them forever — the round-26 `AS OF` stamp is the escape hatch for the lanes that
+own those files. (2) The 83 PUNCT rows grade only the FIRST line of each range, so that number
+overstates drift: `sales_lifecycle.rs:896-904` is correct even when `:896` is a closing brace.
+(3) The census is a `/tmp` probe, deliberately uncommitted: a checker enters the roster only with
+a `--self-test` and a runner (TOOLING-SELFTESTGAP-01), and today it would start red.
