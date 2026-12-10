@@ -3711,4 +3711,38 @@ contracted".
 **Not touched:** the checker's scope and its CI wiring are unchanged, and the docs-budget red that
 JOURNAL-01 records above is unaffected.
 
+## 2026-12-10 (later) — JOURNAL-01 addendum: deferred, gate green in `cd4e7e988`
+
+**DECISION — the split is DEFERRED, and this is the record of it.** The docs-budget gate was red at
+HEAD on part 8 (2,066 lines), which aborted `scripts/check.sh` at its 06 step and with it the
+whole acceptance line. `cd4e7e988` adds the file to the checker's dated allowlist with the reason
+and the measured repair, and the gate now exits 0 ("check-docs-budget: OK"; its self-test "all
+cases passed", ladder 5 rungs).
+
+Why deferral rather than the split this entry measured, in order of weight:
+
+- **The move would land the overage on the live file.** The tail that must move (part 8's lines
+  1375-2066) is older than part 9's own entries, so the only correct destination is part 9 — the
+  file every lane is appending to (09:26, 09:57, 09:58, 10:31 today). Splitting now would raise
+  part 9 from about 500 lines to about 1,194 and bring the cap closer to the surface that keeps
+  growing, whereas the deferral lets part 9 fill and a fresh part open by the index's own
+  mechanism. The split is a shuffle of the overage onto the busier file.
+- **A two-file move cannot be made safe against a writer that read before it wrote.** Both parts
+  are clean in git but they are the journal's live surface, and the procedure that pointed lanes
+  at part 8 was corrected only at `e5d34d5ce` (11:00 today), so an agent whose context predates
+  that still appends to either file.
+- **The plan already owns this instrument.** `docs/plans/_active/plan-docs-system-and-budget.md`
+  §5 defers "a file touched by another session within its active window ... with the reason
+  recorded here"; the allowlist entry is that record, and it names the exact bytes to move and the
+  condition to revisit (part 9 quiet).
+
+**The index's stale sizes were refreshed with it** (`fbd681f1a`): part 8's row said 1,521 lines /
+121 KB and part 9's said 17 / 3.4 KB; they now read 2,066 / 162 KB and 502 / 71 KB, measured with
+`wc -l` and `stat` at 11:09. No document cites those figures (the `JOURNAL.md:<line>` cites
+elsewhere all refer to the pre-split journal, not to the index table).
+
+**State now:** the docs-budget gate is green and steps 06-07 of the chain pass. The oversize
+itself is not repaired and is not pretended to be — part 8 stands at 2,066 lines under a dated
+deferral, and the entry above carries the shape of the fix for whoever takes it.
+
 > last audited 09-12-26 by docs-auditor
