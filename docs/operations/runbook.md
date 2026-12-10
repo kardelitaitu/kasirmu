@@ -1560,10 +1560,20 @@ generations with their verdicts (`:124-175`); `restore_status` reports what is p
 > which was true when written and false from the commit that registered them. A census of
 > registrations is one grep:
 > ```bash
-> grep -n 'list_restore_candidates\|restore_prepare\|restore_status' apps/desktop-tauri/src/app_builder.rs apps/mobile-tauri/src/app_builder.rs
+> grep -rn 'commands::data::\(list_restore_candidates\|restore_status\|restore_prepare\),' apps/*/src --include='*.rs'
 > ```
-> **Expected today: three hits, all in `apps/desktop-tauri/src/app_builder.rs` (`:85`, `:86`, `:87`)
-> and none in `apps/mobile-tauri/src/app_builder.rs`.** If that changes, this section is stale again.
+> **Expected today: three hits, all in the desktop shell, and none at all in the tablet's.** The
+> pattern is registration-only on purpose — it matches the `generate_handler!` entries and skips
+> the bridge, the command bodies and their doc mentions — so it needs no file coordinate and cannot
+> be invalidated by a module split. It reads the same before and after one: run against the split
+> tree it answers three consecutive lines in the desktop shell's `app_builder.rs`; against the
+> pre-split tree, three consecutive lines in that shell's `lib.rs`. If the COUNT or the shell
+> changes, this section is stale again.
+>
+> This note used to spell out two file paths for the same grep. That is why it went stale on
+> 2026-12-10: one of the two named a file the shell split had introduced but never committed, so
+> the recipe reported zero hits for a tree that was shipping. A recipe that names no file cannot
+> lag a file.
 >
 > **It changed once, and the block above caught it — 2026-10-07.** The count and the file were
 > still right (three hits, all desktop, none mobile); the LINE numbers had moved `:971-973` →
@@ -1641,12 +1651,12 @@ in `crates/kasirmu-core/src/db/staff.rs:480-490`, e.g. `"user is inactive"`,
 earlier and separately, as `AppError::InvalidSession`
 (`apps/desktop-tauri/src/commands/data_tests.rs:135-151`). <!-- dead-ref: ok: verified 2026-10-19; :135-151 is the permission-refusal test block -->
 
-**The TABLET registers NONE of the three.** `apps/mobile-tauri/src/app_builder.rs:141-153` registers
-`export_data`, `import_preview`, `import_data`, `create_backup_to` and
-`export_data_without_session` from `commands::data` — and nothing else. A tablet operator
+**The TABLET registers NONE of the three.** The tablet's `generate_handler!` lists exactly five
+`commands::data` registrations — `export_data`, `import_preview`, `import_data`,
+`create_backup_to` and `export_data_without_session` — and no restore command. A tablet operator
 therefore still has **only the CLI path** (§11.8). This is the position this section previously
 stated for both shells; it is now true for exactly one of them. Re-derive it with the same grep
-above.
+above: the tablet side must return no line at all.
 
 **Re-check every claim in this table in one command:**
 ```bash
@@ -1841,11 +1851,12 @@ the swap directly, which is why the app must be closed.
 > previously read that the in-app request trigger "has no registered IPC command today" — true
 > when written, false from the commit that registered them. What is true now: the three
 > commands `list_restore_candidates`, `restore_status` and `restore_prepare` are registered
-> on the **desktop** shell (`apps/desktop-tauri/src/app_builder.rs:85-87`) and gated in
+> on the **desktop** shell and gated in
 > `apps/desktop-tauri/src/commands/data.rs` — `SETTINGS_EDIT` for `restore_prepare` (`:228`),
 > `SETTINGS_READ` for the two reads (`:177`, `:196`); the **tablet registers none of the
-> three** (`apps/mobile-tauri/src/app_builder.rs:141-153` contains the data commands but no restore command). Re-derive the whole census with <!-- dead-ref: ok: verified 2026-10-19; :1101-1103 ARE commands::data::{export_data,import_preview,import_data}, the three the note counts -->
-> `grep -n 'list_restore_candidates\|restore_prepare\|restore_status' apps/desktop-tauri/src/app_builder.rs apps/mobile-tauri/src/app_builder.rs`
+> three** (its five `commands::data` registrations are the export/import/backup set, with no
+> restore command). Re-derive the whole census with <!-- dead-ref: ok: verified 2026-10-19; the tablet's data registrations ARE commands::data::{export_data,import_preview,import_data,…}, the five the note counts -->
+> `grep -rn 'commands::data::\(list_restore_candidates\|restore_status\|restore_prepare\),' apps/*/src --include='*.rs'`
 > (expect three hits, all desktop) or `python3 scripts/verify-ipc-parity.py`. This is the
 > second correction to this section in one day, so it is stated with its command rather than
 > as a fact to be trusted.
@@ -1855,15 +1866,16 @@ the swap directly, which is why the app must be closed.
 > OS API.
 >
 > **The 2026-10-11 citation repair note is retained as history.** The registrations move when
-> commands are added, which is exactly what happened. The current references were re-derived
-> after the 2026-12-10 shell split. At HEAD, the desktop shell registers all three
-> (`list_restore_candidates` at `apps/desktop-tauri/src/app_builder.rs:85-87`) and the tablet
-> registers none (the `commands::data` registrations are listed at
-> `apps/mobile-tauri/src/app_builder.rs:141-153`, with no restore command). The three per-permission line numbers in
-> `apps/desktop-tauri/src/commands/data.rs` (`:177`, `:196`, `:228`) remain exact. The old
-> coordinates `apps/desktop-tauri/src/lib.rs:971-973` and
+> commands are added, which is exactly what happened. The current census is the grep above, which
+> names no file: the desktop shell registers all three and the tablet registers none, and that
+> answer is the same on either side of the 2026-12-10 shell split. The three per-permission line
+> numbers in `apps/desktop-tauri/src/commands/data.rs` (`:177`, `:196`, `:228`) remain exact —
+> that file did not split. The old coordinates `apps/desktop-tauri/src/lib.rs:971-973` and
 > `apps/mobile-tauri/src/lib.rs:644-656` are historical examples from the 2026-10-11 repair;
-> they landed respectively in the LAN PSK comment and sync-wakeup loop before the split.
+> they landed respectively in the LAN PSK comment and sync-wakeup loop before the split. An
+> earlier revision of this note cited `app_builder.rs:85-87` and `:141-153` as though they existed
+> in the tracked tree; they are coordinates of an uncommitted split and were removed on
+> 2026-12-10 for that reason.
 
 ### 12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired
 

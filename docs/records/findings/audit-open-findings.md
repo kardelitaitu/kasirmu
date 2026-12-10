@@ -4516,4 +4516,48 @@ trustworthy table. The same ten-checker slice that pre-fix had 6 SURVIVED is now
 genuinely notices nothing — that weakness was real before this round and is what the 48 false rows
 were covering. Improving those three self-tests is not part of this round's fix and stays open.
 
+## 2026-12-10 — DEAD-REFS-01: the runbook cited a file the split lane never committed, so seven references resolved to nothing
+
+**CLOSED 2026-12-10.** `check-dead-refs.py` was **RED at a pristine HEAD** — not on a dirty tree,
+which is what made this one worth separating from CITE-LINES-01. Seven unresolved references, all
+in `docs/operations/runbook.md`, all naming `apps/{desktop,mobile}-tauri/src/app_builder.rs`:
+L1563 (×1, a `grep` argument list), L1565, L1644, L1844, L1860, L1862. One historical claim was
+correctly excused (`docs/records/superseded/MODULAR_APP_PLAN.md` L6, `cargo build -p oz-cloud-server`).
+
+**Root cause: a documentation commit described a tree that only exists in the working directory.**
+`a72eed886` ("docs(runbook): refresh citations after shell split") repointed the runbook's
+restore-command citations at `app_builder.rs`, which is correct for the split tree and wrong for
+the repository — `git ls-files apps/desktop-tauri/src/app_builder.rs apps/mobile-tauri/src/
+app_builder.rs` returns nothing, at HEAD and at the commit that wrote the references. This is the
+same failure as SPLIT-LIBRS-02 arriving from the opposite direction: there a doc pointed at a
+range the split deleted, here it points at a file the split added but never committed. Both are
+one mistake — treating the working tree as the repository.
+
+| Runbook site | Was | Now |
+|---|---|---|
+| L1563 | `grep -n … apps/desktop-tauri/src/app_builder.rs apps/mobile-tauri/src/app_builder.rs` | `grep -rn 'commands::data::\(…\),' apps/*/src --include='*.rs'` |
+| L1565 | "three hits, all in `app_builder.rs` (`:85-87`)" | "three hits, all desktop", no file named |
+| L1644 | tablet's data registrations "at `app_builder.rs:141-153`" | the five registrations named, no coordinate |
+| L1844-L1862 | `app_builder.rs:85-87` and `:141-153` | the census recipe, plus a note recording that this text was removed |
+
+**Why the fix names no file rather than the right one.** Repointing at `lib.rs` would be true today
+and wrong the moment the split lands, and the section already carries a "re-derive, do not trust it"
+instruction that would then be wrong again — the doc would have to be edited twice for one move.
+The replacement grep is **registration-only** (leading `commands::data::`, trailing comma), which
+makes it coordinate-free and split-agnostic: measured on both trees it returns exactly the three
+desktop registrations and nothing on the tablet — `lib.rs:1465-1467` at HEAD,
+`app_builder.rs:85-87` in the split tree. A looser `grep -rn 'list_restore_candidates\|…' apps/*/
+src` is noisy (it also hits `recovery.rs:3` and `commands/data.rs:137-170`), so the anchored pattern
+is the one to keep.
+
+**Verified** on a detached worktree at HEAD with the edited file copied in:
+`check-dead-refs.py` exit 0, "every path reference resolves", 13 live docs, 0 stale package names,
+1 kept under a supersession stamp — and `check-cite-lines.py` still 512 OK / 0 DRIFTED / 0
+SYMBOL-GONE, so the new prose added no citation the other gate can reject.
+
+**A trap worth recording.** `check-dead-refs.py` scans EVERY path-shaped token in prose, not only
+backticked citations. The first version of this fix explained the bug by quoting the two dead paths
+inline, and the gate re-flagged both: a corrected document cannot mention what it corrected. The
+explanation now says "one of the two named a file … never committed" and names neither.
+
 > last audited 09-12-26 by docs-auditor
