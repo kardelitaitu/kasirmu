@@ -3680,6 +3680,38 @@ cargo test -p kasirmu-mobile --lib -- only_a_missing_row
 
 **Follow-up:** the sibling `list_sync_conflicts_scoped` still decodes the body without looking at the status, so a `403 plan_required` there surfaces as "conflict list decode failed" rather than "your plan does not include this" — same class, different sentence, and the screen shows no rows either way. Filed here rather than fixed because the list's copy is a product decision (it is the one place a Free tenant could be told to upgrade). The same status-collapsing shape was not audited in the other cloud-backed commands.
 
+## TENANT-UNIQUE-01 — The hub's barcode and staff-identity uniqueness rules are cross-tenant (`OPEN 2026-12-10`, filed 2026-12-10 round 28)
+
+**Was:** the cloud hub keeps every tenant in ONE Postgres table, scoped by `tenant_id` and protected by RLS (`scripts/rls-cutover.sql:82-85` lists `products` and `users`). Four of its unique indexes carry no tenant column, so they are cross-tenant rules wearing a per-tenant name:
+
+```sql
+crates/kasirmu-core/migrations/20260813_init.pg.sql:2204  CREATE UNIQUE INDEX idx_users_email ON users(email);
+crates/kasirmu-core/migrations/20260813_init.pg.sql:2206  CREATE UNIQUE INDEX idx_users_national_id ON users(national_id);
+crates/kasirmu-core/migrations/20260813_init.pg.sql:2208  CREATE UNIQUE INDEX idx_users_national_id_hash ON users(national_id_hash);
+crates/kasirmu-core/migrations/20260813_init.pg.sql:2573  CREATE UNIQUE INDEX uq_products_barcode ON products(barcode);
+```
+
+On SQLite these are correct: a store database holds exactly one tenant, so a bare-column unique IS the tenant rule. The PG schema is generated from the SQLite one, so the same line means something different on the hub — the exact drift class `20260831_per_tenant_unique_rebuild.sql` was written to repair for `products.sku` and `users.username`, and this is the residue it left behind.
+
+**Reachable:** both tables have hub writers.
+
+* `crates/kasirmu-api/src/pg/products.rs:615` `create_product` — two tenants that stock the same EAN-13 (an ordinary thing: the same supplier product sold by two shops) collide, and the second one gets a 409 that names no field it can fix.
+* `crates/kasirmu-api/src/pg/users.rs:20` `create_user` — one person employed by two tenants, or one owner with two businesses sharing a contact email, cannot be added to the second.
+
+A `409` where a `201` was due is also an existence oracle: it tells one tenant that another tenant holds that exact barcode, email, or national id, which is information RLS is there to withhold.
+
+**Why this is filed and not fixed:** closing it is a schema migration (drop each index, recreate as `(tenant_id, col)`), and `AGENTS.md` §E6 makes migrations an ask-first decision on this shared checkout. The ruling also has to cover the rest of the family rather than these four lines: `idx_locations_primary ON locations(is_primary) WHERE is_primary = 1` is the same shape and would allow exactly ONE primary location across all tenants, but no hub writer inserts `locations` today, so it is latent rather than live; `idx_stock_thresholds_global`, `idx_suppliers_code`, `idx_purchase_orders_po_number`, `uq_product_variants_barcode` and `idx_payments_idempotency_key` are the same question with different reachability. A per-tenant rebuild is mechanical (the 20260831 migration is the template, and `python3 scripts/generate-pg-migration.py` re-derives the PG half), but which of them are deliberately global is an owner decision, not a code reading.
+
+**Test gap:** the PG product/user tests always create a fresh tenant, so no test has ever put two tenants on the same barcode or email. `crates/kasirmu-api/src/pg_tests.rs` seeds one tenant per test and `crates/kasirmu-core/src/migrations_tests.rs:1841` only asserts the index EXISTS, never what it is scoped to — which is how a cross-tenant rule passed a per-tenant test suite.
+
+**Re-derive, verbatim:**
+
+```bash
+grep -n "CREATE UNIQUE INDEX" crates/kasirmu-core/migrations/20260813_init.pg.sql | grep -v tenant_id
+grep -n "pub async fn create_product" crates/kasirmu-api/src/pg/products.rs
+grep -n "pub async fn create_user" crates/kasirmu-api/src/pg/users.rs
+```
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

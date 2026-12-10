@@ -1238,3 +1238,15 @@ belongs to another lane's uncommitted Rust edits.
 **Test counts:** `cargo test -p kasirmu-app --lib -- commands::sync` 3 passed, 0 failed; `cargo test -p kasirmu-mobile --lib -- commands::sync` 28 passed, 0 failed; `cargo check -p kasirmu-app -p kasirmu-mobile` clean; `rustfmt --check --edition 2024` clean. RED measured by restoring the old mapping: `a refused resolution must not look like an already-resolved one: false` at `sync_test_pins.rs:100`.
 
 **Remaining risks / follow-ups:** `list_sync_conflicts_scoped` still ignores the status and lets a `403` fail at JSON decode, so a Free tenant reads "conflict list decode failed" instead of a plan message — recorded as this entry's follow-up, not fixed because the copy is a product decision. The other cloud-backed commands were not swept for the same collapse.
+
+## 2026-12-10 — The hub's uniqueness rules were per-tenant in name only
+
+**Problem:** the Postgres hub holds every tenant in one `products` table and one `users` table, and four of their unique indexes name no tenant column: `uq_products_barcode`, `idx_users_email`, `idx_users_national_id`, `idx_users_national_id_hash`. On SQLite that is right — one store database, one tenant — but the PG schema is generated from the SQLite one, so the same DDL becomes a rule spanning every tenant on the hub. Two shops stocking the same EAN, or one person employed by two shops, collide; and the 409 tells the loser that the winner holds that exact value. `20260831_per_tenant_unique_rebuild.sql` repaired this for `products.sku` and `users.username` and left these four behind.
+
+**Solution:** none yet — filed `TENANT-UNIQUE-01` as OPEN. Closing it needs a migration (drop and recreate each index as `(tenant_id, col)`), which `AGENTS.md` §E6 makes ask-first on this shared checkout, plus an owner ruling on which of the remaining global uniques (`idx_locations_primary`, `idx_stock_thresholds_global`, `idx_suppliers_code`, `idx_purchase_orders_po_number`, `uq_product_variants_barcode`, `idx_payments_idempotency_key`) are deliberately global. The register entry carries the template (`20260831`) and the exact index lines.
+
+**Commits:** record only, no code change.
+
+**Test counts:** none run for this entry — it is a filing. The gap it names is that `crates/kasirmu-core/src/migrations_tests.rs:1841` asserts `uq_products_barcode` exists and never what it is scoped to, and every PG product/user test seeds a fresh tenant, so a cross-tenant rule passed a per-tenant suite.
+
+**Remaining risks / follow-ups:** the pre-fix rows are unaffected (a collision can only prevent a NEW insert, never corrupt an existing one), so this is a blocker for onboarding the second tenant onto a shared catalogue rather than a data-loss risk. `idx_locations_primary` is the same shape and would allow one primary location across all tenants, but no hub writer inserts `locations` today, so it stays latent and is listed rather than claimed live.
