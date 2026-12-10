@@ -96,6 +96,139 @@ fn an_undecodable_recipe_row_refuses_the_sale_rather_than_mis_deducting() {
     assert_eq!(cake, 5, "the composite product must not be deducted");
     assert_eq!(flour, 50, "the ingredient must not be touched either");
 }
+
+/// INV-BOM-01: a `restaurant` product with a recipe must deduct its
+/// ingredients, even though `ProductType::tracks_inventory()` is false for
+/// `restaurant` as well as `service`.
+///
+/// The handler's early return fired on `!tracks_inventory()`, which treats the
+/// two types as one. They are not: `foundation/src/inventory.rs:126-132` says a
+/// restaurant item "is prepared to order in the kitchen and consume[s] stock
+/// through [its] BOM recipes (ingredients) rather than pre-stocked finished
+/// goods" — so its stock IS the BOM, and the recipe branch is where its stock
+/// moves. Before the repair this sale returned `Ok(())` at the type check with
+/// no deduction at all, which is silent stock drift for every restaurant sale
+/// once this handler is registered.
+///
+/// The composite product's own `inventory` row is asserted unchanged for a
+/// second reason: after the repair the BOM arm runs, and the wrong repair would
+/// be to drop the skip and let the simple-product arm deduct the finished good
+/// — which is the exact opposite mis-deduction from the one this file already
+/// pins above.
+#[test]
+fn restaurant_product_with_a_recipe_still_deducts_its_ingredients() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type, created_at, updated_at)
+             VALUES ('p2', 'PASTA', 'Pasta', 1200, 'USD', 'restaurant', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p2', 5, '2025-01-01T00:00:00.000Z');
+             INSERT INTO products (id, sku, name, price_minor, currency, product_type, created_at, updated_at)
+             VALUES ('p3', 'FLOUR', 'Flour', 100, 'USD', 'retail', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p3', 50, '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p3', 2);"
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let event = SaleCompleted {
+        sale_id: "sale-pasta".into(),
+        store_id: None,
+        line_items: vec![kasirmu_core::events::SaleCompletedLine {
+            sku: "PASTA".into(),
+            qty: 2,
+            unit_price_minor: 1200,
+            tax_minor: 0,
+            tax_rate_id: None,
+        }],
+        total_minor: 2400,
+        currency: "USD".into(),
+        customer_id: None,
+    };
+
+    handler.handle(&event).unwrap();
+
+    let conn = db.lock().unwrap();
+    let pasta: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p2'",
+            [],
+            |x| x.get(0),
+        )
+        .unwrap();
+    let flour: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p3'",
+            [],
+            |x| x.get(0),
+        )
+        .unwrap();
+    // 2 sold × 2 required = the ingredient, and only the ingredient.
+    assert_eq!(
+        flour, 46,
+        "a restaurant product's stock IS its BOM: the ingredient must move by qty × quantity_required"
+    );
+    assert_eq!(
+        pasta, 5,
+        "the finished good must not be deducted — the recipe replaces it, it does not accompany it"
+    );
+}
+
+/// INV-BOM-01's guard on the repair, not on the defect: a `service` product
+/// with no recipe must STILL be skipped.
+///
+/// The repair moved the skip from above the recipe lookup to below it, so the
+/// skip now depends on `no recipe AND !tracks_finished_goods`. That second
+/// conjunction is the only thing standing between this handler and deducting
+/// stock for a service item, and nothing else in the tree asserts it — before
+/// this test, the only coverage of the skip was `handlers_tests.rs`'s
+/// service-level test, which pins the service, not this door.
+#[test]
+fn service_product_with_no_recipe_is_still_skipped() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type, created_at, updated_at)
+             VALUES ('p4', 'DELIVERY', 'Delivery', 500, 'USD', 'service', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p4', 5, '2025-01-01T00:00:00.000Z');"
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let event = SaleCompleted {
+        sale_id: "sale-delivery".into(),
+        store_id: None,
+        line_items: vec![kasirmu_core::events::SaleCompletedLine {
+            sku: "DELIVERY".into(),
+            qty: 1,
+            unit_price_minor: 500,
+            tax_minor: 0,
+            tax_rate_id: None,
+        }],
+        total_minor: 500,
+        currency: "USD".into(),
+        customer_id: None,
+    };
+
+    handler.handle(&event).unwrap();
+
+    let conn = db.lock().unwrap();
+    let delivery: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p4'",
+            [],
+            |x| x.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        delivery, 5,
+        "a service item has no stock to deduct and must stay skipped"
+    );
+}
+
 #[test]
 fn handler_decrements_stock() {
     let db = fresh_db();

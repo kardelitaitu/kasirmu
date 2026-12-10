@@ -28,8 +28,10 @@ use tracing::{error, info};
 /// composite item itself. If no recipe exists, the handler falls back
 /// to deducting the sold product's own stock directly.
 ///
-/// Non-inventory product types (e.g. `service`) are silently skipped —
-/// they have no stock to deduct.
+/// A product type that does not track finished goods is skipped ONLY when it
+/// has no recipe: a `service` has no stock at all, but a `restaurant` product's
+/// stock IS its BOM, so a restaurant product with a recipe still deducts its
+/// ingredients.
 ///
 /// If a product is not found by SKU, the handler logs a warning
 /// and continues (the product may be a non-inventory item).
@@ -52,11 +54,14 @@ impl InventoryStockHandler {
     /// (legacy behavior for tests that don't need atomicity).
     ///
     /// If the product has a recipe, deduct each ingredient by
-    /// `qty_sold × quantity_required`. Otherwise, deduct the
-    /// product itself.
+    /// `qty_sold × quantity_required`. That arm runs for EVERY product type,
+    /// including `restaurant`, whose stock is its recipe rather than a finished
+    /// good. Otherwise, deduct the product itself — unless the product's type
+    /// does not track finished goods and it has no recipe, which is the only
+    /// combination with nothing to deduct.
     ///
-    /// Returns `Ok(())` if the deduction succeeded (or was skipped —
-    /// unknown SKUs and non-inventory products are silently skipped).
+    /// Returns `Ok(())` if the deduction succeeded (or was skipped — an
+    /// unknown SKU, or a non-inventory type carrying no recipe).
     /// Returns `Err` if a deduction failed (e.g. insufficient stock).
     fn handle_line(
         &self,
@@ -81,23 +86,26 @@ impl InventoryStockHandler {
             }
         };
 
-        if let Some(ref pt) = ptype_str
-            && let Some(product_type) = ProductType::parse_str(pt)
-            && !product_type.tracks_inventory()
-        {
-            info!(
-                sku,
-                "inventory handler: skipping non-inventory product — no stock to deduct"
-            );
-            return Ok(());
-        } else if ptype_str
-            .as_deref()
-            .and_then(ProductType::parse_str)
-            .is_none()
-        {
+        // INV-BOM-01: `tracks_inventory()` is false for `Restaurant` as well as
+        // `Service`, and `foundation/src/inventory.rs:126-132` says why the two
+        // are not the same: a restaurant item "is prepared to order in the
+        // kitchen and consume[s] stock through [its] BOM recipes (ingredients)
+        // rather than pre-stocked finished goods". So the stored type alone may
+        // not decide to skip the line — the kitchen holds no finished goods to
+        // decrement, and `UPDATE inventory` on a restaurant product would be a
+        // write to a row that is not its stock. The skip is therefore decided
+        // BELOW the recipe lookup, from the combination that really means
+        // "nothing to deduct": no recipe AND a type that does not track
+        // finished goods.
+        //
+        // The unmapped case is unchanged in behaviour and keeps its own
+        // warning; `unwrap_or(true)` is that same fail-open diagnostic, now
+        // stated once instead of twice.
+        let product_type = ptype_str.as_deref().and_then(ProductType::parse_str);
+        if product_type.is_none() {
             // Fail-open diagnostic, not a control-flow change: when the stored
-            // product_type cannot be mapped, the chained condition above goes
-            // false, the line falls through, and stock is deducted. `stored`
+            // product_type cannot be mapped, the line falls through and stock is
+            // deducted. `stored`
             // is logged in Debug form so NULL, "" and "RETAIL" stay
             // distinguishable — parse_str is case-sensitive and maps all three
             // to None. Whether a mislabelled row should block the deduction
@@ -111,6 +119,7 @@ impl InventoryStockHandler {
                 "unmapped product_type on sale line; stock was deducted anyway because the type could not be mapped"
             );
         }
+        let tracks_finished_goods = product_type.map(|pt| pt.tracks_inventory()).unwrap_or(true);
 
         // Query recipe ingredients with joined product SKU (O-M65).
         let mut stmt = tx.prepare_cached(
@@ -150,6 +159,17 @@ impl InventoryStockHandler {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
         if ingredients.is_empty() {
+            // INV-BOM-01: the skip moved here from above the recipe lookup, so a
+            // restaurant product with a recipe reaches the BOM arm instead of
+            // returning before it. A `service` — no finished goods, no recipe —
+            // still returns here, unchanged.
+            if !tracks_finished_goods {
+                info!(
+                    sku,
+                    "inventory handler: skipping non-inventory product with no recipe — no stock to deduct"
+                );
+                return Ok(());
+            }
             // O-M64: deduction statements come from the connection's prepared-
             // statement cache (`Connection::prepare_cached`) instead of being re-
             // prepared at each site. The cache is keyed by SQL text and lives on the
