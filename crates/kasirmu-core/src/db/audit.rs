@@ -591,7 +591,7 @@ impl Store<'_> {
     /// exists. The sweep records that row's hash here inside the same
     /// transaction, and [`Self::verify_audit_chain`] starts its walk from
     /// this value instead of `None`. Without it every swept tenant reads as
-    /// tampered (AUD-01). A whole-log purge clears the key: the first entry
+    /// tampered (AUDIT-01). A whole-log purge clears the key: the first entry
     /// written afterwards has a NULL previous_hash because the table was
     /// empty, so a stale anchor would fail continuity forever.
     pub const CHAIN_ANCHOR_KEY: &'static str = "audit.chain.anchor";
@@ -669,7 +669,7 @@ impl Store<'_> {
                 // Re-anchor the chain: remember the newest CHAINED row this
                 // sweep is about to delete. Its hash IS the previous_hash of
                 // the first surviving row, so verification can bridge the
-                // sanctioned gap instead of reporting tampering (AUD-01).
+                // sanctioned gap instead of reporting tampering (AUDIT-01).
                 // Rows with hash = '' are grandfathered and sit outside the
                 // chain, so they are skipped here exactly as the chain query
                 // skips them.
@@ -1111,7 +1111,7 @@ impl Store<'_> {
         // a legitimate re-anchor: the hash of the newest row the sweep
         // deleted, recorded by sweep_audit_retention. Without it the first
         // surviving row's previous_hash could never match None and every
-        // swept tenant would report tampering (AUD-01). A missing or empty
+        // swept tenant would report tampering (AUDIT-01). A missing or empty
         // anchor means the log has never had its head swept, so the walk
         // starts strictly at None.
         let anchor: Option<String> = self
