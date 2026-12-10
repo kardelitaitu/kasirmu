@@ -869,6 +869,55 @@ that greps for the idiom, so a seventh raw copy cannot be written silently).
 `scripts/sabotage-selftests.py` (or a sibling checker) that fails when a `.mjs` file compares
 `process.argv[1]` with `import.meta.url` as raw strings — the consolidation removes the drift
 that already happened, not the possibility of the next one.
+
+### Round 17 (executed 2026-12-10) — tooling: a gate that refuses a seventh raw copy of the entry-point compare
+
+**Charter:** the follow-up round 16 recorded verbatim — "a grep-style census in
+`scripts/sabotage-selftests.py` (or a sibling checker) that fails when a `.mjs` file compares
+`process.argv[1]` with `import.meta.url` as raw strings". It landed as a CHECKER rather than a
+census case inside the mutator: a census that only reports would not fail, and the property the
+follow-up names is that a seventh copy cannot be written silently.
+
+**The defect it prevents (P2, latent — duplication of a security-relevant idiom).** `9d953008d`
+fixed six raw copies of the invocation guard; `7c485f41c` folded the six into one shared module.
+Nothing removed the possibility of the next one, and the next one is the dangerous one: the raw
+spelling answers FALSE for a symlinked invocation, so the script exits 0 having run NOTHING — and
+answers CLEAN, which is what a copy written from memory looks like. The six had already drifted
+into two spellings before anyone noticed, and no gate could see a seventh being written.
+
+**The fix.** `scripts/check-entry-point-guard.mjs` (new) masks comments, strings and
+template-literal text, keeps template `${...}` holes as code, then fails when a line's equality
+operator joins an argv-derived operand to a module-derived one, in either order — directly, or
+through a bare identifier assigned earlier in the file from an expression holding that token. The
+sanctioned spelling `invokedAsMain(process.argv[1], import.meta.url)` carries no operator on its
+line and never matches; `arg === '--check'` beside an unrelated `fileURLToPath(import.meta.url)` is
+pinned clean; a line carrying `entry-point-guard: allow <reason>` suppresses one match in the
+`dead-ref: ok:` idiom; an empty population exits 2 rather than 0.
+
+**Verified (all measured, unpiped):** `--self-test` exit 0, 17/17 fixture rows — the sanctioned
+spelling, both historical spellings (reconstructed from git history and staged in a temp tree,
+where the gate exits 1 and names both lines), the const-split spelling, `==` and `!==`, template
+text versus template hole, a regex literal holding `//`, the pragma, the flag-parsing shape that
+must not fire, three integration rows and the skip-dir row. The bare gate reads 60 `.mjs` file(s)
+in this repository and finds 0 raw compare(s), exit 0; against an unreadable root and an empty
+population it exits 2. Its own guard is the shared module, so a symlinked run behaves identically.
+`node --check` clean. Wiring gates: `verify-gate-completeness.py` exit 0 (every check.sh step
+still claimed exactly), `check-gate-runners.py` exit 0, `verify-selftests-wired.py` exit 0 at 109
+of 111 (was 108 of 110).
+
+**Wiring and status.** Two `scripts/check.sh` steps (the bare gate and its self-test) and one
+`scripts/gates.json` row, `entry-point-guard`, declared ADVISORY under the C25 ruling
+`data-testid-compliance` follows — no workflow runs it, so a required label would claim an
+enforcement nothing performs. Wiring it into `dev-ci.yml` is a separate decision, not this row's
+to make.
+
+**Known limitation, recorded rather than hidden.** A compare routed through a helper call —
+`sameAs(argvPath(), moduleUrl())` — is invisible to a line-local census. That is the price of a
+grep, and it is why the answer to a finding is the shared module rather than a smarter regex.
+
+**Registers.** Findings register: a dated UPDATE paragraph on the TOOLING-SYMLINKGUARD-01 entry.
+Journal: "The gate that refuses a seventh copy of the entry-point compare". The sweep's own row
+for the new checker is recorded with this round's verification set below.
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
