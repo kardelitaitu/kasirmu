@@ -2752,7 +2752,7 @@ async fn a_different_request_id_carrying_the_same_content_is_not_treated_as_a_re
 //     "topology request id was already used for a different Apply"
 //     (crates/kasirmu-bridge/src/topology/commands.rs:573), and
 //   * a ledger entry with no fingerprint field is REMOVED, not answered from
-//     and not treated as an idempotent success (commands.rs:584-587).
+//     and not treated as an idempotent success (crates/kasirmu-bridge/src/topology/commands.rs:586).
 // Both were first written to assert the WRONG promise and shown to fail: the
 // first printed  got Err(Invalid("topology request id was already used for a
 // different Apply"))  where a plain replay was claimed, and the second read

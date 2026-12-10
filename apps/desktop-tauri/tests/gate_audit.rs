@@ -115,7 +115,7 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // is pending does not confer the right to request one.
     //
     // Note for the next reader: the bridge's own `restore_prepare` enforces
-    // SETTINGS_EDIT as well (kasirmu-bridge/src/data.rs:1159), and the two reads
+    // SETTINGS_EDIT as well (kasirmu-bridge/src/data/restore.rs:191), and the two reads
     // take no token there by design. So the wrapper gate is NOT independently
     // observable at runtime — removing it still denies a session without the
     // permission, via the bridge. THIS ROW is what makes the wrapper gate

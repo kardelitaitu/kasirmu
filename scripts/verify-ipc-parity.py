@@ -4282,7 +4282,7 @@ def self_test() -> int:
          "alias.rs:3" in alias_sites)
     # The delegation blind spot, found 2026-09-16 by the red this leg gave the coursing lane:
     # `set_line_course_scoped` was reported as an ungated redundant twin whose caller should be
-    # allowlisted as "host-only", while `crates/kasirmu-bridge/src/pos.rs:505` gates it on
+    # allowlisted as "host-only", while `crates/kasirmu-bridge/src/pos/cart.rs:426` gates it on
     # SALES_PROCESS one line below the shell's `kasirmu_bridge::pos::set_line_course_scoped(&ctx, ...)`.
     thin = "pub async fn x_scoped(t: String) -> R {\n    kasirmu_bridge::pos::x_scoped(&ctx, &t, a).await\n}"
     ungated = "pub async fn y_scoped(t: String) -> R {\n    load(&t)\n}"
