@@ -868,3 +868,35 @@ and repairing them is its own round. A sweep run on a shared tree can report a f
 WRITE-THROUGH if another lane dirties a checker mid-sweep; re-run on a quiet tree before believing
 the table.
 
+## 2026-12-10 — The gate that answered CLEAN without running
+
+**Problem:** six checker scripts decided "am I the entry point?" by comparing
+`process.argv[1]` with `import.meta.url` as raw strings. Node resolves `import.meta.url`
+to the real path, so any symlinked invocation — `/tmp` → `/private/tmp` on macOS, a
+junction on Windows — never matched. The guard answered false, the module finished
+loading, the process exited 0, and nothing ran. Three of the six are `--self-test`
+carriers; `scripts/run-e2e.mjs` is the fourth and the worst of them, because a runner that
+exits 0 having started no test is a green E2E that ran nothing.
+
+**Solution:** compare realpath on both sides of every one of the six guards, and pin the
+behaviour where it was invisible. Each of the three self-test carriers now spawns ITSELF
+through a fresh symlink (`KASIRMU_SYMLINK_CASE_CHILD=1` breaks the recursion) and demands
+the output; before the fix that row reads `exit 0, 0 byte(s)`, after it `exit 0, 5425
+byte(s)`. One commit, `9d953008d`, 6 files, +105/-10.
+
+**Test counts:** the full sabotage sweep → 118 checkers, 0 SURVIVED, 115 killed, 1
+RELOCATION-SENSITIVE, 0 NO MUTATABLE FUNCTION, 2 PATH ALREADY RED — the round-12 survivors
+`scripts/check-testid.mjs`, `scripts/check-font-bundle.mjs` and
+`website/scripts/verify-deploy.mjs` are gone, each now killing its first candidate
+(`isExcluded`, `faceBlocks`, `routePatterns`). `verify-selftest-sweep.py` and
+`verify-selftests-wired.py` → exit 0. `node --test scripts/__tests__/run-e2e.test.mjs` →
+37 passed / 0 failed.
+
+**Remaining risks:** the three round-12 "genuine survivors" turned out not to be weak
+self-tests at all — their self-tests had never been executed by the sweep — so the charter
+that said "repair the three weak self-tests" was chasing the wrong defect, and it is this
+entry, not a repair, that closes it. Six copies of one idiom remain six copies; a shared
+guard helper was deliberately not introduced here because moving `run-e2e.mjs`'s tail and
+fixing its correctness belong in different commits.
+
+
