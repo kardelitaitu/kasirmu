@@ -1762,3 +1762,20 @@ and names the reason. Also: three fixtures that used undocumented targets (`"cus
 their targets were incidental to what they test (dispatch, isolation, ordering); a future
 test that needs a third spelling must add it to the guide and to
 `is_supported_discount_target` together.
+
+## 2026-12-11 — The gate suite was red one step past where anyone had looked
+
+**Problem.** `bash scripts/check.sh` fail-fast stopped at step 11 with `11. checking clippy workspace... FAIL`, exit 1, after ten green steps — a log four lines long that everyone had been reading as "clippy is flaky again". Nine errors sat behind it in four test files, every one of them committed and clean:
+
+- `modules/sales/src/repository_tests.rs:247` — `needless_borrow` on `matches!(err, SalesError::Validation { ref field, .. } if *field == "status")`, landed by `1f8a757a6` and `595143a7f`.
+- `apps/desktop-tauri/src/commands/sync_test_pins.rs:84` and `:88` — `bool_assert_comparison` on `assert_eq!(conflict_resolve_outcome(...).unwrap(), true, "a recorded resolution is a success")` and its `false` twin, landed by `4039a45f4`.
+- `apps/mobile-tauri/src/commands/sync_tests.rs:944`, `:949`, `:953` — the tablet's copy of the same three asserts.
+- `crates/kasirmu-api/src/routes/sales_tenant_tests.rs:171` and `:182` — `needless_borrows_for_generic_args` on `&[&id]` and `&[&id, TENANT_A]`.
+
+**Why it survived.** clippy is a pre-push gate by policy and `.githooks/pre-push` runs only `cargo check --workspace` plus a rustfmt diff, so no lane that landed these files ever ran it. The two readers that could have — the fail-fast local gate and `dev-ci.yml#cargo-clippy`, a `required` job with a live `ci` block in `scripts/gates.json:205` — were the two that nobody ran.
+
+**Solution.** Four files, no production code, no assertion changed in meaning: `assert!(x, "msg")` replaces `assert_eq!(x, true, "msg")`, `assert!(!x, "msg")` replaces the `false` twin, and the two `&[...]` borrows drop. Verified with `cargo clippy -p <crate> --all-targets -- -D warnings` per crate (exit 0 on all four, the sales one was exit 101), the tests that own the edited lines (`a_sale_booked_by` 3 passed, both `only_a_missing_row_reports_a_conflict_as_already_resolved` 1 passed, `modules-sales` 34 + 6 passed), and `cargo fmt --all -- --check` exit 0.
+
+**Test counts.** Unchanged by the repair, which is the point: 0 assertions weakened, 0 dropped, 0 re-scoped. What changed is that `check.sh` got eleven steps deep instead of ten, and `dev-ci.yml#cargo-clippy` stops being red.
+
+**Remaining risks.** The suite is still not green end to end: with clippy repaired, step 12 (`rustdoc (deny warnings)`) fails on `apps/desktop-tauri/src/lib.rs:9` — an unresolved link to `AppState` caused by another lane's uncommitted extraction of `app_builder`/`app_setup`/`setup_cloud` out of that file (13 insertions, 1840 deletions in the working tree, and the `use crate::state::AppState;` the link resolved through is gone). That lane will hit the same failure when it lands; the entry is left for them rather than pre-emptively patched, because a dirty file is never mine to commit. The findings-register draft for this round is parked at `/tmp/k-r22-findings.md` for the same reason: `docs/records/findings/audit-open-findings.md` carries another lane's uncommitted area-table rewrite, and a pathspec commit would sweep it.
