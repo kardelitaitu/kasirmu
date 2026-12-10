@@ -1548,3 +1548,17 @@ roster moves from 105 to 108 self-tests across 111 checkers.
 **Remaining risks.** The three newly-swept checkers are green today; the gap is closed by
 enumeration, not by a cross-check that keeps the two gates' scopes equal. A future gate that censuses
 by hand-written list would reintroduce it, and only the sabotage sweep would notice.
+
+## 2026-12-10 — A refusal that crashed with the code for a finding
+
+**Problem.** The migration column-type gate had a refusal nobody had ever run. `scripts/verify-migration-column-types.py` owns one scope question — "is the git index readable?" — and answered it by printing an error and falling off the end of the function into `proc.stdout`, with `proc` unbound. `UnboundLocalError`, a traceback, exit 1. Inside a checkout the index is always readable, so the bare run stays green and the branch never moved; only a copy of the script outside a checkout reaches it, and only the sabotage sweep's relocation control copies checkers. So the sweep had been reporting this one checker as `RELOCATION-SENSITIVE` — self-test cannot run from a copy, unmeasured — for two rounds, and its detector's kill was never proven. The last summary even mis-attributed that row to `scripts/prove-ladder-kills.py`; the sweep log names this file (verify-migration-column-types.py).
+
+Two things were wrong, not one. The exit code was the injury: in this family 1 means "a migration has a float column" and 2 means "nothing was walked, the scope or the command line is wrong". A missing index is the second, and it answered with the first — a scope failure impersonating a schema finding. The second `except Exception` handler, the one that returned `None`, was unreachable; the reachable one only printed.
+
+**Solution.** One handler that prints the reason with the `base` it was given and returns `None`, so `main()`'s existing branch (`staged is None` → `refuse(..., index_unreadable=True)` → return 2 at scripts/verify-migration-column-types.py:753-756) does what it was always written to do. Then the three self-test cases that had asserted the checkout they were written in: case (2) now takes two absolute `tempfile.TemporaryDirectory()` roots the fixture owns, so its mutation (narrowing the root guard to `missing or blanks` only) is still killed from anywhere; case (7) pins both worlds — CLEAN in a checkout, and beside a copy the same run must exit 2 naming the absent migration root with no count line, never a vacuous `ok:` over zero files.
+
+The proof that the repair is pinned rather than merely present: a scratch mutant (`return None` → `return set()`, an unreadable index read as an empty one) reddens case (8) from a copy, and that mutation is invisible from a checkout. The copy world is where the fix is proved.
+
+**Test counts.** Self-test in place: 8 green = 6 CAUGHT + 2 CLEAN, LADDER OK (7 rungs). Self-test from a staged copy: 8 green = 8 CAUGHT + 0 CLEAN. Before the repair the copy run was exit 2 with 3 red cases. Whole-tree scan exit 0 over 84 migration file(s) (13 float hits, all exempt) and `--staged-only` exit 0 over 0 of 84 — both unchanged, so no corpus verdict moved.
+
+**Remaining risks.** The gate is advisory in CI (its two steps run only through `scripts/check.sh`), so an operator outside a checkout is the only real caller of the repaired branch — that caller now gets a refusal instead of a crash, and the sweep can relocate the checker and measure the detector it was never able to measure. The three `PATH ALREADY RED` checkers of earlier rounds stay red for reasons outside this file.

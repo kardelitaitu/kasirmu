@@ -1073,6 +1073,28 @@ over all 111 in-scope files returned an empty set.
 **Open owner-design items unchanged:** UPDR-01's wiring, PLG-LINETARGET-01.
 
 
+
+### Round 20 (executed 2026-12-10) — tooling: the gate whose unreadable-index refusal crashed
+
+The sweep's one `RELOCATION-SENSITIVE` row. A checker whose self-test cannot run from a copy cannot have its detector measured, so the row is a hole in the kill table, not a curiosity — and it had been there for two rounds.
+
+**Harvest.** `scripts/sabotage-selftests.py` judges relocation by staging the UNMUTATED file into a temp root and running its `--self-test` from there (scripts/sabotage-selftests.py:1279-1286). A self-test that still cannot run from that path gets its own verdict instead of lending its failure to a mutant. The row named `verify-migration-column-types.py`; the previous round's summary mis-attributed it to `scripts/prove-ladder-kills.py`, and the sweep log at /tmp/kasirmu-sweep-r21.log settles it. The in-place `--self-test` is green (8 green, 6 CAUGHT + 2 CLEAN, LADDER OK 7 rungs); the staged copy is exit 2 with three red cases — which is the tell that the cases, not the gate, own the checkout.
+
+**Red (measured, before any edit):** from a staged copy — `MISSED --roots crates crates/kasirmu-core/migrations: refused … saw exit 2, reason printed=False`; `MISSED no root argument … saw exit 2, scanned=-1`; `MISSED --staged-only outside a checkout … saw exit 1, index named=True, verdict printed=False`. That third one is a product defect, not a coupling: `--staged-only` from the same copy prints `UnboundLocalError: cannot access local variable 'proc'` and **exit 1**.
+
+**Green.** `staged_migration_paths` (scripts/verify-migration-column-types.py:347) had two `except Exception` handlers of the same type; the unreachable second one (naming `ROOT` instead of the `base` it was handed) was the one that returned `None`. The reachable first printed the error and fell through to `proc.stdout` with `proc` unbound. Collapsed into one handler that prints and returns `None`, so `main()`'s existing branch (`staged is None` → `refuse(..., index_unreadable=True)` → return 2 at :753-756) does what it was written to do. Cases (2) and (7) then pinned both worlds: (2) takes two absolute `tempfile.TemporaryDirectory()` roots the fixture owns, so its mutation is still killed anywhere; (7) is CLEAN in a checkout and, beside a copy, exit 2 naming the absent migration root with no count line — never a vacuous `ok:` over zero files.
+
+**Why the code mattered:** exit 1 in this family means "a migration has a float column". A missing git index is not that, and answering it with 1 is the same impersonation the file's own `refuse_roots` docstring exists to prevent. The two-handler shape is unique in the family (a repo-wide `except Exception` census over scripts/ returned no second same-type pair).
+
+**Prove the repair is pinned:** a scratch mutant (`return None` → `return set()`, an unreadable index read as an empty one) reddens case (8) from a copy — `saw exit 0, index named=True, verdict printed=True`, 7 green / 1 red, exit 2 — and that mutation is invisible from a checkout, so the copy world is where the fix is proved.
+
+**Verify (exit codes from unpiped runs):** self-test in place exit 0 (8 green, LADDER OK 7 rungs); the same self-test from a staged copy exit 0 (8 green = 8 CAUGHT); whole-tree exit 0 (84 migration file(s), 13 float hits all exempt) and `--staged-only` exit 0 (0 of 84) — both unchanged; `--staged-only` from a copy exit 2 with the refusal and no traceback; `scripts/sabotage-selftests.py --skip 62 --limit 1` → `verify-migration-column-types.py strip_comments KILLED exit 0 -> 2`, 0 SURVIVED; the full sweep after the repair → 119 checker(s), 0 SURVIVED, 118 killed and 0 RELOCATION-SENSITIVE (was 1), 0 NO MUTATABLE FUNCTION, 0 PATH ALREADY RED.
+
+**Coverage ledger:** areas 1, 2 (twice), 3, 4, 5, 6, 7, 8, 9, 10 all harvested; the tooling family (area 8's own detectors) is now on its fourth repair round — TOOLING-SYMLINKGUARD-01, SABOTAGE-FIRSTFUNC-01, TOOLING-REDCHECKER-01, TOOLING-SELFTESTGAP-01, TOOLING-INDEXREFUSE-01.
+
+## 11. Acceptance — what earns `done-`
+
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
