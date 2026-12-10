@@ -1961,7 +1961,7 @@ it preceded succeeded. `Outcome::Restored { candidate, snapshot }`
 (`apps/desktop-tauri/src/recovery.rs`) is a full database swap, so an unconditional queue would
 restore the PRE-update backup on the first successful boot and discard every write made since. The
 tablet's window is unbounded: `prepare_and_launch_update`
-(`apps/mobile-tauri/src/commands/updater.rs:438-504`) returns to its caller and the APK is launched
+(`apps/mobile-tauri/src/commands/updater.rs:463-526`) returns to its caller and the APK is launched
 by hand later, so a queued request would sit on disk across arbitrary post-update use — and
 `apps/mobile-tauri/src/lib.rs:32` notes the boot module's body is compiled out unless `cfg(test)`, so
 the tablet consumer is test-only today and the naive wiring could not be validated on device at all.
@@ -2005,4 +2005,62 @@ open as the BR-S1 register row, which ADR #49 forbids repairing inside an extrac
 
     grep -rn 'queue_pre_update_restore_candidate' --include=*.rs --include=*.ts --include=*.tsx apps ui crates
     git show --stat 67348e96a
+
+## 2026-12-10 — Repair: the tablet updater no longer installs on top of a failed pre-update backup (UPD-01)
+
+**Problem:** `prepare_and_launch_update` (`apps/mobile-tauri/src/commands/updater.rs:463`) — the
+tablet's own updater, gated `SETTINGS_EDIT` — takes its pre-update `VACUUM INTO` snapshot at
+`:497` and, when that write failed, emitted a `tracing::warn!` at `:501`, set
+`backup_path_opt = None` and still answered `ready: true` (`:520-525`). The APK then installed
+with no recovery point, and because the two settings writes (`SETTING_PREVIOUS_VERSION` at `:26`,
+`SETTING_LAST_BACKUP_PATH` at `:29`) never ran either, nothing could later name the missing backup.
+The desktop shell refuses in exactly this situation — `handleInstall`
+(`ui/src/app/UpdateBanner.tsx:153`) keeps its pre-update backup call inside a try whose catch
+records a banner error and leaves the banner up — so the tablet was the fail-open twin of a rule the other
+shell already enforces.
+
+**Why it mattered:** the pre-update backup is the only rollback a tablet has. UPDR-01 (the entry
+above) records that nothing ever queues it for restore, so its entire value is that an operator
+can hand-restore through the gated `restore_prepare`; an update installed over a failed backup
+destroys that value silently, on the shell where the recovery window is unbounded because the APK
+is launched by hand after the command returns.
+
+**Solution (RED first):** the decision was extracted into `require_pre_update_backup`
+(`apps/mobile-tauri/src/commands/updater.rs:452`), stubbed with today's fail-open body
+(`Ok(())`), and `a_failed_pre_update_backup_refuses_the_update`
+(`apps/mobile-tauri/src/commands/updater_tests.rs:127`) was written against it — RED, verbatim:
+`panicked at … an update whose pre-update safety backup could not be written must be refused: ()`
+(8 passed / 1 failed). Green: the body matches on `backup_error` and returns
+`AppError::Internal(…)`, called at the `VACUUM INTO` site (`:503`) so the refusal happens before
+`backup_path_opt` is derived and before either settings row is written (9 passed / 0 failed).
+`executeInstall` (`ui/src/features/settings/screens/UpdateSettingsCard.tsx:207`) already renders
+this command's error as a localized message and installs nothing — it wraps `prepareAndLaunchUpdate`
+at `ui/src/features/settings/screens/UpdateSettingsCard.tsx:220` — so the operator reads one
+sentence instead of losing the rollback.
+
+**Commits:** `8a5f5c822` — `fix(mobile): refuse an update whose pre-update safety backup could not
+be written` (4 files, +66/-11 — the guard and its call site, the Red test, the vocabulary
+exemption, and the regenerated ledger).
+
+**Test counts:** `cargo test -p kasirmu-mobile --lib` → **724 passed / 0 failed**, exit 0, 156.32s;
+`cargo test -p kasirmu-mobile --lib drift_pin` → 9 passed / 0 failed;
+`rustfmt --edition 2024 --check` clean on all four paths.
+
+**Remaining risks / follow-ups:** the three drift pins that turned red on the full run were
+repair-driven, and one of them was NOT mine: `branding::set_brand_logo_path_scoped` had been paid
+off by round-2's BR-S2 commit `2111993e7` without its ledger row ever being regenerated, so the
+full suite had been red on that pin since then and only a full run (not a filter) sees it. The
+regeneration removed that row and nothing else (`KASIRMU_REGENERATE_GATE_LEDGER=1 cargo test -p
+kasirmu-mobile --lib drift_pin_generated_ledger_is_the_sweeps_own_output -- --nocapture` → 91 debt
+rows / 437 registered). The new guard went in as a vocabulary EXEMPTION rather than a
+`GUARD_MARKERS` entry (`apps/mobile-tauri/src/commands/registration_gate_tests.rs`), because it
+is a fail-closed preflight and not a per-user permission check — the command's real gate is
+`require_permission_for_session(.., SETTINGS_EDIT)` at `apps/mobile-tauri/src/commands/updater.rs:470`.
+UPDR-01's wiring stays open as owner-design work.
+
+**Re-derive, verbatim:**
+
+    git show --stat 8a5f5c822
+    grep -n 'require_pre_update_backup' apps/mobile-tauri/src/commands/updater.rs
+    grep -n 'branding::set_brand_logo_path_scoped' apps/mobile-tauri/src/commands/registration_gate_debt.generated.rs
 
