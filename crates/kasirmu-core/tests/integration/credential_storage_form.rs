@@ -697,7 +697,7 @@ fn nothing_in_the_stored_form_marks_a_row_as_ciphertext() {
 /// **RED (round 34, the census's own fourth copy).** This file reimplements the
 /// PRIVATE `kasirmu_crypto::looks_like_ciphertext` below, and it copied the
 /// FOUR-ENGINE version: `URL_SAFE_NO_PAD`, `URL_SAFE`, `STANDARD_NO_PAD`,
-/// `STANDARD`. `base64_encode` (`crates/kasirmu-crypto/src/lib.rs:989`) emits
+/// `STANDARD`. `base64_encode` (`crates/kasirmu-crypto/src/lib.rs:1006`) emits
 /// only `URL_SAFE_NO_PAD`, so a value carrying `+`, `/` or `=` is provably not
 /// this repo's ciphertext — yet the copy called it shape-shaped. Round 34
 /// narrowed both live gates on exactly that argument; left unfixed here, this
