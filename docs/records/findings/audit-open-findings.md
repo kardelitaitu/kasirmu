@@ -3326,4 +3326,49 @@ independent of wrapping AND of brace indentation, and leaves punctuation boundar
     cargo test -p kasirmu-bridge --lib
     grep -n 'create_backup_to_scopes_the_global_guard_to_the_snapshot_alone' crates/kasirmu-bridge/src/data_tests.rs
 
+### Dated correction (2026-12-10) — the 2026-12-09 four-drift entry: items 1 and 2 CLOSED, and a new class filed (a line cite inside a `.rs` comment is graded by nothing)
+
+**Closed from the 2026-12-09 entry above (four code drifts the docs audit could not repair from the docs side).**
+Item 1 — `apps/desktop-tauri/src/state.rs:13` named `.ozpkg` — landed in `f2f8ac1fb`; item 2 — the licence
+placeholder was one character group short — landed in `70c2d2bc3`. **Item 1's premise was refuted while fixing it:**
+the register called `.ozpkg` a retired extension and it is not — `crates/kasirmu-cli/src/cli.rs:82` and `:94` both
+document "also accepts legacy .ozpkg files", and `ui/src/api/data.ts:141`/`:177` both pass
+`extensions: ['kasirpkg', 'ozpkg']`. The comment was corrected to say the legacy name is still accepted, and a
+second, unreported drift in the same paragraph was fixed with it (it cited `Store::backup` at
+`crates/kasirmu-core/src/db/mod.rs:295`, a blank line; the function is at `:308`). Items 3 (no manual update check
+in the desktop shell) and 4 (no `minimumSystemVersion` for the documented "macOS 12 or newer") are owner decisions
+and were not taken.
+
+**The new class, filed rather than left in a working log.** A `file.rs:N` written inside a **Rust source comment**
+is graded by nothing: the documentation set is graded by `check-cite-lines.py`, and the UI comment corpus was swept
+on 2026-10-19 — a Rust-comment cite falls between the two and drifts at the speed of the code around it, while
+reading as verified because a comment is where verification is *stated*.
+
+**Measured (2026-12-10).** A regex sweep of every `.rs` in the tree for `file.rs:N` / `file.rs:N-M` — resolving
+each cited path repo-root-relative when it carries a `/`, else same-directory then by unique basename, and flagging
+**only** an out-of-range line or a wholly-blank cited span — reads **1439 files, 715 cites, 8 provably stale**.
+Thirteen cites were repaired in **`80279c279`** (six files, +12/−11): the `outbox.rs` banner, the desktop topology
+idempotency note, the API settings route's `send_email` pointer, the bridge staff test's `staff:create` gate, the
+`cloud_destination.rs` `bounded_conflict_client` pair (desktop and tablet), and the five `typed.rs` getters.
+
+**Two false-positive classes, recorded so the next sweep does not "fix" them.** (1) Judge a cited **span**, not its
+first line: `foundation/src/cart.rs:338-350` was flagged only because 338 is blank, while the span carries
+`Cart::total`'s doc comment and `pub fn total` at `:349`. (2) A bare filename can be right while the resolver
+says otherwise: the note in `crates/kasirmu-bridge/src/auth.rs` cites `subscription.rs` meaning the **core** crate's
+`is_within_grace_period_for_connection` (`crates/kasirmu-core/src/subscription.rs:424`) and
+`effective_tier_for_connection` (`:715`) — both correct.
+
+**Honest limits.** The flag rule is deliberately low-recall: a stale cite that lands on a non-blank line is invisible
+to it (the topology row's old span pointed at live tracing code, not at nothing), so 13 repairs are every stale cite
+this detector can *prove*, not every stale cite. Whether to extend the docs checker to grade this surface with the
+symbol anchor it already computes is an owner decision; the full method, the per-cite table and the caveats are in
+`docs/records/audits/2026-12-10-rust-comment-line-cites-unpoliced.md`.
+
+**Timely warning for other lanes (measured 10:07, not repaired here).** `apps/desktop-tauri/src/lib.rs` is being
+split by another lane into `app_builder.rs` / `app_setup.rs` / `setup_cloud.rs` / `setup_daemons.rs` /
+`setup_lan.rs` / `setup_local_api.rs`, and the `generate_handler![` registry is no longer in that file — so every
+`apps/desktop-tauri/src/lib.rs:NNNN` citation in the documentation set (`api-reference.md`, both launch-test guides,
+`README-technical.md`, `docs/security/data-residency-and-retention.md`) is in flight and will need re-pointing once
+that lane commits. Not touched here: those files are that lane's, and the line coordinates will change again.
+
 > last audited 09-12-26 by docs-auditor
