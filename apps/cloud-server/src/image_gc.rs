@@ -79,7 +79,35 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
                             continue;
                         }
                         let mut freed_bytes: i64 = 0;
+                        let mut deleted: usize = 0;
                         for hash in &hashes {
+                            // **IMG-01.** The file store is content-addressed in ONE
+                            // directory while the refcounts are per tenant, so this
+                            // tenant's zero-refcount row says nothing about whether the
+                            // FILE is still needed: another tenant may reference the same
+                            // hash. Deleting it would break their images permanently (their
+                            // ref still exists, so `missing_hashes` never asks for a
+                            // re-push). Read failure keeps the file on purpose — an orphan
+                            // file costs bytes, a wrongly deleted one costs the image.
+                            match store.image_hash_still_referenced(hash) {
+                                Ok(true) => {
+                                    tracing::debug!(
+                                        hash,
+                                        tenant = %tenant_id,
+                                        "image GC: file is still referenced by another tenant — keeping it"
+                                    );
+                                    continue;
+                                }
+                                Ok(false) => {}
+                                Err(e) => {
+                                    warn!(
+                                        hash,
+                                        error = %e,
+                                        "image GC: could not tell whether another tenant needs the file — keeping it"
+                                    );
+                                    continue;
+                                }
+                            }
                             let path = image_dir.join(format!("{hash}.webp"));
                             // Read the size BEFORE deletion — the row is
                             // gone from image_refs afterwards, so the file
@@ -89,6 +117,7 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
                                 .unwrap_or(0);
                             match std::fs::remove_file(&path) {
                                 Ok(()) => {
+                                    deleted += 1;
                                     freed_bytes += size;
                                 }
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -99,18 +128,23 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
                                 }
                             }
                         }
-                        total_count += count;
+                        // `deleted`, not `count`: a hash whose file another tenant
+                        // still needs is swept from THIS tenant's spine but its file
+                        // stays (IMG-01), and the counter exists to say what was
+                        // actually reclaimed.
+                        total_count += deleted;
                         total_freed_bytes += freed_bytes;
                         // Observability (spec 0046b §3.7): a rising GC counter
                         // confirms the sweep is reclaiming space; the bytes
                         // gauge feeds the 4 GB soft-alert per tenant.
-                        metrics::IMAGE_GC_DELETED_TOTAL.inc_by(count as f64);
+                        metrics::IMAGE_GC_DELETED_TOTAL.inc_by(deleted as f64);
                         let used = store.image_bytes_used(tenant_id).unwrap_or(0);
                         metrics::set_image_bytes_gauge(tenant_id, used);
                         info!(
                             tenant = %tenant_id,
-                            count,
-                            "image GC: swept {count} orphaned hashes for tenant {tenant_id}"
+                            swept = count,
+                            deleted,
+                            "image GC: swept {count} orphaned hashes for tenant {tenant_id}, deleted {deleted} files"
                         );
                     }
                     Err(e) => {

@@ -102,6 +102,29 @@ impl Store<'_> {
         Ok(count > 0)
     }
 
+    /// Whether ANY tenant still holds an active reference to `hash`.
+    ///
+    /// **IMG-01.** The image files are content-addressed in ONE shared
+    /// directory (`{hash16}.webp`) while the refcounts here are PER TENANT:
+    /// two tenants that upload the same bytes get one file and two rows.
+    /// The cloud GC sweeps one tenant at a time, so before it deletes a file
+    /// it has to ask this question — otherwise tenant A retiring its last
+    /// product that used a shared photo deletes the file tenant B is still
+    /// serving, and B's `GET /api/v1/images/{hash}` never recovers (its ref
+    /// still exists, so `missing_hashes` will not ask the terminal to
+    /// re-push it).
+    ///
+    /// Deliberately NOT tenant-scoped: the caller has already deleted its own
+    /// row, so any `refcount > 0` row left is somebody else's.
+    pub fn image_hash_still_referenced(&self, hash: &str) -> Result<bool, CoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM image_refs WHERE hash = ?1 AND refcount > 0",
+            rusqlite::params![hash],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     /// Which of `hashes` the tenant has an ACTIVE reference to (`refcount > 0`).
     ///
     /// The batched form of calling [`Store::image_ref_exists`] once per hash:

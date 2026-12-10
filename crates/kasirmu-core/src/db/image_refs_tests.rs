@@ -404,3 +404,27 @@ fn mark_push_attempt_propagates_db_error_when_reading_attempts() {
         "expected CoreError::Db, got {err:?}"
     );
 }
+/// **IMG-01.** The image file store is content-addressed in ONE shared
+/// directory while refcounts are per tenant, so the GC has to ask whether
+/// ANOTHER tenant still holds an active reference before it deletes a file.
+#[test]
+fn image_hash_still_referenced_sees_another_tenants_row() {
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store.ref_image("tenant-a", "shared-photo", 100).unwrap();
+    store.ref_image("tenant-b", "shared-photo", 100).unwrap();
+
+    // Tenant A retires its last product: its row hits zero, tenant B's does not.
+    store.unref_image("tenant-a", "shared-photo").unwrap();
+    assert!(
+        store.image_hash_still_referenced("shared-photo").unwrap(),
+        "tenant B's active reference must keep the shared file alive"
+    );
+
+    // Only when the LAST tenant lets go may the file be reclaimed.
+    store.unref_image("tenant-b", "shared-photo").unwrap();
+    assert!(
+        !store.image_hash_still_referenced("shared-photo").unwrap(),
+        "no active reference left anywhere means the file is reclaimable"
+    );
+}

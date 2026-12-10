@@ -2,6 +2,8 @@
 
 use std::io::Write;
 
+use super::run_image_gc_cycle;
+
 /// Helper: seed an image_refs row with a given refcount and age.
 fn seed_ref(
     conn: &rusqlite::Connection,
@@ -104,4 +106,68 @@ fn gc_respects_grace_period() {
     // Short grace period (0 seconds) — should sweep everything with refcount=0.
     let hashes = store.gc_images("tenant-a", 0).unwrap();
     assert_eq!(hashes, vec!["aaaaaaaaaaaaaaaa".to_owned()]);
+}
+/// **IMG-01.** One content-addressed file, two tenants' rows. Tenant A retires
+/// its last product that used the photo; the sweep must reclaim A's spine row
+/// and LEAVE the file, because tenant B is still serving it.
+#[tokio::test]
+async fn gc_keeps_a_file_another_tenant_still_references() {
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-gc-shared");
+    let dir = scratch.path().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let hash = "dddddddddddddddd";
+    let file_path = dir.join(format!("{hash}.webp"));
+    std::fs::write(&file_path, b"a photo two merchants both use").unwrap();
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_ref(&conn, "tenant-a", hash, 0, 90_000);
+    seed_ref(&conn, "tenant-b", hash, 1, 90_000);
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    run_image_gc_cycle(&db, &dir).await;
+
+    assert!(
+        file_path.exists(),
+        "the file tenant B still references must survive tenant A's sweep"
+    );
+    let conn = db.lock().await;
+    let a: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM image_refs WHERE tenant_id = 'tenant-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let b: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM image_refs WHERE tenant_id = 'tenant-b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(a, 0, "the swept tenant loses its orphaned row");
+    assert_eq!(b, 1, "the other tenant's active ref is untouched");
+}
+
+/// The guard must not stop a legitimate reclaim: with no other tenant holding
+/// the hash, the sweep still deletes the file (the pre-fix behaviour).
+#[tokio::test]
+async fn gc_deletes_a_file_no_tenant_references() {
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-gc-lone");
+    let dir = scratch.path().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let hash = "eeeeeeeeeeeeeeee";
+    let file_path = dir.join(format!("{hash}.webp"));
+    std::fs::write(&file_path, b"an orphan nobody wants").unwrap();
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_ref(&conn, "tenant-a", hash, 0, 90_000);
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    run_image_gc_cycle(&db, &dir).await;
+
+    assert!(
+        !file_path.exists(),
+        "a hash no tenant references must still be reclaimed"
+    );
 }
