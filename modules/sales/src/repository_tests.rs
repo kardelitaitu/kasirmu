@@ -204,7 +204,7 @@ fn update_sale_status_changes_status_and_bumps_version() {
 
 // ── the silent zero-row write ─────────────────────────────────────────
 //
-// REJECTED-RED TRACE (MSL-6): the two tests below both fail before the fix.
+// REJECTED-RED TRACE (SALES-VOID-01): the two tests below both fail before the fix.
 // `update_sale_status_missing_id_is_noop` — the pin this one replaced — asserted
 // the pre-fix defect as correct behaviour (`Ok(())` on an id no row matches),
 // which is the same residue the core twin documents and repaired at
