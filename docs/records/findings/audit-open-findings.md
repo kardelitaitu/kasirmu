@@ -4146,4 +4146,25 @@ call site (`data.rs:100`) is outside one, so the one-hop recursion in the pin is
     cargo test -p kasirmu-bridge
     grep -n 'no_backup_command_holds_the_global_guard_across_a_filesystem_call' crates/kasirmu-bridge/src/data_tests.rs
 
+- **HAL-PROBEWEDGE-01 (P2, found 2026-12-10 bug-hunt round 9 — area 7 Platform & HAL, CLOSED 2026-12-10 in `ae45e8b87`)** — the EDC circuit breaker's HalfOpen probe wedge.
+  The wrapped decorator is `ResilientEdcTerminal` (`crates/kasirmu-hal/src/drivers/edc/resilient.rs`), the circuit-breaker plus timeout wrapper the HAL registry puts around every card terminal it hands out:
+
+    - `register_wired_terminal` — `crates/kasirmu-hal/src/registry.rs:218`
+    - `register_wireless_terminal` — `crates/kasirmu-hal/src/registry.rs:235`
+    - `register_resilient_terminal` — `crates/kasirmu-hal/src/registry.rs:247`
+
+  `git grep` finds no EDC terminal consumer outside `crates/kasirmu-hal` (the POS sale flow does not yet route card operations through the registry), so the failure mode is latent today. The ladder places it at P2 for that reason alone: the moment a real driver is wrapped, the shape below locks card payments out with no recovery.
+  The defect: `record_failure` — `crates/kasirmu-hal/src/drivers/edc/resilient.rs:144` — began with an early return for any error the breaker does not count as transient.
+  The breaker counts only `Timeout`, `Disconnected` and `Io`, which `is_transient` at `crates/kasirmu-hal/src/drivers/edc/resilient.rs:166` defines. So a `Protocol` reply — which the scriptable simulator raises as `TruncatedResponse` (`crates/kasirmu-hal/src/drivers/edc/loopback.rs:290`), and which a real terminal raises for a garbled frame — hit that return.
+  Once the breaker had tripped Open on threshold consecutive transient failures and the cooldown elapsed, the single HalfOpen probe set `probe_in_flight` at `crates/kasirmu-hal/src/drivers/edc/resilient.rs:120` and then called the terminal.
+  The probe's non-transient error hit the early return, so `probe_in_flight` stayed true and the state stayed HalfOpen: `allow_request` answered `Err(HalError::Timeout(0))` to every later call for the life of the process, and only a restart cleared it.
+  Why it survived: the six existing breaker tests script only timeouts, declines and approvals; no test ever answered a probe with a non-transient `Err`, which is the one shape the early return did not handle.
+  Why concurrent probes are benign: `allow_request` runs per operation with no mutual exclusion, so N concurrent callers can all be admitted as "the single probe"; `record_failure`/`record_success` write whole state, so the interleaving cannot wedge it further. Documented, not fixed.
+  The fix: a probe answered with the terminal's own error is proof the device is reachable, so `record_failure`'s non-transient branch now does the work `record_success` does — close the breaker, reset the consecutive-transient count (which is what `failure_threshold`'s "consecutive transient" wording means) and clear the in-flight flag.
+  The rationale is the same one that already closes the breaker on a business decline: the device answered, so the caller must see the device's real error, not a synthetic timeout, and a probe that got an answer has done its job.
+  Proven by `a_probe_answered_with_the_terminals_own_error_does_not_wedge_the_breaker_half_open` — `crates/kasirmu-hal/src/drivers/edc/resilient_tests.rs:145`.
+  Its RED, verbatim: a probe answered with the terminal's own error proves it is reachable, so the breaker must not sit HalfOpen — `left: HalfOpen`, `right: Closed`.
+  Verify: `cargo test -p kasirmu-hal --lib` → 439 passed / 0 failed (438 before, +1 this test); `cargo clippy -p kasirmu-hal --all-targets -- -D warnings` → exit 0; `rustfmt --edition 2024 --check` on both paths → 0 diffs.
+  OPEN observation (design, no code change today): the decorator synthesizes `HalError::Timeout(0)` for both fail-fast cases (breaker Open, and a second probe admitted in HalfOpen) and `HalErrorKind` has no circuit-open variant, so a caller cannot distinguish "the device never answered, so run `inquiry()` to reconcile a charge that may have landed" from "the breaker refused before the device was called, so no money moved". `HalError` (`crates/kasirmu-hal/src/error.rs`) is `#[non_exhaustive]`, so adding a variant is semver-safe; the discriminator belongs with the first production EDC caller.
+
 > last audited 09-12-26 by docs-auditor
