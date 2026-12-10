@@ -4340,7 +4340,7 @@ resolves" (its self-test "25 pure cases" + 8 ladder rungs green);
 the gate is clean. The lane's remaining half is the eleven `scripts/` consumers that still read the
 old path; `check-api-surface.py` already tree-walks (`44eece7b5`).
 
-**WEBHOOK-DEDUPSWALLOW-01 (P2, found 2026-12-10, area-2 census, CLOSED 2026-12-10)** — a webhook whose dedup
+**WEBHOOK-DEDUPSWALLOW-01 (P2, found 2026-12-10, area-2 census, CLOSED 2026-12-10 in `e3412416f`)** — a webhook whose dedup
 row failed to write was answered `200 accepted`, so the row that should have stopped the next delivery was lost
 with no failure anyone could see.
 
