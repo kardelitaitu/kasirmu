@@ -796,6 +796,40 @@ pub async fn create_session(
                 "failed to seed the provisioned currency; the store will show the hardcoded IDR"
             ),
         }
+        // ADR-69 / F14a, the location half (LOC-01): `provision_device` writes
+        // the merchant LOCATION (name, currency, timezone) into the GLOBAL
+        // identity DB, but every store-scoped reader reads the STORE DB --
+        // `Store::tz_modifier` for every report day bucket,
+        // `get_primary_location_scoped` for the UI timezone and the Regional
+        // card, `list_locations_scoped` for the location list. The store DB is
+        // baselined with `Default Store` / `USD` / `UTC` (the column defaults),
+        // so a Jakarta install bucketed its business day seven hours off and
+        // showed a store name the merchant never typed.
+        //
+        // EVERY mode, unlike the tax seed above: the licence snapshot carries
+        // products, tax rates and users but no locations, so a linked store has
+        // exactly the same baseline row and the same wrong business day.
+        //
+        // Non-fatal on purpose, exactly like the seeds above: a location copy is
+        // not worth the operator session, and a no-op whenever the store row is
+        // no longer the untouched baseline, so a configured store is never
+        // overwritten.
+        match platform_core::database::starter_location::ensure_primary_location_in_store(
+            &global,
+            &store_guard,
+            &args.terminal_id,
+        ) {
+            Ok(false) => {}
+            Ok(true) => tracing::info!(
+                store_id = %args.store_id,
+                "seeded the provisioned location into a fresh store"
+            ),
+            Err(e) => tracing::warn!(
+                store_id = %args.store_id,
+                error = %e,
+                "failed to seed the provisioned location; the store will report in UTC"
+            ),
+        }
     }
 
     // ADR #5: the tenant subscription gates which workspace types a session

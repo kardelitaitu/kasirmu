@@ -2469,3 +2469,168 @@ async fn create_session_leaves_a_configured_store_currency_alone() {
         "a configured store currency must never be overwritten by the seed"
     );
 }
+
+/// MEASURED 2026-12-10 (the LOCATION half of the F14a/TAX-01 seam, LOC-01):
+/// the setup wizard writes the merchant location into the GLOBAL identity DB,
+/// but every store-scoped reader reads the STORE DB, whose baseline row is
+/// `Default Store` / `USD` / `UTC` (the column defaults). `Store::tz_modifier`
+/// resolves the reporting day from that store row, so a Jakarta install
+/// bucketed every report at +00:00.
+///
+/// The invariant: opening a session copies the provisioned location name,
+/// currency and timezone into a store that is still the untouched baseline.
+#[tokio::test]
+async fn create_session_carries_the_provisioned_location_into_the_store_db() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    // What the setup wizard writes: the location row in the GLOBAL identity DB,
+    // and the provisioning row that binds this terminal to it.
+    conn.execute(
+        "INSERT INTO locations (id, name, currency, timezone, is_primary, tenant_id)
+         VALUES ('wizard-loc', 'Toko Utama', 'IDR', 'Asia/Jakarta', 0, 'default')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: Some("wizard-loc".into()),
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    let app = test_app(conn);
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let (name, currency, timezone): (String, String, String) = guard
+        .query_row(
+            "SELECT name, currency, timezone FROM locations WHERE is_primary = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("reading the store primary location");
+    assert_eq!(
+        name, "Toko Utama",
+        "a fresh session must carry the provisioned location name into the store DB"
+    );
+    assert_eq!(
+        timezone, "Asia/Jakarta",
+        "the store must report the business day the wizard promised, not UTC"
+    );
+    assert_eq!(
+        currency, "IDR",
+        "the location market fact must match the wizard"
+    );
+}
+
+/// The configured-store guard: a store location the operator has renamed is
+/// theirs, and a later login must not undo it.
+#[tokio::test]
+async fn create_session_leaves_a_configured_store_location_alone() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO locations (id, name, currency, timezone, is_primary, tenant_id)
+         VALUES ('wizard-loc', 'Toko Utama', 'IDR', 'Asia/Jakarta', 0, 'default')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: Some("wizard-loc".into()),
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    let app = test_app(conn);
+    {
+        let ctx = app.ctx();
+        let store_conn = ctx
+            .db_manager
+            .open_store("default")
+            .expect("store db opens");
+        let guard = store_conn.lock().expect("store db lock");
+        guard
+            .execute(
+                "UPDATE locations SET name = 'Cabang' WHERE id = 'default'",
+                [],
+            )
+            .expect("renaming the store location");
+    }
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let name: String = guard
+        .query_row("SELECT name FROM locations WHERE id = 'default'", [], |r| {
+            r.get(0)
+        })
+        .expect("reading the store location name");
+    assert_eq!(
+        name, "Cabang",
+        "a renamed store location must never be overwritten by the seed"
+    );
+}
