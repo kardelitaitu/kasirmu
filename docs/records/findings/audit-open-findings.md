@@ -3305,6 +3305,54 @@ grep -rn 'step_up_pin' ui/src --include=*.ts --include=*.tsx
 ```
 
 **Adjacent, also unfixed:** the publish transaction's audit row is written with `let _ = tx.execute(...)` (`topology.rs:823`), so ADR-66 D5 Addition 1's "immutable audit record carrying the actor" is best-effort, and the statement binds only the eight legacy `audit_log` columns — never `previous_hash`/`hash` — so the row sits outside the chain `Store::verify_audit_chain` walks (contrast `crates/kasirmu-core/src/db/audit.rs:559`, which writes all ten).
+## EML-CUR-01 — A report email printed rupiah as `15000.00` in every table except Daily Revenue (CLOSED 2026-12-10, landed in `6b43d2da3`, added 2026-12-10 round 27)
+
+**Was:** `ReportEmailBuilder::render_html` / `render_text` (`crates/kasirmu-core/src/export/email_report.rs`) formatted money with `format_amount(minor, currency)`, and only the Daily Revenue table passed a real code. The Top Products revenue, Top Products gross profit and Category Breakdown revenue call sites all passed `""`:
+
+```rust
+format_amount(row.total_minor, "")        // Top Products, html + text
+format_amount(row.gross_profit_minor, "") // Top Products, html + text
+format_amount(row.total_minor, "")        // Category Breakdown, html + text
+```
+
+`format_amount` then did `let cur = currency.parse::<Currency>().unwrap_or(Currency(*b"USD"));` — the empty string fails to parse, so every one of those cells was scaled with the USD exponent 2 and printed with no code at all:
+
+- a zero-exponent currency (IDR, JPY, KRW, VND, CLP, ISK, HUF — `foundation/src/money.rs:97-103`) had its amount divided by 100: 1_500_000 rupiah rendered `15000.00`;
+- a three-decimal currency (KWD, OMR, BHD, JOD, TND) rendered `15.00` where the correct value is `1.500`;
+- every non-USD report lost its currency code, so a report covering more than one currency showed two unlabelled numbers that cannot be told apart.
+
+The rows had carried their own `currency` since REP-06 — `TopProductRow.currency` (`crates/kasirmu-core/src/db/reports/product_sales.rs:110-112`, whose doc says "minor units must never be summed across currencies") and `CategoryBreakdownRow.currency` (`:187-189`) — so the information was present and discarded at render time. Daily Revenue was already correct (`format_amount(row.total_minor, &row.currency)`), which is why the bug looked like a formatting inconsistency rather than a wrong number.
+
+The suite could not see it: every bundle fixture in `crates/kasirmu-core/src/export/email_report_tests.rs` sets `currency: "USD"` (16 occurrences), where the empty-string fallback happens to be right, and `format_amount`'s own tests (`:745-773`) call it directly with `""` and assert only that the output contains `350.00`.
+
+Production reach: the cloud scheduled report (`apps/cloud-server/src/email_pg/analytics.rs:53` and `apps/cloud-server/src/email.rs`), the cloud PG queue worker, and the desktop scheduler (`crates/kasirmu-notification/src/email_scheduler.rs:126-127`), so every scheduled report email for an IDR store understated its product and category revenue by 100×.
+
+**Fix:** all eight call sites in the two renderers now pass `&row.currency` (`email_report.rs:492`, `:520-521`, `:544`, `:639`, `:672-673`, `:691`); `format_amount` (`:750`) is unchanged except for a doc paragraph naming EML-CUR-01 and why the empty-code branch is defensive-only.
+
+**Proven by** `crates/kasirmu-core/src/export/email_report_tests.rs`:
+
+- `top_products_revenue_uses_the_row_currency_exponent` (`:751`) — IDR row, requires `1500000 IDR` in both bodies, `500000 IDR` for gross profit, and asserts the old `15000.00` is absent.
+- `category_breakdown_revenue_uses_the_row_currency_exponent` (`:788`) — IDR category row, requires `2000000 IDR` in both bodies.
+- `top_products_revenue_uses_a_three_decimal_currency_exponent` (`:813`) — KWD row of 1_500 minor units, requires `1.500 KWD`.
+
+**RED, measured before the fix:**
+
+```
+thread 'export::email_report::tests::top_products_revenue_uses_the_row_currency_exponent' panicked at crates/kasirmu-core/src/export/email_report_tests.rs:763:5:
+plain text lost the rupiah amount: ... KOPI       Kopi Susu                150     15000.00      5000.00   33.3%
+thread 'export::email_report::tests::top_products_revenue_uses_a_three_decimal_currency_exponent' panicked at crates/kasirmu-core/src/export/email_report_tests.rs:825:5:
+a three-decimal currency must render three decimals: ... DATES      Dates                      3        15.00         6.00   40.0%
+```
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- export::email_report
+```
+
+69 passed, 0 failed. Full `cargo test -p kasirmu-core --lib` 3746 passed, 0 failed, 0 ignored. `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- email` 13 passed. `cargo test -p kasirmu-notification --lib` 38 passed. `rustfmt --check --edition 2024` clean on both files.
+
+**Follow-up:** (1) the plain-text renderer pads columns with `{:<22}`-style widths that count CHARS, not display width, so a wide glyph shifts the plain-text columns — cosmetic, P3, not filed. (2) `format_amount` still has an empty-currency branch that silently assumes USD; no production call site uses it now and the doc names it as defensive, but a future caller can reintroduce the same 100× error. (3) Low Stock Alerts render `current_qty`/`threshold` as bare integers with no unit — they are quantities, not money, so nothing was filed.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
