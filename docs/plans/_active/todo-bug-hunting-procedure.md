@@ -811,6 +811,64 @@ inventing a defect to justify a round, so a clean pass is recorded as one.
 **Coverage ledger after this round:** areas 1, 2 (twice), 3, 4, 5, 6 (this round), 7, 8, 9, 10 —
 **every area has now been harvested at least once.** The sweep's remaining work is re-visits and
 follow-ups, not unhunted ground.
+
+### Round 16 (executed 2026-12-10) — area 8 follow-up: six copies of one invocation guard became one module
+
+**Charter:** *the repair that closed TOOLING-SYMLINKGUARD-01 left the same compare in six hand-maintained copies; this round consolidated them into one shared module and re-proved every guard.*
+
+**The defect (P2, latent — duplication, not behaviour).** After `9d953008d` each of
+`scripts/check-testid.mjs`, `scripts/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`,
+`scripts/validate-env.mjs`, `scripts/generate-ownership-map.mjs` and `scripts/run-e2e.mjs` carried
+its own copy of the realpath compare — and they had already drifted into two spellings
+(`realpathSync(resolve(...))` vs `pathToFileURL(realpathSync(...)).href`). Six copies of a
+security-relevant idiom is the disease this repo spends whole rounds curing elsewhere: the next
+one gets written from memory, and memory still holds the raw-string version that answered CLEAN
+without running.
+
+**The fix.** `scripts/lib/entry-point.mjs` (new) exports
+`invokedAsMain(argv1, moduleUrl)` => `realpathSync(resolve(argv1)) === realpathSync(fileURLToPath(moduleUrl))`.
+Two deliberate details: `moduleUrl` is REQUIRED because a defaulted `import.meta.url` would be
+evaluated inside the helper and every call site would compare the helper against itself, firing
+true in the test process that imports the script — worse than the original bug; and a path that
+cannot be realpath-resolved returns `false` rather than throwing, matching the pre-repair
+behaviour, so a guard nobody deletes because it can crash a module top.
+
+**Verified (all measured, unpiped):**
+
+| script | direct | through a symlink |
+|---|---|---|
+| `scripts/check-testid.mjs --self-test` | exit 0, 5398 bytes | exit 0, 5398 bytes |
+| `scripts/check-font-bundle.mjs --self-test` | exit 0, 5711 bytes | exit 0, 5711 bytes |
+| `website/scripts/verify-deploy.mjs --self-test` | exit 0, 2612 bytes | exit 0, 2612 bytes |
+| `scripts/validate-env.mjs` | exit 0 | — |
+| `scripts/generate-ownership-map.mjs --check` | exit 0 | — |
+| `scripts/run-e2e.mjs --help` | banner, exit 3 (no docker) | banner, exit 3 |
+
+The symlink column read 0 bytes before the repair and is the regression pin itself. Also: all
+seven files `node --check` clean; `node --test scripts/__tests__/run-e2e.test.mjs` → 37 passed /
+0 failed (that suite imports `run-e2e.mjs` as a library, so it breaks first if the guard fires
+inside a test process); the sweep slices for the three carriers still KILL their first candidate
+(`--skip 10` `faceBlocks`, `--skip 32` `isExcluded`, `--skip 106` `routePatterns`); the full sweep
+reads **118 checkers, 0 SURVIVED, 114 killed, 1 RELOCATION-SENSITIVE, 3 PATH ALREADY RED**.
+
+**Two reds that are not this round.** (a) `verify-selftest-sweep.py` exit 1 with
+`verify-pg-tests-ran.py` self-test FAIL (1): its census baseline case measures 97 against 95, and
+that census reads only the five trees `SRC_TREES` names (`scripts/verify-pg-tests-ran.py:75`) —
+a scope a scripts/ plus website/scripts/ .mjs diff cannot reach, so the drift is another lane's
+uncommitted Rust edits, which is also why the sweep now
+reports a THIRD PATH ALREADY RED where round 13 recorded two. (b) `verify-selftests-wired.py`
+exit 0, unchanged (108 of 110).
+
+**Registers.** Findings register: a dated UPDATE paragraph on the TOOLING-SYMLINKGUARD-01 entry,
+inserted immediately before the footer, recording the consolidation, the two deliberate helper
+details, the verification table above and the not-ours red. Journal: "Six copies of one guard
+became one module", including the follow-up this round deliberately did NOT take (a census case
+that greps for the idiom, so a seventh raw copy cannot be written silently).
+
+**Follow-up left open (deliberate, cheap, next round):** a grep-style census in
+`scripts/sabotage-selftests.py` (or a sibling checker) that fails when a `.mjs` file compares
+`process.argv[1]` with `import.meta.url` as raw strings — the consolidation removes the drift
+that already happened, not the possibility of the next one.
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
