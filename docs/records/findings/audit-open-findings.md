@@ -2750,6 +2750,22 @@ cargo test -p kasirmu-bridge --lib -- data::data_tests::import_data_reimport_kee
 
 **Follow-up:** the users INSERT arm still hardcodes `is_active 0` and an empty `pin_hash` (deliberate: an imported member must be re-invited); the customers arm still follows the old fixed loyalty/total-spent/currency values, matching the CLI twin's documented behaviour — not filed.
 
+## STK-01 — The stock-ledger prune moved every archived unit to the default location (CLOSED 2026-12-10, landed in 4b96c86fe, added 2026-12-10 round 15)
+
+**Was:** `Store::archive_stock_movements` (`crates/kasirmu-core/src/db/products_stock_adjust/movements.rs`) is the 90-day retention sweep — 60-120s cadence in `platform/sync/src/daemon.rs:711-745`, hourly in `apps/cloud-server/src/prune.rs:66`. It copied old `stock_movements` rows to `stock_movements_archive` and replaced every one of a product's archived movements with a single `archive-rollup` row whose `location_id` was hardcoded to `01926b3a-0000-7000-8000-000000000001` (the canonical default). The product total was preserved, so the sweep looked right; the per-location attribution was not. `rebuild_stock_summary` (`ledger.rs:92` → `:253-260`) re-derives `stock_summary` from this ledger and runs after every pull page that carried a stock movement (`platform/sync/src/daemon_tick.rs:1007-1008`), so the first rebuild after a sweep relocated every archived unit to the default location. Measured on a product holding 10 at the canonical location and 20 at a second branch: after archive + rebuild the canonical location read 30 and the branch 0 — phantom sellable stock at the default store, a shortage at the branch that physically holds the units, and no movement-history entry saying they moved.
+
+**Fix:** the rollup is now per `(item_id, location_id)` (`movements.rs:171-235`): the sweep reads each location's archived `SUM(delta)` and inserts one `archive-rollup` row per location, carrying that location id. Ids stay fresh per sweep (the old code minted a uuid per item) because rollup rows are never themselves archived — a deterministic id would collide with the previous sweep's row at the same location and abort the prune transaction.
+
+**Proven by** `crates/kasirmu-core/src/db/products_tests.rs::archive_movements_keeps_per_location_attribution_across_a_rebuild`. RED before the fix at `products_tests.rs:1908`: `the canonical location keeps its own 10, not the archived total / left: 30 / right: 10`; a second assertion then pins the branch at 20.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- db::products::tests::archive_movements
+```
+
+**Follow-up:** (1) rollups written by the old code are still canonical-pinned and cannot be re-attributed from the live ledger; `stock_movements_archive` still holds the original per-location rows, so a one-off repair is possible but unimplemented. (2) `docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md:182` and `docs/specs/_active/p1-sync-batching-compression-retention.md:72,84` still describe the single rollup per product as the contract — needs a docs pass. (3) `list_stock_movements` orders by `created_at DESC` with no id tiebreak, so rows sharing a millisecond can page unstably (P3, not filed).
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
