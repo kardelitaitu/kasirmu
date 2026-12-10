@@ -197,7 +197,7 @@ SC-2/SC-3 and HAL-MOJIBAKE-01.
 |---|---|---|---|
 | 1 — sync + offline queue | done (register SYNC rows, journal SYNC-11 entry, area-1 charter's hunt invariants) | done | SYNC-12 confirmed + fixed + closed (`a839a24b9`); ARCH-01 re-tested and re-confirmed OPEN (ADR-69 §6 is post-freeze work, not a round's fix); the area-1 charter's other invariants probed clean |
 | 2 — cloud & backend write path | done | done | register seed at `audit-open-findings.md:190` **settled** — `crates/kasirmu-api/src/pg/sales.rs:111,191` populate `tenant_id` on both the header and per-line inserts; ARCH-01 is this area's live finding too |
-| 3 — bridge command surface | done (BR-* section, both shells' registries) | done | **BR-S1 re-confirmed OPEN (P0)** — the ungated backup pair (`crates/kasirmu-bridge/src/data.rs:65-84`, `:115-127`) serves with no session, logging `backup_ungated_no_session`; the scoped twins gate, which is what makes it live |
+| 3 — bridge command surface | done (BR-* section, both shells' registries) | done | **BR-S1 re-confirmed OPEN (P0)** — the ungated backup pair (`crates/kasirmu-bridge/src/data.rs:76` `get_backup_status`, `:119` `create_backup`) serves with no session, logging `backup_ungated_no_session`; the scoped twins (`:860`, `:875`) gate, which is what makes it live. Area 3 then produced **UPD-01, found + fixed + closed (`8a5f5c822`)** — the tablet updater installed with no recovery point when its pre-update `VACUUM INTO` failed — and **UPDR-01 documented (OPEN, owner-design)** — the updater's pre-update safety backup is never reachable and wiring it naively would restore the pre-update backup over post-update data; the false "wired by the updater lane" comment was corrected in `67348e96a` |
 | 4 — UI front-end | done (LOY-05 class as seed, kiosk/idle surface grepped) | done | **KIOSK-IDLE-01 confirmed (P1), Red-proved, repair queued** — `KioskScreen.processOrder()` survives the idle timeout mid-await; two unverified module-side candidates killed at harvest |
 | 5 — money & reporting SQL | done (`scripts/check-query-plans.py` exit 0 clean; money canon re-read) | done | near-miss — no new money defect; COR-25R residue stands, one display-only site remains (`crates/kasirmu-core/src/db/sales_crud.rs`) |
 | 6 — the remaining modules | done (register + journal follow-ups only — a later round should give it a code-graph pass) | done | near-miss with recorded reasons — the harvested module rows were verified against the code and found to be about different functions; none queued |
@@ -209,7 +209,7 @@ SC-2/SC-3 and HAL-MOJIBAKE-01.
 | Area | Harvest | Triage | Result |
 |---|---|---|---|
 | 1 — sync + offline queue | done (register SYNc rows, journal SYNC-11 entry, area-1 charter's hunt invariants) | done | SYNC-12 confirmed + fixed + closed (`a839a24b9`); ARCH-01 re-tested and re-confirmed OPEN (the ADR-69 §6 work is post-freeze, not a round's fix); the area-1 charter's other invariants probed as clean |
-| 2 — Cloud & backend write path | done (`audit-open-findings.md:190` flagged follow-up read first, then the cutover's GRANT set compared against the generator's curated `RLS_TABLES`; the money path traced from the router merge to the insert) | done | RLS-01 confirmed + fixed + closed (`083814bc5`): the cutover granted `oz_app` DML on 23 of the 29 protected tables; six had none — `sale_idempotency`, `locations`, `edc_terminals`, `receipt_number_counters`, `entity_index_cursors`, `entity_index_tombstones`. New step 2f grants them; a new non-PG `include_str!` test pins the coverage against the generator so the drift cannot recur silently. Near-misses: the deferred FORCE decision for the same tables is a *documented* owner-bypass state in `rls-cutover-force-remaining.sql` and was deliberately left alone; the cutover's own prose-count test (`db_tests.rs:955`) only grades the rollback array, not grant coverage. (Superseded for area 2's outcome by the sweep table above, which also settles the `sale_lines.tenant_id` seed.) |
+| 2 — Cloud & backend write path | done (`audit-open-findings.md:190` flagged follow-up read first, then the cutover's GRANT set compared against the generator's curated `RLS_TABLES`; the money path traced from the router merge to the insert) | done | RLS-01 confirmed + fixed + closed (`083814bc5`): the cutover granted `oz_app` DML on 23 of the 29 protected tables; six had none — `sale_idempotency`, `locations`, `edc_terminals`, `receipt_number_counters`, `entity_index_cursors`, `entity_index_tombstones`. New step 2f grants them; a new non-PG `include_str!` test pins the coverage against the generator so the drift cannot recur silently. Near-misses: the deferred FORCE decision for the same tables is a *documented* owner-bypass state in `rls-cutover-force-remaining.sql` and was deliberately left alone; the cutover's own prose-count test (`db_tests.rs:34`) only grades the rollback array, not grant coverage. (Superseded for area 2's outcome by the sweep table above, which also settles the `sale_lines.tenant_id` seed.) |
 | 3-10 | harvested and triaged this day — see the superseding table above | — | see above |
 
 **Near-misses recorded from area 1 (each with its reason), so they are not re-hunted:**
@@ -235,6 +235,24 @@ SC-2/SC-3 and HAL-MOJIBAKE-01.
 - The cloud-server pg suite's shared-container deadlock flake under parallel test threads (noted
   `audit-open-findings.md:191`) was not reproduced this pass — no cluster was available, so every
   `pg_*` suite was ignored. It stays filed, unexamined.
+
+**Near-misses recorded from area 3 (each with its reason), so they are not re-hunted:**
+- The recovery/restore subsystem was read whole (the bridge writer
+  `crates/kasirmu-bridge/src/data/restore.rs`, the desktop boot consumer
+  `apps/desktop-tauri/src/recovery.rs` and its ten tests) and is sound: the reader re-validates
+  under its `create_new` boot lock instead of trusting the writer's stored verdict, a refusal
+  leaves the request on disk, and the lock is released on every normal path.
+- `validate_contained_path` (`crates/kasirmu-bridge/src/data/helpers.rs:40`) rejects only `..`
+  segments and does NOT confine to the app-data dir — but the desktop reader matches the same
+  rule, so writer and reader agree and the containment claim is anti-traversal on both halves.
+  Not a defect, and not the H-3 containment rule the BR-S2 repair closed.
+- UPDR-01's wiring was NOT attempted: completing it needs a success discriminator (record that
+  the new build booted, then drop the request) because the boot consumer runs before any store
+  opens and cannot know whether the update it preceded succeeded — an owner decision, recorded
+  in `JOURNAL-part-8.md` and the register rather than hacked in.
+- The tablet's `create_backup_to` and the desktop-only unscoped pair stay in place: the first is
+  tablet-allowlisted at `scripts/verify-scoped-coverage.sh`, and the second is BR-S1, which
+  ADR #49 forbids repairing inside an extraction.
 
 ### Round 1 charter — full-repo sweep by area (repointed 2026-12-10, not yet run)
 
