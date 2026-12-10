@@ -2058,3 +2058,115 @@ async fn import_data_reimport_keeps_a_disabled_account_disabled() {
         "a re-import must not revive an account the operator disabled"
     );
 }
+
+// -- BR-C4: the tablet twin must not hold the global guard across a probe --
+
+/// `create_backup_to` - the tablet's ONLY backup door - must scope the global
+/// connection guard to the snapshot alone (BR-C4).
+///
+/// The desktop twin records why: `create_backup_direct` takes the guard, writes
+/// the snapshot, and DROPS it before the `metadata` stat, because the guard is
+/// one mutex around the database connection that every other command waits on,
+/// and a filesystem probe can block on a slow or network volume. The tablet
+/// twin re-introduced exactly the shape that was removed: it takes the guard
+/// first and then runs the disk-space preflight (and the size stat) inside its
+/// scope, so the tablet's single backup command can stall every other command
+/// on a `statfs` - which on Android is a probe of whatever directory the save
+/// dialog handed back.
+///
+/// The check is a SOURCE pin rather than a behavioural one for the same reason
+/// `import_data_propagates_every_row_write` is: the defect is a SCOPE, and the
+/// only way to assert a scope is to read where it starts and ends. It is
+/// written as "the guard's scope" (from the acquisition to the brace that
+/// closes it) rather than as source order, so the fix may reorder the function
+/// freely as long as the probe leaves the scope.
+#[test]
+fn create_backup_to_scopes_the_global_guard_to_the_snapshot_alone() {
+    let src = include_str!("data.rs");
+
+    // Locate the command, then its body: from the `pub async fn` line to the
+    // next line that is exactly `}`. The same parse the bridge's own gate
+    // sweep uses, and the reason a raw `find` over the whole file is not
+    // enough - the floor below must not be satisfiable by a probe that lives in
+    // a DIFFERENT function.
+    let lines: Vec<&str> = src.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("pub async fn create_backup_to("))
+        .expect("create_backup_to must exist in data.rs - the tablet's only backup door");
+
+    // Brace-depth tracking, not "the next line that is exactly `}`": the first
+    // inner brace in this function belongs to the disk-space preflight's own
+    // `if let`, and stopping there would scan half a body while looking like a
+    // whole one. The function ends where the depth first returns to zero.
+    let mut depth = 0isize;
+    let mut opened = false;
+    let mut end = start;
+    for (offset, line) in lines.iter().enumerate().skip(start) {
+        for ch in line.chars() {
+            match ch {
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        // Only stop once a body has actually OPENED and closed again: the
+        // signature line carries no brace at all, so an unguarded depth check
+        // would break on line one and scan a single line while calling it a
+        // body.
+        if opened && depth == 0 {
+            end = offset;
+            break;
+        }
+    }
+    assert!(opened && depth == 0, "create_backup_to must be closed");
+
+    // WHITESPACE-STRIPPED, not merely normalised, and for a harder reason
+    // than the sibling import scan records: rustfmt wraps THIS call as
+    // `ctx\n    .lock_global()\n    .await?`, so the needle
+    // `ctx.lock_global().await` does not survive even a space-normalised join.
+    // Dropping every whitespace character makes the scan independent of
+    // wrapping AND of how the braces are indented.
+    let body: String = lines[start..=end]
+        .iter()
+        .flat_map(|l| l.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+
+    // A FLOOR, so the scan cannot pass by finding nothing: both halves of the
+    // contract must be present in the body, or a rename that stops the pattern
+    // matching would read as a clean sweep.
+    assert!(
+        body.contains("ctx.lock_global().await"),
+        "the snapshot must still take the global guard - without it the scan would pass vacuously"
+    );
+    assert!(
+        body.contains("store.backup("),
+        "the command must still write the snapshot - without it the scan would pass vacuously"
+    );
+
+    // The guard's scope: from its acquisition to the brace that closes it. The
+    // LAST acquisition is the snapshot's, which is the one the invariant is
+    // about (an earlier acquisition that only reads PRAGMAs is not a scope a
+    // probe can stall, provided the probe follows the drop).
+    let guard_at = body
+        .rfind("ctx.lock_global().await")
+        .expect("the guard acquisition must be in the body");
+    let rest = &body[guard_at..];
+    let scope_end = rest.find('}').unwrap_or(rest.len());
+
+    for probe in [
+        "get_disk_space(",
+        "std::fs::metadata(",
+        "std::fs::remove_file(",
+        "std::fs::rename(",
+    ] {
+        assert!(
+            !rest[..scope_end].contains(probe),
+            "BR-C4: {probe} runs inside the global connection guard's scope in create_backup_to, so a slow or network filesystem stalls every other command while this one is only asking for disk space; move it outside the guard"
+        );
+    }
+}

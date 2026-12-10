@@ -909,17 +909,28 @@ pub async fn create_backup_to(
     // operator chose is benign, but a bridged cache path is constructed by JS
     // and must not escape the app cache via `..`.
     validate_contained_path(target_path)?;
-    // Preflight disk space before creating backup snapshot (Phase 3 data layer)
-    let conn = ctx.lock_global().await;
     let target = Path::new(target_path);
-    if let Ok(space) = platform_instance_guard::get_disk_space(target) {
+    // Preflight disk space before creating backup snapshot (Phase 3 data layer).
+    //
+    // BR-C4: the size comes from PRAGMAs, so the connection is read in a scope
+    // of its own and DROPPED before the probe. The guard is one mutex around
+    // the database connection that every other command waits on, and a
+    // `statfs` can block on a slow or network volume, so asking for disk
+    // space while holding it stalls the whole app for a question about the
+    // filesystem. This is the shape `create_backup_direct` above records for
+    // the desktop pair; this command was written after that fix and re-introduced
+    // the shape it removed.
+    let db_size = {
+        let conn = ctx.lock_global().await;
         let page_count: i64 = conn
             .query_row("PRAGMA page_count", [], |row| row.get(0))
             .unwrap_or(0);
         let page_size: i64 = conn
             .query_row("PRAGMA page_size", [], |row| row.get(0))
             .unwrap_or(4096);
-        let db_size = (page_count.max(0) as u64).saturating_mul(page_size.max(0) as u64);
+        (page_count.max(0) as u64).saturating_mul(page_size.max(0) as u64)
+    };
+    if let Ok(space) = platform_instance_guard::get_disk_space(target) {
         let required_bytes = db_size.saturating_add(50 * 1024 * 1024);
         if space.available_bytes < required_bytes {
             return Err(BridgeError::Invalid(format!(
@@ -928,8 +939,13 @@ pub async fn create_backup_to(
             )));
         }
     }
-    let store = Store::new(&conn);
-    store.backup(target_path)?;
+    // BR-C4: the guard's scope is the snapshot and nothing else. The size stat
+    // and every other filesystem call sit outside it.
+    {
+        let conn = ctx.lock_global().await;
+        let store = Store::new(&conn);
+        store.backup(target_path)?;
+    }
     let size_bytes = std::fs::metadata(target_path).map(|m| m.len()).unwrap_or(0);
     Ok(BackupResult {
         path: target_path.to_string(),
