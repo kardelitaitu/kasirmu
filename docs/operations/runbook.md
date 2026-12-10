@@ -1560,10 +1560,10 @@ generations with their verdicts (`:124-175`); `restore_status` reports what is p
 > which was true when written and false from the commit that registered them. A census of
 > registrations is one grep:
 > ```bash
-> grep -n 'list_restore_candidates\|restore_prepare\|restore_status' apps/*/src/lib.rs
+> grep -n 'list_restore_candidates\|restore_prepare\|restore_status' apps/desktop-tauri/src/app_builder.rs apps/mobile-tauri/src/app_builder.rs
 > ```
-> **Expected today: three hits, all in `apps/desktop-tauri/src/lib.rs` (`:1341`, `:1342`, `:1343`)
-> and none in `apps/mobile-tauri/src/lib.rs`.** If that changes, this section is stale again.
+> **Expected today: three hits, all in `apps/desktop-tauri/src/app_builder.rs` (`:85`, `:86`, `:87`)
+> and none in `apps/mobile-tauri/src/app_builder.rs`.** If that changes, this section is stale again.
 >
 > **It changed once, and the block above caught it — 2026-10-07.** The count and the file were
 > still right (three hits, all desktop, none mobile); the LINE numbers had moved `:971-973` →
@@ -1641,7 +1641,7 @@ in `crates/kasirmu-core/src/db/staff.rs:480-490`, e.g. `"user is inactive"`,
 earlier and separately, as `AppError::InvalidSession`
 (`apps/desktop-tauri/src/commands/data_tests.rs:135-151`). <!-- dead-ref: ok: verified 2026-10-19; :135-151 is the permission-refusal test block -->
 
-**The TABLET registers NONE of the three.** `apps/mobile-tauri/src/lib.rs:1101-1103` registers
+**The TABLET registers NONE of the three.** `apps/mobile-tauri/src/app_builder.rs:141-153` registers
 `export_data`, `import_preview`, `import_data`, `create_backup_to` and
 `export_data_without_session` from `commands::data` — and nothing else. A tablet operator
 therefore still has **only the CLI path** (§11.8). This is the position this section previously
@@ -1755,9 +1755,9 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
   stages a copy beside the live file and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:306-359`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:413-550`). Those are plain filesystem operations with
   **no retry and no wait**: any failure — an open handle, a read-only directory, a permissions
-  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:361-375`),
+  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:492-549`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.
@@ -1826,7 +1826,7 @@ the swap directly, which is why the app must be closed.
 - `<db>.restore-request.json.done` is the consumed request. Safe to delete once you have read
   it.
 - The tablet's copies sit beside its own `kasir.db` in app-private storage
-  (`apps/mobile-tauri/src/state.rs:499`), which is not operator-browsable. **On that shell
+  (`apps/mobile-tauri/src/state.rs:499`, `app_data_dir()`), which is not operator-browsable. **On that shell
   the in-app request path is not merely unavailable in the UI — none of the three IPC commands
   is registered at all (§11.2)**, so the CLI in §11.8 is the only route an operator has there.
   Getting the file onto a machine where the CLI can reach it is part of the procedure.
@@ -1841,11 +1841,11 @@ the swap directly, which is why the app must be closed.
 > previously read that the in-app request trigger "has no registered IPC command today" — true
 > when written, false from the commit that registered them. What is true now: the three
 > commands `list_restore_candidates`, `restore_status` and `restore_prepare` are registered
-> on the **desktop** shell (`apps/desktop-tauri/src/lib.rs:1416-1418`) and gated in
+> on the **desktop** shell (`apps/desktop-tauri/src/app_builder.rs:85-87`) and gated in
 > `apps/desktop-tauri/src/commands/data.rs` — `SETTINGS_EDIT` for `restore_prepare` (`:228`),
 > `SETTINGS_READ` for the two reads (`:177`, `:196`); the **tablet registers none of the
-> three** (`apps/mobile-tauri/src/lib.rs:1101-1103`). Re-derive the whole census with <!-- dead-ref: ok: verified 2026-10-19; :1101-1103 ARE commands::data::{export_data,import_preview,import_data}, the three the note counts -->
-> `grep -n 'list_restore_candidates\|restore_prepare\|restore_status' apps/*/src/lib.rs`
+> three** (`apps/mobile-tauri/src/app_builder.rs:141-153` contains the data commands but no restore command). Re-derive the whole census with <!-- dead-ref: ok: verified 2026-10-19; :1101-1103 ARE commands::data::{export_data,import_preview,import_data}, the three the note counts -->
+> `grep -n 'list_restore_candidates\|restore_prepare\|restore_status' apps/desktop-tauri/src/app_builder.rs apps/mobile-tauri/src/app_builder.rs`
 > (expect three hits, all desktop) or `python3 scripts/verify-ipc-parity.py`. This is the
 > second correction to this section in one day, so it is stated with its command rather than
 > as a fact to be trusted.
@@ -1854,17 +1854,16 @@ the swap directly, which is why the app must be closed.
 > derived from the verified identifier and `app_data_dir()` join, not observed by calling the
 > OS API.
 >
-> **Three line-number citations in this section were stale and were corrected 2026-10-11.**
-> The registrations move when commands are added, which is exactly what happened. The
-> CITATIONS below were wrong while every CLAIM they supported was right — re-verified at
-> HEAD: the desktop shell registers all three (`list_restore_candidates` at `apps/desktop-tauri/src/lib.rs:1416-1418`,
-> previously cited as `:971-973`), the tablet registers none of them
-> (`apps/mobile-tauri/src/lib.rs:1101-1103` holds the `commands::data::` block and contains no
-> restore command, previously cited as `:644-656`), and the three per-permission line numbers
-> in `apps/desktop-tauri/src/commands/data.rs` (`:177`, `:196`, `:228`) are still exact. A
-> reader who followed the stale pair landed in unrelated code — `:971-973` is a comment about
-> the LAN PSK tolerance, `:644-656` is the sync-wakeup loop — which reads as a contradiction
-> of the sentence rather than a moved citation.
+> **The 2026-10-11 citation repair note is retained as history.** The registrations move when
+> commands are added, which is exactly what happened. The current references were re-derived
+> after the 2026-12-10 shell split. At HEAD, the desktop shell registers all three
+> (`list_restore_candidates` at `apps/desktop-tauri/src/app_builder.rs:85-87`) and the tablet
+> registers none (the `commands::data` registrations are listed at
+> `apps/mobile-tauri/src/app_builder.rs:141-153`, with no restore command). The three per-permission line numbers in
+> `apps/desktop-tauri/src/commands/data.rs` (`:177`, `:196`, `:228`) remain exact. The old
+> coordinates `apps/desktop-tauri/src/lib.rs:971-973` and
+> `apps/mobile-tauri/src/lib.rs:644-656` are historical examples from the 2026-10-11 repair;
+> they landed respectively in the LAN PSK comment and sync-wakeup loop before the split.
 
 ### 12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired
 
