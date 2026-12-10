@@ -1759,6 +1759,36 @@ jobs:
           node scripts/generate-ownership-map.mjs --check
           python3 scripts/verify-namespace-governance.py --check-ownership
 
+      # ── Entry-point guard: refuse a seventh raw copy of the guard ───────
+      #
+      # WHY IT EXISTS. TOOLING-SYMLINKGUARD-01 (9d953008d) fixed six checkers whose
+      # "run only when invoked directly" guard compared a TYPED path with a REALPATH
+      # one, so a symlinked invocation answered false and the script exited 0 having
+      # run NOTHING. 7c485f41c folded the six into scripts/lib/entry-point.mjs, and
+      # this gate stops a SEVENTH copy being written from memory, because memory
+      # still holds the raw-string spelling that answered CLEAN without running.
+      #
+      # WHAT IT PROVES. The bare step reads every .mjs file in the repo (60 today) and
+      # masks comments, string bodies and template TEXT before looking, so prose
+      # about the idiom and the checker's own fixtures cannot trip it; it then fails
+      # when an equality operator joins an argv-derived operand to a module-derived
+      # one in either order, directly or through a const assignment. An empty
+      # population exits 2 ("could not run"), never 0 -- a broken walk reads as "could
+      # not run", which is the failure mode this job exists to keep loud. The
+      # self-test beside it re-plants both historical spellings, the const-split
+      # spelling, a compare inside a template hole, a regex literal holding // and the
+      # pragma, and asserts the ordinary flag-parsing shape does NOT fire: 17 rows.
+      #
+      # Cost measured 2026-12-10: 0.07s for the gate, 0.02s for the self-test -- the
+      # cheapest steps in this job. It reads the working tree with no service, so it
+      # sits above the ordering rule that puts the two whole-repo scans last.
+      #
+      # Gate: scripts/gates.json -> "entry-point-guard".
+      - name: Entry-point guard
+        run: node scripts/check-entry-point-guard.mjs
+      - name: Entry-point guard self-test
+        run: node scripts/check-entry-point-guard.mjs --self-test
+
       # ORDERING RULE FOR THIS JOB, and the reason these two sit last rather than
       # where they used to. Every step above measured 0-2s; these two are whole-
       # repo scans at 10s and 11s, so they are the most expensive thing left here
