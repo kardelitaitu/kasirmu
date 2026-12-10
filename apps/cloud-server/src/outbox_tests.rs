@@ -390,3 +390,136 @@ async fn a_row_is_delivering_while_its_delivery_is_in_flight() {
         assert_eq!(get_entry(&db, &id).status, "delivered");
     }
 }
+
+// ── OUTBOX-01: a claim outlives its process only until the lease ─────
+
+/// Park a row in the exact state a killed process leaves behind: claimed as
+/// `delivering`, lease stamped, no outcome recorded.
+fn strand_claim(
+    db: &rusqlite::Connection,
+    id: &str,
+    attempts: i64,
+    max_attempts: i64,
+    lease_offset_secs: i64,
+) {
+    let lease = (chrono::Utc::now() + chrono::Duration::seconds(lease_offset_secs))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let changed = db
+        .execute(
+            "UPDATE outbox SET status = 'delivering', attempts = ?1, max_attempts = ?2, \
+             next_attempt_at = ?3, last_error = NULL WHERE id = ?4",
+            params![attempts, max_attempts, lease, id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the stranded row must exist");
+}
+
+/// OUTBOX-01. A row claimed as `delivering` whose process died has no writer
+/// left: the claim predicate selects `pending` only, so before the lease the
+/// entry was never retried and never dead-lettered. Every redeploy that lands
+/// mid-delivery strands one this way.
+#[tokio::test]
+async fn an_expired_delivery_lease_is_retried_by_the_next_cycle() {
+    let conn = shared_conn();
+    let id = {
+        let db = conn.lock().await;
+        enqueue_sqlite(&db, "webhook", r#"{"k":1}"#, 5, 0).unwrap()
+    };
+    {
+        let db = conn.lock().await;
+        strand_claim(&db, &id, 0, 5, -60);
+    }
+
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let deliver = move |_c: SharedSqliteConn, _t: &str, _p: &str| {
+        let seen = seen.clone();
+        Box::pin(async move {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }) as DeliverFuture
+    };
+
+    let processed = drain_sqlite(&conn, &deliver).await.unwrap();
+    assert_eq!(
+        processed, 1,
+        "the reclaimed row must be delivered in the same cycle"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let db = conn.lock().await;
+    let entry = get_entry(&db, &id);
+    assert_eq!(entry.status, "delivered");
+    assert_eq!(
+        entry.attempts, 2,
+        "the interrupted attempt is counted, and so is the retry"
+    );
+}
+
+/// OUTBOX-01. Reclaiming must not turn a handler that kills its process into
+/// an infinite retry loop: the interrupted attempt counts, so the row
+/// dead-letters once the attempts are spent.
+#[tokio::test]
+async fn an_expired_lease_with_the_last_attempt_spent_dead_letters() {
+    let conn = shared_conn();
+    let id = {
+        let db = conn.lock().await;
+        enqueue_sqlite(&db, "webhook", r#"{"k":1}"#, 5, 0).unwrap()
+    };
+    {
+        let db = conn.lock().await;
+        strand_claim(&db, &id, 4, 5, -60);
+    }
+
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let deliver = move |_c: SharedSqliteConn, _t: &str, _p: &str| {
+        let seen = seen.clone();
+        Box::pin(async move {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }) as DeliverFuture
+    };
+
+    let processed = drain_sqlite(&conn, &deliver).await.unwrap();
+    assert_eq!(processed, 0, "a spent entry must not be delivered again");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let db = conn.lock().await;
+    let entry = get_entry(&db, &id);
+    assert_eq!(entry.status, "dead_letter");
+    assert_eq!(entry.attempts, 5);
+    assert!(
+        entry
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("lease expired")),
+        "the dead-letter must say why: {:?}",
+        entry.last_error
+    );
+}
+
+/// OUTBOX-01. A lease that has NOT expired is a delivery still in flight:
+/// reclaiming it would deliver the same row twice, which is the exact
+/// duplicate the `delivering` state exists to prevent.
+#[tokio::test]
+async fn a_live_delivery_lease_is_left_alone() {
+    let conn = shared_conn();
+    let id = {
+        let db = conn.lock().await;
+        enqueue_sqlite(&db, "webhook", r#"{"k":1}"#, 5, 0).unwrap()
+    };
+    {
+        let db = conn.lock().await;
+        strand_claim(&db, &id, 0, 5, 300);
+    }
+
+    let deliver =
+        |_c: SharedSqliteConn, _t: &str, _p: &str| Box::pin(async move { Ok(()) }) as DeliverFuture;
+
+    let processed = drain_sqlite(&conn, &deliver).await.unwrap();
+    assert_eq!(processed, 0, "an in-flight claim is not due");
+
+    let db = conn.lock().await;
+    assert_eq!(get_entry(&db, &id).status, "delivering");
+}
