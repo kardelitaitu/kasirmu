@@ -615,6 +615,36 @@ pub async fn create_session(
                 "failed to seed the provisioned tax preset; the store will sell untaxed"
             ),
         }
+        // ADR-69 / F14a, the currency half (CUR-01): the setup wizard writes
+        // the merchant DEFAULT CURRENCY into the GLOBAL identity DB, but every
+        // store-scoped reader reads the STORE DB -- the General settings card,
+        // the receipt digit grouping, the AR/AP aging labels and the POS
+        // fallback. A store DB starts with no settings rows, so a fresh install
+        // lost the answer: General showed a hardcoded IDR and an IDR merchant's
+        // printed receipts lost the dot grouping the preview still drew.
+        //
+        // EVERY mode, unlike the tax seed above: the licence snapshot carries
+        // products, tax rates and users but no settings, so a linked store has
+        // exactly the same gap.
+        //
+        // Non-fatal on purpose, exactly like the two seeds above: a currency
+        // copy is not worth the operator session, and a no-op unless the store
+        // has no currency at all, so a configured store is never overwritten.
+        match platform_core::database::starter_currency::ensure_default_currency_in_store(
+            &global,
+            &store_guard,
+        ) {
+            Ok(false) => {}
+            Ok(true) => tracing::info!(
+                store_id = %args.store_id,
+                "seeded the provisioned currency into a fresh store"
+            ),
+            Err(e) => tracing::warn!(
+                store_id = %args.store_id,
+                error = %e,
+                "failed to seed the provisioned currency; the store will show the hardcoded IDR"
+            ),
+        }
     }
 
     // ADR #5: the tenant subscription gates which workspace types a session

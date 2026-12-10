@@ -2333,3 +2333,139 @@ async fn create_session_leaves_a_linked_store_to_the_licence_snapshot() {
         "a linked store must keep the licence snapshot as its only tax authority"
     );
 }
+/// MEASURED 2026-12-10 (the currency half of the F14a/TAX-01 seam): the setup
+/// wizard writes the default currency into the GLOBAL identity DB, but every
+/// store-scoped currency reader reads the STORE DB. A fresh install therefore
+/// lost the merchant answer: the store settings card fell back to a hardcoded
+/// IDR, the receipt renderer lost its IDR digit grouping, and the receivables
+/// and payables aging reports were labelled IDR. No producer ever wrote
+/// currency.default into a store DB.
+///
+/// The invariant: opening a session copies the provisioned currency into the
+/// store, once.
+#[tokio::test]
+async fn create_session_seeds_the_provisioned_currency_into_the_store_db() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: None,
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    // What the setup wizard writes right after the tax preset: the merchant
+    // currency answer, into the GLOBAL identity DB.
+    kasirmu_core::Settings::set_default_currency(&conn, "SGD").unwrap();
+    let app = test_app(conn);
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let currency =
+        kasirmu_core::Settings::get_default_currency(&guard).expect("reading store currency");
+    assert_eq!(
+        currency.as_deref(),
+        Some("SGD"),
+        "a fresh session must carry the provisioned currency into the store DB"
+    );
+}
+
+/// The empty-store guard: a store whose currency the operator already set is
+/// configured, and a second login must leave it exactly as it is.
+#[tokio::test]
+async fn create_session_leaves_a_configured_store_currency_alone() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: None,
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    kasirmu_core::Settings::set_default_currency(&conn, "USD").unwrap();
+    let app = test_app(conn);
+    {
+        let ctx = app.ctx();
+        let store_conn = ctx
+            .db_manager
+            .open_store("default")
+            .expect("store db opens");
+        let guard = store_conn.lock().expect("store db lock");
+        kasirmu_core::Settings::set_default_currency(&guard, "EUR").unwrap();
+    }
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let currency =
+        kasirmu_core::Settings::get_default_currency(&guard).expect("reading store currency");
+    assert_eq!(
+        currency.as_deref(),
+        Some("EUR"),
+        "a configured store currency must never be overwritten by the seed"
+    );
+}
