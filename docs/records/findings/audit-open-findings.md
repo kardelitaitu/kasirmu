@@ -3231,6 +3231,43 @@ decision about what a branch does with a rate it refuses mid-pull. Not fixed her
 was closing the door that let the row in. Also unchanged: the schema CHECK remains
 `rate_bps >= 0` (`crates/kasirmu-core/migrations/20260813_init.sql:884`,
 `20260813_init.pg.sql:2474`), so the ceiling is a code invariant rather than a storage one.
+## REKEY-SCOPE-01 — `oz rekey` retired the install key while two at-rest families still needed it (`CLOSED 2026-12-10`, landed in `8cb2380f4`, added 2026-12-10 round 26)
+
+**Was:** `crates/kasirmu-crypto/src/lib.rs:800` `enum AtRestFamily` lists TEN at-rest families, and `AtRestFamily::derivation()` (`:839`) shows every one of them derives from the install key — so a rotation that sweeps fewer than ten leaves rows sealed under a key it is about to retire. `oz rekey` (`crates/kasirmu-cli/src/commands/rekey.rs`) swept three shapes only: the six whole-row settings families (`settings_family`, :153), the `smtp_config` password field (`is_smtp_config_key`, :166), and `users.national_id` / `users.monthly_take_home_minor` (`PROFILE_COLUMNS`). Two families were never reached:
+
+- `settings.cloud_export_config` — `crates/kasirmu-core/src/export/cloud_destination.rs:158` `pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";`, whose BigQuery `service_account_key_b64` and Snowflake `password` are sealed by `seal_cloud_export_credentials` (`:171`) and written by `Store::save_cloud_export_config` (`crates/kasirmu-core/src/export/mod.rs:592`).
+- `payment_gateways.config_json` — sealed by `kasirmu_crypto::encrypt_payment_gateway_config` inside `Store::upsert_payment_gateway` (`crates/kasirmu-core/src/db/payment_gateways.rs:142`), reached from the UI through `crates/kasirmu-bridge/src/local_payment.rs:176`.
+
+`run_rekey` retires the parked key UNCONDITIONALLY once `rotate_at_rest_rows` returns, and the verify gate could not see the gap either: `verify_visitor` (:467) only ever sees the rows the walk produced, so `verified.not_under_current == swept.unreadable == 0`, the transaction commits, and the command prints `ROTATED`. The operator was told a total sweep succeeded while two credential families kept depending on a key that was then deleted. `crates/kasirmu-crypto/src/lib_tests.rs:702` pins `seen.len() == 8`, so even the crypto crate asserted a count that predates the two at-rest families.
+
+**Fix:** the sweep now covers five shapes. `SweepTarget` gained `CloudExportCredentialField { key }` (the credential FIELD inside the JSON blob, mirroring `SmtpPasswordField`) and `PaymentGatewayConfig { id }` (the whole sealed column). `walk_at_rest_rows` reaches `cloud_export_config` through a new `is_cloud_export_config_key` (it cannot go through `keys::credential_base`, which returns `None` for that key because it is not on `SECRET_KEY_DENY_LIST`) and reads `SELECT id, config_json FROM payment_gateways`. `rewrap_visitor` rebuilds the blob with `rebuild_cloud_export_blob` so the destination identifiers survive. `require_rekey_database` now also requires `payment_gateways`, and the report prints both new counts.
+
+**Proven by** `crates/kasirmu-cli/src/commands/rekey_tests.rs`:
+
+- `every_at_rest_family_is_reached_by_the_walk` — seeds one row per family, walks, and compares the family labels against the full ten. `family_label` is a match with NO wildcard arm, so adding an `AtRestFamily` variant breaks the test file at compile time; this is the pin that would have caught REKEY-SCOPE-01 at the moment the enum grew.
+- `the_walk_finds_every_shape_and_leaves_unrelated_keys_alone` — now requires `cloud_export_rows == 1`, `gateway_rows == 2`, `total_rows() == 12`.
+- `the_sweep_re_encrypts_every_shape_under_the_installed_key` — pre-install sealed cloud-export and gateway values, then asserts both moved, both `opens_under_current_key_only`, both read back through the public decryptors, and the BigQuery `project_id` survived the rewrite.
+- `cloud_export_credential_field_reads_only_the_sealed_member_of_the_chosen_destination`, `rebuild_cloud_export_blob_replaces_only_the_credential_member`, `a_cloud_export_config_without_a_credential_field_is_not_in_scope`.
+
+RED, measured by temporarily removing the two walk branches:
+
+```text
+the_walk_finds_every_shape_and_leaves_unrelated_keys_alone: assertion `left == right` failed: the cloud_export_config credential field
+  left: 0
+ right: 1
+every_at_rest_family_is_reached_by_the_walk: left: ["lan_psk", "local_api_secret", "pg_sync_password", "profile_column", "rate_api_key", "smtp_password_field", "sync_api_key", "sync_terminal_secret"]
+                                             right: ["cloud_export_credential_field", "lan_psk", "local_api_secret", "payment_gateway_config", "pg_sync_password", "profile_column", "rate_api_key", "smtp_password_field", "sync_api_key", "sync_terminal_secret"]
+```
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-cli --lib -- commands::rekey
+```
+
+13 passed, 0 failed. Full suite `cargo test -p kasirmu-cli --lib` 170 passed. `rustfmt --check --edition 2024` clean on both files.
+
+**Follow-up:** (1) an install that already ran a pre-fix `oz rekey` has its cloud-export credentials and payment-gateway configs sealed under a DELETED key — they fail to decrypt (`CoreError::Internal("failed to decrypt payment gateway config for …")`, and `unseal_cloud_export_credentials` errors) and there is no repair command; the values must be re-entered. (2) `crates/kasirmu-crypto/src/lib_tests.rs:702` still asserts `seen.len() == 8` and should be raised to the ten families the enum now has. (3) The two machine-bound families named in `OUT_OF_SCOPE_NOTE` are still out of scope by design.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
