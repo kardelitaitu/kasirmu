@@ -423,3 +423,15 @@ which is a separate lane (the GI-5 local-only trap). (b) Nothing yet diagnoses t
 these files through a non-UTF-8 pipe, so the next file can arrive the same way. (c) `1 passed` in
 each crate is one assertion per crate; the register carries the counts so a later reader can
 re-measure rather than trust the row.
+
+## 2026-12-10 — The wizard currency never reached the store, so receipts lost their grouping
+
+**Problem:** the same seam as F14a and TAX-01, in its last setting. The setup wizard writes the merchant default currency into the GLOBAL identity DB (`provisioning.rs` → `Settings::set_default_currency`, executed while `setup.rs` holds the global lock), but every store-scoped reader reads the STORE DB, and a store DB is created empty with no settings rows. Measured: global `SGD`, store `None`. Consequences: Settings → General showed a hardcoded `IDR`; the printed receipt lost its dot grouping even for an IDR merchant (the renderer only groups a currency it can read, so paper said `Rp15000` while the preview said `Rp 15.000`); AR/AP aging reports were labelled `IDR`; `start_sale_scoped` fell back to `USD` when no currency was passed. The licence snapshot carries products, tax rates and users — no settings — so linked terminals had the same gap.
+
+**Solution:** a new `ensure_default_currency_in_store(global, store)` in `platform/core/src/database/starter_currency.rs`, called from both `create_session` paths right after the catalog and tax seeds. It copies the global value through the typed getter only when the store has no non-blank value, and writes it with `Settings::set_default_currency` (which clears the legacy key). Non-fatal, and idempotent — the store guard short-circuits later logins. RED first: `create_session_seeds_the_provisioned_currency_into_the_store_db` failed at `auth_tests.rs:2398` with `left: None, right: Some("SGD")`.
+
+**Commits:** `8363e9bf2` `fix(currency): seed the provisioned currency into the store db` (production change plus seven tests).
+
+**Test counts:** `cargo test -p platform-core --lib -- database::starter_currency` 5 passed, 0 failed. `cargo test -p kasirmu-bridge --lib` 1592 passed, 0 failed, 1 ignored (861.00s); `cargo test -p platform-core --lib` 482 passed (full suite). `cargo check -p kasirmu-mobile` clean. `rustfmt --check --edition 2024` clean on all six touched files.
+
+**Remaining risks / follow-ups:** (1) repair is per-login, so an already-provisioned install shows the wrong card until its next session. (2) A store whose currency a Settings save had already written is left alone by the guard, deliberately, so only stores with no row are healed. (3) Multi-store installs with genuinely different currencies still need the scoped setter; this seed is install-wide. (4) The value is copied verbatim, without ISO re-validation.

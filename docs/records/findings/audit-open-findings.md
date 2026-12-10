@@ -2818,6 +2818,32 @@ cargo test -p kasirmu-cloud --bin kasirmu-cloud
 
 **Follow-up (recorded, not fixed):** (1) the fix is forward-only — a row already stored behind a live anchor stays invisible to that peer, and the repair is a rewind (the `anchor_expired` path or a re-pull from `None`) or the remote-failure list, neither implemented here. (2) Rows already stored with a far-future stamp still pin that tenant's ceiling; the clamp only protects future pushes. (3) The Postgres half has no behavioural test in this environment (the 40 ignored tests need `OZ_TEST_PG_URL`); the restamp is backend-agnostic and only SQLite is exercised. (4) Every push page now pays one extra `MAX(created_at)` read, and a failed read fails the push. (5) The client still persists a syntactic max rather than a server-issued sequence, so a future cursor change must move both sides together. (6) `MAX()` rides the existing `idx_offline_queue_tenant_created` index.
 
+## CUR-12 — The wizard currency never reached the store, so a fresh install lost its money formatting (CLOSED 2026-12-10, landed in 8363e9bf2, added 2026-12-10 round 19)
+
+**Was:** the setup wizard writes the merchant default currency into the GLOBAL identity DB — `provision_device` → `write_provisioning_settings` (`crates/kasirmu-core/src/db/provisioning.rs:881`, `Settings::set_default_currency(conn, &args.currency)`) runs on the connection the caller holds, and `crates/kasirmu-bridge/src/setup.rs:377-392` holds `ctx.lock_global()`. Every store-scoped reader reads the STORE DB instead, and `open_store` creates that file empty: `seed_provisioned_baseline` (`crates/kasirmu-core/src/migrations.rs:628-644`) writes a location, a legal entity, five workspaces and a bootstrap subscription, and no settings row. Nothing copied `currency.default` between the two, so a fresh install (measured: global `SGD`, store `None`) ran with:
+
+- the General settings card printing a hardcoded `IDR` (`crates/kasirmu-bridge/src/settings/core.rs:59`), so the merchant saw the wrong currency — and a later Settings save fuses `draft.defaultCurrency` into the store payload (`ui/src/features/settings/hooks/useSettingsSave.ts:192-223`), so the wrong reading could re-denominate the store;
+- the receipt renderer dotting thousands only when it can READ `IDR` (`crates/kasirmu-bridge/src/hardware.rs:439-455`; `print_sales_receipt_scoped` resolves the store DB at `:317-323`), so an IDR merchant — the default market — printed `Rp15000` while the on-screen preview drew `Rp 15.000`;
+- the receivables and payables aging reports labelled `IDR` (`crates/kasirmu-core/src/db/receivables.rs:491-492`, `crates/kasirmu-core/src/db/payables.rs:462-463`);
+- `start_sale_scoped` falling back to `USD` when its caller passed no currency (`crates/kasirmu-bridge/src/pos/cart.rs:139`) — latent today because the UI always passes one, but the third different default in the tree.
+
+The licence snapshot cannot supply it either: `SnapshotPayload` (`platform/sync/src/transport.rs:269`) carries products, tax rates and users, and no settings, so a linked terminal had exactly the same gap, and the currency exponent makes the mismatch expensive (`foundation/src/money.rs:97-103`: IDR/JPY/KRW/VND/CLP/ISK/HUF are 0-decimal, everything else 2 — a 2-decimal store read as IDR is 100x understated).
+
+**Fix:** new `ensure_default_currency_in_store` (`platform/core/src/database/starter_currency.rs`), called from both `create_session` implementations (`crates/kasirmu-bridge/src/auth.rs`, `apps/mobile-tauri/src/commands/auth.rs`) immediately after the F14a catalog seed and the TAX-01 tax seed, inside the same store/global lock block. It reads the global value through the typed getter (so a pre-rename `store.default_currency` still answers), refuses a blank value, refuses a store that already holds a non-blank currency, and otherwise writes through `Settings::set_default_currency`, which also removes the superseded legacy key. Non-fatal on purpose, exactly like the two seeds beside it. Unlike the tax seeder it runs in every provisioning mode, because the snapshot carries no settings.
+
+**Proven by** five module tests in `platform/core/src/database/starter_currency_tests.rs` — `seeds_a_fresh_store_from_the_provisioned_currency`, `leaves_a_configured_store_alone`, `copies_a_legacy_only_global_key_into_the_current_spelling`, `a_blank_provisioned_currency_is_a_no_op`, `an_unprovisioned_global_db_is_a_no_op` — and two bridge tests in `crates/kasirmu-bridge/src/auth_tests.rs`: `create_session_seeds_the_provisioned_currency_into_the_store_db` and `create_session_leaves_a_configured_store_currency_alone`.
+
+RED before the wiring, measured at `crates/kasirmu-bridge/src/auth_tests.rs:2398`: `a fresh session must carry the provisioned currency into the store DB; left: None; right: Some("SGD")`.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p platform-core --lib -- database::starter_currency
+cargo test -p kasirmu-bridge --lib -- create_session_seeds_the_provisioned_currency_into_the_store_db
+```
+
+**Follow-up:** (1) an install already provisioned stays on the hardcoded fallbacks until its next login, when the seed writes the store row — self-healing, but the wrong IDR card is visible until then. (2) The guard leaves a store whose currency a Settings save already wrote alone, so this repairs only stores with no row; a store that was re-denominated by the fused draft is not repaired. (3) One currency per install: a multi-store install with deliberately different per-store currencies needs the scoped setter (CUR-03 commands already write the store row), not this seed. (4) The value is copied trimmed but verbatim, with no ISO re-validation — the wizard parsed it and the global DB is authoritative.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
