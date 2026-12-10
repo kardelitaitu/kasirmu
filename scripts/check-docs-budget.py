@@ -61,6 +61,20 @@ ALLOWLIST = {
     # and which archived records cite by line (:2223-2245). Splitting a historical
     # record would falsify it; the size is the record, not drift.
     "docs/records/campaigns/manager-2-journal.md": "2026-12-08: historical campaign ledger; rewriting barred by its own stamp, line-cited from archived records",
+    # 2026-12-10: the live journal's part 8, at 2,066 lines. It crossed the cap BEFORE
+    # part 9 existed (1,936 -> 2,008 -> 2,066 across three dated entries between 05:09
+    # and 08:53; part 9 was opened at 09:26), so nothing was misfiled, and the growth
+    # has stopped: the standing procedure that told lanes to append to part 8 was
+    # corrected to name part 9 (e5d34d5ce). The split is not refused, it is DEFERRED
+    # under the plan's own rule for a file another session is writing inside its active
+    # window (plan-docs-system-and-budget.md, §5): part 9 took appends at 09:26, 09:57,
+    # 09:58 and 10:31, and a two-file move cannot be made safe against a writer that
+    # read the file before it wrote. The measured shape when it is done: every live
+    # citation into part 8 sits at or below line 1342, so cutting from the first heading
+    # after it (the 2026-10-12 entry at line 1375) leaves part 8 at about 1,374 lines
+    # and part 9 at about 1,194 with no citation repointed. Revisit when part 9 is
+    # quiet; the bytes that move are part 8's lines 1375-2066.
+    "docs/records/journal/JOURNAL-part-8.md": "2026-12-10: live journal part 8; split deferred under the active-writer rule (part 9 appended 09:26-10:31); measured cut at line 1375",
 }
 STAMP = re.compile(r"<!--\s*Audit stamp:\s*(\d{4})-(\d{2})-(\d{2})")
 CLOSED = re.compile(r"all\s+\d+\s+findings?\s+closed|FULLY\s+CLOSED|status:\s*ACCURATE", re.I)
