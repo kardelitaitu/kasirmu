@@ -3352,8 +3352,8 @@ idempotency note, the API settings route's `send_email` pointer, the bridge staf
 `cloud_destination.rs` `bounded_conflict_client` pair (desktop and tablet), and the five `typed.rs` getters.
 
 **Two false-positive classes, recorded so the next sweep does not "fix" them.** (1) Judge a cited **span**, not its
-first line: `foundation/src/cart.rs:338-350` was flagged only because 338 is blank, while the span carries
-`Cart::total`'s doc comment and `pub fn total` at `:349`. (2) A bare filename can be right while the resolver
+first line: the flagged span in `foundation/src/cart.rs` began on a blank line, while the span itself carries
+`Cart::total`'s doc comment and `pub fn total` at `foundation/src/cart.rs:349`. (2) A bare filename can be right while the resolver
 says otherwise: the note in `crates/kasirmu-bridge/src/auth.rs` cites `subscription.rs` meaning the **core** crate's
 `is_within_grace_period_for_connection` (`crates/kasirmu-core/src/subscription.rs:424`) and
 `effective_tier_for_connection` (`:715`) — both correct.
