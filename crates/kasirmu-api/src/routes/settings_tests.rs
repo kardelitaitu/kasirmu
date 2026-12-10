@@ -1053,6 +1053,264 @@ async fn a_saving_call_writes_all_three_keys() {
     }
 }
 
+// ── O-M27: the Postgres half is the same ONE unit ──────────────────────────
+//
+// The SQLite pins above were the whole of O-M27's landed proof, and the
+// ledger entry for it read "both halves". The Postgres arm went unproven:
+// `apply_ops_pg` awaited three `apply_op_pg` calls, each taking its OWN pooled
+// client, so each op auto-committed alone. A failure on the second op left
+// the first permanently written behind a 500 — and this arm is the one every
+// cloud deployment serves (`state.pg` is always set there), so the SQLite
+// proof covered the branch nobody runs in production.
+//
+// The pair below mirrors the SQLite pair exactly: one pin induces a genuine
+// database-level failure of the second op, the other proves a clean save
+// still writes all three (so the rollback is not achieved by writing nothing).
+
+/// Read one raw `settings` value from Postgres by exact key.
+async fn pg_raw(pool: &deadpool_postgres::Pool, key: &str) -> Option<String> {
+    let client = pool.get().await.expect("pooled client");
+    let row = client
+        .query_opt("SELECT value FROM settings WHERE key = $1", &[&key])
+        .await
+        .expect("read settings row");
+    row.map(|r| r.get(0))
+}
+
+/// The Postgres twin of `a_failing_second_op_rolls_back_the_first`.
+///
+/// A `BEFORE INSERT` trigger that raises for exactly the SMTP scoped key is a
+/// genuine database-level failure of the second op — the same inducement
+/// trick the SQLite pin uses, because a contrived Rust argument proved nothing
+/// there either.
+///
+/// Namespaced with a fresh UUID so a parallel binary cannot collide on the
+/// function/trigger names, and dropped on BOTH sides of the body so a run that
+/// is killed mid-test leaves nothing behind for the next one.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_a_failing_second_op_rolls_back_the_first() {
+    let Some(pool) = test_pool().await else {
+        #[cfg(not(feature = "pg-tests"))]
+        eprintln!(
+            "skipping pg_a_failing_second_op_rolls_back_the_first: PG unreachable \
+             (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
+        );
+        return;
+    };
+    let ns = uuid::Uuid::now_v7().simple().to_string();
+    let tenant = format!("pg-o27-{ns}");
+    let store_key = scoped_key(STORE_NAME_SETTINGS_KEY, &tenant);
+    let smtp_key = scoped_key(SMTP_CONFIG_SETTINGS_KEY, &tenant);
+    let schedule_key = scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, &tenant);
+
+    // Clean the namespace and drop any leftover induced-failure objects from an
+    // earlier interrupted run, so neither side can see stale state.
+    let setup = pool.get().await.expect("pooled client");
+    setup
+        .batch_execute(&format!(
+            "DELETE FROM settings WHERE key IN ('{store_key}', '{smtp_key}', \
+             '{schedule_key}') OR key LIKE 'pg-o27-%'"
+        ))
+        .await
+        .ok();
+    setup
+        .batch_execute(&format!(
+            "DROP TRIGGER IF EXISTS o27_reject_smtp_{ns} ON settings;
+             DROP FUNCTION IF EXISTS o27_reject_smtp_{ns}();"
+        ))
+        .await
+        .expect("drop leftover trigger objects");
+    drop(setup);
+
+    // Seed the first op with a known previous value, so the rollback has
+    // something to restore and "it never wrote" is distinguishable from
+    // "it wrote and was undone".
+    let state = AppState {
+        db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
+        pg: Some(pool.clone()),
+        admin_key: Some("sekret".into()),
+        api_secret: String::new(),
+        allow_terminal_credentials: true,
+        db_path: ":memory:".into(),
+        port: 3099,
+        cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
+        image_dir: std::path::PathBuf::from("./data/images"),
+    };
+    {
+        let clean = pool.get().await.expect("pooled client");
+        clean
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ($1, $2)
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                &[&store_key, &"Seeded Name".to_string()],
+            )
+            .await
+            .expect("seed the store-name row");
+    }
+
+    // Induce the failure of the SECOND op.
+    {
+        let setup = pool.get().await.expect("pooled client");
+        setup
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION o27_reject_smtp_{ns}()
+                   RETURNS trigger AS $$
+                 BEGIN
+                   IF NEW.key = '{smtp_key}' THEN
+                     RAISE EXCEPTION 'O-M27 PG induced failure';
+                   END IF;
+                   RETURN NEW;
+                 END;
+                 $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER o27_reject_smtp_{ns}
+                   BEFORE INSERT ON settings
+                   FOR EACH ROW EXECUTE FUNCTION o27_reject_smtp_{ns}();"
+            ))
+            .await
+            .expect("install the induced-failure trigger");
+    }
+
+    let result = write_settings(
+        &state,
+        &tenant,
+        Op::Write("Half-Written Name".into()),
+        Op::Write("{\"host\":\"smtp.example.com\"}".into()),
+        Op::Leave,
+    )
+    .await;
+
+    assert!(
+        result.is_err(),
+        "the SMTP write must be reported as a failed save, got {result:?}"
+    );
+    assert!(
+        result.unwrap_err().contains("DB error"),
+        "the failure must surface as a DB error, not be swallowed"
+    );
+
+    // THE ASSERTION. Unrepaired, op 1 auto-committed its own client here, so
+    // this row EXISTS afterwards and the merchant keeps a store name they were
+    // told did not save.
+    assert_eq!(
+        pg_raw(&pool, &store_key).await.as_deref(),
+        Some("Seeded Name"),
+        "O-M27 (Postgres): a failed save must leave the first op at its previous \
+         value, not half-applied — the row read back {store_key}"
+    );
+
+    // FALSIFICATION CHECK, permanent: the same three ops inside a transaction
+    // that is DROPPED without commit must also leave the previous value. This
+    // asserts the mechanism the assertion above depends on, so a regression in
+    // tokio-postgres' drop-rollback cannot silently weaken the test.
+    {
+        let mut client = pool.get().await.expect("pooled client");
+        let tx = client.transaction().await.expect("tx");
+        let _ = apply_ops_pg(
+            &tx,
+            &tenant,
+            Op::Write("Rolled Back Name".into()),
+            Op::Leave,
+            Op::Leave,
+        )
+        .await;
+        drop(tx); // no commit: Postgres rolls back
+    }
+    assert_eq!(
+        pg_raw(&pool, &store_key).await.as_deref(),
+        Some("Seeded Name"),
+        "dropping a Postgres transaction must roll back — the mechanism the \
+         assertion above relies on"
+    );
+
+    // Tear the induced failure back out, and confirm the namespace is clean of
+    // the half-written value too.
+    let teardown = pool.get().await.expect("pooled client");
+    teardown
+        .batch_execute(&format!(
+            "DROP TRIGGER IF EXISTS o27_reject_smtp_{ns} ON settings;
+             DROP FUNCTION IF EXISTS o27_reject_smtp_{ns}();
+             DELETE FROM settings WHERE key IN ('{store_key}', '{smtp_key}', \
+             '{schedule_key}') OR key LIKE 'pg-o27-%';"
+        ))
+        .await
+        .ok();
+    assert_eq!(
+        pg_raw(&pool, &store_key).await,
+        None,
+        "the namespace must be clean after teardown"
+    );
+    assert_eq!(
+        pg_raw(&pool, &smtp_key).await,
+        None,
+        "{smtp_key} must not exist"
+    );
+    assert_eq!(
+        pg_raw(&pool, &schedule_key).await,
+        None,
+        "{schedule_key} must not exist"
+    );
+    drop(teardown);
+}
+
+/// The Postgres twin of `a_saving_call_writes_all_three_keys`: a clean save
+/// writes all three keys, so the rollback above is not being achieved by
+/// writing nothing at all.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_a_saving_call_writes_all_three_keys() {
+    let Some(pool) = test_pool().await else {
+        #[cfg(not(feature = "pg-tests"))]
+        eprintln!(
+            "skipping pg_a_saving_call_writes_all_three_keys: PG unreachable \
+             (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
+        );
+        return;
+    };
+    let ns = uuid::Uuid::now_v7().simple().to_string();
+    let tenant = format!("pg-o27-{ns}");
+
+    let state = AppState {
+        db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
+        pg: Some(pool.clone()),
+        admin_key: Some("sekret".into()),
+        api_secret: String::new(),
+        allow_terminal_credentials: true,
+        db_path: ":memory:".into(),
+        port: 3099,
+        cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
+        image_dir: std::path::PathBuf::from("./data/images"),
+    };
+
+    write_settings(
+        &state,
+        &tenant,
+        Op::Write("Store A".into()),
+        Op::Write("{\"host\":\"smtp.example.com\"}".into()),
+        Op::Write("{\"enabled\":true}".into()),
+    )
+    .await
+    .expect("a save with no induced failure must succeed");
+
+    for base in [
+        STORE_NAME_SETTINGS_KEY,
+        SMTP_CONFIG_SETTINGS_KEY,
+        REPORT_SCHEDULE_SETTINGS_KEY,
+    ] {
+        assert!(
+            pg_raw(&pool, &scoped_key(base, &tenant)).await.is_some(),
+            "{base}: a successful save must write every op on Postgres too"
+        );
+    }
+
+    let cleanup = pool.get().await.expect("pooled client");
+    cleanup
+        .batch_execute("DELETE FROM settings WHERE key LIKE 'pg-o27-%'")
+        .await
+        .ok();
+    drop(cleanup);
+}
+
 // ── O-M27: ONE statement resolves all four values, precedence intact ────────
 //
 // The read used to call `get_setting_scoped_pg` per base, and that helper does

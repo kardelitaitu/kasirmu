@@ -81,7 +81,7 @@ const _: () = assert!(
 
 #[path = "pg/settings.rs"]
 mod settings;
-pub use settings::{get_setting_pg, scoped_setting_key, set_setting_pg};
+pub use settings::{get_setting_pg, scoped_setting_key, set_setting_pg, set_setting_tx_pg};
 
 #[path = "pg/error.rs"]
 mod error;
