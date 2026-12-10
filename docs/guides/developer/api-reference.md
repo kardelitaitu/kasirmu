@@ -46,9 +46,9 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > own `///` line copied from the source, and each [D]/[T]/[D+T] marker was read out of the
 > two `generate_handler!` lists rather than inferred.
 > dead-ref: ok: the two `lib.rs` line coordinates above are the 2026-09-14 snapshot and no
-> longer land on the `generate_handler!` registry. Re-derived 2026-10-19: the desktop registry
-> runs `apps/desktop-tauri/src/lib.rs:1362-1906` and the tablet one
-> `generate_handler!` at `apps/mobile-tauri/src/lib.rs:1014-1496`. The counts in the paragraph also moved:
+> longer land on the `generate_handler!` registry. Re-derived 2026-10-19, re-pointed 2026-12-10: the desktop registry
+> runs `apps/desktop-tauri/src/lib.rs:1409-1963` and the tablet one
+> `generate_handler!` at `apps/mobile-tauri/src/lib.rs:1049-1546`. The counts in the paragraph also moved:
 > `python .agents/skills/docs-auditor/scripts/check-api-surface.py` prints
 > `registered   desktop=500 tablet=428 distinct=519` (was 453/322/478). The paragraph is kept
 > as written because it is a dated record, but its coordinates are historical, not live.
@@ -733,7 +733,7 @@ compiled cold-boot market profile.
 
 - **`get_regional_config_scoped`** [D+T] — Read the effective regional configuration for one location of the session's store.
 - **`set_regional_config_scoped`** [D+T] — Write the regional configuration for one location of the session's store.
-- **`get_active_market_profile_scoped`** [D+T] — Read the compiled, locked market profile for one location of the session's store. Gate `settings:read` in `kasirmu_bridge::regional`; loaded once on cold boot and cached in application state, so **zero database reads happen during the sale lifecycle**. Registered in both shells (`apps/desktop-tauri/src/lib.rs:1763`, `apps/mobile-tauri/src/lib.rs:1331`).
+- **`get_active_market_profile_scoped`** [D+T] — Read the compiled, locked market profile for one location of the session's store. Gate `settings:read` in `kasirmu_bridge::regional`; loaded once on cold boot and cached in application state, so **zero database reads happen during the sale lifecycle**. Registered in both shells (`apps/desktop-tauri/src/lib.rs:1902`, `apps/mobile-tauri/src/lib.rs:1373`).
 
 ### `commands::reports` (25)
 

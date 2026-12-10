@@ -44,10 +44,10 @@ both consumed by both shells: `get_menu_engineering_scoped` at
 `kasirmu_reporting::menu_engineering::MenuEngineeringResult`, and `get_sale_line_margins_scoped`
 at `apps/desktop-tauri/src/commands/reports.rs:85` returns
 `kasirmu_reporting::margin::SaleLineMargin`. Both are registered in the desktop handler list
-(`get_menu_engineering_scoped` at `apps/desktop-tauri/src/lib.rs:1672` and
-`get_sale_line_margins_scoped` at `apps/desktop-tauri/src/lib.rs:1673`), and mirrored in the
-tablet shell (`get_menu_engineering_scoped` at `apps/mobile-tauri/src/lib.rs:1233` and
-`get_sale_line_margins_scoped` at `apps/mobile-tauri/src/lib.rs:1234`).
+(`get_menu_engineering_scoped` at `apps/desktop-tauri/src/lib.rs:1719` and
+`get_sale_line_margins_scoped` at `apps/desktop-tauri/src/lib.rs:1720`), and mirrored in the
+tablet shell (`get_menu_engineering_scoped` at `apps/mobile-tauri/src/lib.rs:1268` and
+`get_sale_line_margins_scoped` at `apps/mobile-tauri/src/lib.rs:1269`).
 
 **Re-verified, unchanged:** `src/` holds `error.rs`, `lib.rs`, `margin.rs`, `menu_engineering.rs`
 plus their `*_tests.rs` siblings and `lib_tests.rs`; `lib.rs` declares exactly three `pub mod`s at
