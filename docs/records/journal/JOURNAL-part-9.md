@@ -976,7 +976,7 @@ as its 19th column instead of letting the column default write `'default'`, so t
 columns cannot disagree. Each new door's doc comment names the lane that may use it and the
 failure the other door produces, because "which door" is not discoverable from a name.
 
-**Commits:** `a3b7f7c5f` `fix(api): bind the resolved tenant on the REST sale path` (6 files, +294/−5:
+**Commits:** `43c81ba43` `fix(api): bind the resolved tenant on the REST sale path` (9 files, +660/−39:
 `crates/kasirmu-api/src/routes/sales.rs`, `crates/kasirmu-api/src/routes/sales_tenant_tests.rs` (new),
 `crates/kasirmu-core/src/db/sales.rs`, `crates/kasirmu-core/src/db/sales_crud.rs`,
 `crates/kasirmu-core/src/db/sales_crud_tests.rs`, `crates/kasirmu-core/src/db/sales_tests.rs`).

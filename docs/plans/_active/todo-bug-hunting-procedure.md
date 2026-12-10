@@ -165,7 +165,7 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 | 3 (executed 2026-12-10) | Repair round 1's queue head — TG-1 (P2, tooling & gates) | **TG-1 CLOSED** in `d9612aecd` — the gate self-test that had learned to pass over its own subject now anchors on all three of the gate's locations and treats a relocation as a FAILURE that names the owner; **TG-4 found & CLOSED in the same round** — the detector the repair delegated to (`run-pre-push.py --self-test`) was itself red on macOS, judged by host path semantics plus a relative candidate from an unset `LOCALAPPDATA`. Detector proved by mutation. |
 | 4 (executed 2026-12-10) | Repair round 1's queue head — HAL-MOJIBAKE-01 (P2, platform & HAL) | **HAL-MOJIBAKE-01 CLOSED** in `67400333c` — three corruption shapes, not the two the row named (a 421-run box-drawing class in `platform/core/src/settings/tests.rs`), repaired byte-exact, and a per-crate source-hygiene detector that derives its signature from a rule instead of a table |
 | Money / settlement (still queued) | The charter below, unchanged | not yet run |
-| 14 (executed 2026-12-10) | Repair round 1's queue head — SALES-TENANT-01 (P1, area 2 SQLite arm of the settled tenant seed) | **SALES-TENANT-01 CLOSED** in `a3b7f7c5f` — `create_sale`/`get_sale`/`update_sale_status` each gained a `_for_tenant` twin, the tenant is hoisted above the SQLite/PG branch and bound on the header and every line, and the two read arms now scope on both engines; 6 pins Red-proved, and the fix's own first attempt failed them before it could be called green |
+| 14 (executed 2026-12-10) | Repair round 1's queue head — SALES-TENANT-01 (P1, area 2 SQLite arm of the settled tenant seed) | **SALES-TENANT-01 CLOSED** in `43c81ba43` — `create_sale`/`get_sale`/`update_sale_status` each gained a `_for_tenant` twin, the tenant is hoisted above the SQLite/PG branch and bound on the header and every line, and the two read arms now scope on both engines; 6 pins Red-proved, and the fix's own first attempt failed them before it could be called green |
 
 ### Round 1 progress (2026-12-10)
 
@@ -754,7 +754,7 @@ has failed once.
 **Test counts.** `cargo test -p kasirmu-core` → 3751 passed / 0 failed (lib, 115.43 s), plus 556 and 3
 in the other targets; `cargo test -p kasirmu-api` → 383 passed / 0 failed, 14 ignored (both re-run
 green after `rustfmt --edition 2024`). `bash scripts/wtree-guard.sh check` → nothing claimed, exit 0.
-Ledgers: register entry SALES-TENANT-01 (struck through naming `a3b7f7c5f`), journal (round-14 entry),
+Ledgers: register entry SALES-TENANT-01 (struck through naming `43c81ba43`), journal (round-14 entry),
 agentmemory (one pattern — the ledger claim that closes a seed must name the lane, not just the
 default).
 
