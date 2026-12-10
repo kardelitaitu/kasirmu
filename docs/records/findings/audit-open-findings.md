@@ -2769,6 +2769,27 @@ cargo test -p kasirmu-core --lib -- db::products::tests::archive_movements
 
 **Follow-up:** (1) rollups written by the old code are still canonical-pinned and cannot be re-attributed from the live ledger; `stock_movements_archive` still holds the original per-location rows, so a one-off repair is possible but unimplemented. (2) `docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md:182` and `docs/specs/_active/p1-sync-batching-compression-retention.md:72,84` still describe the single rollup per product as the contract — needs a docs pass. (3) `list_stock_movements` orders by `created_at DESC` with no id tiebreak, so rows sharing a millisecond can page unstably (P3, not filed).
 
+## AUDIT-01 — The audit-hash-chain verifier called a sanctioned retention sweep tampering (CLOSED 2026-12-10, landed in ef27150aa, added 2026-12-10 round 16)
+
+**Was:** `Store::verify_audit_chain` (`crates/kasirmu-core/src/db/audit.rs`) walks `audit_log` in `ORDER BY created_at ASC, id ASC`, starting from `expected_previous = None` and requiring each row's `previous_hash` to equal the previous row's `hash`. The retention sweep (`sweep_audit_retention`, same file) deletes a PREFIX of that chain by design: `DELETE FROM audit_log WHERE created_at < cutoff` on any tier with a retention window. After the first sweep the oldest surviving row's `previous_hash` is the hash of the newest DELETED row and can never equal `None`, so verification reported `is_valid: false` with `broken_at_id = Some(oldest surviving row)` for every swept tenant — permanently, because a later sweep only moves the gap forward. The firmware may not re-anchor the survivor either: migration `crates/kasirmu-core/migrations/20260920_audit_retention.sql` replaces only the DELETE trigger with a marker-gated carve-out; the UPDATE trigger stays unconditionally immutable.
+
+User-visible consequence: the desktop daemon verifies the chain hourly (`apps/desktop-tauri/src/lib.rs:882-949`) and logs `CRITICAL: audit log (global) hash chain integrity check FAILED — audit tampering detected`; the tablet twin is `apps/mobile-tauri/src/lib.rs:604-622`; and `docs/operations/upgrade-and-rollback-procedure.md:76` / `:127` both tell operators the post-upgrade and post-rollback check is `Store::verify_audit_chain` returning `is_valid: true`. A Plus/Pro/Premium/Enterprise install therefore starts accusing itself of tampering 90/180/365/1095 days after its first audit row.
+
+Why the suite never saw it: every retention test seeds rows through `insert_audit_at` (`crates/kasirmu-core/src/db/audit_tests.rs:724-731`), which leaves `hash = ''`, and the chain query skips `hash = ''` rows. The four pre-existing chain tests cover a valid chain, field tampering, a chain discontinuity and grandfathered unhashed rows — none swept first.
+
+**Fix:** the sweep records a re-anchor inside its own transaction. Before the DELETE it reads the hash of the newest CHAINED row the sweep is about to remove (`WHERE created_at < ?1 AND hash != '' ORDER BY created_at DESC, id DESC LIMIT 1`), then upserts it under the new `Store::CHAIN_ANCHOR_KEY = "audit.chain.anchor"` settings key. `verify_audit_chain` seeds `expected_previous` from that key (an absent/empty value keeps the strict `None` start). The whole-log purge (`sweep_audit_retention_all`) clears the key, as does a partial sweep that happens to leave no chained row: in both cases the first entry written afterwards has a NULL `previous_hash` because the table was empty, so a leftover anchor would fail continuity forever. The anchor is written inside the same transaction as the DELETE, so a failed sweep leaves neither rows nor anchor half-updated.
+
+**Proven by** four tests in `crates/kasirmu-core/src/db/audit_tests.rs`: `audit_chain_verification_survives_a_retention_sweep` (three chained rows, a Plus sweep deletes two, verification is clean and checks the surviving row), `audit_chain_verification_still_detects_a_prefix_deletion_after_a_sweep` (the anchor is not a licence: dropping the trigger and deleting the next-oldest row out of band still fails with `broken_at_id` on the row that lost its predecessor), `audit_chain_verification_is_clean_after_a_free_purge_then_a_new_entry`, and `audit_chain_verification_is_clean_after_a_partial_sweep_that_removes_every_chained_row`.
+
+RED before the fix, measured at `audit_tests.rs:971`: `a sanctioned retention sweep must not be reported as tampering; broken at Some("01a25d69-2c40-7e83-9bb1-01feb7b4a7b0")`. The empty-chain half was proved separately by restoring the unguarded anchor write: `audit_chain_verification_is_clean_after_a_partial_sweep_that_removes_every_chained_row` then failed at `audit_tests.rs:1146`.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- db::audit::tests::audit_chain_verification
+```
+
+**Follow-up:** (1) installs whose log was already swept before this fix still have a head that verifies invalid until their next sweep writes an anchor — self-healing, but delayed by up to one sweep cadence (hourly). (2) The anchor is a `settings` row and is not itself covered by the hash chain; an attacker who can write `settings` can choose the continuity seed (the tamper detector was already only as strong as table write access, which the UPDATE trigger blocks for `audit_log` but not for `settings`). (3) The `hash = ''` grandfathered rows remain outside the chain by design; nothing backfills them.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
