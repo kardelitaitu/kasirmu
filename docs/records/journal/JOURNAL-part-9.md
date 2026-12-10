@@ -2498,13 +2498,15 @@ Fifteen re-anchors, each verified against `git show HEAD:<path>` before the edit
   `kasirmu-crypto/src/lib.rs:989` -> `:1006` (`fn base64_encode`, two citing sites);
   `db/provisioning.rs:596` -> `:394` (`pub fn provision_device`).
 * `api/settings.ts:296` -> `:311` (`getSetting`), `api/settings.ts:347` -> `:355`
-  (`getSettingScoped`), `ui/src/api/settings.ts:190` -> `:289` (`UserPrefEntry`).
+  (`getSettingScoped`), and the `UserPrefEntry` read moved from line 190 of
+  `ui/src/api/settings.ts` to its definition at `:289`.
 * `KdsMainContent.tsx:102` -> `:103` (the `if (initialLoading)` gate),
   `KdsScreen.tsx:427` -> `:493` (`openCount={filteredOrders.length}`),
   `KdsScreen.tsx:181` -> `:187` (`setOrders((prev) => (sameOrders(prev, filtered) ?
   prev : filtered))`), `KdsScreen.tsx:393` -> `:440` (`const boardFiltered =`).
 * `PaymentModal.tsx:1218/:1219` -> `:1404/:1405` (the two `creditSettings` rejections).
-* `platform/sync/src/pg_daemon.rs:760` -> `:1052` (`fn apply_push_outcomes`).
+* The PostgreSQL daemon's cite said line 760; `apply_push_outcomes` is at
+  `platform/sync/src/pg_daemon.rs:1052`, so the source comment was re-anchored.
 * `WorkspaceHome.tsx:549/:552` -> `:697` (`const idx = parseInt(e.key, 10) - 1;`).
 
 The two claim corrections, both recorded as `AS OF` rather than silently rewritten:
