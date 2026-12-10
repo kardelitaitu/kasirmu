@@ -759,12 +759,53 @@ pub async fn complete_sale_scoped(
                 .fire_sale_before_complete(&lines, total_minor, &currency, &session.user_id)
                 .map_err(|e| BridgeError::Internal(e.to_string()))?;
 
-            if let Some(pd) = plugins.drain_pending_discounts().into_iter().next() {
+            // PLG-QUEUEMONEY-01: the queue is the plugin's instruction list and the sale
+            // carries exactly ONE discount (`cart.discount_percent` plus `discount_label`,
+            // foundation/src/cart.rs:227). Everything this door used to do with the queue
+            // silently is now refused, because a discarded or misapplied percent is a
+            // wrong total, not a warning:
+            //   * more than one queued entry — only `.next()` (the first) was applied and
+            //     the rest were deleted with no error and no log;
+            //   * an entry queued beside the legacy hook's discount — the queued one
+            //     overwrote it and neither was reported;
+            //   * a `line:<SKU>` target — applied to the WHOLE basket, the one spelling
+            //     the model cannot express (PLG-LINETARGET-01, open: implementing it is
+            //     owner design, applying the wrong thing is not a stand-in).
+            let queued = plugins.drain_pending_discounts();
+            if !queued.is_empty() {
+                if queued.len() > 1 {
+                    let listed = queued
+                        .iter()
+                        .map(|d| format!("{}% on {:?}", d.percent, d.target))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(BridgeError::Invalid(format!(
+                        "the plugin queue holds {} discounts ({listed}); a sale carries one \
+                         discount_percent, so only one can be honoured — queue exactly one",
+                        queued.len()
+                    )));
+                }
+                let pd = &queued[0];
                 if !(0..=100).contains(&pd.percent) {
                     return Err(BridgeError::Invalid(format!(
                         "Plugin returned invalid discount percent: {}",
                         pd.percent
                     )));
+                }
+                if pd.target != "cart" {
+                    return Err(BridgeError::Invalid(format!(
+                        "oz.apply_discount was queued with target {:?}; this checkout can only \
+                         honour \"cart\" — a per-line discount has no field in the sale model \
+                         (PLG-LINETARGET-01), so a whole-basket percent is not a substitute",
+                        pd.target
+                    )));
+                }
+                if plugin_discount.is_some() {
+                    return Err(BridgeError::Invalid(
+                        "the plugin produced a discount twice — once from the legacy \
+                         apply_discount hook and once from oz.apply_discount; keep one door"
+                            .to_string(),
+                    ));
                 }
                 // PLG-DLABEL-01: the drained discount used to carry `pd.target`
                 // into the sale as its LABEL. `Sale::from_cart` copies
