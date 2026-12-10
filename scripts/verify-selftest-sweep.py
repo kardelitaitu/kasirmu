@@ -29,6 +29,12 @@ A checker that declares no --self-test is SKIPPED, never run: this file is not t
 place to decide whether it ought to have one, and running the flag against it can only
 ever produce the usage error that made the earlier sweep unreadable.
 
+The roster is a NAME FAMILY, not a file list, so it can quietly stop mirroring the
+other gate: scripts/verify-selftests-wired.py admits verify-/check-/classify-/census-
+and this one admitted only verify-/check-, which left three checkers carrying a
+--self-test that no meta gate ran. The families now match that file's SCRIPT_RE at :150
+and the census note below records which three, and what they cost.
+
 Exit 0 every declared self-test passed, 1 at least one did not, 2 nothing was found.
 """
 from __future__ import annotations
@@ -75,7 +81,19 @@ CHECKER_DIRS = (
 #: The same three directories, relative -- r189: the contract root re-derives
 #: the roster from these instead of the module-constant absolute paths.
 REL_CHECKER_DIRS = ("scripts", "website/scripts", ".agents/skills/docs-auditor/scripts")
-CHECKER_RE = re.compile(r"^(?:verify|check)-[A-Za-z0-9_-]+\.(?:py|mjs|sh)$")
+#: The same four families scripts/verify-selftests-wired.py:150 admits. The two gates
+#: covered different populations for months -- 107 here, 111 there -- and the
+#: difference was exactly three checkers that declare a --self-test NOBODY runs:
+#: census-checker-contracts.py, census-orphan-modules.py and
+#: classify-finding-reachability.py. The last of those was RED for two rounds while the
+#: gate that exists to run every self-test looked on; only the sabotage sweep's PATH
+#: ALREADY RED baseline could see it, because that one enumerates files, not name
+#: families. Widened 2026-12-10 after each of the three was run by hand first (all three
+#: exit 0), which is the order the 2026-10-24 note above already states: a scope that
+#: reddens anything is a scope widened for the wrong reason. The fourth family member,
+#: census-sync-ingest-admits.py, declares no --self-test and is skipped by
+#: declares_selftest(), exactly as the skip rule in the header requires.
+CHECKER_RE = re.compile(r"^(?:verify|check|classify|census)-[A-Za-z0-9_-]+\.(?:py|mjs|sh)$")
 DECLARES_RE = re.compile(r"""["']--self-test["']""")
 
 
