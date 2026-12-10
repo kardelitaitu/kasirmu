@@ -75,6 +75,24 @@ ALLOWLIST = {
     # and part 9 at about 1,194 with no citation repointed. Revisit when part 9 is
     # quiet; the bytes that move are part 8's lines 1375-2066.
     "docs/records/journal/JOURNAL-part-8.md": "2026-12-10: live journal part 8; split deferred under the active-writer rule (part 9 appended 09:26-10:31); measured cut at line 1375",
+    # 2026-12-11: the live journal's part 9, at 2,199 lines (2,117 at HEAD before
+    # round 36's 82-line append at 04:31). Like part 8, it crossed the cap by
+    # append growth from many lanes across 2026-12-10 and 2026-12-11, not by a
+    # misfiled write: part 9 was opened as the live append surface on 2026-12-10
+    # (e5d34d5ce) and has taken every append since, this round included. The
+    # split is not refused, it is DEFERRED under the same rule as part 8
+    # (plan-docs-system-and-budget.md, §5): the append surface is shared, so a
+    # two-file move cannot be made safe against a writer that read the file
+    # before it wrote. The measured shape when it is done: every live citation
+    # INTO part 9 sits at or below line 540 (the register's two
+    # `JOURNAL-part-9.md:96` and `audit-open-findings.md:4290` -> `:540` pins),
+    # so cutting from the first heading after them -- the 2026-12-10 "The two
+    # product types" entry at line 1375 -- leaves part 9 at about 1,374 lines
+    # and part 10 at about 825 with no citation repointed. The parts index
+    # (`docs/records/journal/JOURNAL.md:24`) and `docs/records/README.md:642`
+    # name part 9 without a line pin, so both need only a row update, and part
+    # 10 gets the next number. Revisit when part 9 is quiet for a full lane day.
+    "docs/records/journal/JOURNAL-part-9.md": "2026-12-11: live journal part 9; split deferred under the active-writer rule (append surface shared since 2026-12-10); measured cut at line 1375",
 }
 STAMP = re.compile(r"<!--\s*Audit stamp:\s*(\d{4})-(\d{2})-(\d{2})")
 CLOSED = re.compile(r"all\s+\d+\s+findings?\s+closed|FULLY\s+CLOSED|status:\s*ACCURATE", re.I)
