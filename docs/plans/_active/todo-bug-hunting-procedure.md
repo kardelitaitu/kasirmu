@@ -1213,6 +1213,41 @@ Two notes for the next round: (a) `scripts/wtree-guard.sh check` now exits 1 whe
 uncommitted 74/1 edit.
 
 
+
+
+### Round 26 (executed 2026-12-11) — gate health: four UI citations pointed into another lane's in-flight extraction
+
+Round 24 repaired UI-CITEDRIFT-01, the one citation that was a real defect at HEAD. Four
+more offenders remained and belonged to no one: both `apps/*-tauri/src/lib.rs` files are being
+extracted into `app_builder.rs` / `app_setup.rs` / `setup_local_api.rs` by another lane
+(all three still untracked), so in the working tree every one of the four numbers is past
+EOF. The check grades the WORKING TREE, so a citation true of the committed tree fails
+while the extraction is in flight, and the UI gate stays red for a defect nobody owns —
+which masks the next real failure exactly as TOOLING-GATERED-01 records for `check.sh`.
+
+Rejected, with reasons so they are not re-tried: re-anchoring to the files' new homes would
+have been a guess with no verification (and `resolveCitedFile` cannot even resolve a path
+that is not committed); skipping uncommitted paths exempts the target of every legitimate
+working-tree check; escaping on an unsigned stamp asserts an exemption but cannot name the
+tree it promised.
+
+Landed instead on the escape hatch the test already carries: `HISTORICAL_STAMP`.
+The regex lives at `featureCommentPaths.test.ts:57`
+and the use site at `:731-735` exempts a citation whose surrounding +/-2 lines carry
+`AS OF <sha>` or `fixed <sha>`, because such a citation points at a REVISION, not at the
+working tree —
+which is what these four became. `5da4a3aa3` (docs(ui), 4 files, +4/-4) adds
+four one-word insertions naming revision `749a9fa19`, whose tree still holds all four
+numbers (0 commits in `749a9fa19..HEAD` touched either `lib.rs`; both still measure 1974 and
+1558 lines at HEAD).
+
+Verified after the commit: `featureCommentPaths.test.ts` 5 passed,
+`cd ui && npm run test` exit 0 (829 files / 13144 passed / 3 skipped / 1 todo), typecheck
+exit 0, lint exit 0. The obligation the stamps create is recorded in the journal entry and
+in the grep `grep -rn 'AS OF' ui/src`: the lane that lands the extraction re-points all
+four, to the homes measured 2026-12-11.
+
+
 ## 11. Acceptance — what earns `done-`
 
 

@@ -1970,3 +1970,79 @@ which would sweep in the other lane's uncommitted `TOOLING-INDEXREFUSE-01` and
 `python3.12 scripts/check-register-hygiene.py` → "register hygiene OK: 249
 round-log entries (51-299), consecutive" both pass against the mixed tree, so
 the addition is well-formed and will land with theirs.
+
+
+## 2026-12-11 — The four citations that pointed at a file another lane was gutting
+
+Problem: the UI suite (`cd ui && npm run test`) was red with one offender —
+`src/__tests__/featureCommentPaths.test.ts`'s cross-file line-citation check —
+naming five citations. One was a real defect (UI-CITEDRIFT-01: `ui/src/features/sales/widgets/HourlyHeatmapWidget.tsx:45`
+cited `crates/kasirmu-core/src/db/reports_tests.rs:2494`, a line holding only `}`).
+The other four were NOT defects at HEAD:
+`ui/src/api/browser.ts:80` (—
+`apps/mobile-tauri/src/lib.rs:1204`),
+`ui/src/features/reports/DebtRemindersCard.tsx:356` (—
+`apps/desktop-tauri/src/lib.rs:1832`),
+`ui/src/features/settings/hooks/useBackupStatus.ts:72` (—
+`apps/desktop-tauri/src/lib.rs:1411-1412`)
+and `ui/src/features/settings/screens/LocalApiScreen.tsx:7` (—
+`apps/desktop-tauri/src/lib.rs:1296-1349`).
+Both `lib.rs` files are being extracted into `app_builder.rs` / `app_setup.rs` /
+`setup_local_api.rs` by another lane, all three still UNTRACKED, so in the working tree
+each file sits at ~150 lines and every one of those numbers is past EOF.
+
+Why it survived: the check grades the WORKING TREE (`fs.readFileSync` via
+`resolveCitedFile`, which resolves a path by filesystem existence, not git-tracked state),
+so a citation that is true of the committed tree fails while any lane is mid-refactor on
+its target. Round 23 recorded this and deliberately left the four alone; the consequence
+was that the UI gate stayed red for a defect nobody owned, and a gate that is red for the
+wrong reason masks the next real failure —
+the same masking TOOLING-GATERED-01 records for `check.sh` step 11.
+
+The three candidates that would clear it were all rejected, with reasons recorded so they
+are not re-tried: (1) re-anchoring to the files' new homes would have been a guess with no
+verification, and `resolveCitedFile` cannot even resolve a path that is not committed;
+(2) skipping uncommitted paths exempts the target of every legitimate working-tree check;
+(3) escaping on an unsigned stamp with no revision named asserts an exemption but cannot
+name the tree it promised. The escape hatch that already exists was the only honest one.
+
+Solution (`5da4a3aa3` docs(ui), 4 files, +4/-4): use `HISTORICAL_STAMP`.
+The regex lives at `featureCommentPaths.test.ts:57`
+and the use site at `:731-735` exempts a citation whose surrounding +/-2 lines carry
+`AS OF <sha>` or `fixed <sha>`, because such a citation points at a REVISION, not at the
+working tree —
+which is exactly what these four became the moment the extraction started.
+Four one-word insertions, each naming the revision whose tree still holds the number
+(`749a9fa19`, verified: 0 commits in `749a9fa19..HEAD` touched either `lib.rs`, and both
+still measure 1974 and 1558 lines at HEAD). No rule changed, no citation was re-pointed,
+no line number moved.
+
+Test counts: scoped `cd ui && npx vitest run src/__tests__/featureCommentPaths.test.ts`
+—
+5 passed (was 1 failed / 4 passed with the four offenders). Full gate
+`cd ui && npm run test` —
+exit 0, 829 files / 13144 passed / 3 skipped / 1 todo;
+typecheck exit 0; lint exit 0.
+
+Remaining risks: (1) the four citations are now UNGRADED, so the lane that lands the
+extraction must re-point them —
+the obligation is recorded here and in the plan's round
+row, with the current homes measured 2026-12-11 (uncommitted, so they will move):
+`apps/desktop-tauri/src/app_builder.rs:78-81` for `get_backup_status`/`create_backup_scoped`,
+`apps/desktop-tauri/src/app_builder.rs:499` for `get_ap_aging_report_scoped`,
+`apps/mobile-tauri/src/app_builder.rs:242` for `open_product_images`,
+`apps/desktop-tauri/src/app_setup.rs:272` for `setup_local_api::configure`. The audit grep
+is `grep -rn 'AS OF' ui/src`. (2) A stamp is a commitment, not a fix: if the extraction
+lands and nobody re-points, the citations silently rot. The findings-register entry for
+this round (UI-CITEREVISION-01) is parked, because `docs/records/findings/audit-open-findings.md`
+still carries another lane's uncommitted edit (91/1 at commit time).
+
+One incident in the round itself, recorded because it nearly shipped: the first edit loop
+passed a mangled old/new pair that dropped clause text and a `//` marker in two files, and
+a third file's edit failed on a leading space before `//!`. It was caught by reading the
+diff back (`git diff` + `sed -n`) and recovered by restoring the three damaged files from
+HEAD with `git show HEAD:<path> > <path>` and re-applying precise single-line edits. The
+lesson is already durable: an edit loop that builds its `new_string` by concatenation can
+silently drop text —
+verify each edit by its before/after echo.
+
