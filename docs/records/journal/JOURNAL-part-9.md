@@ -1087,3 +1087,47 @@ stored.
 safe while every push increments its counter. The server still never emits
 `PushOutcome::Conflict`, so the client-side resolver remains dead code -- that is a design
 question, not a patch.
+
+## 2026-12-10 — The two readers of one statutory spelling
+
+**Problem.** Round 12/13 read the tax money path whole — `modules/tax`'s facade, the core
+`compute_line_tax` at `crates/kasirmu-core/src/db/sales.rs:711`, the resolver chain in
+`db/sales_tax.rs`, the compiled market profile in `crates/kasirmu-core/src/regional.rs`, and the
+two scoped readers `db/tax/rates.rs` and `db/tax/scopes.rs` — looking for the defect area 6 had
+not yet produced. It found none: the arithmetic is integer-only end to end (checked_mul,
+checked_add, `RoundingMode::divide` at `foundation/src/tax.rs:52`), the resolver walks
+product → category → location/entity/tenant with an `applies()` filter and exclusive
+`effective_to` windows, the scope classifier refuses an ambiguous row rather than guessing, and
+`delete_tax_rate` guards the last scoped row while deliberately exempting the global tier so a
+single-rate tenant can still turn its tax off.
+
+What the pass DID produce is a pair of near-misses worth writing down, because both are the kind
+of thing a later lane re-derives from scratch:
+
+1. **One column, two readers, two failure directions.** `load_active_market_profile`
+   (`crates/kasirmu-core/src/regional.rs:800-803`) maps `Some("truncate") => Truncate` and every
+   other value to `HalfUp`, while the authoritative reader `list_tax_rate_rounding_modes`
+   (`crates/kasirmu-core/src/db/tax/rates.rs:276-290`) returns a structured `CoreError` for a value
+   outside the `{'' , truncate, half_up}` alphabet. The sale compute path uses the strict reader,
+   so the permissive arm only feeds the compiled profile's `statutory_rounding` field — and its
+   fallback is the mode the workspace recommends anyway. Filed as an observation, not a defect.
+2. **The write doors cannot mint a scoped default.** `create_tax_rate` and `update_tax_rate`
+   (`crates/kasirmu-core/src/db/tax/rates.rs:142`, `:187`) clear only the tenant-global tier
+   (`clear_tier_default(&tx, &TaxRateScope::Global)` at `:162` and `:208`), which is correct — those
+   callers carry no scope. The consequence is that archiving the only default rate is not blocked,
+   which is the documented way to turn tax off, not an accounting hole.
+
+**Solution.** No code change. The two observations were recorded in the findings register as
+`MISC-TAXSCOPE-READS-ONLY` (a dated entry immediately before the footer, severity "none") and
+this journal entry; the sweep round log carries the same pair. A clean pass earns no `fix()`
+commit — inventing a defect to justify a round is the failure mode §9 of the procedure forbids.
+
+**Test counts.** No test was added, because no behaviour changed. Re-verified on the unchanged
+tree: `cargo test -p kasirmu-core --lib` filter-free reads were not re-run for a docs-only round,
+but the two money-path functions this pass re-read were already covered by the round-14 cores
+counts (3751 passed / 0 failed in `kasirmu-core`). The doc gates:
+`python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py` on all three registers → exit 0.
+
+**Remaining risks.** The permissive fallback in `regional.rs` is a real asymmetry; if the sale
+path ever starts reading `statutory_rounding` instead of re-reading the row, that arm becomes a
+money-path guess. The follow-up is a comment at the field, not a behaviour change.
