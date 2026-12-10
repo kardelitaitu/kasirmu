@@ -2331,3 +2331,74 @@ worse than a stale number, which at least fails loudly when someone follows it. 
 lives at three verified lines but no promotions-modal anchor could be confirmed. The census is
 still a probe under `/tmp`, deliberately not a gate: committing it today would put a new red gate
 on a healthy tree, which is the C25 trap again.
+
+## Round 11 — area 4, UI front-end: one placeholder defect, and the grep that lied about it
+
+Filed 2026-12-11, sweep area 4 (`ui/src/`). One user-visible defect found, Red-proved,
+fixed and pinned.
+
+### Defect: a translated label over an English placeholder
+
+`ui/src/features/purchasing/VendorBillsScreen.tsx:495` rendered a hardcoded
+`<option value="">-- Select Supplier --</option>` inside the Add Vendor Bill modal. The key
+that was written for that exact control already ships in both bundles —
+`shared-ui/locales/purchasing.ftl:26` `po-form-supplier-select = -- Select --` and
+`shared-ui/locales/purchasing.id.ftl:26` `po-form-supplier-select = -- Pilih --` — and the
+sibling form in the same feature, `ui/src/features/purchasing/PurchaseOrderForm.tsx:222`,
+already renders `{l10n.getString('po-form-supplier-select')}` for its select. The key was
+dead in this screen.
+
+The injury is locale-mixing, not absence: the label above the select is
+`<Localized id="vendor-bills-field-supplier">` (`VendorBillsScreen.tsx:487`), so an
+Indonesian user reads `Pemasok *` over an English `-- Select Supplier --`. The four
+controls around it (`:235` title, `:239` add button, `:471` modal title, `:487` label) are
+all `<Localized>`-wrapped — one lone option was not, which is the shape that survives.
+
+**Fix.** `<Localized id="po-form-supplier-select"><option value="">-- Select --</option></Localized>`,
+the same form the codebase already uses for a placeholder option
+(`ui/src/features/sales/VoidOrdersScreen.tsx:774-776`).
+
+**Red before green.** The new pin `renders the supplier placeholder from the bundle, not a
+hardcoded string` in `ui/src/__tests__/VendorBillsScreen.test.tsx` failed under the defect
+with exactly `AssertionError: expected [ '-- Select Supplier --', …(1) ] to include
+'-- Pilih --'` at `:225:7`, and passes after it. The pin renders through
+`renderInAct(withFluentLocale('id', ..., purchasingIdFtl, sharedIdFtl))` — the idiom
+`ui/src/i18n/test-utils.tsx:96` prescribes, with the nuance that a non-`en` locale does
+**not** auto-prepend `shared.ftl` (`:49-56`), so the shared `id` bundle is passed
+explicitly. Green: the file 5/5, `PurchaseOrderForm.test.tsx` 20/20 alongside it (25 total),
+`npm run typecheck` exit 0, `npx eslint` clean on both changed files,
+`npm run lint:i18n` exit 0 ("no issues detected").
+
+### The measurement trap, which cost more than the defect
+
+The first census used a per-line grep for shift/payment labels and concluded
+`ShiftManagementScreen.tsx` never references the four shipped shift keys, so its labels were
+hardcoded and the translations dead. **False.** `ShiftManagementScreen.tsx:375-377`,
+`:447-449`, `:494-496`, `:510-512` are all already `<Localized
+id="shift-title">/shift-active-label/shift-opening-balance/shift-stat-cash-sales`, with
+English only as the fallback child. The grep was piped through `head -12`, and the cut
+removed my own hits — AGENTS.md §6.3's "never trust a truncated hit list", in the round that
+had to read it rather than cite it.
+
+A second trap from the same family: a grep for `<option …>English</option>` flagged
+`VoidOrdersScreen.tsx:775`, whose `<Localized>` opener sits on the PREVIOUS line at `:774`.
+Multi-line JSX defeats per-line greps in both directions, so the census that found the real
+defect is an open/close **state machine** over `<Localized ...>` versus `</Localized>` per
+file, tracking which lines sit inside a wrapper. Over 730 files it left 21 sites in 9 files;
+removing the code fragments (`FastPINOverlay.tsx:674`, `CanvasPieChart.tsx:137`,
+`SubscriptionContext.tsx:131`, `SettingsNavTree.tsx:426`), the statutory Indonesian tax
+labels (`SalesHistoryScreen.tsx:1708-1717`), the demo fixtures, the design preview, and an
+`aria-hidden` illustration left exactly one real defect — the one above. **A census that
+returns one hit after discarding twenty-one is worth trusting only when each discard has a
+measurement attached.**
+
+### Ledger note
+
+**The finding register was NOT written this round and the reason is concrete.**
+`docs/records/findings/audit-open-findings.md` is dirty in the working tree with another
+lane's TOOLING-INDEXREFUSE-01 entry — 141 insertions, and one of them *rewrites* an
+existing entry (MISC-AREASWEEP-CENSUS) rather than only appending. A pathspec commit
+records the working-tree copy, so committing my entry would sweep theirs in and attributing
+theirs to me would be the `68cecff21` mistake in a new costume. AGENTS.md §7.3's rule — a
+path dirty with content that is not yours, stop and say so — applies; the register entry
+stays owed until that lane commits.
