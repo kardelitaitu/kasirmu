@@ -1899,3 +1899,74 @@ round's diff is the two live gates and their pins.
 platform-core, `170` in its settings module, `44` unit + 1 integration in
 kasirmu-crypto, and every `test result: ok. 0 failed`.
 `rustfmt --edition 2024 --check` over the four edited paths → exit 0.
+## 2026-12-11 — Round 35: the census's own fourth copy of a predicate round 34 had just narrowed (area 9 follow-up, crypto)
+
+Round 34 narrowed two LIVE copies of the ciphertext-shape gate and recorded
+that the CLI census copy was a deliberate, disclosed exception. Closing the
+round against its own ledger found a third thing the journal had only
+*recorded* as a stale citation: `crates/kasirmu-core/tests/integration/
+credential_storage_form.rs` holds its own private reimplementation,
+`looks_like_ciphertext_shape`, and that reimplementation still chained all
+four base64 engines. The census that classifies every credential in
+`settings.value` was therefore still telling the old story — and it is the one
+place a divergent copy can do harm, because it is the file an operator's report
+is built from.
+
+**The population, measured.** Four private copies of the same predicate, one per
+crate, no public discriminator anywhere: `crates/kasirmu-crypto/src/lib.rs:939`
+(`looks_like_ciphertext`), `platform/core/src/settings/typed.rs:813`
+(`has_ciphertext_shape`), `crates/kasirmu-cli/src/commands/credential_settings.rs:195`
+(`looks_like_ciphertext_shape`), and this file's `:164`. All four are private to
+their crate — `typed.rs:828` says the duplication "must stay" because the
+fallback turns on it — so this is structural, not carelessness.
+
+**What was false in the file, and is now true.** Three claims, all repaired:
+the module doc said `looks_like_ciphertext` was "the only shape predicate in
+the codebase" (never true, and four copies existed by round 34); the same doc
+cited it at `crates/kasirmu-crypto/src/lib.rs:311` where it now lives at
+`:939`, twice, once in the reimplementation's own fn doc; and the live
+assertion in `nothing_in_the_stored_form_marks_a_row_as_ciphertext` said "both
+rows pass the only shape test the repo has", which an operator reading a census
+failure message would take as a census-wide claim.
+
+**The repair, Red before green and proved by mutation.** The copy now decodes
+with the single engine the encoder emits — `URL_SAFE_NO_PAD` — keeping the
+12-nonce + 16-tag length floor, so ciphertext this repo wrote is still detected.
+**RED:** `a_standard_base64_value_is_not_ciphertext_shape` (fixture
+`"skAbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/"`, 40 chars, `+/`-carrying, 30 bytes
+past the floor) → `cargo test -p kasirmu-core --test integration` → `test result:
+FAILED. 0 passed; 1 failed` with my assertion `a value in the STANDARD dialect is
+not ciphertext this repo wrote: only base64url-no-pad is ever emitted`, exit
+**101**. **GREEN:** the whole `credential_storage_form` module, 29 passed / 0
+failed / 1 ignored, exit 0; `rustfmt --edition 2024 --check` on the path, exit 0.
+**Detector proved by mutation:** the four-engine body restored from a
+hash-verified copy (`sha256` `67e37999f5ff3df68090a52692c132d95394a0eb39836cbc0ff582e832203d95`,
+before and after) → the pin reddens with the same message, exit 101.
+The pin's second half is the safety argument: it also obtains real ciphertext
+through `Settings::set_sync_api_key` and asserts the predicate still reports it,
+so narrowing cannot have bought the fix by losing detection.
+
+**Two things worth recording about how this hid.** First, the round-34 census
+test in `platform/core/src/settings/tests.rs` cross-checks against the crypto
+gate one crate *up*, so two of the four copies now have a cross-crate pin — but
+`crates/kasirmu-core` has no `platform-core` dev-dependency
+(`crates/kasirmu-core/Cargo.toml` lists `modules-currency`, `criterion`,
+`proptest`, `serial_test`, `tempfile`, `tokio`, `kasirmu-test-support`), so this
+file cannot call `has_ciphertext_shape`; its copy is pinned against its own
+encoder's dialect instead. That asymmetry is the honest reason the fourth copy
+is the weakest link. Second, this file's `looks_like_ciphertext_shape` has
+exactly ONE caller, the assertion at `:666` — `classify` never uses it — so
+narrowing it changes no census verdict. The defect was the *claim*, not the
+behaviour, which is why it needed a pin rather than a logic change.
+
+**The register ledger, closed in the working tree.** Round 34's finding had no
+`audit-open-findings.md` entry at all — the journal and plan table carried it,
+the register did not, because the register has been a shared-dirty file since
+`TOOLING-INDEXREFUSE-01` landed. `CRYPTO-SHAPE-01` and the fourth copy are now
+written into `docs/records/findings/audit-open-findings.md` (18 lines, +3,617
+→ 5,615 lines), NOT committed: a pathspec commit takes the working-tree copy,
+which would sweep in the other lane's uncommitted `TOOLING-INDEXREFUSE-01` and
+`PLG-QUEUEMONEY-01` entries. `python3.12 scripts/check-docs-budget.py` → OK and
+`python3.12 scripts/check-register-hygiene.py` → "register hygiene OK: 249
+round-log entries (51-299), consecutive" both pass against the mixed tree, so
+the addition is well-formed and will land with theirs.
