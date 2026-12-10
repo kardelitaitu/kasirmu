@@ -569,9 +569,9 @@ fn resolves_session(text: &str) -> bool {
 
 /// Spellings that mean "this body checked a permission".
 ///
-/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:317`, which has
-/// carried the bespoke half of this list since its own census; this shell's copy had only
-/// the first four, and that was not cosmetic. `inventory_counts.rs` and
+/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:532`, where the
+/// `GUARD_MARKERS` list carrying the bespoke half of this vocabulary begins; this shell's
+/// copy had only the first four, and that was not cosmetic. `inventory_counts.rs` and
 /// `stock_transfers.rs` route all twenty of their scoped commands through a domain helper
 /// (`require_inventory_count_permission(&state, &session.user_id)`, defined at
 /// `commands/inventory_counts.rs:178-186` as a real

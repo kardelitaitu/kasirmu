@@ -199,15 +199,14 @@ async fn create_backup_direct(
 /// This function has NO caller in the tree. It is reachable only from its own tests
 /// (`data_tests.rs`) and the shell's C8/S6 test (`apps/desktop-tauri/src/recovery_tests.rs`),
 /// which prove the two halves fit; the updater itself never queues.
-/// `ui/src/app/UpdateBanner.tsx:172` calls the ungated `create_backup` and stops there --
+/// The updater banner's install handler calls the ungated `create_backup` and stops there --
 /// it persists `updater.previous_version` / `updater.last_backup_path` (the latter into
 /// localStorage, so not even into the store the tablet writes) and installs, so the
 /// pre-update safety net is still exactly the decorative defect review 14.1 item 4 named.
 ///
 /// The reason it stays unwired is a HAZARD, not an omission. The boot consumer swallows
 /// a pending request on the NEXT start whatever caused it: `consume_pending_restore` runs
-/// from the setup closure before `AppState::new` opens anything
-/// (`apps/desktop-tauri/src/lib.rs:179`, tablet `apps/mobile-tauri/src/lib.rs:238`) and
+/// from each shell's setup phase, before `AppState::new` opens anything, and
 /// promotes the backup with no idea whether the update it preceded succeeded. So wiring
 /// this unconditionally would restore the PRE-update backup on the first successful boot,
 /// discarding every write made since the update -- and on the tablet the window is

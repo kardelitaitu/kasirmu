@@ -14,7 +14,7 @@ next: deprecate legacy-psk-v1 once all KDS clients speak noise-psk-v1 | perf: N/
 //! # Wiring status: implemented and wired — the desktop serves it, the tablet dials it
 //!
 //! **Who starts it.** The desktop shell starts it on **every launch**,
-//! unconditionally: `apps/desktop-tauri/src/lib.rs:948-979` constructs
+//! unconditionally from its LAN setup phase: that phase constructs
 //! [`LanEventForwarder`], calls
 //! `platform_startup::spawn_daemon("LAN event forwarder", forwarder.run())`, and
 //! subscribes three event-bus handlers (`sale.completed`, `order.course_fired`,
@@ -25,10 +25,10 @@ next: deprecate legacy-psk-v1 once all KDS clients speak noise-psk-v1 | perf: N/
 //!
 //! **Who consumes it.** The tablet does, since `7fe413920` ("add LanClient and
 //! realtime table status sync across terminals"): `apps/mobile-tauri/Cargo.toml`
-//! depends on this crate, `apps/mobile-tauri/src/lib.rs:856-872` builds a
+//! depends on this crate, and its LAN setup phase builds a
 //! [`LanClientConfig`] from the resolved server address and calls
 //! [`start_lan_client`], parking the returned [`LanClientHandle`] in
-//! `LAN_CLIENT_HANDLE` (`:84`). The desktop's own in-app KDS board is still fed
+//! `LAN_CLIENT_HANDLE`. The desktop's own in-app KDS board is still fed
 //! over ordinary IPC from the local database, not over LAN, and
 //! `apps/desktop-tauri/src/commands/kds_lan_live_tests.rs` remains the harness
 //! peer. **Correction 2026-12-08 (docs-auditor):** this paragraph previously

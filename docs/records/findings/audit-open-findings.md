@@ -4167,4 +4167,55 @@ call site (`data.rs:100`) is outside one, so the one-hop recursion in the pin is
   Verify: `cargo test -p kasirmu-hal --lib` → 439 passed / 0 failed (438 before, +1 this test); `cargo clippy -p kasirmu-hal --all-targets -- -D warnings` → exit 0; `rustfmt --edition 2024 --check` on both paths → 0 diffs.
   OPEN observation (design, no code change today): the decorator synthesizes `HalError::Timeout(0)` for both fail-fast cases (breaker Open, and a second probe admitted in HalfOpen) and `HalErrorKind` has no circuit-open variant, so a caller cannot distinguish "the device never answered, so run `inquiry()` to reconcile a charge that may have landed" from "the breaker refused before the device was called, so no money moved". `HalError` (`crates/kasirmu-hal/src/error.rs`) is `#[non_exhaustive]`, so adding a variant is semver-safe; the discriminator belongs with the first production EDC caller.
 
+## 2026-12-10 — SPLIT-LIBRS-02: four `.rs` doc comments cite `lib.rs` line ranges the split deleted
+
+**CLOSED 2026-12-10.** Not a style finding: `scripts/check-rust-doc-paths.py` was **RED at HEAD**
+for the split lane's working tree (exit 1, 5 findings), and `verify-architecture-boundaries.py` was
+red on a sixth, unrelated `ui-framework-vocabulary` finding in the same file. Both are green now.
+
+The split moved the registry and both setup phases out of `apps/desktop-tauri/src/lib.rs`
+(1,974 → 147 lines) and `apps/mobile-tauri/src/lib.rs` (1,558 → 178 lines). Four Rust doc comments
+still pointed into the old ranges, so every one now reads "cites line 948 but the file has 147
+line(s) -- past the end":
+
+| Comment site | Stale cite | What moved |
+|---|---|---|
+| `crates/kasirmu-bridge/src/data.rs:210` | `apps/desktop-tauri/src/lib.rs:179`, tablet `:238` | both `consume_pending_restore` calls are in each shell's `app_setup.rs:49` |
+| `crates/kasirmu-lan/src/lib.rs:17` | `apps/desktop-tauri/src/lib.rs:948-979` | the forwarder's construction and `spawn_daemon` are in `setup_lan.rs:136`, `:362` |
+| `crates/kasirmu-lan/src/lib.rs:28` | `apps/mobile-tauri/src/lib.rs:856-872` | the tablet's `LanClientConfig` is built in `setup_lan.rs:75`, handle parked in `lib.rs:89` |
+| `apps/mobile-tauri/src/commands/setup.rs:170` + `setup_tests.rs:155` | `apps/desktop-tauri/src/lib.rs:1196` | `commands::setup::provision_device` registers at `desktop-tauri/src/app_builder.rs:278` |
+
+**Fifth finding, same gate, different cause — and it was stale at HEAD.** `apps/mobile-tauri/src/
+commands/registration_gate_tests.rs:572` cited "Mirrors ...registration_gate_tests.rs:317" for the
+bespoke half of its `GUARD_MARKERS` list. On **HEAD's own** desktop copy `:317` is a bare `}`, and the
+list it means begins at `:532`. The split did not break this one; it was already pointing at
+punctuation. Repointed to `:532` and to the `GUARD_MARKERS` const by name.
+
+**Why the fix drops paths instead of renaming them.** Naming `app_setup.rs` / `setup_lan.rs` would be
+wrong on HEAD (`apps/desktop-tauri/src/setup_lan.rs` is `??` untracked today, so the checker's
+`git ls-files` set does not contain it and it would still report "names a path that does not exist").
+Naming the mechanism — "each shell's LAN setup phase", "the shell's own setup phase" — plus a symbol
+where a symbol is what the sentence is about, is true on HEAD and after the split, so the two commits
+can land in either order. Where a line number was still worth keeping the file was tracked on both
+sides (`app_builder.rs` is not, so the `provision_device` cite became role-only too).
+
+**Sixth finding, unrelated rule, same pass:** `verify-architecture-boundaries.py` exit 1 —
+`[new] ui-framework-vocabulary crates/kasirmu-bridge/src/data.rs:202 -> .tsx`. ADR #53 forbids a
+`.tsx` filename in application-layer prose; the comment cited `ui/src/app/UpdateBanner.tsx:172`. Now
+reads "The updater banner's install handler calls the ungated `create_backup`" — the role, per the
+rule's own hint, and the claim itself is unchanged (verified at `UpdateBanner.tsx:153` `handleInstall`
+→ `:172` `createBackup()`).
+
+**Verified, all exit 0:**
+`python3.12 scripts/check-rust-doc-paths.py` → "clean - 1453 .rs file(s) scanned, every cited path
+resolves" (its self-test "25 pure cases" + 8 ladder rungs green);
+`verify-architecture-boundaries.py` → "0 new/expired blocking finding(s), 0 stale baseline entry(ies)";
+`check-mojibake.py`, `check-debt-ledger.py`, `verify-debt-markers.py` → 0;
+`rustfmt --edition 2024 --check` on all five paths → 0 diffs;
+`cargo check -p kasirmu-lan -p kasirmu-bridge -p kasirmu-app` → "Finished dev profile in 15.80s".
+
+**Still red, and not this finding's:** four of the same gate's subjects remain (`crates/kasirmu-lan/src/lib.rs:17`/`:28` and both `setup.rs` sites) only if the split is reverted — with the split applied
+the gate is clean. The lane's remaining half is the eleven `scripts/` consumers that still read the
+old path; `check-api-surface.py` already tree-walks (`44eece7b5`).
+
 > last audited 09-12-26 by docs-auditor

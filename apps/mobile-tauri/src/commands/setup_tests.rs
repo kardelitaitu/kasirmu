@@ -152,7 +152,7 @@ fn a_linked_provision_payload_carries_its_tenant_and_credential() {
 /// **Why this test exists here rather than in the bridge.** The bridge body and its
 /// gate are shared with the desktop, but the *reachability* defect R3 named is
 /// per-shell: the desktop registered the command
-/// (`apps/desktop-tauri/src/lib.rs:1196`) and the tablet did not, so no tablet path
+/// and the tablet did not, so no tablet path
 /// could re-seed on demand. A bridge-side test would have passed the whole time the
 /// gap was open, which is exactly the shape of miss this file guards. The check is
 /// therefore on the shell surface, and it drives the shell's own command.
