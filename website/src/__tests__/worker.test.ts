@@ -572,6 +572,66 @@ describe('Cloudflare Worker — worker.ts', () => {
     );
   });
 
+  // ── WEB-COOKIESCOPE-01: a customer session must not cross into the admin host ──
+  //
+  // The admin host's Step 2 gate reads whatever cookie arrives under
+  // `kasirmu_session` and hands out the admin SPA shell on presence alone
+  // (worker.ts:864); /__oz/session echoes that same token to the SPA
+  // (worker.ts:542-546). Only the marketing mint can put a CUSTOMER's token
+  // into the admin host's cookie jar — and it did: `setCookieHeader` stamped
+  // `Domain=kasir.mu`, and an apex Domain cookie is sent to every subdomain,
+  // admin.kasir.mu included. The H4 comment on `setCookieHeader`
+  // (worker.ts:267-275) claims the opposite ("never sent to the marketing
+  // site or other subdomains"). The license server's own 403 is the only
+  // thing that turns the crossed token into a refusal, so the isolation the
+  // comment promises does not exist. Bug-hunt round 7 (area 9 follow-up d).
+
+  it('mints the marketing-host session cookie host-only, never Domain=kasir.mu', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: async () => ({ token: 'exchanged.cookie.token' }),
+    });
+
+    const code = 'a'.repeat(48);
+    const req = new Request(`https://kasir.mu/en/account?code=${code}`);
+    const res = await worker.fetch(req, mockEnv);
+
+    expect(res.status).toBe(302);
+    // The reply also sets the signed-in hint; keep only the session cookie.
+    const session = (res.headers.get('Set-Cookie') ?? '')
+      .split(', ')
+      .filter((c) => c.startsWith('kasirmu_session='));
+    expect(session.length).toBe(1);
+    // No Domain attribute = host-only: the browser sends it to kasir.mu and
+    // to nothing else, so it can never arrive as the admin host's cookie.
+    for (const c of session) {
+      expect(c).not.toContain('Domain=');
+      expect(c).toContain('HttpOnly');
+    }
+  });
+
+  it('still scopes the admin-host session cookie to its own subdomain', async () => {
+    // The companion assertion, so a careless "drop Domain everywhere" fix
+    // cannot pass: admin.kasir.mu and kasir.mu are different origins and the
+    // admin mint must stay subdomain-scoped, never host-only on the apex.
+    global.fetch = vi.fn().mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: async () => ({ token: 'admin.exchanged.token' }),
+    });
+
+    const code = 'c'.repeat(48);
+    const req = new Request(`https://admin.kasir.mu/?code=${code}`);
+    const res = await worker.fetch(req, mockEnv);
+
+    expect(res.status).toBe(302);
+    const session = (res.headers.get('Set-Cookie') ?? '')
+      .split(', ')
+      .filter((c) => c.startsWith('kasirmu_session='));
+    expect(session.length).toBe(1);
+    expect(session[0]).toContain('Domain=admin.kasir.mu');
+  });
   it('R1: ignores a short non-exchange code param on the marketing host', async () => {
     // A coincidental `code` query param (e.g. campaign tracking) must not
     // be treated as an exchange code — the page loads normally.
@@ -788,6 +848,28 @@ describe('Cloudflare Worker — worker.ts', () => {
       expect(cookies).toContain('Max-Age=0');
     });
 
+    it('clears both cookie scopes the marketing host ever wrote (WEB-COOKIESCOPE-01)', async () => {
+      // Deployments before the fix minted the marketing session with
+      // `Domain=kasir.mu`, and an apex-scoped cookie is ALSO sent to
+      // admin.kasir.mu. The mint is now host-only, but a visitor who
+      // logged in before the deploy and never logs out again keeps the
+      // wide cookie for up to 30 days, so one logout must expire both.
+      const res = await worker.fetch(
+        new Request('https://kasir.mu/__oz/logout'),
+        mockEnv
+      );
+
+      const cookies = res.headers.get('Set-Cookie') ?? '';
+      const scopes = cookies
+        .split(', ')
+        .filter((c) => c.startsWith('kasirmu_session='));
+      expect(scopes.length).toBe(2);
+      // One host-only clear (the scope minted now) and one apex-scoped
+      // clear (the legacy scope the fix retired).
+      expect(scopes.filter((c) => !c.includes('Domain=')).length).toBe(1);
+      expect(scopes.filter((c) => c.includes('Domain=kasir.mu')).length).toBe(1);
+      for (const c of scopes) expect(c).toContain('Max-Age=0');
+    });
     it('carries no token — only the boolean', async () => {
       const req = new Request('https://kasir.mu/__oz/session', {
         headers: { Cookie: 'kasirmu_session=SUPER-SECRET-TOKEN' },

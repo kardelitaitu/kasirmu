@@ -266,12 +266,23 @@ async function sessionIsAccepted(token: string, env: Env): Promise<boolean> {
 }
 /** Build a Set-Cookie header string for the kasirmu_session token.
  *
- * H4 (hardening): the cookie is scoped to the specific dashboard subdomain
- * (admin.kasir.mu or dashboard.kasir.mu) instead of the parent
- * `.kasir.mu`, so it is never sent to the marketing site or other
- * subdomains — no cross-subdomain session exposure. */
-function setCookieHeader(token: string, maxAge: number, domain: string): string {
-  return `${COOKIE_NAME}=${token}; Domain=${domain}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+ * H4 (hardening): WITH a `domain` the cookie is scoped to that specific
+ * dashboard subdomain (admin.kasir.mu or dashboard.kasir.mu) instead of the
+ * parent `.kasir.mu`, so it is never sent to the marketing site or other
+ * subdomains — no cross-subdomain session exposure.
+ *
+ * WITHOUT a `domain` the cookie is HOST-ONLY (no Domain attribute at all):
+ * the browser sends it to the exact host that set it and to nothing else —
+ * no subdomain, no parent domain. That is the marketing host's scope
+ * (WEB-COOKIESCOPE-01): an apex `Domain=kasir.mu` cookie minted there would
+ * ALSO be sent to admin.kasir.mu, whose own gating looks only at a PRESENCE
+ * cookie before it serves the admin SPA shell, so a customer's token would
+ * cross into the admin host's jar and only the license server's 403 would
+ * refuse it. The admin mint keeps its subdomain scope; the marketing mint
+ * must be host-only. */
+function setCookieHeader(token: string, maxAge: number, domain?: string): string {
+  const scope = domain ? `Domain=${domain}; ` : '';
+  return `${COOKIE_NAME}=${token}; ${scope}Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 }
 
 /**
@@ -967,7 +978,10 @@ export default {
               'Referrer-Policy': 'no-referrer',
               'Pragma': 'no-cache',
             });
-            headers.append('Set-Cookie', setCookieHeader(body.token, 30 * 24 * 3600, hostname));
+            // Host-only on purpose (WEB-COOKIESCOPE-01): no Domain
+            // attribute, so this customer's session token can never arrive
+            // as the admin host's own session cookie.
+            headers.append('Set-Cookie', setCookieHeader(body.token, 30 * 24 * 3600));
             // Same hint the /__oz/session route maintains, set here so the
             // very first view after logging in already paints "Account".
             headers.append('Set-Cookie', signedInHintHeader(hostname, true));
@@ -1012,6 +1026,12 @@ export default {
         'Referrer-Policy': 'no-referrer',
         'Pragma': 'no-cache',
       });
+      // Two clears (WEB-COOKIESCOPE-01): the host-only scope this Worker
+      // now mints, plus the legacy apex `Domain=${hostname}` scope that
+      // deployments before the fix wrote. One logout must expire both, or a
+      // stale apex-scoped token would keep reaching admin.kasir.mu for up to
+      // 30 days after the visitor signed out.
+      headers.append('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
       headers.append('Set-Cookie', `${COOKIE_NAME}=; Domain=${hostname}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
       // The hint must go with it, or the next view would paint "Account"
       // for a visitor who just signed out.
