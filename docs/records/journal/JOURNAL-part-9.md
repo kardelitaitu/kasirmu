@@ -645,3 +645,15 @@ the scan while its name argues otherwise — a name, not a verdict.
 
 **Remaining risks / follow-ups:** the symbol table is duplicated in spirit on the UI side, and both now agree on the code for unknown currencies but not on spacing (`Rp ` and `CHF ` carry a space on screen; the printer prints `CHF13.20` with none). That spacing divergence predates this fix for every non-IDR currency and is a layout question, not a naming one — recorded, not repaired here.
 
+
+## 2026-12-10 — One declined card after an outage disabled the card terminal
+
+**Problem:** the circuit breaker's `record_failure(is_transient)` in `crates/kasirmu-payment/src/resilience.rs` returned early for a non-transient failure. Correct for the failure count — a decline must not re-open a healthy breaker — but it also skipped settling the half-open PROBE. So: breaker opens after a gateway blip, cooldown elapses, one caller takes the single trial, and its card is declined (the most ordinary outcome there is). The probe flag stayed set, the state stayed `HalfOpen`, and every later caller was refused with "circuit breaker is half-open with a probe in flight (failing fast)". Only `record_success()` could clear the flag and no request could run to earn one, so the gateway was dead for the life of the process. The tests missed it because both probe tests drove the TRANSIENT outcome.
+
+**Solution:** the `!is_transient` arm now clears `probe_in_flight` when the state is `HalfOpen` and changes nothing else. State stays `HalfOpen` on purpose — the gateway answered, but a decline is not the evidence a close requires — so the next caller becomes the next trial, one at a time, and the breaker heals by itself.
+
+**Commits:** `a2496804a` fix(payment): settle a declined half-open probe so the breaker heals (2 files, +126/-4: `crates/kasirmu-payment/src/resilience.rs`, `crates/kasirmu-payment/src/resilience_tests.rs`); `93eefe797` docs(payment): point the probe-settlement comments at the register id (3 comment lines); this records commit.
+
+**Test counts:** RED first at `resilience_tests.rs:383` (breaker level) and `:439` (end to end), both re-measured against the reverted arm. GREEN `cargo test -p kasirmu-payment --lib` → 197 passed, 0 failed, 0 ignored (196 before the end-to-end test was added); `rustfmt --check --edition 2024` clean on both files.
+
+**Remaining risks / follow-ups:** a gateway that declines everything now keeps the breaker `HalfOpen` forever, admitting one trial at a time — intended (a decline is an answer, not a health signal) but it means declines alone never re-open the breaker. Breakers are keyed `(tenant, gateway)`, so the wedge was per gateway across every till in the process, not per terminal.
