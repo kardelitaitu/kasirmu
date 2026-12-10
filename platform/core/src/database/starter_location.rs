@@ -18,7 +18,7 @@
 //! Nothing copied the wizard location between the two databases, so every
 //! fresh install kept `Default Store` / `USD` / `UTC`:
 //!
-//! - [`Store::tz_modifier`] resolves the reporting day from `locations.timezone`
+//! - `Store::tz_modifier` (in `kasirmu-core`, named rather than linked: this crate does not depend on it) resolves the reporting day from `locations.timezone`
 //!   on the STORE connection. The baseline row says `UTC`, which parses cleanly
 //!   as `+00:00`, so `daily_revenue`, the analytics staff series, the shift
 //!   hourly labels, the popularity trend and menu engineering all bucket a

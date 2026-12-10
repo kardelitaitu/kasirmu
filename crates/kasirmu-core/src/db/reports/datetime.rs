@@ -124,22 +124,27 @@ impl Store<'_> {
     /// modifiers (REP-03). Shared by every date-bucketed query in the
     /// `db` module tree (analytics, popularity, sales, shifts) and, since
     /// REP-03 reached the reporting crate, by
-    /// [`kasirmu_reporting::menu_engineering::query_menu_engineering`] —
+    /// `kasirmu_reporting::menu_engineering::query_menu_engineering` (named in
+    /// prose: rustdoc cannot resolve a path into a dependent crate from here) —
     /// which is why this is `pub` rather than `pub(crate)`: a report that
     /// buckets by `DATE(created_at, <offset>)` must resolve the SAME offset
     /// the rest of the suite uses, and re-deriving it would drift.
     ///
     /// Contract: `locations.timezone` holds `'+HH:MM'` / `'-HH:MM'` /
     /// `'UTC'` / an IANA zone name — the last resolved through
-    /// [`crate::timezone::offset_for_zone`], so reports and the tax path
+    /// `crate::timezone::offset_for_zone`, so reports and the tax path
     /// agree on the business day. A value that resolves to neither still
     /// falls back to UTC (the pre-REP-03 semantics) rather than guess, but
     /// the fallback is now logged: silently bucketing a day's revenue in the
     /// wrong zone is exactly the failure this warn exists to surface.
     ///
     /// The returned string is always `±HH:MM` — validated by
-    /// [`parse_utc_offset`] on the way out — so embedding it in
+    /// `parse_utc_offset` on the way out — so embedding it in
     /// `format!`-built SQL cannot inject anything beyond a date modifier.
+    ///
+    /// Both crate-private helpers named above are in prose rather than linked:
+    /// `rustdoc::private_intra_doc_links` (raised to an error by the
+    /// `rust-doc` gate) refuses a link from this public item to a private one.
     pub fn tz_modifier(&self) -> String {
         let raw: Option<String> = self
             .conn
