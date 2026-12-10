@@ -2706,6 +2706,33 @@ cargo test -p kasirmu-core --lib -- db::tables::tests::apply_remote
 ```
 
 **Follow-up:** (1) discovery still overwrites unconditionally on the tablet (`apps/mobile-tauri/src/lib.rs` `table_states` loop calls `update_table`), so a snapshot older than a local change can still win; `apply_remote_table_status` is the guard to route it through. (2) Creation is not replicated: a table created on a tablet never reaches the desktop, because `TableStatusChanged` carries no store key. (3) The desktop applies to every open store; with several stores open the first one holding the id wins, which is correct only while ids are globally unique.
+## REC-01 — The pre-restore snapshot captured the last checkpoint, not the last commit (`CLOSED 2026-12-10`, landed in `c9031dff9`, added 2026-12-10 round 14)
+
+**Was:** `recovery::restore_from` wrote its rollback source with `std::fs::copy(db_path, &snapshot)` — a byte copy of the MAIN database file only. Production stores run under `PRAGMA journal_mode = WAL` (`platform/core/src/database/manager.rs:173`, `platform/core/src/database/pool.rs:42`), so the newest committed transactions can still be in the `<db>-wal` sidecar — exactly the state a terminal that died without a clean close leaves behind, and the in-app restore is consumed at BOOT, before anything opens the database (`apps/desktop-tauri/src/recovery.rs`, `apps/mobile-tauri/src/recovery.rs`), so no connection exists to checkpoint first. The next step deletes `-wal` and `-shm`, so the missed frames were destroyed rather than merely left out, and that snapshot is both the rollback source and the operator recovery point:
+
+- on a swap failure the rollback copies the stale snapshot back over the live path and reports `restore rolled back, ... left intact` — the WAL-only commits are gone while the message says they are safe;
+- on a SUCCESSFUL restore the recovery file handed to the operator silently lacks the last commits before the restore.
+
+The CLI had already worked around the same hazard by hand: `crates/kasirmu-cli/src/commands/backup.rs` runs `PRAGMA wal_checkpoint(TRUNCATE)` before handing over. The two boot paths have no connection to checkpoint, so they were unprotected.
+
+**Fix:** step 2 of `restore_from` now calls `snapshot_live_database(db_path, snapshot)` (`crates/kasirmu-core/src/db/recovery.rs`), which copies the live database THROUGH the WAL with the SQLite online backup API (`rusqlite::backup::Backup::run_to_completion(512, 10ms, None)`), writes a temporary file beside the snapshot, runs `PRAGMA integrity_check` on it, and renames it into place. Degradation is one case wide: `SQLITE_NOTADB` (a live file SQLite cannot read — usually why someone is restoring) keeps the old byte copy so the damaged file is preserved as evidence instead of blocking the restore; every other failure (busy, disk full, permission) aborts before anything is touched, because a snapshot that silently omits committed rows is worse than a refused restore.
+
+**Proven by** `cargo test -p kasirmu-core --lib -- db::recovery::` — 12 passed. Two new tests in `crates/kasirmu-core/src/db/recovery_inline_tests.rs`:
+
+- `recovery_pre_restore_snapshot_carries_uncheckpointed_wal_frames` — WAL mode, `wal_autocheckpoint = 0`, one committed `settings` row, connection left open as a crash would leave it; after `restore_from` the snapshot must read `restore.latest = uncheckpointed` back.
+- `recovery_snapshot_of_an_unreadable_live_file_keeps_its_bytes` — pins the byte-copy fallback.
+
+RED proven by putting the legacy `std::fs::copy` back for one run: `the pre-restore snapshot must hold the last commit, not the last checkpoint / left: None / right: Some("uncheckpointed")` at `recovery_inline_tests.rs:649`; the fix was then restored. Full `cargo test -p kasirmu-core --lib` → 3732 passed, 0 failed, 0 ignored (119.58s); `rustfmt --check --edition 2024` clean on all three files.
+
+**Re-derive, verbatim:**
+
+```bash
+grep -n 'snapshot_live_database' crates/kasirmu-core/src/db/recovery.rs
+cargo test -p kasirmu-core --lib -- db::recovery::
+```
+
+**Follow-up:** (1) a live database held open by another process now fails the snapshot fast with `SQLITE_BUSY` (the backup API error, not a restore-shaped message) instead of producing a torn snapshot; (2) the CLI checkpoint is now belt and braces — see the updated comment in `crates/kasirmu-cli/src/commands/backup.rs`.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

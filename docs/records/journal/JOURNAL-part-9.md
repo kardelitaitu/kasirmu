@@ -283,3 +283,15 @@ still `INSERT OR IGNORE` only, so a payload that drops a station leaves the stal
 **Test counts:** 4 new core unit tests (`db::tables::tests::apply_remote*`), all passing; the stale/replay one was proven red by removing the monotone guard (measured `a delayed LAN line must not roll the floor plan back`). Full `cargo test -p kasirmu-core --lib`: 3730 passed, 0 failed, 0 ignored. `cargo check -p kasirmu-app` and `cargo check -p kasirmu-mobile`: clean.
 
 **Remaining risks / follow-ups:** (1) the tablet discovery apply still writes `update_table` unconditionally, so an older discovery snapshot can overwrite a newer local change; (2) creation is not replicated — a table created on a tablet does not reach the desktop; (3) the desktop applies a remote status to every open store and stops at whichever holds the id.
+
+## 2026-12-10 — The pre-restore snapshot was taken without the write-ahead log
+
+**Problem:** `restore_from` snapshotted the live database with `std::fs::copy` of the main file. The stores run in WAL mode, the in-app restore is consumed at boot after the crash that usually motivates it, and the next step deletes `-wal`/`-shm` — so the snapshot (rollback source and the operator recovery point) could be missing the newest committed sales. A failed swap would then copy that stale file back and report the database `left intact` while those commits were gone, and a successful restore would hand the operator an incomplete recovery file.
+
+**Solution:** snapshot through the SQLite online backup API into a temporary file, integrity-check it, rename it into place; fall back to the old byte copy only for `SQLITE_NOTADB`, so a corrupt live database (the usual reason to restore) still restores and its bytes are preserved as evidence.
+
+**Commits:** `c9031dff9` fix(recovery): take the pre-restore snapshot through the write-ahead log.
+
+**Test counts:** 2 new tests; `db::recovery::` 12 passed; full `cargo test -p kasirmu-core --lib` 3732 passed, 0 failed, 0 ignored (119.58s). RED with the legacy copy back: `left: None / right: Some("uncheckpointed")` at `recovery_inline_tests.rs:649`.
+
+**Remaining risks / follow-ups:** a live database held open by another process now fails the snapshot with the backup API's `SQLITE_BUSY` instead of silently producing a torn file; the CLI checkpoint is retained as belt and braces.
