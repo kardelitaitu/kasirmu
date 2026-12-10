@@ -732,3 +732,42 @@ db::staff::` → 75 passed / 0 failed; full `cargo test -p kasirmu-core --lib` �
 failed with `left: Some("01")` — the seeded fixtures insert NULL `index_id`, so 01 really was the
 lowest free number. The assertion was wrong, not the code, and the rewritten test pins the honest
 contract (recycle-aware) rather than the convenient one.
+## 2026-12-10 — A tax rate the device refuses could be authored on the hub and shipped to every branch
+
+**Problem:** the hub and the device both author tax rates, and they disagreed on the bound.
+`Store::validate_tax_rate_input` (`crates/kasirmu-core/src/db/tax/rates.rs:51-65`) holds `rate_bps`
+to `0..=MAX_TAX_RATE_BPS` — TAX-04 exists because `compute_line_tax`
+(`crates/kasirmu-core/src/db/sales.rs:696`) multiplies `base_minor * rate_bps` and divides by
+`10_000 + rate_bps`, so an unbounded rate either overflows or prices a 50,000% tax. The hub Postgres
+twin `validate_tax_rate_identity` (`crates/kasirmu-api/src/pg/tax_rates.rs:234`) checked only
+`rate_bps < 0`. Because `create_tax_rate` / `update_tax_rate`
+(`crates/kasirmu-api/src/routes/tax_rates.rs:246`, `:346`) dispatch on `AppState::pg`, the same
+request body was 400 on a SQLite-backed hub and 201 on a Postgres-backed one. The accepted row then
+shipped verbatim in the snapshot (`apps/cloud-server/src/sync_store/pg.rs:363-394`) and was written
+verbatim by both device appliers (`platform/sync/src/lib.rs:643-657`,
+`crates/kasirmu-core/src/sync_pull.rs:409`), so every branch in the tenant priced sales with a rate
+no operator could have typed into the device. No test could see it: the route suite only ever used
+1000/1100/1200 bps, and `crates/kasirmu-api/src/pg/` had no tax-rate test file.
+
+**Solution:** `validate_tax_rate_identity` now imports `kasirmu_core::db::tax::MAX_TAX_RATE_BPS` and
+uses the same `!(0..=MAX_TAX_RATE_BPS).contains(&rate_bps)` test with core wording
+("rate must be between 0 and {MAX_TAX_RATE_BPS} bps"), so the two doors cannot restate two rules.
+A new `crates/kasirmu-api/src/pg/tax_rates_tests.rs` drives the private validator directly, and two
+route tests pin the SQLite arm of both doors so the endpoint contract is stated in the suite rather
+than inferred from which backend a hub happens to run.
+
+**Commits:** `b542f4f7f` fix(api): bound a hub tax rate by the ceiling the device enforces
+(3 files, +165/−4).
+
+**Test counts:** `cargo test -p kasirmu-api --lib -- pg::tax_rates::` → 4 passed;
+`-- routes::tax_rates::` → 25 passed; full `cargo test -p kasirmu-api --lib` → 380 passed, 0 failed,
+14 ignored. RED before the fix: `a_rate_above_the_core_ceiling_is_refused` panicked at
+`crates/kasirmu-api/src/pg/tax_rates_tests.rs:26` with "the hub must refuse a rate the device layer
+would refuse: ()" — the validator returned Ok. `rustfmt --check --edition 2024` clean on all three
+files.
+
+**Remaining risks / follow-ups:** the ceiling is enforced at both authoring doors but neither device
+apply path re-validates a snapshot row, so a rate stored before this fix still lands on a branch;
+closing that needs a ruling on what a pull does with a rate it refuses mid-page (the scope check at
+`platform/sync/src/lib.rs:639` is the skip-and-warn precedent). The schema CHECK is still only
+`rate_bps >= 0`, so the ceiling stays a code invariant, not a storage one.

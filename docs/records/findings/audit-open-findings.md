@@ -3164,6 +3164,73 @@ genuinely the lowest free number and the assertion, not the code, was wrong. The
 rewritten to seed real codes and to pin the recycle-then-next-free contract instead, which is the
 honest one. No follow-up code work is known: every other trash/restore pair in the schema
 (`roles`) carries no per-row identity number.
+## TAX-CEIL-01 — The hub accepted a tax rate the device refuses, then shipped it to every branch (`CLOSED 2026-12-10`, landed in `b542f4f7f`, added 2026-12-10 round 27)
+
+**Was:** a tax rate has two authoring doors. The device door is `Store::validate_tax_rate_input`
+(`crates/kasirmu-core/src/db/tax/rates.rs:51-65`), which bounds `rate_bps` to
+`0..=MAX_TAX_RATE_BPS` (`pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;` at `:43`) and refuses
+anything else with `CoreError::Validation`. The bound is not decoration: TAX-04 exists because
+`compute_line_tax` (`crates/kasirmu-core/src/db/sales.rs:696-729`) multiplies
+`base_minor * rate_bps` and divides by `10_000` (exclusive) or `10_000 + rate_bps` (inclusive),
+so a rate outside the ceiling either overflows `i64` or silently prices a 50,000% tax. The cloud
+hub is the OTHER authoring door, and its Postgres twin
+`fn validate_tax_rate_identity(name, rate_bps)` (`crates/kasirmu-api/src/pg/tax_rates.rs:234`)
+checked only `rate_bps < 0`. `POST /api/v1/tax-rates` and `PUT /api/v1/tax-rates/{id}`
+(`crates/kasirmu-api/src/routes/tax_rates.rs:246`, `:346`) dispatch on `AppState::pg`, so the SAME
+body was a 400 on a SQLite-backed hub and a 201 on a Postgres-backed one. The accepted row then
+travelled: `pg_snapshot_tax_rates` (`apps/cloud-server/src/sync_store/pg.rs:363-394`) selects
+`rate_bps` verbatim, and both device appliers write it verbatim —
+`platform/sync/src/lib.rs:643-657` binds `r.rate_bps` straight into the upsert, and
+`crates/kasirmu-core/src/sync_pull.rs:409` does the same — so every branch in the tenant began
+pricing sales with a rate no device would let an operator type, and every sale total was wrong
+until someone found the row. Nothing in the suite could see it: `routes/tax_rates_tests.rs` used
+only 1000/1100/1200 bps, and `crates/kasirmu-api/src/pg/` had no tax-rate test file at all.
+
+**Fix:** `validate_tax_rate_identity` now shares the device constant instead of restating a weaker
+rule — `use kasirmu_core::db::tax::{MAX_TAX_RATE_BPS, TaxRateScope, TaxRateWindow};` and
+`if !(0..=MAX_TAX_RATE_BPS).contains(&rate_bps)` returning `PgError::Validation(format!("rate must be
+between 0 and {MAX_TAX_RATE_BPS} bps"))`, which is core wording verbatim so an operator sees one rule
+whichever backend answered. Both create and update entry points call this one validator, so they
+cannot drift from each other either. A doc paragraph on the function names the drift and the
+measured 201-vs-400 split.
+
+**Proven by** `crates/kasirmu-api/src/pg/tax_rates_tests.rs::a_rate_above_the_core_ceiling_is_refused`
+(new file, wired `#[cfg(test)] #[path = "tax_rates_tests.rs"] mod tests;` at the bottom of
+`pg/tax_rates.rs`), which drives the private validator at `MAX_TAX_RATE_BPS + 1` and requires a
+`PgError::Validation` naming the ceiling. RED measured with the old validator, verbatim:
+
+```
+thread panicked at crates/kasirmu-api/src/pg/tax_rates_tests.rs:26:10:
+the hub must refuse a rate the device layer would refuse: ()
+```
+
+Three counter-pins in the same file stop the fix being earned by tightening something else:
+`the_core_ceiling_itself_is_accepted` (exactly `MAX_TAX_RATE_BPS` and `0` both Ok),
+`a_negative_rate_is_still_refused`, `a_blank_name_is_still_refused`. Two endpoint-level tests in
+`crates/kasirmu-api/src/routes/tax_rates_tests.rs` pin the SQLite arm of both doors
+(`create_tax_rate_refuses_a_rate_above_the_device_ceiling`,
+`update_tax_rate_refuses_a_rate_above_the_device_ceiling`), the second also asserting the refused
+update left the row at 1000 bps.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-api --lib -- pg::tax_rates::
+cargo test -p kasirmu-api --lib -- routes::tax_rates::
+```
+
+→ pg: 4 passed; routes: 25 passed. Full `cargo test -p kasirmu-api --lib` → 380 passed, 0 failed,
+14 ignored. `rustfmt --check --edition 2024` clean on all three files.
+
+**Follow-up:** the bound is now enforced at both authoring doors, but neither device APPLY path
+re-validates a snapshot row — `platform/sync/src/lib.rs:643-657` and
+`crates/kasirmu-core/src/sync_pull.rs:409` write `r.rate_bps` verbatim, so a rate stored before this
+fix (or by a writer that bypasses the API) still lands. Defence in depth there would be the same
+skip-and-warn shape the scope check already uses at `platform/sync/src/lib.rs:639`, and it needs a
+decision about what a branch does with a rate it refuses mid-pull. Not fixed here: the honest slice
+was closing the door that let the row in. Also unchanged: the schema CHECK remains
+`rate_bps >= 0` (`crates/kasirmu-core/migrations/20260813_init.sql:884`,
+`20260813_init.pg.sql:2474`), so the ceiling is a code invariant rather than a storage one.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
@@ -3991,5 +4058,92 @@ whatever it drains as a CART-level percentage (`cart.set_discount`), so `oz.appl
 discounts the whole basket and not the line. Nothing reads `target` for routing; today its only effect was the
 label this finding removed. Either per-line discounts get implemented or the guide's `"line:<SKU>"` spelling
 must stop being advertised — a contract the docs promise and the runtime does not keep.
+
+### Dated correction (2026-12-10, 12:55 +07) — BR-C13: the diagnostics export held the global guard while it SERIALIZED and WROTE two zip entries, and BR-C4's pin could not see it (CLOSED 2026-12-10, bug-hunt sweep area 3 follow-up)
+
+**Was.** `export_diagnostics` (`crates/kasirmu-bridge/src/diagnostics.rs`, the support-bundle builder) took the
+global connection guard at `:229` (`let db = ctx.lock_global().await;`) and held it across the whole of its
+third block (`:227`-`:301`). Inside that scope, after the two `offline_queue`/`audit_log` queries, it ran
+`serde_json::to_vec_pretty(&sync_rep)` (`:271`), `zip.start_file::<&str, ()>("sync_diagnostics.json", options)`
+(`:273`), `zip.write_all(&sync_bytes)` (`:275`), then the audit pair at `:294`/`:296`/`:298`. The disk-space
+preflight at `:199` sits BEFORE the acquisition, so the writes were the only in-scope filesystem work. Same
+defect class as the closed BR-C4 and BR-C12 — a guard that exists to serialise one SQLite connection held
+across work that only touches the filesystem — reached through a third command, and surviving round 3's
+sweep, whose pin (`create_backup_to_scopes_the_global_guard_to_the_snapshot_alone`) named two subjects and
+has no room for a third.
+
+**Why it mattered.** A support bundle is written to the path the store staff picked for it, which on a
+tablet is the same volume as the store database and on some installs a removable card or a network share;
+a zip write on those is the slow call, not the query. While it ran, every other bridge command — every
+sale, every shift read, every cash-drawer open — blocked behind the same mutex, so exporting a support
+bundle presented as an unresponsive POS. The export is also the command a support desk asks for during an
+incident, i.e. the moment the app must stay responsive.
+
+**Red first.** The round-3 subject list was generalised into one pin that scans the whole crate.
+`fn no_backup_command_holds_the_global_guard_across_a_filesystem_call()`
+(`crates/kasirmu-bridge/src/data_tests.rs`) takes nine filesystem-access needles
+(`get_disk_space(`, `std::fs::metadata(`, `std::fs::read_dir(`, `std::fs::read_to_string(`,
+`std::fs::remove_file(`, `std::fs::rename(`, `std::fs::write(`, `zip.start_file(`, `zip.write_all(`) over four
+sources (`data.rs`, `diagnostics.rs`, `data/helpers.rs`, `data/restore.rs`, all `include_str!`d), locates a
+subject by its DEFINITION line (the needle preceded by `fn `, so a call line is refused), extracts the body
+by brace depth, FLOOR-asserts the guard acquisition plus the work it must still own, slices the guard scope
+from the LAST `ctx.lock_global().await` to where the relative brace depth drops below zero, whitespace-strips
+it, and then recurses one level into any helper the scope actually calls — so a helper defined in one of the
+four sources is scanned, and a name defined elsewhere (`lock_global`, `prepare`, `query`) is skipped as a
+skip, not a finding. Subjects: `create_backup_direct`, `create_backup_to`, `export_diagnostics`. Red, verbatim:
+*"BR-C4: zip.write_all( runs inside the global connection guard's scope in export_diagnostics, so a slow or
+network filesystem stalls every other command while this one is only asking the filesystem a question; move
+it outside the guard"*.
+
+**Green.** `crates/kasirmu-bridge/src/diagnostics.rs`: the two report structs are now built inside the guard
+and returned as a tuple (`let (sync_rep, audit_rep) = { let db = ctx.lock_global().await; … };`), so the
+guard's scope ends with the queries; the `to_vec_pretty` serialization, both `zip.start_file`/`zip.write_all`
+pairs and both `files_included.push` calls follow the drop at 4-space indent, with a comment recording the
+BR-C4 reason and citing `create_backup_direct`.
+
+**Two mutations, both Red for the right reason.** (1) `let _ = zip.write_all(b"mutation");` inside the scope →
+the verbatim message above. (2) A one-hop helper, `fn br_c4_probe_helper() { let _ =
+platform_instance_guard::get_disk_space(std::path::Path::new(".")); }` called from inside the scope →
+*"BR-C4: get_disk_space( runs inside the global connection guard's scope in export_diagnostics through the
+helper `br_c4_probe_helper` it calls from diagnostics.rs, so the filesystem work still happens while the
+connection is held; ..."* — which is the half of the detector that makes it a detector rather than a
+spelling check. Both restored from a hash-verified copy (`/tmp/br_c13_fixed.rs`, sha256
+`73078dcf64024c21405f5f544b78ba0832a50aa046113a8ce3f4d606f7a5f5d2`).
+
+**Scan-hygiene lessons, kept for the next source-scan pin.** (1) A helper pass that asks
+`helper_src.contains(&needle)` is asking whether the source mentions the name, not whether it defines one —
+every call line satisfies it. The first sweep failed with *"BR-C4: lock_global in data.rs must exist - its pin
+cannot pass vacuously"*, which is the detector refusing to grade itself on a false positive; a definition
+test (the needle preceded by `fn `) fixes it. (2) A subject list that reads only its first source panics
+`export_diagnostics must exist` on the third subject — search all sources. (3) **The round-5 half-a-body
+hazard one level down, in the SCOPE bound:** the round-5 slice cut the guard scope at the first `}`, which
+for a command whose guard block contains nested braces — the diagnostics export runs its queries inside
+`if let Ok(mut stmt)` blocks — covered only the first nested block. The pin read GREEN with the defect live,
+for exactly that reason. The relative-depth cut (`//applied to from the acquisition, ends where the relative
+depth drops below zero`) is what fixed it. (4) A pin that FLOOR-asserts what the scope must still own
+(`ctx.lock_global().await` plus `store.backup(` / `zip.write_all(`) cannot be passed by a rename or by
+deleting the work.
+
+**Verified (full suite, not a filter).** `cargo test -p kasirmu-bridge` → **1599 passed / 0 failed / 1 ignored**, 930.24s, `EXIT=0` captured directly from the unpiped log
+(exit code captured directly from an unpiped run, because a run piped into `tail` reports tail's status).
+The pin filter `no_backup_command_holds_the_global_guard_across_a_filesystem_call` → 1 passed / 0 failed.
+`rustfmt --edition 2024 --check` clean on both paths. `bash scripts/wtree-guard.sh check` → exit 0,
+"nothing claimed".
+
+**The crate-wide answer to the remaining risk.** A census of every function under
+`crates/kasirmu-bridge/src` that takes `ctx.lock_global()` — brace-depth body extraction, the same way the pin
+extracts them — leaves exactly three subjects, and after this fix ZERO of the three holds a filesystem probe
+inside the guard's scope. Two of the other guard-takers were already outside it: `data.rs:142`'s guard block
+is `:159`-`:163` after a pre-flight, and `data.rs:1021`'s is `:1032`-`:1036`. One near-miss is unpinnable by
+this detector and is named rather than hidden: `data/restore.rs::restore_prepare` (body `:184`-`:270`) takes
+no `lock_global` at all, so its filesystem work is clean by construction. The helper-name census found only
+one in-module helper reachable from any guard scope — `human_size` (`data/helpers.rs:52`) — and its single
+call site (`data.rs:100`) is outside one, so the one-hop recursion in the pin is real but currently inert.
+
+**Re-derive, verbatim:**
+
+    cargo test -p kasirmu-bridge --lib no_backup_command_holds_the_global_guard_across_a_filesystem_call
+    cargo test -p kasirmu-bridge
+    grep -n 'no_backup_command_holds_the_global_guard_across_a_filesystem_call' crates/kasirmu-bridge/src/data_tests.rs
 
 > last audited 09-12-26 by docs-auditor
