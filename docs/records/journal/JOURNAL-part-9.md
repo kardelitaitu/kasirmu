@@ -1264,3 +1264,61 @@ belongs to another lane's uncommitted Rust edits.
 **One reusable trap from the RED pass.** The obvious pin seeds a row directly with `status = 'garbage'`. It cannot reach the door: the CHECK constraint refuses the write, so the test fails as a constraint error and proves nothing about the code under test. `'refunded'` is the genuinely reachable corrupt spelling (CHECK-legal, enum-illegal) and is what the pin seeds. A test seed that trips a schema constraint is not a defect; it is a seed the test did not check — the same lesson as the `debit`/`split` CHECK tripped under SC-4.
 
 **Remaining risks / follow-ups:** the `modules/` write census is now complete rather than sampled — six production write sites, all individually accounted for in the register. Two of the harvest's ranked candidates are filed OPEN and deliberately not claimed this round: `INV-BOM-01` (a restaurant product's recipe ingredients are never deducted; production-dead today, zero coverage, a RED owed in `modules/inventory/src/handlers_tests.rs`) and `SET-WRITE-TX-01` (the settings mirror's `set` writes outside a transaction; dormant, documented, pinned — recorded under its own ID so its reachability is on the record next to MSL-5). `MISC-TAXDIV-NEGATIVE` records that `RoundingMode::HalfUp::divide` rounds toward zero for a non-exact negative dividend and corrects the harvest's own misreading of the exact-division arm; it is filed as an observation because every caller feeds it a non-negative amount. The same write-census method on `crates/kasirmu-api` and `apps/cloud-server` (area 2, still unread) is the cheapest charter for the next round.
+
+## 2026-12-10 — The gate that refuses a seventh copy of the entry-point compare
+
+**Problem.** `9d953008d` repaired TOOLING-SYMLINKGUARD-01 by fixing six hand-maintained copies of
+the "run only when invoked directly" compare, and round 16's `7c485f41c` folded the six into one
+shared module, `scripts/lib/entry-point.mjs`. Neither step removed the possibility of the NEXT
+copy, and the next copy is the dangerous one: a raw-string compare of `process.argv[1]` against
+`import.meta.url` answers FALSE for a symlinked invocation, so the script exits 0 having run
+NOTHING — and it answers CLEAN, which is exactly what a copy written from memory looks like. Six
+copies had already drifted into two spellings before anyone noticed, and nothing in the tree could
+see a seventh being written.
+
+**Solution.** `scripts/check-entry-point-guard.mjs` (new) reads every `.mjs` file in the repository
+and fails when a line of code joins an argv-derived operand to a module-derived one with an
+equality operator, in either order. Three design decisions carry it. (1) Comments, strings and
+template-literal TEXT are masked before matching, so prose about the idiom — including this file's
+own fixtures — cannot trip it; a template `${...}` hole is still read as code because a compare can
+hide in one, and a regex literal holding `//` does not blank the rest of its line. (2) An operand
+qualifies either by holding the token itself or by being a bare identifier assigned earlier in the
+file from an expression holding that token, which is what catches the const-split spelling
+(`const seeded = realpathSync(resolve(process.argv[1])); const own = fileURLToPath(import.meta.url);
+if (seeded === own)`) while leaving the everyday `arg === '--check'` beside an unrelated
+`fileURLToPath(import.meta.url)` alone. (3) An empty population exits 2 rather than 0: a walk that
+silently stops finding files must read as "could not run", never as "nothing to find".
+
+**Two rules that were tried and rejected, recorded because both false-positive.** A same-token rule
+(`process.argv[1]` and `import.meta.url` on one line, any operator) fires on the sanctioned call
+`invokedAsMain(process.argv[1], import.meta.url)` — the fix's own spelling — unless that form is
+special-cased, which is a second place to disagree. A whole-window rule (both tokens within N lines
+plus an `==`) fires on ordinary flag parsing sitting beside a module path; the measurement is the
+fixture that now pins that shape clean. Operand extraction with a bounded assignment trace answers
+both without an exemption list.
+
+**Test counts.** 17 fixture rows, all passing: the sanctioned spelling; both historical spellings,
+reconstructed and staged in a temp tree where the gate exits 1 and names both lines; the
+const-split spelling; `==` and `!==`; template text versus template hole; a regex literal holding
+`//`; the pragma; the flag-parsing shape that must NOT fire; three integration rows (clean tree
+exit 0, one dirty file exit 1, empty population exit 2); and the skip-dir row (a raw compare staged
+under `node_modules` is not graded). The gate's own guard is the shared module, so it also passes
+through a symlink: `--self-test` exit 0 with the full banner, and a bare scan through a symlink
+still exits 1 on a dirty tree.
+
+**Wiring.** Two `scripts/check.sh` steps (the bare gate and its self-test) and one
+`scripts/gates.json` row, `entry-point-guard`, declared ADVISORY under the C25 ruling
+`data-testid-compliance` follows: no workflow runs it, so a required label would claim an
+enforcement nothing performs. Wiring it into `dev-ci.yml` is a separate decision, not this row's
+to make. `scripts/verify-gate-completeness.py` exit 0 (every check.sh step still claimed exactly),
+`scripts/check-gate-runners.py` exit 0, `scripts/verify-selftests-wired.py` exit 0 at 109 of 111
+(was 108 of 110 — the new checker is wired like every other one).
+
+**Remaining risks / follow-ups.** (a) The known limitation is recorded in the file header and here:
+a compare routed through a helper call — `sameAs(argvPath(), moduleUrl())` — is invisible to a
+line-local census. That is the price of a grep, and it is why the answer to a finding is the shared
+module rather than a smarter regex. (b) The gate is local-only; the CI wiring is the follow-up, and
+it needs a `dev-ci.yml` static-gates step plus a `ci` block in the roster row. (c) The same
+meta-gates that were green before remain green, and the one pre-existing red
+(`verify-pg-tests-ran.py`'s census baseline, another lane's uncommitted Rust edits) is unaffected
+by a `scripts/` diff.
