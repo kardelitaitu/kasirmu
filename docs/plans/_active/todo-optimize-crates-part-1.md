@@ -738,8 +738,31 @@ rather than tidied away: **a ledger entry is a claim, and a claim can be wrong i
 makes the work look bigger.**
 
 **O-M27 · kasirmu-api — settings endpoint: 8 round trips to read, 3 writes with no**
-**transaction** — `crates/kasirmu-api/src/routes/settings.rs` ✔ **PAID 2026-10-22, both halves.**
+**transaction** — `crates/kasirmu-api/src/routes/settings.rs` ✔ **PAID 2026-10-22 (the SQLite
+half only). The Postgres half is PAID 2026-12-11 in `d07acf533`.**
 Transaction: `d635cb6cc`. Batched read: `c9562428f`.
+
+> **CORRECTION 2026-12-11 — the "both halves" this entry carried for two months was
+> false, and false in the direction that makes the work look done.** `d635cb6cc`
+> changed two files, both on the SQLite path — `routes/settings.rs` and
+> `routes/settings_tests.rs` — and the section below describes only that signature
+> change. The Postgres arm was never converted: `apply_ops_pg` awaited three
+> `apply_op_pg` calls that each took their OWN pooled client and therefore
+> autocommitted on their own. It stayed that way until `d07acf533`. The half that
+> went unproven was the half production runs (`state.pg` is always set on cloud),
+> so the SQLite pin covered the branch nobody deploys. The customer-visible injury
+> was the mirror of the one described above: on cloud, a failure on the second or
+> third write left the first PERMANENTLY written behind a 500.
+>
+> `d07acf533` gives `apply_ops_pg` a `&tokio_postgres::Transaction` — the same
+> "the signature change is the fix" move the SQLite half made — and adds
+> `set_setting_tx_pg` as the transactional twin of the pool-taking
+> `set_setting_pg`. The pin pair mirrors the SQLite pair, and is Red-proved by
+> mutation: with the defect reintroduced,
+> `pg_a_failing_second_op_rolls_back_the_first` reads back
+> `Some("Half-Written Name")` where it must read `Some("Seeded Name")`, and
+> `pg_a_saving_call_writes_all_three_keys` goes red alongside it — which is the
+> point of the second pin, asserting the rollback is not achieved by writing nothing.
 
 **What was verified before the attempt, and it is the valuable part: BOTH backends were non-atomic.** The
 ledger names `apply_ops_pg`, but the SQLite path has the same defect and nobody had noticed. At HEAD,
