@@ -7,10 +7,21 @@ all four were fine). The only reliable question is behavioural:
 
     break the detector, run the self-test, does it go red?
 
-This harness automates that over every Python checker. For each one it finds the first
+This harness automates that over every Python checker. For each one it takes every
 top-level function that RETURNS something (skipping __main__/main/self_test), replaces
-its body with a neutral return, runs --self-test, and records whether the exit code
-changed. A SURVIVOR is a self-test that did not notice its detector being gutted.
+each body with a neutral return in turn, runs --self-test, and records whether the exit
+code changed. A SURVIVOR is a self-test that did not notice ANY candidate being gutted.
+
+SABOTAGE-FIRSTFUNC-01, fixed 2026-12-10: the loop used to blank only the FIRST
+candidate, and this repo's checker convention opens every file with `fixture_root()`
+-- a TEST-FIXTURE builder, not a detector -- so for 48 of the 50 rows the survey then
+called SURVIVED the detector had never been gutted, while the row prose and the summary
+line both claimed it had ("their self-test did not notice the gutted detector").
+Measured proof: gutting check-dead-controls.py's real detector `scan_text` fails its
+--self-test at exit 1, while that checker's own survey row read SURVIVED. Trying every
+candidate asks the question the survey claims to ask. The loop stops at the first
+gutting the self-test notices, so a well-covered checker still costs one mutated run
+and a false SURVIVED now costs one run per candidate -- a real, not silent, cost.
 
 It writes files, so every mutated run executes from a STAGED copy: a repo-shaped temp
 tree (junctioned siblings, copied gate directories) -- never against the tracked checkout.
@@ -850,6 +861,13 @@ CENSUS_NAMED = (
     # They were flag-carriers held by no ledger -- the round-87 account_carriers
     # red -- so they join the NAMED census rather than the exclusion list.
     "dedupe-ftl.py", "prove-ladder-kills.py", "retire-legacy-commands.py",
+    # The UI typecheck gate's self-test, landed 2026-12-10 as d9612aecd ("fix(tooling):
+    # make the UI typecheck gate's self-test assert again"). A runner-invoked gate
+    # (check.sh's "typecheck gate" step, dev-ci.yml's own step) whose name predates the
+    # convention, so the round-87 flag-carrier walk reddened --self-test with
+    # "census misses self-tested script(s)" until it was named here. Its sibling
+    # test-typecheck-tripwire.sh declares no --self-test, so it stays out of every ledger.
+    "test-typecheck-gate.sh",
 )
 
 
@@ -1201,6 +1219,31 @@ def survey_slice(files: list[Path], limit: int | None, skip: int) -> list[Path]:
     return out
 
 
+def mutate_each_candidate(cands, blank, run):
+    """Blank each candidate in turn until the self-test turns red.
+
+    `blank(name, s0, e0)` returns the mutated text for one candidate and `run(mutated)`
+    writes it where the self-test will run and answers with that run's exit code, or
+    None for "could not run". Returns the triple (candidate the self-test noticed,
+    the exit code it noticed it with, candidates tried) -- (None, None, len(cands))
+    when the self-test went green against every gutting.
+
+    Pure by injection, so this file's own --self-test grades it without staging a
+    repo: the ORDER (first to last), the EARLY EXIT at the first gutting the
+    self-test notices, and the "nothing noticed it" answer are all load-bearing
+    behaviour. Blanking only the first candidate was SABOTAGE-FIRSTFUNC-01, which
+    scored 48 of 50 measured survivors on a TEST-FIXTURE builder and reported them
+    as detectors the self-test had failed to protect.
+    """
+    tried = 0
+    for name, s0, e0 in cands:
+        tried += 1
+        after = run(blank(name, s0, e0))
+        if after not in (0, None):
+            return name, after, tried
+    return None, None, tried
+
+
 def survey(limit: int | None, skip: int = 0) -> list[tuple[str, str, int, int, str]]:
     """(checker, mutated function, before, after, verdict) for every candidate."""
     # Three languages, two mechanisms. Python is mutated through its AST (find the
@@ -1240,16 +1283,24 @@ def survey(limit: int | None, skip: int = 0) -> list[tuple[str, str, int, int, s
             if relo_rc not in (0, None):
                 rows.append((p.name, "-", 0, relo_rc, "RELOCATION-SENSITIVE", relo_cause))
                 continue
-            # Mutate only the FIRST candidate: enough to answer "can this self-test fail".
-            name, s0, e0 = cands[0]
-            if p.suffix in (".sh", ".mjs"):
-                mutated = blank_text_body(src, s0, e0, p.suffix)
-            else:
-                mutated = blank_body(src, name, s0, e0)
-            rel_target.write_text(mutated, encoding="utf-8")
-            after = run_self_test(rel_target)
-            verdict = "KILLED" if after not in (0, None) else "SURVIVED"
-            rows.append((p.name, name, 0, after if after is not None else -1, verdict, ""))
+            # Mutate each candidate in turn until the self-test turns red. The FIRST
+            # candidate is a TEST-FIXTURE builder under this repo's convention, so
+            # blanking it alone never asked the question the survey claims to ask
+            # (SABOTAGE-FIRSTFUNC-01, see the module docstring): 48 of the 50 rows it
+            # called SURVIVED had never had their detector gutted.
+            def _blank(name, s0, e0, src=src, suffix=p.suffix):
+                if suffix in (".sh", ".mjs"):
+                    return blank_text_body(src, s0, e0, suffix)
+                return blank_body(src, name, s0, e0)
+
+            def _write_and_run(mutated, target=rel_target):
+                target.write_text(mutated, encoding="utf-8")
+                return run_self_test(target)
+
+            name, after, tried = mutate_each_candidate(cands, _blank, _write_and_run)
+            verdict = "KILLED" if name is not None else "SURVIVED"
+            rows.append((p.name, name or "-", 0, after if after is not None else -1,
+                         verdict, ""))
             # Restore the staged bytes: a mutant's residue must not leak into the
             # shared tree. Measured 2026-11-07: check-updater-compat's staged control
             # spawned the PREVIOUS checker's still-gutted verify-updater-signature.mjs
@@ -1414,10 +1465,10 @@ def survey_summary(rows, skip, limit, censused) -> str:
                 % (len(rows), skip, limit, censused,
                    len(survivors), len(killed), len(relocated), len(unmutatable),
                    len(already_red)))
-    return ("sabotage: %d checker(s), %d SURVIVED (their self-test did not notice the gutted "
-            "detector), %d killed, %d RELOCATION-SENSITIVE (self-test cannot run from a copy; "
-            "unmeasured, not proven), %d NO MUTATABLE FUNCTION, %d PATH ALREADY RED (red "
-            "before any mutation)."
+    return ("sabotage: %d checker(s), %d SURVIVED (their self-test did not notice any "
+            "candidate being gutted), %d killed, %d RELOCATION-SENSITIVE (self-test cannot "
+            "run from a copy; unmeasured, not proven), %d NO MUTATABLE FUNCTION, "
+            "%d PATH ALREADY RED (red before any mutation)."
             % (len(rows), len(survivors), len(killed), len(relocated), len(unmutatable),
                len(already_red)))
 
@@ -1709,6 +1760,38 @@ def self_test() -> int:
          junction_writethrough("", "A  crates/new.py"), [("A ", "crates/new.py")])
     want("a deletion is reported",
          junction_writethrough("", " D docs/x.md"), [(" D", "docs/x.md")])
+
+    # ── SABOTAGE-FIRSTFUNC-01: gut each candidate in turn, stop at the kill ──
+    # The first candidate is a fixture builder in this repo's convention, so
+    # blanking it alone scored 48 of 50 measured survivors as false rows.
+    fake_cands = [("fixture_root", 10, 12), ("scan_text", 40, 60), ("render", 70, 71)]
+    want("every candidate is tried in file order until one kills",
+         mutate_each_candidate(
+             fake_cands,
+             lambda name, s0, e0: "{" + name + "}",
+             lambda mutated: 1 if mutated == "{scan_text}" else 0),
+         ("scan_text", 1, 2))
+    want("a self-test that notices the FIRST gutting costs one run",
+         mutate_each_candidate(
+             fake_cands[:1],
+             lambda name, s0, e0: "{" + name + "}",
+             lambda mutated: 1 if mutated else 0),
+         ("fixture_root", 1, 1))
+    want("a self-test that notices NOTHING names no killer and reports the full count",
+         mutate_each_candidate(fake_cands, lambda name, s0, e0: "x", lambda mutated: 0),
+         (None, None, 3))
+    want("a run that could not execute is not a kill",
+         mutate_each_candidate(fake_cands, lambda name, s0, e0: "x", lambda mutated: None),
+         (None, None, 3))
+    want("a non-zero exit code rides back with the killer's name",
+         mutate_each_candidate(
+             fake_cands,
+             lambda name, s0, e0: "<" + name + ">",
+             lambda mutated: 0 if "<fixture_root>" in mutated else 2),
+         ("scan_text", 2, 2))
+    want("an empty candidate list is answered, not crashed",
+         mutate_each_candidate([], lambda name, s0, e0: "x", lambda mutated: 1),
+         (None, None, 0))
 
     # ── the survey's exit contract: only an all-killed, clean-tree survey is 0 ──
     row = lambda v: ("x.py", "f", 0, 1, v, "")
