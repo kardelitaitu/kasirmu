@@ -555,6 +555,23 @@ the published OpenAPI for `POST /api/v1/products` (`crates/kasirmu-api/src/spec/
 but not the 402 the local branch can return — and it CANNOT document 402 globally, because the same served document backs
 both branches and only one of them emits it. That is a consequence of design decision 1 above, not a separate defect.
 
+### Round 7 (executed 2026-12-10) — WEB-COOKIEAUTH-01 follow-up (d): the marketing session cookie was scoped to the whole zone
+
+**Harvest.** The register's follow-up (d) on WEB-COOKIEAUTH-01 asks for what the round that closed it did not audit: "the same presence-only pattern was NOT audited in other Workers or the license server's own admin routes". The charter this round ran to: *every privileged route in a Worker or in the license server must VERIFY a credential, never merely observe one.* Harvested in §4 order — agentmemory recall, the register's follow-up list, then whole-file reads of the two surfaces.
+
+**Census (measured, not remembered):**
+
+- **Workers: exactly one in the repository** — `website/wrangler.toml` (a glob over `**/wrangler.{json,jsonc,toml,md}` returns only it), entry `website/worker.ts`. So "other Workers" does not exist, and the follow-up reduces to this one file plus the license server.
+- **Worker route space: nine path constants, no hidden routes** — `RUNTIME_CONFIG_PATH`, `SESSION_PATH`, `LOGOUT_PATH`, `NF_LOGS_PATH`, `CF_DEPLOYS_PATH`, `NF_STATUS_PATH`, `UPTIME_PATH`, `WORKER_LOGS_PATH`, `TRAFFIC_PATH`. The six that spend a Worker secret sit inside `PRIVILEGED_OZ_PATHS` and reach `sessionIsAccepted`, fail-closed.
+- **License-server admin surface: all ~30 `/api/v1/admin/*` routes gated**, each through one of three validating spellings — `adminKeyOK` (apps/license-server/admin_dashboard.go:46-57, `subtle.ConstantTimeCompare` against `OZ_ADMIN_KEY`), `adminAuth` (:64-98) or `authenticateAdmin` (apps/license-server/addon_admin.go:262-283). No presence-only gate remains in apps/license-server.
+- **Census near-miss, recorded as the method lesson:** a first pass reported six "UN GATED" routes (enterprise-codes GET+POST, license-addons GET+POST+DELETE, feature-grants POST) purely because the needle list omitted the `authenticateAdmin` spelling. Enumerate the gate *spellings*, not just one name.
+
+**The defect earned (RED first, then GREEN):** WEB-COOKIESCOPE-01. The marketing host's one-time-code exchange minted its session cookie **parent-domain scoped** — `website/worker.ts:970` passed `hostname` (which is `kasir.mu` there) into `setCookieHeader`, and that helper (:273-275) unconditionally stamped `Domain=<arg>`. An apex `Domain=kasir.mu` cookie is sent to admin.kasir.mu too, so a customer's account-portal token arrived in the admin host's jar, where the admin gate (`if (!sessionCookie)`, :864) tests presence. RED verbatim: `expected 'kasirmu_session=exchanged.cookie.toke…' not to contain 'Domain='`, received `kasirmu_session=exchanged.cookie.token; Domain=kasir.mu; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`. GREEN: `setCookieHeader`'s `domain` parameter is optional and a missing one emits a host-only cookie; the marketing logout emits two clears (the host-only scope now written, plus the legacy apex scope every pre-fix deployment wrote) so a 30-day legacy cookie cannot keep reaching admin.kasir.mu after a sign-out; the admin mint keeps `Domain=admin.kasir.mu`.
+
+**Verified:** `cd website && npx vitest run src/__tests__/worker.test.ts` → 63 passed / 0 failed; the full website suite → 1575 passed / 0 failed (72 files; +3 is exactly this round's tests); `npm run check` (astro check) → 0 errors / 0 warnings / 33 pre-existing hints, none in `worker.ts`. Both gate exit codes captured from an unpiped run, not from a `tail` pipe.
+
+**Follow-ups:** the signed-in **hint** cookie `oz_signed_in` remains apex-scoped on the marketing host (`signedInHintHeader`, website/worker.ts:137) — deliberate, it carries no authority and nothing on admin.kasir.mu reads it, but it is named here so the next cookie-scope audit does not re-derive it. The fix narrows future mints only; a cookie already in a browser keeps its scope until it expires, which is what the double logout clear exists for.
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
