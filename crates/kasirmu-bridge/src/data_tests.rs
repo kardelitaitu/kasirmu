@@ -1692,3 +1692,174 @@ async fn import_data_lands_a_products_only_package_without_its_category() {
         "a category absent from both the package and the store must be written as NULL"
     );
 }
+
+/// A re-import must not flip a live account's active flag (IMPORT-01).
+///
+/// \`users.is_active\` is a LOCAL provisioning decision: an operator deactivates
+/// a departing member and the account stops logging in. A portable package
+/// carries whatever \`is_active\` the exporting install had, so writing that
+/// column on the UPDATE arm lets a routine import silently revoke a live
+/// account (package says inactive) or restore one the operator deliberately
+/// disabled (package says active). The CLI lane pins the opposite policy in
+/// \`kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched\`
+/// (\`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1131\`): a re-import
+/// must neither blank a live account's verifier nor change its active flag.
+///
+/// The live account here is the one \`token_granting\` seeds, so the case adds
+/// no staff row of its own and cannot trip the Free-tier staff cap.
+#[tokio::test]
+async fn import_data_reimport_keeps_a_live_accounts_active_flag() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let slug = permissions::SETTINGS_EDIT.replace('.', "-");
+    let live_id = format!("user-pin-{slug}");
+    let live_role = format!("role-pin-{slug}");
+    let live_username = format!("pin-{slug}");
+
+    let live_hash = kasirmu_core::auth::hash_pin("9876").expect("hash_pin");
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE users SET pin_hash = ?1, is_active = 1 WHERE id = ?2",
+            rusqlite::params![live_hash, live_id],
+        )
+        .expect("give the live account a real verifier and an active flag");
+    }
+
+    // The package was exported from an install where the same account was
+    // deactivated; importing it must not carry that state into this one.
+    let mut package_user = kasirmu_core::User::new(&live_username, "", "Pin user", &live_role);
+    package_user.id = live_id.clone();
+    package_user.is_active = false;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(&package_user).expect("user serializes"),
+        ]),
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["users".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-user-active");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the package must import");
+    assert_eq!(result.users_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let (stored_hash, active) = conn
+        .query_row(
+            "SELECT pin_hash, is_active FROM users WHERE id = ?1",
+            rusqlite::params![live_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .expect("read back the live account");
+    assert_eq!(
+        (stored_hash.as_str(), active),
+        (live_hash.as_str(), 1),
+        "a re-import must neither blank a live verifier nor change the local active flag"
+    );
+}
+
+/// The mirror case: an account the operator disabled must stay disabled even
+/// when the package says it is active (IMPORT-01).
+///
+/// Reviving a deliberately disabled account is the security-relevant half of
+/// the same defect — the verifier is still the local one, so the member could
+/// log in again with the PIN they already know. The disabled row is seeded
+/// directly (an inactive account does not count against the Free-tier staff
+/// cap, and the importing session stays active so the call is authorised).
+#[tokio::test]
+async fn import_data_reimport_keeps_a_disabled_account_disabled() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let slug = permissions::SETTINGS_EDIT.replace('.', "-");
+    let disabled_id = format!("user-pin-disabled-{slug}");
+    let live_role = format!("role-pin-{slug}");
+
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES (?1, ?2, '', 'Leaver', ?3, 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            rusqlite::params![disabled_id, format!("leaver-{slug}"), live_role],
+        )
+        .expect("seed the disabled account");
+    }
+
+    let mut package_user =
+        kasirmu_core::User::new(format!("leaver-{slug}"), "", "Leaver", &live_role);
+    package_user.id = disabled_id.clone();
+    package_user.is_active = true;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(&package_user).expect("user serializes"),
+        ]),
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["users".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-user-disabled");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the package must import");
+    assert_eq!(result.users_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let active: i64 = conn
+        .query_row(
+            "SELECT is_active FROM users WHERE id = ?1",
+            rusqlite::params![disabled_id],
+            |r| r.get(0),
+        )
+        .expect("read back the disabled account");
+    assert_eq!(
+        active, 0,
+        "a re-import must not revive an account the operator disabled"
+    );
+}
