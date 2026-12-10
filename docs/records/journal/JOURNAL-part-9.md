@@ -2472,3 +2472,63 @@ another lane's dirty tree besides. One row was refused rather than guessed:
 promotions modal, and no anchor could be confirmed. The census itself remains a probe
 under `/tmp`, not a gate: committing it today would put a new red gate on a tree whose
 open rows are the population, which is the C25 trap again.
+
+## 2026-12-11 — Two comment citations whose target had outgrown the claim
+
+**Problem.** The citation census's residual `PUNCT 92` rows were recorded as a long tail
+that needed one human verification each, with no shortcut. Round 29 built the triage that
+makes those verifications cheap and worked fifteen of them. Two of the fifteen were not
+re-anchors at all: the comment's CLAIM was still true when written and is now false,
+because its target was repaired after the comment was pinned.
+
+**Why it survived.** A comment citation is graded by line number, never by truth. The
+census says whether `handleHold` is at RetailPosScreen.tsx:1302; it has no opinion on
+whether `handleHold` still has no in-flight guard. The repair that invalidated the claim
+landed in production code, and nothing couples the two.
+
+**Solution.** A triage proposer (`/tmp/k-r29-detail.py`, still a probe) that, for each
+row, resolves the target against the HEAD file list, strips the target's own stem from
+the symbol set (a symbol equal to the file name is an import, not an anchor), and prints
+the citing line beside the target lines and every distance-sorted symbol hit. That turns
+a human verification into a read rather than a search.
+
+Fifteen re-anchors, each verified against `git show HEAD:<path>` before the edit:
+
+* `location_resolver.rs:130` -> `:139` (the `Returns CoreError::NotFound` doc line);
+  `kasirmu-crypto/src/lib.rs:989` -> `:1006` (`fn base64_encode`, two citing sites);
+  `db/provisioning.rs:596` -> `:394` (`pub fn provision_device`).
+* `api/settings.ts:296` -> `:311` (`getSetting`), `api/settings.ts:347` -> `:355`
+  (`getSettingScoped`), `ui/src/api/settings.ts:190` -> `:289` (`UserPrefEntry`).
+* `KdsMainContent.tsx:102` -> `:103` (the `if (initialLoading)` gate),
+  `KdsScreen.tsx:427` -> `:493` (`openCount={filteredOrders.length}`),
+  `KdsScreen.tsx:181` -> `:187` (`setOrders((prev) => (sameOrders(prev, filtered) ?
+  prev : filtered))`), `KdsScreen.tsx:393` -> `:440` (`const boardFiltered =`).
+* `PaymentModal.tsx:1218/:1219` -> `:1404/:1405` (the two `creditSettings` rejections).
+* `platform/sync/src/pg_daemon.rs:760` -> `:1052` (`fn apply_push_outcomes`).
+* `WorkspaceHome.tsx:549/:552` -> `:697` (`const idx = parseInt(e.key, 10) - 1;`).
+
+The two claim corrections, both recorded as `AS OF` rather than silently rewritten:
+
+* `RetailPosScreenInteractions.test.tsx` described `handleHold` as having no in-flight
+  guard. Production now carries `holdingRef` (RetailPosScreen.tsx:1508-1510) and the
+  production comment itself records that the old claim was measured false in round 126.
+  The test pins the OUTCOME (one hold for one sale), so it now exercises the ref instead
+  of its absence; the two reachable repeat paths were re-pointed from :1858/:1877 and
+  :1587 to :2177/:2196 and :1899.
+* `useLocalPaymentRails.test.ts` claimed PaymentModal rendered `open_bill` on
+  `isRestaurantPos` alone and `credit` unconditionally. F16 gave both a
+  `coreRailWithheld` read (PaymentModal.tsx:161/:162), so the divergence MOVED into
+  `visibleMethods` (useLocalPaymentRails.ts:190-207), which is what the test actually
+  asserts — and its assertions still hold, because `credit` carries `railCode: null`
+  and `open_bill` is absent from `TENDER_RAILS`.
+
+**Test counts.** `npx eslint` over the eight changed ui files -> exit 0. `npx vitest
+run` over the seven affected suites -> 7 files, 242 passed / 0 failed.
+`cargo check -p kasirmu-mobile --lib` -> exit 0. Census at the committed state: 2372
+citations, EOF 0 / HIST 13 / PUNCT 77 / symbol-anchored 15 / text-and-range OK 2060,
+from `PUNCT 92` / `OK 2043`.
+
+**Remaining risks.** 77 rows still open, and the triage says 21 of them have a target
+that resolves ambiguously or not at all (a re-export module, a foreign path), so they
+need a resolution decision before any line number can be proposed. The two
+`check-cite-lines.py` worked examples of the DRIFTED class stay untouched by design.
