@@ -1440,3 +1440,42 @@ checker still exits 1 locally with 2 failed pg tests and 4 silent skips, which i
 another baseline: it is a lane that lands a real PG arm remembering the constant in the same
 commit, which is the habit the self-test's own comment at `scripts/verify-pg-tests-ran.py:905`
 already demands.
+## 2026-12-10 — Two checkers were red for their own reasons while the table blamed the tree
+
+**Problem.** The full-sweep table carried `retire-legacy-commands.py` and
+`classify-finding-reachability.py` as `PATH ALREADY RED` across two rounds, and both rows had
+been read as another lane's uncommitted work. Neither was. Run properly — the bare invocation
+first, then `--self-test` — each separates into a real defect of the checker itself, and the
+split costs one call.
+
+`retire-legacy-commands.py` read a module with `Path.read_text(..., newline=None)`, a parameter
+added in Python 3.13, on a repo whose gate floor is 3.12 (AGENTS.md §5 names `python3.12`). Its
+self-test crashed with `TypeError: Path.read_text() got an unexpected keyword argument
+'newline'` for every caller; the bare run exits 2 on a usage error, so nothing looked wrong
+until the self-test ran. The kwarg was the single such site in the repository.
+
+`classify-finding-reachability.py` graded its five shell cases against this checkout's real
+`apps/desktop-tauri/src/lib.rs`, calling the no-arg `shell_registrations()` although a root
+parameter has existed since r166 so that a fixture's shells answer a fixture finding. A
+concurrent lane's refactor of that file moved `save_report_schedule`, so two assertions about
+the real tree failed while the checker's parsing was untouched — a self-test grading the
+checkout rather than the checker.
+
+**Solution.** Dropped the kwarg, with the Python floor written above the call so it is not
+added back, after a repo-wide `read_text(` census proved no second site. The five cases now
+write their own two `lib.rs` fixtures and call `shell_registrations(tmp)`, with
+`start_and_store` called OUTSIDE the fixture's `generate_handler!` list so the whole-file-grep
+discriminator still binds.
+
+**Test counts.** `retire-legacy-commands.py --self-test` exit 0 (13 cases through argv and
+root); `classify-finding-reachability.py --self-test` exit 0 (11 cases plus a 4-case shell
+ladder); sabotage slices `--skip 38` and `--skip 117` both `KILLED exit 0 -> 1` with 0
+SURVIVED, which is the proof neither repair weakened its own detector. Full sweep at the
+committed state: 119 checkers, 0 SURVIVED, 118 killed, 1 RELOCATION-SENSITIVE, 0 NO MUTATABLE,
+**0 PATH ALREADY RED**.
+
+**Remaining risks.** The three meta gates agree (`verify-selftest-sweep.py`,
+`verify-selftests-wired.py`, `check-gate-runners.py` all exit 0), but their censuses disagree in
+scope by the shape of their regexes — `^(?:verify|check)-` for the first, which also admits
+`classify-` and `census-` for the second — so both of this round's checkers carry a self-test
+the first gate cannot see. Widening that census is a roster decision, not a repair.
