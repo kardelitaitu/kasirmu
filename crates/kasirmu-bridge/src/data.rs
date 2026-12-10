@@ -655,16 +655,85 @@ pub async fn import_data(
                 }
                 None => None,
             };
+            // IMPORT-03: the export serialises the whole Product struct, so the
+            // package carries the catalog columns the old import never wrote —
+            // writing only the eight legacy columns reset product_type to
+            // 'retail', track_serial to 0 and cost_minor to 0, dropped
+            // brand/rack_location/notes/unit, and flipped is_active to 1. A
+            // restaurant package restored this way made every menu item demand
+            // finished-goods stock it never tracks.
+            //
+            // default_supplier_id stays out of both arms: suppliers are not an
+            // export type, so the id names a row that may not exist here and the
+            // foreign key would abort the whole import. is_active is written on
+            // INSERT (a fresh row takes the package value) but never on UPDATE —
+            // whether a retired product stays retired is a local merchandising
+            // decision, the same policy IMPORT-01 pins for users.is_active. The
+            // row version is restored on INSERT only; a re-import is not a CAS
+            // write.
+            //
+            // An older package (or Product::new) carries an empty
+            // price_updated_at; the row is being created now, so stamp it with
+            // the import time instead of the empty sentinel.
+            let price_updated_at = if product.price_updated_at.is_empty() {
+                now.clone()
+            } else {
+                product.price_updated_at.clone()
+            };
             if exists {
                 tx.execute(
-                    "UPDATE products SET name = ?1, price_minor = ?2, currency = ?3, category_id = ?4, barcode = ?5, updated_at = ?6 WHERE sku = ?7",
-                    rusqlite::params![product.name, product.price.minor_units, cur_str, category_id, product.barcode.as_ref().map(|b| b.as_str()), &now, &sku_str],
+                    "UPDATE products SET
+                         name = ?1, price_minor = ?2, currency = ?3, category_id = ?4, barcode = ?5, updated_at = ?6,
+                         product_type = ?7, track_serial = ?8, cost_minor = ?9, brand = ?10,
+                         rack_location = ?11, notes = ?12, unit = ?13,
+                         price_updated_at = CASE WHEN price_minor <> ?2 OR currency <> ?3 THEN ?14 ELSE price_updated_at END
+                     WHERE sku = ?15",
+                    rusqlite::params![
+                        product.name,
+                        product.price.minor_units,
+                        cur_str,
+                        category_id,
+                        product.barcode.as_ref().map(|b| b.as_str()),
+                        &now,
+                        product.product_type.as_str(),
+                        product.track_serial,
+                        product.cost_minor,
+                        product.brand,
+                        product.rack_location,
+                        product.notes,
+                        product.unit,
+                        &price_updated_at,
+                        &sku_str
+                    ],
                 )?;
             } else {
                 tx.execute(
-                    "INSERT INTO products (id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    rusqlite::params![product.id, &sku_str, product.name, product.price.minor_units, cur_str, category_id, product.barcode.as_ref().map(|b| b.as_str()), &now, &now],
+                    "INSERT INTO products (
+                         id, sku, name, price_minor, currency, category_id, barcode,
+                         created_at, updated_at, price_updated_at, track_serial, product_type,
+                         cost_minor, brand, rack_location, notes, unit, is_active, version
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                    rusqlite::params![
+                        product.id,
+                        &sku_str,
+                        product.name,
+                        product.price.minor_units,
+                        cur_str,
+                        category_id,
+                        product.barcode.as_ref().map(|b| b.as_str()),
+                        &now,
+                        &now,
+                        &price_updated_at,
+                        product.track_serial,
+                        product.product_type.as_str(),
+                        product.cost_minor,
+                        product.brand,
+                        product.rack_location,
+                        product.notes,
+                        product.unit,
+                        product.is_active,
+                        product.version
+                    ],
                 )?;
                 existing_skus.insert(sku_str);
             }

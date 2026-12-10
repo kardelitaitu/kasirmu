@@ -1888,6 +1888,276 @@ async fn import_data_lands_a_products_only_package_without_its_category() {
     );
 }
 
+/// Encrypt a products-only package and return the scratch dir (kept alive by
+/// the caller) with the package path inside it.
+fn products_only_package(
+    tag: &str,
+    products: Vec<serde_json::Value>,
+) -> (kasirmu_test_support::ScratchDir, std::path::PathBuf) {
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        products,
+        categories: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["products".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new(tag);
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+    (dir, path)
+}
+
+/// A package import must land every catalog column the package carries.
+///
+/// The export serialises the whole Product struct (data.rs products arm), so
+/// an .kasirpkg carries product_type, track_serial, cost_minor, brand,
+/// rack_location, notes, unit, is_active, price_updated_at and version. Both
+/// import lanes wrote only the eight legacy columns, so importing a package
+/// into a fresh install silently reset every product to retail with no serial
+/// tracking, a zero cost basis and no catalog metadata. A restaurant install
+/// restored this way demands finished-goods stock for menu items that never
+/// track it, and a retail one loses its cost basis, which margin reports read
+/// at sale time.
+#[tokio::test]
+async fn import_data_keeps_the_catalog_attributes_a_package_carries() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut product = kasirmu_core::Product::new(
+        "PRD-9",
+        "Latte",
+        kasirmu_core::Money {
+            minor_units: 4_500,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    product.id = "id-PRD-9".to_owned();
+    product.product_type = kasirmu_core::ProductType::Restaurant;
+    product.track_serial = true;
+    product.cost_minor = 1_200;
+    product.brand = Some("Kasir Roasters".to_owned());
+    product.rack_location = Some("A-01-03".to_owned());
+    product.notes = Some("house blend".to_owned());
+    product.unit = Some("cup".to_owned());
+    product.is_active = false;
+    product.price_updated_at = "2026-01-02T03:04:05.000Z".to_owned();
+    product.version = 4;
+
+    let (_dir, path) = products_only_package(
+        "kasirmu-bridge-import-catalog",
+        vec![serde_json::to_value(&product).expect("product serializes")],
+    );
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a products-only package must import into a fresh store");
+    assert_eq!(result.products_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let (
+        product_type,
+        track_serial,
+        cost_minor,
+        brand,
+        rack_location,
+        notes,
+        unit,
+        is_active,
+        price_updated_at,
+        version,
+    ): (
+        String,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+        String,
+        i64,
+    ) = conn
+        .query_row(
+            "SELECT product_type, track_serial, cost_minor, brand, rack_location, notes, unit,
+                    is_active, price_updated_at, version
+             FROM products WHERE sku = 'PRD-9'",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
+            },
+        )
+        .expect("read back the imported product");
+    assert_eq!(
+        product_type, "restaurant",
+        "the package product_type must survive the import"
+    );
+    assert_eq!(
+        track_serial, 1,
+        "the package serial tracking flag must survive the import"
+    );
+    assert_eq!(
+        cost_minor, 1_200,
+        "the package cost basis must survive the import"
+    );
+    assert_eq!(
+        brand.as_deref(),
+        Some("Kasir Roasters"),
+        "the package brand must survive the import"
+    );
+    assert_eq!(
+        rack_location.as_deref(),
+        Some("A-01-03"),
+        "the package rack location must survive the import"
+    );
+    assert_eq!(
+        notes.as_deref(),
+        Some("house blend"),
+        "the package notes must survive the import"
+    );
+    assert_eq!(
+        unit.as_deref(),
+        Some("cup"),
+        "the package unit must survive the import"
+    );
+    assert_eq!(
+        is_active, 0,
+        "the package active flag must survive a fresh import"
+    );
+    assert_eq!(
+        price_updated_at, "2026-01-02T03:04:05.000Z",
+        "the package price stamp must survive the import"
+    );
+    assert_eq!(
+        version, 4,
+        "the package row version must survive the import"
+    );
+}
+
+/// A re-import moves the package catalog attributes but never the local active
+/// flag.
+///
+/// Same policy as IMPORT-01 for staff: whether a retired product stays retired
+/// is a LOCAL merchandising decision, so the UPDATE arm leaves is_active alone
+/// while every other catalog field follows the package.
+#[tokio::test]
+async fn import_data_reimport_moves_catalog_attributes_but_keeps_is_active_local() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut first = kasirmu_core::Product::new(
+        "PRD-10",
+        "Bagel",
+        kasirmu_core::Money {
+            minor_units: 2_500,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    first.id = "id-PRD-10".to_owned();
+    first.product_type = kasirmu_core::ProductType::Retail;
+    first.cost_minor = 800;
+    first.unit = Some("pcs".to_owned());
+
+    let (_dir_one, path_one) = products_only_package(
+        "kasirmu-bridge-import-catalog-first",
+        vec![serde_json::to_value(&first).expect("first product serializes")],
+    );
+    let ctx = bridge.ctx();
+    super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path_one.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the first import must land the product");
+
+    // The operator retires the product locally; the second package was
+    // exported BEFORE that decision and still says active.
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute("UPDATE products SET is_active = 0 WHERE sku = 'PRD-10'", [])
+            .expect("retire the product locally");
+    }
+
+    let mut second = first.clone();
+    second.product_type = kasirmu_core::ProductType::Service;
+    second.cost_minor = 900;
+    second.unit = Some("box".to_owned());
+    second.is_active = true;
+    let (_dir_two, path_two) = products_only_package(
+        "kasirmu-bridge-import-catalog-second",
+        vec![serde_json::to_value(&second).expect("second product serializes")],
+    );
+    super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path_two.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the re-import must land");
+
+    let conn = ctx.db.lock().await;
+    let (product_type, cost_minor, unit, is_active): (String, i64, Option<String>, i64) = conn
+        .query_row(
+            "SELECT product_type, cost_minor, unit, is_active FROM products WHERE sku = 'PRD-10'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("read back the re-imported product");
+    assert_eq!(
+        product_type, "service",
+        "a re-import must move the product type the package carries"
+    );
+    assert_eq!(
+        cost_minor, 900,
+        "a re-import must move the cost basis the package carries"
+    );
+    assert_eq!(
+        unit.as_deref(),
+        Some("box"),
+        "a re-import must move the unit the package carries"
+    );
+    assert_eq!(
+        is_active, 0,
+        "a re-import must leave the local active flag alone"
+    );
+}
+
 /// A re-import must not flip a live account's active flag (IMPORT-01).
 ///
 /// \`users.is_active\` is a LOCAL provisioning decision: an operator deactivates

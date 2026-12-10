@@ -439,21 +439,52 @@ pub(crate) fn run_import_kasirpkg(
         // the INSERT, so its DEFAULT applies), and within that tenant the
         // upsert matches the probe's answer for "the row with this sku".
         //
-        // The UPDATE arm writes exactly the four payload columns plus
-        // `updated_at` — `id`, `created_at` and the 18 default-only columns
-        // are untouched on a re-import, as before. `created_at` therefore comes
-        // from EXCLUDED only on the INSERT path; on the DO UPDATE path it is
-        // not listed and the stored value survives.
+        // The UPDATE arm writes the payload catalogue columns plus
+        // `updated_at`. `id`, `created_at`, `is_active` and `version` are
+        // CREATE-only: `created_at` records when this install first saw the
+        // row, and whether a retired product stays retired is a local
+        // merchandising decision the package must not overrule (the IMPORT-01
+        // policy for `users.is_active`). `price_updated_at` follows the local
+        // price: it moves only when this import actually changes price_minor or
+        // currency, mirroring create_product's CASE.
+        //
+        // IMPORT-03: the export serialises the whole Product struct, so writing
+        // only the eight legacy columns reset product_type to 'retail',
+        // track_serial and cost_minor to 0, and dropped brand, rack_location,
+        // notes, unit and price_updated_at. `ProductType::tracks_inventory()`
+        // is true only for Retail, so a restaurant catalogue restored this way
+        // demanded finished-goods stock it never tracks, and cost_minor = 0
+        // zeroed COGS on every future sale.
+        //
+        // `default_supplier_id` is deliberately absent from BOTH arms:
+        // suppliers are not a package type, so the id may name a row that does
+        // not exist here and the foreign key would abort the whole import.
         let mut upsert = tx.prepare_cached(
-            "INSERT INTO products (id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO products (
+                 id, sku, name, price_minor, currency, category_id, barcode,
+                 created_at, updated_at, price_updated_at, track_serial, product_type,
+                 cost_minor, brand, rack_location, notes, unit, is_active, version
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT(tenant_id, sku) DO UPDATE SET
                  name = excluded.name,
                  price_minor = excluded.price_minor,
                  currency = excluded.currency,
                  category_id = excluded.category_id,
                  barcode = excluded.barcode,
-                 updated_at = excluded.updated_at",
+                 updated_at = excluded.updated_at,
+                 product_type = excluded.product_type,
+                 track_serial = excluded.track_serial,
+                 cost_minor = excluded.cost_minor,
+                 brand = excluded.brand,
+                 rack_location = excluded.rack_location,
+                 notes = excluded.notes,
+                 unit = excluded.unit,
+                 price_updated_at = CASE
+                     WHEN products.price_minor <> excluded.price_minor
+                       OR products.currency <> excluded.currency
+                     THEN excluded.price_updated_at
+                     ELSE products.price_updated_at
+                 END",
         )?;
         // The categories arm above has already written the package rows, so
         // this set is the target catalog AFTER the import half that can create
@@ -486,6 +517,14 @@ pub(crate) fn run_import_kasirpkg(
                     }
                     None => None,
                 };
+                // An older package (or Product::new) carries an empty
+                // price_updated_at; the row is being created now, so stamp the
+                // import time instead of the empty sentinel.
+                let price_updated_at = if product.price_updated_at.is_empty() {
+                    now.clone()
+                } else {
+                    product.price_updated_at.clone()
+                };
                 upsert.execute(rusqlite::params![
                     product.id,
                     product.sku.to_string(),
@@ -496,6 +535,16 @@ pub(crate) fn run_import_kasirpkg(
                     product.barcode.as_ref().map(|b| b.as_str()),
                     now,
                     now,
+                    &price_updated_at,
+                    product.track_serial,
+                    product.product_type.as_str(),
+                    product.cost_minor,
+                    product.brand,
+                    product.rack_location,
+                    product.notes,
+                    product.unit,
+                    product.is_active,
+                    product.version,
                 ])?;
                 total.set(total.get() + 1);
             }

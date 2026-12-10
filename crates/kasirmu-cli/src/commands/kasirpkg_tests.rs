@@ -995,6 +995,112 @@ fn kasirpkg_fresh_import_writes_every_arm() {
 }
 
 #[test]
+fn kasirpkg_import_keeps_the_catalog_attributes_a_package_carries() {
+    // IMPORT-03: the package carries the whole Product struct, so a restore
+    // into a fresh install must land the catalogue columns and not only the
+    // eight legacy ones. Before the fix every product came back as
+    // retail/cost 0/active with no brand, rack, notes or unit, which made a
+    // restaurant catalogue demand finished-goods stock it never tracks.
+    let conn = import_target_db();
+    let mut product = product_fixture("PRD-9", "Latte", 4_500, None);
+    product.product_type = kasirmu_core::ProductType::Restaurant;
+    product.track_serial = true;
+    product.cost_minor = 1_200;
+    product.brand = Some("Kasir Roasters".to_owned());
+    product.rack_location = Some("A-01-03".to_owned());
+    product.notes = Some("house blend".to_owned());
+    product.unit = Some("cup".to_owned());
+    product.is_active = false;
+    product.price_updated_at = "2026-01-02T03:04:05.000Z".to_owned();
+    product.version = 4;
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&product).unwrap()],
+        customers: None,
+        users: None,
+        sales: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT product_type, track_serial, cost_minor, coalesce(brand,'<null>'), \
+             coalesce(rack_location,'<null>'), coalesce(notes,'<null>'), \
+             coalesce(unit,'<null>'), is_active, price_updated_at, version \
+             FROM products WHERE sku = 'PRD-9'"
+        ),
+        vec![
+            "restaurant",
+            "1",
+            "1200",
+            "Kasir Roasters",
+            "A-01-03",
+            "house blend",
+            "cup",
+            "0",
+            "2026-01-02T03:04:05.000Z",
+            "4",
+        ],
+        "the catalogue columns the package carries must survive the import"
+    );
+}
+
+#[test]
+fn kasirpkg_reimport_moves_catalog_attributes_but_keeps_is_active_local() {
+    // The mirror of IMPORT-01 for products: a re-import moves the catalogue
+    // columns the package carries, but whether a retired product stays retired
+    // is a local merchandising decision and must not travel.
+    let conn = import_target_db();
+    let mut before = product_fixture("PRD-10", "House Blend", 4_000, None);
+    before.unit = Some("pcs".to_owned());
+    before.cost_minor = 800;
+    let first = KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&before).unwrap()],
+        customers: None,
+        users: None,
+        sales: None,
+        settings: None,
+    };
+    let (path, _dir_first) = package_for(&first);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        conn.execute("UPDATE products SET is_active = 0 WHERE sku = 'PRD-10'", [])
+            .unwrap(),
+        1
+    );
+
+    let mut after = product_fixture("PRD-10", "House Blend", 4_000, None);
+    after.product_type = kasirmu_core::ProductType::Service;
+    after.cost_minor = 900;
+    after.unit = Some("box".to_owned());
+    after.is_active = true;
+    let second = KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&after).unwrap()],
+        customers: None,
+        users: None,
+        sales: None,
+        settings: None,
+    };
+    let (path, _dir_second) = package_for(&second);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT product_type, cost_minor, coalesce(unit,'<null>'), is_active \
+             FROM products WHERE sku = 'PRD-10'"
+        ),
+        vec!["service", "900", "box", "0"],
+        "a re-import must move the catalogue columns but leave the retired flag local"
+    );
+}
+#[test]
 fn kasirpkg_reimport_updates_a_stale_local_row() {
     // (b1) THE UPDATE-vs-SKIP proof. Between the two imports the local rows are
     // hand-edited to stale values. An upsert that UPDATES overwrites them; one
@@ -1011,7 +1117,7 @@ fn kasirpkg_reimport_updates_a_stale_local_row() {
     // behaviour this test exists to pin.
     for stale in [
         "UPDATE categories SET name = 'STALE', colour = '#000000' WHERE id = 'cat-1'",
-        "UPDATE products SET name = 'STALE', price_minor = 1, currency = 'ZZZ', category_id = NULL, barcode = 'stale-barcode', created_at = 'STALE', updated_at = 'STALE' WHERE sku = 'PRD-1'",
+        "UPDATE products SET name = 'STALE', price_minor = 1, currency = 'ZZZ', category_id = NULL, barcode = 'stale-barcode', created_at = 'STALE', updated_at = 'STALE', product_type = 'service', track_serial = 1, cost_minor = 7, brand = 'STALE', rack_location = 'STALE', notes = 'STALE', unit = 'STALE', price_updated_at = 'STALE', is_active = 0 WHERE sku = 'PRD-1'",
         "UPDATE customers SET name = 'STALE', email = 'stale@example.com', phone = 'stale-phone', notes = 'STALE', created_at = 'STALE', updated_at = 'STALE' WHERE id = 'cust-1'",
         "UPDATE users SET username = 'stale-user', display_name = 'STALE', role_id = 'role-1', created_at = 'STALE', updated_at = 'STALE' WHERE id = 'user-1'",
     ] {
@@ -1033,15 +1139,24 @@ fn kasirpkg_reimport_updates_a_stale_local_row() {
     // `updated_at` is asserted too: the old UPDATE arm always wrote it, so it
     // belongs in the DO UPDATE list, and dropping it from that list must fail
     // here rather than pass silently.
+    // IMPORT-03: the catalogue columns ride the UPDATE arm too, while
+    // `is_active` (staled to 0 here) and `version` are CREATE-only and must
+    // stay exactly as the local install left them.
     assert_eq!(
         read_row(
             &conn,
             "SELECT name, price_minor, currency, coalesce(category_id,'<null>'), \
-             coalesce(barcode,'<null>'), updated_at IS NOT 'STALE' \
+             coalesce(barcode,'<null>'), updated_at IS NOT 'STALE', \
+             product_type, track_serial, cost_minor, coalesce(brand,'<null>'), \
+             coalesce(rack_location,'<null>'), coalesce(notes,'<null>'), \
+             coalesce(unit,'<null>'), is_active, price_updated_at IS NOT 'STALE', version \
              FROM products WHERE sku = 'PRD-1'"
         ),
-        vec!["Coffee", "1000", "USD", "cat-1", "<null>", "1",],
-        "a re-import must UPDATE every column the old UPDATE arm wrote, by sku"
+        vec![
+            "Coffee", "1000", "USD", "cat-1", "<null>", "1", "retail", "0", "0", "<null>",
+            "<null>", "<null>", "<null>", "0", "1", "1",
+        ],
+        "a re-import must UPDATE every catalogue column the UPDATE arm writes, by sku"
     );
     assert_eq!(
         read_row(
