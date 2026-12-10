@@ -2266,3 +2266,68 @@ The area-2 perimeter's `exchange_rates` arm should get a one-line pin asserting 
 intentionally unscoped, so the next hunter does not re-measure it. Area 2 otherwise has no RED
 candidate left from this round; the next round should start from an area whose census has not
 already been swept twice.
+
+## 2026-12-11 — The census that had to learn what a record of a move looks like
+
+**Problem.** A comment citation is a promise that a line number still means what it said.
+`ui/src/__tests__/featureCommentPaths.test.ts` grades that promise for `ui/` only, so the
+source side — `.rs`, `.sql`, `.go`, `.py`, `.mjs`, `.kt`, `.sh` — had no instrument at all, and
+the first census built for it (round 25) read the working tree and graded only the first cited
+line. Two consequences, both measured this round: a working tree being extracted by another lane
+reports drift forever, and a citation to a RANGE whose first line is a closing brace reads as
+broken when the range is correct.
+
+**Why it survived.** Nothing reads the numbers. A stale citation costs nothing at runtime, no
+test asserts it, and the two instruments that could have caught it (the UI-side test and the
+docs-auditor citation checker) each cover a different half of the tree. The class is invisible
+in exactly the place it is cheapest to fix and most expensive to leave: the next reader trusts
+the number, follows it to a blank line, and concludes the comment is wrong about behaviour.
+
+**The two things the census had to learn.** First, it must read HEAD: the target list comes from
+`git ls-tree -r HEAD --name-only` (5660 entries) and the target body from `git cat-file --batch`
+on stdin, so a lane's uncommitted extraction neither creates nor hides a verdict. Second, it must
+know what a record of a move looks like: ten citations quote `KdsScreen.tsx:718-855` and
+`:967-1081` from components extracted out of it, and those lines are past EOF **by design** — the
+file is 717 lines at HEAD and on disk. Round 25 filed six of them as dirty-tree artifacts, which
+was wrong; a HIST marker (`Moved verbatim`, `Extracted verbatim`, `AS OF <sha>`) on the citing
+line or its predecessor separates the two classes, and without it a census reports the stale kind
+forever.
+
+**Solution.** The census grades the whole RANGE, accepts a single punctuation line when any
+code-ish symbol from the comment sits within WINDOW 8 of it, and resolves every citation by
+unique path suffix over the HEAD list. At the committed state: 2369 citations, 1713 resolved
+pairs, 605 blobs, graded EOF 0 / HIST 10 / PUNCT 107 / symbol-anchored 15 / text-and-range OK
+2030.
+
+A candidate generator then proposes: it parses the PUNCT section, resolves each target by unique
+suffix, and keeps a row as drift only when a candidate has exactly one occurrence in the file
+and none within the window. Eight rows qualified. The automation proposes; a reader decides, and
+both rejections were the right call — `.agents/skills/docs-auditor/scripts/check-cite-lines.py`
+cites `rekey.rs:590` on purpose, as a worked example of the DRIFTED class.
+
+Twenty-nine citations were repaired across two rounds in three commits (`c044c69c7`,
+`11458097a1`, `6e7a7ce9f`): a malformed range (`GiftCardsScreen.tsx:336-27` → `:336-337`), the
+license settings lanes (`license.rs:590-591` → `:664-665`), the Free-tier audit guard
+(`db/audit_security.rs:344-345` → `:400`), the tax module split's two `db/tax.rs` citations, and the
+PosScreen cluster — `handlePaymentComplete` :809 → `:960`, the Escape cascade :2001 → `:2087`,
+`promotionIds` :2210 → `:2594`, `resetCart` :1819 → `:2393`, the three restaurant settings keys
+:918/:824/:884 → `:1806/:1673/:1763`, `lookupByBarcodeScoped` :290 → `:747`. One is not a
+re-anchor at all: `7fc74552c` retired the no-session scanner arms, so `useBarcodeScanner.ts:63`
+and `:83` no longer exist and the scoped calls sit at :73/:84. That one became a HIST-class
+stamp verified against `git show 7fc74552c^:...` rather than a guessed line number.
+
+**Test counts.** `cd ui && npx vitest run` on all six edited test files → 223 passed / 1 skipped
+(6 files); `python3.12 scripts/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72 extra
+guards, 199 assertions); `cargo check -p kasirmu-core --tests` exit 0; census re-run EOF 0,
+PUNCT 121 → 107. All three commits went through the wtree-guard own → verify → check → commit
+→ release loop.
+
+**Remaining risks.** PUNCT 107 is a long tail, 1-2 rows per file across ~110 citing files, where
+the cited line is punctuation and no symbol from the comment sits within the window. Most are
+prose pointers or function-level citations whose definition moved further than a window can
+follow, so repairing one is a symbol grep, not a re-anchor — and an unverified re-anchor is
+worse than a stale number, which at least fails loudly when someone follows it. The
+`CartPanel.test.tsx:196` sibling `:2249` was left alone for exactly that reason: `appliedPromotions`
+lives at three verified lines but no promotions-modal anchor could be confirmed. The census is
+still a probe under `/tmp`, deliberately not a gate: committing it today would put a new red gate
+on a healthy tree, which is the C25 trap again.

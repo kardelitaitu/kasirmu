@@ -1283,6 +1283,62 @@ past-EOF citations repaired
   exit 0. Commit `a130e79d9` docs(citations) — 6 files, +6/-6 — through the
   wtree-guard own → verify → check → commit → release loop.
 
+
+### Round 27 (executed 2026-12-11) — gate health: the citation census made gate-ready, 29 citations repaired
+
+- Charter (round 25's named follow-up, carried through round 26): make the source-comment
+  citation census gate-ready — read HEAD, grade the whole RANGE, separate
+  historical-by-design from real drift. Scratch census `/tmp/k-r26-census3.py` (write tool): the
+  citing file is read from the working tree, its target from `git cat-file --batch` fed over
+  STDIN (`git cat-file --batch` refuses the argv form with `fatal: batch modes take no arguments`),
+  the target list from `git ls-tree -r HEAD --name-only` (5660 entries). The batch stream must
+  be parsed as BYTES — a text-mode parse mis-aligns. Grading: past-EOF; punct-only WHOLE range
+  → EOF-class unless the citation carries a historical marker; a single punct line → OK when any
+  code-ish symbol from the citing line (backticked spans + camelCase/snake_case tokens) sits
+  within WINDOW 8; HIST = /(Moved verbatim|Extracted verbatim|moved out of|AS OF <7-hex>|fix(?:ed)?
+  <7-hex>)/ tested on the citing line AND its predecessor. Resolution: repo root, the citing
+  file's parent and grandparent, then a UNIQUE-suffix match; ambiguous or foreign stays
+  unresolvable and is not graded.
+- Measured at the committed state: citations 2369, resolved 1713 pairs, blobs 605, graded
+  **EOF 0 / HIST 10 / PUNCT 107 / symbol-anchored 15 / text-and-range OK 2030**.
+- **Round 25's attribution was wrong for six of its 18 EOF rows.** The 10 HIST rows quoting
+  `KdsScreen.tsx:718-855 / :967-1081` are deliberately stale records of an extraction
+  (`KdsScreen.tsx` is 717 lines at HEAD AND on disk), not dirty-tree artifacts. A census that
+  cannot tell "a record of a move" from "a number that drifted" reports the second kind forever.
+- Twelve drifted citations closed in `c044c69c7` + `11458097a1` (round 26): a malformed range
+  (`features/gift-cards/GiftCardsScreen.tsx:336-27` → `:336-337`), the license settings lanes
+  (`license.rs:590-591` → `:664-665`), the Free-tier audit guard
+  (`db/audit_security.rs:344-345` → `:400`), and the two `db/tax.rs` citations the tax module
+  split made wrong (`db/tax/rates.rs:162` / `:208`; `db/tax/scopes.rs`).
+- Round 27's tool is a candidate generator, not a corrector. `/tmp/k-r27-propose.py` parses the
+  census's PUNCT section (regex `^([^ ]+):(\d+) -> (.+?):(\d+)\s+target: ?(.*)$` over
+  STRIPPED lines — the ` ?` is load-bearing because an empty target reads `...:589  target:`),
+  resolves each target by unique suffix, and keeps a row as drift ONLY when a candidate has
+  exactly ONE occurrence in the file and none within WINDOW 8. 121 rows parsed, 108 targets
+  resolved, **8 drifted with a unique symbol**. The automation proposes; a reader decides — both
+  rejections were right: `check-cite-lines.py` deliberately cites the FAILING spelling as a worked
+  example, and it is another lane's dirty file.
+- Seventeen re-anchors in 11 files, commit `6e7a7ce9f` docs(citations): the PosScreen cluster
+  (`handlePaymentComplete` :809 → `:960`; the Escape cascade :2001 → `:2087`; `promotionIds`
+  :2210 → `:2594`; `resetCart` :1819 → `:2393`; the three restaurant settings keys
+  :918/:824/:884 → `:1806/:1673/:1763`; `lookupByBarcodeScoped` :290 → `:747`), `format_money`
+  (`receipt.rs:251` → `:350`), `voided_sales_summary` (`sales_summary.rs:239` → `:354`), the
+  `pickLogoFileScoped` caller (`AppearanceSettings.tsx:134` → `:179`), `PaymentModal.tsx:562` →
+  `:748`, the `sales_checkout.rs` pair (:549 → `:794`, :86 → `:122`, the doc-comment site), and
+  the `useBarcodeScanner` shape citation, which is NOT a re-anchor: `7fc74552c` retired the
+  no-session arms, so :63/:83 no longer exist and the scoped calls sit at :73/:84 — applied as
+  the HIST form `:63 and :83 AS OF 7fc74552c^`, verified true against
+  `git show 7fc74552c^:ui/src/features/sales/useBarcodeScanner.ts`, not a decorative stamp.
+- Verification: `cd ui && npx vitest run` on all six edited test files → 223 passed / 1 skipped
+  (6 files); `python3.12 scripts/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72 extra
+  guards, 199 assertions); census re-run EOF 0, PUNCT 121 → 107. Both citation commits went
+  through the wtree-guard own → verify → check → commit → release loop, `git show --stat`
+  verified, `git status --porcelain --` EMPTY on all 18 paths afterwards.
+- Remaining population (next round): PUNCT 107, a long tail of 1-2 rows per file across ~110
+  citing files. Only 8 carried a uniquely-located symbol; most are prose pointers or
+  function-level citations whose definition moved further than the window. A gate-ready version
+  must also read HEAD rather than the working tree — a working-tree gate echoes another lane's
+  dirty tree forever, which is the C25 trap again.
 ## 11. Acceptance — what earns `done-`
 
 
