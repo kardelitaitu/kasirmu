@@ -1385,3 +1385,58 @@ Round 30 took `INV-BOM-01` off the open list, the entry round 16 wrote after it 
 **What is deliberately still true, and must not be re-reported as new:** the handler is constructed nowhere in production (`scripts/handler-classification.json`, `handlers.rs:219-221`), so no observable behaviour changed today. The measured cost was the gap in the hazard's own defence — the day a live registration lands it will not ship silent stock drift for every restaurant sale — and that is now closed. Verification was scoped accordingly: the crate's own three suites, `rustfmt --edition 2024 --check`, and `bash scripts/wtree-guard.sh check`. Landed as `557e6bb09` (2 files, +175/-22).
 
 **A crate-name trap for the next round:** the module's package is `modules-inventory`, not `kasirmu-inventory` — `cargo test -p kasirmu-inventory` fails with "did not match any packages" and the name comes from `modules/inventory/Cargo.toml:2`. The modules under `modules/` are prefixed `modules-`, unlike every `crates/kasirmu-*` crate this sweep has otherwise touched.
+
+## 2026-12-10 — The tripwire that was accurate about a tree its constant no longer described
+
+**Problem.** A green HEAD read as red in three places at once. `verify-pg-tests-ran.py
+--self-test` exited 1, so `verify-selftest-sweep.py` exited 1 ("104 passed, 1 FAILED"), so the
+sabotage sweep marked the checker `PATH ALREADY RED` — red before any mutation, which also
+makes its row unmeasurable. The shape was not a broken guard; it was a correct guard pointed
+at a stale number, which is the one calibration error this checker was built to catch in the
+OTHER direction: it catches arms going missing, and here the arms went the other way while its
+constant stood still.
+
+**Measurement.** `git status` on the five trees was clean, and clean proved nothing, because
+the census walks the filesystem on purpose — `scripts/verify-pg-tests-ran.py:72` —
+`subprocess with captured stdio is denied under some agent` — the line above it names the
+refused command (`git ls-files`) and the line below it gives the reason ("a guard that cannot
+run is not a guard"). The instrument that settles it is the checker's own `count_source_arms()`
+imported through `importlib` and pointed at extracted trees. `git archive HEAD` -> 97 arms;
+`git archive d9d2f09e2` -> exactly 95. Per file, HEAD and the working tree agree, and the
+growth is confined to one file: `crates/kasirmu-api/src/pg_tests.rs` 19 -> 21. Per-commit
+extraction of that file gives `448d6e250` 19, `d32121f0c` 20, `0df08b108` 21 — two bug-fix
+commits, one arm apiece, both long since in HEAD. So the calibration drift was committed,
+not in-flight, which is why every lane saw it and none owned it.
+
+**Solution.** `ad9dff051` — `ARM_BASELINE` 95 -> 97, the census history extended to
+`64 -> 66 -> 68 -> 84 -> 88 -> 95 -> 97` with the +2 attributed by hash, and the floor
+deliberately left at 65 (headroom 30 -> 32): receiving arms is the direction the guard exists
+to tolerate, and re-raising the floor spends the headroom that absorbs a legitimate
+conversion. One constant, its comment, one message literal's date and one comment changed; no
+counting logic was touched.
+
+**Verification.** Self-test exit 0, its `tree census still equals the stated baseline` case at
+`scripts/verify-pg-tests-ran.py:908` included. `verify-selftest-sweep.py` exit 0 — 105 of 107,
+2 declaring none. The edit did not weaken the detector, which a baseline move invites:
+`--skip 66 --limit 1` kills the `_arm_body` mutant (`exit 0 -> 1`) and the row lost its
+`PATH ALREADY RED`. Full sweep at the committed state: 119 checkers, 0 SURVIVED, 2 PATH
+ALREADY RED (both other lanes').
+
+**Two misattributions, checked rather than assumed.** The sweep's closing `STAGED WRITE-THROUGH`
+warning DETECTS tracked dirt and blames itself for it; that verdict is only as good as the
+attribution that follows. In this round's two runs it named a concurrent lane's
+`TOPOLOGY-AUDIT-02` register entry (their commit `c154b3ee5`, committed 2026-12-10 20:45:20,
+DURING the first run) and a concurrent lane's in-flight INV-BOM-01 fix in
+`modules/inventory/src/handlers.rs` (+44/-22 of reasoned doc comments and a new guarded logic
+change). Neither is a gutted body, so neither is a write-through; the second lane's comment
+cites `foundation/src/inventory.rs:130` — `"Restaurant items are prepared to order in the kitchen`
+`and consume stock"` — for why the two product types differ.
+**Remaining risks.** Two sweep rows stay red and are not ours: `classify-finding-reachability.py`
+and `retire-legacy-commands.py` (the latter fails on this Python with `TypeError:
+Path.read_text() got an unexpected keyword argument 'newline'`). The plain-mode run of this
+checker still exits 1 locally with 2 failed pg tests and 4 silent skips, which is environmental
+— no Postgres container on this host, and CI's `postgres:17-alpine` service at
+`dev-ci.yml:205-220` is what runs those arms. The next honest move on the census is not
+another baseline: it is a lane that lands a real PG arm remembering the constant in the same
+commit, which is the habit the self-test's own comment at `scripts/verify-pg-tests-ran.py:905`
+already demands.
