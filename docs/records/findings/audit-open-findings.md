@@ -5469,6 +5469,48 @@ names (107 checkers), while `scripts/verify-selftests-wired.py` also admits `cla
 census only, so the one gate that RUNS the self-tests could not see them and only the sabotage
 sweep's `PATH ALREADY RED` label did. Recorded as an observation, not a defect: widening the
 first census is a roster decision, not a repair.
+
+### TOOLING-SELFTESTGAP-01 — the meta sweep's name-family census left three checker self-tests unrun, and one of them was red for two rounds (CLOSED 2026-12-10, landed in `3a2cf50e3`)
+
+**Symptom.** `scripts/verify-selftest-sweep.py` — the gate whose own docstring opens with "run
+EVERY checker's self-test, in one roster" — printed `105 self-test(s) across 107 checker(s);
+2 declare none and were skipped` beside its sibling `scripts/verify-selftests-wired.py`'s `109
+of 111 checker(s) in scope`. Both gates walk the same three directories, so a four-file
+difference reads to either line's reader as a fact about the tree. It was a fact about a
+regex.
+
+**Root cause.** `scripts/verify-selftest-sweep.py:78` is
+`CHECKER_RE = re.compile(r"^(?:verify|check)-[A-Za-z0-9_-]+\.(?:py|mjs|sh)$")` while
+`scripts/verify-selftests-wired.py:150` is
+`SCRIPT_RE = re.compile(r"^(?:verify|check|classify|census)-[A-Za-z0-9_-]+\.(?:py|mjs|sh)$")`.
+The gate that RUNS the self-tests was the narrower of the two, so `scripts/census-checker-contracts.py`,
+`scripts/census-orphan-modules.py` and `scripts/classify-finding-reachability.py` each carried a
+`--self-test` that no meta gate ever executed. `scripts/classify-finding-reachability.py` sat red
+inside that blind spot for two rounds (TOOLING-REDCHECKER-01, rounds 18/19); only
+`scripts/sabotage-selftests.py`'s PATH ALREADY RED baseline could see it, because that one censuses
+FILES, not name families.
+
+**Fix.** `scripts/verify-selftest-sweep.py` — `CHECKER_RE` now admits the same four families as the
+wired gate, and the census note above it records which three files the narrow regex left, what the
+blind spot cost, and in what order a scope may be widened. The header's WHY block gained the rule
+that was broken: the roster is a name family, so it can quietly stop mirroring the other gate.
+
+**Verification.** `python3.12 scripts/verify-selftest-sweep.py` prints
+`108 self-test(s) across 111 checker(s); 3 declare none and were skipped` at exit 0 — the three
+previously-unrun self-tests are in the roster and all pass. Its own self-test exits 0
+(`5 cases + 4 shell cases, 108 checker(s) would be swept`). `python3.12 scripts/verify-selftests-wired.py`
+is unchanged at `109 of 111 checker(s) in scope declare a self-test and every one is invoked by a
+runner`. Widening did not weaken the detector: `python3.12 scripts/sabotage-selftests.py --skip 77
+--limit 1` reports `verify-selftest-sweep.py  checkers  KILLED  exit 0 -> 1`, 0 SURVIVED.
+
+**The third skip is a different shape, and is not a defect.** The sweep now skips three files.
+`scripts/census-sync-ingest-admits.py` and `scripts/check-auditor-selftests.sh` declare no
+`--self-test` at all. `scripts/check-replay-fork.py` declares none because its self-test lives in the
+sibling `scripts/test-replay-fork.py`, which the wired gate counts as invoked by a runner. No file is
+skipped for a spelling this gate cannot see: over all 111 in-scope files, every checker the wired gate
+counts as declaring also matches the sweep's `DECLARES_RE` (measured, the skew set is empty).
+
+
 > last audited 09-12-26 by docs-auditor
 ## HAL-MOCKDOC-01 — the printer mock's error switch is documented as sticky and is one-shot, and the field doc omits `print_raw` (`CLOSED 2026-12-10`, filed 2026-12-10 round 31, area 7)
 
