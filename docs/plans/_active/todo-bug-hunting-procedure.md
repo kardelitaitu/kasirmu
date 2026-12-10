@@ -162,6 +162,7 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 | 1 | Full-repo sweep by area — repointed 2026-12-10 from sync + offline queue | IN PROGRESS — area 1 (sync + offline queue) harvested and triaged: **1 finding, SYNC-12** (a superseded session's sync plan row, P1), Red-proved, fixed in `a839a24b9`, closed in the register. Area 2 (cloud & backend write path) harvested 2026-12-10: **1 finding, RLS-01** (six RLS-protected tables with no `oz_app` grant — `sale_idempotency` on the POST /api/v1/sales idempotency path), Red-proved, fixed in `083814bc5`, closed in the register. Areas 3-10 not started. |
 | 2 (executed 2026-12-10) | Repair round 1's queue head — BR-S1 (P0, bridge command surface) | BR-S1 **RE-GRADED, not a missing gate** (documented ADR-backed affordance: scoped twins at `data.rs:855,:870`, UI fallback at `useBackupStatus.ts:52-67`) and stays OPEN pending an owner decision; the blind spot behind the misread yielded **BR-S11 (P2, renumbered — the register's BR-S2 was already taken)**, FOUND & FIXED — `98ae1cf0f`, Red-proved. Queue below it untouched. |
 | 3 (executed 2026-12-10) | Repair round 1's queue head — TG-1 (P2, tooling & gates) | **TG-1 CLOSED** in `d9612aecd` — the gate self-test that had learned to pass over its own subject now anchors on all three of the gate's locations and treats a relocation as a FAILURE that names the owner; **TG-4 found & CLOSED in the same round** — the detector the repair delegated to (`run-pre-push.py --self-test`) was itself red on macOS, judged by host path semantics plus a relative candidate from an unset `LOCALAPPDATA`. Detector proved by mutation. |
+| 4 (executed 2026-12-10) | Repair round 1's queue head — HAL-MOJIBAKE-01 (P2, platform & HAL) | **HAL-MOJIBAKE-01 CLOSED** in `67400333c` — three corruption shapes, not the two the row named (a 421-run box-drawing class in `platform/core/src/settings/tests.rs`), repaired byte-exact, and a per-crate source-hygiene detector that derives its signature from a rule instead of a table |
 | Money / settlement (still queued) | The charter below, unchanged | not yet run |
 
 ### Round 1 progress (2026-12-10)
@@ -443,6 +444,18 @@ are driven with `grep` over a fixture file list, so they cannot see the hook's o
 SIGPIPE` class of failure; that class lives in the planner, which is now run directly.
 (3) The inherited queue is otherwise untouched: SC-2/SC-3, HAL-MOJIBAKE-01, and BR-S1's
 owner decision; WEB-COOKIEAUTH-01's live probe ran in its own round and closed.
+
+### Round 4 (executed 2026-12-10) — HAL-MOJIBAKE-01: the row that named two lines and hid three shapes
+
+**Harvest.** The round-1 row read "still open, current path `crates/kasirmu-hal/src/transport/bt_android.rs:1` and `:6`: UTF-8 em dash / arrow decoded as Latin-1 then re-encoded". Measuring the tree instead of trusting the row found three corruption shapes: the em dash (`U+2014`), the arrow (`U+2192`, through byte `86`) and the box-drawing section rule (`U+2500`, through bytes `94` and `80`) — 6 em dashes + 2 arrows in the HAL file, 34 em dashes + 2 arrows + 421 box-drawing runs in `platform/core/src/settings/tests.rs`, plus two doc literals that had quoted the mangled glyphs. **The second instance of BR-S11's lesson: a census written from a row's line numbers under-reported by an order of magnitude.**
+
+**Triage.** Repair the class, not the instance: a source-hygiene detector per affected crate plus byte-exact repairs, so the next mangled file is a red test rather than a comment someone notices.
+
+**Red.** `cargo test -p kasirmu-hal --lib mojibake_tests` named the HAL file (6 em dash / 2 arrow); `cargo test -p platform-core --lib mojibake_tests` named `settings/tests.rs` (34 / 2). The first detector draft had a two-row signature table; the file had three shapes, so the table was replaced by a rule — a run of two or more CP1252-renderable characters whose bytes spell valid UTF-8 is double-encoded text by construction — and the third shape surfaced as 28 more runs. A single mangled character is deliberately not flagged, which is why the first mutation attempt (one injected em dash) passed: **the proof that works is a two-character run.**
+
+**Green.** Both detectors `1 passed`; mutation proof in both crates (inject a mangled pair → RED naming the recovery → restore → GREEN); `cargo test -p kasirmu-hal --lib` 436 passed / 0 failed; `cargo test -p platform-core --lib` 482 passed / 0 failed; repo-wide scan for remaining runs now returns 0. Pre-commit step 8 rejected the first commit (a missing semicolon and a trailing blank line in the new files) and did not reformat — run `rustfmt --edition 2024` yourself before re-committing.
+
+**Remaining risks / follow-ups:** (1) the detector is per-crate, so `scripts/`, `ui/`, `docs/` and `website/` have no equivalent guard — a repo-wide `--self-test` script is the right shape but needs `scripts/check.sh` + `dev-ci.yml` wiring, a separate lane (the GI-5 local-only trap). (2) Nothing diagnoses the tool that wrote these files through a non-UTF-8 pipe. (3) One assertion per crate carries the check; the register holds the counts so a later reader can re-measure.
 
 ## 11. Acceptance — what earns `done-`
 

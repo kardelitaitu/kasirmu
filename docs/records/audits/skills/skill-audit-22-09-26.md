@@ -186,7 +186,7 @@ Row added, phrased to distinguish the two.
 - `android-apk-build` — `check_username` non-oracle cited `auth.rs:856`; the fn is at
   `:975`, doc block `:963-972`.
 - `project-scaffold` and two `pr-*` files carry mojibake in their 2026-09-03 stamps
-  (`Â·` for `·`, `â€"` for `—`) from a double-encoded write. Left verbatim — this repo
+  (a mangled middle dot for `·`, a mangled em dash for `—`) from a double-encoded write. Left verbatim — this repo
   preserves superseded readings — but flagged as a `chore(docs)` candidate.
 
 ---
