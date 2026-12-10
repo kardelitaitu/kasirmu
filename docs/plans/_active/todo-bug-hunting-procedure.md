@@ -1385,6 +1385,42 @@ confirmed (`appliedPromotions` lives at PosScreen.tsx:339/449/498). The census s
 probe, not a gate — committing it would arm a red gate against a tree with 92 open rows.
 
 
+### Round 29 (executed 2026-12-11) — tooling: fifteen more census drifts, two of them claims
+
+**Charter.** The `PUNCT 92` tail needed one human verification per row. Build the triage
+that makes each verification a read rather than a search, then work the batch.
+
+**The triage.** `/tmp/k-r29-detail.py` (probe, not a gate) resolves each row's target
+against the HEAD file list, removes the target's own stem from the symbol set, and prints
+the citing line beside the target lines and every distance-sorted symbol hit. Distance
+histogram over the 39 rows that had a target-resident symbol: 14 within 60 lines, 25
+further, and a long tail past 400 — which is how the two clusters were separated from
+the noise.
+
+**Repairs (13 files, +28/-23).** `location_resolver.rs:130` -> `:139`;
+`kasirmu-crypto/src/lib.rs:989` -> `:1006` (two sites); `db/provisioning.rs:596` ->
+`:394`; `api/settings.ts:296` -> `:311` and `:347` -> `:355`; `ui/src/api/settings.ts:190`
+-> `:289`; `KdsMainContent.tsx:102` -> `:103`; `KdsScreen.tsx:427` -> `:493`, `:181` ->
+`:187`, `:393` -> `:440`; `PaymentModal.tsx:1218/:1219` -> `:1404/:1405`;
+`pg_daemon.rs:760` -> `:1052`; `WorkspaceHome.tsx:549/:552` -> `:697`.
+
+**The two claims their targets overtook.** `RetailPosScreenInteractions.test.tsx` said
+`handleHold` had no in-flight guard; `holdingRef` exists now (RetailPosScreen.tsx:1510)
+and the production comment records the round-126 measurement. `useLocalPaymentRails.test.ts`
+said PaymentModal rendered `open_bill`/`credit` unconditionally; F16 added a
+`coreRailWithheld` read for both (PaymentModal.tsx:161/:162), so the divergence lives in
+`visibleMethods` (useLocalPaymentRails.ts:202) now. Both were corrected with an `AS OF
+2026-12-11` record rather than a silent rewrite, and both suites still pass, because each
+test pins an OUTCOME, not the mechanism it was written against.
+
+**Verification.** `npx eslint` (8 files) exit 0; `npx vitest run` (7 suites) 242 passed /
+0 failed; `cargo check -p kasirmu-mobile --lib` exit 0. Census: `PUNCT` 92 -> 77, OK
+2043 -> 2060, EOF 0 and HIST 13 unchanged.
+
+**Deliberately not done.** The 21 ambiguous-or-unresolvable targets need a resolution
+decision first; the two `check-cite-lines.py` worked examples stay untouched.
+
+
 ## 11. Acceptance — what earns `done-`
 
 
