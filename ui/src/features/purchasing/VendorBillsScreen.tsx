@@ -492,7 +492,9 @@ export default function VendorBillsScreen() {
                     value={newSupplierId}
                     onChange={(e) => setNewSupplierId(e.target.value)}
                   >
-                    <option value="">-- Select Supplier --</option>
+                    <Localized id="po-form-supplier-select">
+                      <option value="">-- Select --</option>
+                    </Localized>
                     {suppliers.map((s) => (
                       <option key={s.id} value={s.id}>{s.name}</option>
                     ))}
