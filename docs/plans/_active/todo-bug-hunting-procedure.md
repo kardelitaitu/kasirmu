@@ -1099,10 +1099,73 @@ The sweep's one `RELOCATION-SENSITIVE` row. A checker whose self-test cannot run
 
 **Coverage ledger:** areas 1, 2 (twice), 3, 4, 5, 6, 7, 8, 9, 10 all harvested; the tooling family (area 8's own detectors) is now on its fourth repair round — TOOLING-SYMLINKGUARD-01, SABOTAGE-FIRSTFUNC-01, TOOLING-REDCHECKER-01, TOOLING-SELFTESTGAP-01, TOOLING-INDEXREFUSE-01.
 
+
+---
+
+### Round 22 (executed 2026-12-11) — plugin surface: `oz.apply_discount`'s target was never validated, and the checkout dropped the second queued discount
+
+The silent half of PLG-LINETARGET-01, which stays OPEN as owner design (a per-line discount
+field in the money model and the receipts). Findings entry **PLG-QUEUEMONEY-01**; journal
+entry "The queue that settled a sale by dropping the second instruction". Two commits:
+`5c2a16b59` **fix(plugin)** and `1ff5c3f3f` **fix(bridge)**.
+
+**The defect.** `docs/guides/developer/plugin-guide.md:177` publishes `oz.apply_discount(target,
+percent)` — "Queue a discount: `"cart"` or `"line:<SKU>"`; `percent` must be 0–100" — and `:213`
+shows the call an author writes. The percent has been validated at the binding since P0-5
+(`is_supported_discount_target` at `crates/kasirmu-plugin/src/manager.rs:399`, inside the `cart:write` gate); the **target never
+was**, and the money decision at `crates/kasirmu-bridge/src/pos/checkout.rs:762` was
+`if let Some(pd) = plugins.drain_pending_discounts().into_iter().next()` (now `let queued = plugins.drain_pending_discounts();`, `crates/kasirmu-bridge/src/pos/checkout.rs:774`). Four silent paths: a
+second queued discount deleted with no error and no log; a queued discount overwriting the
+legacy hook's (`docs/guides/developer/plugin-guide.md:190` — `apply_discount` returning `(lines_json) → {percent, label}` — collected at `plugins.apply_discount(&lines)`, `crates/kasirmu-bridge/src/pos/checkout.rs:743`); a `line:<SKU>` target applied to the whole
+basket; and any spelling accepted at the binding, so `"cartt"`, `"Cart"`, `"line:"` or `""`
+silently became a cart discount. The model has exactly one discount (`foundation/src/cart.rs:227`
+→ `foundation/src/sales.rs:226-227`), so "first wins" was never a decision this code was
+entitled to make — it was a silent loss of a percent.
+
+**Red, verbatim.** `called Result::unwrap_err() on an Ok value: PluginManager { .. }` and
+`called Result::unwrap_err() on an Ok value: ()` at the binding; at the checkout,
+`the checkout settled sale 01a2610e-… instead of refusing; a plugin instruction was silently
+applied`.
+
+**The two halves.** `is_supported_discount_target` refuses anything but `"cart"` or
+`"line:<SKU>"` with a non-empty SKU, returning `mlua::Error::RuntimeError("oz.apply_discount:
+target must be \"cart\" or \"line:<SKU>\", got {target:?}")` — the same binding-side failure the
+percent check has always used. The bridge drains into `let queued =
+plugins.drain_pending_discounts();` and every silent path becomes a `BridgeError::Invalid` that
+names itself (`the plugin queue holds {} discounts (...)`, `oz.apply_discount was queued with
+target {:?}; this checkout can only honour \"cart\" ...`, `the plugin produced a discount twice —
+once from the legacy apply_discount hook and once from oz.apply_discount`). The PLG-DLABEL-01
+label rule (`"Lua Rule"`) and the percent range check are unchanged, so neither the receipt
+text nor the arithmetic a plugin could already reach moved.
+
+**Fixture moves (intent-preserving).** `fire_event_with_registered_hook_executes` ("custom" →
+"cart"), `create_isolation_pair` ("from-a"/"from-b" → "line:from-a"/"line:from-b") and
+`hook_order_is_deterministic_by_plugin_id` ("from-zebra"/"from-alpha" → "line:from-"): their
+targets are incidental to what they test (dispatch, isolation, ordering) and the per-plugin
+SKU keeps each discriminator distinct. One iteration paid at the binding: the first fixture
+named the plugin `format!("bad-target-{target}")`, so the whitespace target produced
+`plugin name 'bad-target- ' is invalid — use lowercase letters, digits and hyphens` — a manifest
+error, not the binding's refusal — and the loop now indexes the cases
+(`bad-target-{index}`).
+
+**Verify (exit codes from unpiped runs).** `cargo test -p kasirmu-plugin --lib` → 242 passed /
+0 failed (239 before, +3). The FULL `cargo test -p kasirmu-bridge --lib` → 1603 passed / 0
+failed / 1 ignored, 1126.7s. `rustfmt --edition 2024 --check` on all four paths → 0 diffs after
+one formatting iteration (the const array and one `unwrap_err` chain wanted rustfmt's own
+single-line forms; formatted ONLY my files). `cargo clippy -p kasirmu-plugin --all-targets --
+-D warnings` and `cargo clippy -p kasirmu-bridge --all-targets -- -D warnings` → exit 0.
+`bash scripts/wtree-guard.sh check` → "nothing claimed" before each commit, `git show --stat`
+after.
+
+**Still open, deliberately:** PLG-LINETARGET-01 (owner design). The register entry is drafted in
+`docs/records/findings/audit-open-findings.md` but cannot be committed while that file holds
+another lane's uncommitted area-table rewrite (§7.3).
+
+**Tree hygiene note.** This file carried two consecutive identical
+`## 11. Acceptance — what earns `done-`` headings (another lane's earlier insert); the
+duplicate was removed while applying this row, with nothing deleted but the repeated line.
 ## 11. Acceptance — what earns `done-`
 
-
-## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk

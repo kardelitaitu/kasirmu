@@ -1709,3 +1709,56 @@ in the same file, so the three of them would land as one pathspec commit. Per
 written in, and committing it would sweep their uncommitted entry under my
 subject. Still on disk, still uncommitted, and the journal now says the wiring
 is done.
+
+## 2026-12-11 — The queue that settled a sale by dropping the second instruction
+
+**Problem.** `oz.apply_discount` is published at `docs/guides/developer/plugin-guide.md:177`
+as `target, percent` — "Queue a discount: `"cart"` or `"line:<SKU>"`; `percent` must be
+0–100" — and `:213` shows the exact call an author writes (`oz.apply_discount("cart", 20)`).
+The percent has been validated at the binding since P0-5
+(`is_supported_discount_target` at `crates/kasirmu-plugin/src/manager.rs:399`, inside the `cart:write` capability gate). The
+**target never was**: it reached `PendingDiscount` (`crates/kasirmu-plugin/src/manager.rs:23`)
+verbatim, and the money decision at `let queued = plugins.drain_pending_discounts();` (`crates/kasirmu-bridge/src/pos/checkout.rs:774`) was
+`if let Some(pd) = plugins.drain_pending_discounts().into_iter().next()`. Four silent paths in
+twenty lines: a second queued discount was deleted with no error and no log; a queued
+discount overwrote the legacy hook's discount (the hook documented at
+the hook documented at `docs/guides/developer/plugin-guide.md:190` — `apply_discount` returning `(lines_json) → {percent, label}` — collected at `plugins.apply_discount(&lines)` (`crates/kasirmu-bridge/src/pos/checkout.rs:743`); a `line:<SKU>` target discounted the whole
+basket; and the binding accepted any spelling, so `"cartt"`, `"Cart"`, `"line:"` or `""`
+silently became a cart discount. The model turned "first wins" into a silent loss: one
+`discount_percent` plus `discount_label` (`foundation/src/cart.rs:227`, copied by
+`foundation/src/sales.rs:226-227`).
+
+**Solution, two halves, Red first in both.** `5c2a16b59` **fix(plugin)** adds
+`is_supported_discount_target` and refuses at the binding with
+`oz.apply_discount: target must be "cart" or "line:<SKU>", got {target:?}` — the same
+binding-side failure the percent check has always used. `1ff5c3f3f` **fix(bridge)** rewrites
+the drain (`let queued = plugins.drain_pending_discounts();`), and every silent path becomes
+a `BridgeError::Invalid` that names itself: `the plugin queue holds {} discounts (...)`,
+`oz.apply_discount was queued with target {:?}; this checkout can only honour \"cart\" ...`,
+`the plugin produced a discount twice — once from the legacy apply_discount hook and once
+from oz.apply_discount`. The PLG-DLABEL-01 label rule (`"Lua Rule"`) and the percent range
+check are unchanged, so neither the receipt text nor the arithmetic a plugin could already
+reach moved.
+
+**Red, verbatim.** `called Result::unwrap_err() on an Ok value: PluginManager { .. }` and
+`called Result::unwrap_err() on an Ok value: ()` at the binding; at the checkout,
+`the checkout settled sale 01a2610e-… instead of refusing; a plugin instruction was silently
+applied`.
+
+**Test counts.** `cargo test -p kasirmu-plugin --lib` → 242 passed / 0 failed (239 before,
++3). The full `cargo test -p kasirmu-bridge --lib` → 1603 passed / 0 failed / 1 ignored,
+1126.7s — a WHOLE-crate run rather than a filter, which is the only shape that would have
+caught a drift pin. `rustfmt --edition 2024 --check` on all four paths → 0 diffs (one
+formatting iteration paid: the const array and one `unwrap_err` chain wanted rustfmt's own
+single-line forms). `cargo clippy -p kasirmu-plugin --all-targets -- -D warnings` and the same
+for `kasirmu-bridge` → exit 0.
+
+**Remaining risks.** PLG-LINETARGET-01 stays open as owner design: making `line:<SKU>` work
+needs a per-line discount field in the money model and the receipts, which is the same
+treatment UPDR-01 gets. What this round removed is the *silent* application — the part no
+design decision was ever made about — so the checkout now refuses a shape it cannot honour
+and names the reason. Also: three fixtures that used undocumented targets (`"custom"`,
+`"from-a"`/`"from-b"`, `"from-zebra"`/`"from-alpha"`) moved to documented spellings because
+their targets were incidental to what they test (dispatch, isolation, ordering); a future
+test that needs a third spelling must add it to the guide and to
+`is_supported_discount_target` together.
