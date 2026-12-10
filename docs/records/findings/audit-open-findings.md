@@ -3527,6 +3527,112 @@ be dropped. Not reachable from the terminal's push path (it always increments), 
 pin if a second producer ever appears. Also still open from the same audit: the server
 never emits `PushOutcome::Conflict`, so the client-side resolver in
 `platform/sync/src/conflict.rs` has no production caller.
+## PAGES-01 — A product page walk ended silently when its cursor row was deleted mid-walk (`CLOSED 2026-12-10`, landed in `d32121f0c`, added 2026-12-10 round 28)
+
+**Was:** `list_products_page` (`crates/kasirmu-api/src/pg/products.rs:493`) resumes from the
+SKU of the last product the previous page delivered, and resolves that SKU to the full
+`(name, sku)` sort key inside the same snapshot transaction. Its own doc promised the
+failure behaviour: "An `after` that matches no row of this tenant (a product deleted
+mid-walk) simply starts from the beginning". The SQL did not do that. The predicate was
+
+```sql
+AND (p.name, p.sku) > (SELECT p2.name, p2.sku FROM products p2
+                        WHERE p2.tenant_id = $1 AND p2.sku = $2)
+```
+
+and when the sub-select yields no row, that row comparison is NULL — never TRUE — so the
+page came back EMPTY with `has_more: false`. A client following `next_after` read a
+truncated catalogue as a complete one, which is exactly the "bounded answer must never be
+indistinguishable from a complete one" rule the same function documents (O-H12). The
+trigger is ordinary: the cursor is a SKU of a real product, and any catalogue edit in
+another session can delete or rename it between two pages.
+
+**Fix:** `COALESCE((p.name, p.sku) > (SELECT ...), TRUE)` in `crates/kasirmu-api/src/pg/products.rs:531`,
+plus a doc paragraph stating the restart is enforced by the SQL, not merely intended.
+`d32121f0c` (2 files, +113/−2).
+
+**Proven by:** `pg_list_products_page_restarts_the_walk_when_the_cursor_row_is_gone`
+(`crates/kasirmu-api/src/pg_tests.rs:2796`): four products, first page of two, the cursor
+product deleted through a second transaction, then the walk resumed from the cursor.
+RED, verbatim, before the fix:
+
+```
+assertion `left == right` failed: a vanished cursor must restart the walk, not report an empty catalogue
+  left: []
+ right: ["PG-GONE-00", "PG-GONE-02", "PG-GONE-03"]
+```
+
+GREEN: `cargo test -p kasirmu-api --lib` -> 383 passed, 0 failed, 16 ignored (the PG tests
+need `OZ_TEST_PG_URL` plus `--ignored`).
+
+**Re-derive, verbatim:**
+
+```bash
+OZ_TEST_PG_URL="postgres://postgres:postgres@127.0.0.1:15432/postgres" \
+  cargo test -p kasirmu-api --lib -- pg_list_products_page --ignored
+```
+
+**Follow-up:** the SQLite branch of `GET /api/v1/products` is deliberately unpaged, so it
+has no cursor and cannot hit this. No other keyset sub-select exists in the tree
+(`grep -rn "> (SELECT" --include=*.rs crates apps platform` now matches only this one).
+## CATFK-01 — An unknown category id was reported as a taken SKU, or as a storage fault (`CLOSED 2026-12-10`, landed in `0df08b108` + `685f5edab`, added 2026-12-10 round 28)
+
+**Was:** `products.category_id` is `REFERENCES categories(id)` in both stores
+(`crates/kasirmu-core/migrations/20260813_init.sql:447`,
+`crates/kasirmu-core/migrations/20260813_init.pg.sql:2551`) and `foreign_keys` is ON on
+every connection path, so naming a category that another session just deleted fails the
+write with a FK violation. Three arms got it wrong, in two different ways:
+
+1. `Store::create_product_with_attributes` (`crates/kasirmu-core/src/db/products_crud.rs`)
+   mapped EVERY `ConstraintViolation` to `Conflict { entity: "product", field: "sku or
+   barcode" }`, so the caller was told the SKU or barcode was taken. This is the CUST-11
+   shape — a real refusal with the wrong reason — in a second table.
+2. `create_product` on PG (`crates/kasirmu-api/src/pg/products.rs`) only mapped
+   `is_unique_violation`; a FK violation fell to `PgError::Db` -> HTTP 500, i.e. a storage
+   fault for a stale form value. Sibling handlers already map it
+   (`pg/users.rs:96`, `pg/tax_rates.rs:354`).
+3. `Store::update_product` — the EDIT path, reached from the desktop bridge
+   (`crates/kasirmu-bridge/src/products.rs:776`) and the mobile app
+   (`apps/mobile-tauri/src/commands/products.rs:599`) — let the FK violation ride the `?`,
+   surfacing a raw `Db(SqliteFailure(..., Some("FOREIGN KEY constraint failed")))`.
+
+**Fix:** a new `const SQLITE_CONSTRAINT_FOREIGNKEY: i32 = 787;` in
+`crates/kasirmu-core/src/db/products_crud.rs`, checked BEFORE the generic
+`ConstraintViolation` arm in create and before the `?` in update, returning
+`CoreError::Validation { field: "category_id", message: "no category exists with that id" }`;
+and `is_fk_violation` in the PG create arm returning `PgError::Validation` (400).
+`0df08b108` (4 files, +114/−1) and `685f5edab` (2 files, +50/−3).
+
+**Proven by:** `create_product_rejects_an_unknown_category`,
+`update_product_rejects_an_unknown_category` (`crates/kasirmu-core/src/db/products_tests.rs`)
+and `pg_create_product_rejects_an_unknown_category`
+(`crates/kasirmu-api/src/pg_tests.rs`). RED, verbatim, before the fix:
+
+```
+expected a category_id validation error, got Conflict { entity: "product", field: "sku or barcode" }
+expected a category_id validation error, got Db(SqliteFailure(Error { code: ConstraintViolation, extended_code: 787 }, Some("FOREIGN KEY constraint failed")))
+an unknown category is caller error (422), not a storage fault (500); got Db("db error")
+```
+
+GREEN: `cargo test -p kasirmu-core --lib` -> 3754 passed, 0 failed;
+`cargo test -p kasirmu-api --lib` -> 383 passed, 0 failed, 16 ignored.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- rejects_an_unknown_category
+OZ_TEST_PG_URL="postgres://postgres:postgres@127.0.0.1:15432/postgres" \
+  cargo test -p kasirmu-api --lib -- pg_create_product_rejects_an_unknown_category --ignored
+```
+
+**Follow-up:** the PATCH/PUT attributes path (`update_product_attributes`) does not write
+`category_id` at all, so it cannot hit this; `crates/kasirmu-bridge/src/data.rs:685` (package
+import) and `crates/kasirmu-core/src/db/products_categories.rs:138` (category delete clearing
+products) are the other writers of the column — the import arm writes package data that
+already passed validation at export time, and the delete arm writes NULL, so neither needs
+the guard. A cross-tenant category id still passes the FK (the constraint is on
+`categories(id)`, not `(tenant_id, id)`); that is the same per-tenant-uniqueness gap the
+barcode index has, and needs a schema change plus a ruling.
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
@@ -4893,4 +4999,51 @@ carried out of the harvest because they are the pair a later lane would otherwis
 
 Severity: **none** — P2-polish at most, on the permissive-fallback arm. No sale total, no money
 write and no gate depends on either shape.
+
+### TOOLING-SYMLINKGUARD-01 — UPDATE (2026-12-10, round 16): the six copies of the guard became one shared module
+
+The repair above left **six copies** of the same compare in the tree. That was deliberate at the
+time (a runner's tail moved in a commit of its own), and the duplication was recorded as
+an open follow-up in the procedure's round rows. This update closes it.
+
+**What changed.** The compare now lives once in `scripts/lib/entry-point.mjs` as
+
+    export function invokedAsMain(argv1, moduleUrl)
+    -> realpathSync(resolve(argv1)) === realpathSync(fileURLToPath(moduleUrl))
+
+with two deliberate details: (1) `moduleUrl` is a REQUIRED argument, because a defaulted
+`import.meta.url` would be evaluated inside the helper and every call site would end up
+comparing the helper against itself, answering true forever; (2) a path that cannot be
+realpath-resolved returns `false`, which is the same answer the pre-repair raw compare gave for an
+unknown path — the guard never throws at a call site. All six scripts import it; the two spellings
+that had drifted apart (a `realpathSync(resolve(...))` compare and a
+`pathToFileURL(realpathSync(...)).href` compare) are gone, and each site keeps a comment naming
+this finding and its repair commit so the next reader does not re-derive it.
+
+**Files.** `scripts/lib/entry-point.mjs` (new); `scripts/check-testid.mjs`,
+`scripts/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`,
+`scripts/validate-env.mjs`, `scripts/generate-ownership-map.mjs`, `scripts/run-e2e.mjs`
+(each also drops the imports its old copy alone used, so no unused binding is left behind).
+
+**Verified after the consolidation.** All seven files `node --check` clean. Run directly AND
+through a fresh symlink the three carriers produce identical byte counts — check-testid 5398 /
+check-font-bundle 5711 / verify-deploy 2612, exit 0 in both directions, where a symlinked run
+before the repair was 0 bytes. The three non-carriers still answer correctly:
+`node scripts/validate-env.mjs` exit 0, `node scripts/generate-ownership-map.mjs --check`
+exit 0, and `node scripts/run-e2e.mjs --help` through a symlink now prints its banner and exits 3
+(refuses to start with no docker) instead of exiting 0 silently. `node --test
+scripts/__tests__/run-e2e.test.mjs` -> 37 passed / 0 failed, which is the case that imports
+`run-e2e.mjs` as a library and would break first if the guard started firing inside a test
+process. The sabotage sweep's staged tree resolves the new module (its overlay copies
+`scripts/` wholesale), so the three carriers still kill their first candidate: `--skip 10`
+KILLED `faceBlocks`, `--skip 32` KILLED `isExcluded`, `--skip 106` KILLED
+`routePatterns`.
+
+**Note on one pre-existing red that is NOT this change.** `python3.12
+scripts/verify-selftest-sweep.py` reports `verify-pg-tests-ran.py: rc=1 self-test: FAIL (1)`
+— its single failing case is "tree census still equals the stated baseline (95)" measured 97, and
+that census reads only SRC_TREES = ["apps", "crates", "platform", "modules", "foundation"]
+(`scripts/verify-pg-tests-ran.py:75`), a scope this round's diff (scripts/ and
+website/scripts/ .mjs files) cannot reach. The drift belongs to another lane's uncommitted
+Rust edits in those trees; it is recorded here so the red is not re-attributed to this module.
 > last audited 09-12-26 by docs-auditor

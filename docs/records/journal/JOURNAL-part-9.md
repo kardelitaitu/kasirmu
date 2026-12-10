@@ -1131,3 +1131,98 @@ counts (3751 passed / 0 failed in `kasirmu-core`). The doc gates:
 **Remaining risks.** The permissive fallback in `regional.rs` is a real asymmetry; if the sale
 path ever starts reading `statutory_rounding` instead of re-reading the row, that arm becomes a
 money-path guess. The follow-up is a comment at the field, not a behaviour change.
+
+## 2026-12-10 — The page walk that reported the end of the catalogue
+
+**Problem:** `list_products_page` resumes a walk from the SKU of the last product it
+delivered, and resolves that SKU to the `(name, sku)` sort key in a sub-select. If the
+product had been deleted between two pages, the sub-select returned no row, the row
+comparison evaluated to NULL, and the page came back empty with `has_more: false`. The
+client stopped, believing it had the whole catalogue. The function documents the opposite
+behaviour in the same doc comment.
+
+**Solution:** wrapped the keyset comparison in `COALESCE(..., TRUE)` so a vanished cursor
+restarts the walk instead of ending it, and added a doc paragraph saying the restart is
+enforced by the SQL. `d32121f0c`.
+
+**Commits:** `d32121f0c` fix(api): restart a product page walk whose cursor row is gone.
+
+**Test counts:** kasirmu-api 383 passed, 0 failed, 16 ignored. RED first: the resumed page
+was `[]` where the three surviving products were required.
+
+**Remaining risks / follow-ups:** none on the SQLite branch, which is unpaged by design.
+
+---
+
+## 2026-12-10 — The category that did not exist, reported as a taken SKU
+
+**Problem:** `products.category_id` is a foreign key, so a stale form naming a deleted
+category fails the write. Three arms translated that failure into three different wrong
+answers: the SQLite create arm said the SKU or barcode was taken, the PG create arm said
+internal error (500), and the SQLite edit arm leaked the raw
+`FOREIGN KEY constraint failed` text. None of them said which field was wrong.
+
+**Solution:** a `SQLITE_CONSTRAINT_FOREIGNKEY` (787) check ahead of the generic constraint
+arm in create and around the update statement, returning
+`Validation { field: "category_id" }`; and `is_fk_violation` in the PG create arm
+returning `Validation` (400). `0df08b108` and `685f5edab`.
+
+**Commits:** `0df08b108` fix(products): report an unknown category instead of a taken SKU;
+`685f5edab` fix(products): report an unknown category on the edit path too.
+
+**Test counts:** kasirmu-core 3754 passed, 0 failed; kasirmu-api 383 passed, 0 failed,
+16 ignored. RED first on all three arms, each with its own wrong answer quoted in the
+failure message.
+
+**Remaining risks / follow-ups:** the FK is on `categories(id)`, not `(tenant_id, id)`, so a
+cross-tenant category id still attaches — the same per-tenant-uniqueness gap the global
+`uq_products_barcode` index has. Both need a schema change and a ruling.
+
+## 2026-12-10 — Six copies of one guard became one module
+
+**Problem.** TOOLING-SYMLINKGUARD-01 (fixed in `9d953008d` earlier the same day) left the
+entry-point compare duplicated across six scripts, in two spellings that had already drifted:
+`realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))` in the
+three `--self-test` carriers and `import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href`
+in the other three. A security-relevant idiom held in six hand-maintained copies is the same
+disease the module it belongs to exists to cure: the next copy gets written from memory, and
+memory is where the raw-string version still lives.
+
+**Solution.** The compare now lives once, in `scripts/lib/entry-point.mjs`, as
+`invokedAsMain(argv1, moduleUrl)`. Two details are load-bearing and cost a moment of thought:
+
+1. `moduleUrl` is a required argument. A defaulted `import.meta.url` would be evaluated inside
+   the HELPER, so every call site would compare the helper against itself and answer true
+   forever — a guard that fires in every process, including the test process that imports the
+   script. That failure mode is worse than the original bug, so the parameter cannot be
+   defaulted and the doc comment says why.
+2. A path that cannot be realpath-resolved returns `false` rather than throwing, which is what
+   the pre-repair raw compare did for an unknown path. A guard that can crash the top of a file
+   is a guard someone will delete.
+
+All six call sites now import it, each keeping a short comment that names this finding and the
+repair commit. Each file also drops the imports only its old copy used (`realpathSync`,
+`pathToFileURL`), so no unused binding survives the change.
+
+**Test counts / verification.** All seven files `node --check` clean. The three carriers, run
+directly AND through a fresh symlink, produce identical byte counts (check-testid 5398,
+check-font-bundle 5711, verify-deploy 2612, exit 0 in both directions) — the symlink column is
+the one that read 0 bytes before the repair. The three non-carriers: `validate-env.mjs` exit 0,
+`generate-ownership-map.mjs --check` exit 0, and `run-e2e.mjs --help` through a symlink prints
+its banner and exits 3 instead of exiting 0 silently. `node --test
+scripts/__tests__/run-e2e.test.mjs` → 37 passed / 0 failed; that suite imports `run-e2e.mjs` as a
+library, so it is the first thing to break if the guard starts firing inside a test process.
+The sabotage sweep still grades the three carriers — its staging overlay copies `scripts/`
+wholesale, so the new module resolves there — and each still kills its first candidate
+(`faceBlocks`, `isExcluded`, `routePatterns`).
+
+**Remaining risks.** Nothing in the tree now PREVENTS a seventh raw-string copy from being
+written; the consolidation removes the drift that already happened, not the possibility of the
+next one. A cheap follow-up would be a census case in the sweep tooling that greps for the idiom
+rather than trusting that the six copies stay one module.
+
+**One red that is not this change.** `verify-selftest-sweep.py` reports
+`verify-pg-tests-ran.py` self-test FAIL (1) — its "tree census equals baseline 95" case measures
+97. That census reads only the five trees `SRC_TREES` names (`scripts/verify-pg-tests-ran.py:75`),
+a scope this round's scripts/ and website/scripts/ diff cannot touch; the drift
+belongs to another lane's uncommitted Rust edits.
