@@ -769,6 +769,48 @@ round.
 **Coverage ledger after this round:** areas 1, 2 (twice — rounds 11 and 14), 3, 4, 5, 7, 8, 9, 10
 harvested; area 6 (`modules/*/` remainder) is the only genuinely unhunted area remaining.
 
+
+### Round 15 (executed 2026-12-10) — area 6, `modules/*/` remainder and the tax money path: NO DEFECT EARNED
+
+**Charter (one sentence, as §3 requires):** *area 6 was the only genuinely unhunted sweep area, and its harvest ended at the tax money path — this round read that path whole and recorded the two near-misses it produced instead of manufacturing a defect.*
+
+**Harvest.** 14 modules, 100 `.rs` files / 10,964 lines, every `modules/*/src/lib.rs` a thin
+84–136-line registration layer (RSA-Agent audit stamp 2026-07-25, status SAFE/CLEAN) with the real
+logic in `crates/kasirmu-core`, `crates/kasirmu-bridge` and `ui/`. Zero `as f32`/`as f64`/`float`
+hits in any non-test module source; zero `unwrap()`/`expect(` in production module code.
+
+**Cleared as well-built (reasons, not verdicts):**
+
+- `modules/currency/src/repository.rs` (515 lines) — `DEFAULT_MAX_EXCHANGE_RATES: u32 = 500` (O-M62), CUR-04 newest-effective-first ordering, non-positive `rate_millionths` rejected in the writer, all SQL parameterized.
+- `modules/inventory/src/handlers.rs` (250 lines) — MSL-3 retained: an undecodable recipe row REFUSES the sale instead of mis-deducting; UPDATE-RETURNING no-row maps to insufficient-stock (fail-closed).
+- `ui/src/api/currency.ts` + `useMultiCurrency.ts` + `useTenderMath.ts` — MONEY-01 BigInt exact-decimal conversion (the documented history is the 0.03 USD @ 149.5 → 448 float misround it replaced), `rateUnknown` keeps a FAILED read distinct from no-rate, `isUnparseable` separates a refused row from a blank one.
+- `ui/src/features/sales/usePosState.ts:300-339` — tip/service/discount `Math.floor` in BASE currency, consistent with the tender snapshot's `baseCurrency`/`baseTotalMinor` (`ui/src/features/sales/PaymentModal.tsx:800-818`) and the backend `tender_rate_millionths` contract (`crates/kasirmu-core/src/db/sales_crud.rs:112`).
+- `crates/kasirmu-core/src/db/sales_tax.rs` (594 lines) — TAX-04/05/06 integer-only per-rate tax with checked arithmetic, exclusive tax added to `sale.total`, C15 charges from `tip_minor`+`service_charge_minor` never the running total (the double-add is pinned by `compute_tax_reads_charges_from_the_sale_not_from_its_own_output`).
+- `crates/kasirmu-core/src/db/sales.rs:711 compute_line_tax` + `foundation/src/tax.rs:52 RoundingMode::divide` — checked_mul, inclusive divisor `10_000 + bps` checked_add, half-up with the exact-division short-circuit that keeps negative ties away from zero.
+- `crates/kasirmu-core/src/db/tax/scopes.rs:408 resolve_tax_rate_for_location` and `:543 tax_rate_applies_at` — three-tier walk, ambiguous rows match no tier, `effective_to` exclusive, a stored date that does not parse skips the row rather than being trusted.
+- `crates/kasirmu-core/src/db/tax/rates.rs` (394 lines) — TAX-02 default-flag swap inside one transaction, TAX-03 archive-not-delete with the history check running FIRST, `MAX_TAX_RATE_BPS: i64 = 1_000_000` bound, and the strict spelling reader (`:276-290`).
+- `crates/kasirmu-core/src/regional.rs` (897 lines) — the compiled market profile with entity→location precedence on every axis, `verify_regional_mutation_allowed` refusing regional edits while a shift is open.
+
+**Suspect → confirmed → fixed table:** no row — **NO DEFECT EARNED**. The two near-misses are
+recorded as `MISC-TAXSCOPE-READS-ONLY` in the findings register with severity "none":
+
+| Suspect | Evidence | Verdict |
+|---|---|---|
+| `regional.rs:800-803` falls back to `HalfUp` on an unparseable `rounding_mode` while `rates.rs:280` refuses it | one column, two readers, two failure directions | **observation** — the permissive arm feeds only `ActiveMarketProfile::statutory_rounding`, the sale path re-reads the row through the strict reader, the migration's CHECK already refuses the write, and the fallback IS the recommended mode |
+| archiving the only default tax rate is not blocked | `delete_tax_rate` guards scoped coverage and deliberately exempts the global tier | **by design** — `scopes.rs:587-598` records why: that is how a single-rate tenant turns its tax off |
+
+**Registers.** Findings register `MISC-TAXSCOPE-READS-ONLY` (dated entry immediately before the
+footer `> last audited 09-12-26 by docs-auditor`, severity none); journal entry "The two readers of
+one statutory spelling" appended at EOF of `JOURNAL-part-9.md` (902 → 1133 lines, index row
+refreshed 122 → 143 KB); agentmemory not written — no durable fact above the procedure's own
+record, and a clean pass is not a lesson.
+
+**No `fix()` commit, and that is the acceptance:** round 6 was handled the same way. §9 forbids
+inventing a defect to justify a round, so a clean pass is recorded as one.
+
+**Coverage ledger after this round:** areas 1, 2 (twice), 3, 4, 5, 6 (this round), 7, 8, 9, 10 —
+**every area has now been harvested at least once.** The sweep's remaining work is re-visits and
+follow-ups, not unhunted ground.
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
