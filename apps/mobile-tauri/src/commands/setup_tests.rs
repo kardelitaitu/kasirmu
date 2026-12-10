@@ -166,8 +166,12 @@ async fn seed_default_roles_scoped_is_reachable_and_gated_on_the_tablet() {
     use kasirmu_core::session::SessionContext;
     use tauri::Manager as _;
 
-    // The registration itself: the name must be in this shell's own handler list.
-    let lib = include_str!("../lib.rs");
+    // The registration itself: the name must be in this shell's own handler
+    // list. The list moved out of `lib.rs` with the SC-3 split of 2026-12-10,
+    // so this read goes through the registration sweep's own reader — which
+    // finds the list wherever it lives and refuses to pass when no list
+    // exists — rather than a hardcoded path that would measure nothing.
+    let lib = crate::commands::registration_gate_tests::handler_list_src();
     assert!(
         lib.contains("commands::setup::seed_default_roles_scoped"),
         "R3 (ii): the tablet must register seed_default_roles_scoped, or it has no re-seed path at all while the desktop has one"

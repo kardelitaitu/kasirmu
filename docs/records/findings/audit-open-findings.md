@@ -3574,6 +3574,45 @@ Both defects are repaired in `scripts/verify-ftl-orphans.py` and in the CI job t
   and rung 2 of the ladder caught it — a fixture that had been passing on the pre-fix code. The ladder is the reason
   the bug did not reach the commit.
 
+## 2026-12-10 — SC-3's own gate: the split moved the list, the sweeps kept the old file
+
+**Recorded as a follow-on of the SC-3 split above, in `TODO` until the described repair lands.**
+Both shells' `tauri::generate_handler![...]` left `lib.rs` for `app_builder.rs` — desktop 1428 -> 147
+lines, mobile 1168 -> 178, list now 586 / 554. Both sweeps that grade that list, one per shell in
+`src/commands/registration_gate_tests.rs` (scoped-permission census, registration floor, three-way
+partition) still measured `include_str!("../lib.rs")`, so after the split the census enumerated **0**
+registered names and the tests that should have said so graded an empty iteration instead. It presented
+as odd assertions rather than a clean failure: a ledger check reading as a fabricated close, a mock-twin
+scan failing over names installed in another file, and audits passing on an empty loop. Only the floor
+named the cause. **This is TG-1's shape a second time** — a detector whose subject moved and whose
+construction never asserts the subject is present.
+
+**The repair, and the bug it introduced.** `pub(super) fn handler_list_src() -> String` now walks the
+crate's `src/`, collects files carrying `tauri::generate_handler![` on a *code* line, and panics with the
+named reason when the list is in zero files or in more than one. The first version reported **two**
+holders: the sweep's own `const KEY: &str = "tauri::generate_handler![";`, so 9 mobile and 7 desktop
+tests failed with `the handler list appears in 2 files ([".../app_builder.rs",
+".../commands/registration_gate_tests.rs"])`. Fixed with `is_test_file` (basename `*_tests.rs` or
+`tests.rs`) in the holder filter, documented in the code as a reason rather than left as a filter — a
+detector that includes itself reads as a registry of two. The mobile `commands/setup_tests.rs`
+(`commands::setup::tests`, a `#[path]` sibling) asks the same reader; the desktop's router assertion
+keeps its own `const LIB_RS` because its claim ("lib.rs defines no command bodies, one `pub fn run`") is
+a different assertion from where the list lives.
+
+**Stale clause recorded for repair.** "at HEAD `scripts/verify-core-size.py` has no per-file rule at all
+(another lane's uncommitted work adds one), so the 1,000-line ceiling in §6.2 was a convention with
+nothing enforcing it" — **that clause is now stale.** `scripts/file-size-baseline.json` (815 production
+files, limit 1000, no exceptions) pins every file to its measured line count, so a file may not grow
+past it without shrinking or naming an exception. Repo-wide the longest production file is
+`apps/desktop-tauri/src/app_setup.rs` at **863** lines: above §6.2's "preferably < 600" SHOULD, below
+the hard 1000 MUST.
+
+**Verification.** RED first in tree: 9 mobile + 7 desktop tests failing with the zero-list / 2-holder
+panics. GREEN: `cargo test -p kasirmu-mobile --lib` 724 passed / 0 failed / 0 ignored,
+`cargo test -p kasirmu-app --lib` 178 passed / 0 failed / 0 ignored; `cargo check` 0 warnings for both;
+`rustfmt --edition 2024` clean on the three modified files. Full entry in
+`docs/records/journal/JOURNAL-part-9.md` (line 540).
+
 ## 2026-12-10 — SC-3 closed: the two oversize crates split below the §6.2 ceiling
 
 Two mechanical, behaviour-preserving splits closed the P2 that no gate was measuring: at HEAD

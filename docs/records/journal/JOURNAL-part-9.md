@@ -536,3 +536,76 @@ package keeps it until the same package is re-imported (forward repair only);
 packages still carry no suppliers; pre-fix packages stamp imported products with
 the import time rather than the original price date; the CLI arm restores
 `version` on INSERT, so an imported row can start above 1.
+
+## 2026-12-10 — SC-3's own gate: the split moved the list, the sweeps kept the old file
+
+**Problem.** SC-3's repair split both shells' `tauri::generate_handler![...]` out of
+`lib.rs` into `app_builder.rs` — the §6.2 split: desktop `lib.rs` 1428 -> 147 lines,
+mobile
+1168 -> 178, with the list itself now 586 / 554. The sweeps that grade that list (one per
+shell,
+`src/commands/registration_gate_tests.rs`, where the scoped-permission census, the
+registration floor and the three-way partition all read from) still measured
+`const LIB_RS: &str = include_str!("../lib.rs")`. A moved list is not a shorter list: the
+census enumerates whatever names the file holds, so it never asserts on a list being
+*present* —
+after the split it measured **0** registered names on both shells, and green tests were
+grading an enumeration that had completed without finding anything. TG-1's shape again, in
+the
+detector a permission gate is least allowed to be wrong: it reads paths from `../lib.rs` and
+nothing said that file no longer held them.
+
+**How it presented.** As a pile of odd assertions rather than one clean failure, which is
+the
+expensive version. The scoped-twin generator hash and the per-class ledger went empty, so
+the
+ledger check (`by_design_entries_carry_four_measured_fields`) read as a fabricated close;
+the
+mock-twin scan (`test_only_app_builder_and_attach_steps_have_mock_twin_tests`) failed over
+names installed in another file entirely; and several audits passed on an empty iteration,
+because an empty loop completes. Only the floor (`drift_pin_registration_floor_is_met`)
+named
+the real cause. One more oddity: the sweeps' own file also carries the macro spelling, so
+the
+first "exactly one holder" arm reported two — the sweep itself plus `app_builder.rs`.
+
+**Fix: the reader follows the list instead of naming a file.** `pub(super) fn
+handler_list_src() -> String` walks the crate's `src/`, collects files carrying
+`tauri::generate_handler![` on a *code* line (a doc comment spelling the macro invocation is
+not a
+holder), and panics with the named reason when the list is in **zero** files ("a sweep that
+cannot read the list must fail rather than pass") or in **more than one**. Both
+`include_str!`
+call sites now call it: the mobile `commands/setup_tests.rs` (`commands::setup::tests`, a
+`#[path]` sibling) asks `crate::commands::registration_gate_tests::handler_list_src()`
+rather
+than naming `lib.rs` itself. The self-detection trap is excluded by `is_test_file`, and that
+exclusion is documented as a reason rather than a filter: production sources are the only
+place a list may live.
+
+**Verification.** RED first, in tree and recorded: 9 mobile tests and 7 desktop tests
+failing
+with `the registration-gate sweep found no `tauri::generate_handler![` on any code line` /
+the `2 files` panic above. GREEN: `cargo test -p kasirmu-mobile --lib` **724 passed, 0
+failed,
+0 ignored**, `cargo test -p kasirmu-app --lib` **178 passed, 0 failed, 0 ignored**,
+`cargo check -p kasirmu-app` / `-p kasirmu-mobile` exit 0 with 0 warnings, `rustfmt --check
+--edition 2024` clean on all three modified files (the pre-commit step 8 is check-only over
+the staged paths and never reformats). The desktop boolean naming-tests (17) are the new
+pins.
+
+**Also landed: `scripts/file-size-baseline.json`**, the per-file half of the rule
+`scripts/verify-core-size.py` waited for — `python3.12 scripts/verify-core-size.py
+--emit-per-file-baseline --per-file-baseline-file scripts/file-size-baseline.json` records
+815 production files at limit 1000 with an empty exception set, so no file may now grow past
+its recorded count without either shrinking or a named exception. Repo-wide the longest
+production file is `apps/desktop-tauri/src/app_setup.rs` at **863** lines — above §6.2's
+"preferably < 600" SHOULD, below the hard 1000 MUST.
+
+**Remaining risks.** The reader walks at test time, so it discovers a rename but cannot
+distinguish a real handler list from a comment in a *non*-test production file; and a future
+split of `app_builder.rs` itself would trip the "more than one holder" arm, which is the
+correct alarm for a list that may not be split. The desktop's `test_only_app_builder_and_
+attach_steps_have_mock_twin_tests` name is now stale in a different way: it still scans by
+command-registration module, so a future file holding both a builder and its sweep will pass
+the scan while its name argues otherwise — a name, not a verdict.

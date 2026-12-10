@@ -56,7 +56,7 @@
 //! was to write the permission check first. REGISTERED_FLOOR used to be checked against
 //! the generated ledger's total — one hand-kept constant compared with another — which is
 //! the same measurement restated and so could not fail. It is now an equality against
-//! `registered_names(LIB_RS)`, i.e. against the tree, so every registered name has to be
+//! `registered_names(&handler_list_src())`, i.e. against the tree, so every registered name has to be
 //! written down here by the person who registers it.
 //!
 //! # The ledger is generated, not typed
@@ -84,7 +84,7 @@ use std::path::{Path, PathBuf};
 #[path = "registration_gate_debt.generated.rs"]
 mod debt;
 
-/// The registered surface of this shell, measured from `../lib.rs` as 461 names on
+/// The registered surface of this shell, measured from the file that carries the list as 461 names on
 /// 20-09-26 (458 earlier the same day, 455 on 16-09-26, 453 on 13-09-26). This is an EQUALITY and the leg below checks it against
 /// the tree, so a moved include_str path cannot pass by finding nothing and a registered
 /// name cannot pass by being gated. Raising this number records what landed; it does not
@@ -238,8 +238,71 @@ const REGISTERED_FLOOR: usize = 510;
 /// `drift_pin_three_way_partition_is_complete_and_sums`.
 const REGISTERED_SLACK: usize = 24;
 
-/// This shell's own registration list, embedded at compile time.
+/// This shell's own registration list, read from whichever file holds it.
+///
+/// The 2026-12-10 SC-3 split moved `tauri::generate_handler![...]` out of
+/// `lib.rs` into `app_builder.rs` (§6.2: no production file over 1,000 lines).
+/// An `include_str!("../lib.rs")` reading here then measured zero names, so the
+/// sweep failed a compliant tree — and the reason it failed loudly rather than
+/// silently passing is the "the list exists" assertion below, which is exactly
+/// the property that must survive the move: read the whole crate's sources and
+/// refuse to pass when the list is missing, duplicated, or unreadable. A doc
+/// comment that spells the macro invocation is not a holder; the invocation
+/// must sit on a line of code.
+pub(super) fn handler_list_src() -> String {
+    const KEY: &str = "tauri::generate_handler![";
+    let mut files = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut holders: Vec<String> = files
+        .iter()
+        // A detector's own source is not a registry: this sweep spells the key
+        // in its own `const KEY`, so counting test sources would report two
+        // holders on every shell and fail a compliant tree. Production-only,
+        // which is also the only place a `generate_handler!` list may live.
+        .filter(|p| {
+            !is_test_file(p)
+                && fs::read_to_string(p).is_ok_and(|src| {
+                    src.lines()
+                        .any(|l| !l.trim_start().starts_with("//") && l.contains(KEY))
+                })
+        })
+        .map(|p| p.display().to_string())
+        .collect();
+    holders.sort();
+    match holders.as_slice() {
+        [] => panic!(
+            "the registration-gate sweep found no `{KEY}` on any code line under src/: the \
+             registry was renamed or moved out of this crate, and a sweep that cannot read the \
+             list must fail rather than pass"
+        ),
+        [one] => fs::read_to_string(Path::new(one))
+            .unwrap_or_else(|e| panic!("the handler list lives in {one} and cannot be read ({e})")),
+        many => panic!(
+            "the handler list appears in {n} files ({many:?}): exactly one file may register \
+             this shell's commands, so a split list cannot be measured",
+            n = many.len()
+        ),
+    }
+}
+
+/// The shell's own module-doc file, embedded at compile time.
+///
+/// Kept for `drift_pin_the_shell_router_registers_commands_and_defines_none`
+/// specifically: that test's claim is about what `lib.rs` itself holds (no
+/// command bodies, one builder function), which is a different assertion from
+/// where the `generate_handler!` list lives after the 2026-12-10 SC-3 split.
 const LIB_RS: &str = include_str!("../lib.rs");
+
+/// Whether a walked path is a test source rather than a production one: the
+/// sweep must measure the registration list, never a detector's own copy of it.
+fn is_test_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with("_tests.rs") || n == "tests.rs")
+}
 
 /// One registered name's measured state.
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
@@ -305,8 +368,8 @@ fn registered_names(src: &str) -> Vec<(String, String)> {
     const KEY: &str = "tauri::generate_handler![";
     let Some(at) = src.find(KEY) else {
         panic!(
-            "no {KEY} in this crate's lib.rs: the macro was renamed or moved, so this \
-             sweep is reading a file that no longer holds the registration list"
+            "no {KEY} in the source this sweep was handed: the sweep passes the file that \
+             holds the list, so this panic means it was given something else"
         )
     };
     let chars: Vec<char> = src[at + KEY.len()..].chars().collect();
@@ -591,7 +654,7 @@ fn gated_bridge_stems() -> BTreeSet<String> {
 fn run_sweep() -> &'static Sweep {
     static SWEEP: std::sync::OnceLock<Sweep> = std::sync::OnceLock::new();
     SWEEP.get_or_init(|| {
-        let pairs = registered_names(LIB_RS);
+        let pairs = registered_names(&handler_list_src());
         let want: BTreeSet<String> = pairs.iter().map(|(_, f)| f.clone()).collect();
         let sources = fn_sources(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands"),
@@ -900,7 +963,7 @@ pub const BY_DESIGN_UNGATED: &[ByDesignEntry] = &[];
 /// Leg 1 — the floor, measured from the TREE. Two hazards, and the second is why this leg
 /// stopped reading the ledger: a glob or include_str path that stopped matching must not
 /// pass by finding nothing, and a surface that GREW must not pass by staying inside a
-/// padding allowance. The count is `registered_names(LIB_RS)` — the same
+/// padding allowance. The count is `registered_names(&handler_list_src())` — the same
 /// generate_handler! inventory `run_sweep` walks for the partition leg — deliberately not
 /// a fresh regex over the bracket (a nested bracket makes the two disagree by a name or
 /// two) and no longer the generated ledger's total (one hand-kept constant compared with
@@ -909,18 +972,18 @@ pub const BY_DESIGN_UNGATED: &[ByDesignEntry] = &[];
 fn drift_pin_registration_floor_is_met() {
     // The harness's own parse: bracket-balanced, comment-stripped, counted the way leg 2
     // counts it.
-    let measured = registered_names(LIB_RS).len();
+    let measured = registered_names(&handler_list_src()).len();
     assert!(
         measured >= REGISTERED_FLOOR,
         "PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT: the sweep parsed only {measured} \
-         registered commands out of lib.rs, below the measured floor of {REGISTERED_FLOOR}. \
+         registered commands in the handler list, below the measured floor of {REGISTERED_FLOOR}. \
          A moved include_str path, a renamed macro or a relocated commands directory each \
          look exactly like this, and every other leg in this file silently checks nothing \
          when it happens. Fix the sweep before reading anything else here."
     );
     assert_eq!(
         REGISTERED_FLOOR, measured,
-        "PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT: lib.rs registers {measured} commands \
+        "PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT: the handler list registers {measured} commands \
          and this floor says {REGISTERED_FLOOR}. The floor reads the tree on purpose, so the \
          only way to be red here is that names were registered — and a command that arrives \
          ALREADY GATED moves no ceiling and no ledger row, which makes this leg the only \
@@ -1156,14 +1219,14 @@ fn drift_pin_debt_ceilings_only_shrink() {
 ///
 /// The measured TOTAL is written by the generator and deliberately NOT re-checked here:
 /// this shell's floor leg already pins it to the tree (`REGISTERED_FLOOR` is an equality
-/// against `registered_names(LIB_RS)`, not a floor plus slack), and stating the same
+/// against `registered_names(&handler_list_src())`, not a floor plus slack), and stating the same
 /// coupling twice would give the next reader two instruments to keep in step.
 #[test]
 fn drift_pin_generated_ledger_is_the_sweeps_own_output() {
     let rows = measured_ledger();
     let path = ledger_path();
     let current = read(&path);
-    let total = registered_names(LIB_RS).len();
+    let total = registered_names(&handler_list_src()).len();
 
     if std::env::var(REGENERATE_ENV).as_deref() == Ok("1") {
         let rendered = rendered_ledger_file(&current, &rows, total);
