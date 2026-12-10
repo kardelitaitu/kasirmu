@@ -1181,6 +1181,36 @@ duplicate was removed while applying this row, with nothing deleted but the repe
 **Verified** (exit codes from unpiped runs): per-crate `cargo clippy -p <crate> --all-targets -- -D warnings` exit 0 on all four (the sales one was 101 before);
 the whole-workspace spelling `cargo clippy --workspace --all-targets --all-features -- -D warnings` exit 0 in 36.57s — the lane AGENTS.md §5.2 assigns to the agent alone, which is green too, so neither clippy lane is red at this commit; `cargo test -p modules-sales` exit 0 (34 + 6 passed), `cargo test -p kasirmu-api --lib a_sale_booked_by` 3 passed, both `only_a_missing_row_reports_a_conflict_as_already_resolved` 1 passed; `cargo fmt --all -- --check` exit 0; then `/tmp/k-r22-check5.log` shows `11. checking clippy workspace... PASS (4s)` and the next red, `12. checking rustdoc (deny warnings)... FAIL` on `apps/desktop-tauri/src/lib.rs:9` (unresolved link to `AppState`) — caused by another lane's dirty in-flight extraction of `app_builder`/`app_setup`/`setup_cloud` from that file, left untouched. **Round-lead lesson:** a fail-fast gate suite says "red at step N, silent about N+1..226", so the honest health statement is a count of green steps, not "one failure"; and every re-run costs a whole-workspace clippy, so the scoped `-p <crate>` reproduction comes first and the full run only confirms. The findings-register draft is parked at `/tmp/k-r22-findings.md` because `audit-open-findings.md` still carries another lane's uncommitted edit.
 
+
+### Round 24 (executed 2026-12-11) — gate health: the UI suite was red at HEAD from one stale comment citation (UI-CITEDRIFT-01)
+
+Running the gates nobody runs (round 22's follow-up) turned up a second red, this time in `cd ui && npm run test`:
+1 failed / 13143 passed across 828 files, the failure being `featureCommentPaths.test.ts:780`
+(`no cross-file line citation points at a blank or past-EOF line`) with five offenders.
+
+The rule under test is `ui/src/__tests__/featureCommentPaths.test.ts:750-753`: a cross-file citation whose target line is past EOF or holds only
+punctuation (`}`) cannot be what the comment means to cite. Five comments broke it:
+
+- `ui/src/features/sales/widgets/HourlyHeatmapWidget.tsx:45` cites `crates/kasirmu-core/src/db/reports_tests.rs:2494`, which reads `}`.
+  MINE AT HEAD: both files clean at HEAD, so the citation was wrong in the commit. The test it names,
+  `fn hourly_heatmap_shifts_hours_with_store_timezone()`, sits at `:2824`.
+- `ui/src/api/browser.ts:80` cites `apps/mobile-tauri/src/lib.rs:1204`; `ui/src/features/reports/DebtRemindersCard.tsx:356` cites
+  `apps/desktop-tauri/src/lib.rs:1832`; `ui/src/features/settings/hooks/useBackupStatus.ts:72` cites `:1411-1412`;
+  `ui/src/features/settings/screens/LocalApiScreen.tsx:7` cites `:1296-1349`. NOT MINE: all four target the two `lib.rs` files another lane is
+  extracting (desktop 148 lines on disk vs ~1832 at HEAD). Their current homes are `apps/desktop-tauri/src/app_builder.rs:78-81`,
+  `apps/desktop-tauri/src/app_builder.rs:499`, `apps/mobile-tauri/src/app_builder.rs:242` and `apps/desktop-tauri/src/app_setup.rs:272`
+  — all inside files that are not yet committed, and `resolveCitedFile` SKIPS a citation whose target path does not exist
+  (`featureCommentPaths.test.ts:729`), so re-pointing them today would un-grade them rather than fix them.
+
+Repair: the REP-03 citation re-pointed to `:2824` (`fn hourly_heatmap_shifts_hours_with_store_timezone() {`), committed as `42259b1b6`
+`fix(ui)`. Scoped re-run shrank the offender list from five to exactly the four that belong to the other lane (1 failed | 4 passed
+in that file). `npm run lint` and `npm run typecheck` exit 0 unchanged.
+
+Two notes for the next round: (a) `scripts/wtree-guard.sh check` now exits 1 when nothing is claimed — the loop is `own` → edit → `verify` →
+`check` → commit → `release`; (b) the findings-register entry is parked again because `audit-open-findings.md` still carries another lane's
+uncommitted 74/1 edit.
+
+
 ## 11. Acceptance — what earns `done-`
 
 
