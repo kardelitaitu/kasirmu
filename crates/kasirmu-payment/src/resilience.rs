@@ -255,12 +255,35 @@ impl CircuitBreaker {
     /// also ends any `HalfOpen` probe in flight — the probe failed, so the next
     /// caller must fail fast rather than be handed a second trial (§5).
     ///
-    /// A non-transient failure returns early, deliberately: a card decline is not
-    /// gateway ill-health, and it must not move the breaker or settle a probe. The
-    /// probe that receives one stays in flight, so the caller that owns the probe
-    /// still decides its outcome.
+    /// A non-transient failure does not COUNT against the breaker: a card decline
+    /// is not gateway ill-health, so it must not increment `consecutive_failures`
+    /// and must not re-open a closed breaker. It does, however, SETTLE a `HalfOpen`
+    /// probe it was the outcome of.
+    ///
+    /// **PAY-13.** The early return used to skip the probe settlement as well, and
+    /// that wedged the breaker permanently. The sequence: the breaker is `Open`,
+    /// the cooldown elapses, one caller takes the probe (`probe_in_flight = true`),
+    /// and its payment comes back DECLINED — the single most common non-transient
+    /// outcome there is. `record_failure(false)` returned early, so the flag stayed
+    /// set and the state stayed `HalfOpen`; every later caller then took the "a
+    /// probe is already in flight" arm and failed fast. Nothing could clear it:
+    /// only [`Self::record_success`] did, and no request could run to produce one.
+    /// One declined trial payment after an outage therefore disabled the gateway
+    /// for the life of the process. Measured before the fix: after a decline on
+    /// the probe, 20 consecutive callers were all refused.
+    ///
+    /// The state deliberately stays `HalfOpen` rather than closing: the gateway
+    /// answered, which says the link is up, but the payment did not succeed, which
+    /// is not the evidence `record_success` requires. Releasing the probe lets the
+    /// NEXT caller be the trial — one at a time, which is what §5 asks for — so the
+    /// breaker heals on its own instead of needing a restart.
     pub async fn record_failure(&self, is_transient: bool) {
         if !is_transient {
+            // Still no count, no re-open: only the probe flag can move here.
+            let mut guard = self.inner.write().await;
+            if guard.state == CircuitState::HalfOpen {
+                guard.probe_in_flight = false;
+            }
             return;
         }
         let mut guard = self.inner.write().await;
