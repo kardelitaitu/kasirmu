@@ -3451,6 +3451,28 @@ a future caller passing `""` meaning "unknown" would silently receive
 store-wide numbers. `InventoryCard` still renders `—` rather than 0 when a
 store genuinely holds no stock.
 
+## OUTBOX-01 — A cloud instance that died mid-delivery stranded the webhook in `delivering` forever
+
+(`CLOSED 2026-12-10`, landed in `b4fc1f39c`, added 2026-12-10 round 28)
+
+**Was:** `apps/cloud-server/src/outbox.rs` writes the `delivering` claim (`:179` in `drain_sqlite`, inside the claim transaction) and only records an outcome after `deliver_fn` returns. Nothing else in the file ever read a `delivering` row: both claim predicates select `status = 'pending'` only (`:157` SQLite, `:300` Postgres), and `outbound_router` (`apps/cloud-server/src/outbound_webhooks.rs:678`) exposes the webhook REGISTRY, not the outbox — there is no admin route that lists or replays outbox rows. So a process that died between the claim and the outcome UPDATE left the row `delivering` permanently: a redeploy that lands on the handler await point, a panic, a killed container. The subscription never received that webhook, and a restart loop that strands one row per cycle could empty a whole batch.
+
+The Postgres arm had the mirror-image gap. `drain_pg` relied on `FOR UPDATE SKIP LOCKED` for exclusivity and then committed the claim transaction without ever writing `delivering` (`:326-332`), so the row locks were released while the HTTP POST was still in flight and the row read as `pending` for the whole delivery — the state the module doc (`:26`) has always promised (`pending -> delivering -> delivered`) and the state the SQLite arm gained in C19. Any second drainer selecting in that window delivered the same row.
+
+**Fix:** the claim now carries a LEASE, and every cycle gives expired claims back. `const DELIVERY_LEASE_SECS: i64 = 600;` + `fn lease_deadline(secs: i64) -> String`. The SQLite claim stamps `next_attempt_at = ?2` with that deadline; `drain_pg` now marks every selected row `delivering` with the same lease INSIDE its claim transaction, before the commit that releases the locks. `RECLAIM_STALE_CLAIMS_SQL` / `RECLAIM_STALE_CLAIMS_PG_SQL` run at the top of each cycle in both arms, inside the claim transaction, and move `delivering` rows whose lease expired back to `pending` with `attempts = attempts + 1` — or straight to `dead_letter` when `attempts + 1 >= max_attempts`, so a handler that kills its own process cannot loop forever. `last_error` records "delivery lease expired before an outcome was recorded" and the reclaim count is logged at warn. The module doc gained a paragraph naming the lease.
+
+**Proven by** `apps/cloud-server/src/outbox_tests.rs`: `an_expired_delivery_lease_is_retried_by_the_next_cycle` (row parked at `delivering` with a lease 60s in the past, attempts 0 → the same drain delivers it, attempts 2), `an_expired_lease_with_the_last_attempt_spent_dead_letters` (attempts 4 of 5 → dead_letter, attempts 5, `last_error` names the expired lease, handler never called) and `a_live_delivery_lease_is_left_alone` (lease 300s out → not due, still `delivering`). RED first: with the reclaim statement replaced by `let reclaimed = 0usize;` the retry test failed at `outbox_tests.rs:444` with `left: 0 / right: 1` ("the reclaimed row must be delivered in the same cycle") and the dead-letter test at `:490` with `left: "delivering" / right: "dead_letter"`.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-cloud --bin kasirmu-cloud -- outbox
+```
+
+18 passed, 0 failed. Full `cargo test -p kasirmu-cloud --bin kasirmu-cloud` 425 passed, 0 failed, 40 ignored. `rustfmt --check --edition 2024` clean on both files.
+
+**Follow-up:** (1) the lease compares wall clocks, so a backwards clock step can expire a live lease and deliver a row twice — the trade every lease-based queue makes, and the handler must stay idempotent. (2) The Postgres half has no behavioural test: it needs a real Postgres, which this suite skips without `OZ_TEST_PG_URL`; the reclaim SQL is the `$1` twin of the tested SQLite statement, and the `delivering` marking loop is exercised only by reading. (3) Dead-lettered rows still have no operator route to inspect or replay them. (4) `deliver_outbox_entry_pg` (`apps/cloud-server/src/outbound_webhooks.rs:628`) routes only `webhook`, so a PG `email_report` row would dead-letter on "unknown outbox topic" — the PG email path sends synchronously and never enqueues one, which is why it has not bitten.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
