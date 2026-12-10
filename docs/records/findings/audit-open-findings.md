@@ -3554,4 +3554,58 @@ scoped-reads wiring at line 275 of `scripts/check.sh`, but the step (`step "ungu
 calls" ... verify-scoped-reads.py --shell desktop,tablet`) is at line 300; the citation checker's
 `-> :287` hint points at a comment line, so the anchor was re-derived by grep rather than taken.
 
+## 2026-12-10 — JOURNAL-01: the docs-budget gate is red at HEAD, from the journal's part 8
+
+**OPEN — unowned.** Found this round by running the police gates rather than by a hunt:
+`python3.12 scripts/check-docs-budget.py` exits **1** with exactly:
+
+```
+B1 oversized (>2000 lines):
+    2066  docs/records/journal/JOURNAL-part-8.md
+
+check-docs-budget: FAIL (1 oversized, 0 stale)
+```
+
+This is that checker's only red — the three previously deferred files are allowlisted, so part 8 is
+a fourth oversize, created today. It is not advisory: the checker is the "docs budget" step of
+`scripts/check.sh` (line 146, self-test at line 147) and a static-gates step in
+`.github/workflows/dev-ci.yml` (lines 1742/1744) — so `bash scripts/check.sh`, the acceptance
+line the freeze plan names (`docs/plans/_active/plan-freeze-window-0.0.42.md`, its §6), is red at
+HEAD and CI's static-gates job fails with it.
+
+**How it crossed, from the file's own history.** Part 8 was 1936 lines after `58673745d` (RLS-01,
+05:09), 2008 after `822dcf4bb` (UPDR-01, 07:54) and 2066 after `7e2fda6ca` (UPD-01, 08:53):
+three dated entries appended after the file had passed the cap. Part 9 was opened at 09:26 by
+`a30c11162` (CUR-12), and `docs/records/journal/JOURNAL.md` states the convention in its own
+words — "Part 9 is not part of the 2026-10-02 split: it was opened on 2026-12-10 because part 8
+reached the 2,000-line cap, and new entries append there in the same order." **Nothing was
+misfiled**: part 8 crossed the cap before part 9 existed. The document that told lanes where to
+append — step 2 of §7 in `docs/plans/_active/todo-bug-hunting-procedure.md` — said "which makes
+part-8 the current and last part" and contradicted that index; the sentence was corrected in this
+round (`e5d34d5ce`), so the growth has stopped. The file is simply over. The "The parts" table in
+the same index is stale in the same pass: it still says part 8 holds 1521 lines and 121 KB, and
+part 9 holds 17 lines and 3.4 KB (measured now: 2066 and 502).
+
+**Two repair shapes, both measured; neither is taken here, because each edits a ledger other lanes
+are writing to.**
+
+- **Split at a heading.** Every live citation into part 8 sits at or below line 1342: the
+  bug-hunting procedure cites lines 9, 14, 62, 341-345, 403, 449, 899 and 1342, and
+  `ui/src/__tests__/focusVisibleCompliance.test.ts` cites 341-345. Cutting from the first heading
+  after 1342 (the 2026-10-12 entry at line 1375) to EOF moves ~692 lines, leaves part 8 at ~1374
+  and part 9 at ~1194, and breaks no citation. Cutting back to the split boundary (line 1289, the
+  first post-split append) leaves part 8 as the pure 2026-10-02 slice (1288 lines) with part 9
+  holding every post-split append (~1280), but needs the three citations at 1342 / 341-345
+  re-pointed into part 9 first.
+- **Allowlist it.** `check-docs-budget.py`'s dated allowlist is, by its own header, "a promise to
+  fix, not a waiver", and already carries three entries. Part 8 qualifies only if the split is
+  refused on a stronger ground than effort: the historical-slice argument that carried
+  `docs/records/campaigns/manager-2-journal.md` does not apply cleanly here, because the oversize
+  is the append tail, not the historical body.
+
+**Not repaired by this entry:** the checker, its allowlist, both journal parts, the parts table and
+the docs-budget plan are untouched. That plan's scope card, "2 oversized files ... blocked on
+measured grounds" (re-derived 2026-12-08), and its round table's "docs-budget | 1 — the 3
+lane-blocked files (intended)" both predate this file.
+
 > last audited 09-12-26 by docs-auditor
