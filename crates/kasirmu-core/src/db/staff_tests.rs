@@ -1067,6 +1067,68 @@ fn restore_returns_the_member_inactive() {
     assert!(store(&conn).list_trashed_users().unwrap().is_empty());
 }
 
+/// A restored member must come back with a badge code.
+///
+/// The delete RELEASES the code on purpose — `allocate_entity_index` recycles
+/// the lowest free number, and the unique index on `(tenant_id, index_id)` would
+/// refuse a new member taking a number a trashed row still holds, so
+/// `soft_delete_user` nulls it. The restore never put one back, and nothing
+/// reallocates for an existing user, so the returning member kept a NULL
+/// `index_id` for good: `get_staff_code` answered None, the roster rendered no
+/// `#code` badge beside their name, and the roster's code search could not find
+/// them, while every other live member had one.
+///
+/// Two facts are pinned here: the restore ALWAYS hands a code back, and it never
+/// steals one the shop already gave away while the member was in the trash.
+#[test]
+fn restore_issues_a_staff_code_for_the_returning_member() {
+    let conn = fresh();
+    seed_users(&conn);
+    // A real created member carries an allocated code (create_user does this);
+    // the seeded fixtures insert rows directly, so stand the codes up by hand.
+    conn.execute("UPDATE users SET index_id = 1 WHERE id = 'user-1'", [])
+        .unwrap();
+    conn.execute("UPDATE users SET index_id = 2 WHERE id = 'user-2'", [])
+        .unwrap();
+    conn.execute("UPDATE users SET index_id = 3 WHERE id = 'user-3'", [])
+        .unwrap();
+    assert_eq!(
+        store(&conn).get_staff_code("user-3").unwrap().as_deref(),
+        Some("03")
+    );
+
+    deactivate(&conn, "user-3");
+    store(&conn).soft_delete_user("user-3").unwrap();
+    assert!(
+        store(&conn).get_staff_code("user-3").unwrap().is_none(),
+        "the delete releases the code so it can be recycled"
+    );
+
+    // The shop hires someone while the member is in the trash: the freed number
+    // is recycled, which is exactly why the restore must allocate rather than
+    // copy a stored value back.
+    let hired = store(&conn)
+        .create_user("dave", "hash_dave", "Dave", "role-lite")
+        .unwrap();
+    assert_eq!(
+        store(&conn).get_staff_code(&hired.id).unwrap().as_deref(),
+        Some("03")
+    );
+
+    store(&conn).restore_user("user-3").unwrap();
+    let code = store(&conn).get_staff_code("user-3").unwrap();
+    assert_eq!(
+        code.as_deref(),
+        Some("04"),
+        "the restored member must carry a code again, and the next free one is 04"
+    );
+    assert_eq!(
+        store(&conn).get_staff_code(&hired.id).unwrap().as_deref(),
+        Some("03"),
+        "the new hire keeps the number the trash released"
+    );
+}
+
 /// `TrashedUser` derives `Debug` around a `User` field, so it inherits the
 /// redaction `User`'s manual impl applies to `pin_hash` — it must NOT print
 /// the credential verifier through its own derive. This is the one place the

@@ -863,12 +863,26 @@ impl Store<'_> {
     /// `TRASH_RETENTION_DAYS`, the same strict-before comparison — so a row is
     /// restorable precisely when it is still purgeable-eligible, and the two
     /// clocks cannot drift into a state where a row is neither swept nor
-    /// restorable. The refusal is `NotFound`, the answer an absent or purged
+    /// restorable.
+    ///
+    /// The badge code is the one thing the delete genuinely took away, and the
+    /// restore issues a fresh one: [`Self::soft_delete_user`] releases the number
+    /// for recycling, so a code the shop handed to a new member in the meantime
+    /// cannot be pulled back. `index_id` is allocated lowest-free, so a member
+    /// restored before their number was reused gets the same badge back. The refusal is `NotFound`, the answer an absent or purged
     /// row already gets: the trash is not a way to prove a row exists.
     pub fn restore_user(&self, id: &str) -> Result<User, CoreError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(TRASH_RETENTION_DAYS))
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        // The UPDATE and the badge re-issue are one unit of work: a restore that
+        // un-trashed the row but failed to hand back a code would leave the member
+        // live and unbadged, which is the state this fix exists to end.
+        let tx = if self.conn.is_autocommit() {
+            Some(self.conn.unchecked_transaction()?)
+        } else {
+            None
+        };
         let rows = self.conn.execute(
             "UPDATE users SET deleted_at = NULL, updated_at = ?1 \
              WHERE id = ?2 AND deleted_at IS NOT NULL AND purged_at IS NULL AND deleted_at >= ?3",
@@ -880,7 +894,23 @@ impl Store<'_> {
                 id: id.to_owned(),
             });
         }
+        // The badge code comes back with the member. `soft_delete_user` RELEASED it
+        // on purpose (the allocator recycles the lowest free number and the unique
+        // index would refuse a new member a number a trashed row still holds), and
+        // nothing else reallocates for an existing user — so without this line the
+        // returning member kept a NULL index_id for good: no `#code` badge in the
+        // roster, invisible to the roster code search, while every live peer had one.
+        // Lowest-free means a code nobody recycled comes back unchanged.
+        let index_id =
+            self.allocate_entity_index_on_conn(self.conn, "default", EntityIndexKind::User, &now)?;
+        self.conn.execute(
+            "UPDATE users SET index_id = ?1 WHERE id = ?2",
+            params![index_id, id],
+        )?;
         self.persist_over_quota_markers()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         self.get_user(id)?.ok_or_else(|| CoreError::NotFound {
             entity: "user",
             id: id.to_owned(),
