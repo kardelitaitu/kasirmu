@@ -1483,11 +1483,13 @@ describe('RetailPosScreen — interactions', () => {
 
   // ── A double-tap on Hold must not create two held carts ────────────────
   //
-  // `handleHold` (RetailPosScreen.tsx:1302) has no in-flight guard: no saving flag,
-  // no ref, no cooldown. It is reachable from two places that both allow a fast
-  // repeat — the Hold/Resume function-bar button (:1858/:1877, `disabled` only on an
-  // empty cart) and the F4 hotkey (:1587), whose guards cover overlays and typing but
-  // not re-entry.
+  // `handleHold` (RetailPosScreen.tsx:1510) is guarded by `holdingRef` AS OF
+  // 2026-12-11 — it DID have no in-flight guard when this case was written (no saving
+  // flag, no ref, no cooldown), and the function-bar button (:2177/:2196, `disabled` only
+  // on an empty cart) and the F4 hotkey (:1899), whose guards cover overlays and typing
+  // but not re-entry, both still allow a fast repeat. The test pins the OUTCOME
+  // (one hold for one sale), so it now exercises the ref rather than the absence of
+  // one.
   //
   // A DOM `disabled` cannot help either: React does not re-render between two clicks
   // that land inside one await, so both fire. Two holds for one sale leaves the

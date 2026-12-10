@@ -1241,7 +1241,7 @@ describe('WorkspaceHome', () => {
 
   describe('keyboard shortcuts', () => {
     // The digit handler accepts exactly one key character and maps it with
-    // `parseInt(e.key, 10) - 1` (WorkspaceHome.tsx:549/:552), so the reachable
+    // `parseInt(e.key, 10) - 1` (WorkspaceHome.tsx:697), so the reachable
     // cards are indices 0-8. A tenth card whose overlay says "Press 10 to open"
     // is advertising a key no single keydown can deliver: `e.key` for that
     // sequence is '1' then '0', neither of which selects card 10. The label is

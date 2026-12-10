@@ -767,8 +767,8 @@ describe('PaymentModal — sale flow', () => {
     // `credit_checkout_enforces_max_credit_limit_ceiling` passes (run this round), so
     // no bad sale can be recorded. What fails open is the WARNING:
     //
-    //   PaymentModal.tsx:1218  creditSettings?.enabled === false
-    //   PaymentModal.tsx:1219  creditSettings && creditSettings.maxLimitMinor > 0 && …
+    //   PaymentModal.tsx:1404  creditSettings?.enabled === false
+    //   PaymentModal.tsx:1405  creditSettings && creditSettings.maxLimitMinor > 0 && …
     //   PaymentModal.tsx:2464  method === 'credit' && creditSettings?.enabled === false
     //   PaymentModal.tsx:2471  method === 'credit' && creditSettings && …
     //

@@ -36,7 +36,7 @@
 // copy was not merely inert — it asserted a value production never produces.
 //
 // Still retyped elsewhere in this feature, and NOT covered by this file:
-//   KdsBoardFiltered    -> boardFiltered,   KdsScreen.tsx:393
+//   KdsBoardFiltered    -> boardFiltered,   KdsScreen.tsx:440
 //   KdsOrderFiltering   -> filteredOrders,  KdsScreen.tsx:312-318
 //   KdsZoneExtraction   -> zones + the zone/status filters, KdsScreen.tsx:303-309
 // Those three read memos that close over screen state; extracting them is the

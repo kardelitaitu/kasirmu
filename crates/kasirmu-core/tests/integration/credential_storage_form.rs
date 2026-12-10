@@ -72,7 +72,7 @@
 //! structural — no public discriminator exists for anyone to call.
 //!
 //! Round 34 narrowed the two LIVE copies to the one base64 dialect
-//! `base64_encode` (`crates/kasirmu-crypto/src/lib.rs:989`) emits,
+//! `base64_encode` (`crates/kasirmu-crypto/src/lib.rs:1006`) emits,
 //! `URL_SAFE_NO_PAD`, because each was accepting the STANDARD `+/=` dialect
 //! too: a pre-encryption credential in that dialect read as ciphertext, failed
 //! every candidate key, and came back `Err` instead of the password the

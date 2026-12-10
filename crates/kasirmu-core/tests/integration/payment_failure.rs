@@ -29,7 +29,7 @@ use rusqlite::Connection;
 /// ```
 ///
 /// which is that function's documented contract, not a defect in it —
-/// location_resolver.rs:130 says "Returns NotFound if the workspace instance does not
+/// location_resolver.rs:139 says "Returns NotFound if the workspace instance does not
 /// exist". The gap was the fixture.
 ///
 /// Delegated to `migrations::seed_provisioned_baseline` rather than copying its SQL.

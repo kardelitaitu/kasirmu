@@ -160,10 +160,13 @@ describe('useLocalPaymentRails helpers', () => {
     });
     // ── The open_bill / credit inconsistency, pinned so it cannot drift ──
     //
-    // `visibleMethods` derives the QRIS/CARD/CASH tenders, but `open_bill` and
-    // `credit` are NOT part of TENDER_RAILS: PaymentModal renders `open_bill` on
-    // `isRestaurantPos` alone and `credit` unconditionally (PaymentModal.tsx:1910,
-    // :1934). So NEITHER consults a rail's `is_enabled`.
+    // `visibleMethods` (useLocalPaymentRails.ts:202) derives the QRIS/CARD/CASH tenders from
+    // `TENDER_RAILS` (:190), where `credit` carries `railCode: null` and `open_bill` is
+    // absent altogether — so NEITHER can be removed from the list by a rail's
+    // `is_enabled`. PaymentModal's OWN render no longer agrees with that: F16 gave
+    // both a `coreRailWithheld` read (PaymentModal.tsx:161/:162), so the modal consults
+    // the flag while this derivation does not. AS OF 2026-12-11 the divergence MOVED
+    // from the modal into the derivation.
     //
     // That matters because RestaurantPaymentsScreen now offers an enable toggle for
     // both (they left its `internalHiddenCodes` list and became ordinary cards). A

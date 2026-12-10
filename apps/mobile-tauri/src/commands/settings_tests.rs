@@ -1709,7 +1709,7 @@ fn wire_pin_credit_settings_carries_every_key_the_renderer_declares() {
 
 #[test]
 fn wire_pin_user_pref_entry_carries_every_key_the_renderer_declares() {
-    // ui/src/api/settings.ts:190 — UserPrefEntry. Single-word fields, so this
+    // ui/src/api/settings.ts:289 — UserPrefEntry. Single-word fields, so this
     // pin is cheap insurance against a future rename_all on the struct.
     const PAYLOAD: &str = r#"{"key": "cardsize", "value": "large"}"#;
     assert_wire_matches::<UserPrefEntry>(PAYLOAD, &["key", "value"], "UserPrefEntry");
