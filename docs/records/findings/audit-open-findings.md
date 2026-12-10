@@ -2909,6 +2909,64 @@ copy; (5) a store whose baseline currency/timezone the schema default changes un
 would stop matching the guard — the literals are pinned to init.sql and should be
 revisited if those defaults move.
 
+## IMPORT-02 — A package import changed the role the Staff screen shows but not the role the gate enforces (CLOSED 2026-12-10, landed in 7f271829f, added 2026-12-10 round 21)
+
+**Was:** both portable package import paths wrote `users.role_id` and nothing else.
+`crates/kasirmu-bridge/src/data.rs` (the `import_data` command, users arm) ran
+`UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, updated_at = ?4`
+for an existing account and `INSERT INTO users (...)` for a new one;
+`crates/kasirmu-cli/src/commands/kasirpkg.rs` did the same through one id-keyed
+upsert. Neither touched `assignments`, and `authorize_with`
+(`crates/kasirmu-core/src/db/staff.rs:484`) resolves the role through the user
+ASSIGNMENT first, falling back to `users.role_id` only for a legacy account with
+no row. An import therefore changed the role the Staff screen renders and left
+the permissions the account actually holds: demoting a manager in the package
+left every manager action granted (a package could not take a privilege away),
+and promoting a cashier left every one denied. Spec 0048's "the assignment
+mirrors the role" was kept by the staff editor (`update_user_in_tx`) and by
+provisioning, but not by either import lane. Introduced with the original import
+arms; neither lane had a test that names `assignments`.
+
+**Fix:** both lanes now upsert the assignment next to the users write, in the
+same transaction, with the staff editor's statement and policy:
+`INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope,
+workspace_scope, updated_at) VALUES (?1, ?2, 'global', 'all', 'all', ?3)
+ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at =
+excluded.updated_at`. ON CONFLICT moves only the role and the timestamp, so a
+branch/workspace-scoped assignment keeps its scope (the documented policy in
+`update_user_in_tx`); the INSERT form seeds the same global/all/all default, which
+for a legacy user with no row is exactly the role the fallback was already using,
+so nothing tightens. No migration: the table and the pair rule already exist.
+The bridge's new-user arm also keeps its `user` intact (`insert(user.id.clone())`)
+because the assignment statement borrows the same row.
+
+**Proven by** `crates/kasirmu-bridge/src/data_tests.rs`
+`import_data_reimport_moves_the_assignment_the_gate_reads` — the live pin account
+starts with an assignment to its own role (given `staff:create`), the package
+demotes it, and the test asserts both the stored `assignments.role_id` and that
+`Store::require_permission(..., STAFF_CREATE)` now denies. RED before the fix:
+`left: "role-pin-settings:edit" / right: "role-imported-cashier"` at
+`data_tests.rs:2161`. CLI lane:
+`kasirpkg_reimport_moves_the_assignment_the_permission_gate_reads` (RED
+`left: ["role-2"] / right: ["role-1"]` at `kasirpkg_tests.rs:1185`) and
+`kasirpkg_import_creates_the_assignment_for_a_new_user` (RED: zero assignment
+rows for a created account).
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-bridge --lib -- import_data_reimport_moves_the_assignment
+cargo test -p kasirmu-cli --lib -- kasirpkg_
+```
+
+**Follow-up:** (1) an install that already imported a role change keeps the stale
+`assignments` row until that member is next saved in the Staff editor — the repair
+is one re-import of the package (the upsert now moves it); (2) `expires_at` is
+deliberately left alone, so an expired assignment row keeps falling back to the
+same role the upsert writes; (3) the users arm still does not restore `pin_hash`
+or `is_active` on purpose (IMPORT-01), and this fix does not change that; (4)
+nothing at the schema level prevents a future writer from re-diverging the pair.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

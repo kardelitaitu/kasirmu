@@ -471,3 +471,32 @@ wiring, GREEN after) and `create_session_leaves_a_configured_store_location_alon
 **Remaining risks / follow-ups:** pre-fix installs self-heal on the next login while
 the baseline literal is intact; `locations.locale` stays unseeded; the guard literals
 are pinned to the current `init.sql` column defaults.
+
+## 2026-12-10 — A package import changed the role the Staff screen showed, not the one the gate read
+
+**Problem:** both import lanes updated `users.role_id` only. The permission gate
+resolves the ASSIGNMENT first (`crates/kasirmu-core/src/db/staff.rs:484`), so after
+an import that changed a role the Staff screen showed the package role while
+`authorize_with` still enforced the old one: a demoted manager kept manager
+powers, a promoted cashier kept none. Spec 0048's mirror rule was maintained by
+`update_user_in_tx` on every other write, but neither import lane had ever written
+`assignments` and no test named the table.
+
+**Solution:** both lanes upsert the assignment in the same transaction as the
+users write, using the staff editor's statement: role and `updated_at` move on
+conflict, the scope columns are untouched, and a new row gets the global/all/all
+default. Bridge and CLI twin changed together; the bridge's new-user arm now
+clones the id it stores in `existing_users` so the assignment statement can
+still borrow the row.
+
+**Commits:** `7f271829f` `fix(import): move the assignment role a package import changes` (4 files, +223/−1).
+
+**Test counts:** `cargo test -p kasirmu-cli --lib` 164 passed, 0 failed;
+`cargo test -p kasirmu-bridge --lib` 1596 passed, 0 failed, 1 ignored (857.28s);
+`rustfmt --check --edition 2024` clean on all four files.
+
+**Remaining risks / follow-ups:** an install that already imported a role change
+keeps the stale assignment until that member is saved or the package is imported
+again; `expires_at` is deliberately untouched; no schema rule prevents a future
+writer from re-diverging the pair.
+
