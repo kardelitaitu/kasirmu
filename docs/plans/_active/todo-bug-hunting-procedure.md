@@ -654,6 +654,40 @@ owner-design decision rather than changed mid-hunt, the same treatment UPDR-01 g
 - **Commits (branch 0.0.42, one-line pathspec form, `bash scripts/wtree-guard.sh check` → "nothing claimed" before each):** `ae45e8b87` fix(hal): clear the HalfOpen probe flag when the terminal answers with its own error (resilient.rs +16, resilient_tests.rs +45, 2 files +61); `9c6ddac8f` docs(hal): correct the EDC trait header's stale no-settle claim (1 line); `b1a23017e` docs(findings): register HAL-PROBEWEDGE-01 (+21).
 - **Coverage ledger after this round:** areas 1, 2, 3, 4, 5, 7, 9, 10 harvested; areas 6 and 8 remain genuinely unhunted (0 mentions in the round rows).
 
+### Round 11 (executed 2026-12-10) — area 2 follow-up: WEBHOOK-DEDUPSWALLOW-01, the webhook that lost its dedup row and answered accepted
+
+**Charter (one sentence, as §3 requires):** *when a webhook's dedup row fails to write after the side effect has landed, the handler must not answer a status the provider reads as "consumed"* — the event must come back as a failure so the row can be retried, and the write error must reach an operator.
+
+**Harvest.** The area-2 census (subagent `harvest-area2`, 12 ranked candidates CC2-1…CC2-11 over `apps/cloud-server/`) was triaged against the severity ladder and this round took the top row: the record step at the end of both payment webhooks. The census's own 30 rejections were re-checked rather than trusted — none of them collides with this defect, and the two deliberate non-defects it flagged (the Midtrans TOCTOU at `apps/cloud-server/src/webhooks/midtrans.rs:237-241` and the uniform 404 in `payment_api.rs`) are the *precedent* this finding is graded against, not exceptions to it.
+
+**The defect earned (RED first, then GREEN): WEBHOOK-DEDUPSWALLOW-01.** `record_event_processed` (`apps/cloud-server/src/webhooks.rs:743` on the tested tree) ran last in every webhook handler and threw away its own error — the PG arm (`:749-760`) as `if let Ok(client) = pool.get().await { let _ = client.execute(…) }` (pool error too), the SQLite arm (`:761-765`) as `let _ = conn.execute("INSERT OR IGNORE INTO processed_webhooks …")`. All five callers (`handle_subscription_event` `:376` `:394` `:426`, `stripe_webhook_handler` `:596`, `square_webhook_handler` `:687`) then returned `200 accepted`.
+
+**Why the row's loss is the defect.** The 2xx is what the provider schedules against: it stops retrying, and nothing anywhere else records that the event ran — the dedup row is the only record. The lost row does not itself duplicate anything; it *removes the gate* that makes every later delivery of the same event a no-op, and a database fault is exactly when the sibling reader `event_already_processed` (`:708-731`) also fails open (`unwrap_or(false)`), so the gate and its guard degrade together with no second line of defence. Ladder: **P2**, bounded by `enqueue_finalize_sale` minting a fresh queue id per call and by every side effect being a status write rather than a money movement.
+
+**RED, verbatim:**
+
+    assertion `left == right` failed: the side effect landed but its dedup row did not, so the handler must not answer accepted: a 200 tells Stripe to stop retrying, and the next delivery then re-applies the side effect with no record that it already ran
+      left: 200
+     right: 500
+
+The test drives the real handler over one `test_state` with a `CREATE TRIGGER` that `RAISE(ABORT…)`s on insert into `processed_webhooks`, so the write fails while every read still succeeds — the one shape a `let _ =` hides.
+
+**Green.** `record_event_processed` returns `Result<(), (StatusCode, String)>` and reports the error it is given in both arms; all five callers propagate with `?`, so the answer is now `500 failed to record the webhook event as processed: …` — the event stays open at the sender and the failure lands in front of an operator. The `# Errors` doc states what this round deliberately does not do: the side effect and its row are two statements in two tables, and an atomic fix would have to invert the order and then decide what a redelivery does with a row whose side effect never landed. The file already answers that for its Midtrans path ("a lost enqueue would be strictly worse than a duplicate"), so this repair makes the failure loud and leaves the pair's atomicity as the separate owner-design question the register names.
+
+**The test model, reused rather than invented.** The file's own `a_failed_sale_lookup_is_a_500_not_a_404` (`apps/cloud-server/src/webhooks_tests.rs:274-275`) already pins "a failed READ must not answer like a missing thing"; this defect is the same class in the other direction — a failed WRITE answering like a finished thing. Naming that lineage in the entry is what let the round grade the fix against the codebase's existing posture instead of a fresh opinion.
+
+**What the pin proves, and the two mutations that prove it is a detector.** (1) The original swallow reinstated in its home (`.map_err(…)` → `let _ = conn.execute(…)`) → the verbatim message above. (2) Only the caller's `?` removed (`let _ = record_event_processed(…).await;` at the stripe site) → the same message. Mutation 2 is the load-bearing one: an error that is computed and then discarded by its caller is the same defect, so the test cannot be satisfied by an error that merely *exists*. Both restored from a hash-verified copy (`/tmp/cc2_fixed_webhooks.rs`, sha256 `5b4d21126b6e6c5dc0ace45920adc3b5bc8a7a980625adbedde59316c5766e31`).
+
+**Verified (full suite, not a filter):** pin → 1 passed / 0 failed; `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → **422 passed / 0 failed / 40 ignored** (the 40 are PG-gated and skip with no cluster), EXIT=0 read from the unpiped log; `cargo fmt -p kasirmu-cloud -- --check` → 0 diffs; `bash scripts/wtree-guard.sh check` → exit 0; `cargo build -p kasirmu-cloud --tests` → 0 warnings.
+
+**Re-derive, verbatim:**
+
+    cargo test -p kasirmu-cloud --bin kasirmu-cloud a_dedup_row_that_fails_to_write_is_never_answered_as_accepted
+    cargo test -p kasirmu-cloud --bin kasirmu-cloud
+    grep -n 'record_event_processed' apps/cloud-server/src/webhooks.rs
+
+**Follow-ups carried, none of them this round's:** (a) the side-effect/dedup-row atomicity above; (b) `event_already_processed` failing open; (c) the census's two higher-severity sales-arm rows — CC2-3/CC2-6 (`crates/kasirmu-api/src/routes/sales.rs:345-357` resolves `tenant_id` for the idempotency slot then calls a tenant-agnostic `create_sale` whose `insert_sale_with_lines` hard-codes `'default'`) and CC2-4 (`crates/kasirmu-api/src/routes/sales.rs:434-437` updates a sale by id with no tenant predicate) — which are the next round's first charter candidates.
+
 ## 11. Acceptance — what earns `done-`
 
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all

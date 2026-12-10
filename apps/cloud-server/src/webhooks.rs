@@ -373,7 +373,7 @@ async fn handle_subscription_event(
         Some(t) => t,
         None => {
             tracing::warn!(event_type = %event.r#type, "subscription event with unresolvable tenant — ignoring");
-            record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await;
+            record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
             return Ok(axum::Json(serde_json::json!({
                 "status": "ignored",
                 "event_type": event.r#type,
@@ -391,7 +391,7 @@ async fn handle_subscription_event(
 
     let Some(plan) = plan else {
         tracing::debug!(event_type = %event.r#type, tenant_id, "subscription status leaves plan unchanged");
-        record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await;
+        record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
         return Ok(axum::Json(serde_json::json!({
             "status": "accepted",
             "tenant_id": tenant_id,
@@ -423,7 +423,7 @@ async fn handle_subscription_event(
     }
 
     tracing::info!(tenant_id, plan = plan.as_db_str(), event_type = %event.r#type, "stripe subscription updated tenant plan");
-    record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await;
+    record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
 
     Ok(axum::Json(serde_json::json!({
         "status": "accepted",
@@ -593,7 +593,7 @@ async fn stripe_webhook_handler(
     enqueue_finalize_sale(&state, &sale_id, &tenant_id).await?;
 
     tracing::info!(payment_id, sale_id, tenant_id, event_type = %event.r#type, "stripe webhook processed");
-    record_event_processed(&state, &event.id, "stripe", Some(&event.r#type)).await;
+    record_event_processed(&state, &event.id, "stripe", Some(&event.r#type)).await?;
 
     Ok(axum::Json(serde_json::json!({
         "status": "accepted",
@@ -684,7 +684,7 @@ async fn square_webhook_handler(
     enqueue_finalize_sale(&state, &sale_id, &tenant_id).await?;
 
     tracing::info!(payment_id, sale_id, tenant_id, event_type = %event.r#type, "square webhook processed");
-    record_event_processed(&state, &event.event_id, "square", Some(&event.r#type)).await;
+    record_event_processed(&state, &event.event_id, "square", Some(&event.r#type)).await?;
 
     Ok(axum::Json(serde_json::json!({
         "status": "accepted",
@@ -740,29 +740,60 @@ async fn square_event_already_processed(state: &CloudServerState, event_id: &str
 /// Called after all side effects (plan update, sale finalization) have
 /// succeeded. If the row was already inserted by [`event_already_processed`]
 /// this is a no-op.
+///
+/// # Errors
+///
+/// The write is the LAST thing that can still fail while everything else has
+/// already landed, and discarding its error is how a lost dedup row becomes
+/// invisible: the handler has the side effect, the row is absent, the response
+/// still says `accepted`, and the provider stops retrying — so the next
+/// delivery finds no row and re-applies the side effect. A 5xx keeps the
+/// event open for the sender and puts the write failure in its face. The
+/// redelivery's duplicate is a separate, named exposure (register CC2): the
+/// side effect and its dedup row are not atomic, and this codebase has
+/// already chosen duplicate-over-lost for the webhook path (see the Midtrans
+/// sequential-gate note in `midtrans_webhook_handler`), so this round makes
+/// the failure loud rather than silent and leaves atomicity to its own.
 async fn record_event_processed(
     state: &CloudServerState,
     event_id: &str,
     provider: &str,
     event_type: Option<&str>,
-) {
+) -> Result<(), (StatusCode, String)> {
     if let Some(pool) = &state.pg {
-        if let Ok(client) = pool.get().await {
-            let _ = client
-                .execute(
-                    "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES ($1, $2, $3)
-                     ON CONFLICT (event_id) DO NOTHING",
-                    &[&event_id, &provider, &event_type],
+        let client = pool.get().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to acquire database connection: {e}"),
+            )
+        })?;
+        client
+            .execute(
+                "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES ($1, $2, $3)
+                 ON CONFLICT (event_id) DO NOTHING",
+                &[&event_id, &provider, &event_type],
+            )
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to record the webhook event as processed: {e}"),
                 )
-                .await;
-        }
-        return;
+            })?;
+        return Ok(());
     }
     let conn = state.db.lock().await;
-    let _ = conn.execute(
+    conn.execute(
         "INSERT OR IGNORE INTO processed_webhooks (event_id, provider, event_type) VALUES (?1, ?2, ?3)",
         rusqlite::params![event_id, provider, event_type],
-    );
+    )
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to record the webhook event as processed: {e}"),
+        )
+    })?;
+    Ok(())
 }
 
 /// Look up a sale by its `gateway_reference` in the payments table.
