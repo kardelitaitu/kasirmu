@@ -1038,7 +1038,8 @@ Key open items:
 - ~~**SC-1 (P1, found 2026-12-10, round-1 sweep, area 10)** — `crates/kasirmu-cli/src/seed_demo.rs:249` `seed_retail` performs 9 SQLite writes (`:265`, `:274`, `:285`, `:345`, `:350`, `:396`, `:459`, `:478`, `:485`) with no transaction in scope; the same file's own correct form is `:185` `store_conn.unchecked_transaction()?`. A partial failure (disk full, constraint) leaves a half-seeded demo DB with no rollback. Only caller is `kasir seed-demo`. Violates AGENTS.md §3 ("SQLite writes only inside a rusqlite transaction").~~ **CLOSED `7332cd220`** — both seed slices now run inside one rusqlite transaction each; the closed entry is below, together with SC-4, the schema violation the repair uncovered.
 - **SC-2 (P2, found 2026-12-10, round-1 sweep, area 10)** — `crates/kasirmu-cli/src/cli.rs:7` `#![allow(missing_docs)]` suppresses §6.1's "every public item carries a doc comment" across `Cli` (`:30`), `Command` (`:40`) and ~17 further public shapes (`:112-330`).
 - **SC-3 (P2, found 2026-12-10, round-1 sweep, area 10)** — `crates/kasirmu-lan/src/lib.rs` (1191) and `crates/kasirmu-local-api/src/lib.rs` (1169) exceed §6.2's "production `.rs` under 1,000 lines (preferably < 600)". Every other in-scope production file is under it (largest remainder `crates/kasirmu-reporting/src/menu_engineering.rs` 573).
-- **TG-1 (P2, found 2026-12-10, round-1 sweep, area 8)** — `scripts/test-typecheck-gate.sh:26-31` greps `.githooks/pre-commit` for a `^STAGED_TS=` step that no longer exists, takes the "relocated to pre-push" early branch and exits 0 having asserted nothing: the gate's own self-test is a tautology. `scripts/gates.json:1251` still describes the step it no longer tests; the live gate is `scripts/run-pre-push.py:454` + `dev-ci.yml:716`. **This is the GI-4 shape pointed at a detector:** verification that reads as coverage and enforces nothing.
+- ~~**TG-1 (P2, found 2026-12-10, round-1 sweep, area 8)** — `scripts/test-typecheck-gate.sh:26-31` greps `.githooks/pre-commit` for a `^STAGED_TS=` step that no longer exists, takes the "relocated to pre-push" early branch and exits 0 having asserted nothing: the gate's own self-test is a tautology. `scripts/gates.json:1251` still describes the step it no longer tests; the live gate is `scripts/run-pre-push.py:454` + `dev-ci.yml:716`. **This is the GI-4 shape pointed at a detector:** verification that reads as coverage and enforces nothing.~~ **CLOSED 2026-12-10 in `d9612aecd`** (`fix(tooling): make the UI typecheck gate's self-test assert again`). The repair named the gate's three new owners and made a RELOCATION a failure rather than a pass: the production task tuple in `scripts/run-pre-push.py:476` (`("Tier 1: UI", "ui typecheck", [npm, "run", "typecheck"], ui_dir)`), the `--ui` route predicate at `.githooks/pre-push:115`, and `dev-ci.yml:716` (`- name: UI typecheck`) so the gate is never local-only; the verdict half is delegated by RUNNING the planner's own `--self-test` (35 assertions) rather than restated; and the scope half extracts the hook's live `want()`/FLAGS block **VERBATIM** (`sed -n '90,118p'`) and drives it against a real throwaway git repo. **The anchor deliberately pins the PRODUCTION list, not the fixture:** `"ui typecheck"` appears five times in the orchestrator — twice as a task list (the production tuple at `:476` and a copy inside `self_test()` at `:278`) and twice as summary-fixture strings — so an anchor matching the label alone would have passed while production stopped building the check, which is the GI-4 shape one layer down. Two dropped cases are recorded rather than deleted: `KASIRMU_SKIP_TYPECHECK` assertions (no reader anywhere in the tree — they were a second tautology, verified by repo-wide grep) and the "npm aborts the commit" cases (a pre-push gate aborts a push, and the planner's self-test already pins a failed task failing the run). `scripts/gates.json:1254` now describes the relocated architecture. **Detector proved:** red at harvest (exit 0, "TYPECHECK GATE: PASS (relocated to pre-push)", nothing asserted) → green after (`TYPECHECK GATE: PASS`, 35 planner checks + 7 cases) → red again under two mutations applied together and reverted: renaming the production task label (`FATAL: the ui typecheck task is no longer built by scripts/run-pre-push.py (production task list)`) and breaking the hook's route predicate to `^ui-never-matches/` (`FATAL: the --ui route predicate moved in .githooks/pre-push`), exit 1, then restored to PASS. One mutable-detail anchor was corrected during the proof: the first mutation attempt silently no-op'd because its target string appeared five times, which is the same lesson the fixture-vs-production pin encodes.
+- ~~**TG-4 (P2, found 2026-12-10 while repairing TG-1, FIXED 2026-12-10)** — the delegated detector was itself red. `scripts/run-pre-push.py --self-test` — the assertion set that now backs the UI typecheck gate's verdict half — exits 1 on the team's own macOS host with `FAIL the two Program Files candidates are always absolute; only the LOCALAPPDATA one may be relative (unset env)`. Two defects: **(1) the invariant was judged with HOST path semantics** — `Path("C:/Program Files/Git/bin/bash.exe").is_absolute()` is `False` on every non-Windows host (a POSIX `Path` has no `C:` drive), so an assertion about Windows paths inverted on macOS and Linux; the candidates were fine, the check was wrong. **(2) an unset `LOCALAPPDATA` contributed a RELATIVE candidate** — `Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Git" / "bin" / "bash.exe"` yields the relative `Programs/Git/bin/bash.exe`, a dead-end entry that reads as a candidate everywhere and is never used on Windows, where the variable is always defined. FIXED: the LOCALAPPDATA candidate is built only when the variable is set and non-empty, and the assertion is judged with `PureWindowsPath` — the semantics of the paths it is about — with two added cases (a set `LOCALAPPDATA` roots one candidate; an unset one contributes none). Nothing ran it in CI (no workflow references `run-pre-push.py`), so it read as green it had never been. **This is the GI-4 shape pointed at a detector that a repair itself inherited.** RED: `python3.12 scripts/run-pre-push.py --self-test → 1 failure (exit 1)`; GREEN: `self-test: OK — a check this script could not run can no longer pass unseen`, 35 ok / 0 fail, and the planner's whole suite green. **CLOSED 2026-12-10** in `d9612aecd`.
 - **HAL-MOJIBAKE-01 (P2, RE-CONFIRMED 2026-12-10)** — still open, current path `crates/kasirmu-hal/src/transport/bt_android.rs:1` (`â€"`) and `:6` (`â†'`): UTF-8 em dash / arrow decoded as Latin-1 then re-encoded.
 - **BR-S1 (P0, RE-CONFIRMED 2026-12-10)** — the ungated backup pair is still ungated: `crates/kasirmu-bridge/src/data.rs:65-84` (`get_backup_status`) and `:115-127` (`create_backup`) take no session token, log `tracing::warn!(event = "backup_ungated_no_session", skipped_permission = permissions::DATA_EXPORT, …)` and serve the request anyway. Registered bare in both shells (`apps/desktop-tauri/src/lib.rs:1411`, `:1413`, shims `apps/desktop-tauri/src/commands/data.rs:34-49`). The scoped twins at `:801-808`/`:816-823`/`:840-847` gate on `ctx.require_session_permission(&session, permissions::DATA_EXPORT)`, which is what makes this a live path rather than a theoretical one. **RE-GRADED 2026-12-10 (round 2): NOT a missing gate — a documented, ADR-backed affordance that is already as closed as this lane can close it.** The round-1 row said "the repair is a session-required twin + shell migration"; that is a misread, and it is recorded here rather than deleted: (a) both twins already exist, so the "session-required twin" half of that repair is built at `data.rs:855-892`; (b) the shells' shims already route through them and the UI already PREFERS them — `ui/src/features/settings/hooks/useBackupStatus.ts:52-67` deliberately falls back to the ungated pair for installs that can never hold a token (offline, no admin instance) and says so in a comment, with the scoped call at `:155-161`; (c) `create_backup`'s own doc comment (`:104-118`) records the decision, its reachability, and the loudness contract; (d) `ui/src/frontend/shell/UpdateBanner.tsx:184` is the one unconditional ungated caller and it fires before any session can exist. What the round-1 row got RIGHT is the severity of the *silence* risk, which is what BR-S11 now carries. **Open work on this row is documentation-shaped, not gate-shaped:** nothing here is closed, because "closed" would need the UX decision that an offline install may not back up at all — an owner decision, not a sweep one.
 - ~~**BR-S11 (P2, found 2026-12-10 round 2, FIXED 2026-12-10 — the third ungated arm and the loudness that had no detector)** — `crates/kasirmu-bridge/src/data.rs:303` `export_data_without_session` (ADR #58 §4a Q-A) is a THIRD ungated entry point beside the BR-S1 pair, and round 1's census missed it because the row was written from the backup pair's line ranges. Two defects came with it: **(1) the event named the wrong skipped permission** — it emitted `skipped_permission = permissions::DATA_EXPORT` (`:310` pre-fix) while the gate its GATED twin `export_data` enforces is `permissions::SETTINGS_EDIT` (`:277-279`); an event that names the wrong control looks loud while pointing an operator at the wrong permission. FIXED to `permissions::SETTINGS_EDIT` at `:310`, with the reason recorded in the function's doc comment (`:298-307`) so the next reader does not "restore" DATA_EXPORT. **(2) the loudness of two thirds of the ungated surface was UNTESTED** — the `Capture` subscriber in `data_tests.rs` covered `get_backup_status` only, so nothing failed if `create_backup` or `export_data_without_session` went silent, were renamed, or started carrying payload. Red proved on purpose: `ungated_export_without_session_emits_exactly_one_event` failed at `data_tests.rs:160` with `left: Some("data:export") / right: Some("settings:edit")`, then green at `:58 passed / 0 failed` (`cargo test -p kasirmu-bridge --lib data_tests::`). Three new tests: `ungated_create_backup_emits_exactly_one_event` (write arm: exactly one event, DATA_EXPORT, no payload — the only loudness proof was previously about a command that cannot mutate anything), `ungated_export_without_session_emits_exactly_one_event` (shape + the permission field + exactly one), `gated_export_emits_zero_export_events_after_passing_the_check` (a zero on the gated path after a one-event warm-up through the SAME capture, so the count means "the gated path is silent", not "the subscriber was never installed"). `assert_event_shape` was generalised so one helper serves both pairs.
@@ -3051,11 +3052,11 @@ untouched here because it is another lane's plan doc.
 **Why it is not simply wired.** The boot consumer runs from the setup closure before
 `AppState::new` opens anything — `consume_pending_restore` at desktop
 `apps/desktop-tauri/src/lib.rs:179` and tablet `apps/mobile-tauri/src/lib.rs:238` — and
-`apps/mobile-tauri/src/lib.rs:238` — and promotes the backup with no knowledge of whether the
+promotes the backup with no knowledge of whether the
 update it preceded succeeded. Queuing the request unconditionally would therefore restore the
 **pre**-update backup on the first successful boot and discard every write made since. On the
 tablet the window is unbounded: `prepare_and_launch_update`
-(`apps/mobile-tauri/src/commands/updater.rs:438-504`) returns to the caller and the APK is
+(`apps/mobile-tauri/src/commands/updater.rs:463-526`) returns to the caller and the APK is
 launched by hand later, so a queued request would sit on disk across arbitrary post-update use.
 `apps/mobile-tauri/src/lib.rs:32` also notes the boot module body is compiled out unless
 `cfg(test)`, so the tablet's consumer is test-only today — a second reason the naive wiring
@@ -3082,5 +3083,65 @@ touched). One concurrent lane's new test in that dirty file was run alone and pa
 
     grep -rn 'queue_pre_update_restore_candidate' --include=*.rs --include=*.ts --include=*.tsx apps ui crates
     git show --stat 67348e96a
+
+### Dated correction (2026-12-10) — UPD-01: the tablet updater installed with no recovery point when its pre-update safety backup failed (CLOSED 2026-12-10, landed in `8a5f5c822`, added 2026-12-10, bug-hunt sweep area 3)
+
+**Was.** `prepare_and_launch_update`
+(`apps/mobile-tauri/src/commands/updater.rs:463`) takes the tablet's only pre-update backup — a
+`VACUUM INTO` into the app cache at `:497` — and when that write FAILED it emitted a
+`tracing::warn!` at `:501`, set `backup_path_opt = None` and still answered `ready: true`
+(`:520-525`). The APK then installed with no recovery point at all, and the two settings rows
+that would have recorded it (`SETTING_PREVIOUS_VERSION` at `:26`, `SETTING_LAST_BACKUP_PATH` at
+`:29`) were never written either, so nothing later could even name the missing backup. The desktop
+shell fails closed in exactly this situation: `handleInstall`
+(`ui/src/app/UpdateBanner.tsx:153`) keeps its pre-update backup call inside a try whose catch
+records a banner error and leaves the banner up, so the download-and-install step is never
+reached.
+
+**Why it mattered.** The pre-update backup is the only rollback a tablet has after an APK swap —
+UPDR-01 records that nothing queues it for restore, so its whole value is that an operator can
+hand-restore through the gated `restore_prepare`. An update installed on top of a failed backup
+keeps running while production data keeps arriving, and the failure mode is silent: a logcat
+warning nobody reads, a `backup_path: null` field nobody checks, and a device that cannot be
+rolled back. It is a fail-open on a safety precondition, not a lost write, hence P2 in severity —
+but it is the same class as the desktop path that correctly refuses, and the tablet is the shell
+where the recovery window is unbounded.
+
+**Red first.** The decision was extracted into `require_pre_update_backup`
+(`apps/mobile-tauri/src/commands/updater.rs:452`), stubbed with today's fail-open body
+(`Ok(())`), and `a_failed_pre_update_backup_refuses_the_update`
+(`apps/mobile-tauri/src/commands/updater_tests.rs:127`) was written against it — RED, verbatim:
+`panicked at … an update whose pre-update safety backup could not be written must be refused: ()`,
+8 passed / 1 failed. Green: the body matches on `backup_error` and returns
+`AppError::Internal("the pre-update safety backup failed ({error}); refusing to install an update
+with no recovery point")`, and the guard is called at the `VACUUM INTO` site
+(`:503`) before `backup_path_opt` is derived — 9 passed / 0 failed. The tablet card already turns
+this command's error into a localized message and installs nothing:
+`executeInstall` (`ui/src/features/settings/screens/UpdateSettingsCard.tsx:207`) wraps the
+install call in a try/catch that sets `step('error')` and a localized message, and installs
+nothing — the command it calls is `prepareAndLaunchUpdate` at
+`ui/src/features/settings/screens/UpdateSettingsCard.tsx:220`.
+
+**Verified (full suite, not a filter).** `cargo test -p kasirmu-mobile --lib` → **724 passed /
+0 failed**, exit 0, 156.32s — the full run is what surfaced the three drift pins below.
+`rustfmt --edition 2024 --check` clean on all four paths (0 diffs). The full run first failed
+three pins in `commands::registration_gate_tests`, all repair-driven: `drift_pin_guard_marker_vocabulary_is_closed`
+failed on the new guard-shaped name, and `drift_pin_generated_ledger_is_the_sweeps_own_output`
+with `drift_pin_three_way_partition_is_complete_and_sums` disagreed on exactly ONE pre-existing
+row — `branding::set_brand_logo_path_scoped`, debt paid by round-2's BR-S2 commit `2111993e7`
+whose ledger was never regenerated (measured new debt: none). The vocabulary entry was added as an
+EXEMPTION with a reason (`fail-closed pre-update backup preflight, not a per-user permission
+check` — the command's real RBAC gate is `require_permission_for_session(.., SETTINGS_EDIT)` at
+`apps/mobile-tauri/src/commands/updater.rs:470`), and the ledger was regenerated by its sanctioned
+route (`KASIRMU_REGENERATE_GATE_LEDGER=1 cargo test -p kasirmu-mobile --lib
+drift_pin_generated_ledger_is_the_sweeps_own_output -- --nocapture` → 91 debt rows / 437
+registered), which removed that one row and nothing else. `cargo test -p kasirmu-mobile --lib
+drift_pin` → 9 passed / 0 failed afterwards.
+
+**Re-derive, verbatim:**
+
+    git show --stat 8a5f5c822
+    grep -n 'require_pre_update_backup' apps/mobile-tauri/src/commands/updater.rs
+    grep -n 'a_failed_pre_update_backup_refuses_the_update' apps/mobile-tauri/src/commands/updater_tests.rs
 
 > last audited 09-12-26 by docs-auditor

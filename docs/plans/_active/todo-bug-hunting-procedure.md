@@ -160,8 +160,9 @@ name), `scripts/test-changed.sh --check`, `scripts/test-ui-changed.sh`, and from
 | Round | Charter | Outcome |
 |---|---|---|
 | 1 | Full-repo sweep by area — repointed 2026-12-10 from sync + offline queue | IN PROGRESS — area 1 (sync + offline queue) harvested and triaged: **1 finding, SYNC-12** (a superseded session's sync plan row, P1), Red-proved, fixed in `a839a24b9`, closed in the register. Area 2 (cloud & backend write path) harvested 2026-12-10: **1 finding, RLS-01** (six RLS-protected tables with no `oz_app` grant — `sale_idempotency` on the POST /api/v1/sales idempotency path), Red-proved, fixed in `083814bc5`, closed in the register. Areas 3-10 not started. |
-| 2 (executed 2026-12-10) | Repair round 1's queue head — BR-S1 (P0, bridge command surface) | BR-S1 **RE-GRADED, not a missing gate** (documented ADR-backed affordance: scoped twins at `data.rs:855,:870`, UI fallback at `useBackupStatus.ts:52-67`) and stays OPEN pending an owner decision; the blind spot behind the misread yielded **BR-S2 (P2)**, FOUND & FIXED — `98ae1cf0f`, Red-proved. Queue below it untouched. |
-| 3 (queued) | Money / settlement — charter below, unchanged | not yet run |
+| 2 (executed 2026-12-10) | Repair round 1's queue head — BR-S1 (P0, bridge command surface) | BR-S1 **RE-GRADED, not a missing gate** (documented ADR-backed affordance: scoped twins at `data.rs:855,:870`, UI fallback at `useBackupStatus.ts:52-67`) and stays OPEN pending an owner decision; the blind spot behind the misread yielded **BR-S11 (P2, renumbered — the register's BR-S2 was already taken)**, FOUND & FIXED — `98ae1cf0f`, Red-proved. Queue below it untouched. |
+| 3 (executed 2026-12-10) | Repair round 1's queue head — TG-1 (P2, tooling & gates) | **TG-1 CLOSED** in `d9612aecd` — the gate self-test that had learned to pass over its own subject now anchors on all three of the gate's locations and treats a relocation as a FAILURE that names the owner; **TG-4 found & CLOSED in the same round** — the detector the repair delegated to (`run-pre-push.py --self-test`) was itself red on macOS, judged by host path semantics plus a relative candidate from an unset `LOCALAPPDATA`. Detector proved by mutation. |
+| Money / settlement (still queued) | The charter below, unchanged | not yet run |
 
 ### Round 1 progress (2026-12-10)
 
@@ -201,7 +202,7 @@ SC-2/SC-3 and HAL-MOJIBAKE-01.
 | 5 — money & reporting SQL | done (`scripts/check-query-plans.py` exit 0 clean; money canon re-read) | done | near-miss — no new money defect; COR-25R residue stands, one display-only site remains (`crates/kasirmu-core/src/db/sales_crud.rs`) |
 | 6 — the remaining modules | done (register + journal follow-ups only — a later round should give it a code-graph pass) | done | near-miss with recorded reasons — the harvested module rows were verified against the code and found to be about different functions; none queued |
 | 7 — platform & HAL | done (register HAL section + the `kasirmu-hal` tree) | done | **HAL-MOJIBAKE-01 re-confirmed OPEN (P2)** at `crates/kasirmu-hal/src/transport/bt_android.rs:1,:6`; the suspected sync-transport panic **re-graded** — the real failure mode there is silent no-auth, not a panic |
-| 8 — tooling & gates | done (GI-1…GI-6 census + hook/CI surfaces) | done | **TG-1 confirmed (P2)** — the UI-typecheck gate self-test is a tautology (`scripts/test-typecheck-gate.sh:26-31`); **TG-2/TG-3 re-confirmed OPEN** (GI-5 item 2 and GI-3) |
+| 8 — tooling & gates | done (GI-1…GI-6 census + hook/CI surfaces) | done | **TG-1 confirmed (P2)** — the UI-typecheck gate self-test is a tautology (`scripts/test-typecheck-gate.sh:26-31`) — **CLOSED in round 3, `d9612aecd`**, whose repair also closed TG-4; **TG-2/TG-3 re-confirmed OPEN** (GI-5 item 2 and GI-3) |
 | 9 — crypto, licence, website | done (register + `website/worker.ts` + its suite) | done | **WEB-COOKIEAUTH-01, P1, confirmed-so-far** — seven `/__oz` guards gate on cookie presence only; the vulnerability half needs a live probe round before it is asserted |
 | 10 — supporting crates | done (one code-graph pass per crate) | done | **SC-1 confirmed (P1)** — `seed_retail`'s 9 SQLite writes carry no transaction (**closed the same day by a concurrent lane**, `7332cd220`, whose repair also uncovered SC-4 in the same file: `debit`/`split` written into a CHECK-constrained `payments.method`); **SC-2 / SC-3 confirmed (P2), still open** — `#![allow(missing_docs)]` in `kasirmu-cli/src/cli.rs:7`, and `kasirmu-lan`/`kasirmu-local-api` over §6.2's line ceiling |
 
@@ -371,8 +372,8 @@ written from the backup pair's line ranges and never saw the third ungated entry
 | Suspect | Evidence | Verdict | Fix |
 |---|---|---|---|
 | BR-S1 — the backup pair serves with no session (P0 as queued) | the pair serves ungated and warns (`data.rs:65-84`, `:115-127`); the scoped twins gate at `:855`, `:870`; `useBackupStatus.ts:52-67` deliberately prefers the scoped call and falls back for offline installs; the fallback is reasoned in comments | **re-graded, stays OPEN** — a documented ADR-backed affordance, not a missing gate; the repair as written would break the offline path the comment protects | none this round — the owner decides whether an offline install may back up without a token |
-| the export twin's event names the permission it skipped | RED at `data_tests.rs:160`: `left: Some("data:export") / right: Some("settings:edit")`, because `export_data` checks `SETTINGS_EDIT` (`data.rs:277-279`) while the twin's event recorded `DATA_EXPORT` | **confirmed (BR-S2, P2)** | `data.rs:310` renamed to `permissions::SETTINGS_EDIT`, reason recorded in the doc comment so it is not "restored" by symmetry |
-| loudness of the rest of the ungated surface is untested | the `Capture` subscriber covered `get_backup_status` only — nothing failed if `create_backup` or the export twin went silent or carried payload | **confirmed (BR-S2, same row)** | three tests: the write arm's exactly-one-event, the export twin's shape+permission, and zero export events on the gated path after a one-event warm-up through the same capture (the twins share a body; the warning must never move into it) — `assert_event_shape` generalised rather than duplicated |
+| the export twin's event names the permission it skipped | RED at `data_tests.rs:160`: `left: Some("data:export") / right: Some("settings:edit")`, because `export_data` checks `SETTINGS_EDIT` (`data.rs:277-279`) while the twin's event recorded `DATA_EXPORT` | **confirmed (BR-S11, P2 — renumbered: the register's BR-S2 was already taken by a CLOSED row)** | `data.rs:310` renamed to `permissions::SETTINGS_EDIT`, reason recorded in the doc comment so it is not "restored" by symmetry |
+| loudness of the rest of the ungated surface is untested | the `Capture` subscriber covered `get_backup_status` only — nothing failed if `create_backup` or the export twin went silent or carried payload | **confirmed (BR-S11, same row)** | three tests: the write arm's exactly-one-event, the export twin's shape+permission, and zero export events on the gated path after a one-event warm-up through the same capture (the twins share a body; the warning must never move into it) — `assert_event_shape` generalised rather than duplicated |
 
 **Test counts.** `cargo test -p kasirmu-bridge --lib data_tests::` RED: 57 passed / 1 failed
 (export twin's permission assertion). Green after the one-field fix: 58 passed / 0 failed /
@@ -386,6 +387,44 @@ per-ungated-entry-point detector rule).
 `create_backup` caller and fires before any session exists — a UX/order question, not a gate
 one. The inherited queue below BR-S1 is untouched: WEB-COOKIEAUTH-01's live probe, TG-1's
 tautological gate self-test, SC-2/SC-3, HAL-MOJIBAKE-01.
+
+### Round 3 (executed 2026-12-10) — TG-1: the gate self-test that learned to pass over its own subject
+
+**Charter.** Repair TG-1, the tautology at the head of round 1's queue: a gate's own
+self-test that cannot find its subject and reports green over the gap. A detector repair has
+two halves, and the second is the one round 3 was written for — the repaired detector must
+itself be provable on the machine that runs it. So the charter also covered whatever the
+repair has to delegate to.
+
+**Suspect → confirmed → fixed (§11 item 4):**
+
+| Suspect | Evidence | Verdict | Fix |
+|---|---|---|---|
+| TG-1 — the typecheck gate self-test asserts nothing | harvest: `bash scripts/test-typecheck-gate.sh` → `TYPECHECK GATE: PASS (relocated to pre-push)`, exit 0, zero assertions; the step it greps (`^STAGED_TS=` in `.githooks/pre-commit`) no longer exists; the live gate is `.githooks/pre-push:115` route → `scripts/run-pre-push.py:476` planner → `dev-ci.yml:716` backstop | **confirmed, GI-4 pointed at a detector** | rewritten to anchor on all three locations, with relocation as a FATAL that names the owner; the verdict half runs the planner's `--self-test` instead of restating it; the scope half drives the hook's live route block verbatim |
+| two of the retained assertions were a second tautology | repo-wide grep: `KASIRMU_SKIP_TYPECHECK` has no reader anywhere (script itself, `scripts/gates.json`, a rebrand plan doc) | **confirmed** | dropped, with the reason recorded in the file so it is not re-added by symmetry with the old cases |
+| the label anchor could pass over production | `"ui typecheck"` occurs five times in the orchestrator: production (`:476`), `self_test()`'s own fixture (`:278`), and two summary fixtures | **confirmed (caught by its own mutation)** | the anchor pins the production tuple's `npm`-variable form, which only the real builder uses |
+| TG-4 — the delegated detector was red on the dev host | `python3.12 scripts/run-pre-push.py --self-test` → 1 FAILURE (exit 1): the Windows-path assertion judged by POSIX semantics (`PurePosixPath("C:/…").is_absolute()` is `False` on macOS/Linux), and an unset `LOCALAPPDATA` contributed a RELATIVE candidate (`Programs/Git/bin/bash.exe`). Nothing in CI ran it, so it read as green it had never been | **confirmed (new finding, TG-4)** | the candidate is built only when the variable is set and non-empty; the assertion is judged with `PureWindowsPath`, plus two added cases |
+
+**Test counts.** RED at harvest: the gate self-test exits 0 asserting nothing. TG-4 RED:
+the planner self-test exits 1 with 1 failure. GREEN: the gate self-test → 35 planner checks
++ 7 route cases, all ok, exit 0, `TYPECHECK GATE: PASS`; the planner standalone →
+`self-test: OK — a check this script could not run can no longer pass unseen` (35 ok / 0
+fail). **Detector proved:** with the production task label renamed and the hook's route
+predicate broken together, the gate exits 1 with both FATAL lines; both files were then
+restored (hash-verified) and the gate exits 0 again — a green that fails on mutation is
+the only green this procedure counts. One detour recorded rather than dropped: the first
+mutation silently no-op'd because its target string appeared five times, found only because
+the mutation asserted it had landed. `scripts/gates.json` re-parsed after its note rewrite
+(152 gates).
+
+**Remaining risks / follow-ups:** (1) `self_test()` keeps a fixture copy of the task list
+beside the production one — the decision logic is shared through `plan_area_tasks`, but the
+labels are duplicated strings, so a task added to production and not to the fixture would
+leave the self-test green while covering a list that no longer exists. (2) The route cases
+are driven with `grep` over a fixture file list, so they cannot see the hook's own `CONFIG
+SIGPIPE` class of failure; that class lives in the planner, which is now run directly.
+(3) The inherited queue is otherwise untouched: SC-2/SC-3, HAL-MOJIBAKE-01, and BR-S1's
+owner decision; WEB-COOKIEAUTH-01's live probe ran in its own round and closed.
 
 ## 11. Acceptance — what earns `done-`
 
@@ -405,8 +444,20 @@ Until then the procedure is a proposal, and this file stays `todo-`.
 under §3 (charter in §10, all ten phases including the Red-before-Green proof), the journal
 carries its entry in the required shape, and §10's round-2 table is filled. Item 3 holds
 too, with one caveat recorded here rather than in the filename: the `fix(bridge):` commit
-`98ae1cf0f` closes **BR-S2**, and its register row is struck through naming that commit.
+`98ae1cf0f` closes **BR-S11** (originally filed as BR-S2; the register's BR-S2 was already
+taken by a CLOSED row — the ID roster is read before a row is written), and its register
+row is struck through naming that commit.
 **BR-S1 is not closed by it** — it was re-graded to an owner decision, so it is the reason
 the procedure stays `todo-`. Round 2 also showed the four-item list needs a fifth: a
-confirmed defect discovered while repairing a *different* row (BR-S2 through BR-S1) is still
-a round's fix, and it earns its ledger rows exactly as a sweep finding does.
+confirmed defect discovered while repairing a *different* row (BR-S11 through BR-S1) is
+still a round's fix, and it earns its ledger rows exactly as a sweep finding does.
+
+**Status 2026-12-10, after round 3:** all four items hold again for round 3, and round 3's
+`fix(tooling):` commit `d9612aecd` closes **TG-1** with its register rows struck through
+naming it. The fifth lesson round 2 taught was paid forward here: round 3 repaired a
+*detector*, and its first delegate (`scripts/run-pre-push.py --self-test`) turned out to be
+red on the team's own macOS host, so a second finding (**TG-4**) was found, Red-proved and
+closed inside the same commit. A repair that inherits a broken detector has only moved the
+tautology — which is now the round's named rule: whatever the repair delegates to must run
+green on this machine before the repair counts as done. **BR-S1 still holds the filename at
+`todo-`**, alongside SC-2, SC-3 and HAL-MOJIBAKE-01.
