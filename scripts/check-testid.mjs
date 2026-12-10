@@ -24,6 +24,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { invokedAsMain } from './lib/entry-point.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..');
@@ -605,10 +606,8 @@ export function main(argv) {
   return res.exit;
 }
 
-// realpath on BOTH sides: import.meta.url resolves a symlinked invocation to the real
-// path while process.argv[1] keeps the name the caller typed, so the raw string compare
-// made this file exit 0 without running when invoked through a symlink.
-const invoked = process.argv[1]
-  ? realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))
-  : false;
+// The compare itself lives in ./lib/entry-point.mjs (TOOLING-SYMLINKGUARD-01,
+// 9d953008d): six raw-string copies answered false under a symlinked invocation,
+// so each file exited 0 without running anything.
+const invoked = invokedAsMain(process.argv[1], import.meta.url);
 if (invoked) process.exit(main(process.argv.slice(2)));

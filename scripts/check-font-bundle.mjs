@@ -31,6 +31,7 @@ import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTimeOf, surfaceCommitsSince, stylesheetsNewerThan, ageHours } from './font-freshness.mjs';
+import { invokedAsMain } from './lib/entry-point.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_MISSING = 2;
@@ -734,10 +735,8 @@ export const SELF_TEST_CASES = [
     return { ok: /verdict: STALE/.test(text), detail: 'a dirty tree with 0 commits renders STALE, not "current with HEAD"' };
   }],
 ];
-// realpath on BOTH sides: import.meta.url resolves a symlinked invocation to the real
-// path while process.argv[1] keeps the name the caller typed, so the raw string compare
-// made this file exit 0 without running when invoked through a symlink.
-const invoked = process.argv[1]
-  ? fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url))
-  : false;
+// The compare itself lives in ./lib/entry-point.mjs (TOOLING-SYMLINKGUARD-01,
+// 9d953008d): six raw-string copies answered false under a symlinked invocation,
+// so each file exited 0 without running anything.
+const invoked = invokedAsMain(process.argv[1], import.meta.url);
 if (invoked) process.exit(main());

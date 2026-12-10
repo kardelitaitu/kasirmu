@@ -31,6 +31,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WRANGLER_TOML = path.join(HERE, '..', 'wrangler.toml');
@@ -736,10 +737,10 @@ async function selfTest() {
   console.log(`verify-deploy --self-test: ${CASES.length} case(s) passed`);
 }
 
-// realpath on BOTH sides: import.meta.url resolves a symlinked invocation to the real
-// path while process.argv[1] keeps the name the caller typed, so the raw string compare
-// made this file exit 0 without running when invoked through a symlink.
-if (process.argv[1] && fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+// The compare itself lives in ./lib/entry-point.mjs (TOOLING-SYMLINKGUARD-01,
+// 9d953008d): six raw-string copies answered false under a symlinked invocation,
+// so each file exited 0 without running anything.
+if (invokedAsMain(process.argv[1], import.meta.url)) {
   if (process.argv.includes('--self-test')) {
     await selfTest();
   } else {

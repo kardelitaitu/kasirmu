@@ -23,9 +23,9 @@
  * Never prints file CONTENTS — only line numbers and reasons (these files
  * hold secrets by design).
  */
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { invokedAsMain } from './lib/entry-point.mjs';
 
 const DEFAULT_FILES = ['.env'];
 // Leading whitespace is allowed: compose-go parses dotenv with
@@ -135,7 +135,6 @@ function cli() {
 
 export { validateText, validateFile };
 
-// realpath on both sides: import.meta.url resolves a symlinked invocation to the real
-// path while process.argv[1] keeps the name the caller typed, so the raw compare made
-// this file answer "valid" without reading anything when invoked through a symlink.
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) cli();
+// ./lib/entry-point.mjs (TOOLING-SYMLINKGUARD-01, 9d953008d): this file once
+// answered "valid" without reading anything when invoked through a symlink.
+if (invokedAsMain(process.argv[1], import.meta.url)) cli();

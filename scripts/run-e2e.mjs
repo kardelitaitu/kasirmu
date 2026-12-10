@@ -49,9 +49,10 @@
  */
 
 import { execSync, spawn } from 'child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { generateKeyPairSync } from 'crypto';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { fileURLToPath } from 'url';
+import { invokedAsMain } from './lib/entry-point.mjs';
 import { dirname, resolve } from 'path';
 import http from 'node:http';
 import net from 'node:net';
@@ -1124,8 +1125,6 @@ async function main() {
 // function in a closure to test it, which is how one of them ended up
 // asserting `typeof boolean === 'boolean'` and passing even if the function
 // under test were deleted.
-// realpath on both sides: import.meta.url resolves a symlinked invocation to the real
-// path while process.argv[1] keeps the name the caller typed, so the raw compare made
-// this file exit 0 having started NO test when invoked through a symlink -- the worst
-// direction for a runner: a green E2E that ran nothing.
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();
+// ./lib/entry-point.mjs (TOOLING-SYMLINKGUARD-01, 9d953008d): this file once exited 0
+// having started NO test when invoked through a symlink -- a green E2E that ran nothing.
+if (invokedAsMain(process.argv[1], import.meta.url)) main();
