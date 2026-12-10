@@ -1779,3 +1779,39 @@ test that needs a third spelling must add it to the guide and to
 **Test counts.** Unchanged by the repair, which is the point: 0 assertions weakened, 0 dropped, 0 re-scoped. What changed is that `check.sh` got eleven steps deep instead of ten, and `dev-ci.yml#cargo-clippy` stops being red.
 
 **Remaining risks.** The suite is still not green end to end: with clippy repaired, step 12 (`rustdoc (deny warnings)`) fails on `apps/desktop-tauri/src/lib.rs:9` — an unresolved link to `AppState` caused by another lane's uncommitted extraction of `app_builder`/`app_setup`/`setup_cloud` out of that file (13 insertions, 1840 deletions in the working tree, and the `use crate::state::AppState;` the link resolved through is gone). That lane will hit the same failure when it lands; the entry is left for them rather than pre-emptively patched, because a dirty file is never mine to commit. The findings-register draft for this round is parked at `/tmp/k-r22-findings.md` for the same reason: `docs/records/findings/audit-open-findings.md` carries another lane's uncommitted area-table rewrite, and a pathspec commit would sweep it.
+
+## 2026-12-11 — One digit of drift in a comment, caught by a test nobody ran
+
+**Problem.** `cd ui && npm run test` was red: 1 failed / 13143 passed (828 files, ~94s). The failure is `featureCommentPaths.test.ts:780` —
+`no cross-file line citation points at a blank or past-EOF line` — which listed FIVE offenders:
+`ui/src/api/browser.ts:80` cites `apps/mobile-tauri/src/lib.rs:1204` (past EOF, 179 lines); `ui/src/features/reports/DebtRemindersCard.tsx:356` cites
+`apps/desktop-tauri/src/lib.rs:1832` (past EOF, 148); `ui/src/features/settings/hooks/useBackupStatus.ts:72` cites `:1411-1412` (past EOF);
+`ui/src/features/settings/screens/LocalApiScreen.tsx:7` cites `:1296-1349` (past EOF); and `ui/src/features/sales/widgets/HourlyHeatmapWidget.tsx:45`
+cites `crates/kasirmu-core/src/db/reports_tests.rs:2494`, which reads `}`. The test's rule is the no-false-positive subset at
+`ui/src/__tests__/featureCommentPaths.test.ts:750-753`: a cited line past EOF, or holding only punctuation, cannot be what the comment means.
+
+**Why it survived.** Same family as TOOLING-GATERED-01 in round 22: the UI suite is a gate nobody runs locally, so the refactor that moved
+`hourly_heatmap_shifts_hours_with_store_timezone` from `reports_tests.rs:2494` to `:2824` took the citation with it and nothing noticed.
+
+**Attribution — only ONE of the five was mine at HEAD.** Both the citing file and the cited file are clean at HEAD
+(`git status --porcelain --` empty on both, and line 2494 is `}` at `git show HEAD:` too), so that citation was wrong in the commit itself.
+The other four point at the two `lib.rs` files another lane is extracting (desktop 148 lines on disk vs ~1832 at HEAD; tablet 179; six untracked
+`app_builder`/`app_setup`/`setup_*` files). Those four registrations now live at `apps/desktop-tauri/src/app_builder.rs:78-81` (the `commands::data`
+backup pair), `apps/desktop-tauri/src/app_builder.rs:499` (`get_ap_aging_report_scoped`), `apps/mobile-tauri/src/app_builder.rs:242`
+(`open_product_images`) and `apps/desktop-tauri/src/app_setup.rs:272` (`setup_local_api::configure(app)?;`). Re-anchoring them now would mean
+writing line numbers inside files that are NOT yet committed — and a citation to a path that does not exist in the reader's tree is silently
+SKIPPED by `resolveCitedFile` returning null (`featureCommentPaths.test.ts:729`), so that edit would move the grading instead of the drift.
+Named here so the lane that lands the extraction re-points all four in its own commit.
+
+**Solution.** `ui/src/features/sales/widgets/HourlyHeatmapWidget.tsx:45` now cites `crates/kasirmu-core/src/db/reports_tests.rs:2824`, the line holding
+`fn hourly_heatmap_shifts_hours_with_store_timezone() {`. Scoped re-run of the file: the offender list shrank from five to exactly the four that
+belong to the other lane (1 failed | 4 passed in that file, offenders sorted). Committed as `42259b1b6` `fix(ui): re-anchor the REP-03 heatmap citation
+to the test it names` (1 file, +1/-1).
+
+**Test counts.** `cd ui && npm run test`: 828 files passed / 1 failed, 13143 passed / 3 skipped / 1 todo, 93.94s. Scoped
+`npx vitest run src/__tests__/featureCommentPaths.test.ts`: 1 failed | 4 passed, four offenders. `npm run lint` and `npm run typecheck` both exit 0.
+
+**Remaining risks.** The four `lib.rs` citations stay red until the extraction lands; `cargo test --workspace` was running in the background this
+round to look for further red at HEAD. `scripts/wtree-guard.sh check` now exits 1 when NOTHING is claimed (`bash scripts/wtree-guard.sh check`
+reports `wtree-guard: nothing claimed (run 'own <file...>' first)` and exit 1) — an empty population is not a clean verdict, so the loop is
+`own <file>` → edit → `verify` → `check` immediately before the commit, then `release`.
