@@ -128,6 +128,17 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # which writes it at the repo root by design (its own `REPORT` constant).
     # Nothing here is committed; like `.env`, it is sanctioned tool state.
     "skill-drift-report.md",
+    # Gitignored E2E build stamps, written at the root by `scripts/run-e2e.mjs`
+    # (its `BUILD_STAMPS_PATH`; .gitignore:25) so that a cached `docker build`
+    # can still clear the stale-image guard -- a cache hit's bytes ARE the current
+    # sources. The stamp is advisory: losing it re-arms the stale verdict, it never
+    # produces a false-fresh one, which is why a read-only checkout still runs E2E.
+    # The class this gate exists for is scratch that regenerates at the root; this
+    # file regenerates at the root BY DESIGN, so it is NAMED like the sanctioned
+    # tool state above rather than left to redden a local `check.sh` after every
+    # E2E run. Allowlisted 2026-12-10, when step 01 was red on this file alone:
+    # the writer arrived in `949bbc73b` with the .gitignore line and no entry here.
+    ".e2e-image-stamps.json",
     # The codebase-memory MCP indexes the workspace with its path sanitised into the
     # filename, so this checkout's two indexes land here. Gitignored derived tool state,
     # the same class as skill-drift-report.md above, and settled 2026-09-28 by naming them
@@ -245,6 +256,13 @@ def self_test() -> int:
     allowed = tree(lambda t: (t / ".env").write_text("K=V"))
     if check(allowed):
         failures.append(".env, a sanctioned gitignored file, was flagged")
+
+    # The E2E build-stamp file is the same class as .env above, and it crossed the
+    # gate on 2026-12-10 when its writer landed without this entry. Pinned so that
+    # removing the allowlist name reddens the self-test, not just a local check.sh.
+    stamps = tree(lambda t: (t / ".e2e-image-stamps.json").write_text('{"img": 1}'))
+    if check(stamps):
+        failures.append("the E2E build-stamp file, sanctioned gitignored tool state, was flagged")
 
     empty = tree(lambda t: (t / "ghost").mkdir())
     if not any("empty directory: ghost" in f for f in check(empty)):
