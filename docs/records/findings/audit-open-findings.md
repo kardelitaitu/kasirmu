@@ -3268,6 +3268,43 @@ cargo test -p kasirmu-cli --lib -- commands::rekey
 13 passed, 0 failed. Full suite `cargo test -p kasirmu-cli --lib` 170 passed. `rustfmt --check --edition 2024` clean on both files.
 
 **Follow-up:** (1) an install that already ran a pre-fix `oz rekey` has its cloud-export credentials and payment-gateway configs sealed under a DELETED key — they fail to decrypt (`CoreError::Internal("failed to decrypt payment gateway config for …")`, and `unseal_cloud_export_credentials` errors) and there is no repair command; the values must be re-entered. (2) `crates/kasirmu-crypto/src/lib_tests.rs:702` still asserts `seen.len() == 8` and should be raised to the ten families the enum now has. (3) The two machine-bound families named in `OUT_OF_SCOPE_NOTE` are still out of scope by design.
+## TOP-PIN-01 — The topology step-up PIN is checked for non-blankness, so any bearer token can publish a signed revision (`OPEN`, filed 2026-12-10 round 26)
+
+**Was:** `POST /api/v1/topology/publish` accepts `step_up_pin` in the body or `X-Step-Up-PIN` in the header, and the entire validation is a blankness test — `crates/kasirmu-api/src/routes/topology.rs:636-652`:
+
+```rust
+let step_up_pin = body
+    .step_up_pin
+    .as_deref()
+    .or_else(|| headers.get("X-Step-Up-PIN").and_then(|v| v.to_str().ok()));
+if let Some(pin) = step_up_pin
+    && pin.trim().is_empty()
+{
+    return (StatusCode::UNAUTHORIZED, /* invalid_step_up_pin */).into_response();
+}
+```
+
+Nothing compares the PIN to a stored credential. `step_up_pin: "x"` publishes. `grep -rn 'verify_pin' crates/kasirmu-api/src` finds no call site (the only hit is a comment at `crates/kasirmu-api/src/routes/users.rs:37`); the real primitive is `kasirmu_core::auth::verify_pin` (`crates/kasirmu-core/src/auth.rs:6`, re-exported from `platform_core::auth`) and it is used only by the terminal-side session code (`crates/kasirmu-bridge/src/auth.rs:474`, `:1075`, `crates/kasirmu-bridge/src/auth/session.rs:441`).
+
+This contradicts the contract it claims to implement:
+
+- ADR-66 D5 (`docs/decisions/2026-10-22-adr66-centralized-topology-authoring-authority-model.md:72`) — "Publishing a topology revision from the web dashboard requires **PIN step-up authentication** by an authorized tenant manager or administrator"; `:100` repeats it for the Phase-4 UI.
+- `docs/plans/_done/done-plan-topology-web-authoring.md:433` — D5 was chosen over "no step-up" precisely because "topology decides stock routing and receipt/KDS routing; it is money-adjacent".
+- `docs/guides/developer/EXTENDING.md:183` documents the shipped behaviour honestly ("Optional step-up auth …; a blank PIN is 401"), so the doc and the code agree with each other and both disagree with the ADR.
+
+Exposure: any token that already holds topology write scope can publish an arbitrary branch revision. The revision is HMAC-signed by the server (`sign_topology_revision_payload`, `topology.rs:757`), so every downstream terminal will accept it as authentic — the signature attests to the SERVER's authorship, not the operator's.
+
+**Why it is filed rather than fixed:** a PIN cannot be verified today because the cloud API has no operator identity to verify it against. `ApiTokenClaims.sub` (`crates/kasirmu-api/src/auth.rs`) is documented as "a human-readable label for this token", not a `users.id`, and `topology_publish_handler` uses it directly as the audit `actor` (`topology.rs:563 let actor = claims.sub.clone();`). There is also no production caller: `step_up_pin` appears only in the request type (`ui/src/api/client/topology.ts:35`) and in `ui/src/__tests__/api-client.test.ts`, which sends a literal `'123456'`. The repair is a design decision — either (a) carry a real user id on the dashboard session and verify against `users.pin_hash` (the column exists in PG, `crates/kasirmu-core/migrations/20260813_init.pg.sql:2177` `pin_hash TEXT NOT NULL`), or (b) drop D5 from the ADR and the EXTENDING row. Both need an owner ruling, so this entry records the gap and leaves the code alone.
+
+**Re-derive, verbatim:**
+
+```bash
+sed -n '636,652p' crates/kasirmu-api/src/routes/topology.rs
+grep -rn 'verify_pin' crates/kasirmu-api/src
+grep -rn 'step_up_pin' ui/src --include=*.ts --include=*.tsx
+```
+
+**Adjacent, also unfixed:** the publish transaction's audit row is written with `let _ = tx.execute(...)` (`topology.rs:823`), so ADR-66 D5 Addition 1's "immutable audit record carrying the actor" is best-effort, and the statement binds only the eight legacy `audit_log` columns — never `previous_hash`/`hash` — so the row sits outside the chain `Store::verify_audit_chain` walks (contrast `crates/kasirmu-core/src/db/audit.rs:559`, which writes all ten).
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
