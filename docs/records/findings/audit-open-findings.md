@@ -3407,6 +3407,50 @@ Both files (`apps/desktop-tauri/src/setup_lan.rs`,
 `apps/mobile-tauri/src/setup_lan.rs`) were untracked in another lane's `app_setup` split
 when this landed, so the change belongs to that lane's commit.
 
+## TURNOVER-01 — The analytics inventory card divided store-wide sales by one shelf, and that shelf did not exist
+
+(`CLOSED 2026-12-10`, landed in `5d8c2feee`, added 2026-12-10 round 28)
+
+**Was:** `ui/src/features/analytics/analytics-data.ts` called
+`getInventoryTurnover(q.from, q.to, q.sessionToken, 'default')`.
+`Store::inventory_turnover` (`crates/kasirmu-core/src/db/reports/product_sales.rs`)
+computes `units_sold` over EVERY completed sale line in the store but
+`stock_on_hand` from `SELECT SUM(qty) FROM stock_summary WHERE location_id = ?3`.
+`"default"` is a location-PROFILE id in the `locations` table, while
+`stock_summary.location_id` references `inventory_locations`, whose seeded row
+is `01926b3a-0000-7000-8000-000000000001`. The subquery therefore matched no
+row, `stock_on_hand` was always 0, and `ui/src/features/analytics/cards/InventoryCard.tsx`
+— which guards on `stock_on_hand > 0` — rendered the turnover KPI and the
+days-of-stock KPI as `—` on every deployment, single-location ones included.
+
+**Fix:** The card now passes an empty location, and
+`Store::inventory_turnover` treats an empty id as "every location"
+(`WHERE ?3 = '' OR location_id = ?3`); a real `inventory_locations` id still
+narrows both halves. The doc comments on the core method, the bridge command,
+both shell commands, and `ui/src/api/reports.ts` now name the id space and the
+empty-means-all convention.
+
+**Proven by** `inventory_turnover_sums_every_location_when_none_is_named` in
+`crates/kasirmu-core/src/db/reports_tests.rs` (two locations, 10 + 12 on hand;
+empty id must report 22, a named location must still report 10) and
+`loadInventory asks for store-wide stock, not a location-profile id` in
+`ui/src/__tests__/analytics-data.test.ts` (asserts the fourth argument is `''`).
+RED before the fix: the core test failed with `left: 0` / `right: 22` at
+`reports_tests.rs:2017`, and the UI test failed with the call carrying
+`"default"` where `""` was required.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- inventory_turnover
+cd ui && npx vitest run src/__tests__/analytics-data.test.ts
+```
+
+**Follow-up:** nothing pins the empty-means-all convention outside this test —
+a future caller passing `""` meaning "unknown" would silently receive
+store-wide numbers. `InventoryCard` still renders `—` rather than 0 when a
+store genuinely holds no stock.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under

@@ -1009,3 +1009,42 @@ one engine carrying the isolation and its twin not. That also bounds what is lef
 arms of all three doors now agree, so the remaining same-shape doors are the offline-only ones named
 above, not a second HTTP lane. Concurrent lanes: a KDS recall landmark and a bridge diagnostics commit landed on this
 branch while this round ran, so the pins were re-run against both.
+
+## 2026-12-10 — The analytics inventory card divided store-wide sales by one shelf
+
+**Problem:** `ui/src/features/analytics/analytics-data.ts` loaded the Inventory
+card with `getInventoryTurnover(q.from, q.to, q.sessionToken, 'default')`. The
+numerator of that row is store-wide — `inventory_turnover` counts every
+completed sale line in the store — but the denominator is a `stock_summary`
+lookup keyed on `location_id`. The id `"default"` is a location-PROFILE id from
+the `locations` table; `stock_summary.location_id` references
+`inventory_locations`, where the seeded row is the canonical UUID
+`01926b3a-0000-7000-8000-000000000001`. So the stock subquery matched no row,
+`stock_on_hand` came back 0, and `InventoryCard` — which guards on
+`stock_on_hand > 0` before dividing — rendered turnover `—` and days-of-stock
+`—` on every deployment, single-location ones included.
+
+**Solution:** Two halves, because either one alone leaves the card dead. The
+UI now passes an empty id and the core treats an empty id as "every location"
+(`WHERE ?3 = '' OR location_id = ?3`), which is the reading the card actually
+wants: store-wide sales over store-wide stock. Naming a real
+`inventory_locations` id still narrows both halves to that location. The
+bridge, both shell command docs, and the UI API doc now say which id space
+`locationId` belongs to, so the next caller cannot repeat the mix-up.
+
+**Commits:** 5d8c2feee — `fix(reports): count every location in the store-wide turnover card`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::reports::` 105 passed,
+0 failed; full `cargo test -p kasirmu-core --lib` 3752 passed, 0 failed, 0
+ignored; `npx vitest run src/__tests__/analytics-data.test.ts` 77 passed;
+`npx vitest run api-reports-contract analytics-data` 104 passed; `npm run
+typecheck` clean; `cargo check -p kasirmu-bridge -p kasirmu-app -p
+kasirmu-mobile` clean; rustfmt `--edition 2024` clean.
+
+**Remaining risks / follow-ups:** the empty-id-means-all convention is now a
+contract of `Store::inventory_turnover` that nothing but this test pins — a
+second caller that passes `""` meaning "unknown" would silently get store-wide
+numbers. `InventoryCard` still hides the KPI rather than showing 0 when a
+store genuinely holds no stock, which is honest but indistinguishable from the
+bug this fixes. Other report commands in the same file take no location at all,
+so no sibling has the same defect.
