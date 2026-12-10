@@ -1284,6 +1284,28 @@ step "release version self-test" "node scripts/check-release-version.mjs --self-
 step "updater compat self-test" "node scripts/check-updater-compat.mjs --self-test" node scripts/check-updater-compat.mjs --self-test
 step "updater signature self-test" "node scripts/verify-updater-signature.mjs --self-test" node scripts/verify-updater-signature.mjs --self-test
 
+# ── Entry-point guard ────────────────────────────────────────────────────────
+# 7c485f41c folded six hand-maintained copies of the "run only when invoked
+# directly" compare into scripts/lib/entry-point.mjs, which realpaths BOTH sides.
+# The compare is security-relevant: a RAW-STRING spelling answers false for a
+# symlinked invocation, so the script exits 0 having run NOTHING
+# (TOOLING-SYMLINKGUARD-01). Nothing stopped a seventh copy from being written
+# from memory, and memory still holds the raw version that answered CLEAN without
+# running -- so this gate reads every .mjs file and fails on one. It masks
+# comments, strings and template text first (prose about the idiom, and its own
+# fixtures, must not trip it), then fails when a line's equality operator joins an
+# argv-derived operand to a module-derived one, in either order, directly or
+# through a const assignment. The bare step is the gate; the self-test step is
+# its liveness proof -- 17 cases including BOTH historical spellings, the
+# const-split spelling, the pragma, and the `arg === '--check'` shape that must
+# NOT fire beside an unrelated fileURLToPath(import.meta.url).
+# Status is ADVISORY for the C25 reason data-testid-compliance is: no workflow
+# runs it, so a required label would claim an enforcement nothing performs.
+# Wiring it into dev-ci.yml is a separate decision, not this step's to make.
+# Gate: scripts/gates.json -> "entry-point-guard".
+step "entry-point guard" "node scripts/check-entry-point-guard.mjs" node scripts/check-entry-point-guard.mjs
+step "entry-point guard self-test" "node scripts/check-entry-point-guard.mjs --self-test" node scripts/check-entry-point-guard.mjs --self-test
+
 # verify-quota-coverage.sh declares a --self-test that no runner invoked. Found by
 # extending verify-selftests-wired.py to .sh -- the same extension-shaped hole .mjs was
 # two rounds earlier. NOTE WHAT THIS IS NOT: verify-quota-coverage.sh itself is one of

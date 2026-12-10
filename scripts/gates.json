@@ -2381,6 +2381,18 @@
         ]
       },
       "_note": "Added 2026-11-08: the step grades the nextest JUnit report for bought-back flakes (verify-pg-tests-ran.py --nextest-junit) and had no row -- invisible to verify-gate-completeness.py because STEP_RE anchored at column 0 while the step sits inside the nextest branch, and prefix-hidden in verify-ci-docs-drift.py behind the 'test workspace' needle: the exact omission shape these checks exist to close. Local-runner-only by design: the cargo-test fallback emits no JUnit report, so the step cannot run there; the checker's own proof is the pg-receipt-selftest row."
+    },
+    {
+      "id": "entry-point-guard",
+      "label": "Entry-point guard",
+      "status": "advisory",
+      "runners": {
+        "check.sh": [
+          "entry-point guard",
+          "entry-point guard self-test"
+        ]
+      },
+      "_note": "No .mjs file may compare its own module URL with its invocation path as raw strings. The sanctioned spelling is invokedAsMain(process.argv[1], import.meta.url) from scripts/lib/entry-point.mjs, which realpaths BOTH sides. 9d953008d fixed six raw copies that answered false under a symlinked invocation and so exited 0 having run NOTHING (TOOLING-SYMLINKGUARD-01); 7c485f41c folded them into one shared module; this gate keeps a SEVENTH copy from being written from memory, because memory still holds the raw-string version that answered CLEAN without running. The checker masks comments, strings and template-literal text first -- so prose about the idiom and its own fixtures cannot trip it -- then fails when a line's equality operator joins an argv-derived operand to a module-derived one, in either order, directly or through a const assignment. Both historical spellings, the const-split spelling, a compare inside a template hole, a regex literal holding // and the pragma are pinned by the 17-case ladder; the flag-parsing shape (arg === '--check' beside an unrelated fileURLToPath(import.meta.url)) is pinned NOT to fire. Known limitation, recorded in the file header: a compare routed through a helper call is invisible to a line-local census, which is why the answer to a finding is the shared module rather than a smarter regex. ADVISORY for the C25 reason data-testid-compliance is: no workflow runs it, so a required label would claim an enforcement nothing performs. Wiring it into dev-ci.yml is a separate decision, not this row's to make."
     }
   ],
   "classified_check_sh_steps": {
