@@ -669,3 +669,39 @@ the scan while its name argues otherwise — a name, not a verdict.
 **Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- image_gc::` → 6 passed; `cargo test -p kasirmu-core --lib -- db::image_refs::` → 20 passed; full `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 421 passed, 0 failed, 40 ignored. RED measured before the fix at `image_gc_tests.rs:129` ("the file tenant B still references must survive tenant A's sweep") by replacing the guard read with a constant `false`; restored afterwards. `rustfmt --check --edition 2024` clean on all five files.
 
 **Remaining risks / follow-ups:** (1) the guard is one indexed `COUNT(*)` per swept hash, so a tenant with thousands of expiring hashes turns the sweep into thousands of queries inside one `spawn_blocking` closure — batch it into a single `hash IN (...)` read if the sweep ever gets slow. (2) A hash one tenant keeps forever is never reclaimed even after every other tenant is done with it: that is the intended cost of content addressing, not a defect. (3) Same commit repaired a stale allowlist: `metrics_tests.rs::all_declared_names_are_known_families` was missing `oz_image_bytes_used`, `oz_image_gc_deleted_total` and `sync_anchor_check_skipped_total`, and only failed once a test finally exercised `run_image_gc_cycle` — the list now carries the `grep` that re-derives it. (4) Also in this round's records: a duplicated `## How to close these` heading that this session's CB-01 commit (`144f7a417`) had introduced is removed.
+
+## 2026-12-10 — The plugin discount that labelled every receipt with the word "cart"
+
+**Problem:** `oz.apply_discount(target, percent)` pushes a `PendingDiscount` onto the plugin manager's queue, and
+the checkout drained it at `crates/kasirmu-bridge/src/pos/checkout.rs:762` — but carried `pd.target` straight into
+`cart.set_discount(pct, Some(pd.target))` as the discount **label**. That label is the sale's user-visible discount
+description: `Sale::from_cart` copies `cart.discount_label()` into `discount_label`
+(`foundation/src/sales.rs:227`) and the receipt and the POS screen print it. So a plugin that called
+`oz.apply_discount("cart", 20)` — the exact line the plugin guide's own example uses
+(`docs/guides/developer/plugin-guide.md:213`) — labelled every discounted receipt with the literal machine token
+`"cart"`, and a `"line:<SKU>"` target printed the internal target spelling instead. Found while harvesting sweep
+area 10 (the supporting crates) by tracing the ONE production consumer of `drain_pending_discounts`: everything
+else that references it is a test.
+
+**Why it survived:** the queued-discount door and the legacy hook door compute the same thing by different routes.
+The legacy hook takes `discount.label` and defaults to `"Lua Rule"` (`checkout.rs:746`); the queued door had no
+label to take, so the target stood in for one — and the C13 permission-gate tests that pin this path assert only
+`discount_percent` and the payable total, never the label, so the mislabel was invisible to the suite that was
+supposed to be guarding it.
+
+**Solution:** the drained discount takes the same human default the legacy path uses, so both plugin doors describe
+a plugin discount identically. The percent, the C13 `SALES_DISCOUNT` gate and the payable total are unchanged — only
+the description moved. RED verbatim: `assertion left == right failed … got Some("cart")`.
+
+**Test counts:** RED `cargo test -p kasirmu-bridge --lib
+a_queued_plugin_discount_labels_the_sale_with_a_description_not_the_target_token` → 1 failed / 0 passed with
+`left: Some("cart")`, `right: Some("Lua Rule")`. GREEN `cargo test -p kasirmu-bridge --lib plugin_discount` → 3
+passed / 0 failed (the two existing C13 gate tests plus the new one); `rustfmt --edition 2024 --check` on both paths
+→ 0 diffs; `cargo clippy -p kasirmu-bridge --all-targets` → exit 0.
+
+**Remaining risks / follow-ups:** the queue's `target` is otherwise ignored — the checkout applies whatever it
+drains as a CART-level percentage, so `oz.apply_discount("line:<SKU>", 20)` discounts the whole basket and not
+the line, even though the guide advertises that spelling at `plugin-guide.md:177`. Either per-line discounts get
+implemented or the guide must stop advertising a contract the runtime does not keep; recorded OPEN as an
+owner-design decision rather than changed mid-hunt, the same treatment UPDR-01 gets.
+
