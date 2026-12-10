@@ -260,7 +260,7 @@ impl CircuitBreaker {
     /// and must not re-open a closed breaker. It does, however, SETTLE a `HalfOpen`
     /// probe it was the outcome of.
     ///
-    /// **PAY-13.** The early return used to skip the probe settlement as well, and
+    /// **CB-01.** The early return used to skip the probe settlement as well, and
     /// that wedged the breaker permanently. The sequence: the breaker is `Open`,
     /// the cooldown elapses, one caller takes the probe (`probe_in_flight = true`),
     /// and its payment comes back DECLINED — the single most common non-transient

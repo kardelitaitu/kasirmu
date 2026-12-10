@@ -344,7 +344,7 @@ async fn half_open_admits_exactly_one_probe() {
     );
 }
 
-/// A NON-transient probe outcome must not wedge the breaker (PAY-13).
+/// A NON-transient probe outcome must not wedge the breaker (CB-01).
 ///
 /// `record_failure(false)` returns early on purpose — a declined card is not
 /// gateway ill-health and must not move the breaker — but the early return also
@@ -394,7 +394,7 @@ async fn a_non_transient_probe_outcome_does_not_wedge_the_breaker() {
     );
 }
 
-/// PAY-13 end to end: a declined trial payment must not stop the next sale.
+/// CB-01 end to end: a declined trial payment must not stop the next sale.
 ///
 /// The breaker-level test above pins the rule; this one pins that the rule
 /// reaches the path a cashier actually takes. The sequence is the one that
