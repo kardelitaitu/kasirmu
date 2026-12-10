@@ -1861,6 +1861,62 @@ fn archive_movements_zero_sum_creates_rollup_with_zero() {
     assert_eq!(from_ledger, 0);
 }
 
+/// Archiving must not change WHERE stock physically is.
+///
+/// The prune task consolidates movements older than 90 days into one rollup
+/// row per item group. Pinning that rollup to the canonical default location
+/// preserves the product TOTAL but destroys its per-location attribution — and
+/// `rebuild_stock_summary` (run after every pull page that carries a stock
+/// movement) re-derives `stock_summary` from this ledger. The next rebuild
+/// therefore moves every archived unit to the canonical location: the branch
+/// that really holds the stock reads 0, and the main store reads stock it does
+/// not have.
+#[test]
+fn archive_movements_keeps_per_location_attribution_across_a_rebuild() {
+    let conn = fresh();
+    seed_everything(&conn);
+    let s = store(&conn);
+    let branch = s.create_inventory_location("Branch", "store", "").unwrap();
+
+    // Old movements: +10 at the canonical location, +20 at the branch. The
+    // aggregate is kept in step with the ledger so the heal predicate cannot
+    // fire and mask the attribution loss.
+    conn.execute(
+        "INSERT INTO stock_movements (id, item_id, location_id, delta, reason, store_id, created_at) VALUES
+            ('sm-old-main', 'prod-3', ?1, 10, 'restock', '', '2020-01-01T00:00:00.000Z'),
+            ('sm-old-branch', 'prod-3', ?2, 20, 'restock', '', '2020-01-01T00:00:00.000Z')",
+        rusqlite::params![CANONICAL_DEFAULT_LOCATION_UUID, branch],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO inventory (product_id, location_id, qty) VALUES ('prod-3', ?1, 30)",
+        rusqlite::params![CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+
+    s.archive_stock_movements(30, 50).unwrap();
+    s.rebuild_stock_summary().unwrap();
+
+    let qty_at = |loc: &str| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(qty), 0) FROM stock_summary WHERE item_id = 'prod-3' AND location_id = ?1",
+            rusqlite::params![loc],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        qty_at(CANONICAL_DEFAULT_LOCATION_UUID),
+        10,
+        "the canonical location keeps its own 10, not the archived total"
+    );
+    assert_eq!(
+        qty_at(&branch),
+        20,
+        "the branch that holds 20 must still hold 20 after the rebuild"
+    );
+}
+
 #[test]
 fn stock_summary_tracks_latest_quantity() {
     let conn = fresh();
