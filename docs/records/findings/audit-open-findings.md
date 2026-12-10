@@ -2791,6 +2791,30 @@ cargo test -p kasirmu-core --lib -- db::audit::tests::audit_chain_verification
 ```
 
 **Follow-up:** (1) installs whose log was already swept before this fix still have a head that verifies invalid until their next sweep writes an anchor — self-healing, but delayed by up to one sweep cadence (hourly). (2) The anchor is a `settings` row and is not itself covered by the hash chain; an attacker who can write `settings` can choose the continuity seed (the tamper detector was already only as strong as table write access, which the UPDATE trigger blocks for `audit_log` but not for `settings`). (3) The `hash = ''` grandfathered rows remain outside the chain by design; nothing backfills them.
+
+## SYNC-14 — a pushed row could be stored behind the pull anchor that already passed it (`CLOSED 2026-12-10`, landed in `06a56629f`, added 2026-12-10 round 18)
+
+**Was:** the cloud stored the terminal-supplied `created_at` verbatim (`apps/cloud-server/src/sync_store/sqlite.rs:69`, the PG twin at `apps/cloud-server/src/sync_store/pg.rs:85-100`) and the pull cursor resumes strictly after the anchor a peer persisted: `WHERE tenant_id = ?1 AND created_at >= ?2 AND (created_at > ?3 OR (created_at = ?3 AND id > ?4)) ORDER BY created_at ASC, id ASC LIMIT ?6` (`apps/cloud-server/src/sync_store/sqlite.rs:164-185`; the client persists `new_since = max(page.created_at)` in `platform/sync/src/daemon_tick.rs:1053-1058`). Any row stored with an older stamp than the peer had already pulled was therefore stored, answered `Accepted`, and then never delivered to that peer — with no error on either side, until the 90-day prune deleted it.
+
+The daemon produces that order by itself. `compare_for_push` (`crates/kasirmu-core/src/offline.rs:239-241`) sorts a push page by `(priority, created_at, id)`, so a Critical row created at 12:00 leaves before a Normal row created at 10:00, and `DEFAULT_MAX_OUTBOX_BATCH_ITEMS = 100` (`platform/sync/src/daemon.rs:308`) splits one backlog across several cycles; the peer pulls between cycles and persists the 12:00 anchor. The same hole opens for a retried page after a newer successful batch and for any terminal whose clock is behind the tenant high-water mark. The retention sweep shared the root cause: `prune.rs` ages rows by the same client stamp, so a terminal 90 days slow had fresh pushes deleted within the hour of being accepted.
+
+**Fix:** `SyncStore::push_batch` restamps before dispatch (`restamp_for_delivery`, with a new `SyncStore::newest_created_at`), so both backends and both the multi-row fast path and the per-item fallback share one rule: a stored `created_at` is strictly greater than the tenant high-water mark and than the previous item of the same page. A client stamp already ahead is kept verbatim, so the ordinary path stores exactly what the terminal sent. A stamp more than `MAX_CLOCK_SKEW_SECS` (300 s) ahead is clamped to the receipt time, because a future-dated row is never pruned and would pin every later stamp above it. Rewrites use the millisecond RFC 3339 shape SQLite writes, with an extra-seconds guard: the pull compares text, and a second-precision `…:00Z` sorts ABOVE `…:00.001Z` (`Z` is 0x5A, `.` is 0x2E). A failed high-water read fails the push, so the handler answers 500 and the terminal retries instead of believing the batch landed. Appliers read `payload.created_at`, never the envelope (`platform/sync/src/queue/appliers.rs:635,655,698,775,852`), so restamping cannot move an event in business time; retention now ages by receipt time, the only clock the cloud can defend.
+
+**Proven by** (`apps/cloud-server/src/sync_store_tests.rs`):
+- `sqlite_pull_returns_an_item_pushed_behind_a_peers_persisted_anchor` — RED before the fix: `left: [] right: ["anchor-second"]` at `:2141`; GREEN after.
+- `sqlite_pull_delivers_a_whole_backdated_page_in_push_order` — RED before the fix: `left: [] right: ["page-later", "page-earlier"]` at `:2197`; GREEN after, and it also pins that the rewritten stamps are distinct and increasing.
+- `sqlite_push_clamps_a_future_dated_client_stamp_to_the_receipt_time` — pins the 300 s ceiling (a `2099-01-01` stamp is stored within the skew of now).
+- `stamp_after_beats_a_second_precision_floor_as_text` — pins the mixed-precision guard without a database.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-cloud --bin kasirmu-cloud -- sync_store::
+cargo test -p kasirmu-cloud --bin kasirmu-cloud
+```
+
+**Follow-up (recorded, not fixed):** (1) the fix is forward-only — a row already stored behind a live anchor stays invisible to that peer, and the repair is a rewind (the `anchor_expired` path or a re-pull from `None`) or the remote-failure list, neither implemented here. (2) Rows already stored with a far-future stamp still pin that tenant's ceiling; the clamp only protects future pushes. (3) The Postgres half has no behavioural test in this environment (the 40 ignored tests need `OZ_TEST_PG_URL`); the restamp is backend-agnostic and only SQLite is exercised. (4) Every push page now pays one extra `MAX(created_at)` read, and a failed read fails the push. (5) The client still persists a syntactic max rather than a server-issued sequence, so a future cursor change must move both sides together. (6) `MAX()` rides the existing `idx_offline_queue_tenant_created` index.
+
 ## How to close these
 
 Each finding's original remediation guidance lives in git history under
