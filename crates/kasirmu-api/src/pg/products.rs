@@ -490,6 +490,12 @@ pub async fn list_products(
 /// mid-walk) simply starts from the beginning; that is unreachable through a
 /// token this function issued, and failing closed there would break a walk
 /// for no benefit.
+///
+/// That restart is ENFORCED by the SQL, not merely intended: a keyset
+/// comparison against a sub-select that yields no row is NULL, never TRUE, so
+/// a bare `(name, sku) > (...)` returned an empty page for a vanished cursor
+/// and a client read a truncated catalogue as a complete one (PAGES-01). The
+/// `COALESCE(..., TRUE)` is what makes the sentence above true.
 pub async fn list_products_page(
     pool: &Pool,
     tenant_id: &str,
@@ -522,8 +528,8 @@ pub async fn list_products_page(
                 .prepare(&format!(
                     "{PRODUCT_SELECT} \
                      WHERE p.tenant_id = $1 \
-                       AND (p.name, p.sku) > (SELECT p2.name, p2.sku FROM products p2 \
-                                               WHERE p2.tenant_id = $1 AND p2.sku = $2) \
+                       AND COALESCE((p.name, p.sku) > (SELECT p2.name, p2.sku FROM products p2 \
+                                               WHERE p2.tenant_id = $1 AND p2.sku = $2), TRUE) \
                      ORDER BY p.name, p.sku \
                      LIMIT $3"
                 ))
