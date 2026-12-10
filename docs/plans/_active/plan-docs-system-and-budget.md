@@ -23,7 +23,7 @@ on measured grounds (machine-read citations / D2). Measurements re-derived 2026-
 |---|---|
 | **Goal** | Make "can I act on this?" answerable from the path — **and keep it answered**. The last plan (`docs/plans/_active/todo-docs-restructure.md`, done 2026-10-02) fixed the *layout*; this one fixes the *weight and the regrowth*. |
 | **Not the goal** | A prettier tree. Topic reorganisation was rejected there and stays rejected (§10 of that plan). |
-| **Measured now** | *(re-derived 2026-12-08; the round-1 baseline of 2026-12-07 was 799/164k · 110/51k · 35 md/34k with 27 token files · 10+ oversized, worst 12,920 — the root line is this campaign's work, the docs/ growth is the lanes' plus this campaign's split parts)* docs/ **852 files / 203.9k lines** · .agents/ **122 files / 50.6k lines** · root **9 md files / 4,775 lines, of which 1 token file** · **2 oversized files**, both blocked on measured grounds |
+| **Measured now** | *(re-derived 2026-12-08; the round-1 baseline of 2026-12-07 was 799/164k · 110/51k · 35 md/34k with 27 token files · 10+ oversized, worst 12,920 — the root line is this campaign's work, the docs/ growth is the lanes' plus this campaign's split parts)* docs/ **852 files / 203.9k lines** · .agents/ **122 files / 50.6k lines** · root **9 md files / 4,775 lines, of which 1 token file** · **2 oversized files**, both blocked on measured grounds (**superseded 2026-12-10**: the raw find now sees 4, all allowlisted — see the 2026-12-10 entry in §8) |
 | **Batches** | 6 phases (P0–P5), each independently committable and revertible |
 | **Blast radius** | Enumerable below — every move is a 100% rename; no claim bytes change |
 
@@ -269,7 +269,8 @@ python3 scripts/check-docs-budget.py --baseline P1   # B1/B3 green, or every red
 python3 scripts/check-dead-refs.py --self-test && python3 scripts/check-dead-refs.py
 python3 scripts/check-adr-status.py
 node scripts/generate-records-index.mjs --check
-find docs .agents -maxdepth 3 -name '*.md' -exec wc -l {} + | sort -rn | awk '$1 > 2000 && $2 != "total"' | wc -l   # 3 non-allowlisted + 0 un-allowlisted (the 4th the raw find sees is the allowlisted findings register)
+find docs .agents -maxdepth 3 -name '*.md' -exec wc -l {} + | sort -rn | awk '$1 > 2000 && $2 != "total"' | wc -l   # 0 non-allowlisted + 0 un-allowlisted (re-derived 2026-12-10: the raw find sees 4 oversized and all 4
+#   are allowlisted -- the findings register, agent-gates.md, manager-2-journal.md, JOURNAL-part-8.md)
 ls *.md                                                     # expect the four entry points only (after P2)
 bash scripts/check.sh
 git diff --cached --name-only                              # expect empty
@@ -1494,3 +1495,12 @@ website's Node-24 call, and the handoffs.
 **2026-12-08 (goal round 143 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
 
 **2026-12-08 (goal round 144 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
+
+
+**2026-12-10 — the journal's part 8 crossed the cap; the allowlist gains a fourth entry.**
+
+- **What happened.** `docs/records/journal/JOURNAL-part-8.md` grew 1936 -> 2008 -> 2066 lines across 05:09 / 07:54 / 08:53 and passed the 2,000-line cap — before part 9 existed. `JOURNAL-part-9.md` was opened at 09:26 the same day, by which time the cap was already crossed, so nothing was misfiled; part 9 has taken every append since, and the standing procedure's step that pointed lanes at "part 8, the current and last part" was corrected to name part 9 (`e5d34d5ce`, 11:00).
+- **Disposition: DEFER, under §6.1's active-writer rule** (`cd4e7e988`). Part 8's over-cap tail is only correctly destined for the live part 9, so the split is not refused on effort — it is refused because moving lines 1375–2066 into part 9 would push it from ~500 toward ~1,194 and bring the 2,000-line cap closer to the surface that keeps growing: a shuffle of the overage onto the busier file, not a retirement of it. And a two-file move cannot be made safe against a writer that read before it wrote: part 9 appended at 09:26 / 09:57 / 09:58 / 10:31, and the procedure that sent lanes to the wrong part was only fixed at 11:00.
+- **The measured shape when it is split**: every live citation into part 8 sits at or below line 1342, so cutting from the first heading after it (the 2026-10-12 entry at line 1375) leaves part 8 at ~1,374 and part 9 at ~1,194 with no citation repointed. The overage itself is NOT repaired; this entry is the deferral §6.1 requires.
+- **State re-derived 2026-12-10**: `check-docs-budget.py` exits 0 with four allowlisted oversize files — the findings register (3765), `agent-gates.md` (3550), `manager-2-journal.md` (2752), `JOURNAL-part-8.md` (2066) — and the §7 acceptance comment's expected count is corrected in place (0 non-allowlisted + 0 un-allowlisted, not 3 + 0). The deferrals of `agent-gates.md` and `manager-2-journal.md` are unchanged; the "budget the same 2 blocked" phrasing of the 2026-12-08 standing-watch entries is superseded by this entry.
+- **Index refreshed** (`fbd681f1a`): `docs/records/journal/JOURNAL.md`'s parts table now reads 2066 / 162 KB for part 8 and 502 / 71 KB for part 9 (it said 1521 / 121 KB and 17 / 3.4 KB).
