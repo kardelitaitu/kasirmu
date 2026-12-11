@@ -19,7 +19,9 @@ variable is expanded to one row per matrix combination the way a matrix job fans
 step that reads an earlier step answer through its step id gets that answer, because the
 probe runs jobs in workflow order and records what a step wrote to its output file. An
 expression this probe does not know how to answer is not guessed: the step is marked
-SKIPPED-CONTEXT, because an invented value would answer a question nobody asked. Two runner-only env values are the
+SKIPPED-CONTEXT, because an invented value would answer a question nobody asked. When the
+census is over, the root artifacts it created are removed again (cleanup_artifacts), so a
+locally written drift.log or a coverage report cannot redden the root-policy step. Two runner-only env values are the
 exception, each named with its reason: SCCACHE_GHA_ENABLED is forced off, because the
 Actions cache backend does not exist outside the runner, and GITHUB_STEP_SUMMARY
 points at a temporary file, because a step appends to it. A sccache server left
@@ -52,6 +54,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 try:
@@ -389,6 +392,54 @@ def execute(row: dict, timeout: int) -> dict:
                 pass
 
 
+def snapshot_root() -> dict:
+    """Map every root name to (is_dir, mtime) before a census runs."""
+    snapshot = {}
+    try:
+        for entry in os.scandir(ROOT):
+            try:
+                snapshot[entry.name] = (
+                    entry.is_dir(follow_symlinks=False),
+                    entry.stat(follow_symlinks=False).st_mtime,
+                )
+            except OSError:
+                snapshot[entry.name] = (False, 0.0)
+    except OSError:
+        pass
+    return snapshot
+
+
+def cleanup_artifacts(before: dict, started: float) -> list:
+    """Remove the root files a census step created. Return their names.
+
+    A CI job gets its own workspace, so an artifact a step writes to the checkout root
+    (verify-ci-docs-drift's drift.log, the llvm-cov report) never meets the root-policy
+    contract there. Locally they share one checkout, and a census that leaves them behind
+    reddens a CI-required gate for a file no commit ever added. A name is removed only
+    when it was absent before the run AND its mtime is newer than the run start: a
+    concurrent lane writing a root file is never touched, and no directory is removed
+    either way.
+    """
+    removed = []
+    try:
+        entries = list(os.scandir(ROOT))
+    except OSError:
+        return removed
+    for entry in entries:
+        if entry.name in before:
+            continue
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                continue
+            if entry.stat(follow_symlinks=False).st_mtime < started:
+                continue
+            os.unlink(entry.path)
+            removed.append(entry.name)
+        except OSError:
+            pass
+    return removed
+
+
 def report(rows: list) -> int:
     """Print one line per step and the census line. Return the red count."""
     green = red = skipped = 0
@@ -413,15 +464,9 @@ def report(rows: list) -> int:
         "probe-ci-locally: %d step(s) - %d green, %d red, %d skipped"
         % (len(rows), green, red, skipped),
     )
-    # Both files are gitignored, so a census never dirties the tree, and both are
-    # artifacts another job wrote in the same shared local checkout: in CI each job gets
-    # its own workspace and the two never meet. Root policy grades the root either way.
-    for artifact in ("coverage-probe.json", "drift.log"):
-        target = ROOT / artifact
-        if target.exists():
-            print("note: %s exists (gitignored)." % target)
-            print("      The root-policy step names it a stray root file until it is removed,")
-            print("      so delete it before grading that step.")
+    # Every root artifact a census step created is removed by cleanup_artifacts after the
+    # report, so the root-policy step cannot be reddened by a file no commit added. Anything
+    # still standing here predates the run and is not the census's to delete.
     print("")
     print(
         "note: a sccache server may outlive this run, and that is deliberate -"
@@ -464,12 +509,20 @@ def main(argv=None) -> int:
     if not rows:
         print("probe-ci-locally: no run steps matched", file=sys.stderr)
         return 2
+    started = time.time()
+    root_before = snapshot_root()
     for row in rows:
         if row["verdict"] == "RUN":
             row["result"] = execute(row, args.timeout)
     if args.json_path:
         Path(args.json_path).write_text(json.dumps(rows, indent=2), encoding="utf-8")
     red = report(rows)
+    leftovers = cleanup_artifacts(root_before, started)
+    if leftovers:
+        print(
+            "note: removed the root artifact(s) the census created: %s"
+            % ", ".join(sorted(leftovers)),
+        )
     if args.no_fail:
         return 0
     return 1 if red else 0
