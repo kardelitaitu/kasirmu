@@ -162,7 +162,7 @@ ROOT_RECORDS = {"CHANGELOG.md", "JOURNAL.md", "SUMMARY.md"}
 # `TODO(L-1)` in apps/mobile-tauri/src/lib.rs:884 resolvable, so exempting
 # that directory outright would convert a live, correctly cited security marker
 # into a finding and send someone to "fix" a citation that is already right.
-# It cannot ASSERT one. docs/records/journal/JOURNAL.md:1961 quotes
+# It cannot ASSERT one. docs/records/journal/JOURNAL-part-1.md:1978 quotes
 # "(TODO 3f)" in a dated entry about work since completed, and the only way to
 # satisfy the gate there is to edit the journal, which destroys the evidence
 # and changes what happened on 2026-08-06 into what happens today.

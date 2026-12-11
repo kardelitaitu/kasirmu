@@ -402,7 +402,7 @@ step "docker all self-test" "bash scripts/verify-docker-all.sh --self-test" bash
 # and the only path that reaches it is verify-docker-all.sh's STAGE 1, which --self-test
 # exits before. Measured: no live workflow names it, and check.sh had zero hits. So
 # "Persistence verified" had never been produced by CI at all, while a dated audit
-# (docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md:2203) claimed it "runs the
+# (docs/records/audits/2026-08-31-glm-5.3f-crates-audit-part-2.md:184) claimed it "runs the
 # volume contract in CI". The full run needs a daemon and two image builds; the self-test
 # grades the three verdicts every run depends on (the survived() substring test, the
 # collection-completeness verdict, and fail() actually exiting) plus the structural fact
