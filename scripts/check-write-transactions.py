@@ -1,0 +1,1002 @@
+#!/usr/bin/env python3.12
+"""Census every SQL write in the module and core-db families for the door it runs through.
+
+WHY THIS EXISTS
+===============
+
+AGENTS.md section 3 marks one rule agent-enforced with no gate, the same class as
+Money: "ALWAYS use rusqlite transactions for database writes". Round 48 closed the
+one measured violation of it - SET-WRITE-TX-01, where modules/settings wrote its
+UPSERT through autocommit - and the census taken to find it measured the shape of
+the debt behind it: 1,603 SQL call sites across 201 production .rs files, most of
+them legitimately inside a caller-owned transaction. That number is why a
+grader is not trivial: most sites are correct, a door is the exception, and a
+checker that flags every site is a checker nobody runs.
+
+The rule this gate grades is therefore about a DOOR, not about a change. A write
+is safe when it runs through one of four doors, in descending order of strength:
+
+  own-tx      the enclosing function opens a transaction BEFORE the write
+              (unchecked_transaction / transaction / with_transaction /
+              immediate_transaction / savepoint) - the strongest door, because
+              the evidence is local to the function that writes.
+  tx-handle   the statement runs through a handle named tx or conn
+              (tx.execute(..), ns_own(Store::new(&tx)).execute(..)).
+  tx-param    the function receives a &Transaction / &mut Transaction parameter,
+              so the door belongs to the caller's transaction.
+  conn-param  the function receives a &Connection parameter: the write may sit
+              inside a caller's transaction, and this census CANNOT see the
+              caller, so the door is counted and named and never graded.
+
+Anything else is a DOOR: a write in autocommit, graded by position, because
+SET-WRITE-TX-01 itself taught the ordering rule - a transaction that opens after
+the write guards nothing that came before it.
+
+WHAT THIS CENSUS DELIBERATELY CANNOT SEE
+========================================
+
+A write whose SQL is not a literal at the call site (a const this file does not
+define, a format!() template, a parameter) is counted UNRESOLVED and never
+graded. The measurement behind that split, over HEAD on 2026-12-12: 1,303 SQL
+call sites across 152 production files, of which 524 are unresolved and 322 are
+writes graded - 154 own-tx, 56 tx-handle, 2 tx-param, 6 conn-param and 104
+DOORS. So the honest number is the pair, not the one number that flatters, and
+the doors are real by the rule rather than by an atomicity argument.
+
+The 12 writes that moved between those two measurements are the accessor chain,
+and they are the reason this gate exists. The first reader skipped ANY call whose
+receiver ended in a close paren as a double-graded prepared statement, which made
+it blind to the exact shape SET-WRITE-TX-01 shipped:
+
+    self.ns.conn().execute(SQL, params)      // a door, graded nowhere by v1
+    conn.prepare(SQL)?.execute(params)       // graded once, at the prepare
+
+The two are distinguished by the receiver tail, not by its shape: only a prepare
+or prepare_cached tail is skipped, and an accessor chain is graded. A gate that
+cannot see the defect it was written behind is worse than no gate, because its
+green line is read as evidence.
+
+That last point is the whole reason the bucket exists, and SET-WRITE-TX-01
+proved it: the settings UPSERT was ONE statement, which is atomic in autocommit
+too, and it was still graded a violation, because AGENTS.md section 3 requires
+the door and not the semantics - the same sentence the repaired
+modules/settings/src/repository.rs now carries ("The rule is the door, not the
+semantics"). A census that insisted on a multi-statement sequence before it
+flagged a write would therefore never have caught the defect this gate exists
+behind. The 104 doors are recorded in the baseline as accepted debt with a note,
+not deleted, so the gate refuses a NEW one.
+
+A connection the caller opened is invisible here, which is why conn-param is a
+bucket and not a pass. The census reports the bucket counts so a later round can
+ask what fraction of writes depend on a caller it cannot see.
+
+WHY IT READS HEAD, NOT THE WORKING TREE
+=======================================
+
+The population is a Rust source family, and three lanes in this session have been
+mid-extraction through apps/*-tauri/src/lib.rs and crates/kasirmu-core/src/db/
+sales_*.rs. A census over the working tree grades another lane's half-written
+file and reports a door that does not exist at HEAD. The citation gates already
+learned this; this one starts there. --from-disk exists for the fixture and is
+the only mode that reads a tree other than HEAD.
+
+WHAT THE GREEN LINE NAMES
+=========================
+
+The printed line carries the population it examined, not only the verdict:
+files, SQL call sites, writes graded, unresolved sites, and the four bucket
+counts. A run that graded zero files is refused with exit 2 rather than reported
+clean, because that is the failure this project keeps finding - a guard written,
+armed, and pointed at nothing.
+
+Run:
+    python3 scripts/check-write-transactions.py
+    python3 scripts/check-write-transactions.py --report-only
+    python3 scripts/check-write-transactions.py --json
+    python3 scripts/check-write-transactions.py --self-test
+Exit 0 = no new door and no stale baseline entry; 1 = a new door or a stale entry;
+2 = malformed input, unreadable source, or a population too small to be this tree.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+# --- the population ---------------------------------------------------------
+# Two families, chosen deliberately: modules/* is the business layer that owns
+# the settings defect this gate exists behind, and crates/kasirmu-core/src/db is
+# where 20 of the 25 largest site counts live. The other 176 production files
+# (apps/, platform/, foundation/, crates/*) are NOT in this population; their
+# call sites were measured but not graded, and the note in gates.json records
+# that scope so a later round widens with the number in hand.
+POPULATIONS: tuple[tuple[str, str], ...] = (
+    ("modules", "modules/*.rs"),
+    ("core-db", "crates/kasirmu-core/src/db/*.rs"),
+)
+
+# The tail of a receiver that proves the SQL was already graded at a prepare:
+# only this shape is skipped as a double-grade, an accessor chain is graded.
+PREPARE_TAIL = re.compile(r"[.](?:prepare|prepare_cached)[ ]*[(]")
+
+
+# The seven rusqlite shape names a SQL call arrives through. A statement
+# prepared once and then executed is graded at the prepare, which is where the
+# SQL literal lives; the execute of a prepared statement carries params, not SQL.
+CALLS = (
+    ".execute(",
+    ".execute_batch(",
+    ".execute_cached(",
+    ".query(",
+    ".query_row(",
+    ".query_map(",
+    ".prepare(",
+    ".prepare_cached(",
+)
+
+# A transaction opened by the function that writes. Ordered evidence only: the
+# position of the match is compared against the position of the write, so a
+# transaction that opens after the write guards nothing.
+OWN_TX = re.compile(
+    r"(?:unchecked_transaction|immediate_transaction|with_transaction|transaction|savepoint)\s*\("
+)
+
+CHAR_LITERAL = re.compile(r"'(?:\\.|[^\\'])'")
+FN_HEAD = re.compile(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*")
+STRING_RE = re.compile(r'"((?:[^"\\]|\\.|\n)*)"')
+CONST_RE = re.compile(r"\b(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*\"")
+WRITE_WORDS = re.compile(r"\b(insert|update|delete|replace|create|drop|alter|truncate)\b", re.I)
+READ_WORDS = re.compile(r"\b(select|pragma|explain|analyze)\b", re.I)
+TX_PARAM = re.compile(r"&\s*(?:mut\s+)?Transaction\b")
+CONN_PARAM = re.compile(r"&\s*(?:mut\s+)?Connection\b")
+IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DOOR_ORDER = ("own-tx", "tx-handle", "tx-param", "conn-param", "door")
+
+
+class CensusError(Exception):
+    """The census cannot describe the tree it was pointed at (exit 2)."""
+
+
+# --- masking -----------------------------------------------------------------
+# Copied from the house pair at scripts/verify-architecture-boundaries.py:390
+# (mask_comments_and_strings) and :538 (mask_code_preserving_comments), because
+# the load-bearing detail is theirs. This one masks comments and PRESERVES string
+# contents, since the SQL text is the subject; block comments nest in Rust, so a
+# depth counter rather than a boolean; and a quote opens a string only when it
+# closes within one character, so a lifetime (&'static str) does not swallow the
+# rest of the file - the exact trap that comment at :127-129 records.
+def mask_comments(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    in_block = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_block:
+            if ch == "/" and nxt == "*":
+                in_block += 1
+                out.append("  ")
+                i += 2
+            elif ch == "*" and nxt == "/":
+                in_block -= 1
+                out.append("  ")
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            in_block = 1
+            out.append("  ")
+            i += 2
+            continue
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(text[i : i + 2])
+                    i += 2
+                    continue
+                out.append(c)
+                i += 1
+                if c == '"':
+                    break
+            continue
+        if ch == "'":
+            lit = CHAR_LITERAL.match(text, i)
+            if lit:
+                out.append(text[i : lit.end()])
+                i = lit.end()
+            else:
+                out.append(ch)
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def fn_spans(code: str) -> list[tuple[int, int, str]]:
+    """Outermost fn spans as (start, end, header) over masked code.
+
+    A nested fn (a closure is not matched; a real nested fn is) is skipped while
+    its parent is open, so a site is graded once, by the function that owns it.
+    """
+    spans: list[tuple[int, int, str]] = []
+    open_end = -1
+    for m in FN_HEAD.finditer(code):
+        if m.start() < open_end:
+            continue
+        brace = code.find("{", m.end())
+        if brace < 0:
+            continue
+        depth = 0
+        j = brace
+        while j < len(code):
+            if code[j] == "{":
+                depth += 1
+            elif code[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        spans.append((m.start(), j + 1, m.group(0)))
+        open_end = j + 1
+    return spans
+
+
+def const_map(code: str) -> dict[str, str]:
+    """const/static NAME: &str = "SQL" in this file, by name."""
+    out: dict[str, str] = {}
+    for m in CONST_RE.finditer(code):
+        s = STRING_RE.match(code, m.end() - 1)
+        if s:
+            out[m.group(1)] = s.group(1)
+    return out
+
+
+def classify(sql: str) -> str:
+    if WRITE_WORDS.search(sql):
+        return "write"
+    if READ_WORDS.search(sql):
+        return "read"
+    return "unknown"
+
+
+def first_arg_sql(code: str, at: int) -> tuple[str, str]:
+    """(kind, text) for the first argument starting at offset at.
+
+    kind is write / read / unknown / ident / opaque. ident names a const the
+    caller resolves separately; opaque is a format!() or anything this census
+    refuses to guess at.
+    """
+    strip = code[at : at + 400].lstrip()
+    if strip.startswith("&"):
+        strip = strip[1:].lstrip()
+    m = STRING_RE.match(strip)
+    if m:
+        return classify(m.group(1)), m.group(1)
+    m2 = IDENT_RE.match(strip)
+    if m2:
+        if m2.group(0) in ("format", "concat"):
+            return "opaque", ""
+        return "ident", m2.group(0)
+    return "opaque", ""
+
+
+class Reader:
+    """Where a file's bytes come from: one git cat-file round trip, or disk.
+
+    ONE round trip, not an interactive conversation. The interactive form
+    (write a rev, flush, read a header) deadlocked under this host's shell
+    wrapper during development - the pipe buffer holds the rev while git waits
+    for more input, the caller waits for a header that never comes, and ten
+    identical probes hung at 60s each. Writing every rev at once, closing
+    stdin, and parsing the whole stream back is the shape that never hung, and
+    it is the cheap one too: a single process for the whole population instead
+    of one git invocation per file. That deadlock is why this is not the
+    obvious interactive reader, and it is recorded here so a later reader does
+    not "simplify" it back.
+    """
+
+    def __init__(self, root: Path, from_disk: Path | None) -> None:
+        self.root = root
+        self.from_disk = from_disk
+        self.cache: dict[str, str] = {}
+
+    def load(self, rels: list[str]) -> None:
+        """Read every rel into the cache in one cat-file round trip."""
+        if self.from_disk is not None:
+            for rel in rels:
+                path = self.from_disk / rel
+                try:
+                    self.cache[rel] = path.read_text(encoding="utf-8", errors="replace")
+                except OSError as exc:
+                    raise CensusError(f"cannot read {rel}: {exc}") from exc
+            return
+        missing = [rel for rel in rels if rel not in self.cache]
+        if not missing:
+            return
+        # A bare path is not a rev: HEAD:path is the spelling that resolves. The
+        # wrong one returns "missing" and an empty body, which is exactly how
+        # the first version of this reader produced a census of zero sites.
+        #
+        # BYTES, NOT TEXT. git sizes a blob in bytes; a text-mode stream sizes it
+        # in characters, and modules/crm/src/lib.rs carries em dashes, so the
+        # character count sits below the byte count, the parse under-consumes,
+        # and every later file in the stream is read out of its own body as a
+        # header line. The symptom is a census that grades a handful of files and
+        # reports zero sites for the rest - the same silent-zero failure mode the
+        # population floor exists to catch, wearing a different hat.
+        payload = (chr(10).join("HEAD:" + rel for rel in missing) + chr(10)).encode()
+        proc = subprocess.run(
+            ["git", "-C", str(self.root), "cat-file", "--batch"],
+            input=payload,
+            capture_output=True,
+            timeout=300,
+        )
+        if proc.returncode != 0:
+            raise CensusError(f"git cat-file failed: {proc.stderr.decode(errors='replace').strip()}")
+        stream = proc.stdout
+        pos = 0
+        idx = 0
+        while pos < len(stream) and idx < len(missing):
+            nl = stream.find(b"\n", pos)
+            if nl < 0:
+                break
+            header = stream[pos:nl]
+            parts = header.split()
+            if len(parts) < 3 or parts[1] != b"blob":
+                self.cache[missing[idx]] = ""
+                idx += 1
+                pos = nl + 1
+                continue
+            size = int(parts[2])
+            self.cache[missing[idx]] = stream[nl + 1 : nl + 1 + size].decode(
+                encoding="utf-8", errors="replace"
+            )
+            pos = nl + 1 + size + 1
+            idx += 1
+
+    def read(self, rel: str) -> str:
+        return self.cache.get(rel, "")
+
+    def close(self) -> None:
+        self.cache = {}
+
+
+def population(root: Path, from_disk: Path | None) -> dict[str, list[str]]:
+    """The production .rs files per family, by rel path."""
+    out: dict[str, list[str]] = {}
+    for label, pattern in POPULATIONS:
+        if from_disk is not None:
+            base = from_disk / pattern[: -len("/*.rs")] if pattern.endswith("/*.rs") else from_disk / pattern
+            found = sorted(str(p.relative_to(from_disk)) for p in base.rglob("*.rs"))
+        else:
+            proc = subprocess.run(
+                ["git", "-C", str(root), "ls-files", pattern],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise CensusError(f"git ls-files failed: {proc.stderr.strip()}")
+            found = [line for line in proc.stdout.splitlines() if line.strip()]
+        out[label] = [
+            rel
+            for rel in found
+            if rel.endswith(".rs") and not rel.endswith("_tests.rs") and "/tests/" not in rel
+        ]
+    return out
+
+
+def line_of(code: str, at: int) -> int:
+    return code.count("\n", 0, at) + 1
+
+
+def census_family(
+    rel: str, code: str, bucket_counts: dict[str, int], doors: list[dict[str, str]]
+) -> tuple[int, int, int]:
+    """Grade one file: (sites, writes, unresolved)."""
+    consts = const_map(code)
+    sites = writes = unresolved = 0
+    for start, end, _head in fn_spans(code):
+        body = code[start:end]
+        sig = code[start : start + 500].split("{")[0]
+        txs = [m.start() for m in OWN_TX.finditer(body)]
+        tx_param = bool(TX_PARAM.search(sig))
+        conn_param = bool(CONN_PARAM.search(sig))
+        for call in CALLS:
+            pos = 0
+            while True:
+                at = body.find(call, pos)
+                if at < 0:
+                    break
+                pos = at + 1
+                recv = body[max(0, at - 60) : at]
+                # A call whose receiver is a prepared statement (conn.prepare(
+                # "..")?.execute(..)) was already graded at the prepare, where the
+                # SQL literal lives, and counting it twice would inflate the
+                # population without grading anything new. A receiver that ends in
+                # a close paren for any OTHER reason - an accessor chain such as
+                # self.ns.conn() or ns.own() - is a live write site: that is the
+                # exact shape SET-WRITE-TX-01 shipped, and grading it is the whole
+                # reason this gate exists.
+                # The try operator can sit between the close paren and the call
+                # (conn.prepare(SQL)?.execute(params)), so the receiver is chased
+                # past every trailing ? before the tail is read.
+                chased = recv.rstrip().rstrip("?").rstrip()
+                if chased.endswith(")") and PREPARE_TAIL.search(chased):
+                    continue
+                sites += 1
+                kind, sql = first_arg_sql(code, start + at + len(call))
+                if kind == "ident":
+                    got = consts.get(sql)
+                    if got is None:
+                        unresolved += 1
+                        continue
+                    kind = classify(got)
+                    sql = got
+                elif kind in ("opaque", "unknown"):
+                    unresolved += 1
+                    continue
+                if kind != "write":
+                    continue
+                writes += 1
+                recv_tx = bool(re.search(r"\btx\b", recv))
+                if any(t < at for t in txs):
+                    bucket = "own-tx"
+                elif recv_tx:
+                    bucket = "tx-handle"
+                elif tx_param:
+                    bucket = "tx-param"
+                elif conn_param:
+                    bucket = "conn-param"
+                else:
+                    bucket = "door"
+                bucket_counts[bucket] += 1
+                if bucket == "door":
+                    doors.append(
+                        {
+                            "file": rel,
+                            "line": line_of(code, start + at),
+                            "fn": _head.strip(),
+                            "call": call.strip("("),
+                            "sql": " ".join(sql.split())[:70],
+                        }
+                    )
+    return sites, writes, unresolved
+
+
+def door_key(door: dict[str, str]) -> str:
+    return f"{door['file']}:{door['line']}:{door['call']}"
+
+
+def load_baseline(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        raise CensusError(f"baseline file is missing: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CensusError(f"baseline file is unreadable: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("doors"), dict):
+        raise CensusError("baseline must be an object with a 'doors' object")
+    return data
+
+
+BASELINE_DEFAULT = Path(__file__).resolve().parent / "write-transactions-baseline.json"
+# Measured over HEAD 2026-12-12: modules 55 files / 42 sites / 11 writes,
+# core-db 97 files / 1,261 sites / 311 writes. The floors sit below those numbers
+# with margin, and the empty-population case in the self-test proves they bite:
+# a census that grades nothing must be refused (exit 2), never reported clean.
+POPULATION_FLOOR = {
+    "modules": {"files": 40, "sites": 15, "writes": 4},
+    "core-db": {"files": 75, "sites": 500, "writes": 100},
+}
+
+
+def should_enforce_floor(from_disk_is_fixture: bool, report_only: bool) -> bool:
+    """When the population floor bites, copied from scripts/verify-architecture-boundaries.py:1245.
+
+    Three ways a census can be pointed at nothing, and this function separates them:
+
+    - a real census, not in report-only mode -> the floor FAILS. That is its whole job:
+      an earlier draft of this tool wired floor_violation() as dead code and the
+      empty-population case printed zeros and exited 0. The floor is the only thing
+      standing between a broken reader and a green line.
+    - a fixture census (--from-disk) -> exempt. A fixture is one or two files by
+      construction, so applying the real floors to it refuses every fixture-driven
+      direction. The fixture's own cases carry its correctness; the floor is a
+      property of a census claimed to describe THIS repository.
+    - --report-only -> exempt. Reporting mode is not a permission to stop measuring,
+      but the floor then reads the same tree, so its verdict carries no information
+      the report's own numbers do not.
+
+    Return True only when the floor's failure would be a true statement about this
+    repository's tree.
+    """
+    return not from_disk_is_fixture and not report_only
+
+
+def floor_violation(scope: dict[str, dict[str, int]]) -> str:
+    for label, floors in POPULATION_FLOOR.items():
+        got = scope.get(label, {})
+        for key, floor in floors.items():
+            if got.get(key, 0) < floor:
+                return (
+                    f"population floor: {label} {key} is {got.get(key, 0)}, "
+                    f"below the measured floor {floor} - a census this small cannot "
+                    f"describe this tree, so its zero means nothing"
+                )
+    return ""
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Census SQL writes for the transaction door they run through.")
+    parser.add_argument("--root", type=Path, help="Repository root (defaults to this script's repository).")
+    parser.add_argument("--from-disk", type=Path, help="Grade a copy of the tree at this path, reading files from disk instead of HEAD.")
+    parser.add_argument("--baseline-file", type=Path, help="Baseline JSON path (defaults to scripts/write-transactions-baseline.json).")
+    parser.add_argument("--report-only", action="store_true", help="Report the census but do not judge it; the printed line then says NOT JUDGING.")
+    parser.add_argument("--json", action="store_true", help="Emit stable JSON instead of human-readable output.")
+    parser.add_argument("--self-test", action="store_true", help="Run the fixture cases and exit. No file outside a tempdir is touched.")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    root = (args.root or Path(__file__).resolve().parent.parent).resolve()
+    from_disk = args.from_disk.resolve() if args.from_disk else None
+    baseline_path = (args.baseline_file or BASELINE_DEFAULT).resolve()
+    try:
+        families = population(root, from_disk)
+        baseline = load_baseline(baseline_path)
+        reader = Reader(root, from_disk)
+        scope: dict[str, dict[str, int]] = {}
+        doors: list[dict[str, str]] = []
+        try:
+            for label, files in families.items():
+                counts = {"files": len(files), "sites": 0, "writes": 0, "unresolved": 0}
+                buckets: dict[str, int] = {k: 0 for k in DOOR_ORDER}
+                reader.load(files)
+                for rel in files:
+                    code = mask_comments(reader.read(rel))
+                    s, w, u = census_family(rel, code, buckets, doors)
+                    counts["sites"] += s
+                    counts["writes"] += w
+                    counts["unresolved"] += u
+                counts.update(buckets)
+                scope[label] = counts
+        finally:
+            reader.close()
+    except CensusError as exc:
+        print(f"write-transactions: {exc}", file=sys.stderr)
+        return 2
+    # The floor bites on a real census only -- see should_enforce_floor for why a
+    # fixture and a report-only run are exempt. It was dead code until the
+    # self-test's empty-population case caught it printing zeros and exiting 0.
+    violation = (
+        floor_violation(scope)
+        if should_enforce_floor(from_disk is not None, args.report_only)
+        else ""
+    )
+    if violation:
+        print(f"write-transactions: {violation}", file=sys.stderr)
+        return 2
+    known = set(baseline["doors"])
+    found = {door_key(d): d for d in doors}
+    new = [d for k, d in found.items() if k not in known]
+    stale = [k for k in known if k not in found]
+    judging = not args.report_only
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "doors": [found[k] for k in sorted(found)],
+                    "new_doors": new,
+                    "stale_baseline": stale,
+                    "population": scope,
+                    "judging": judging,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print("write-transactions: SQL writes and the transaction door they run through")
+        for label in sorted(scope):
+            c = scope[label]
+            print(
+                f"  {label}: {c['files']} file(s), {c['sites']} SQL call site(s), "
+                f"{c['writes']} write(s) graded, {c['unresolved']} unresolved - "
+                f"own-tx {c['own-tx']}, tx-handle {c['tx-handle']}, "
+                f"tx-param {c['tx-param']}, conn-param {c['conn-param']}, door {c['door']}"
+            )
+        if args.report_only:
+            print("  NOT JUDGING (--report-only)")
+    if not judging:
+        return 0
+    if new:
+        print(f"write-transactions: {len(new)} new door(s):", file=sys.stderr)
+        for d in new:
+            print(
+                f"  {d['file']}:{d['line']} {d['fn']} {d['call']} runs a write outside any transaction: {d['sql']}",
+                file=sys.stderr,
+            )
+    if stale:
+        print(f"write-transactions: {len(stale)} stale baseline entry(ies): {', '.join(sorted(stale))}", file=sys.stderr)
+    return 1 if (new or stale) else 0
+
+
+# --- self-test ---------------------------------------------------------------
+# Fixture-driven: every case writes a small Rust file into a tempdir, runs the
+# census over it from disk, and asserts a VERDICT (a door count, or an exit
+# code), never only a number. A case that could pass while main() ignored its
+# answer is the failure mode this project keeps finding, so the assertions name
+# the door list and the exit code together.
+WRITE_TX_SOURCE = """use rusqlite::{Connection, Transaction};
+
+struct Namespace { conn: Connection }
+
+impl Namespace {
+    fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    fn own(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+struct Repo {
+    ns: Namespace,
+}
+
+const SQL_INSERT: &str = "INSERT INTO settings (key, value) VALUES (?1, ?2)";
+
+impl Repo {
+    // The shape SET-WRITE-TX-01 shipped: a write through an accessor chain, with
+    // no transaction anywhere in the function. The receiver ends in a close paren,
+    // so an earlier reader skipped it as a double-graded prepared statement and
+    // graded nothing - the gate was blind to its own reason to exist.
+    fn accessor_write(&self) -> rusqlite::Result<usize> {
+        self.ns.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])
+    }
+
+    // The accessor chain through a prepared statement: the SQL literal lives at
+    // the prepare, so the execute after the ? is the same write graded twice. A
+    // census that counts both inflates its own doors, which is why the receiver
+    // tail, not its shape, decides what is skipped.
+    fn accessor_prepare_chain(&self) -> rusqlite::Result<usize> {
+        self.ns.conn().prepare("INSERT INTO t (a) VALUES (?1)")?.execute([1])
+    }
+
+    // A write that exists only in a comment must never be graded: the masker
+    // blanks comments before the census walks the code, so this line is read as
+    // prose, and a mutant that stops masking reports a door here.
+    fn commented_out_write(&self) -> rusqlite::Result<usize> {
+        // self.ns.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])
+        Ok(0)
+    }
+
+    fn own_tx_write(&self) -> rusqlite::Result<usize> {
+        let tx = self.ns.conn().unchecked_transaction()?;
+        let rows = tx.execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    fn tx_after_write(&self) -> rusqlite::Result<usize> {
+        let rows = self.ns.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        let tx = self.ns.conn().unchecked_transaction()?;
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    fn const_write(&self) -> rusqlite::Result<usize> {
+        self.ns.conn().execute(SQL_INSERT, [1, 2])
+    }
+
+    fn const_write_in_tx(&self) -> rusqlite::Result<usize> {
+        let tx = self.ns.conn().unchecked_transaction()?;
+        let rows = tx.execute(SQL_INSERT, [1, 2])?;
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    fn multiline_write(&self) -> rusqlite::Result<usize> {
+        self.ns.conn().execute(
+            "INSERT INTO t (a, b)
+             VALUES (?1, ?2)",
+            [1, 2],
+        )
+    }
+
+    fn lifetime_and_prose(&self, note: &str) -> rusqlite::Result<usize> {
+        // this prose names INSERT INTO t but writes nothing
+        let _ = note;
+        let tx = self.ns.conn().unchecked_transaction()?;
+        let rows = tx.execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        tx.commit()?;
+        Ok(rows)
+    }
+}
+
+fn read_only(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute("SELECT COUNT(*) FROM t", [])
+}
+
+fn chained(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT id FROM t")?;
+    let out = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(out)
+}
+
+fn prepare_chain(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.prepare("INSERT INTO t (a) VALUES (?1)")?.execute([1])
+}
+
+fn tx_param_write(tx: &Transaction) -> rusqlite::Result<usize> {
+    tx.execute("INSERT INTO t (a) VALUES (?1)", [1])
+}
+
+fn conn_param_write(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute("INSERT INTO t (a) VALUES (?1)", [1])
+}
+"""
+
+
+def self_test() -> int:
+    import tempfile
+
+    cases: list[str] = []
+    ran: list[str] = []
+
+    def want(name: str, got, expect) -> None:
+        ran.append(name)
+        if got != expect:
+            cases.append(f"{name}: expected {expect!r}, got {got!r}")
+
+    def run(source: str, tmp: Path, label: str, baseline_doors: dict[str, Any] | None = None):
+        mod = tmp / "modules"
+        db = tmp / "crates/kasirmu-core/src/db"
+        mod.mkdir(parents=True, exist_ok=True)
+        db.mkdir(parents=True, exist_ok=True)
+        (mod / "repository.rs").write_text(source, encoding="utf-8")
+        (db / "one.rs").write_text("fn placeholder(conn: &rusqlite::Connection) {}", encoding="utf-8")
+        (tmp / "scripts").mkdir(exist_ok=True)
+        bpath = tmp / "scripts" / "baseline.json"
+        bpath.write_text(
+            json.dumps({"doors": baseline_doors or {}}), encoding="utf-8"
+        )
+        rc = main(
+            [
+                "--root",
+                str(tmp),
+                "--from-disk",
+                str(tmp),
+                "--baseline-file",
+                str(bpath),
+            ]
+        )
+        return rc
+
+    def census_of(source: str, tmp: Path, label: str) -> dict[str, Any]:
+        """Run the census and capture the whole JSON payload."""
+        import io as _io
+        from contextlib import redirect_stdout
+
+        mod = tmp / "modules"
+        db = tmp / "crates/kasirmu-core/src/db"
+        mod.mkdir(parents=True, exist_ok=True)
+        db.mkdir(parents=True, exist_ok=True)
+        (mod / "repository.rs").write_text(source, encoding="utf-8")
+        (db / "one.rs").write_text("fn placeholder(conn: &rusqlite::Connection) {}", encoding="utf-8")
+        (tmp / "scripts").mkdir(exist_ok=True)
+        bpath = tmp / "scripts" / "baseline.json"
+        bpath.write_text(json.dumps({"doors": {}}), encoding="utf-8")
+        buf = _io.StringIO()
+        with redirect_stdout(buf):
+            main(
+                [
+                    "--json",
+                    "--root",
+                    str(tmp),
+                    "--from-disk",
+                    str(tmp),
+                    "--baseline-file",
+                    str(bpath),
+                ]
+            )
+        payload = json.loads(buf.getvalue())
+        want(f"{label}: json names the population", "population" in payload, True)
+        return payload
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        payload = census_of(WRITE_TX_SOURCE, tmp, "census")
+        doors = payload["doors"]
+        names = sorted(d["fn"] for d in doors)
+        want(
+            "the accessor-chain write is a door - the SET-WRITE-TX-01 shape",
+            "fn accessor_write" in names,
+            True,
+        )
+        want(
+            "the write inside its own transaction is not",
+            "fn own_tx_write" in names,
+            False,
+        )
+        want(
+            "a transaction that opens AFTER the write leaves the door open",
+            "fn tx_after_write" in names,
+            True,
+        )
+        want(
+            "a const SQL write is graded by its const",
+            "fn const_write" in names,
+            True,
+        )
+        want(
+            "a const SQL write inside its own transaction is not a door",
+            "fn const_write_in_tx" in names,
+            False,
+        )
+        want(
+            "a read is not a write and never a door",
+            "fn read_only" in names,
+            False,
+        )
+        want(
+            "a statement reused through a prepared statement is not graded twice",
+            "fn prepare_chain" in names,
+            False,
+        )
+        want(
+            "a &Transaction parameter is a door that belongs to the caller's tx",
+            "fn tx_param_write" in names,
+            False,
+        )
+        want(
+            "a multi-line SQL literal is graded",
+            "fn multiline_write" in names,
+            True,
+        )
+        want(
+            "a lifetime and prose naming INSERT do not open a door",
+            "fn lifetime_and_prose" in names,
+            False,
+        )
+        want(
+            "a &Connection parameter is named conn-param and never graded",
+            "fn conn_param_write" in names,
+            False,
+        )
+        want(
+            "exactly five doors in the fixture",
+            names,
+            [
+                "fn accessor_prepare_chain",
+                "fn accessor_write",
+                "fn const_write",
+                "fn multiline_write",
+                "fn tx_after_write",
+            ],
+        )
+        want(
+            "a prepare chain is graded ONCE, at the prepare",
+            [d for d in doors if d["fn"] == "fn accessor_prepare_chain"].__len__(),
+            1,
+        )
+        want(
+            "a commented-out write is masked, never graded",
+            "fn commented_out_write" in names,
+            False,
+        )
+        # A prepare chain whose execute is graded a second time cannot be seen
+        # in the door list - the execute carries params, not SQL, so it lands
+        # UNRESOLVED. The count is therefore the half that proves the skip.
+        want(
+            "a prepare chain is not double-graded, so it adds no unresolved site",
+            payload["population"]["modules"]["unresolved"],
+            1,
+        )
+
+        # The floor's two halves, graded purely: population_floor_violation names
+        # the key that is too small, and should_enforce_floor decides WHEN it may
+        # fire. Measured HEAD numbers, so a real census stays green.
+        measured = {
+            "modules": {"files": 55, "sites": 42, "writes": 11},
+            "core-db": {"files": 97, "sites": 1261, "writes": 311},
+        }
+        want("a real census passes the floor", floor_violation(measured), "")
+        want(
+            "an empty census is refused by name",
+            "modules files is 0" in floor_violation({"modules": {}, "core-db": {}}),
+            True,
+        )
+        want("a real run enforces the floor", should_enforce_floor(False, False), True)
+        want("a fixture census is exempt", should_enforce_floor(True, False), False)
+        want("report-only is exempt", should_enforce_floor(False, True), False)
+
+        # A door the baseline accepts is not a finding; withdrawing it is stale
+        # and therefore red. Both directions, because one half alone would pass
+        # with the other half deleted.
+        rc = run(WRITE_TX_SOURCE, tmp, "accepted",
+                 baseline_doors={k: {"note": "fixture door"}
+                                 for k in ("modules/repository.rs:27:.execute",
+                           "modules/repository.rs:35:.prepare",
+                           "modules/repository.rs:54:.execute",
+                           "modules/repository.rs:61:.execute",
+                           "modules/repository.rs:72:.execute")})
+        want("a baseline-accepted door exits 0", rc, 0)
+        rc = run(WRITE_TX_SOURCE, tmp, "stale",
+                 baseline_doors={"modules/repository.rs:27:.execute": {"note": "fixture door"},
+                                 "modules/repository.rs:999:.execute": {"note": "gone"}})
+        want("a withdrawn baseline entry is stale and red", rc, 1)
+
+        # The empty population, in the mode where the floor bites. --from-disk is
+        # the fixture mode and is exempt (see should_enforce_floor), so this rung
+        # builds a REAL one-file repository and runs it over HEAD: a census that
+        # grades nothing must be refused with exit 2, never reported clean.
+        real = tmp / "real"
+        (real / "modules").mkdir(parents=True, exist_ok=True)
+        (real / "crates/kasirmu-core/src/db").mkdir(parents=True, exist_ok=True)
+        (real / "scripts").mkdir(exist_ok=True)
+        (real / "scripts" / "baseline.json").write_text(
+            json.dumps({"doors": {}}), encoding="utf-8"
+        )
+        (real / "modules" / "repository.rs").write_text(WRITE_TX_SOURCE, encoding="utf-8")
+        for cmd in (
+            ["git", "init", "-q", str(real)],
+            ["git", "-C", str(real), "add", "-A"],
+            [
+                "git",
+                "-C",
+                str(real),
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "user.name=fixture",
+                "commit",
+                "-q",
+                "-m",
+                "fixture",
+            ],
+        ):
+            subprocess.run(cmd, capture_output=True, check=False)
+        rc = main(
+            [
+                "--root",
+                str(real),
+                "--baseline-file",
+                str(real / "scripts" / "baseline.json"),
+            ]
+        )
+        want("an empty population is refused rather than reported clean", rc, 2)
+
+        # A missing baseline is exit 2, never a silent pass.
+        rc = main(["--root", str(tmp), "--from-disk", str(tmp),
+                   "--baseline-file", str(tmp / "scripts" / "absent.json")])
+        want("a missing baseline is refused", rc, 2)
+
+    if cases:
+        print("check-write-transactions self-test FAILED:")
+        for c in cases:
+            print("  " + c)
+        return 1
+    print(f"check-write-transactions self-test: OK - {len(ran)} direction(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

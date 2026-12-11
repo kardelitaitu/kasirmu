@@ -1404,6 +1404,29 @@ step "comment citations self-test" "node scripts/check-comment-citations.mjs --s
 # dev-ci.yml#static-gates is a separate decision, not this step's to make.
 # Gate: scripts/gates.json -> "comment-script-names".
 step "comment script names" "node scripts/check-comment-script-names.mjs" node scripts/check-comment-script-names.mjs
+# SET-WRITE-TX-01: the transaction MUST had no gate at all. AGENTS.md section 3 lists
+# the rusqlite-transaction MUST beside the Money rule as agent-enforced, and
+# agent-enforced means a reader decides - so the settings upsert ran one INSERT in
+# autocommit for as long as the file existed, and the census that found it measured
+# 1,603 SQL call sites in 201 production .rs files, the overwhelming majority of them
+# legitimately inside a CALLER-owned transaction. Grading a CHANGE is therefore noise,
+# and grading a DOOR is the whole point: a SQL write with no transaction evidence in
+# scope. The evidence is the shape of the defect itself - the upsert was ONE statement,
+# atomic in autocommit too, and the rule still demanded the transaction, because a lone
+# write is a door that stays shut only by habit. Buckets: own-tx (the enclosing fn opens
+# unchecked_transaction / immediate_transaction / with_transaction / transaction /
+# savepoint BEFORE the write, so a tx AFTER the write is still a door), tx-handle,
+# tx-param, conn-param (&Connection, caller-owned, COUNTED and NEVER graded, because a
+# rusqlite Transaction derefs to Connection and a &Connection param can therefore be a
+# caller transaction in disguise), door. Reads HEAD, not the working tree, because a lane
+# mid-edit through crates/kasirmu-core/src/db would read as a door that does not exist.
+# The 104 open doors are baselined in scripts/write-transactions-baseline.json and a door
+# outside the baseline, or a stale baseline entry, exits 1. Status is ADVISORY, the same
+# C25 reason comment-script-names is; cost is one git batch read, no toolchain, no lint.
+# Gate: scripts/gates.json -> "write-transactions".
+step "write transactions" "$PYTHON scripts/check-write-transactions.py" "$PYTHON" scripts/check-write-transactions.py
+step "write transactions self-test" "$PYTHON scripts/check-write-transactions.py --self-test" "$PYTHON" scripts/check-write-transactions.py --self-test
+
 step "comment script names self-test" "node scripts/check-comment-script-names.mjs --self-test" node scripts/check-comment-script-names.mjs --self-test
 # TOOLING-CIPYTHONPIN-01: the interpreter itself was the one unenforced floor. AGENTS.md
 # section 5 pins the gate scripts at >= 3.12 and three local runners already resolve it
