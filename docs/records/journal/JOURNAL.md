@@ -21,7 +21,7 @@ E4: *read whole files, one call, up to 2,000 lines*. At 13,433 lines the journal
 | [part 6](JOURNAL-part-6.md) | 8223-10168 | 1946 | 112 KB |
 | [part 7](JOURNAL-part-7.md) | 10169-12153 | 1985 | 177 KB |
 | [part 8](JOURNAL-part-8.md) | 12154-13432 | 2066 | 162 KB |
-| [part 9](JOURNAL-part-9.md) | — | 3356 | 337.4 KB |
+| [part 9](JOURNAL-part-9.md) | — |   3426 | 342.6 KB |
 
 Part 9 is not part of the 2026-10-02 split: it was opened on 2026-12-10 because part 8 reached the 2,000-line cap, and new entries append there in the same order.
 

@@ -1916,7 +1916,39 @@ The round-36 step-by-step sweep found `scripts/verify-core-size.py` red at step 
 
 **Round-41 step-sweep residue, all attributed elsewhere and deliberately untouched**: `check-rust-doc-paths.py` and rustdoc step 12 (another lane's untracked `app_builder.rs` / `app_setup.rs` / `setup_*` extraction of `apps/desktop-tauri/src/lib.rs` and `apps/mobile-tauri/src/lib.rs`, 179/148 lines on disk against 1558/1974 at HEAD); `go test -short` (host Go 1.27.4 against the `go.mod` 1.25.0 pin — the gate command pins the toolchain and CI installs the same pin); step 216 `check-cite-lines.py`, which reads the dirty working tree and is itself another lane's in-flight edit.
 
+### Round 45 (executed 2026-12-11) — gate health: a citation gate graded a peer lane's mid-edit tree
 
+**Harvest.** Round 41's step sweep left `TOTAL 243 steps, GREEN 221, RED 22` and round 42 re-ran the
+mis-invoked steps from their proper cwd. Nine of the ten reds were runner artifacts (wrong cwd or a
+missing exported variable) and went green; the tenth was real and was mine.
+
+**Defect.** `scripts/check-rust-doc-paths.py` read the WORKING TREE, so it graded two `lib.rs` files
+another lane is extracting (178 and 147 lines on disk against 1558 and 1974 at HEAD) and reported
+the `process_refund_scoped` citations of `apps/mobile-tauri/src/commands/refunds.rs:27-28` as past EOF.
+True at HEAD, unverifiable on disk: the third citation gate in the tree still read the filesystem while
+`check-citation-drift.mjs` and `check-comment-citations.mjs` had both moved to HEAD.
+
+**Measurement.** `git archive HEAD` into a scratch root returns `FINDINGS 0` for the same corpus, and
+the instrumented scan over the real repo measured 1455 `.rs` files, 308 target reads over 147 distinct
+paths, and exactly the 2 refunds.rs findings — all four numbers before touching the gate.
+
+**Fix.** `0977fe119` fix(tooling), 1 file +177/-20: a HEAD-blob fallback chain — `batch_blobs()` with
+one persistent `git cat-file --batch` process, `read_source()` asking the blob first and the disk second,
+`lines=` threaded through `line_citation_problem` and `scan()`. CI reads HEAD already, so a local HEAD read
+cannot move any CI verdict; a clean tree reads identical bytes either way.
+
+**Verification (all unpiped, all at the committed state).** Bare gate exit 0 (`clean - 1455 .rs file(s)`),
+self-test exit 0 with 30 pure cases (was 25) and a 9-rung ladder (was 8) whose rung 9 checks BOTH directions: an uncommitted bad citation is not graded, a committed one still fails.
+Two hand mutants killed — an always-empty reader (7 cases) and a blob-ignoring reader (exactly the 2 new
+cases, so the new coverage is load-bearing). Sabotage slice `--skip 31`: `KILLED exit 0 -> 1`, 0 SURVIVED.
+
+**Also measured green this round.** `cd ui && npm run lint|typecheck|test` (829 files, 13145 passed), UI
+coverage floors + self-test and `check-tz-invariance.py` from `ui/`, `npm test` and `check:seo:self-test` from
+`website/`, and `GOTOOLCHAIN=go1.25.0 go -C apps/license-server test -short ./...` exit 0 — the direct proof of
+`GO-LANE-TOOLCHAIN-01`: the go lane is a host-toolchain hazard (Go 1.27.4 vs the 1.25.0 pin), not a repo defect.
+
+**Follow-up.** The findings-register entry rides in the journal only: `audit-open-findings.md` still carries
+another lane's 141 uncommitted lines.
 
 
 ## 11. Acceptance — what earns `done-`

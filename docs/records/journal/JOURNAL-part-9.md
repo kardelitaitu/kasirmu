@@ -3354,3 +3354,73 @@ justify a round is the failure mode the procedure's §9 forbids.
 **The raise was proved not to have weakened the detector.** With the ceiling one line below the measured value (a scratch copy through `--baseline-file`), the gate exits 1 with `split: db 28150 (ceiling 28149, +1)` — the round-19 PG-baseline lesson applied to a size ratchet. Also green at the committed state: the gate itself (`measured 41415 vs ceiling 41415 (0 lines, headroom 0)`, longest production file 864 masked lines, none over the 1000-line house rule), its self-test (38/38 cases plus 26/26 ladder rungs), and `json.load` on the baseline.
 
 **Remaining risks.** Headroom is now zero, so the next production line landed in `src/db/` fails the gate again with the same shape; the raise is a ratchet move made by a lane that did not write the code, on the strength of the attribution above rather than on knowledge of intent. The findings-register entry for this round rides in the plan row only, because `docs/records/findings/audit-open-findings.md` still carries another lane's 141 uncommitted lines.
+
+## 2026-12-11 — The citation gate that graded a peer lane's mid-edit tree
+
+**Problem.** `bash scripts/check.sh` reached step 1540 and went red on a defect that existed
+nowhere in the repository: `check-rust-doc-paths.py` reported two past-EOF citations in
+`apps/mobile-tauri/src/commands/refunds.rs:27-28` — the `process_refund_scoped`
+registration lines in the tablet and desktop shells. Both citations are TRUE AT HEAD (those
+files are 1558 and 1974 lines there, the registrations at :1265 and :1716, re-anchored in
+`42e23028e` after the round-30 census proved the old numbers wrong). On disk the two files
+measured 178 and 147 lines, because another lane is mid-extraction into the untracked
+`app_builder.rs` / `app_setup.rs` / `setup_*.rs` files. The gate read the WORKING TREE, so it
+graded a file nobody had committed, and the red it printed on every developer machine could
+not be reproduced in CI, which checks out HEAD.
+
+**Why it survived.** Three citation gates now read this tree and they disagree about what the
+tree IS: `check-citation-drift.mjs` and `check-comment-citations.mjs` both read HEAD through
+`git ls-tree` plus one `cat-file` round trip, while `check-rust-doc-paths.py` — the oldest of
+the three — read the filesystem. Round 25 had already named the hazard in prose (a
+working-tree gate echoes another lane's dirty tree forever) and fixed it in the two newer
+gates; the older one was left to the lane that would eventually collide with it, which is what
+happened. No gate grades a gate for WHICH tree it reads.
+
+**Solution.** `0977fe119` — one file, +177/-20. The reader became a FALLBACK CHAIN:
+`batch_blobs(root)` opens ONE persistent `git cat-file --batch` process and hands back a
+`rel-path -> text or None` reader, and `read_source(path, root, blob)` asks the blob first
+and falls back to the file on disk when the path has no HEAD object (an untracked fixture, a
+scratch repo's post-commit edit — the shell ladder writes its `doc.rs` that way).
+`line_citation_problem` gained `lines=None` so the 308 citation targets are read once through
+the same reader instead of each call re-reading the file, and `scan()` threads `blob=` through
+both line-citation arms. The change is a pure local-false-positive removal: CI checks out
+HEAD, so a local HEAD read cannot change any CI verdict. On a clean tree both reads return
+byte-identical bytes — which is why the self-test needed no fixture change at all.
+
+**The kill behaviour was re-proved, not assumed.** A reader that returns an empty string for
+everything passes every citation, so rung 9 of the shell ladder checks BOTH directions: a
+clean `doc.rs` is committed, then an UNCOMMITTED bad citation must not be graded (rc 0,
+`clean - 3 .rs file(s) scanned`) and the SAME citation committed to HEAD must still fail
+(rc 1, `cites line 99 but the file has 2`). Two hand mutants on a scratch copy: a reader that
+reads nothing is killed by seven cases, and a reader that ignores the blob (the pre-round
+shape) is killed by exactly the two new ones — so the new coverage is load-bearing rather
+than decorative. The sweep agrees: `--skip 31` gives `check-rust-doc-paths.py tracked KILLED
+exit 0 -> 1`, 0 SURVIVED.
+
+**Test counts.** Bare gate at the committed state: `clean - 1455 .rs file(s) scanned, every
+cited path resolves`, exit 0 — the two findings are gone without a single citation moving.
+Self-test: 30 pure cases (25 before, +5 for the fallback chain) and a 9-rung shell ladder (8
+before, +1). Corpus instrumentation measured for the change: 1455 `.rs` files, 308 citation
+target reads over 147 distinct paths, and the rungs had to be placed INSIDE the fixture `with`
+block — rungs 7 and 8 live outside it, where the scratch directory is already gone.
+
+**Remaining risks.** (1) A citation to a path that exists only in a peer's uncommitted work
+now falls back to disk — correct today, and the reason the read is a chain rather than a
+replacement. (2) The two `lib.rs` extraction files stay uncommitted; the lane that lands the
+extraction re-points the citations as it commits (three are already stamped `AS OF 697192c46`
+by `f64d4e8ce`). (3) `docs/records/findings/audit-open-findings.md` still carries another
+lane's 141 uncommitted lines, so this round's findings entry rides here and in the plan row
+only.
+
+**The round's honest health statement.** Nine of the ten steps round 41 left red were RUNNER
+ARTIFACTS — my step runner ran every step from the repo root, so a step needing a different cwd
+(`ui/`, `website/`) or an exported variable died with 254/2/127 rather than a verdict — and
+re-running them from their proper cwd turned every one green: `npm run lint|typecheck|test`
+from `ui/` (829 files, 13145 passed / 3 skipped / 1 todo), `verify-ui-coverage-floors.py` and its
+self-test and `check-tz-invariance.py` from `ui/`, `npm test` and `check:seo:self-test` from
+`website/`, and `GOTOOLCHAIN=go1.25.0 go -C apps/license-server test -short ./...` — the last is
+the direct proof of the documented `GO-LANE-TOOLCHAIN-01` attribution, that the go lane is red
+on the host Go 1.27.4 (encoding/json/v2 makes pocketbase v0.39.6 re-enter
+`Collection.UnmarshalJSON` through its own type alias to the 1 GB stack limit) and green under
+the pin `go.mod` declares and the CI gate exports. The one REAL red was the gate above, and it
+was mine.
