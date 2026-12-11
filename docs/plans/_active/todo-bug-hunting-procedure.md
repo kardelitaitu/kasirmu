@@ -1702,6 +1702,33 @@ is correct). The findings register remains parked behind another lane's 141
 uncommitted lines, so this row and the journal entry are the whole record for now.
 
 
+### Round 36 (executed 2026-12-11) — gate health: the CI-required clippy lane was red at HEAD
+
+The sweep of "the gates nobody runs" found a red in the lane that gates a merge rather
+than in a local step. `cargo clippy --workspace --all-targets -- -D warnings` — the
+command `dev-ci.yml#cargo-clippy` runs, and which `scripts/gates.json` records as
+`status: required` — exited 101 with `error: unused std::result::Result that must be
+used` at `platform/kernel/src/kernel/tests.rs:1076` and `:1103`, both
+`kernel.register(...)` calls in `load_all_tolerates_a_dependency_declared_twice`. The
+test landed in `a8644b0e1`, on top of the `dc5e332ad` module split; `Kernel::register`
+has returned `Result<(), KernelError>` since `platform/kernel/src/kernel/lifecycle.rs:69`.
+
+**Why it survived.** AGENTS.md 5.2 lists clippy as pre-push, `.githooks/pre-push` runs
+`cargo check --workspace` + rustfmt and no clippy, and `scripts/check.sh` has no
+workspace clippy step — so the lanes that touched `platform/kernel` never ran the lane
+that would have caught it. This is TOOLING-GATERED-01's cause in a second location,
+and the round's rule is the one that round wrote down: **run the gates nobody runs,
+because the fail-fast suite is silent about every step past the one that is red.**
+
+**The repair** is two `.unwrap()`s, the spelling the file already uses at 18 call sites,
+committed as `81f56759c`.
+
+**Measured after:** the full workspace lane exit 0; `cargo clippy -p platform-kernel
+--all-targets -- -D warnings` exit 0; `cargo test -p platform-kernel --lib` 160 passed /
+0 failed; `rustfmt --edition 2024 --check` on the committed path 0 diffs; and, as the
+round's wider health statement, `cargo fmt --all -- --check` exit 0 and `cd ui && npm
+run lint` exit 0 at the same commit.
+
 ## 11. Acceptance — what earns `done-`
 
 

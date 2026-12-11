@@ -2943,3 +2943,49 @@ on a line that exists but holds something else needs the meaning the comment MEA
 its false-positive rate is measured, not assumed. The findings register is parked again
 behind another lane's 141 uncommitted lines, so this round's entry rides here and in
 the plan. `b1d1ef3d7` is the commit.
+
+
+## 2026-12-11 — The CI-required clippy lane was red, and no local gate runs it
+
+**Problem.** Every step of `scripts/check.sh` that anyone runs locally was green, but
+the lane that actually gates a merge — `dev-ci.yml#cargo-clippy`, recorded in
+`scripts/gates.json` as `cargo-clippy` with `status: required` — was **red at HEAD**.
+`cargo clippy --workspace --all-targets -- -D warnings` exits 101 and the log names two
+errors and one cause: `error: unused std::result::Result that must be used`, reported at
+the two `kernel.register(...)` calls of `load_all_tolerates_a_dependency_declared_twice` (`platform/kernel/src/kernel/tests.rs:1076` and `:1103`), then `error: could not compile
+`platform-kernel` (lib test) due to 2 previous errors`. Both sites are
+`kernel.register(...)` calls inside `load_all_tolerates_a_dependency_declared_twice`,
+the test that landed with `a8644b0e1` on top of the `dc5e332ad` module split, and
+`Kernel::register` returns `Result<(), KernelError>`
+(`platform/kernel/src/kernel/lifecycle.rs:69`), so a dropped result is an error under
+`-D warnings`.
+
+**Why it survived — the same cause as TOOLING-GATERED-01.** AGENTS.md 5.2 puts clippy
+in the pre-push list, not in routine iteration, and `.githooks/pre-push` runs only
+`cargo check --workspace` plus rustfmt. So the lanes that split and then repaired
+`platform/kernel` never ran clippy at all, and nothing in `scripts/check.sh` runs it
+either — the workspace clippy step is a CI job, not a local step. Two of the merge-
+gating lanes were therefore being held open by the one gate nobody runs locally.
+
+**Solution.** Two `.unwrap()`s, matching the crate's own convention — the file already
+spells `kernel.register(...).unwrap()` at 18 call sites (`register_single_module`,
+`register_duplicate_module_fails` and every lifecycle test), so the repair makes the
+new test consistent with its neighbours rather than inventing a spelling. The two
+sites are `kernel.register(Box::new(TestModule::new("inventory")))` (wrapped, because
+the line is long) and `kernel.register(Box::new(DoubleEdgeModule))`.
+
+**Test counts.** Red first, from the lane itself: exit 101, the two `unused ... Result`
+errors quoted above. Green after: the full workspace lane re-run **exit 0** (8.73s
+incremental, `Finished dev profile`); `cargo clippy -p platform-kernel --all-targets --
+-D warnings` exit 0; `cargo test -p platform-kernel --lib` **160 passed / 0 failed**;
+the affected test alone 1 passed / 0 failed; `rustfmt --edition 2024 --check` on the one
+committed path 0 diffs. The neighbouring merge-gating lanes measured at the same
+commit: `cargo fmt --all -- --check` exit 0 (0 diffs) and `cd ui && npm run lint` exit 0.
+
+**Remaining risks.** The UI suite (`dev-ci.yml#ui-test`) reads the working tree, so its
+verdict on this checkout is a different measurement from CI's — it is run for this
+round's health statement and its result is recorded separately. The findings register
+is still parked behind another lane's 141 uncommitted lines, so this entry rides here
+and in the plan. `81f56759c` is the commit; its subject carries a stray `c25` token
+that should read "required", left as-is because `--amend` is forbidden on this branch.
+
