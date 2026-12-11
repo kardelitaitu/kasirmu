@@ -1760,6 +1760,31 @@ on disk against 1974 at HEAD; HEAD is byte-identical there, so left untouched.
 The lane index itself (dev-ci.yml run: lines 21..2155) is recorded in the
 journal so the next round does not re-extract it.
 
+### Round 38 (executed 2026-12-11) — gate health: correct round 37's go-lane verdict — the local gate pins the toolchain and is green
+
+Round 37 reported the go lane red on the host toolchain and left the record
+saying the local `go test ./...` lane "stays unusable". It is not:
+`scripts/check.sh` derives `GO_PINNED` from the `go` directive of
+`apps/license-server/go.mod` and exports `GOTOOLCHAIN="$GO_PINNED"` before its
+Go steps (a comment in that section records the same stack overflow, measured
+2026-12-08), and CI installs the same version with `go-version-file`.
+
+Re-measured the gate command exactly:
+`GOTOOLCHAIN=go1.25.0 go -C apps/license-server test -short ./...` → exit 0,
+`ok github.com/kasirmu/license-server 142.243s`; the pinned toolchain is
+already local (`go version go1.25.0 darwin/arm64`). The hand-run and the gate
+command differ in one variable — the variable `GOEXPERIMENT=none` also
+disables. So the only true statement is: a *hand-run* `go test` on Go ≥ 1.26
+stack-overflows through PocketBase's `(*Collection).UnmarshalJSON` alias
+idiom; the gate and CI pin 1.25.0 and are green.
+
+The `Build and run` note in `apps/license-server/README.md` was reordered to
+lead with the repo's own pin rather than the workaround, and the journal
+carries the correction plus the lesson: **measure the gate, not the raw
+command it wraps** — a hand-run overstates a defect, and the lane a gate
+exports an environment variable for is exactly the lane a by-hand
+measurement gets wrong.
+
 ## 11. Acceptance — what earns `done-`
 
 

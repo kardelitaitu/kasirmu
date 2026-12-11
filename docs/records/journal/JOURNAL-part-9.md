@@ -3059,3 +3059,45 @@ workaround, and why CI is green.
 - Every lane below a red step in a fail-fast suite is unmeasured until it is
   run individually — the lesson that closed round 22 and that this round
   continued.
+
+## 2026-12-11 — Correction: the go lane is not unusable — the local gate already pins the toolchain
+
+### What the round-37 entry overstated
+
+Round 37 measured the go lane **by hand** —
+`go -C apps/license-server test -short ./...` on the host toolchain — and
+concluded that "the local `go test ./...` lane stays unusable". Reading
+`scripts/check.sh` before trusting that shows it is not: the Go section
+derives `GO_PINNED` from the `go` directive in `apps/license-server/go.mod`
+and exports `GOTOOLCHAIN="$GO_PINNED"` — with a comment that already recorded
+this exact stack overflow, measured 2026-12-08, three days before my round.
+CI does the same thing from the other side (`go-version-file`). The hazard
+is real, but it belongs to the developer who runs `go test` by hand, not to
+the gate.
+
+### The measurement that settles it
+
+`GOTOOLCHAIN=go1.25.0 go -C apps/license-server test -short ./...` → exit 0,
+`ok github.com/kasirmu/license-server 142.243s`
+(/tmp/k-r36-gotest-pinned.log, job bash-d75ad30372514727). The pinned
+toolchain is already on the host (`GOTOOLCHAIN=go1.25.0 go version` →
+`go version go1.25.0 darwin/arm64`), so no download was needed. The hand-run
+that overflows and the gate command that passes differ in ONE variable — the
+same variable `GOEXPERIMENT=none` disables from the other side.
+
+### Solution
+
+The `Build and run` note in `apps/license-server/README.md` now leads with
+the repo's own pin instead of the workaround: `scripts/check.sh` exports
+`GOTOOLCHAIN` from go.mod, so `bash scripts/check.sh` is green as it stands
+(re-measured 2026-12-11); the two hand-run workarounds are recorded after
+it, in order of preference — `GOTOOLCHAIN=go1.25.0` first,
+`GOEXPERIMENT=none` second.
+
+### Lesson
+
+**Measure the gate, not the raw command it wraps.** Gates carry their own
+environment — `GOTOOLCHAIN`, `PATH`, `PYTHON`, an npm cwd — and the whole
+value of the "gates nobody runs" sweep is that it runs each lane the way its
+runner does. The one lane I ran by hand is the one I mis-reported. Before
+writing "lane X is red", grep the runner for the variable it exports.
