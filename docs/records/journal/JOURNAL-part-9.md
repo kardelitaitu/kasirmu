@@ -2620,3 +2620,72 @@ worked example of the stale class, the same category as the two `check-cite-line
 `rekey.rs` examples. And the findings register is parked again — it still carries
 another lane's 141 uncommitted lines (`TOOLING-INDEXREFUSE-01` and the round-16 restated
 summary), so this round's finding rides in the journal and the plan only.
+
+## 2026-12-11 — Eighteen comment citations that pointed at punctuation
+
+**Problem.** The source-comment citation census had been red since it was written, and its
+residual `PUNCT` bucket — citations whose target line holds only punctuation — was the one
+class nobody had classified. The census had already been taught to grade a range rather than
+a first line, to read HEAD rather than the working tree, and to recognise a historical record
+of a move; what remained was 62 rows whose citing line carries no backticked symbol, so the
+symbol-window anchor the census uses by default cannot fire on them. Every one of them pointed
+at a brace, a `>` , a `,` or a blank line — a coordinate that had once meant something and had
+been left behind by an edit elsewhere in the file.
+
+**Why it survived.** The gate that could have caught it, `ui/src/__tests__/featureCommentPaths.test.ts`,
+resolves citations by filesystem existence and grades a line by its neighbours, so a citation
+to a punctuation line it does not recognise as a symbol is not an error there. The Rust and
+Go equivalents never look at comments at all. And the census was a probe at `/tmp`, not a
+committed gate, so nobody ran it on a schedule.
+
+**Attribution.** The 18 rows repaired this round all target files that were clean at HEAD
+(`git status --porcelain` empty on every citing path and every target path), and each anchor
+line was read with `git show HEAD:<path>` before the edit — not inferred from the working tree,
+which is another lane's in-flight extraction of `apps/desktop-tauri/src/lib.rs` and
+`apps/mobile-tauri/src/lib.rs`. Two rows were rejected as unverifiable and two citing lines
+were the test's own worked examples of the `DRIFTED` class; all four were left exactly as found.
+
+**Solution.** One commit, `c61bc6dc4` `docs(citations)`, 16 files, 22 insertions / 22 deletions:
+
+| Citing site | Citation | Was | Now | The line that moved it |
+|---|---|---|---|---|
+| `ui/e2e/restaurant-sidebar-entries.spec.ts:96` | `RestaurantMenuEditorScreen.tsx` | `:913` | `:1016` | the settings header + back button, rendered before the `{loading ?` branch |
+| `ui/src/__tests__/screenExtraction.test.ts:1026` | `SettingsTopbar.tsx` | `:187` | `:203` | the `settings-save-dot` conditional tail |
+| `ui/src/__tests__/screenExtraction.test.ts:1702` | `StockCountHistory.tsx` | `:161` | `:175` | the `sc-hist-item` render inside the real list |
+| `ui/src/__tests__/appShellBootGate.test.tsx:456-457` | `WorkspaceContext.tsx` | `:86`/`:92` | `:87`/`:93` | `sessionError?:` / `retrySessionToken?:` interface fields |
+| `ui/src/__tests__/AppShellFeatureGateRoute.test.tsx:9` | `AppShell.tsx` | `:640` | `:663` | the `pageDenied` expression the same comment quotes |
+| `ui/src/__tests__/dev-mock-container-conformance.test.ts:60` | `WarehouseConsole.tsx` | `:161` | `:209` | the `list.map((t) => ({` the prose names |
+| `ui/src/__tests__/dev-mock-container-conformance.test.ts:65` | `LocalPaymentSettingsCard.tsx` | `:86` | `:89` | the `rows.map((r) => ({ ...r }))` the prose names |
+| `ui/src/__tests__/test-utils/mocks/api.ts:112` | `SalesHistoryScreen.tsx` | `:567`/`:591` | `:771`/`:826` | `stampFakturPajakScoped` / `createFakturPenggantiScoped` |
+| `ui/src/api/sales.ts:760` | `PaymentModal.tsx` | `:1028` | `:1516` | the `bill_type: 'open_bill'` write |
+| `crates/kasirmu-bridge/src/license.rs:749` | `license_verification.rs` | `:36` | `:53` | the `verify_license_signature` parked-arm note's `include_str!` key |
+| `ui/src/__tests__/RestaurantPaymentsScreen.test.tsx:736` | `PosScreen.tsx` | `:2002` | `:2069` | the Escape-cascade section header |
+| `ui/src/__tests__/api-ipc-contract.test.ts:177` | `RetailPosScreen.tsx` | `:191` | `:185` | `getProductTrackSerialBatchScoped(sessionToken, missing as string[])` |
+| `ui/src/features/locations/TopologyRevisionBrowser.tsx:90` | `AuditLogScreen.tsx` | `:35` | `:36` | `function activeLocale(...)` the block replicates |
+| `ui/src/__tests__/PaymentModalOtherTender.test.tsx:6` | `PaymentModal.tsx` | `:2197` | `:2695` | the Other row's opening `<div` |
+| `crates/kasirmu-bridge/src/testing.rs:123` | `license_verification` | `:387` | `crl.rs:170` | `pub fn verify_license_signature` (a `pub use` line was left at `:420-424`) |
+| `crates/kasirmu-bridge/src/testing.rs:126` | the same file | `:44`/`:435` | `:53`/`crl.rs:237` | `LICENSE_PUBLIC_KEY_PEM` / `pub fn load_public_key` |
+| `crates/kasirmu-bridge/src/testing.rs:127,222` | the same file | `:423-429` | `crl.rs:170`/`:237` | the RSA verify definition, moved into the `crl` submodule |
+| `apps/cloud-server/src/midtrans_ledger_tests.rs:197` | `midtrans_ledger.rs` | `:297`/`:320` | `:335`/`:352` | the `amount_mismatch` ledger row's `mark_status` guard |
+| `crates/kasirmu-core/src/db/terminal_profiles.rs:75` | `useTerminalProfile.ts` | `:79` | `:26` | `export function useTerminalProfile` |
+| `crates/kasirmu-core/tests/integration/query_plan_probe.rs:235` | `kds_orders.rs` | `:515` | `:512` | the copied `UPDATE kds_orders` literal's first line |
+
+**Test counts.** `npx eslint` over the eleven changed UI files → exit 0. `npx vitest run` over
+the five affected suites → exit 0, 5 files / 369 tests passed (4.42s).
+`cargo check -p kasirmu-bridge -p kasirmu-cloud --lib --tests` → exit 0 (18.98s);
+`cargo check -p kasirmu-core --lib` → exit 0. The census re-run at the committed state:
+citations 2375 / resolved 1717 / blobs 608, **PUNCT 62 → 44**, HIST 13, EOF 0, symbol-anchored 15,
+text/range OK 2076 → 2096.
+
+**Remaining risks.** The 44 `PUNCT` rows that remain are prose pointers with no symbol on the
+citing line; each is a one-off human read and none was guessed this round. Two rows were
+rejected as unverifiable and recorded instead: `crates/kasirmu-core/src/db/products_tests.rs` line 93
+(`products.rs:372` — the cited `trim` exists nowhere in any of the three files the bare name
+can resolve to, so the citation is mis-scoped and its prose may be stale) and
+`ui/src/__tests__/PaymentModalSaleFlow.test.tsx:1020` (`PaymentModal.tsx:1178, 1194, 1202` — the
+tab-label construction was not located in a 3069-line file, so no replacement was invented).
+One row is a census gap rather than a citation defect: `screenExtraction.test.ts:833` is
+self-describing and current, but the census's historical-record vocabulary does not include the
+`AS OF <sha>^` stamp that `featureCommentPaths.test.ts:57` defines. Two findings-register
+entries for this round's family stay parked behind another lane's 141 uncommitted lines in
+`docs/records/findings/audit-open-findings.md`; they ride here and in the plan row instead.

@@ -1490,6 +1490,37 @@ needs one human verification, and a batch rewrite would be a guess. The findings
 register stays parked on another lane's 141 uncommitted lines (`TOOLING-INDEXREFUSE-01`
 and the round-16 restated summary), so this row and the journal carry the record.
 
+### Round 31 (executed 2026-12-11) — tooling: the citation census's punctuation tail, twenty rows re-anchored
+
+The last harvest of the citation census: the residual `PUNCT` bucket, whose citing lines carry
+no backticked symbol, so the census's symbol-window anchor cannot fire on them. 20 repairs landed
+in `c61bc6dc4` (`docs(citations)`, 16 files, 22 insertions / 22 deletions), each anchor read from
+`git show HEAD:<path>` before the edit — never from the working tree, which is another lane's
+in-flight `lib.rs` extraction. Census: PUNCT 62 → 44, EOF 0, HIST 13, text/range OK 2076 → 2096.
+
+Verification: `npx eslint` over eleven changed UI files exit 0; `npx vitest run` over the five
+affected suites exit 0 (369 tests); `cargo check -p kasirmu-bridge -p kasirmu-cloud --lib --tests`
+and `-p kasirmu-core --lib` exit 0. Committed through the worktree guard's own/check/commit/release
+loop; the pre-commit bundle-parity warnings are informational (it does not scan `ui/e2e` or
+`ui/src/__tests__`).
+
+**Rejected as unverifiable — recorded, not edited.** `crates/kasirmu-core/src/db/products_tests.rs` line 93
+(`products.rs:372`: the cited `trim` exists in none of the three files the bare name resolves to, so
+the citation is mis-scoped and its prose may be stale) and
+`ui/src/__tests__/PaymentModalSaleFlow.test.tsx:1020` (`PaymentModal.tsx:1178, 1194, 1202`: the
+tab-label construction was not located, so no replacement was invented).
+
+**Left alone on purpose.** `ui/src/__tests__/screenExtraction.test.ts:833` is already an
+`AS OF 38d64900e^` record of an extraction and is correct; the census's historical-record
+vocabulary lacks that stamp (`featureCommentPaths.test.ts:57` defines it), which is a census gap,
+not a citation defect. `featureCommentPaths.test.ts:404` and `:489` are the test's own worked
+examples of the `DRIFTED` class.
+
+**Still parked.** The two findings-register entries for this round's family remain unwritten:
+`docs/records/findings/audit-open-findings.md` has carried another lane's 141 uncommitted lines
+since round 13, so a pathspec commit would sweep their work (AGENTS.md §7.3). They ride in
+`docs/records/journal/JOURNAL-part-9.md` and here meanwhile.
+
 ## 11. Acceptance — what earns `done-`
 
 
