@@ -93,6 +93,19 @@ ALLOWLIST = {
     # name part 9 without a line pin, so both need only a row update, and part
     # 10 gets the next number. Revisit when part 9 is quiet for a full lane day.
     "docs/records/journal/JOURNAL-part-9.md": "2026-12-11: live journal part 9; split deferred under the active-writer rule (append surface shared since 2026-12-10); measured cut at line 1375",
+    # 2026-12-11: the bug-hunting procedure plan, at 2,193 lines (2,082 when this round
+    # opened). It crossed the cap at 6cfffb715 -- the records commit that appended round
+    # 43's journal and plan rows -- and has been over ever since: red at HEAD for four
+    # rounds because its only runners are `scripts/check.sh` and
+    # `dev-ci.yml#static-gates`, and no PR was opened, so CI never graded it. The growth
+    # is append growth from the round log (§10, line 163), not a misfiled write, and no
+    # document cites this file by line (git grep over docs returns nothing), so a split
+    # repoints nothing. The split is not refused, it is DEFERRED under the §5
+    # active-writer rule of plan-docs-system-and-budget.md while lanes are appending
+    # round rows into the same tail. The measured shape when it is done: cut at line 163
+    # ("## 10. Round log"), leaving §1-§9 at 162 lines and moving the 1,995-line log to
+    # its own sibling file. Revisit when the log is quiet for a lane day.
+    "docs/plans/_active/todo-bug-hunting-procedure.md": "2026-12-11: live plan round log; split deferred under the active-writer rule; measured cut at line 163",
 }
 STAMP = re.compile(r"<!--\s*Audit stamp:\s*(\d{4})-(\d{2})-(\d{2})")
 CLOSED = re.compile(r"all\s+\d+\s+findings?\s+closed|FULLY\s+CLOSED|status:\s*ACCURATE", re.I)
