@@ -1421,6 +1421,75 @@ test pins an OUTCOME, not the mechanism it was written against.
 decision first; the two `check-cite-lines.py` worked examples stay untouched.
 
 
+
+### Round 30 (executed 2026-12-11) — tooling: seventeen more census drifts, one mis-scoped and one duplicated
+
+The `PUNCT` tail was worked one human verification at a time. The census reads the
+whole repo and grades each source comment's `path:N` by what its target line actually holds
+(its symbol-window rule is `WINDOW = 8`). A citation to a NON-punctuation line
+always grades acceptable, so the
+`text/range OK` bucket is structurally blind — which is why this pass was a hand
+verification against `git show HEAD:<path>` rather than another census re-read.
+
+**Repaired (commit `42e23028e`, 12 files, 24 insertions / 24 deletions).** Seventeen
+coordinates across twelve files, every one measured at HEAD before the edit:
+
+- `crates/kasirmu-bridge/src/auth.rs` — the two `subscription.rs` citations were
+  MIS-SCOPED, not merely stale: the bridge has its own `crates/kasirmu-bridge/src/subscription.rs`
+  and the resolver binds the bare name to it, but the two functions named
+  (`compute_max_ledger_timestamp` at `crates/kasirmu-core/src/subscription.rs:339` with its MSL-32
+  comment at `:340-347`, `is_within_grace_period_for_connection` at `:424`,
+  `effective_tier_for_connection` at `:715`) live in the CORE file. Re-scoped.
+- `crates/kasirmu-crypto/src/lib_tests.rs` — `base64_encode` at `crates/kasirmu-crypto/src/lib.rs:1006`
+  and `base64_decode` at `:1012`, where the file had carried `:989` and `:994` (inside the
+  decrypt arm). The identical defect in the sibling test file was already paid by
+  `f870d22df`, which had reached only the first copy.
+- `crates/kasirmu-core/src/db/payables.rs:247` holds `let new_paid`, `:250` holds `checked_add`
+  and `:255` the ceiling comparison, so `crates/kasirmu-core/src/db/payables_tests.rs` lost
+  three stale anchors to CR-29 (`:231`, `:232` and the SUPERSEDED line's `:231`).
+- `crates/kasirmu-core/src/db/assignments.rs` — `crates/kasirmu-core/src/db/staff.rs:435` is
+  `pub fn require_permission_for_resource(` and `:460` the `users.role_id` fallback doc line.
+- `apps/mobile-tauri/src/lib.rs:1265` and `apps/desktop-tauri/src/lib.rs:1716` both hold
+  `commands::refunds::process_refund_scoped,`, re-pointing `apps/mobile-tauri/src/commands/refunds.rs` off a
+  bare `lib.rs` that resolved to whichever file was nearest.
+- `platform/sync/src/queue.rs` — the production apply chain:
+  `apply_remote_atomic` at `platform/sync/src/lib.rs:947`, `apply_remote_atomic_full` at
+  `platform/sync/src/daemon_tick.rs:954` and `platform/sync/src/pg_daemon.rs:1153` (`apply_remote_atomic_full`).
+- `ui/src/app/AppLayout.tsx:396` renders `StatusBar`, and
+  `ui/src/features/sales/PosScreen.tsx:1806` reads `restaurant.auto_print_kitchen`
+  (`restaurant.course_firing` at `:1673`, the order-type prompt at `:1763`), fixing four
+  coordinates in `ui/src/dev-mock/handlers/settings.ts`.
+- `ui/src/features/sales/components/CartPanel.tsx:602` is the deduction badge button, so
+  `scripts/restaurant-coverage.py` stops naming the line three hundred above it.
+- `apps/mobile-tauri/src/commands/audit.rs:81` is `async fn require_audit_tier`, not the
+  `csv_row` helper `apps/mobile-tauri/src/commands/registration_gate_tests.rs` had been sent to.
+- `ui/src/__tests__/screenExtraction.test.ts` and `ui/src/__tests__/PosScreen.integration.test.tsx` had
+  their coordinate enumerations rewritten from grep: `AppShell.tsx` mounts `<MemoBanner />` eight
+  times (not seven) and `TabletAppShell.tsx` seven (not five), while the two verified
+  coordinates (`ui/src/app/AppLayout.tsx:388`, `ui/src/app/TabletAppLayout.tsx:127`) were left alone.
+
+**Left alone by design.** `ui/src/__tests__/featureCommentPaths.test.ts:489` is that test's
+own worked example of the stale class (`PosScreen.tsx:891` pointing at `),`), the same
+category as the two `check-cite-lines.py` `rekey.rs` examples. Repairing it would destroy the
+fixture the gate is graded by.
+
+**Verification.** `npx eslint` exit 0 on the four UI files; `npx vitest run` exit 0,
+411 tests across `screenExtraction.test.ts` and `PosScreen.integration.test.tsx`;
+`cargo check` exit 0 over `kasirmu-bridge` / `kasirmu-mobile` / `kasirmu-core` /
+`kasirmu-crypto` / `platform-sync`. The census at the committed state moved
+`PUNCT 76 -> 62` and `text/range OK 2061 -> 2075` with `EOF 0` and `HIST 13` unchanged, and all
+27 re-anchored coordinates were re-read at HEAD to confirm the symbol is on the line.
+
+**The round's own defect.** The `refunds.rs` re-anchor spans two lines and left
+`desktop` at the end of one and the start of the next. The edit tool reports success
+per replacement and never reads the sentence, so a multi-line re-anchor has to be read
+back as prose. It was repaired before the commit; the record is in the journal.
+
+**Remaining.** 62 `PUNCT` rows are prose pointers with no symbol to anchor on — each
+needs one human verification, and a batch rewrite would be a guess. The findings
+register stays parked on another lane's 141 uncommitted lines (`TOOLING-INDEXREFUSE-01`
+and the round-16 restated summary), so this row and the journal carry the record.
+
 ## 11. Acceptance — what earns `done-`
 
 

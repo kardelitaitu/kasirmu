@@ -2534,3 +2534,63 @@ from `PUNCT 92` / `OK 2043`.
 that resolves ambiguously or not at all (a re-export module, a foreign path), so they
 need a resolution decision before any line number can be proposed. The two
 `check-cite-lines.py` worked examples of the DRIFTED class stay untouched by design.
+
+## 2026-12-11 — Seventeen comment citations that pointed at punctuation
+
+**Problem.** The citation census's `PUNCT` bucket held 76 rows: citations whose
+target line is nothing but punctuation, so the row proves nothing about the coordinate.
+Fifteen of them carried a backticked symbol within the census's `WINDOW = 8`, which
+makes them the provable subclass — either the symbol is within eight lines of the
+cited number, or the number is stale. Working them one at a time found **seventeen stale
+coordinates in twelve files**, and the round closed them.
+
+**Why it survived.** Two reasons, both measured. First, the census's own classifier
+(`/tmp/k-r28-census.py:95-150`) grades a citation to a NON-punctuation line as always
+acceptable, so the `text/range OK` bucket cannot see drift at all — a coordinate that
+moved by two hundred lines still reads green as long as its new line holds text. The
+staleness this round repaired was invisible to the only automated reader. Second, the
+previous round's triage had worked from a captured extract written before that round's
+repairs landed, so its distance measurements were taken against rows that no longer
+existed. The census itself was fresh; only the probe's input was stale.
+
+**Solution.** One re-anchor per site, each target line read from
+`git show HEAD:<path>` before the edit, then the `wtree-guard` own/verify/check cycle and a
+single one-line pathspec commit — `42e23028e`, 12 files, 24 insertions and 24 deletions.
+
+Three of the seventeen were worth more than a line number:
+
+- `crates/kasirmu-bridge/src/auth.rs` cited `subscription.rs:424` and `:715`, and the
+  bridge has its own `crates/kasirmu-bridge/src/subscription.rs`, so the census's
+  directory-aware resolver always bound the bare name to the bridge file. The bridge copy
+  is blank at `:424` and has no `compute_max_ledger_timestamp` at all; both functions live in
+  `crates/kasirmu-core/src/subscription.rs` (`:339`, `:424`, `:715`). A mis-scoped citation is
+  worse than a stale one, because the reader is sent to a real file that cannot answer.
+- `crates/kasirmu-crypto/src/lib_tests.rs` carried the exact defect the sibling test file had
+  already paid: `base64_encode` at `:989` and `base64_decode` at `:994`, when the functions are at
+  `:1006` and `:1012`. The round-30 repair of the first copy had missed the twin.
+- `crates/kasirmu-core/src/db/payables_tests.rs` named `:231` and `:232` for arithmetic that
+  CR-29 moved — `let new_paid` is at `:247`, `checked_add` at `:250`, the ceiling
+  comparison at `:255`, while the old two lines now hold the CHECK-constraint comment.
+
+**Test counts.** `npx eslint` over the four changed UI files: exit 0. `npx vitest run` over
+`screenExtraction.test.ts` and `PosScreen.integration.test.tsx`: exit 0, 2 files / 411 tests,
+6.53s. `cargo check` over the five touched crates (`kasirmu-bridge`, `kasirmu-mobile`,
+`kasirmu-core`, `kasirmu-crypto`, `platform-sync`): exit 0, 26.60s. Census at the committed
+state: `PUNCT 76 -> 62`, `text/range OK 2061 -> 2075`, `EOF 0`, `HIST 13` unchanged, and none
+of the twelve repaired citing lines remains in the bucket.
+
+**A self-inflicted defect, caught before the commit.** The `refunds.rs` re-anchor
+spanned two lines and the replacement left the word `desktop` at the end of one and the
+start of the next, so the prose read `desktop desktop`. The edit tool reports success
+per replacement and never reads the sentence; the joined text has to be read back. It
+was repaired before the commit, and the sentence now reads `tablet
+`apps/mobile-tauri/src/lib.rs:1265`, desktop `apps/desktop-tauri/src/lib.rs:1716``.
+
+**Remaining risks.** 62 `PUNCT` rows stay open. They are prose pointers of the shape
+`(TableManagementScreen.tsx:1154)` with no code symbol to anchor on, so each needs one human
+verification rather than a grep — a batch rewrite would be a guess. The
+`featureCommentPaths.test.ts:489` row is left alone by design: it is that test's own
+worked example of the stale class, the same category as the two `check-cite-lines.py`
+`rekey.rs` examples. And the findings register is parked again — it still carries
+another lane's 141 uncommitted lines (`TOOLING-INDEXREFUSE-01` and the round-16 restated
+summary), so this round's finding rides in the journal and the plan only.
