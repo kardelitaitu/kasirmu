@@ -3999,3 +3999,108 @@ a filter rather than a read. Run the census, take the multi doors, and check eac
 the documented by-design spelling (caller opens the transaction, Store::new(&tx)) before
 accepting any repair - the rule stays that a repair is accepted only when the transaction
 opens BEFORE the write.
+## 2026-12-12 — The census could not see a savepoint or a long literal, and both were hiding doors
+
+The door triage of round 51 concluded by hand that every one of the 85 baselined
+doors holds exactly one write, so none is a repair target. Round 52 audited the
+OTHER half of that claim - the 510 "unresolved" SQL sites the census cannot
+classify - to ask whether a WRITE hides inside them ungraded. The answer was no,
+and the audit found two readers that had been hiding doors from the GRADED
+population instead. Both are in `scripts/check-write-transactions.py`.
+
+**TOOLING-WTXWINDOW-01 — the 400-character window.** `first_arg_sql` sliced the
+argument with `strip = code[at : at + 400].lstrip()`. A SQL literal longer than
+the window was cut mid-literal, `STRING_RE.match` failed at the window head
+(an unterminated quote inside it), `IDENT_RE.match` failed next (the head was a
+quote, not an identifier), and the site returned `("opaque", "")` — counted
+UNRESOLVED and never graded. Measured directly:
+`crates/kasirmu-core/src/db/cart.rs:78` `.execute(` takes a 405-character INSERT;
+`STRING_RE` over the 400-character window returns `None`, over a 1,400-character
+window returns a match of length 405 and `classify()` = write. Re-placing the 52
+`.execute` sites the whole population reports as opaque through the checker’s own
+bucket logic gave own-tx 27, tx-handle 10, conn-param 7 and **8 would-be doors**:
+`cart.rs:78 save_active_cart`, `downgrade.rs:105 persist_over_quota_markers`,
+`offline/remote.rs:65 mark_remote_item_applied_with_effect`,
+`promotions.rs:133 create_promotion`, `roles.rs:680 restore_role`,
+`staff.rs:718 update_user_in_tx`, `staff.rs:969 purge_expired_users` and
+`stock_counts.rs:117 create_stock_count_with_next_number`.
+
+**The savepoint spelled as SQL text.** `OWN_TX` matches a transaction only as a
+METHOD or CONSTRUCTOR spelling followed by an open paren, so
+`.execute_batch("SAVEPOINT over_quota_markers_refresh")` at
+`crates/kasirmu-core/src/db/downgrade.rs:78-80` was invisible — and every
+statement inside that correctly-nested savepoint graded as autocommit. New
+`SQL_TX = re.compile(r"\bSAVEPOINT\s+[A-Za-z_][A-Za-z0-9_]*")` matches the
+SAVEPOINT word followed by a name, and `census_family()` builds `txs` from BOTH
+regexes so the ordering rule is unchanged: a savepoint opened after the write
+still guards nothing. A RELEASE or ROLLBACK TO of the same name does not match,
+because neither carries the SAVEPOINT word — that is the whole reason the regex
+is spelled as it is.
+
+**The repair, measured at HEAD `a62a6a7be`.** `first_arg_sql` is now index
+arithmetic, not a slice: `at = _skip_ref(code, at)` (whitespace and one leading
+`&`), then `code[at] == chr(34)` and `_string_end(code, at)`; `_string_end` walks
+forward with `if char == chr(92): i += 2` so a backslash escapes the next
+character and a Rust line continuation inside the literal is skipped whole; the
+identifier branch is `IDENT_RE.match(code, at)` (a match at a position, no copy).
+Result: modules 55 files / 42 sites / 12 writes / 11 unresolved — own-tx 5,
+tx-handle 4, tx-param 3, conn-param 0, door 0; core-db 97 files / 1261 sites /
+364 writes / 387 unresolved — own-tx 195, tx-handle 48, tx-param 0, conn-param 30,
+door 91. The window fix revealed 8 doors and the savepoint fix closed 2 of them
+(`downgrade.rs:83` and `:105`), so the net move is 85 doors to 91 — 87 single and
+4 multi.
+
+**The 4 multi doors, read by hand, are not violations.** `staff.rs`
+`create_user_in_tx` and `update_user_in_tx` are the same by-design family round
+51 already accepted (doc `staff.rs:572-579`: the caller must already hold a
+transaction on this connection; callers do `Store::new(&tx)` at `staff.rs:540`,
+`profile/user.rs:147`, `provisioning.rs:846`). `staff.rs:969`
+`purge_expired_users` is a single-statement UPDATE once the window is closed —
+it is multi only in the fixture-like reading, and the door list grades it single
+now. `downgrade.rs` `persist_over_quota_markers` is the savepoint case, now
+recognized and closed. So the shape count is 87 single / 4 multi and every multi
+is by design.
+
+**Baseline re-taken.** `scripts/write-transactions-baseline.json` holds 91 doors:
+7 new ones accepted with a shared round-52 note ("a single autocommit statement
+is its own SQLite transaction, so one uncovered write is not an atomicity gap;
+the door is accepted so the gate can refuse a NEW one") and the 1 stale entry
+`crates/kasirmu-core/src/db/downgrade.rs:83:.execute` withdrawn. The wire format
+was proven first: `json.dumps(old, indent=2, ensure_ascii=False) + chr(10)`
+reproduces the committed file byte-for-byte (a `sort_keys=True` variant does not,
+so do not sort).
+
+**Self-test grew to 36 directions.** A fixture fn `sql_text_savepoint_write`
+appended at the END of `WRITE_TX_SOURCE` (so the accepted-case door line numbers
+do not move) opens a savepoint through `execute_batch`, runs two writes in a
+closure, then RELEASE on Ok and ROLLBACK TO on Err. Three new directions: own-tx
+5 → 7, unresolved 1 → 4 (the three `execute_batch` SAVEPOINT/RELEASE/ROLLBACK
+sites classify as neither read nor write, which is honest), and the named one —
+"a savepoint opened as SQL text through execute_batch is a transaction",
+asserting `fn sql_text_savepoint_write` is not a door. The floor numbers in the
+`measured` dict and both measured docstring lines were re-derived from the new
+census.
+
+**Two kill proofs, both reverted afterwards and the file restored
+byte-identical.** KP5 dropped `SQL_TX` from `census_family` and the savepoint
+fixture fn produced 2 new doors (rc 1, "2 new door(s)" naming
+`modules/repository.rs:165` and `:166` inside `fn sql_text_savepoint_write`).
+KP6 restored the 400-char slice: the census fell to 312 writes / 84 doors / 7
+stale baseline entries (rc 1), naming `promotions.rs:133`, `roles.rs:680`,
+`staff.rs:718`, `staff.rs:969`, `stock_counts.rs:117`, `offline.rs:550` and
+`suppliers.rs:263`. A first KP6 draft was itself a bad mutant — it replaced
+`hit.group(1)` with `STRING_RE.group(1)` and crashed with AttributeError, which
+detects nothing; the fix was `hit.group(1)` and keeping `_skip_ref` in place, so
+the ONLY thing that changes is the window.
+
+**The unresolved population stays honest.** A probe resolving a first-argument
+identifier against a `let`-bound plain string literal in the same file scope
+resolves exactly ONE of the 524 unresolved sites —
+`crates/kasirmu-core/src/db/products_stock_adjust/ledger.rs:222`
+`.prepare_cached(`, whose `insert_sql` is a plain INSERT literal. That fn opens
+`let tx = self.conn.unchecked_transaction()?;` at `ledger.rs:179` before the
+write, so it grades own-tx once resolved and is NOT a door: resolving it would
+not move the verdict. Everything else unresolved is a `params!()` argument whose
+SQL was already graded at the prepare above it, a `format!()`/dynamic WHERE the
+census deliberately refuses to guess at, or `rusqlite::params![]/
+params_from_iter()`.

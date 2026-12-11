@@ -2329,3 +2329,52 @@ newlines from the start of the FILE holding the literal, which is 90 lines off.
 **Verification:** self-test 35 directions; census rc 0; the 8 meta checkers;
 check-docs-budget, verify-root-policy, the docs-auditor trio, the 3 node citation
 gates; json.tool on gates.json; bash -n scripts/check.sh.
+
+### Round 57 (executed 2026-12-12) — tooling: the census could not see a savepoint or a long literal, and both were hiding doors
+
+- **TOOLING-WTXWINDOW-01** — `scripts/check-write-transactions.py:first_arg_sql` sliced its
+  argument with `strip = code[at : at + 400].lstrip()`, so a SQL literal longer than that
+  window was cut mid-literal, failed both the string and the identifier match at the window
+  head, and returned `("opaque", "")`: 53 write sites, 8 of them doors, were invisible to
+  the whole census. Proof: `crates/kasirmu-core/src/db/cart.rs:78` `.execute(` takes a
+  405-character INSERT. Rewritten as index arithmetic (`_skip_ref` + `_string_end`, both
+  new and both documented), with `if char == chr(92): i += 2` so a Rust line continuation
+  inside the literal survives, and `IDENT_RE.match(code, at)` instead of a match over a copy.
+- **SQL-text savepoint** — `OWN_TX` matched a transaction only as a method/constructor
+  spelling followed by an open paren, so `.execute_batch("SAVEPOINT name")`
+  (`crates/kasirmu-core/src/db/downgrade.rs:78-80`) was invisible and its whole
+  correctly-nested savepoint graded as autocommit. New `SQL_TX`
+  (`\bSAVEPOINT\s+[A-Za-z_][A-Za-z0-9_]*`) plus `census_family()` feeding the position
+  comparison from BOTH regexes, so a savepoint opened after the write still guards nothing;
+  RELEASE / ROLLBACK TO of the same name does not match because neither carries the
+  SAVEPOINT word.
+- **Measured at HEAD `a62a6a7be`** — modules 55 files / 42 sites / 12 writes / 11
+  unresolved — own-tx 5, tx-handle 4, tx-param 3, conn-param 0, door 0. core-db 97 files /
+  1261 sites / 364 writes / 387 unresolved — own-tx 195, tx-handle 48, tx-param 0,
+  conn-param 30, door 91. The window fix revealed 8 doors and the savepoint fix closed 2
+  (`downgrade.rs:83` and `:105`), so the net move is 85 doors to 91 — 87 single / 4 multi,
+  and every multi is by design (`staff.rs` `create_user_in_tx` / `update_user_in_tx` per
+  `staff.rs:572-579`).
+- **Baseline re-taken** — `scripts/write-transactions-baseline.json` holds 91 doors: 7 new
+  with the shared round-52 note, 1 stale `downgrade.rs:83` withdrawn. Wire format proven
+  first: `json.dumps(old, indent=2, ensure_ascii=False) + chr(10)` is byte-identical
+  (`sort_keys=True` is not, so do not sort).
+- **Self-test 36 directions** — new fixture fn `sql_text_savepoint_write` at the END of
+  `WRITE_TX_SOURCE`, three new directions (own-tx 7, unresolved 4, and "a savepoint opened
+  as SQL text through execute_batch is a transaction"), floor numbers and both measured
+  docstring lines re-derived.
+- **Two kill proofs** — KP5 (SQL_TX removed) rc 1 with 2 new doors in
+  `fn sql_text_savepoint_write`; KP6 (400-char slice restored) rc 1 with 312 writes / 84
+  doors / 7 stale baseline entries. Both mutants deleted and the file restored
+  byte-identical. A first KP6 draft crashed on `STRING_RE.group(1)` (AttributeError),
+  which detects nothing — the corrected mutant changes ONLY the window.
+- **Unresolved population stays honest** — resolving a first-arg ident against a let-bound
+  plain literal resolves exactly 1 of the 524 unresolved sites
+  (`crates/kasirmu-core/src/db/products_stock_adjust/ledger.rs:222`), and that fn opens
+  `unchecked_transaction()` at `ledger.rs:179`, so it is own-tx and not a door. The rest
+  are params!() arguments already graded at their prepare, format!() templates, or
+  `rusqlite::params![]`.
+- **NEXT** — the remaining 91 doors, triaged by write traffic, with the sales and products
+  families first; accepting a repair only when the transaction opens BEFORE the write. The
+  4 multi doors are already read and are all by design, so the triage is a by-hand audit
+  of the single doors to confirm none is a read-modify-write.
