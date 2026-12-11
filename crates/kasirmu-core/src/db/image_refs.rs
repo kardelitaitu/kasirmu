@@ -348,7 +348,7 @@ impl Store<'_> {
         // &Connection and that constructor takes &mut self. new_unchecked takes
         // the shared reference, fails when a transaction is already open, and
         // emits the same BEGIN IMMEDIATE.
-        let mut tx = rusqlite::Transaction::new_unchecked(
+        let tx = rusqlite::Transaction::new_unchecked(
             self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
