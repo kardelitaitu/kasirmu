@@ -82,8 +82,8 @@ something it should have failed.**
      dropped the twin floor, which is the one that catches a dead twin scan. Authorization's
      150 is correct (`scripts/verify-scoped-authorization.sh:135`).
      RE-VERIFIED AND KEPT: `verify-shell-syntax.py --self-test` is wired as its own step
-     (`scripts/check.sh:1202`); `check-replay-fork.py` has the companion test this table claims,
-     wired at `scripts/check.sh:808` with the self-test at `:813`; `check-query-plans.py` really
+     (`scripts/check.sh:1259`); `check-replay-fork.py` has the companion test this table claims,
+     wired at `scripts/check.sh:861` with the self-test at `:867`; `check-query-plans.py` really
      does run the Rust proof before grading, via `FALSIFICATION_TEST` and a `cargo test`
      subprocess; `check-scratch-leaks.py` really carries `detector_still_sees_a_call()` and
      refuses on it; and `check-debt-ledger.py` really does cross-check against history -- its

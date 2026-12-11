@@ -2,7 +2,7 @@
      MAJOR — §3.2's endpoint map was missing the three ADR-66 topology routes, which are live in the router and already declared in the OpenAPI spec:
      `topology_plan_handler` (`crates/kasirmu-api/src/routes/topology.rs:423`) behind `POST /api/v1/topology/plan`,
      `topology_publish_handler` (`crates/kasirmu-api/src/routes/topology.rs:556`) behind `POST /api/v1/topology/publish`,
-     `topology_pull_handler` (`crates/kasirmu-api/src/routes/topology.rs:870`) behind `GET /api/v1/topology/revisions/pull`.
+     `topology_pull_handler` (`crates/kasirmu-api/src/routes/topology.rs:883`) behind `GET /api/v1/topology/revisions/pull`.
      Found by diffing every route literal in `crates/kasirmu-api/src/lib.rs` against the table's rows — the cheap check the section itself recommends and evidently nobody runs.
      This is the SECOND occurrence of one class: the `memos` routes drifted the same way in 2026-09 and the note under the table says so. The note now records the repeat.
      Wrote the three rows from the handlers, not from the spec: the Pro+ gate is `check_tenant_multi_store_eligibility` (`crates/kasirmu-api/src/routes/topology.rs:311`),
