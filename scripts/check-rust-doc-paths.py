@@ -138,7 +138,7 @@ def ever_existed(path: str, cache: dict, root: Path = ROOT) -> bool:
     return cache[path]
 
 
-def line_citation_problem(target, first, last):
+def line_citation_problem(target, first, last, lines=None):
     """Why a `path:NNN` citation is unusable, or "" when it holds.
 
     BLANK or PAST EOF is the subset this can judge without guessing. A line holding only
@@ -146,16 +146,23 @@ def line_citation_problem(target, first, last):
     cite, so it fails the same test. Anything with real text is ACCEPTED: deciding that a
     citation names the wrong SYMBOL needs a reader, and a gate that guessed would produce
     the false-positive noise that teaches people to ignore it.
+
+    `lines` is the TARGET body when the caller already read it. scan() reads every
+    citation target through one shared HEAD reader (308 targets measured
+    2026-12-11), so it passes the body in instead of letting this fn re-read the
+    file once per citation. Omitted means read it here, which is the self-test
+    shape.
     """
-    try:
-        body = target.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""  # unreadable is not a verdict (it is tracked, so this is a race)
-    if first > len(body):
-        return "cites line %d but the file has %d line(s) -- past the end" % (first, len(body))
-    window = body[first - 1:last]
+    if lines is None:
+        try:
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return ""  # unreadable is not a verdict (it is tracked, so this is a race)
+    if first > len(lines):
+        return "cites line %d but the file has %d line(s) -- past the end" % (first, len(lines))
+    window = lines[first - 1:last]
     if not window or all(re.match(r"^[\s)\]\};,]*$", ln) for ln in window):
-        shown = (body[first - 1] if first - 1 < len(body) else "").strip()
+        shown = (lines[first - 1] if first - 1 < len(lines) else "").strip()
         return ("cites line %d, which is blank or punctuation-only (%r)"
                 % (first, shown[:40]))
     return ""
@@ -186,14 +193,107 @@ def basename_index(tracked_set):
     return index
 
 
-def scan(files, tracked_set, history_cache, root: Path = ROOT):
+# ---------------------------------------------------------------------------- THE HEAD READ (round 42) ==============================
+#
+# Every content read below used to read the WORKING TREE. CI checks out HEAD, so a gate
+# that was green in CI could still print findings on a developer machine the moment a peer
+# lane left a file uncommitted. Measured 2026-12-11: the two lib.rs registrations cited by
+# apps/mobile-tauri/src/commands/refunds.rs:27-28 reported PAST EOF because another lane had
+# those files at 178 and 147 lines on disk against 1558 and 1974 at HEAD. The citations
+# were true of HEAD; only the reader was wrong. The same materialization of the same tree
+# returns 0 findings (git archive HEAD into a scratch root, then scan()).
+#
+# The read is a FALLBACK CHAIN: the HEAD blob when the path is tracked, the file on disk
+# when it is not (an untracked fixture, a scratch repo post-commit edit -- the shell
+# ladder writes its doc.rs that way). A clean tree reads byte-identical either way, and CI
+# cannot change at all, because CI checkout IS HEAD. The two citation gates that shipped
+# later (check-citation-drift.mjs, check-comment-citations.mjs) already read HEAD; this one
+# followed.
+
+
+def batch_blobs(root: Path):
+    """One `git cat-file --batch` round trip, wrapped as rel-path -> text or None.
+
+    None means "no HEAD blob for this path" (untracked, or not a checkout), which is the
+    caller signal to fall back to the file on disk. A persistent process is used because the
+    corpus is ~1450 files and the citation targets 308 more: that many `cat-file` spawns
+    would cost more than the scan itself (measured 2026-12-11).
+    """
+    proc = subprocess.Popen(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+
+    def read(rel: str):
+        try:
+            proc.stdin.write(("HEAD:" + rel + "\n").encode("utf-8"))
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            return None
+        header = proc.stdout.readline().decode("utf-8", "replace").strip()
+        if not header or header.endswith("missing"):
+            return None
+        try:
+            _sha, _type, size = header.split()
+            size = int(size)
+        except ValueError:
+            return None
+        data = proc.stdout.read(size) if size else b""
+        proc.stdout.read(1)  # the newline that follows every object
+        return data.decode("utf-8", "replace")
+
+    read.proc = proc
+    return read
+
+
+def blob_proc_close(blob) -> None:
+    """Close the `cat-file --batch` process a reader owns, if any.
+
+    Kept beside the reader rather than inline so a self-test reader (a plain lambda) can be
+    passed to scan() with no close step at all -- closing it is a no-op, not an error.
+    """
+    proc = getattr(blob, "proc", None)
+    if proc is None:
+        return
+    for closer in (proc.stdin, proc.stdout):
+        try:
+            if closer is not None:
+                closer.close()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=10)
+    except Exception:
+        proc.kill()
+
+
+def read_source(path, root: Path, blob=None) -> str:
+    """Repo-relative path -> text: the HEAD blob first, the file on disk otherwise.
+
+    Accepts either a Path or a fake object exposing read_text() (the self-test `_F`), so
+    scan() needs no branch of its own. "" means unreadable, which callers already treat as
+    "no citation here" -- the shape the previous try/except produced.
+    """
+    if blob is not None:
+        try:
+            rel = path.relative_to(root).as_posix()
+        except (ValueError, AttributeError):
+            rel = None
+        if rel is not None:
+            head = blob(rel)
+            if head is not None:
+                return head
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def scan(files, tracked_set, history_cache, root: Path = ROOT, blob=None):
     findings = []
     bare_index = basename_index(tracked_set)
     for f in files:
-        try:
-            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
+        lines = read_source(f, root, blob).splitlines()
         for n, line in enumerate(lines, 1):
             if not DOC_RE.match(line):
                 continue
@@ -252,7 +352,8 @@ def scan(files, tracked_set, history_cache, root: Path = ROOT):
                     "file": f.relative_to(root).as_posix(),
                     "line": n,
                     "path": "%s:%d%s" % (m.group(1), first, ("-%d" % last) if last != first else ""),
-                    "why": line_citation_problem(Path(root) / resolved, first, last),
+                    "why": line_citation_problem(Path(root) / resolved, first, last,
+                                                read_source(Path(root) / resolved, root, blob).splitlines()),
                 })
             for m in LINE_CITE_RE.finditer(line):
                 cited = m.group(1)
@@ -269,7 +370,8 @@ def scan(files, tracked_set, history_cache, root: Path = ROOT):
                     "file": f.relative_to(root).as_posix(),
                     "line": n,
                     "path": "%s:%d%s" % (cited, first, ("-%d" % last) if last != first else ""),
-                    "why": line_citation_problem(Path(root) / cited, first, last),
+                    "why": line_citation_problem(Path(root) / cited, first, last,
+                                                read_source(Path(root) / cited, root, blob).splitlines()),
                 })
     return [x for x in findings if x["why"]]
 
@@ -310,7 +412,15 @@ def main(argv=None, root=None) -> int:
               % (len(files), base), file=sys.stderr)
         return 2
     tset = tracked(base)
-    findings = scan(files, tset, {}, base)
+    # THE HEAD READ (round 42). One cat-file --batch process serves the corpus and every
+    # citation target; a path with no HEAD blob falls back to disk inside read_source().
+    # A clean tree reads the same bytes either way -- this only stops the gate grading a
+    # peer lane uncommitted work.
+    blob = batch_blobs(base)
+    try:
+        findings = scan(files, tset, {}, base, blob)
+    finally:
+        blob_proc_close(blob)
     if findings:
         print("check-rust-doc-paths: %d finding(s):" % len(findings))
         for f in findings:
@@ -464,7 +574,31 @@ def self_test() -> int:
         want("a bare filename with a line is NOT extracted",
              bool(LINE_CITE_RE.search("/// see lib.rs:42 here")), False)
 
-    # ── THE CORPUS HALF (added 2026-11-06, round 35) ──────────────────────
+    # -- THE HEAD READ (round 42) ------------------------------------
+    #
+    # The reader is a fallback chain (HEAD blob, then disk), and BOTH directions need a
+    # case: a blob that shadows the disk copy proves the HEAD read is used, and a blob that
+    # answers None proves the disk fallback still works for an untracked fixture -- without
+    # the second one, a reader that always returned "" would pass the first.
+    with _tempfile.TemporaryDirectory() as _d:
+        _root = Path(_d)
+        (_root / "doc.rs").write_text("/// mirrors crates/real/src/lib.rs\n", encoding="utf-8")
+        shadow = scan([_root / "doc.rs"], tracked_present, never, _root,
+                      blob=lambda rel: "/// mirrors crates/ghost/src/lib.rs\n")
+        want("the HEAD blob wins over the disk copy",
+             [x["path"] for x in (shadow or [])], ["crates/ghost/src/lib.rs"])
+        fallback = scan([_root / "doc.rs"], tracked_present, never, _root, blob=lambda rel: None)
+        want("an untracked path falls back to the disk copy",
+             [x["path"] for x in (fallback or [])], [])
+        want("read_source() prefers the blob",
+             read_source(_root / "doc.rs", _root, lambda rel: "from head\n"), "from head\n")
+        want("read_source() falls back when the blob has no object",
+             read_source(_root / "doc.rs", _root, lambda rel: None),
+             "/// mirrors crates/real/src/lib.rs\n")
+        want("read_source() returns empty for an unreadable file",
+             read_source(Path("/nowhere/at/all.rs"), Path("/nowhere"), None), "")
+
+    # -- THE CORPUS HALF (added 2026-11-06, round 35) ──────────────────────
     #
     # tracked() decides which paths a citation may resolve against, and the sabotage sweep
     # (scripts/sabotage-selftests.py) found it SURVIVED: gutting its body left every case
@@ -487,7 +621,7 @@ def self_test() -> int:
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print("SELF-TEST OK (25 pure cases)")
+    print("SELF-TEST OK (30 pure cases)")
     return shell_ladder()
 
 
@@ -596,6 +730,29 @@ def _shell_ladder_body() -> int:
             if rc != 1 or "NEVER existed" not in text:
                 print(f"  x rung 6: invented historical path must fail (rc={rc} text={text[-90:]!r})", file=sys.stderr)
                 return 1
+
+            # rung 9 -- THE HEAD READ (round 42), BOTH DIRECTIONS. This gate now reads HEAD
+            # instead of the working tree, so its kill behaviour must be re-proved: a citation
+            # past EOF AT HEAD still fails rc 1, and an UNCOMMITTED one is not graded at all.
+            # Without the second half, a reader that returned "" for everything would pass.
+            rungs += 1
+            doc.write_text("//! mirrors crates/real/src/lib.rs exactly\n", encoding="utf-8")
+            assert git("add", "crates/real/src/doc.rs").returncode == 0
+            assert git("commit", "-q", "-m", "clean doc").returncode == 0
+            doc.write_text("//! see crates/ghost/src/lib.rs for the twin\n", encoding="utf-8")
+            rc, text = run()
+            if rc != 0 or "clean - 3 .rs file(s)" not in text:
+                print(f"  x rung 9a: an uncommitted citation must not be graded -- the gate reads HEAD "
+                      f"(rc={rc} text={text[-90:]!r})", file=sys.stderr)
+                return 1
+            doc.write_text("//! see crates/real/src/lib.rs:99 for the twin\n", encoding="utf-8")
+            assert git("add", "crates/real/src/doc.rs").returncode == 0
+            assert git("commit", "-q", "-m", "bad doc").returncode == 0
+            rc, text = run()
+            if rc != 1 or "cites line 99 but the file has 2" not in text:
+                print(f"  x rung 9b: a past-EOF citation committed to HEAD must still fail rc 1 "
+                      f"(rc={rc} text={text[-90:]!r})", file=sys.stderr)
+                return 1
     finally:
         globals()["MIN_RUST_FILES"] = saved_floor
 
@@ -626,7 +783,7 @@ def _shell_ladder_body() -> int:
         print(f"  x rung 8: nested --self-test must exit 0 (rc={rc} text={text[-90:]!r})", file=sys.stderr)
         return 1
 
-    print(f"LADDER OK ({rungs} rungs: absent-path-kill, tracked-clean, eof-line, bare-basename, history-exempt, rule2-invented, subfloor-refusal, nested-selftest)")
+    print(f"LADDER OK ({rungs} rungs: absent-path-kill, tracked-clean, eof-line, bare-basename, history-exempt, rule2-invented, subfloor-refusal, nested-selftest, head-read)")
     return 0
 
 
