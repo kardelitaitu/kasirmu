@@ -2727,3 +2727,66 @@ self-describing and current, but the census's historical-record vocabulary does 
 `AS OF <sha>^` stamp that `featureCommentPaths.test.ts:57` defines. Two findings-register
 entries for this round's family stay parked behind another lane's 141 uncommitted lines in
 `docs/records/findings/audit-open-findings.md`; they ride here and in the plan row instead.
+
+## 2026-12-11 — Thirty comment citations that pointed at punctuation
+
+**Problem.** The citation census's @@BT@@PUNCT@@BT@@ bucket held 44 rows at the start of this
+round: citations whose target line is nothing but punctuation, so the row proves nothing
+about the coordinate it names. The census's own classifier
+(@@BT@@/tmp/k-r28-census.py:95-150@@BT@@) grades a citation to a NON-punctuation line as always
+acceptable, which means the @@BT@@text/range OK@@BT@@ bucket cannot see drift at all — a coordinate that
+moved two hundred lines still reads green as long as its new line holds text. So the only
+way to work the tail is to read each row by hand.
+
+**Solution.** One re-anchor per site, each target line read from
+@@BT@@git show HEAD:<path>@@BT@@ before the edit, then the wtree-guard own/verify/check cycle and
+a single one-line pathspec commit — @@BT@@ecb3e978e@@BT@@, 31 files, 36 insertions and 35
+deletions. Thirty of the 44 rows were closed. The census at the committed state:
+@@BT@@PUNCT 44 -> 10@@BT@@, @@BT@@text/range OK 2097 -> 2131@@BT@@, @@BT@@EOF 0@@BT@@, @@BT@@HIST 13@@BT@@ unchanged.
+
+Three of the thirty earned more than a line number:
+
+- @@BT@@apps/mobile-tauri/src/commands/staff_tests.rs:322@@BT@@ cited @@BT@@staff.rs:538@@BT@@ for the
+  tablet's duplicate of the desktop's role-assignment policy. @@BT@@:538@@BT@@ is a doc-comment line
+  inside @@BT@@update_role_scoped@@BT@@; the policy itself is @@BT@@enforce_role_assignment_policy@@BT@@
+  at @@BT@@crates/kasirmu-bridge/src/staff.rs:255@@BT@@. The citation now names the function.
+- @@BT@@ui/src/dev-mock/handlers/floorplan.ts:178@@BT@@ claimed @@BT@@api/tables.ts:81 documents
+  'cleaning'@@BT@@ as the post-release state. The word appears nowhere in the 93-line API file, and
+  nowhere in the bridge's @@BT@@release_table_scoped@@BT@@ either — only the e2e specs and this
+  mock assert it. The comment now cites the wrapper it actually emulates,
+  @@BT@@updateTableStatusScoped@@BT@@ at @@BT@@ui/src/api/tables.ts:67@@BT@@, and states the transition as
+  this handler's own contract instead of as a documented one.
+- Four UI suites (@@BT@@noiseDitherCompliance@@BT@@, @@BT@@focusVisibleCompliance@@BT@@,
+  @@BT@@screenExtraction@@BT@@, @@BT@@cartExtraction@@BT@@) all cited @@BT@@scripts/verify-ftl-orphans.py:237@@BT@@
+  for the exact-or-boundary rule they lift to class names. @@BT@@:237@@BT@@ is inside the
+  @@BT@@snapshot_paths@@BT@@ docstring; the rule itself is the set comprehension at @@BT@@:410@@BT@@ —
+  @@BT@@n == p or n.startswith(p + "-")@@BT@@. Four call sites, one real line, all now pointing at it.
+
+Three of the 44 targets were never where the census said they were, because its
+unique-suffix resolver bound a bare name to the wrong base: @@BT@@workspaces/tools.tsx@@BT@@ is
+at @@BT@@ui/src/features/workspaces/tools.tsx@@BT@@, @@BT@@AppearanceSettings.tsx@@BT@@ at
+@@BT@@ui/src/features/settings/AppearanceSettings.tsx@@BT@@, and @@BT@@tableLabel.ts@@BT@@ at
+@@BT@@ui/src/features/sales/utils/tableLabel.ts@@BT@@. Each citation now names its full path, so the
+resolver cannot mis-bind it again.
+
+**Test counts.** @@BT@@npx eslint@@BT@@ over the twelve changed UI files: exit 0.
+@@BT@@python3.12 scripts/verify-ipc-parity.py --self-test@@BT@@: exit 0, 29 cases + 72 extra guards,
+199 assertions, 592 registered + 157 aliasable. @@BT@@python3.12 scripts/verify-ftl-orphans.py
+--self-test@@BT@@: exit 0. @@BT@@cargo check@@BT@@ over the seven touched crates — @@BT@@kasirmu-cloud@@BT@@,
+@@BT@@kasirmu-api@@BT@@, @@BT@@kasirmu-bridge@@BT@@, @@BT@@kasirmu-mobile@@BT@@, @@BT@@kasirmu-core@@BT@@, @@BT@@kasirmu-local-api@@BT@@,
+@@BT@@platform-sync@@BT@@ — exit 0, 34.39s. @@BT@@bash -n scripts/check.sh@@BT@@: OK.
+
+**Remaining risks.** Ten @@BT@@PUNCT@@BT@@ rows stay open, and none is a defect. Two are the test's
+own worked examples of the stale class (@@BT@@featureCommentPaths.test.ts:404@@BT@@ and @@BT@@:489@@BT@@);
+two are the checker's own (@@BT@@check-cite-lines.py:101@@BT@@ and @@BT@@:412@@BT@@ cite @@BT@@rekey.rs:590@@BT@@
+deliberately, in a file that is another lane's dirty tree); one points into
+another lane's untracked new test file; one is @@BT@@regional_tests.rs:176@@BT@@, whose target line
+IS the literal @@BT@@""@@BT@@ and which is therefore a census false positive, not drift; and the
+two @@BT@@PaymentModal@@BT@@ rows plus @@BT@@products_tests.rs:93@@BT@@ were rejected as unverifiable
+because no symbol on their target lines matches what the comment claims. The
+@@BT@@KdsMainContent.tsx:132@@BT@@ row is already HIST-shaped with an @@BT@@AS OF 38d64900e^@@BT@@ stamp; the
+census's HIST vocabulary simply does not know that spelling, so a correct historical
+record is reported as drift until the vocabulary widens.
+
+The findings register is parked again — it still carries another lane's 141 uncommitted
+lines, so this round's finding rides in the journal and the plan only.
