@@ -112,9 +112,9 @@ impl<'a> SettingsRepository<'a> {
     ///
     /// Why a test cannot simply assert this at runtime: a single-statement
     /// UPSERT is atomic in autocommit too, so both modes behave identically for
-    /// the caller, and `Connection::is_autocommit` (rusqlite lib.rs:1012) is
-    /// not reachable from a SQL callback safely - `Context` hands over values,
-    /// not the connection, and this crate is `#![deny(unsafe_code)]`
+    /// the caller, and rusqlite's `Connection::is_autocommit` is not reachable
+    /// from a SQL callback safely - `Context` hands over values, not the
+    /// connection, and this crate is `#![deny(unsafe_code)]`
     /// (lib.rs:43). The rule is therefore pinned by a source pin in
     /// `repository_tests.rs`, which goes red the day this body stops opening
     /// the transaction.

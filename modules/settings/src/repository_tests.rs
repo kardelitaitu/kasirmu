@@ -160,8 +160,8 @@ fn source(relative: &str) -> String {
 ///
 /// A runtime assertion cannot carry this one: a single-statement UPSERT is
 /// atomic in autocommit too, so both modes give the caller identical
-/// behaviour, and `Connection::is_autocommit` (rusqlite lib.rs:1012) is not
-/// reachable from a SQL callback safely — `Context` hands over values, not the
+/// behaviour, and rusqlite's `Connection::is_autocommit` is not reachable
+/// from a SQL callback safely — `Context` hands over values, not the
 /// connection, and this crate is `#![deny(unsafe_code)]` (lib.rs:43).
 ///
 /// So the pin is the one this repo already uses for a contract whose copy must
