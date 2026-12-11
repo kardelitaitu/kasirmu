@@ -19,10 +19,12 @@ variable is expanded to one row per matrix combination the way a matrix job fans
 step that reads an earlier step answer through its step id gets that answer, because the
 probe runs jobs in workflow order and records what a step wrote to its output file. An
 expression this probe does not know how to answer is not guessed: the step is marked
-SKIPPED-CONTEXT, because an invented value would answer a question nobody asked. Two runner-only env values are
-the exception and are named with their reason: SCCACHE_GHA_ENABLED is forced off,
-because the Actions cache service does not exist outside the runner, and
-GITHUB_STEP_SUMMARY points at a temporary file, because a step appends to it.
+SKIPPED-CONTEXT, because an invented value would answer a question nobody asked. Two runner-only env values are the
+exception, each named with its reason: SCCACHE_GHA_ENABLED is forced off, because the
+Actions cache backend does not exist outside the runner, and GITHUB_STEP_SUMMARY
+points at a temporary file, because a step appends to it. A sccache server left
+running from an earlier run is stopped before the census starts, for a reason the
+comment at WORKFLOW_OVERRIDES measures.
 
 WHAT IT DOES NOT DO
 It does not emulate the runner image. A step that needs apt, docker, the network, a
@@ -97,19 +99,24 @@ CONTEXT = {
     "RUNNER_OS": "macOS",
 }
 
-# The workflow env turns on the GitHub Actions cache backend for sccache. Outside the
-# runner that service does not exist and every rustc call dies with the
-# __mh_execute_header signature, so the census reddens seven cargo steps for a reason
-# that lives in the probe, not the tree. The local sccache works with it off, and the
-# flag changes no verdict about the code, so it is forced off here.
-WORKFLOW_OVERRIDES = {"SCCACHE_GHA_ENABLED": "false"}
-
-# The workflow env turns on the GitHub Actions cache backend for sccache. Outside the
-# runner that service does not exist and every rustc call dies with the
-# __mh_execute_header signature, so the census reddens seven cargo steps for a reason
-# that lives in the probe, not the tree. The local sccache works with it off, and the
-# flag changes no verdict about the code, so it is forced off here.
-WORKFLOW_OVERRIDES = {"SCCACHE_GHA_ENABLED": "false"}
+# One sccache value is forced, because the runner differs from this machine and it
+# changes no verdict about the code. SCCACHE_GHA_ENABLED turns on the GitHub Actions
+# cache backend, which does not exist outside the runner: every rustc call dies with
+# the __mh_execute_header signature, which reddened seven cargo steps in the first
+# census for a reason that lives in the probe and not the tree.
+#
+# The obvious companion - SCCACHE_NO_DAEMON, so a daemon cannot keep a poisoned
+# environment - was measured to be worse than the problem it answered. Set it, a
+# cargo-check step hung for eleven minutes with 0.44s of CPU: a stack sample put the
+# process in exec_with_streaming -> read2::poll, and lsof showed an sccache process
+# with PPID 1 holding both ends of the pipes cargo was waiting on. The client run
+# with no daemon in the way double-forks a server that inherits the caller's output
+# pipes, so cargo waits for an EOF that can never arrive. Remove the flag and the
+# same step finished green in 1.12s, three times running. The daemon is therefore
+# left running, and the stale one is stopped once before the census (stop_stale_server).
+WORKFLOW_OVERRIDES = {
+    "SCCACHE_GHA_ENABLED": "false",
+}
 
 # The expressions the probe knows how to answer. Anything else is not a value.
 EXPRESSIONS = {
@@ -310,6 +317,32 @@ def step_rows(workflow_path: Path, jobs: list) -> list:
     return rows
 
 
+def stop_stale_server() -> None:
+    """Stop a sccache server left running by an earlier run. Best effort.
+
+    The hazard is a daemon started under SCCACHE_GHA_ENABLED=true, which keeps that
+    environment for its whole life and keeps failing rustc calls for a flag this
+    probe forces off. Stopping it once before the census costs one process start and
+    leaves the next caller to spawn a server with the environment the probe chose.
+    Errors are ignored: no server running is the common case, sccache may not be
+    installed at all, and a failure here changes no verdict by itself.
+
+    The server the census itself starts is left running on purpose. Stopping it
+    again, or never letting one start, is what hangs a cargo step; the measurement
+    sits in the comment at WORKFLOW_OVERRIDES.
+    """
+    try:
+        subprocess.run(
+            ["sccache", "--stop-server"],
+            cwd=str(ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def execute(row: dict, timeout: int) -> dict:
     """Run one step verbatim: the run block IS a shell script, so bash gets it whole.
 
@@ -380,11 +413,20 @@ def report(rows: list) -> int:
         "probe-ci-locally: %d step(s) - %d green, %d red, %d skipped"
         % (len(rows), green, red, skipped),
     )
-    artifact = ROOT / "coverage-probe.json"
-    if artifact.exists():
-        print("note: %s exists (gitignored)." % artifact)
-        print("      The root-policy gate names it a stray root file until it is removed,")
-        print("      so delete it after grading the coverage floors.")
+    # Both files are gitignored, so a census never dirties the tree, and both are
+    # artifacts another job wrote in the same shared local checkout: in CI each job gets
+    # its own workspace and the two never meet. Root policy grades the root either way.
+    for artifact in ("coverage-probe.json", "drift.log"):
+        target = ROOT / artifact
+        if target.exists():
+            print("note: %s exists (gitignored)." % target)
+            print("      The root-policy step names it a stray root file until it is removed,")
+            print("      so delete it before grading that step.")
+    print("")
+    print(
+        "note: a sccache server may outlive this run, and that is deliberate -"
+        " switching it off is what hangs a cargo step (see WORKFLOW_OVERRIDES)."
+    )
     return red
 
 
@@ -418,6 +460,7 @@ def main(argv=None) -> int:
         print("probe-ci-locally: no workflow at %s" % workflow, file=sys.stderr)
         return 2
     rows = step_rows(workflow, args.job)
+    stop_stale_server()
     if not rows:
         print("probe-ci-locally: no run steps matched", file=sys.stderr)
         return 2
