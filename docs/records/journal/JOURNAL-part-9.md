@@ -3951,3 +3951,51 @@ membership, which the widening never changes. The direction now grades the bucke
 (`own-tx == 4`, `tx-handle == 2`), and the mutant exits 1. The general rule: a direction
 that asserts a verdict the mutant cannot change is not a direction, and the fix is to
 assert the field the mutation actually moves.
+
+## 2026-12-13 - The door has a shape, and the shape count replaces the by-hand triage
+
+The round-50 triage read all 85 baselined doors by hand and concluded every one of them
+holds exactly ONE write, which SQLite wraps in its own transaction - so none of them is
+an atomicity risk and the only shape worth counting is a fn with MORE THAN ONE uncovered
+write. The checker now counts that shape per door and prints both numbers, so the next
+triage starts from a count instead of a read.
+
+**The count is of DOORS, not of statements.** The first spelling counted every write in
+the fn, which flagged mark_push_attempt again - it still runs three writes, two of them
+inside the BEGIN IMMEDIATE the round-50 repair gave it, and only its success-path DELETE
+is uncovered. A fn whose other statements are already atomic is single. Measured over
+HEAD 05fdf1ccc: 85 doors, 83 single, 2 multi - and both of the two are
+crates/kasirmu-core/src/db/staff.rs create_user_in_tx, whose own doc comment
+(staff.rs:572-579) says it writes on self.conn WITHOUT opening a transaction because the
+caller must already hold one on this connection, and whose callers do Store::new(&tx)
+(staff.rs:540, profile/user.rs:147, provisioning.rs:846). The shape is a TRIAGE POINTER,
+not a verdict - the same by-design spelling the round-50 census graded 17 phantom doors.
+
+**Three kill proofs, one of them a lesson.** KP3 reverts the shape rule to counting
+statements (fn_writes > 1): the self-test fails the population splits single from multi:
+expected (6, 2), got (5, 3), because the new fixture fn door_before_tx_write - one
+autocommit write followed by a covered one - is the direction that grades the count as
+doors. KP4 drops the per-door shape field from the JSON payload: KeyError: shape. The
+lesson is the round-50 one inverted: a direction must assert the field the mutation
+actually moves, and here the field is new, so the mutant that deletes it is caught only
+by a direction that reads it.
+
+**The fixture grew twice and each growth cost the accepted-case baseline.** Appending
+multi_write_no_tx (round 50) and door_before_tx_write (this round) at the END of
+WRITE_TX_SOURCE keeps the earlier door line numbers stable - 27, 35, 54, 61, 72 - but the
+two new doors still had to be added to the accepted case baseline_doors dict, and the
+first two attempts put the wrong line numbers in it (48/138 and 47/138 against the real
+137/138), which cost two extra self-test rounds. The derivation that finally worked was
+to count newlines inside the WRITE_TX_SOURCE literal itself - the earlier attempts
+counted from the start of the FILE that holds it, which is 90 lines off.
+
+Self-test is now 35 directions, the real census is rc 0 over HEAD, and the gates.json
+note for write-transactions was rewritten so it names 85 doors and the shape field
+rather than the stale 104/149/6 of round 49 - a stale rationale is a defect worse than a
+red gate, because nothing fails.
+
+**NEXT UNIT:** the census now names every door shape from a count, so the next triage is
+a filter rather than a read. Run the census, take the multi doors, and check each one for
+the documented by-design spelling (caller opens the transaction, Store::new(&tx)) before
+accepting any repair - the rule stays that a repair is accepted only when the transaction
+opens BEFORE the write.

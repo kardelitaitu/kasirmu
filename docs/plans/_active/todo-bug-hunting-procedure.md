@@ -2297,3 +2297,35 @@ first run and was rewritten to assert `own-tx == 4`. **Clippy is not run by the 
 every lane runs** - the unused `mut` was invisible to `cargo check` and surfaced only in
 `cargo clippy -D warnings`, which is the second instance of TOOLING-GATERED-01 and the
 reason this round states the rule as run-clippy-on-touched-crates-before-committing.
+
+### Round 56 (executed 2026-12-13) - tooling: the door shape is counted, so the next triage starts from a count
+
+**Unit:** scripts/check-write-transactions.py + scripts/gates.json (6d655b84b, 2 files,
++133/-19).
+
+The round-50 door triage read all 85 baselined doors by hand and concluded every one
+holds exactly ONE write, which SQLite already wraps in its own transaction. The only
+shape worth counting is a fn with MORE THAN ONE uncovered write, so the checker now
+records that shape per door and prints it - and the next triage starts from a count
+instead of a read.
+
+**The count is of DOORS, not of statements.** A statement count re-flagged
+mark_push_attempt, whose 3 writes are 2 inside BEGIN IMMEDIATE and only the success
+DELETE uncovered. Measured: 85 doors, 83 single, 2 multi, and both multi doors are
+crates/kasirmu-core/src/db/staff.rs create_user_in_tx, by design (staff.rs:572-579 -
+the caller must already hold a transaction; callers do Store::new(&tx) at
+staff.rs:540, profile/user.rs:147, provisioning.rs:846). The shape is a triage pointer,
+not a verdict.
+
+**Kill proofs.** KP3 (shape rule reverted to fn_writes > 1): the self-test fails
+    "expected (6, 2), got (5, 3)". KP4 (door[chr(34)+chr(115)+chr(104)+chr(97)+chr(112)+chr(101)+chr(34)] deleted): KeyError - the direction that
+reads the new field is the only one that can kill that mutant.
+
+**Baseline-key derivation.** The fixture grew twice at the END of WRITE_TX_SOURCE, so
+the earlier door line numbers 27/35/54/61/72 held - but the accepted-case baseline_doors
+needed the two new doors at fixtures lines 137/138, and the first two attempts counted
+newlines from the start of the FILE holding the literal, which is 90 lines off.
+
+**Verification:** self-test 35 directions; census rc 0; the 8 meta checkers;
+check-docs-budget, verify-root-policy, the docs-auditor trio, the 3 node citation
+gates; json.tool on gates.json; bash -n scripts/check.sh.
