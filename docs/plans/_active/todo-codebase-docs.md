@@ -90,7 +90,7 @@ re-derives. The READMEs follow one template, so a reader learns the shape once:
 ## 3. Invariants
 
 - **I1** No existing doc's claim changes. New docs only, plus additive links.
-- **I2** `python3.12 scripts/check-dead-refs.py` exits 0 after each phase.
+- **I2** `python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py` exits 0 after each phase.
 - **I3** `python3 scripts/check-docs-budget.py` stays green (the ≤2,000-line rule).
 - **I4** Nothing is left staged (AGENTS.md §7.3).
 - **I5** Every new doc is registered in `docs/README.md` (its rule B5).
@@ -168,7 +168,7 @@ to record in this plan, not a paragraph to invent.
 python3 scripts/verify-component-docs.py --strict   # every component documented, no dated waiver left
 python3 scripts/verify-component-docs.py            # the gate as check.sh runs it: green, 0 stale entries
 python3 scripts/verify-component-docs.py --self-test
-python3.12 scripts/check-dead-refs.py               # 0 unresolved references
+python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py   # 0 unresolved references
 python3 scripts/check-docs-budget.py                # green, or every red is a dated allowlist entry
 git diff --cached --name-only                       # empty
 ```

@@ -266,8 +266,8 @@ seconds. If it joins `check.sh`, it must stay under ~5s or it belongs in CI alon
 
 ```bash
 python3 scripts/check-docs-budget.py --baseline P1   # B1/B3 green, or every red is a dated allowlist entry
-python3 scripts/check-dead-refs.py --self-test && python3 scripts/check-dead-refs.py
-python3 scripts/check-adr-status.py
+python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py --self-test && python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py
+python3 .agents/skills/docs-auditor/scripts/check-adr-status.py
 node scripts/generate-records-index.mjs --check
 find docs .agents -maxdepth 3 -name '*.md' -exec wc -l {} + | sort -rn | awk '$1 > 2000 && $2 != "total"' | wc -l   # 0 non-allowlisted + 0 un-allowlisted (re-derived 2026-12-10: the raw find sees 4 oversized and all 4
 #   are allowlisted -- the findings register, agent-gates.md, manager-2-journal.md, JOURNAL-part-8.md)

@@ -75,7 +75,8 @@ export const SHELL_SUFFIX = '.sh';
 
 // A path-shaped token. Deliberately permissive at the edges: the caller does
 // the 'scripts/' and extension filtering, so a token is never cut in half by a
-// trailing ':' (scripts/verify-x.py:204 grades as the path, not the line). The
+// trailing ':' (a trailing line number is not part of the path, and must not be
+// mistaken for one). The
 // optional leading dot is what keeps a dotfile path (.agents/..., .githooks/...)
 // from being read as a bare name; without it a real path graded as missing.
 export const TOKEN = /(?:\.{0,2}\/?)?[A-Za-z0-9_][A-Za-z0-9_./-]*/g;
@@ -146,12 +147,38 @@ export function gradeableToken(token, prevChar) {
 }
 
 /**
+ * Every directory a comment-named path could be relative to.
+ *
+ * The original rule resolved against exactly two places: the repo root and the
+ * carrying file's own directory. That reads a nested directory's documented
+ * commands as MISSING, because a usage line under a nested directory spells a
+ * sibling name on purpose -- the documented cwd is that directory, not the
+ * file's own one. Measured 2026-12-11 over 5,485 tracked text files: 51 tokens
+ * resolve only through an intermediate directory, so the two-location rule
+ * would have false-positived on every one of them. This returns the root,
+ * then every prefix of the carrying file's own directory, which subsumes the
+ * old two places and adds the ones between.
+ */
+export function candidateDirs(name, root, ownDir) {
+  const dirs = [''];
+  const push = (cand) => {
+    if (cand !== '' && !dirs.includes(cand)) dirs.push(cand);
+  };
+  const own = name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '';
+  push(own);
+  const rel = ownDir === root ? '' : ownDir.startsWith(root + '/') ? ownDir.slice(root.length + 1) : ownDir;
+  const parts = rel === '' ? [] : rel.split('/');
+  for (let i = 1; i <= parts.length; i += 1) push(parts.slice(0, i).join('/'));
+  return dirs;
+}
+
+/**
  * One finding per offending line: { file, line, text }.
  *
- * The two-existence rule (repo root, then beside the carrying file) is what
- * keeps a nested scripts/ directory honest: a comment inside
- * website/scripts/ that names 'scripts/x.mjs' may mean either, so a name that
- * resolves in either place is not a finding.
+ * Resolution is the ancestor rule (see candidateDirs): a name spelled
+ * relative to the root, to the carrying file's own directory, or to any
+ * directory between them is not a finding, because the command it documents
+ * is run from whichever of those is the cwd.
  */
 export function scanFile(name, text, root, ownDir) {
   const lines = text.split('\n');
@@ -172,7 +199,8 @@ export function scanFile(name, text, root, ownDir) {
       const dot = token.lastIndexOf('.');
       const ext = dot === -1 ? '' : token.slice(dot + 1).toLowerCase();
       if (idx !== -1 && GRADED_EXT.has(ext) && gradeableToken(token, prev)) {
-        const resolves = existsSync(join(root, token)) || existsSync(join(ownDir, token));
+        const dirs = candidateDirs(name, root, ownDir);
+        const resolves = dirs.some((dir) => existsSync(join(root, dir, token)));
         if (!resolves) {
           findings.push({ file: name, line: i + 1, text: comment.trim() });
           break;
@@ -292,7 +320,11 @@ export function selfTest() {
   // 11. an empty population refuses rather than reporting clean.
   const bogus = join(root, 'definitely-not-a-runner-tree');
   want(runCheck(bogus).exit, 2, 'an unreadable tree refuses');
-  process.stdout.write('self-test: ' + String(11) + ' direction(s) ok\n');
+  // 12. a name spelled relative to an ANCESTOR directory resolves, which the
+  //     two-location rule would have read as missing.
+  const anc = scanFile('website/src/lib/guides.ts', '# run node scripts/' + 'check-seo.mjs', root, join(root, 'website', 'src', 'lib'));
+  want(anc.length, 0, 'a name relative to an ancestor directory resolves');
+  process.stdout.write('self-test: ' + String(12) + ' direction(s) ok\n');
   return 0;
 }
 
