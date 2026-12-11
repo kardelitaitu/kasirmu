@@ -1521,6 +1521,72 @@ examples of the `DRIFTED` class.
 since round 13, so a pathspec commit would sweep their work (AGENTS.md §7.3). They ride in
 `docs/records/journal/JOURNAL-part-9.md` and here meanwhile.
 
+
+### Round 32 (executed 2026-12-11) — tooling: the citation census's punctuation tail, thirty of forty-four rows re-anchored
+
+The census's residual @@BT@@PUNCT@@BT@@ bucket (44 rows) was worked one row at a time, each
+target line read from @@BT@@git show HEAD:<path>@@BT@@ before the edit. Thirty rows closed in
+@@BT@@ecb3e978e@@BT@@ (31 files, +36/-35); ten remain open and none is a defect.
+
+| Citing site | Was | Now | The line that moved it |
+|---|---|---|---|
+| apps/cloud-server/src/db_tests.rs:95 | routes/sales.rs:311 | routes/sales.rs:332 | claim_sale_idempotency call |
+| apps/cloud-server/src/quota_detector.rs:430 | pg/products.rs:664 | pg/products.rs:671 | INSERT INTO products |
+| apps/license-server/admin_auth_session_test.go:17 | web_otp.go:357 | web_otp.go:111 | func (s *otpStore) storeCodeFor |
+| apps/mobile-tauri/src/commands/hardware.rs:232 | hardware.rs:443 | hardware.rs:305 | print_sales_receipt_scoped (the ADR #49 twin) |
+| apps/mobile-tauri/src/commands/pos_tests.rs:142 | commands/pos.rs:161 | commands/pos.rs:157 | location_resolver::resolve_primary_location |
+| apps/mobile-tauri/src/commands/settings_tests.rs:2148 | settings.rs:766 | settings.rs:780 | require_permission_for_user |
+| apps/mobile-tauri/src/commands/staff_tests.rs:322 | staff.rs:545 | staff.rs:255 | enforce_role_assignment_policy (the fn, not a doc line) |
+| apps/mobile-tauri/src/commands/tables.rs:62 | tables.rs:64 | tables.rs:67 | create_table_scoped |
+| crates/kasirmu-api/src/lib_tests.rs:1020 | kasirmu-local-api/src/lib.rs:434 | :488 | allow_terminal_credentials: false |
+| crates/kasirmu-bridge/src/hardware.rs:429 | typed.rs:657 | typed.rs:703 | get_currency_thousands_separator |
+| crates/kasirmu-bridge/src/settings/core_tests.rs:62 | hardware.rs:431 | hardware.rs:444 | .filter(|v| !v.is_empty()) |
+| crates/kasirmu-core/src/db/inventory_seam.rs:102 | sales_lifecycle.rs:280 | sales_lifecycle.rs:279 | get_default_location_id |
+| crates/kasirmu-core/src/db/inventory_seam_tests.rs:116 | sales_lifecycle.rs:280 | sales_lifecycle.rs:279 | get_default_location_id |
+| platform/core/src/database/starter_catalog.rs:111 | commands/products.rs:169 | commands/products.rs:172 | stock_qty: pwd.stock_qty |
+| platform/sync/src/daemon_tests.rs:1850 | daemon.rs:149 | daemon.rs:374 | request_token_client_credentials |
+| scripts/check.sh:565 | sync_store_tests.rs:1256 | sync_store_tests.rs:1499 | async fn pg_integration_conflict_detection_end_to_end |
+| scripts/verify-ipc-parity.py:438, :4447 | ui/src/api/products.ts:175 | ui/src/api/products.ts:178 | export const adjustStock |
+| scripts/verify-ipc-parity.py:1463 | verify-scoped-reads.py:266 | verify-scoped-reads.py:218 | with io.open(path, encoding="utf-8") as fh |
+| ui/e2e/restaurant-modifier-groups-persist.spec.ts:8 | menuEditorLogic.ts:257 | features/restaurant/screens/menuEditorLogic.ts:260 | serializeDraftModifierGroups |
+| ui/e2e/restaurant-tables-empty-section.spec.ts:12 | dev-mock/handlers/floorplan.ts:66 | ui/src/dev-mock/handlers/floorplan.ts:92 | const mockSections: string[] = Array.from(...) |
+| ui/e2e/restaurant-tables-print-bill.spec.ts:121 | api/sales.ts:985 | ui/src/api/sales.ts:1019 | print_sales_receipt_scoped wrapper |
+| ui/src/__tests__/AppearanceSettings.test.tsx:336 | AppearanceSettings.tsx:134 | ui/src/features/settings/AppearanceSettings.tsx:182 | await setBrandLogoPath(sessionToken, path) |
+| ui/src/__tests__/OrderTypeDependentValueRule.test.ts:129 | tableLabel.ts:81 | ui/src/features/sales/utils/tableLabel.ts:82 | export function matchesTableBill |
+| ui/src/__tests__/mockFactorySurface.test.ts:336 | hardware.rs:631 | hardware.rs:736 | print_edc_settlement_slip_scoped |
+| ui/src/__tests__/screenExtraction.test.ts:2775 | workspaces/tools.tsx:161 | ui/src/features/workspaces/tools.tsx:164 | route: 'promotions' |
+| ui/src/dev-mock/handlers/floorplan.ts:178 | api/tables.ts:81 | api/tables.ts:67 | updateTableStatusScoped (and the 'documents' claim dropped) |
+| ui/src/features/sales/payment/useEdcTenderPhase.ts:134 | PaymentModalSaleFlow.test.tsx:1825 | PaymentModalSaleFlow.test.tsx:2665 | it('a list without the edc rail ... keeps manual card') |
+| ui/src/features/settings/screens/CreditFacilityCard.tsx:13 | typed.rs:283,293,308 | typed.rs:285,290,295,307,312,361 | the printer/scanner/credit Typed accessors |
+| ui/src/__tests__/noiseDitherCompliance.test.ts:599 | verify-ftl-orphans.py:237 | verify-ftl-orphans.py:410 | the n == p or n.startswith(p + "-") comprehension |
+| ui/src/__tests__/focusVisibleCompliance.test.ts:266 | verify-ftl-orphans.py:237 | verify-ftl-orphans.py:410 | same comprehension |
+| ui/src/__tests__/screenExtraction.test.ts:3718 | verify-ftl-orphans.py:237 | verify-ftl-orphans.py:410 | same comprehension |
+| ui/src/__tests__/cartExtraction.test.ts:139 | verify-ftl-orphans.py:237 | verify-ftl-orphans.py:410 | same comprehension |
+
+Three lessons the round paid for:
+
+1. **A target that is not where the census said** — the unique-suffix resolver bound three
+   bare names (@@BT@@workspaces/tools.tsx@@BT@@, @@BT@@AppearanceSettings.tsx@@BT@@, @@BT@@tableLabel.ts@@BT@@) to the wrong base
+   directory. Each citation now names its full path, which is the only fix that survives.
+2. **A citation to a real but silent line** — @@BT@@staff.rs:538@@BT@@ is a doc-comment line and
+   @@BT@@api/tables.ts:67@@BT@@ documents nothing about @@BT@@'cleaning'@@BT@@. Both comments named a plausible
+   neighbour instead of the thing they meant; both were re-pointed at the symbol.
+3. **A false-positive row is not a defect** — @@BT@@regional_tests.rs:176@@BT@@ cites @@BT@@db/regional.rs:114@@BT@@
+   and that line really is the literal @@BT@@""@@BT@@ inside the org-layer COALESCE array. The census
+   flags it because punctuation-only proves nothing, not because the number is wrong.
+
+Verification at the committed state: @@BT@@npx eslint@@BT@@ over the twelve changed UI files exit 0;
+@@BT@@cargo check@@BT@@ over the seven touched crates exit 0; @@BT@@python3.12 scripts/verify-ipc-parity.py
+--self-test@@BT@@ exit 0; @@BT@@python3.12 scripts/verify-ftl-orphans.py --self-test@@BT@@ exit 0; the census
+reports @@BT@@EOF 0 / HIST 13 / PUNCT 10 / symbol-anchored 15 / text-and-range OK 2131@@BT@@.
+
+The ten remaining @@BT@@PUNCT@@BT@@ rows are enumerated in the journal entry for this round: two and
+two are the test's and the checker's own worked examples of the stale class, one points into
+another lane's untracked file, one is the @@BT@@regional_tests@@BT@@ false positive, three were rejected
+as unverifiable, and one is a correct @@BT@@AS OF 38d64900e^@@BT@@ record the HIST vocabulary does not
+yet recognise.
+
+
 ## 11. Acceptance — what earns `done-`
 
 
