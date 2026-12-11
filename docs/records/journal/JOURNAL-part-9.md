@@ -3882,3 +3882,72 @@ required label would claim an enforcement nothing performs. Promotion needs the 
 dev-ci.yml#static-gates steps first and then the flip - the same arc entry-point-guard took in
 round 18, citation-drift in round 35, comment-citations in round 41 and ci-python-pin in round
 44.
+
+## 2026-12-14 - The retry counter lost updates, and the census that counted it graded 17 phantom doors
+
+Round 50 picked up the recorded next unit - triage the baselined transaction doors for the next
+SET-WRITE-TX-01 - and the triage turned into two findings, one of them in the gate itself.
+
+**IMG-WORKER-RACE-01 (closed, 780f03387).** `crates/kasirmu-core/src/db/image_refs.rs`
+`mark_push_attempt` ran its failure path as a read-modify-write in autocommit: read
+`attempts` from `image_push_queue`, compute the next value, write it back. Two retry
+workers each run their own autocommit statements, so both could read `attempts=N` and both
+write `N+1` - no conflict, no error, one bump silently lost, and the backoff schedule for
+that row under-counts its retries. The repair wraps the whole sequence in one
+`Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)`. `IMMEDIATE` is
+the load-bearing part: `unchecked_transaction()` opens `BEGIN DEFERRED`, whose write lock
+is not taken until the first write, so a second worker still reads the pre-bump value
+while the first holds the update. `Transaction::new_unchecked` is the spelling, not the
+method - `Connection::transaction_with_behavior` takes `&mut self`, which the `Store`
+holding a shared `&Connection` cannot offer.
+
+The Red is a shared-FILE race test, not an in-memory one: `race_db()` opens a temp DB by
+name (not in-memory, so two connections can hold it), `busy_timeout` 5000, and eight
+workers each bump the same row once, for 200 rounds of a fresh hash. On the old code it
+reported `200 of 200 rounds lost an update across 8 workers`, with one diagnostic round
+showing `landed=8 attempts=1` - a total lost update, every worker reading zero. It passes
+now, and the existing `mark_push_attempt_propagates_db_error_when_reading_attempts` still
+returns `CoreError::Db` on a corrupted `attempts` blob, so the SELECT stays inside the same
+error contract. One earlier test design died and is worth recording: one row with 100 bumps
+hit `QueryReturnedNoRows`, because the function dead-letters at `attempts > 8` - a single row
+cannot absorb 100 bumps, which is why the test uses a fresh hash per round.
+
+**TOOLING-CWTFQPARAM-01 (closed, same commit).** The round-49 census classified each write
+by bucket order own-tx -> tx-handle -> tx-param -> conn-param -> door, but both param regexes
+were written for the bare spelling - `&Connection`, `&Transaction`. This repository writes
+the fully-qualified spellings, `&rusqlite::Connection` and `&rusqlite::Transaction`, so 43
+write sites sat in functions whose parameters the census could not see, and **17 of them
+were baselined as phantom doors**: every helper whose own name says so
+(`upsert_stock_summary_in_tx`, `create_product_variant_on`, `mark_synced_on`,
+`reverse_loyalty_on_refund`, `assign_table_order_on`, `apply_remote_table_status_on`, ...)
+and whose own doc comment says so - `crates/kasirmu-core/src/db/tables.rs` "The UPDATE plus
+its read-back, on a connection OR a caller-owned transaction",
+`crates/kasirmu-core/src/db/products.rs` "Accepts &rusqlite::Connection (NOT &mut self) so
+it works transparently inside unchecked_transaction() blocks". The fix is one shared
+`QUALIFIER` group in front of the type name in both regexes. Measured: doors 104 -> 87,
+conn-param 6 -> 23, exactly the 17 moved. A phantom door is the same defect class as a
+false DRIFTED citation: the evidence bar is the finding, and a census that cannot see a
+parameter is a census whose baseline no reader can trust.
+
+The same measurement widened `OWN_TX` to `Transaction::new_unchecked`, which the repaired
+function is written in - the census would otherwise have reported the repair itself as
+still a door. Fourteen tx-handle sites moved to own-tx and were counted honestly.
+
+A second defect was caught only by clippy after the repair landed (79071b245): the
+transaction binding was written `let mut tx` and never mutated through it, which
+`-D warnings` rejects and `cargo check` does not warn about at all. That is the second
+instance of the TOOLING-GATERED-01 shape - clippy is a pre-push gate, the clippy lane is
+red on the shared branch, and a lane that runs only `cargo check` and `cargo test` never
+sees it. The round's rule: run `cargo clippy -p <crate> --lib --all-targets -- -D warnings`
+on every touched crate before the commit, not after.
+
+The kill proofs re-proved what the first run of one of them could not. KP1 (the QUALIFIER
+reverted to an empty group) exits 1 with the expected message and flips the real census
+back to 6 conn-param / 102 doors. KP2 (`Transaction::new_unchecked` removed from `OWN_TX`)
+**passed on the first attempt, which is the kill proof failing, not the code being sound**:
+the fixture writes through the transaction handle, so with the own-tx evidence removed the
+site lands in tx-handle, which is also not a door - the direction asserted only door
+membership, which the widening never changes. The direction now grades the bucket
+(`own-tx == 4`, `tx-handle == 2`), and the mutant exits 1. The general rule: a direction
+that asserts a verdict the mutant cannot change is not a direction, and the fix is to
+assert the field the mutation actually moves.

@@ -2266,3 +2266,34 @@ closed inside the same commit. A repair that inherits a broken detector has only
 tautology — which is now the round's named rule: whatever the repair delegates to must run
 green on this machine before the repair counts as done. **BR-S1 still holds the filename at
 `todo-`**, alongside SC-2, SC-3 and HAL-MOJIBAKE-01.
+
+### Round 55 (executed 2026-12-14) - bug hunt: the image push counter lost updates, and the census that found it graded 17 phantom doors
+
+**IMG-WORKER-RACE-01 + TOOLING-CWTFQPARAM-01, both closed at 780f03387 / 79071b245.**
+`crates/kasirmu-core/src/db/image_refs.rs` `mark_push_attempt` ran the failure bump as an
+unlocked read-modify-write, so two retry workers both read `attempts=N` and both wrote
+`N+1` - a silent lost update that under-counted the backoff schedule. Repaired with
+`BEGIN IMMEDIATE` via `Transaction::new_unchecked` (the only spelling a shared
+`&Connection` can reach; `unchecked_transaction()` opens `BEGIN DEFERRED` and would not
+have taken the write lock before the read). The Red is a shared-file race test: 8 workers
+x 200 rounds, `landed != 8 or attempts != 8` counts as a loss; it reported
+`200 of 200 rounds lost` before the repair and passes after, and the existing
+corrupted-blob error contract still returns `CoreError::Db`.
+
+The triage that chose this door also found the gate defective: the round-49 param regexes
+matched only `&Connection` / `&Transaction` while this repo writes
+`&rusqlite::Connection` / `&rusqlite::Transaction`, so **17 of the 104 baselined doors
+were phantom** - `_in_tx` / `_on` / `_with_conn` helpers whose own doc comments name the
+Deref they were written for. One shared QUALIFIER group moved them (doors 104 -> 87,
+conn-param 6 -> 23); the baseline was re-baselined with a round-50 note and a special
+per-door note on the surviving success-path autocommit DELETE
+(`crates/kasirmu-core/src/db/image_refs.rs:332:.execute`), which is its own transaction
+because it is ONE statement. `OWN_TX` learned `Transaction::new_unchecked` too, or the
+census would have graded the repair itself as still a door.
+
+Two lessons recorded with it. **A direction that asserts only door membership cannot kill
+a bucket-level mutant** - own-tx and tx-handle are both non-doors, so KP2 passed on its
+first run and was rewritten to assert `own-tx == 4`. **Clippy is not run by the gate that
+every lane runs** - the unused `mut` was invisible to `cargo check` and surfaced only in
+`cargo clippy -D warnings`, which is the second instance of TOOLING-GATERED-01 and the
+reason this round states the rule as run-clippy-on-touched-crates-before-committing.
