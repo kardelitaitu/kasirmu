@@ -13,10 +13,13 @@ LOCAL CONTEXT EMULATION
 A step is a script plus an environment, so the probe supplies what GitHub supplies:
 the workflow env block, the step env block, and the github context values a step can
 read. Every expression is substituted from the non-PR push arm (EVENT_NAME=push), so a
-routing step takes the same all-buckets-true path a push to main takes, and GITHUB_OUTPUT
-points at a temporary file because a step appends to it. An expression this probe does
-not know how to answer is not guessed: the step is marked SKIPPED-CONTEXT, because an
-invented value would answer a question nobody asked. Two runner-only env values are
+routing step takes the same all-buckets-true path a push to main takes, GITHUB_OUTPUT and
+GITHUB_STEP_SUMMARY point at temporary files because a step appends to them, and a matrix
+variable is expanded to one row per matrix combination the way a matrix job fans out. A
+step that reads an earlier step answer through its step id gets that answer, because the
+probe runs jobs in workflow order and records what a step wrote to its output file. An
+expression this probe does not know how to answer is not guessed: the step is marked
+SKIPPED-CONTEXT, because an invented value would answer a question nobody asked. Two runner-only env values are
 the exception and are named with their reason: SCCACHE_GHA_ENABLED is forced off,
 because the Actions cache service does not exist outside the runner, and
 GITHUB_STEP_SUMMARY points at a temporary file, because a step appends to it.
@@ -42,6 +45,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -115,9 +119,76 @@ EXPRESSIONS = {
 }
 
 _WORKFLOW_ENV: dict = {}
+_WORKFLOW: dict = {}
+# What each executed step wrote to its GITHUB_OUTPUT file, keyed by (job, step id), so a
+# later step in the same job can read the answer the way a runner lets it.
+STEP_OUTPUTS: dict = {}
+
+_EXPRESSION_RE = re.compile(r"\$\{\{\s*([^{}]+?)\s*\}\}")
+_STEP_OUTPUT_RE = re.compile(r"^steps\.([A-Za-z0-9_-]+)\.outputs\.(.+)$")
 
 
-def context_env(step_env: dict) -> tuple:
+def expression_tokens(text: str) -> list:
+    """Every `${{ ... }}` token the text carries, in order, without the braces."""
+    return _EXPRESSION_RE.findall(text)
+
+
+def matrix_entries(job_name: str) -> dict:
+    """The matrix a job strategy declares, keyed by variable name.
+
+    Only top-level list values are expanded, which is the shape this workflow uses; a
+    matrix built from include/exclude combinations would fan out differently and is not
+    pretended at.
+    """
+    job = (_WORKFLOW.get("jobs") or {}).get(job_name) or {}
+    matrix = ((job.get("strategy") or {}).get("matrix")) or {}
+    return {str(k): list(v) for k, v in matrix.items() if isinstance(v, list)}
+
+
+def step_identifiers(job_name: str) -> set:
+    """The step ids a job declares: that is the part a steps read resolves against."""
+    job = (_WORKFLOW.get("jobs") or {}).get(job_name) or {}
+    return {str(step.get("id")) for step in (job.get("steps") or []) if step.get("id")}
+
+
+def token_value(token: str, row: dict):
+    """The value this probe answers for one token, or None when it cannot answer it."""
+    if token in EXPRESSIONS:
+        return EXPRESSIONS[token]
+    if token.startswith("matrix."):
+        key = token[len("matrix."):]
+        values = row.get("matrix") or {}
+        return str(values[key]) if key in values else None
+    step = _STEP_OUTPUT_RE.match(token)
+    if step:
+        return STEP_OUTPUTS.get((row.get("job"), step.group(1)), {}).get(step.group(2), "")
+    return None
+
+
+def render(text: str, row: dict) -> str:
+    """Substitute every expression the probe answers, and leave the rest untouched."""
+    def one(match):
+        value = token_value(match.group(1).strip(), row)
+        return match.group(0) if value is None else value
+    return _EXPRESSION_RE.sub(one, text)
+
+
+def record_outputs(job_name: str, step_id: str, path) -> None:
+    """Publish a step output file, so a later step reads it exactly as in CI."""
+    if not step_id or not path:
+        return
+    values = {}
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                values[key.strip()] = value
+    except OSError:
+        return
+    STEP_OUTPUTS[(job_name, step_id)] = values
+
+
+def context_env(step_env: dict, row: dict) -> tuple:
     """Return (child env, unknown expressions) for one step.
 
     The child env is the probe environment plus the workflow env block (with the
@@ -128,14 +199,12 @@ def context_env(step_env: dict) -> tuple:
     overrides = {}
     for key, value in (step_env or {}).items():
         text = str(value)
-        if text.startswith("${{") and text.endswith("}}"):
-            token = text[3:-2].strip()
-            if token not in EXPRESSIONS:
-                unknown.append(text)
-                continue
-            overrides[key] = EXPRESSIONS[token]
-        else:
-            overrides[key] = text
+        rendered = render(text, row)
+        if "${{" in rendered:
+            # A token classify could not answer still stands, and that is worth naming:
+            # a bash bad substitution hides behind the same failure a real defect makes.
+            unknown.append(rendered)
+        overrides[key] = rendered
     env = dict(os.environ)
     env.update(_WORKFLOW_ENV)
     env.update(WORKFLOW_OVERRIDES)
@@ -163,13 +232,26 @@ def python_shim() -> str | None:
     return str(shim)
 
 
-def classify(name: str, run: str, step_env: dict) -> str:
-    """Answer RUN, SKIPPED-ENV or SKIPPED-CONTEXT for one step. Pure."""
+def classify(name: str, run: str, step_env: dict, job_name: str = "") -> str:
+    """Answer RUN, SKIPPED-ENV or SKIPPED-CONTEXT for one step. Pure.
+
+    A token in the github context, in the job matrix, or in a step this job declares by
+    id is answerable; anything else is not, and a step carrying one is skipped rather
+    than run against an invented value.
+    """
+    tokens = expression_tokens(run)
     for value in (step_env or {}).values():
-        text = str(value)
-        if text.startswith("${{") and text[3:-2].strip() not in EXPRESSIONS:
+        tokens += expression_tokens(str(value))
+    for token in tokens:
+        if token in EXPRESSIONS:
+            continue
+        if token.startswith("matrix."):
+            if token[len("matrix."):] in matrix_entries(job_name):
+                continue
             return "SKIPPED-CONTEXT"
-    if "${{" in run:
+        step = _STEP_OUTPUT_RE.match(token)
+        if step and step.group(1) in step_identifiers(job_name):
+            continue
         return "SKIPPED-CONTEXT"
     lowered = run.lower()
     for token in ENV_SKIP:
@@ -179,26 +261,52 @@ def classify(name: str, run: str, step_env: dict) -> str:
 
 
 def step_rows(workflow_path: Path, jobs: list) -> list:
-    """Every step with a run block, in workflow order, as plain dicts."""
-    global _WORKFLOW_ENV
-    data = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
-    _WORKFLOW_ENV = {str(k): str(v) for k, v in (data.get("env") or {}).items()}
+    """Every step with a run block, in workflow order, as plain dicts.
+
+    A step that reads a matrix variable fans out to one row per matrix combination the
+    way a matrix job does, so the three-way shard partition of the nextest job is three
+    rows and the census covers the workspace once, not a third of it. Job order is the
+    workflow order, which is what lets a step read an earlier step answer in the same job.
+    """
+    global _WORKFLOW_ENV, _WORKFLOW
+    _WORKFLOW = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    _WORKFLOW_ENV = {str(k): str(v) for k, v in (_WORKFLOW.get("env") or {}).items()}
     rows = []
-    for job_name, job in data["jobs"].items():
+    for job_name, job in _WORKFLOW["jobs"].items():
         if jobs and job_name not in jobs:
             continue
+        matrix = matrix_entries(job_name)
         for step in job.get("steps") or []:
             run = step.get("run")
             if not run:
                 continue
             step_env = {str(k): str(v) for k, v in (step.get("env") or {}).items()}
-            rows.append({
-                "job": job_name,
-                "name": str(step.get("name") or "(unnamed step)"),
-                "run": run,
-                "env": step_env,
-                "verdict": classify(str(step.get("name") or ""), run, step_env),
-            })
+            name = str(step.get("name") or "(unnamed step)")
+            verdict = classify(name, run, step_env, job_name)
+            used = sorted(k for k in matrix if ("matrix." + k) in run)
+            combinations = [{}]
+            for key in used:
+                combinations = [
+                    dict(row, **{key: value})
+                    for row in combinations
+                    for value in matrix[key]
+                ]
+            for values in combinations:
+                label = name
+                if values:
+                    label = "%s [matrix %s]" % (
+                        name,
+                        " ".join("%s=%s" % (k, v) for k, v in sorted(values.items())),
+                    )
+                rows.append({
+                    "job": job_name,
+                    "name": label,
+                    "id": str(step.get("id") or ""),
+                    "run": run,
+                    "env": step_env,
+                    "matrix": values,
+                    "verdict": verdict,
+                })
     return rows
 
 
@@ -211,19 +319,21 @@ def execute(row: dict, timeout: int) -> dict:
     that defect were measured in the round this probe was written for, each red against
     a step that is green verbatim, so the join is a probe fault and never a verdict.
     """
-    env, _unknown = context_env(row.get("env", {}))
+    env, _unknown = context_env(row.get("env", {}), row)
     shim = python_shim()
     if shim:
         env["PATH"] = shim + os.pathsep + env.get("PATH", "")
+    script = render(row["run"], row)
     try:
         proc = subprocess.run(
-            ["bash", "-c", row["run"]],
+            ["bash", "-c", script],
             cwd=str(ROOT),
             env=env,
             capture_output=True,
             text=True,
             timeout=timeout,
         )
+        record_outputs(row.get("job", ""), row.get("id", ""), env.get("GITHUB_OUTPUT"))
         tail = (proc.stderr.strip() or proc.stdout.strip()).splitlines()[-3:]
         return {"rc": proc.returncode, "tail": tail}
     except subprocess.TimeoutExpired:
