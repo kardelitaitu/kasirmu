@@ -89,8 +89,10 @@ fn adjust_stock(s: &Store<'_>, conn: &Connection, sku: &str, delta: i64) -> Resu
 /// trigger — and it is reachable: the products screen binds the raw field
 /// (its variant-management view) and passes `form.barcode || null`,
 /// where `"   "` is truthy and travels as a non-null value. The bridge does
-/// not validate the barcode on the write path either (it trims only for
-/// lookup, `products.rs:372`).
+/// not validate the barcode on the write path either — the only barcode-side
+/// check on the bridge's product surface is the lookup's `validate_not_empty`
+/// (crates/kasirmu-bridge/src/products.rs:289), which trims and refuses the
+/// empty form, while the write commands carry the barcode through unvalidated.
 ///
 /// Two consequences, the second worse than the first: the value is invisible
 /// through the type system, AND because `uq_products_barcode` is UNIQUE it

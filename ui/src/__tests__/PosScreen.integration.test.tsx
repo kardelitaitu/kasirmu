@@ -713,9 +713,11 @@ describe('PosScreen — Payment button (Charge)', () => {
 
   // Was skipped on a WRONG diagnosis, recorded here so it is not repeated:
   // the modal was never broken and the `role="dialog"` name=/payment/i
-  // assertion is correct — PaymentModal.tsx:1157 renders
-  // role="dialog" aria-modal="true" with .aria-label = "Payment"
-  // (sales.ftl:36-37), and `if (!open && !leaving) return null` at :1150 is
+  // assertion is correct — ui/src/features/sales/PaymentModal.tsx:2323 renders
+  // `role="dialog" aria-modal="true"`, with its accessible name coming from the
+  // Fluent ATTRIBUTE `payment-dialog-aria` at shared-ui/locales/sales.ftl:42
+  // (.aria-label = Payment), and `if (!open && !leaving) return null` at
+  // ui/src/features/sales/PaymentModal.tsx:2086 is
   // the only thing suppressing it. The failure was the SELECTOR:
   // getAllByRole('button', { name: /charge/i })[0] matched
   // "Toggle service charge" (pos-cart-service-toggle), which precedes the

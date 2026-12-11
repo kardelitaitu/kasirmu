@@ -1017,8 +1017,11 @@ describe('PaymentModal — sale flow', () => {
     // ⚠️ Sibling of the claim/release defect fixed in 206462b4d and 035d1d01b,
     // on the OPEN BILL path. `complete` builds the held cart from
     // `(tableNumber ?? '').trim()` and writes it into BOTH the saved cart_data and
-    // the tab's label (PaymentModal.tsx:1178, 1194, 1202) without consulting
-    // `orderType`. The cart panel shows the Table field for the restaurant POS on
+    // the tab's label; the pre-fix code did that without consulting `orderType`
+    // (the unguarded lines were 1178, 1194 and 1202 when 035d1d01b landed).
+    // The guard that stands there now is `orderType === 'dine_in'` at
+    // ui/src/features/sales/PaymentModal.tsx:1482, with the write it gates at
+    // :1499. The cart panel shows the Table field for the restaurant POS on
     // every order type (CartPanel.tsx:735-743), so a cashier ringing up a
     // TAKEAWAY who left a number there saves a tab that claims a table it has no
     // business owning — and the value is PERSISTED, so it outlives the screen.
