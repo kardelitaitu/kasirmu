@@ -2044,6 +2044,74 @@ comment-added `scripts/*.py|mjs|sh` spelling against the live tree before a comm
 unit that would make the class end rather than repeat. UPDR-01 wiring and
 PLG-LINETARGET-01 implementation stay the open owner-design items.
 
+### Round 48 (executed 2026-12-11) — tooling: the comment-claim class, and the gate that grades the fact under it
+
+TOOLING-COMMENTSCRIPTNAME-01 (b6e7c03cd, plus ad903bf14 for the third shape). Round 43 and
+round 44 each found the same defect through a DIFFERENT raw-text reader: a comment naming
+a script path is read as a FACT by every checker that walks a file with a path-shaped
+regex. verify-release-workflow.py extracts referenced paths from the raw workflow text (a pin
+comment naming a gate script produced a "referenced path missing" verdict and reddened a
+CI-required gate), and verify-runner-claims.py CLAIM_RES treats any script-looking name within
+40 characters of the phrase "in CI" as a CI-enforcement claim (the same example read as a
+claim that the named gate runs in CI — red since the commit that added it, invisible because
+round 43 ran the sibling verify-runner-commands.py and not that one). Nothing graded the fact
+underneath either.
+
+scripts/check-comment-script-names.mjs (318 lines, 11 self-test directions) grades it: a
+comment-named scripts/*.py|mjs|sh that exists NOWHERE in the tree. Population is THE RUNNER
+FAMILY ONLY — .github/workflows/*.yml (live workflows), .githooks/* (every hook is a runner
+git invokes), scripts/*.sh (the matrix and its helpers), 62 files — and that is a measured
+decision rather than a guess: a whole-repo probe over 3,958 text files measured 11 rows, 7 of
+them under scripts/, and the wider 150-file py/mjs population there is dominated by synthetic
+fixture paths (a temp-dir fixture named bad.sh inside one checker self-test narrative, plus
+placeholder names another checker names in prose). Run positions are NOT this population
+because verify-runner-commands.py grades those and resolves them correctly, so two gates never
+grade one shape. A variable-expanded token is skipped (it names a temp copy of the tree), and
+so is an absolute path. The HIST vocabulary is inherited from verify-runner-claims.py — every
+entry describes a past state by construction — and the pragma is comment-script-names: allow.
+Reads the DISK, not HEAD: the question is whether a reader can resolve the name, and a lane
+mid-edit does not delete files, unlike the citation gates whose line numbers slide under a
+dirty tree.
+
+First bare run: 62 files, 2 findings, both real, both repaired. One comment named the link
+checker by a bare scripts/ spelling while the checker lives under website/scripts/ and the step
+two lines below spells it that way. One quoted a measured past failure naming a path under ui/
+that exists nowhere, because the grader lives at the repo root and the steps spell it
+../scripts/; that quote carries the pragma, because it is evidence about a failure that has
+since been fixed, not a name to resolve. A third of the same shape sat OUTSIDE this gate walk
+(the skill-drift-guard run-tests.sh usage lines named their own script by a bare scripts/
+spelling) and was repaired anyway in ad903bf14.
+
+**The defect this gate exists to teach was incurred by its author four times before it was
+fixed.** My own narrative about the class named the illustrative shapes, so the gate went red
+on six of its own comment lines in check.sh, two more in the checker header, and one more in
+the gates.json note it was registered with — the last found by verify-runner-claims.py itself,
+on the register, which is the one place I had written with a JSON writer rather than an editor.
+Every repair was the same reword: **when the prose must name the defect, name the SHAPE, not
+the path.** The durable rule, now stated in the journal and in the checker header: before
+adding a comment to a runner, a workflow, a checker header or a register entry, grep the
+raw-text checkers against your own prose — a comment is not inert prose, it is data to every
+regex that walks the file.
+
+Status is ADVISORY for the C25 reason data-testid-compliance follows: no workflow runs it, so
+a required label would claim an enforcement nothing performs. Wiring it into
+dev-ci.yml#static-gates is a separate decision with its own promotion record, not this row to
+make. Verified at ad903bf14 (all exit 0, unpiped): the gate clean over 62 runner files,
+self-test 11 directions, verify-gate-completeness.py, check-gate-runners.py (159 gates, every
+declared runner resolves), verify-selftests-wired.py (113 of 115), verify-runner-commands.py
+(251 references, was 247), verify-runner-claims.py (10 claims, all hold),
+verify-ci-docs-drift.py (0 drift items), verify-workflow-syntax.py, verify-release-workflow.py,
+json.tool on gates.json, bash -n on check.sh, node --check on the new checker, and both
+citation gates clean at HEAD.
+
+**Next unit (recorded, not owner design).** The population is a measured slice, not a proof of
+sufficiency: the widening candidate is the 150-file py/mjs population under scripts/ whose 7
+rows are today dominated by synthetic fixture paths, and the numbers are in the checker header
+so that decision is made with them in hand. The other open direction is the same class outside
+a comment: a raw-text reader also walks strings and template literals, and no gate grades a
+name spelled there. UPDR-01 wiring and PLG-LINETARGET-01 implementation stay the open
+owner-design items.
+
 ## 11. Acceptance — what earns `done-`
 
 

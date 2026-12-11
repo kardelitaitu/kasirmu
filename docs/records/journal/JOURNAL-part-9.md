@@ -3575,3 +3575,89 @@ the REQUIRED one, because a file that argued both sides at once was worse than a
   the regex, and the pin is what makes that case harmless.
 - The findings-register entry rides here and in the plan only: that file remains dirty
   with another lane's uncommitted edit.
+
+## 2026-12-11 — A comment that names a path is a fact to every raw-text reader, and the fifth reader caught its own author
+
+Three rounds of one session each paid the same bill to a different gate, and the pattern
+was only visible once the three were put side by side.
+
+**Round 43.** `scripts/verify-release-workflow.py` extracts referenced paths from the RAW
+workflow text, so a pin comment reading a gate script spelled out produced
+`referenced path missing: <that name>` and reddened a CI-required gate over nothing.
+
+**Round 44.** `scripts/verify-runner-claims.py` CLAIM_RES treats ANY script-looking name
+within 40 characters of the phrase "in CI" as a CI-enforcement claim, so the SAME comment
+example read as a claim that the named gate runs in CI — red since the commit that added
+it, invisible because round 43 ran the sibling `verify-runner-commands.py` and not that one.
+
+Both were one defect: **a name a human typed into a comment, unmetered.** The gate that
+ends the class grades the fact underneath both — a comment-named `scripts/*.py|mjs|sh`
+that exists nowhere in the tree.
+
+`scripts/check-comment-script-names.mjs` shipped this round (318 lines, 11 self-test
+directions). The population is the runner family and that is a measured decision, not a
+guess: `.github/workflows/*.yml` (live workflows), `.githooks/*` (every hook is a runner
+git invokes) and `scripts/*.sh` (the matrix and its helpers) — 62 files. A whole-repo probe
+over 3,958 text files measured 11 rows, and the runner-family slice is the one whose rows are
+all defects: a checker's own body comments are full of synthetic fixture paths (7 of the 11
+were under `scripts/`, of which two are a temp-dir fixture named bad.sh inside one
+self-test narrative). Run positions are NOT this population, because
+`verify-runner-commands.py` grades those and resolves them correctly, so the two gates never
+grade one shape. It reads the disk, not HEAD: the question is whether a reader can resolve
+the name, and a lane mid-edit does not delete files, unlike the citation gates whose line
+numbers slide under a dirty tree.
+
+**First bare run: 62 files, 2 findings, both real, both repaired.** A comment naming the
+link checker by a bare `scripts/` spelling while the checker lives under `website/scripts/`
+and the step two lines below spells it that way. A comment quoting a measured past failure
+that named a path under `ui/` which exists nowhere, because the grader lives at the repo
+root and the steps spell it `../scripts/` — that one carries the pragma, because it is
+evidence about a failure that has since been fixed, not a name to resolve. A third of the
+same shape sat outside this gate's walk and was repaired anyway.
+
+### Then the checker reddened its own author
+
+My own 36-line narrative about the class named the illustrative shapes, and the gate went
+red on six of its own comment lines in `check.sh`, then on two more in the checker's header,
+then on one more in the `gates.json` note it was registered with. Each repair was the same
+reword, applied three times in twenty minutes: **when the prose must name the defect, name
+the SHAPE, not the path.** "A comment naming a gate script produced 'referenced path
+missing: <that name>'" instead of the verbatim quote; "a temp-dir fixture named bad.sh"
+instead of its path; "ANY script-looking name within 40 characters of the phrase 'in CI'"
+instead of the CLAIM_RES spelling. The fourth incident was `verify-runner-claims.py`
+itself, still red on the `gates.json` note after the two source files were already clean —
+the same defect in the register, which is the one place I had not looked because I had
+written it with a JSON writer rather than an editor.
+
+The durable rule is now three gates deep and worth stating as a rule rather than a
+recollection: **before adding a comment to a runner, a workflow, a checker header or a
+register entry, grep the raw-text checkers against your own prose.** A comment is not inert
+prose; it is data to every regex that walks the file. A one-second audit of the lines just
+written is the difference between a defect that costs one round and one that costs four.
+
+### Status is ADVISORY, and why that is the honest label
+
+Nothing runs this gate in CI, so a `required` label would claim an enforcement nothing
+performs — the C25 ruling `data-testid-compliance` follows, and the fourth traversal of the
+promotion arc is not free. Wiring it into `dev-ci.yml#static-gates` is a separate decision
+with its own promotion record.
+
+Verification at `ad903bf14` (all exit 0, unpiped): the gate clean over 62 runner files;
+self-test 11 directions; `verify-gate-completeness.py`, `check-gate-runners.py` (159 gates,
+every declared runner resolves), `verify-selftests-wired.py` (113 of 115),
+`verify-runner-commands.py` (251 references, was 247), `verify-runner-claims.py` (10 claims,
+all hold), `verify-ci-docs-drift.py` (0 drift items), `verify-workflow-syntax.py`,
+`verify-release-workflow.py`; `json.tool` on `gates.json`; `bash -n` on `check.sh`;
+`node --check` on the new checker; and both citation gates clean at HEAD.
+
+Committed as `b6e7c03cd` (the checker, its `check.sh` steps, its `gates.json` registration)
+and `ad903bf14` (the third repaired shape, outside this gate's walk).
+
+### Remaining risks
+
+- The population is a measured slice, not a proof of sufficiency. Widening it past the
+  runner family will re-open the synthetic-fixture false positives the 3,958-file census
+  measured; the numbers are in the checker header so the next round widens with them.
+- A claim a raw-text reader finds in prose a human just wrote is still invisible to
+  everything else until each reader runs. The check I ran is manual, and the next lane's
+  comment is the next test.
