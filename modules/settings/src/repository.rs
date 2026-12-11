@@ -102,13 +102,53 @@ impl<'a> SettingsRepository<'a> {
     /// `kasirmu-core` dev-dependency and asserts today's truth — that a deny-listed
     /// key IS written here, in cleartext, unchanged. If a guard ever lands,
     /// that pin goes red and this comment must be updated with it.
+    ///
+    /// The write opens an explicit rusqlite transaction. The rule is the
+    /// door, not the semantics: AGENTS.md section 3 requires every SQLite write
+    /// to sit inside one, and an autocommit execute is a write with nothing
+    /// around it. This ran in autocommit until 2026-12-12 (register row
+    /// SET-WRITE-TX-01), and the idiom is the one
+    /// modules/sales/src/repository.rs:328-344 already uses.
+    ///
+    /// Why a test cannot simply assert this at runtime: a single-statement
+    /// UPSERT is atomic in autocommit too, so both modes behave identically for
+    /// the caller, and `Connection::is_autocommit` (rusqlite lib.rs:1012) is
+    /// not reachable from a SQL callback safely - `Context` hands over values,
+    /// not the connection, and this crate is `#![deny(unsafe_code)]`
+    /// (lib.rs:43). The rule is therefore pinned by a source pin in
+    /// `repository_tests.rs`, which goes red the day this body stops opening
+    /// the transaction.
     pub fn set(&self, key: &str, value: &str) -> Result<(), SettingsError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        self.ns.own().execute(
+        // The write handle is rebuilt over the transaction because `Namespace`
+        // borrows the connection it was built from, and the transaction is that
+        // connection here. The capability set is this module's own manifest,
+        // which names only read:settings / write:settings, so the rebuild
+        // grants nothing this repository did not already hold.
+        let tx = self.ns.conn().unchecked_transaction()?;
+        let ns = NamespacedStore::new(
+            Store::new(&tx),
+            OWNER,
+            Grants::from_manifest_json(OWNER, MANIFEST),
+        );
+        let rows = ns.own().execute(
             "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3",
             rusqlite::params![key, value, now],
         )?;
+        // Unreachable by construction for this statement: an UPSERT always
+        // accounts for its one row, even when the value and the timestamp are
+        // both unchanged (measured with SELECT changes() in all four cases).
+        // Kept so a future edit to the statement cannot silently write zero
+        // rows and still report success.
+        if rows == 0 {
+            tx.rollback()?;
+            return Err(SettingsError::validation(
+                "key",
+                "the settings write matched no row",
+            ));
+        }
+        tx.commit()?;
         Ok(())
     }
 }

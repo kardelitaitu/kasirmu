@@ -148,6 +148,53 @@ fn known_hazard_set_writes_a_deny_listed_credential_in_cleartext() {
     );
 }
 
+// ── AGENTS.md section 3: the write sits inside a transaction ────────────
+
+/// Read a sibling source file out of this module own directory.
+fn source(relative: &str) -> String {
+    let path = format!("{}/{relative}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {path}: {e}"))
+}
+
+/// `set` opens a transaction around its write, and that rule is pinned here.
+///
+/// A runtime assertion cannot carry this one: a single-statement UPSERT is
+/// atomic in autocommit too, so both modes give the caller identical
+/// behaviour, and `Connection::is_autocommit` (rusqlite lib.rs:1012) is not
+/// reachable from a SQL callback safely — `Context` hands over values, not the
+/// connection, and this crate is `#![deny(unsafe_code)]` (lib.rs:43).
+///
+/// So the pin is the one this repo already uses for a contract whose copy must
+/// stay honest (gift_cards_dynamic_where_tests.rs: "a copy is only honest while
+/// the original still says the same thing"): grade the source. It fails if the
+/// body stops opening the transaction before the statement, or stops
+/// committing it afterwards — the two ways this door regresses to
+/// SET-WRITE-TX-01 or to a write that is silently rolled back on drop.
+#[test]
+fn set_writes_inside_a_transaction() {
+    let text = source("src/repository.rs");
+    let (_, body) = text
+        .split_once("pub fn set(")
+        .expect("repository.rs still defines set");
+    let open = body
+        .find("unchecked_transaction()")
+        .expect("set must open a transaction (SET-WRITE-TX-01)");
+    let write = body
+        .find("INSERT INTO settings")
+        .expect("set must still issue its UPSERT");
+    let commit = body
+        .find("tx.commit()")
+        .expect("set must commit the transaction it opened");
+    assert!(
+        open < write,
+        "the transaction must open before the write it wraps"
+    );
+    assert!(
+        write < commit,
+        "the write must sit inside the transaction that commits"
+    );
+}
+
 // ── P3.2/P3.5: the repository is namespace-checked ──────────────────────
 
 /// The wrap must not have widened the module's reach. The repository's own
