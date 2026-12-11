@@ -1729,6 +1729,37 @@ committed as `81f56759c`.
 round's wider health statement, `cargo fmt --all -- --check` exit 0 and `cd ui && npm
 run lint` exit 0 at the same commit.
 
+### Round 37 (executed 2026-12-11) — gate health: the go lane is red on the host toolchain, not in the repo
+
+Continued the round-22 sweep of "the gates nobody runs" by extracting every CI
+`run:` line from dev-ci.yml into a job→command index, then running the lanes no
+local gate runs.
+
+**Green, measured, unpiped:** `bash scripts/lint-i18n.sh`,
+`python3.12 scripts/dedupe-ftl.py --dry-run`,
+`python3.12 scripts/verify-exhaustive-deps.py` (+ self-test),
+`python3.12 scripts/verify-ui-coverage-floors.py` (+ self-test, functions 82.66%
+against an 80.7% floor / branches 78.00% against 76.0%),
+`python3.12 scripts/verify-scoped-reads.py --shell desktop,tablet` (82 call sites,
+desktop 19 / tablet 63), `go vet ./...`, `cargo nextest --version`.
+
+**Red, attributed, and NOT a repo defect:** `go test -short ./...` in
+`apps/license-server` stack-overflows (`runtime: goroutine stack exceeds
+1000000000-byte limit`) in `TestEnsureTenantIdentitiesCollectionIsIdempotent`.
+The cycle is pocketbase's `(*Collection).UnmarshalJSON` (`type alias *Collection`
++ `json.Unmarshal(b, alias(m))`) re-entered by Go 1.27.4's v2-backed
+`encoding/json`, which resolves the method through the defined alias type.
+`GOEXPERIMENT=none` turns the same test green, and CI installs the pinned
+`go 1.25.0` via `go-version-file`, so the gate stays green in CI. Documented in
+the `Build and run` section of `apps/license-server/README.md` instead of editing
+the version lock. **Red, another lane's dirty tree:** rustdoc (`cargo doc
+--workspace --no-deps` with `-D warnings`) fails on `error: unresolved link to
+AppState` at `apps/desktop-tauri/src/lib.rs:9:17` because that file is 147 lines
+on disk against 1974 at HEAD; HEAD is byte-identical there, so left untouched.
+
+The lane index itself (dev-ci.yml run: lines 21..2155) is recorded in the
+journal so the next round does not re-extract it.
+
 ## 11. Acceptance — what earns `done-`
 
 

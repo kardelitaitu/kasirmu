@@ -2989,3 +2989,73 @@ is still parked behind another lane's 141 uncommitted lines, so this entry rides
 and in the plan. `81f56759c` is the commit; its subject carries a stray `c25` token
 that should read "required", left as-is because `--amend` is forbidden on this branch.
 
+
+## 2026-12-11 — The go lane is red on this host, and the host is the only thing wrong
+
+### Problem
+
+`go -C apps/license-server test -short ./...` — the exact command
+`.github/workflows/dev-ci.yml#go-gate` runs — exits 1 in ~77s. The verbose
+run shows 335 tests passing, then `=== RUN
+TestEnsureTenantIdentitiesCollectionIsIdempotent` logging
+`missing required collection "license_keys" — importing pb_schema.json`
+followed by `runtime: goroutine stack exceeds 1000000000-byte limit` and
+`fatal error: stack overflow`. Reproduced alone:
+`go test -short -count=1 -run TestEnsureTenantIdentitiesCollectionIsIdempotent -v ./...`.
+
+### Why it is not a repo defect
+
+The cycle lives in the pocketbase dependency (v0.39.6) plus the host Go
+toolchain. `core.(*Collection).UnmarshalJSON` breaks its own cycle with
+`type alias *Collection` followed by `json.Unmarshal(b, alias(m))`, which works
+under Go 1.25. Go 1.27.4 backs `encoding/json` with `encoding/json/v2`, whose
+method arshaler resolves the method **through** the defined alias type, so
+`UnmarshalJSON` re-enters itself until the 1 GB goroutine stack limit. The
+proof is one variable:
+`GOEXPERIMENT=none go test -short -count=1 -run
+TestEnsureTenantIdentitiesCollectionIsIdempotent ./...` exits 0
+(`ok github.com/kasirmu/license-server 0.774s`). The host reports
+`go version go1.27.4 darwin/arm64`; `apps/license-server/go.mod` declares
+`go 1.25.0` and dev-ci.yml installs that exact version with
+`go-version-file`, so CI is unaffected. A rate-limiter hypothesis was tested
+and cleared first: every `TestRateLimiter*` test passes in isolation (10
+tests), and the `recovered persist panic ... (in-memory still authoritative)`
+lines are the by-design fail-open path of
+`TestRateLimiter_PermittedAfterSQLiteClosed`.
+
+### Solution
+
+No code change — and specifically **not** an edit to `go.mod`, which AGENTS.md
+§3's version lock forbids and which would not fix a dependency's alias idiom
+anyway. The repo-side fix is documentation where the next developer looks: a
+`Go toolchain` paragraph in the `Build and run` section of
+`apps/license-server/README.md` recording the symptom, the `GOEXPERIMENT=none`
+workaround, and why CI is green.
+
+### Test counts
+
+- `go -C apps/license-server vet ./...` — exit 0 (the go-gate's other lane).
+- `go -C apps/license-server test -short ./...` — exit 1 (this finding).
+- `GOEXPERIMENT=none go test -short -count=1 -run
+  TestEnsureTenantIdentitiesCollectionIsIdempotent ./...` — exit 0.
+- Also green this round, unpiped: `bash scripts/lint-i18n.sh`,
+  `python3.12 scripts/dedupe-ftl.py --dry-run`,
+  `python3.12 scripts/verify-exhaustive-deps.py` (+ `--self-test`),
+  `python3.12 scripts/verify-ui-coverage-floors.py` (+ `--self-test`),
+  `python3.12 scripts/verify-scoped-reads.py --shell desktop,tablet`,
+  `cargo nextest --version`.
+- `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` — exit 101 with
+  `error: unresolved link to AppState` at `apps/desktop-tauri/src/lib.rs:9:17`,
+  attributed to another lane's in-flight lib.rs extraction (the disk copy is 147
+  lines against 1974 at HEAD and no longer carries
+  `use crate::state::AppState`). HEAD is byte-identical at that line and CI checks
+  out HEAD, so this is the dirty tree, not a committed defect — left untouched.
+
+### Remaining risks
+
+- The local `go test ./...` lane stays unusable until the dependency fixes the
+  alias idiom or the host Go drops the json-v2 default; the workaround is
+  `GOEXPERIMENT=none`.
+- Every lane below a red step in a fail-fast suite is unmeasured until it is
+  run individually — the lesson that closed round 22 and that this round
+  continued.

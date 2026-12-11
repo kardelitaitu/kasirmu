@@ -39,6 +39,23 @@ go test ./...
 go vet ./...
 ```
 
+**Run the Go lane with the toolchain `go.mod` pins (`go 1.25.0`) — or set
+`GOEXPERIMENT=none`.** Measured 2026-12-11 on Go 1.27.4 / darwin-arm64:
+`go test -short ./...` exits 1 with `runtime: goroutine stack exceeds
+1000000000-byte limit` / `fatal error: stack overflow` during
+`TestEnsureTenantIdentitiesCollectionIsIdempotent`, on the way through
+`ensureCollections` (the `importing pb_schema.json` path of
+`apps/license-server/main.go:562`) and PocketBase's
+`ImportCollectionsByMarshaledJSON`. The cycle is inside the dependency:
+`core.(*Collection).UnmarshalJSON` uses the `type alias *Collection` +
+`json.Unmarshal(b, alias(m))` idiom, and Go 1.27's `encoding/json` resolves the
+method **through** the defined alias type, re-entering `UnmarshalJSON` until the
+1 GB goroutine stack limit. Go 1.25 does not do that, so the same suite passes
+there — and CI installs exactly that version (`go-version-file` in
+dev-ci.yml#go-gate), so the gate stays green. Do not "fix" it by editing
+`go.mod`: the version lock in AGENTS.md §3 forbids it, and the dependency's
+alias idiom is the upstream bug.
+
 Deployment: `DEPLOY.md`, `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh`.
 The committed `rsrc_windows_amd64.syso` embeds a Windows manifest so UAC never
 raises an elevation prompt; regenerate it with `go generate ./...`.
