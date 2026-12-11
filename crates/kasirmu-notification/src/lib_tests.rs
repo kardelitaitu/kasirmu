@@ -24,6 +24,23 @@ fn template_parameter_currency() {
 }
 
 #[test]
+fn currency_fallback_uses_the_currency_minor_unit_exponent() {
+    // The plain-text fallback (`fallback_value`) is the ONLY text a
+    // client without the currency widget ever renders, so it must divide
+    // by the currency's ISO-4217 exponent exactly as
+    // `kasirmu_core::format_minor` does. IDR is exponent 0 — the minor
+    // unit IS the Rupiah — so 50_000 renders "50000 IDR"; USD is exponent
+    // 2 and renders "500.00 USD", not the raw "50000 USD"; KWD (exponent
+    // 3) turns 12 fils into "0.012 KWD".
+    let idr = TemplateParameter::currency("IDR", 50_000);
+    assert_eq!(idr.text.as_deref(), Some("50000 IDR"));
+    let usd = TemplateParameter::currency("USD", 50_000);
+    assert_eq!(usd.text.as_deref(), Some("500.00 USD"));
+    let kwd = TemplateParameter::currency("KWD", 12);
+    assert_eq!(kwd.text.as_deref(), Some("0.012 KWD"));
+}
+
+#[test]
 fn template_parameter_text_has_no_currency_fields() {
     let p = TemplateParameter::text("Coffee");
     assert_eq!(p.currency_code, None);
