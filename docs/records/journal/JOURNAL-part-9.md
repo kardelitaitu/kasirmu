@@ -2850,3 +2850,53 @@ where the target line really is the literal empty string.
 
 The findings register is parked again — it still carries another lane's 141 uncommitted
 lines, so this round's finding rides in the journal and the plan only.
+
+## 2026-12-11 — The gate that carried the defect it exists to end
+
+**Problem.** The citation census's follow-up had been named and deferred for seven
+rounds: a gate-ready census must grade the whole RANGE rather than the first line, and
+read HEAD rather than the working tree. Both are now true of
+`scripts/check-citation-drift.mjs`, which went in as `d93441485`. Its first bare run
+found two real defects rather than an empty tree, both in the tools that run the gates
+and both naming the PRE-REPAIR coordinate, which that same commit re-anchored.
+<!-- dead-ref: ok: the coordinate the gate FOUND; `d93441485` replaced the citation itself -->
+`scripts/check.sh:405` cited `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md:2203`,
+a path that is a 66-line stub at HEAD whose own audit stamp records the split into
+part-1 and part-2.
+<!-- dead-ref: ok: the coordinate the gate FOUND; `d93441485` replaced the citation itself -->
+`scripts/verify-debt-markers.py:165` cited `docs/records/journal/JOURNAL.md:1961`, the
+58-line INDEX, where the entry that quotes the `(TODO 3f)` marker is
+`docs/records/journal/JOURNAL-part-1.md:1978`.
+
+**The defect the gate carried.** `scripts/sabotage-selftests.py` scored it
+`SURVIVED exit 0 -> 0` — every gutted candidate, self-test still green. Nothing was
+wrong with the ladder; the ladder never RAN. The file's bottom carried a homebrew
+compare of its own (`u.href === new URL('file://' + r).href`), a SEVENTH copy of the
+idiom `scripts/lib/entry-point.mjs` exists to end, and the raw spelling answers false
+for a symlinked invocation — node resolves `import.meta.url` to the real path while
+`process.argv[1]` keeps the name the caller typed. The sabotager stages its mutants
+through exactly such a symlink, and the shared module's own header records that this
+is how three self-tests were once measured as surviving while never having executed.
+The checker that grades claims about files could not see the claim it made about
+itself.
+
+**Solution.** `import { invokedAsMain } from './lib/entry-point.mjs'` and the two
+sanctioned bottom lines, with a comment naming the round that caught it. The slice
+then reads `check-citation-drift.mjs git KILLED exit 0 -> 1`.
+
+**Test counts.** 9-case fixture ladder exit 0; bare HEAD run exit 0 — 1340 citations
+in 2218 files, 0 past their target's end, 119 historical, 139 unresolvable; entry-point
+guard 61 files / 0 raw compares; `verify-gate-completeness.py` exit 0, `check-gate-runners.py`
+exit 0, `verify-selftests-wired.py` exit 0 (110 of 112, up from 109 of 111),
+`verify-ci-docs-drift.py` exit 0, `verify-selftest-sweep.py` exit 0 (109 self-tests across
+112 checkers, 3 declaring none).
+
+**Remaining risks.** The gate grades line-REACHABILITY only: a coordinate on a line
+that exists but holds something else needs the symbol the comment MEANS, which a line
+number does not carry, and the measured false-positive rate is real
+(`crates/kasirmu-core/src/db/regional_tests.rs:176` points at the literal empty string
+inside the org-layer COALESCE array and is correct). Nothing runs it in CI yet — the
+roster row is ADVISORY under the C25 ruling `data-testid-compliance` follows, and
+promoting it takes the two steps `dev-ci.yml#static-gates` needs first. The findings
+register is parked again behind another lane's 141 uncommitted lines, so this round's
+entries ride in the journal and the plan.

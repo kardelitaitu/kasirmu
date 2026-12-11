@@ -1649,6 +1649,28 @@ round-23 baseline was exit 0, 11,797 passed / 0 failed / 107 ignored over 123
 `test result:` lines. The findings entry stays parked behind another lane's 141
 uncommitted lines in `docs/records/findings/audit-open-findings.md`.
 
+### Round 34 (executed 2026-12-11) — tooling: the citation census became a gate, and the gate carried the defect it exists to end
+
+**Delivered.** `d93441485` fix(tooling): grade the source-comment citation drift no gate could reach — `scripts/check-citation-drift.mjs` (new, 395 lines), `scripts/check.sh` (2 steps + 24-line WHY comment), `scripts/verify-debt-markers.py` (1 line re-anchored). 3 files, +397/-2.
+
+**The shape.** Reads HEAD (`git ls-tree -r HEAD --name-only -z` plus one `git cat-file --batch` round trip), never the working tree. Grades one class: a citation whose start line is past the end of its target, or a range that overruns it. Scope is COMPLEMENTARY — every prefix `featureCommentPaths.test.ts` roots its walk in is excluded, so two gates never grade the same line. Exemptions are that gate's own vocabulary: a HIST verb on the cite line or the line above, an `AS OF <sha>` stamp within two lines, the `citation-drift: allow` pragma. An unresolvable target is prose, not a finding (139 at HEAD).
+
+**What it found on its first bare run.** Two real defects, both in the tools that run the gates, and both naming the PRE-REPAIR coordinate that `d93441485` re-anchored.
+<!-- dead-ref: ok: the coordinate the gate FOUND; `d93441485` replaced the citation itself -->
+`scripts/check.sh:405` cited `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md:2203`, a path that is a 66-line stub at HEAD.
+The stub's own audit stamp records the split into part-1 and part-2, and `docs/records/audits/2026-08-31-glm-5.3f-crates-audit-part-2.md:184` is the line that carries the stale claim; its `CORRECTED 2026-10-24` paragraph, two lines below, says the volume contract never ran in CI at all.
+<!-- dead-ref: ok: the coordinate the gate FOUND; `d93441485` replaced the citation itself -->
+`scripts/verify-debt-markers.py:165` cited `docs/records/journal/JOURNAL.md:1961`, the 58-line index of the record.
+The entry that quotes the `(TODO 3f)` marker is `docs/records/journal/JOURNAL-part-1.md:1978`.
+
+**The self-inflicted defect and its repair.** `scripts/sabotage-selftests.py --skip 5 --limit 1` scored the new checker `SURVIVED exit 0 -> 0` — all 12 gutted candidates, self-test still green — because the file's bottom carried a homebrew entry-point compare, a seventh copy of the idiom `scripts/lib/entry-point.mjs` exists to end, and the raw spelling answers false for the symlinked path the sabotager stages through, so the self-test never executed. Replaced with the sanctioned import and two bottom lines; the slice then reads `KILLED exit 0 -> 1`. This is the exact failure the shared module's header records ("three self-tests were measured as 'surviving' while never having executed"), caught one round after that module was consolidated.
+
+**Wiring.** Two `check.sh` steps after the entry-point guard's (`citation drift`, `citation drift self-test`) and a `scripts/gates.json` row — `status: advisory`, `runners.check.sh` — per the C25 ruling `data-testid-compliance` follows: no workflow runs it yet, so a required label would claim an enforcement nothing performs. Promoting it needs the same step `entry-point-guard` took: two `dev-ci.yml#static-gates` steps first, then `status -> required`.
+
+**Verified.** `node --check` exit 0; self-test exit 0 (9 fixture cases against a throwaway git repo, including the round trip that proves an UNCOMMITTED target edit is invisible — the reason it reads HEAD); bare run exit 0 (1340 citations / 0 findings / 119 historical / 139 unresolvable); sabotage slice `KILLED exit 0 -> 1`; entry-point guard 61 files / 0 raw compares; `verify-gate-completeness.py`, `check-gate-runners.py`, `verify-selftests-wired.py` (110 of 112), `verify-ci-docs-drift.py` and `verify-selftest-sweep.py` (109 of 112) all exit 0.
+
+**Remaining risk, stated rather than hidden.** The graded class is line-REACHABILITY only. A citation whose target line exists but holds something else needs the symbol the comment MEANS, which a line number does not carry, and the false-positive rate is real and measured: `crates/kasirmu-core/src/db/regional_tests.rs:176` cites `db/regional.rs:114`, which really is the literal empty string inside the org-layer COALESCE array. Punctuation is sometimes the claim.
+
 ## 11. Acceptance — what earns `done-`
 
 
