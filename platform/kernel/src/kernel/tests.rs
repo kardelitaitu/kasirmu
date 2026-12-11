@@ -1073,7 +1073,9 @@ fn stop_all_does_not_stop_services_that_were_never_started() {
 #[test]
 fn load_all_tolerates_a_dependency_declared_twice() {
     let mut kernel = Kernel::new();
-    kernel.register(Box::new(TestModule::new("inventory")));
+    kernel
+        .register(Box::new(TestModule::new("inventory")))
+        .unwrap();
 
     #[derive(Debug)]
     struct DoubleEdgeModule;
@@ -1100,7 +1102,7 @@ fn load_all_tolerates_a_dependency_declared_twice() {
         }
     }
 
-    kernel.register(Box::new(DoubleEdgeModule));
+    kernel.register(Box::new(DoubleEdgeModule)).unwrap();
 
     let result = kernel.load_all();
     assert!(
