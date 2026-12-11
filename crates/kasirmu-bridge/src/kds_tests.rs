@@ -474,7 +474,7 @@ async fn staff_can_update_kds_status() {
 
 /// The Expo screen puts a wrongly-served ticket back on the pass by calling
 /// `update_kds_status_scoped(id, "ready")` — a BACKWARD move
-/// (`ui/src/features/kds/ExpoScreen.tsx`, restoreOrder). The order state
+/// (the Expo screen's recall button, `restoreOrder`). The order state
 /// machine is forward-only, so before the recall writer existed every press
 /// of Restore failed with `invalid KDS status transition: served -> ready` and
 /// the operator only saw `kds-expo-recall-failed`.

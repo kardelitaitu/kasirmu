@@ -563,9 +563,8 @@ impl Store<'_> {
     /// and the same reason as [`Store::update_kds_status`]: a rival transition
     /// that lands first turns this into a `Conflict` rather than a lost update.
     ///
-    /// The caller is the operator path only — the Expo recall button in
-    /// `ui/src/features/kds/ExpoScreen.tsx`, routed here by
-    /// `kasirmu_bridge::kds::update_kds_status_scoped`.
+    /// The caller is the operator path only — the Expo recall button, routed
+    /// here by `kasirmu_bridge::kds::update_kds_status_scoped`.
     ///
     /// # Errors
     ///
