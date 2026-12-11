@@ -136,7 +136,7 @@ jobs:
       # three local runners already resolve it - scripts/python-env.sh for the check.sh
       # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
       # Node tests. This workflow was the fourth place that did not: every
-      # 'python3 scripts/x.py' below resolved to whatever the runner image ships,
+      # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
       # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
