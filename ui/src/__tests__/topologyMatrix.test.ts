@@ -13,9 +13,10 @@ import topologySemantics from '@/features/locations/topologySemantics.json';
 //
 // That is the check the byte-parity guard could never make: it proved the two
 // sides read the same contract file, not that they compute the same answer from
-// it. The failure mode it retires is the one recorded in CHANGELOG.md:144 —
+// it. The failure mode it retires is the one CHANGELOG.md:144 used to record —
 // same JSON, two hand-written rule sets, and a merchant finding the
-// disagreement at Apply.
+// disagreement at Apply. ADR #45 narrates that failure and points back at the
+// same changelog line (docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md:343).
 //
 // A mismatch here means one of two things, and both are deliberate acts:
 //   - the frontend gate drifted from the backend → fix the frontend;

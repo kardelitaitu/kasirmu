@@ -1322,7 +1322,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     //
     // The observable is the SECTION, not `.pos-cart-course-bar`: the inner div is
     // rendered unconditionally by CourseSelectorBar and carries no gate of its own
-    // (CourseSelectorBar.tsx:37), while the section is what CartPanel's course-firing
+    // (CourseSelectorBar.tsx:69), while the section is what CartPanel's course-firing
     // area emits. Asserting on the inner div made this line pass BEFORE the gate
     // moved into the bar — i.e. it was true for the wrong reason.
     await act(async () => {

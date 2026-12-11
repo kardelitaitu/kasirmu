@@ -906,7 +906,7 @@ describe('PaymentModal — rendering & fast interaction', () => {
     // (verified on the tablet 2026-10-09). TableManagementScreen passes
     // \`selected.name\` straight through (TableManagementScreen.tsx:411), and
     // PaymentModal renders it through \`payment-table-number = Table { $number }\`
-    // (sales.ftl:40) — so the badge composed as "Table Table 12".
+    // (sales.ftl:45) — so the badge composed as "Table Table 12".
     //
     // The existing TableManagementScreen test (:457) uses \`name: 'VIP 2'\`, a name
     // WITHOUT the prefix, which is exactly why this shipped: the only fixture that

@@ -1472,8 +1472,8 @@ describe('RetailPosScreen — interactions', () => {
 
   // ── An optimistic ADD must be rolled back when the create fails ──────
   //
-  // `handleSaveNewProduct` (RetailPosScreen.tsx:605) inserts the new product into `products`
-  // BEFORE awaiting `createProductScoped` (:606). The catch at :631 toasts and nothing else —
+  // `handleSaveNewProduct` (RetailPosScreen.tsx:700) inserts the new product into `products`
+  // BEFORE awaiting `createProductScoped` (:707). The catch at :726 toasts and nothing else —
   // it never removes the row.
   //
   // So when the create is refused the operator sees the product in the grid and believes it
@@ -1703,9 +1703,9 @@ describe('RetailPosScreen — interactions', () => {
 
   // ── An optimistic EDIT must be rolled back too ────────────────────────
   //
-  // `handleSaveProductEdit` (RetailPosScreen.tsx:547) replaces the product in `products`
-  // at :549 and CLOSES the editor at :554, both BEFORE awaiting `updateProductScoped`
-  // (:560). The catch at :590 toasts and nothing else — it never restores the old values.
+  // `handleSaveProductEdit` (RetailPosScreen.tsx:601) replaces the product in `products`
+  // at :603 and CLOSES the editor at :607, both BEFORE awaiting `updateProductScoped`
+  // (:614). The catch at :644 toasts and nothing else — it never restores the old values.
   //
   // So a refused edit leaves the grid showing the operator's new values while the server
   // holds the old ones. The stale row survives until the next reload, and the toast is

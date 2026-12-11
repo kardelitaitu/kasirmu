@@ -398,7 +398,7 @@ describe('DataManagement — Backup with NO session token (known hazard, not a g
 // They are mock-level by necessity -- a unit test cannot load a second Tauri binary --
 // so the mocks are the tablet's real surface: `pickBackupPath` and `createBackupTo`
 // are the only two names this file exposes that the tablet registers
-// (apps/mobile-tauri/src/lib.rs:651).
+// (apps/mobile-tauri/src/lib.rs:1143 AS OF 697192c46).
 describe('DataManagement — Backup on the TABLET shell', () => {
   // Named as a hook because it IS one: it reads the seeded value through
   // useWorkspace() before overriding the mock. react-hooks/rules-of-hooks requires

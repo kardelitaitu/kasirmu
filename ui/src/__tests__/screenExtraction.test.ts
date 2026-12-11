@@ -449,7 +449,7 @@ const SCREENS: ScreenEntry[] = [
     // lane sees a documented hold, not a mute nobody looked at.
     // '--shake' stays on its own merit: a classList toggle the walker cannot reach at all.
     dynamicClassPrefixes: ['staff-login-logo--small', 'staff-login-card--shake'],
-    // Cited, not muted: .skeleton is defined in theme/components.css:1296,
+    // Cited, not muted: .skeleton is defined in theme/components.css:1667,
     // a sheet both entry points import (main.tsx:7, main.mobile.tsx:4). The mute
     // claimed a runtime-composed name; the cite says what is true.
     parentCss: ['../theme/components.css'],
@@ -1130,8 +1130,8 @@ const SCREENS: ScreenEntry[] = [
     // Shape #1: this component's markup leans on the settings scaffold it renders
     // inside, and every leaner is backed. It uses 12 names, its own sheet defines 7,
     // and the 5 remaining -- settings-section-title (:90), settings-form (:94),
-    // settings-hint (:95, :111) -- are defined at SettingsPage.css:514, :521 and :765
-    // respectively, with settings-field and settings-field--horizontal both at :410.
+    // settings-hint (:95, :111) -- are defined at SettingsPage.css:638, :645 and :977
+    // respectively, with settings-field and settings-field--horizontal at :714 and :720.
     // No other sheet in src/ defines any of the five, so the cite is what check (iii)
     // asks for: a complete backing, not a partial one, and no name dropped into
     // externalClasses to dodge it (that field is filtered OUT of the leaner set, so a
@@ -1170,7 +1170,7 @@ const SCREENS: ScreenEntry[] = [
     additionalTsx: ['settings/OverQuotaCard.tsx'],
     // Shape #1 again, and it is complete: the component uses 31 names, its own sheet defines
     // 30 and 26 of those are the same, leaving 5 leaners -- settings-section-title (:288, :344),
-    // settings-form (:345) and settings-error, at SettingsPage.css:514, :521 and :835. No other
+    // settings-form (:345) and settings-error, at SettingsPage.css:638, :645 and :997. No other
     // sheet defines any of the three. The two that are not classes at all go to their own fields
     // rather than being muted into nothing: server-status is a flash-row KEY passed to
     // triggerFlash at :156 and :230 and compared at :423 and :473, never a selector, and
@@ -1694,9 +1694,9 @@ const SCREENS: ScreenEntry[] = [
     css: ['inventory/StockCountHistory.css'],
     // One composed variant, named whole: 'sc-hist-item--sel' is the only interpolation
     // at features/inventory/StockCountHistory.tsx:157 and the only rule under the old
-    // prefix at inventory/StockCountHistory.css:60. The sheet's other three names are
-    // whole literals, not children of a family: .sc-hist-item at :47 (also :119, inside
-    // the media block) and :84, -number at :65 and :160, -date at :69 and :164 -- none
+    // prefix at inventory/StockCountHistory.css:52. The sheet's other three names are
+    // whole literals, not children of a family: .sc-hist-item at :39 (also :111, inside
+    // the media block) and -- the :active variants at :138/:143 - -number at :57, -date at :61 -- none
     // of them was ever rescued by 'sc-hist-item--', which is why replacing it with one
     // name costs nothing and struck 2026-09-15 · DSH · removes an open grant.
     // This screen paints the same family at StockCountHistory.tsx:175 and declared none of
@@ -2072,7 +2072,7 @@ const SCREENS: ScreenEntry[] = [
   // grew under settings/screens/ while the scaffolds below stayed blank.
   // Each owns its own sheet and borrows exactly ONE name from the settings
   // scaffold — settings-section-title, defined only at
-  // settings/SettingsPage.css:514 — which is what parentCss is for: case 1
+  // settings/SettingsPage.css:638 — which is what parentCss is for: case 1
   // resolves it through css UNION parentCss, while cases 2 and 3 keep
   // walking the card's own sheet alone. Listing SettingsPage.css in css:
   // instead would grade its whole class inventory against one card and make

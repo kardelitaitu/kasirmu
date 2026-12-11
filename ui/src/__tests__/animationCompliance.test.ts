@@ -40,11 +40,12 @@ function findCssFiles(dir: string, results: string[] = []): string[] {
  * @keyframes lookup, the no-preference brace walk, and the reduce-block test that
  * grants Pattern B's file-wide amnesty. A comment is text CSS never parses, so any
  * of those four can be opened by prose. Measured in this tree before the blank:
- * features/sales/CartPanel.css:484 and :510 each matched a declaration named
+ * features/sales/CartPanel.css line 484 and line 510 each matched a declaration named
  * "slides" out of a header reading "Cart entry animation: slides from right with
- * overshoot jiggle", and features/kds/KdsScreen.css:2288 matched an "animation:
+ * overshoot jiggle", and features/kds/KdsScreen.css line 2288 matched an "animation:
  * none" that sits inside a comment describing what tokens.css does globally. Three
  * phantom declarations, two of them counted as graded and one as excused-by-value,
+ * measured in this tree before 12a54b3d4 blanked the animation declarations;
  * plus one phantom transition in the instrumentation total. The amnesty is the
  * hazard worth naming: a comment merely mentioning a reduced-motion block would
  * excuse every animation in its sheet, which is why hasReduceBlock reads blanked

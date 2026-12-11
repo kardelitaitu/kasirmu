@@ -3083,9 +3083,10 @@ describe("literal tail vs block relation", () => {
     // sweep of this class cannot land without a deliberate decision about this line -- that is
     // the tree stating the boundary, not a comment asking politely. The floor VALUE is not
     // moved by that commit; it was lowered once, at 218 -> 153, and stopped.
-    // The 9 root-only sites still in the tree (features/analytics/AnalyticsScreen.css:69,
-    // features/kds/KdsScreen.css:730/1728/1738, features/sales/ReceiptPreview.css:30/227,
-    // features/workspaces/WorkspaceHome.css:498/1398/1401) are deliberately NOT swept: 150
+    // The 9 root-only sites still in the tree (features/analytics/AnalyticsScreen.css,
+    // features/kds/KdsScreen.css, features/sales/ReceiptPreview.css and
+    // features/workspaces/WorkspaceHome.css, each counted in the 150 sweep above) are
+    // deliberately NOT swept: 150
     // minus any of them is a red, and a floor lowered twice in one night is a ratchet.
     // below failing at exactly 153 was the measurement). The floor is calibration, not
     // law -- it exists to prove this case has an input, so it must stay far above zero and

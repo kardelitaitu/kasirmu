@@ -372,7 +372,8 @@ describe('DebtRemindersCard', () => {
 
   it('withholds the AP-aging export on the tablet, where its command is unregistered', async () => {
     // Measured 2026-10-25: get_ap_aging_report_scoped is registered by
-    // apps/desktop-tauri/src/lib.rs:1832 and there is no tablet twin, while the
+    // apps/desktop-tauri/src/lib.rs:1879 AS OF 697192c46 and there is no tablet twin,
+    // while the
     // dashboard IS reachable on the tablet (reports:view). The button used to render
     // unconditionally and fail on click, surfacing only an 'export failed' badge.
     // The AR half still works there, so only this control is withheld.

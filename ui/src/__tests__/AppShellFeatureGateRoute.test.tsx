@@ -49,7 +49,7 @@
 // NOR the role gate can fire at all.
 //
 // WHAT THIS FILE DOES NOT REACH:
-//   * TabletAppShell.tsx:527 carries the same pageDenied expression; only the
+//   * TabletAppShell.tsx:533 carries the same pageDenied expression; only the
 //     desktop shell is rendered here. That twin IS covered — by
 //     __tests__/TabletAppShellFeatureGateRoute.test.tsx, which renders
 //     <TabletAppShell />, asserts the denial path, and carries its own CONTROL
