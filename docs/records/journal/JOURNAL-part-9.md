@@ -2790,3 +2790,63 @@ record is reported as drift until the vocabulary widens.
 
 The findings register is parked again — it still carries another lane's 141 uncommitted
 lines, so this round's finding rides in the journal and the plan only.
+
+## 2026-12-11 — The three citation rows I had called unverifiable
+
+**Problem.** The citation census's punctuation tail was down to seven rows after
+`eb6be5032`. Three of those rows had been rejected in the previous round as
+unverifiable, and one of those rejections was simply wrong.
+
+**Why it survived.** The rejection had been taken at face value. All three rejection
+reasons were needle failures of my own making — a grep for a token that does not
+exist in the file that was searched — and none of them was evidence that the citation
+could not be resolved. A grep miss reads exactly like an absent target.
+
+**The three rows, resolved.**
+
+1. `crates/kasirmu-core/src/db/products_tests.rs:93` cited `products.rs:372` for the
+   claim that the bridge does not validate the barcode on the write path. The bridge
+   file `crates/kasirmu-bridge/src/products.rs` (1030 lines) contains ZERO occurrences
+   of `trim`, so the grep proved nothing about the mechanism. The mechanism is a
+   helper call: `validate_not_empty` (defined at `foundation/src/validation.rs:42`,
+   whose body is `if value.trim().is_empty()` returning `Err`) is called only at
+   `crates/kasirmu-bridge/src/products.rs:289` (`validate_not_empty("barcode", barcode)`) on the lookup path, while
+   `CreateProductArgs` (`:374`) carries `pub barcode: Option<String>` (`:392`) with no
+   validation at all. The claim was TRUE at HEAD; only the citation and the wording
+   were wrong.
+2. `ui/src/__tests__/PaymentModalSaleFlow.test.tsx:1021` cited pre-fix coordinates as
+   if they were live. The guard that stands there now is
+   `const trimmedTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';`
+   at `ui/src/features/sales/PaymentModal.tsx:1482` (`trimmedTable` on that line), with the write it gates at `:1499`
+   (`...(trimmedTable ? { tableNumber: trimmedTable } : {})`) and twin guards at `:1076`
+   and `:1785`. The old coordinates were demoted to bare line numbers in prose, which
+   was necessary rather than cosmetic: leaving `PaymentModal.tsx:1178` on the line kept
+   the census flagging it, because `:1178` is now a closing brace.
+3. `ui/src/__tests__/PosScreen.integration.test.tsx:716` cited `PaymentModal.tsx:1157`
+   and `sales.ftl:36-37` for the dialog's role and its aria-label. Both were stale:
+   `role="dialog"` is at `ui/src/features/sales/PaymentModal.tsx:2323` with
+   `aria-modal="true"` at `:2324`, the `<Localized id="payment-dialog-aria"`
+   `attrs={{ 'aria-label': true }}>` wrapper at `:2319`, its explanatory comment at
+   `:2313-2318` and the early return `if (!open && !leaving) return null` at `:2086`;
+   and the Fluent attribute `payment-dialog-aria` lives at `shared-ui/locales/sales.ftl:42` (`payment-dialog-aria`, Indonesian twin
+   at `shared-ui/locales/sales.id.ftl:604`), not at `sales.ftl:36-37`.
+
+**Solution.** `eb6be5032` (3 files, +14/-7): the products citation re-anchored to
+`crates/kasirmu-bridge/src/products.rs:289` (`validate_not_empty(`barcode`, barcode)`) and states the mechanism instead of the
+token; the PaymentModal pair re-anchored to `:1482`/`:1499` with the pre-fix numbers
+kept as a dated record; the integration-test quartet re-anchored with full paths.
+
+**Test counts.** `npx vitest run` on the two affected suites — 2 files / 157 tests;
+re-run on `PaymentModalSaleFlow.test.tsx` alone after the second edit — 72 passed.
+`npx eslint` on both UI files — exit 0. `cargo check -p kasirmu-core --lib` — exit 0
+(2.96s). Census at the committed state: 2378 citations, 1719 resolved pairs, 609
+blobs, EOF 0 / HIST 13 / PUNCT 8 - 7, symbol-anchored 15, text/range OK 2135.
+
+**Remaining risks.** The residual seven PUNCT rows are all deliberate non-repairs. Four
+belong to a test or a checker as its own worked example of the DRIFTED class; one
+points into another lane's untracked file; one is HIST-shaped with an `AS OF 38d64900e^`
+stamp the census's vocabulary does not recognise; and one is a census false positive
+where the target line really is the literal empty string.
+
+The findings register is parked again — it still carries another lane's 141 uncommitted
+lines, so this round's finding rides in the journal and the plan only.

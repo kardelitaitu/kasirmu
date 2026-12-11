@@ -1587,6 +1587,68 @@ as unverifiable, and one is a correct @@BT@@AS OF 38d64900e^@@BT@@ record the HI
 yet recognise.
 
 
+
+### Round 33 (executed 2026-12-11) — tooling: the three citation rows called unverifiable, resolved; the punctuation tail is now zero defects
+
+The punctuation tail reached seven rows in round 32. Three of them had been rejected
+the round before as `unverifiable`, and that rejection was itself the defect: every one
+of the three reasons was a grep for a token that does not exist in the file that was
+searched, which reads exactly like an absent target.
+
+**The rule, stated once.** Before rejecting a census row as unverifiable, grep for the
+MECHANISM the comment names, not the substring the comment quotes.
+`crates/kasirmu-bridge/src/products.rs` (1030 lines) has ZERO occurrences of `trim`, so a
+grep for `trim` cannot grade the claim `the bridge does not validate the barcode
+on the write path (it trims only for lookup, products.rs:372)`. The mechanism is the
+helper call `validate_not_empty` (`foundation/src/validation.rs:42`, whose body is
+`if value.trim().is_empty()` returning `Err`), and it is called only on the lookup at
+`crates/kasirmu-bridge/src/products.rs:289` (`validate_not_empty("barcode", barcode)`) and on the SKU at `:309` (`validate_not_empty("sku", sku)`). `CreateProductArgs`
+(`:374`) carries `pub barcode: Option<String>` (`:392`) with no validation at all. The
+claim was TRUE at HEAD — only the citation and the wording were wrong.
+
+**The second row: pre-fix coordinates cited as if live.**
+`ui/src/__tests__/PaymentModalSaleFlow.test.tsx:1021` cited `PaymentModal.tsx:1178, 1194, 1202`
+for `complete writes the table number into BOTH the saved cart_data and the tab's
+label without consulting orderType`. The guard that stands there now is
+`const trimmedTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';`
+at `ui/src/features/sales/PaymentModal.tsx:1482` (`const trimmedTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';`), with the write it gates at `:1499`
+(`...(trimmedTable ? { tableNumber: trimmedTable } : {})`) and twin guards at `:1076`
+and `:1785`. The old numbers were demoted to bare line numbers in prose, which was
+necessary rather than cosmetic: leaving `PaymentModal.tsx:1178` on the line kept the
+census flagging it, because `:1178` is now a closing brace.
+
+**The third row: two stale numbers and a missing file.**
+`ui/src/__tests__/PosScreen.integration.test.tsx:716` cited `PaymentModal.tsx:1157` and
+`sales.ftl:36-37` for the payment dialog's role and aria-label. `role="dialog"` is at
+`ui/src/features/sales/PaymentModal.tsx:2323` with `aria-modal="true"` at `:2324`, the
+`<Localized id="payment-dialog-aria" attrs={{ 'aria-label': true }}>` wrapper at
+`:2319`, its explanatory comment at `:2313-2318`, and `if (!open && !leaving) return null`
+at `:2086`. The Fluent attribute `payment-dialog-aria` lives at `shared-ui/locales/sales.ftl:42` (Indonesian twin
+at `shared-ui/locales/sales.id.ftl:604`) — not at `sales.ftl:36-37`.
+
+**Delivered.** `eb6be5032` (3 files, +14/-7). Verified at the committed state:
+`npx vitest run` on both suites — 2 files / 157 tests, then 72 passed on
+`PaymentModalSaleFlow.test.tsx` alone after the second edit; `npx eslint` on both UI
+files — exit 0; `cargo check -p kasirmu-core --lib` — exit 0. Census: 2378 citations /
+1719 resolved pairs / 609 blobs, EOF 0 / HIST 13 / PUNCT 8 - 7 / symbol-anchored 15 /
+text-range OK 2135.
+
+**The seven residual rows are all deliberate non-repairs, and none is a defect.** Four
+belong to a test or a checker as its own worked example of the DRIFTED class
+(`ui/src/__tests__/featureCommentPaths.test.ts:404` and `:489`,
+`.agents/skills/docs-auditor/scripts/check-cite-lines.py:101` and `:412`) — repairing them
+destroys the fixture the gate itself is graded by. One points into another lane's
+untracked file. One is HIST-shaped but the census's HIST vocabulary does not
+recognise its `AS OF 38d64900e^` stamp. One is a census FALSE POSITIVE:
+`crates/kasirmu-core/src/db/regional_tests.rs:176` cites `db/regional.rs:114`, and that line
+really is the literal empty string inside the org-layer COALESCE array at `:110-115`.
+
+A full `cargo test --workspace --no-fail-fast` runs in the background as the
+gates-nobody-runs sweep (job bash-144cd54afde9456f, /tmp/k-r31-cargo-test.log); its
+round-23 baseline was exit 0, 11,797 passed / 0 failed / 107 ignored over 123
+`test result:` lines. The findings entry stays parked behind another lane's 141
+uncommitted lines in `docs/records/findings/audit-open-findings.md`.
+
 ## 11. Acceptance — what earns `done-`
 
 
