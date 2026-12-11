@@ -1785,6 +1785,23 @@ command it wraps** — a hand-run overstates a defect, and the lane a gate
 exports an environment variable for is exactly the lane a by-hand
 measurement gets wrong.
 
+### Round 39 (executed 2026-12-11) — tooling: clear the ui/src/__tests__ citation backlog the HIST-faithful census found
+
+`ui/src/__tests__` is the one directory the UI citation gate excludes and the HEAD-reading gate
+does not grade for blank targets, so its 19 residual rows (18 blank, 1 past-EOF)
+were invisible to both. `f64d4e8ce` cleared them: 13 files re-anchored against
+`git show HEAD:<path>`, 5 demoted to prose or stamped, 3 lib.rs citations marked AS OF
+697192c46 for the extraction lane to re-point. Verified: eslint exit 0 over 18
+files; vitest exit 0 over the 18 affected suites (1281 passed / 1 skipped); the
+HIST-faithful census over the working tree AND over HEAD both report 0 residual
+rows; node scripts/check-citation-drift.mjs exit 0 (0 findings, 1342 citations,
+119 historical, 139 unresolvable).
+
+Two recorded deferrals, neither a defect: the focusVisibleCompliance.test.ts:544
+touch-target reset is gone from theme/components.css (no gate flags it — the target
+line is non-blank), and the themeTokenCompliance.test.ts calibration count of 9
+root-only sites stays a recorded measurement because its class
+(`TAILED_TOKEN_REFS`, test:2952) cannot be re-derived by hand.
 ## 11. Acceptance — what earns `done-`
 
 

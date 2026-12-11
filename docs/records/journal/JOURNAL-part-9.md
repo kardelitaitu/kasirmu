@@ -3101,3 +3101,51 @@ environment — `GOTOOLCHAIN`, `PATH`, `PYTHON`, an npm cwd — and the whole
 value of the "gates nobody runs" sweep is that it runs each lane the way its
 runner does. The one lane I ran by hand is the one I mis-reported. Before
 writing "lane X is red", grep the runner for the variable it exports.
+
+## 2026-12-11 — The ui/src/__tests__ backlog: 19 citations that only a HIST-faithful census could see
+
+Problem
+The eight roots featureCommentPaths.test.ts walks exclude `ui/src/__tests__/`, so
+the backlog — 18 BLANK + 1 EOF citations to stale coordinates, all of them to repair — was
+graded by neither the UI gate (which never reads the directory) nor
+`scripts/check-citation-drift.mjs` (whose GRADED class is only past-EOF and overrunning
+ranges, not a blank or punctuation-only target). Two gates reading the same tree
+were blind to the same rows in opposite ways.
+
+Why it survived
+The backlog was not drift that arrived; it was drift that arrived while the
+citation was the only record of a past measurement. animationCompliance.test.ts
+names three phantom "animation: slides" declarations whose CSS lines have since
+been blanked by 12a54b3d4; cssCommentBalance.test.ts quotes the nested-comment
+defect at three coordinates that 12a54b3d4 / d79a48733 since fixed;
+themeTokenCompliance.test.ts lists 9 root-only sites whose three WorkspaceHome.css
+numbers no longer exist. A single-line BLANK rule reports all of it as drift,
+which is why it stayed unrepaired for rounds: nothing in the tree could tell a
+historical record from a broken pointer.
+
+Solution
+The census re-implements the UI gate's own exemption vocabulary (verb list,
+past-tense, AS-OF window) BEFORE grading, so a deliberate record passes and only
+a real mismatch is left. f64d4e8ce clears all 19: 13 files re-anchored against
+`git show HEAD:<path>` (the two settings blocks, the StockCountHistory family, the
+RetailPosScreen handler coordinates, three registration lines the lib.rs
+extraction moved), 5 files demoted to prose or stamped as revision-pointed, and 3
+lib.rs citations marked AS OF 697192c46 because they are true at HEAD and false
+only on the mid-extraction working tree.
+
+Test counts
+`npx eslint` over the 18 changed files — exit 0. `npx vitest run` over the 18 affected
+suites — exit 0, 1281 passed / 1 skipped, 6.70s. The census — 19 residual rows to 0, over
+both the working tree and HEAD. node scripts/check-citation-drift.mjs — exit 0, 0
+findings, 1342 citations / 2218 files / 119 historical / 139 unresolvable.
+
+Remaining risks
+- ui/src/__tests__/focusVisibleCompliance.test.ts:544 still cites
+  theme/components.css:1599 for a touch-target reset that is gone from the sheet;
+  the note around it needs a wording repair, not a coordinate one, and no gate
+  flags it because the target line is non-blank.
+- The three stamped lib.rs citations belong to the extraction lane: when
+  apps/{desktop,mobile}-tauri/src/lib.rs shrink and their app_*/setup_* children
+  land, that lane re-points all three in its own commit.
+- The findings register is still dirty with another lane's 141 uncommitted lines,
+  so this round's finding rides here and in the plan only.
