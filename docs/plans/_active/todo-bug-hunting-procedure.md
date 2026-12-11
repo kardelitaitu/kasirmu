@@ -2112,6 +2112,49 @@ a comment: a raw-text reader also walks strings and template literals, and no ga
 name spelled there. UPDR-01 wiring and PLG-LINETARGET-01 implementation stay the open
 owner-design items.
 
+### Round 49 (executed 2026-12-11) — tooling: measured the widening, decided against it, and repaired four real rows
+
+- The round-48 row left two open directions: widen the comment-named-script-path gate past
+  the 62-file runner family, and grade a name spelled in a string literal. The unit opened
+  by **measuring both with one whole-repo census probe run by hand** — 5,485 tracked text
+  files, 5,593 graded tokens, a stateful comment model (hash, slash-slash, block,
+  quote-aware, block state carried across lines) — so the decision was made with numbers
+  in hand rather than on a hunch.
+- The census numbers, kept here because they are the evidence the decision rests on:
+  **0** comment rows inside the runner family (the gate's own population is already clean,
+  so widening it can find nothing there); **51** tokens that resolve only through an
+  intermediate directory (the two-location resolver would have flagged every one); **277**
+  rows that do not resolve anywhere, dominated by self-test fixture paths inside checker
+  bodies, archival narrative under .agents/archived / docs/plans/_done / docs/records/*,
+  plan rows proposing a tool nobody wrote, and **265** in run position, which
+  scripts/verify-runner-commands.py already grades and already resolves.
+- **Decision: do not widen.** The noise ratio is 277-to-a-handful; the wider population
+  owns no run positions; and a widened population would grade this project's own checker
+  header comments — the same prose that bit the gate's author four times in round 45 would
+  become the grader. A later round that still wants the widening starts from these numbers,
+  not from scratch.
+- The genuine errors the census did find share one shape: a docs-auditor checker named by
+  its bare root spelling when it lives under .agents/skills/docs-auditor/scripts/. Four
+  were repaired and verified at their new spelling: the API-surface checker cited in a UI
+  parity test that has sat unwired for seven weeks, and three plan-file command chains in
+  the docs-budget acceptance row and the I2 invariant.
+- The gate's resolver was strict-widened from the two-existence rule (root, or the carrying
+  file's own directory) to an **ancestor rule**: candidateDirs(name, root, ownDir) returns
+  the root, the name's own directory, then every prefix of the carrying file's directory,
+  and scanFile resolves when any of them exists. Over the runner family it is
+  **verdict-neutral** — clean before and after, 0 comment findings in the census — so it is
+  a latent correctness fix for a future widening, not a behaviour change. The self-test
+  grew to 12 directions; direction 12 grades a website/ file naming a root-relative path.
+- Kill proofs for the new rule, both run in place and deleted: collapsing candidateDirs to
+  root-only fails with "a name relative to an ancestor directory resolves: got 1 want 0",
+  and so does collapsing it back to the two-location rule. A mutant copied out of scripts/
+  dies on the relative import ./lib/entry-point.mjs instead of being graded, so it must be
+  mutated in place.
+- Method note carried forward: the first census was re-derived over git archive HEAD after
+  it bled one lane's in-flight extraction into the counts. A census is not a gate — it is
+  only as clean as the tree it reads, and the working tree is not that tree while other
+  lanes edit.
+
 ## 11. Acceptance — what earns `done-`
 
 

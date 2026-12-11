@@ -3661,3 +3661,68 @@ and `ad903bf14` (the third repaired shape, outside this gate's walk).
 - A claim a raw-text reader finds in prose a human just wrote is still invisible to
   everything else until each reader runs. The check I ran is manual, and the next lane's
   comment is the next test.
+
+## 2026-12-11 (later) — The comment-path gate stays on the runner family, and four rows told it why
+
+Round 49 (goal round 46) took the two open directions the round-48 row left: widen the
+gate past the 62-file runner family, and grade a name spelled in a string literal. The
+method was one whole-repo census probe, run by hand, before any code was written — so the
+decision would be made with numbers instead of on a hunch.
+
+The census read 5,485 tracked text files and graded 5,593 tokens under a stateful comment
+model (hash, slash-slash, block, quote-aware, block state carried across lines):
+
+- Comment rows inside the runner family: **0**. The gate's own population is already
+  fully clean, so widening it cannot find anything there.
+- Tokens that resolve **only** through an intermediate directory: **51**. The gate's
+  two-location resolver — root or the carrying file's own directory — would have flagged
+  every one of them. That number, not a hunch, is the justification for the resolver
+  change that landed with it.
+- Rows that still do not resolve anywhere: **277**, and the composition is the argument
+  against widening: self-test fixture paths inside checker bodies; archival narrative
+  under .agents/archived, docs/plans/_done and docs/records/*; plan rows proposing a tool
+  that was never written; and 265 in run position, which scripts/verify-runner-commands.py
+  already grades and already resolves.
+- The genuine factual errors are a handful, and all one shape: a docs-auditor checker
+  named by its bare root spelling when it lives under
+  .agents/skills/docs-auditor/scripts/. The widest census in the repo, run by hand, found
+  the class by finding four of them.
+
+**Decision: do not widen.** The noise ratio is 277 to a handful; the wider population
+owns no run positions; and a widened population would grade this project's own checker
+header comments — the same prose that bit its author four times in round 45 would become
+the grader. Recorded in the plan row so the next round widens carrying the numbers.
+
+Four real repairs, each verified at its new spelling before the census was re-run, and
+each now resolving at the root:
+
+- ui/src/__tests__/ReceiptPreviewGroupingParity.test.ts:30 — a docs-auditor surface
+  checker had sat under the wrong spelling for seven weeks; no gate reads that prefix,
+  which is why it stayed wrong.
+- docs/plans/_active/plan-docs-system-and-budget.md:269-270 — the docs-budget
+  acceptance chain.
+- docs/plans/_active/todo-codebase-docs.md:93 and :171 — the I2 invariant and the
+  phase-4 command block.
+
+The resolver change in scripts/check-comment-script-names.mjs is strict-widened from the
+two-existence rule to an ancestor rule: candidateDirs(name, root, ownDir) returns the
+root, the name's own directory, then every prefix of the carrying file's directory, and
+scanFile resolves when any of them exists. Over the 62-file runner family it is
+**verdict-neutral** (clean before and after, 0 comment findings in the census) — it is a
+latent correctness fix for any future widening, not a behaviour change. The self-test
+grew to 12 directions; direction 12 grades a website/ file naming a root-relative path.
+
+Kill proofs, both run in place and then deleted:
+
+- collapse candidateDirs to root-only → NOT OK "a name relative to an ancestor directory
+  resolves: got 1 want 0"
+- collapse candidateDirs to the old two-location rule → the same NOT OK
+
+An out-of-tree copy of the mutant dies on the relative import ./lib/entry-point.mjs
+instead of being graded, so both were mutated in place as scripts/_m5.mjs / _m6.mjs.
+
+- A census run over the working tree bled one lane's in-flight extraction into the
+  counts (a UI comment inside the file another lane is editing); the first run was
+  re-derived over HEAD before any number was believed. Two gates over one tree can be
+  blind in opposite directions, and a census is not a gate — it is only as clean as the
+  tree it read.
