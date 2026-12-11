@@ -1796,6 +1796,45 @@ jobs:
       - name: Entry-point guard self-test
         run: node scripts/check-entry-point-guard.mjs --self-test
 
+      # ── Citation drift: a comment line number is a claim ──────────────
+      #
+      # WHY IT EXISTS. TOOLING-CITEDRIFTGATE-01 (d93441485, 342ae6af9) shipped
+      # scripts/check-citation-drift.mjs, because the one gate that graded comment
+      # citations -- featureCommentPaths.test.ts -- roots its walk in eight
+      # ui/src/ prefixes and records in its own header that widening it to
+      # ui/src/__tests__ found 249 citations, 104 of them blank or past-EOF: a
+      # backlog, not a one-line scope change. So every crates/, apps/, platform/,
+      # modules/, foundation/, scripts/ and website/ comment carried an ungraded
+      # coordinate, and ~70 were repaired by hand across rounds 23-31 with nothing
+      # that notices the next one.
+      #
+      # WHAT IT PROVES. The bare step reads HEAD -- git ls-tree plus one
+      # cat-file --batch round trip, never the working tree -- and fails when a
+      # path:N citation start line is past the end of its target, or a range
+      # overruns it. That is deliberately the ONLY graded class: a coordinate on a
+      # line that exists but holds something else needs the meaning the comment
+      # MEANS, and its false-positive rate is real -- crates/kasirmu-core/src/db/
+      # regional_tests.rs:176 points at the literal empty string inside the
+      # org-layer COALESCE array and is correct. Historical records are exempt by
+      # that gate own vocabulary, not a new one: a HIST verb on the cite line or
+      # the line above, an AS OF <sha> stamp within two lines, and the pragma
+      # citation-drift allow. An unresolvable target is prose, not a finding. It
+      # found two real ones on its first bare run: scripts/check.sh:405 pointed at
+      # a pre-split audit stub whose own stamp records the split, and
+      # verify-debt-markers.py:165 at the 58-line journal INDEX rather than the
+      # part-1 entry that quotes (TODO 3f).
+      #
+      # Cost measured 2026-12-11: 0.75s for the gate, 0.42s for the self-test
+      # (1342 citations in 2218 files at HEAD, 0 findings, 119 historical and 139
+      # unresolvable). It reads HEAD with no service and no source tree walk, so
+      # it sits above the ordering rule that puts the two whole-repo scans last.
+      #
+      # Gate: scripts/gates.json -> "citation-drift".
+      - name: Citation drift
+        run: node scripts/check-citation-drift.mjs
+      - name: Citation drift self-test
+        run: node scripts/check-citation-drift.mjs --self-test
+
       # ORDERING RULE FOR THIS JOB, and the reason these two sit last rather than
       # where they used to. Every step above measured 0-2s; these two are whole-
       # repo scans at 10s and 11s, so they are the most expensive thing left here
