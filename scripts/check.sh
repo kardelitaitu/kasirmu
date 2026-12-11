@@ -1357,7 +1357,7 @@ step "comment citations self-test" "node scripts/check-comment-citations.mjs --s
 # section 5 pins the gate scripts at >= 3.12 and three local runners already resolve it
 # - scripts/python-env.sh for the check.sh matrix, .githooks/pre-commit for the hook,
 # scripts/python-interpreter.mjs for the Node tests - but .github/workflows/*.yml
-# carried NO setup-python step, so every `python3 scripts/x.py` in CI resolved to
+# carried NO setup-python step, so every interpreter step in the workflow resolved to
 # whatever the runner image shipped and the suite could die at IMPORT (measured 2026-12-11:
 # scripts/verify-ci-docs-drift.py:204 `TypeError: unsupported operand type(s) for |:
 # 'types.GenericAlias' and 'NoneType'` under the host python3.9.6; green under 3.12).
@@ -1369,9 +1369,9 @@ step "comment citations self-test" "node scripts/check-comment-citations.mjs --s
 # leaves the parse verdict to verify-workflow-syntax.py. Self-test = 8 directions
 # including the mixed job that has both spellings and must flag only the unpinned one,
 # and the unreadable root that must return exit 2 rather than report clean.
-# Status is ADVISORY for the C25 reason data-testid-compliance is: no workflow runs it
-# yet, so a required label would claim an enforcement nothing performs. Wiring it into
-# dev-ci.yml#static-gates is a separate decision, not this step to make.
+# Status is REQUIRED: the two dev-ci.yml#static-gates steps above are the enforcement,
+# the same arc entry-point-guard took in round 18 and citation-drift in round 35 - the
+# CI steps first, then the status, so a required label always names a real one.
 # Gate: scripts/gates.json -> "ci-python-pin".
 step "ci python pin" "node scripts/check-ci-python-pin.mjs" node scripts/check-ci-python-pin.mjs
 step "ci python pin self-test" "node scripts/check-ci-python-pin.mjs --self-test" node scripts/check-ci-python-pin.mjs --self-test

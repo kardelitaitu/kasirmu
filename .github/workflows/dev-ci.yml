@@ -1957,6 +1957,40 @@ jobs:
       - name: Comment citations self-test
         run: node scripts/check-comment-citations.mjs --self-test
 
+      # ── CI python pin: the interpreter floor the runner never enforced ─────────
+      #
+      # WHY IT EXISTS. TOOLING-CIPYTHONPIN-01 (832b1b967, e443e3958) closed a
+      # floor that three of four runners already resolved and the fourth did not.
+      # AGENTS.md section 5 pins the gate scripts at >= 3.12; scripts/python-env.sh
+      # resolves it for the check.sh matrix, .githooks/pre-commit for the hook and
+      # scripts/python-interpreter.mjs for the Node tests -- while every
+      # .github/workflows/*.yml run: step called bare python3 and resolved whatever
+      # the runner image shipped. Measured 2026-12-11: a 3.10 image kills the checkers
+      # at IMPORT (scripts/verify-ci-docs-drift.py:204, TypeError on a list[dict] |
+      # None annotation), so the lane is not a lint -- it is whether the gate suite
+      # runs at all. 832b1b967 pinned the nine jobs that invoke a gate script with
+      # actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5; this gate
+      # keeps the pin from being dropped, because a floor nothing enforces is a
+      # preference.
+      #
+      # WHAT IT PROVES. It walks the live workflows line by line and fails when a
+      # run: step invokes python3 or bare python against a .py or .mjs file with no
+      # version. Two-pass by design: pinned jobs are collected first, so a pin that
+      # appears later in a job still covers its earlier steps. A $PYTHON reference is
+      # NOT a pin -- nothing on the runner resolves it, which was the whole hole. An
+      # empty or unreadable root exits 2, never clean, so a broken walk cannot read
+      # as a healthy tree. Exit 0 = every invocation pinned.
+      #
+      # Cost measured 2026-12-11: 0.02s for the gate, 0.02s for the self-test. It
+      # reads no source tree and no service, so it sits above the ordering rule that
+      # puts the two whole-repo scans last.
+      #
+      # Gate: scripts/gates.json -> "ci-python-pin".
+      - name: CI python pin
+        run: node scripts/check-ci-python-pin.mjs
+      - name: CI python pin self-test
+        run: node scripts/check-ci-python-pin.mjs --self-test
+
       # ORDERING RULE FOR THIS JOB, and the reason these two sit last rather than
       # where they used to. Every step above measured 0-2s; these two are whole-
       # repo scans at 10s and 11s, so they are the most expensive thing left here
