@@ -126,7 +126,7 @@ const RECORD_TYPE_GATED: Array<{ rel: string; why: string; evidence: RegExp }> =
   {
     // `handleConfirmMergeTable` derives PAX from `getTableBill(name)` on both operands. That
     // matcher requires the bill's LABEL or CUSTOMER NAME to name the table
-    // (`tableLabel.ts:81`), and a non-dine-in bill can never satisfy it:
+    // (`ui/src/features/sales/utils/tableLabel.ts:82`), and a non-dine-in bill can never satisfy it:
     // `usePosHeldCarts.ts:261` computes `trimmedTable` as `''` unless `orderType === 'dine_in'`,
     // `:291` omits `tableNumber` entirely when that is empty, and `:298` builds the stored
     // label from the same `trimmedTable`. A takeaway or delivery tab is therefore saved with

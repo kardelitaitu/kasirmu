@@ -1847,7 +1847,7 @@ async fn daemon_publishes_settings_updated_for_remote_settings_change() {
 ///   `push_retry_after_auth_refresh` (daemon_tick.rs:30) calls
 ///   `refresh_persisted_api_key(db, &cfg.server_url)`, which POSTS
 ///   `request_token_client_credentials(server_url, terminal_id, terminal_secret)`
-///   (daemon.rs:149) — the device identity plus the whole pending batch, to the host
+///   (daemon.rs:374) — the device identity plus the whole pending batch, to the host
 ///   the response named. Not pinned: that needs a listener answering 421 once and
 ///   401 after, which is a fixture, not a test.
 #[tokio::test]

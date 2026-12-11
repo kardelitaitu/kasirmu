@@ -426,7 +426,7 @@ fn read_receipt_config_for_scope(
     // `currency.thousands_separator` is the one value that EXISTS to express this and
     // until now was read by NOTHING - neither the preview nor the printer
     // (accessors have existed since the typed-settings layer:
-    // `platform/core/src/settings/typed.rs:657`). Its vocabulary is
+    // `platform/core/src/settings/typed.rs:703`). Its vocabulary is
     // comma|dot|space|none.
     //
     // The stored value wins when the key is present. When it is ABSENT the setting's

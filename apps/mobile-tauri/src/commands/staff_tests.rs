@@ -319,7 +319,7 @@ async fn bootstrap_owner_mints_verifiable_picker_ticket() {
 
 // ── STAFF-13 residual: command-level security tests for the TABLET's
 // duplicated policy copy. The tablet enforces the same role-assignment
-// policy as the desktop (staff.rs:545) but had ZERO command-level tests
+// policy as the desktop (`enforce_role_assignment_policy`, staff.rs:255) but had ZERO
 // — only DTO/bootstrap coverage. These mirror the desktop's
 // branch-pinned set (d45d1119): each guard fires in isolation with an
 // exact-message assert where the branch is distinguishable.

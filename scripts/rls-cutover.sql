@@ -207,7 +207,7 @@ END $$;
 --     mounts the full kasirmu_api router (apps/cloud-server/src/main.rs:993,
 --     crates/kasirmu-api/src/lib.rs:378 mounts POST /api/v1/sales), and the
 --     PG branch of that handler CLAIMS IDEMPOTENCY BEFORE ANY SALE ROW IS
---     WRITTEN (crates/kasirmu-api/src/routes/sales.rs:311 ->
+--     WRITTEN (crates/kasirmu-api/src/routes/sales.rs:332 ->
 --     crates/kasirmu-api/src/pg/sales.rs:317, INSERT INTO
 --     sale_idempotency). That insert is GUC-scoped (set_config precedes it
 --     at :265/:311), so the policy is satisfied — it was the missing GRANT,

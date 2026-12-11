@@ -99,7 +99,7 @@ pub fn require_product_id_by_sku_in_tx(
     // Was `.map_err(|_| CoreError::NotFound { .. })`, which folded EVERY error —
     // including a read failure — into "no product carries the SKU". That is not a
     // benign default on this path: the single production caller
-    // (`db/sales_lifecycle.rs:280`) reaches it only after
+    // (`db/sales_lifecycle.rs:279`) reaches it only after
     // `product_info_by_sku_in_tx` has ALREADY read that same row by the same SKU in
     // the same transaction, so a `NotFound` here contradicts a read that just
     // succeeded — it can only mean the store became unreadable, and the operator

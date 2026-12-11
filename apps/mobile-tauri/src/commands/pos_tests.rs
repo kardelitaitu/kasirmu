@@ -139,7 +139,7 @@ fn a_failed_location_resolve_refuses_the_settlement() {
 fn fresh_conn() -> Connection {
     let conn = migrations::fresh_db();
     // `replay_session()` names `tablet-instance`, and BOTH settlement doors resolve
-    // that id to decide which location to deduct from (`commands/pos.rs:161`,
+    // that id to decide which location to deduct from (`commands/pos.rs:157`,
     // `commands/pos/checkout.rs:571`). Nothing seeded it, so the row these tests
     // resolve did not exist — and the fixtures passed only while those two call sites
     // swallowed the resulting `NotFound` and substituted the canonical default

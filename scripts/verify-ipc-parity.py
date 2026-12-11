@@ -435,7 +435,7 @@ def wrapper_reach(files: list[tuple[str, str]], cmd: str) -> dict[str, list[str]
         # tablet `adjust_stock` was graded "reachable from the programmatic client" on
         # `ui/src/api/client/products.ts:57`, an `async adjustStock(...)` method of
         # `ProductsClient` whose file imports only TYPES, while the actual wrapper lives at
-        # `ui/src/api/products.ts:175`. No file imported that wrapper, so the honest bucket
+        # `ui/src/api/products.ts:178`. No file imported that wrapper, so the honest bucket
         # is empty -- the same bare-name collision the Rust-side `fn_call_sites` exclusion
         # was written for, arriving on the UI side.
         #
@@ -1460,7 +1460,7 @@ class AllowlistBusyError(AllowlistUnusable):
 # Every reader of this file opens it bare, and the list is who a busy-target refusal has to
 # name: .github/workflows/dev-ci.yml:590, scripts/check.sh:56 and scripts/run-pre-push.py:107
 # are this gate's own readers, reached through load_allowlist, so the retry below covers them.
-# The fourth is a DIFFERENT gate, scripts/verify-scoped-reads.py:266, the io.open at the top of
+# The fourth is a DIFFERENT gate, scripts/verify-scoped-reads.py:218, the io.open at the top of
 # its audit(); it was omitted until 2026-09-13 12:36 because this file only ever thought of
 # itself as the reader's owner. It matters twice over. It can hold the target open long enough
 # to deny my rename, so it belongs in the diagnosis a refusal prints. And it is bare in a way
@@ -4444,7 +4444,7 @@ def self_test() -> int:
     # was graded "reachable from the programmatic client" on
     # `ui/src/api/client/products.ts:57`, an `async adjustStock(...)` method of
     # `ProductsClient` that imports only TYPES -- while the actual wrapper is
-    # `ui/src/api/products.ts:175`. None of its callers exist, so the honest bucket is
+    # `ui/src/api/products.ts:178`. None of its callers exist, so the honest bucket is
     # empty and the command is dead both sides (the T22 class).
     case("uinamed a same-named method with no import is NOT a wrapper reference (C17)",
          not wrapper_reach([wr_api, wr_client], "list_products")["client"])

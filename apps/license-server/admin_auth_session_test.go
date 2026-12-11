@@ -14,7 +14,7 @@ package main
 //
 // These tests drive the admin routes with a REAL session minted the way the
 // login handlers mint one (webOtpStore.createSession(hashWebToken(tok),
-// tenantId), web_otp.go:357 - the same store call the delete-path test at
+// tenantId), web_otp.go:111 - the same store call the delete-path test at
 // admin_lifecycle_test.go:398 makes) while pinning OZ_ADMIN_KEY to the empty
 // string, so adminKeyOK can never be what let a request through.
 //

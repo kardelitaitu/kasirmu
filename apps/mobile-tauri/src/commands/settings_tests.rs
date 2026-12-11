@@ -2145,7 +2145,7 @@ async fn scoped_settings_reads_reach_their_bodies_for_an_owner() {
 // And the command is not decorative about its `user_id`.
 // `kasirmu_bridge::settings::set_setting` runs
 // `ctx.require_permission_for_user(&store, user_id, SETTINGS_EDIT)?` at
-// `crates/kasirmu-bridge/src/settings.rs:766`, which reaches
+// `crates/kasirmu-bridge/src/settings.rs:780`, which reaches
 // `Store::require_permission` → `assignment_for_user(user_id)?`
 // (`crates/kasirmu-core/src/db/staff.rs:220`) — so an id that resolves to no user is
 // an error before `run_set_setting` is ever called.

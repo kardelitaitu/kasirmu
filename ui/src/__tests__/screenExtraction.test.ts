@@ -2772,7 +2772,7 @@ const SCREENS: ScreenEntry[] = [
     // :677. It claims NO page of its own — the route 'promotions' bound at
     // promotions/register.tsx:8/:10 belongs to PromotionManagementScreen, and the two
     // cards naming that route (setup/components/LiveSetupPreview.tsx:84,
-    // workspaces/tools.tsx:161) are that screen's, so nothing here says a registered
+    // ui/src/features/workspaces/tools.tsx:164) are that screen's, so nothing here says a registered
     // page exists for the modal.
     //
     // Its seventh name is a decision, not a coverage win: promo-picker-item is a real
@@ -3715,7 +3715,7 @@ function walkedSourceText(): string {
   return parts.join('|');
 }
 
-// Exact-or-boundary coverage, the convention scripts/verify-ftl-orphans.py:237
+// Exact-or-boundary coverage, the convention scripts/verify-ftl-orphans.py:410
 // encodes (`n == p or n.startswith(p + '-')`), lifted to class names. A bare
 // startsWith lets a WHOLE NAME prefix its own longer siblings, so the ledger
 // entry 'sc-badge--draft' would be credited by 'sc-badge--drafting' -- a name

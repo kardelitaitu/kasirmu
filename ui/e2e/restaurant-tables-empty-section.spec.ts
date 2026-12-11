@@ -9,7 +9,7 @@ import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
 // existed. Round 245 mapped the route and stopped one step short. This finishes it.
 //
 // WHY THE ROUTE IS LONG. `mockSections` is derived ONCE at module load
-// (`dev-mock/handlers/floorplan.ts:66`) and never recomputed, so a section's chip survives after
+// (`ui/src/dev-mock/handlers/floorplan.ts:92`) and never recomputed, so a section's chip survives after
 // its last table is deleted - the state an operator reaches when they pack a room away.
 //
 // Every step below was MEASURED in round 245, not assumed:
