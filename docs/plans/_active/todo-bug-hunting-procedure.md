@@ -2009,6 +2009,41 @@ green, and both detectors re-proved KILLED by their own sabotage slice.
 RELOCATION-SENSITIVE, 0 NO MUTATABLE FUNCTION, 0 PATH ALREADY RED -- the first fully clean
 table. Rust workspace: 11812 passed / 0 failed / 109 ignored, 123 `test result:` lines.
 
+### Round 47 (executed 2026-12-11) — tooling: the CI python pin runs in CI, so its label is required
+
+**Symptom.** Round 46 pinned the interpreter in nine jobs and shipped
+`scripts/check-ci-python-pin.mjs` for it, but the gate ran nowhere but `scripts/check.sh`,
+so `gates.json` had to keep it ADVISORY — a required label with no runner claims an enforcement
+nothing performs. The interpreter floor was therefore still one dropped pin from silence.
+
+**Fix.** `f01d5397c` adds the two steps to `dev-ci.yml#static-gates` after the
+comment-citations pair and before the ORDERING RULE comment (measured 0.02s each, so the
+ascending-cost rule stays true), promotes the `gates.json` row ADVISORY to REQUIRED with a
+`ci` block, and rewrites both the `_note` and the `check.sh` comment from the intention to
+the record. The proof is `verify-ci-docs-drift.py`: exit 0 with 0 drift items means a
+required label whose job carries no `continue-on-error`, which is exactly what CI performs.
+
+**The defect it carried.** `verify-runner-claims.py` went red on the CI steps: my own
+`check.sh` comment spelled `python3 scripts/x.py` and that checker reads the RAW text with
+an unanchored regex, so a script that does not exist was claimed to run in CI. Same family
+as the round-46 comment `verify-release-workflow.py` read as a missing path, in a second
+checker, red at HEAD since round 46 because that round ran the sibling checker only.
+Reworded to drop the path shape; the stale ADVISORY rationale in the same block was
+replaced by the REQUIRED one so the file stops arguing both sides.
+
+**Test counts.** `verify-runner-claims.py` 10 claims all hold; all workflow/roster gates
+exit 0 (`verify-workflow-syntax.py`, `verify-ci-docs-drift.py`, `verify-gate-completeness.py`,
+`check-gate-runners.py`, `verify-runner-commands.py` 247 refs, `verify-selftests-wired.py`
+112 of 114, `verify-release-workflow.py`); the gate clean over 5 workflows.
+
+**Next unit (recorded, not owner design).** The promotion arc is now three deep
+(entry-point-guard round 18, citation-drift round 35, comment-citations round 41,
+ci-python-pin here). What has no gate at all is the `check.sh` comment prose itself: two
+checkers now read comment examples as facts about files. A census that greps every
+comment-added `scripts/*.py|mjs|sh` spelling against the live tree before a commit is the
+unit that would make the class end rather than repeat. UPDR-01 wiring and
+PLG-LINETARGET-01 implementation stay the open owner-design items.
+
 ## 11. Acceptance — what earns `done-`
 
 

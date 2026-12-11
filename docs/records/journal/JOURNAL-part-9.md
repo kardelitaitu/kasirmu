@@ -3516,3 +3516,62 @@ gate that keeps the pin.
   the same two-step arc: add the CI steps, then flip the status.
 - Line-oriented parsing accepts a workflow no YAML parser would; that verdict stays with
   `verify-workflow-syntax.py`, which is deliberately unchanged.
+
+## 2026-12-11 — The interpreter floor is now enforced in the fourth runner too
+
+### Problem
+
+AGENTS.md section 5 pins the gate scripts at **>= Python 3.12** and the repo resolves that
+floor in three of its four runners: `scripts/python-env.sh` for the check.sh matrix,
+`.githooks/pre-commit` for the hook, `scripts/python-interpreter.mjs` for the Node tests.
+GitHub Actions was the fourth and carried NO `setup-python` step, so every `run:` step that
+invoked a checker resolved to whatever the runner image shipped. Round 46 pinned the nine
+jobs and shipped a gate for it; this round closes the loop by running that gate in CI, so a
+required label finally names an enforcement CI performs.
+
+### Why it survived
+
+The pin and the gate were green locally and locally only. `scripts/gates.json` recorded
+`ci-python-pin` as ADVISORY under the C25 ruling `data-testid-compliance` follows — no
+workflow ran it — and that was true, but it left the interpreter floor one dropped-pin away
+from silence again. Nothing enforced the floor on the one runner that has no local
+interpreter resolver.
+
+### Solution
+
+Two `dev-ci.yml#static-gates` steps now run the gate and its self-test, placed after the
+comment-citations pair and before the ORDERING RULE comment so the job's ascending-cost rule
+stays true (measured 0.02s each). `scripts/gates.json` was promoted ADVISORY to REQUIRED with
+a `ci` block naming the workflow and job, and the `_note` was rewritten from the intention
+to the record.
+
+### The comment that a second checker read as a claim
+
+`verify-runner-claims.py` went red the moment the CI steps landed: one finding, a script
+claimed to run in CI that does not exist. The claim came from MY OWN comment block in
+`scripts/check.sh` — the checker reads the RAW text with an unanchored regex and treats any
+`name.py|mjs|sh` within 40 characters of the phrase in CI as a CI-enforcement claim, so
+the example spelling `python3 scripts/x.py` read as a fact about a file nobody ships.
+This is the same family as the round-43 comment that `verify-release-workflow.py` read as
+a missing path, in a second checker, and it had been red at HEAD since that round — invisible
+because round 43 ran `verify-runner-commands.py` and not this one. Reworded so the example
+carries no path shape, and the stale ADVISORY rationale in the same block was replaced by
+the REQUIRED one, because a file that argued both sides at once was worse than a red gate.
+
+### Test counts
+
+- `verify-runner-claims.py` → exit 0, 10 CI-enforcement claims all hold.
+- Every workflow and roster gate re-run green: `verify-workflow-syntax.py`,
+  `verify-ci-docs-drift.py` (0 drift items, the direct proof the promotion is satisfiable),
+  `verify-gate-completeness.py`, `check-gate-runners.py` (158 gates, every declared runner
+  resolves), `verify-runner-commands.py` (247 references, was 245),
+  `verify-selftests-wired.py` (112 of 114), `verify-release-workflow.py`.
+- The gate itself: clean, 5 workflows, every python invocation pinned.
+
+### Remaining risks
+
+- A job that invokes a gate script and does not pin an interpreter fails this gate, which
+  is the intent; a job that invokes one under a non-`python3` spelling is still unseen by
+  the regex, and the pin is what makes that case harmless.
+- The findings-register entry rides here and in the plan only: that file remains dirty
+  with another lane's uncommitted edit.
