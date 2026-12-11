@@ -3236,13 +3236,10 @@ existing citation gates, so the honesty was right and the enforcement was absent
 
 Solution
 The CI steps first, the status second — the arc `entry-point-guard` took in round
-<!-- dead-ref: ok: dev-ci.yml:1871 is the "- name: Comment citations" step; the
-     grader borrows the word "citation" from the comment block above the steps and
-     reports :1860, which is a comment line, not the step -->
-18 and `citation-drift` in round 35. `.github/workflows/dev-ci.yml:1871` gained
-`- name: Comment citations`.
-Its liveness proof sits on the next line, `.github/workflows/dev-ci.yml:1873` holding
-`- name: Comment citations self-test`.
+18 and `citation-drift` in round 35.
+<!-- dead-ref: ok: dev-ci.yml:1871 is the "- name: Comment citations" step; the grader borrows the word "citation" from the comment block above the steps and reports :1860, which is a comment line, not the step -->
+`.github/workflows/dev-ci.yml:1871` gained `- name: Comment citations`, and
+`- name: Comment citations self-test` at `.github/workflows/dev-ci.yml:1873` is its liveness proof.
 Both were inserted between the citation-drift block and the ORDERING RULE comment, so the
 job ascending-cost rule still holds and the two whole-repo scans stay last where it puts
 them.
