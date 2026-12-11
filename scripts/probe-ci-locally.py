@@ -16,7 +16,10 @@ read. Every expression is substituted from the non-PR push arm (EVENT_NAME=push)
 routing step takes the same all-buckets-true path a push to main takes, and GITHUB_OUTPUT
 points at a temporary file because a step appends to it. An expression this probe does
 not know how to answer is not guessed: the step is marked SKIPPED-CONTEXT, because an
-invented value would answer a question nobody asked.
+invented value would answer a question nobody asked. Two runner-only env values are
+the exception and are named with their reason: SCCACHE_GHA_ENABLED is forced off,
+because the Actions cache service does not exist outside the runner, and
+GITHUB_STEP_SUMMARY points at a temporary file, because a step appends to it.
 
 WHAT IT DOES NOT DO
 It does not emulate the runner image. A step that needs apt, docker, the network, a
@@ -90,6 +93,20 @@ CONTEXT = {
     "RUNNER_OS": "macOS",
 }
 
+# The workflow env turns on the GitHub Actions cache backend for sccache. Outside the
+# runner that service does not exist and every rustc call dies with the
+# __mh_execute_header signature, so the census reddens seven cargo steps for a reason
+# that lives in the probe, not the tree. The local sccache works with it off, and the
+# flag changes no verdict about the code, so it is forced off here.
+WORKFLOW_OVERRIDES = {"SCCACHE_GHA_ENABLED": "false"}
+
+# The workflow env turns on the GitHub Actions cache backend for sccache. Outside the
+# runner that service does not exist and every rustc call dies with the
+# __mh_execute_header signature, so the census reddens seven cargo steps for a reason
+# that lives in the probe, not the tree. The local sccache works with it off, and the
+# flag changes no verdict about the code, so it is forced off here.
+WORKFLOW_OVERRIDES = {"SCCACHE_GHA_ENABLED": "false"}
+
 # The expressions the probe knows how to answer. Anything else is not a value.
 EXPRESSIONS = {
     "github.event_name": "push",
@@ -103,9 +120,9 @@ _WORKFLOW_ENV: dict = {}
 def context_env(step_env: dict) -> tuple:
     """Return (child env, unknown expressions) for one step.
 
-    The child env is the probe environment plus the workflow env block, the known
-    github context, this step env block, and a fresh GITHUB_OUTPUT file, which is
-    the one value GitHub guarantees and a step appends to.
+    The child env is the probe environment plus the workflow env block (with the
+    runner-only sccache backend forced off), the known github context, this step env
+    block, and the two file paths GitHub guarantees so a step can append under set -u.
     """
     unknown = []
     overrides = {}
@@ -121,12 +138,15 @@ def context_env(step_env: dict) -> tuple:
             overrides[key] = text
     env = dict(os.environ)
     env.update(_WORKFLOW_ENV)
+    env.update(WORKFLOW_OVERRIDES)
     env.update(CONTEXT)
     env.update(overrides)
     env["CI"] = "true"
-    output = tempfile.NamedTemporaryFile(prefix="ci-probe-output-", delete=False)
-    output.close()
-    env["GITHUB_OUTPUT"] = output.name
+    # GitHub guarantees these two file paths, and steps append to them under set -u.
+    for key in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
+        handle = tempfile.NamedTemporaryFile(prefix="ci-probe-output-", delete=False)
+        handle.close()
+        env[key] = handle.name
     return env, unknown
 
 
@@ -208,6 +228,22 @@ def execute(row: dict, timeout: int) -> dict:
         return {"rc": proc.returncode, "tail": tail}
     except subprocess.TimeoutExpired:
         return {"rc": "timeout", "tail": ["step exceeded %ds" % timeout]}
+    finally:
+        # The per-step output file and the interpreter shim are wrappers this process
+        # owns, not repo state: leaving them behind accrues two hundred temp files
+        # per census.
+        for leftover in (env.get("GITHUB_OUTPUT"), env.get("GITHUB_STEP_SUMMARY")):
+            try:
+                if leftover:
+                    os.unlink(leftover)
+            except OSError:
+                pass
+        if shim:
+            try:
+                os.unlink(os.path.join(shim, "python3"))
+                os.rmdir(shim)
+            except OSError:
+                pass
 
 
 def report(rows: list) -> int:
