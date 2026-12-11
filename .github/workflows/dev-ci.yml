@@ -1835,6 +1835,44 @@ jobs:
       - name: Citation drift self-test
         run: node scripts/check-citation-drift.mjs --self-test
 
+      # ── Comment citations: the class the two citation gates could not see ──
+      #
+      # WHY IT EXISTS. TOOLING-BLANKTARGETGATE-01 (80713e962) shipped
+      # scripts/check-comment-citations.mjs, because the two existing citation
+      # gates are blind in opposite directions: check-citation-drift.mjs grades
+      # only past-EOF and range-overrun, and featureCommentPaths.test.ts grades
+      # blank and punct but roots its walk in eight ui/src/ prefixes. A comment
+      # coordinate under crates/, apps/, platform/, modules/, foundation/,
+      # scripts/, website/ or ui/e2e that drifted onto a blank or
+      # punctuation-only line was therefore graded by nothing. The whole-repo
+      # census measured 18 of them (15 blank, 2 past-EOF, 1 range-overrun), and
+      # 53def216a re-anchored all of them.
+      #
+      # WHAT IT PROVES. Leading comment lines only - block-comment depth
+      # threaded in one pass, a Rust attribute is not a comment opener - graded
+      # over HEAD (git ls-tree plus one cat-file --batch round trip) for the
+      # WHOLE cited range, not just its first line. The eight prefixes the UI
+      # gate roots its walk in are EXCLUDED here, so two gates never grade one
+      # line. Exemptions are the round-37 census vocabulary rather than a new
+      # one: a HIST verb on the cite line or the one above, an AS OF <sha> stamp
+      # within two lines or anywhere in the comment block above, and the pragma
+      # comment-citation: allow. As with its sibling, the class it does NOT
+      # grade is deliberate: a citation to a line that exists but holds the
+      # wrong thing needs the meaning the comment MEANS and carries a real
+      # false-positive rate (regional_tests.rs:176 points at the literal empty
+      # string of the org-layer COALESCE array and is correct).
+      #
+      # Cost measured 2026-12-11: 0.90s for the gate, 0.56s for the self-test
+      # (1352 citations in 2208 files at HEAD, 0 findings, 129 historical, 149
+      # unresolvable). It reads HEAD with no service and no source tree walk, so
+      # it sits above the ordering rule that puts the two whole-repo scans last.
+      #
+      # Gate: scripts/gates.json -> "comment-citations".
+      - name: Comment citations
+        run: node scripts/check-comment-citations.mjs
+      - name: Comment citations self-test
+        run: node scripts/check-comment-citations.mjs --self-test
+
       # ORDERING RULE FOR THIS JOB, and the reason these two sit last rather than
       # where they used to. Every step above measured 0-2s; these two are whole-
       # repo scans at 10s and 11s, so they are the most expensive thing left here
