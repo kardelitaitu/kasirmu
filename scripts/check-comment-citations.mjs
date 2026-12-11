@@ -451,7 +451,7 @@ function main() {
 
 /**
  * The one sanctioned footer shape. Compare the CALLER path against THIS module by
- * realpath on both sides -- never a raw `process.argv[1] === import.meta.url`, which
+ * realpath on both sides -- never a raw compare of the two spellings as text, which
  * is the seventh copy of the idiom `scripts/lib/entry-point.mjs` exists to end and
  * the reason `scripts/check-entry-point-guard.mjs` exists after it.
  */

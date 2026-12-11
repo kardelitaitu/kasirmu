@@ -372,7 +372,10 @@ const CASES = [
     'const own = fileURLToPath(import.meta.url);',
     'if (seeded === own) main(); // entry-point-guard: allow round-15 fixture compares both sides on purpose',
   ].join('\n'), 0],
-];
+  ['a regex class holding a backtick is a regex, not a template', [
+    'const BLANK = /`^[\\s)\\]\\};,`]*$/;',
+    'if (process.argv[1] === import.meta.url) main();',
+  ].join('\n'), 1],];
 
 export function selfTest() {
   const rows = [];
