@@ -14,7 +14,7 @@
 
 **Also measured, and deliberately left in place:** `set_next_error` (`crates/kasirmu-hal/src/drivers/mock.rs:740-746`) documents a sticky error but the body stores a one-shot `Option<HalError>` that `print_receipt`'s `self.next_error.take()` consumes, so a "retry after failure" test silently runs the success branch on its second call. It is not a "this is fine" non-defect; it is a real doc/code divergence with no injury, because no test relies on stickiness and "stickiness" is a plausible REQUIREMENT change rather than a defect fix — making the error stick would invalidate tests that call `set_next_error` once and expect the following call to succeed.
 
-## 2026-12-11 — Round 42: a version string that guarded a magic header, which then spelled that guard "sensitive data" (area 3, bridge command surface)
+## 2026-12-11 — The topological sort counted an edge twice and reported a module as circular that never was
 
 **Problem:** `Kernel::resolve_dependencies` (`platform/kernel/src/kernel/lifecycle.rs`) builds the module graph and seeds Kahn's algorithm with `in_degree[m] = deps.len()`, then decrements a dependent's in-degree in the inner loop. Those two halves disagree about what a repeated declaration means: the seed counts every declaration, the decrement fires at most once per dependency id because `deps.contains(&id)` is a single boolean per candidate. A module that names the same dependency twice therefore ended the sort permanently one degree short, was never enqueued, and `sorted.len() < module_ids.len()` fired the cycle branch — so a perfectly valid module graph was answered with `KernelError::CircularDependency` naming a module that is in no cycle at all.
 
