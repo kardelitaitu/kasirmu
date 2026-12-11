@@ -1108,8 +1108,11 @@ if [ -n "${CHECK_FROM:-}" ] && [ "${CHECK_FROM}" -gt "$((step_counter + 1))" ]; 
 elif ( cd "$repo_root_dir/ui" && npm run test:coverage >/dev/null 2>&1 ); then
     # ../scripts/, not scripts/: this block runs with cwd=ui/ (the raw cd above),
     # and the grader lives at the repo root. Measured 2026-12-08: both floors steps
-    # died here with "can't open file '.../ui/scripts/verify-ui-coverage-floors.py'"
-    # -- the 2026-11-08 repair fixed this block's GUARD but not its two step paths,
+    # died here with "can't open file '.../ui/scripts/verify-ui-coverage-floors.py'"  # comment-script-names: allow - a quoted error from the past, not a name in this tree
+    # The step paths below spell it ../scripts/ (cwd is ui/), and the comment-script-names
+    # gate reads that quote as a tree name, so the quote carries its own exemption rather
+    # than the gate carrying a per-repo exception list. # -- the 2026-11-08 repair fixed
+    # this block's GUARD but not its two step paths,
     # so a resume landing on this branch failed every run. The tz step below already
     # spells it ../scripts/; these now match it. The grader anchors on its own
     # __file__, so the invocation directory is irrelevant to its logic.
@@ -1223,7 +1226,8 @@ step "website assets" "$PYTHON scripts/verify-website-assets.py" "$PYTHON" scrip
 # the checker now, so the pipeline must invoke it like every other self-test.
 step "website assets self-test" "$PYTHON scripts/verify-website-assets.py --self-test" "$PYTHON" scripts/verify-website-assets.py --self-test
 # The link checker's SELF-TEST, which nothing ran. CI invokes `npm run check:links` =
-# `node scripts/check-links.mjs` WITHOUT --self-test, so the gate ran and its 19 liveness
+# `node website/scripts/check-links.mjs` (run from website/, spelled from the repo
+# root here) WITHOUT --self-test, so the gate ran and its 19 liveness
 # cases never did -- a checker that cannot be shown to fail is worthless, which is the
 # exact sentence in its own header. Found 2026-10-23 by widening verify-selftests-wired.py
 # to the website checker directory. Needs no build: the cases are source-shape assertions.
@@ -1353,6 +1357,54 @@ step "citation drift self-test" "node scripts/check-citation-drift.mjs --self-te
 # Gate: scripts/gates.json -> "comment-citations".
 step "comment citations" "node scripts/check-comment-citations.mjs" node scripts/check-comment-citations.mjs
 step "comment citations self-test" "node scripts/check-comment-citations.mjs --self-test" node scripts/check-comment-citations.mjs --self-test
+# TOOLING-COMMENTSCRIPTNAME-01: a comment that names a script path is read as a FACT by
+# every checker that walks raw text with a path-shaped regex, and three rounds in one
+# session paid that bill -- each found by a DIFFERENT gate. Round 43:
+# verify-release-workflow.py extracts referenced paths from the RAW workflow text, so a pin
+# comment naming a gate script produced 'referenced path missing: <that name>'
+# and reddened a CI-required gate. Round 44: verify-runner-claims.py CLAIM_RES treats
+# any script-looking name within 40 chars of the phrase 'in CI' as a CI-enforcement claim,
+# so the SAME comment example read as a claim that the named gate runs in CI -- red since the
+# commit that added it, and invisible because round 43 ran the sibling
+# verify-runner-commands.py and not that one. Both were one defect: a name a human typed
+# into a comment, unmetered. This gate grades the fact underneath both -- a comment-named
+# scripts/*.py|mjs|sh that exists NOWHERE in the tree.
+#
+# POPULATION IS THE RUNNER FAMILY ONLY, and that is a measured decision, not a guess:
+# .github/workflows/*.yml (live workflows), .githooks/* (every hook is a runner git
+# invokes) and scripts/*.sh (the matrix and its helpers). A whole-repo probe over 3,958
+# text files measured 11 rows, and the runner-family slice is the one whose rows are all
+# defects: a checker's own body comments are full of synthetic fixture paths (the same
+# probe measured 7 rows under scripts/, of which two are a temp-dir fixture named
+# bad.sh inside one checker's self-test narrative). The number is recorded so
+# a later round can widen the population with it in hand rather than on a hunch.
+#
+# RUN POSITIONS ARE NOT THIS GATE'S POPULATION: verify-runner-commands.py grades those and
+# resolves them correctly, so the two gates never grade one shape. A '$VAR' expansion is
+# skipped (it names a copy of the tree in a temp directory, not a path in this one), and so
+# is an absolute path. The HIST vocabulary is inherited from verify-runner-claims.py --
+# every entry describes a past state by construction -- and the pragma is
+# 'comment-script-names: allow'. Reads the disk, not HEAD: the question is whether a reader
+# can resolve the name, and a lane mid-edit does not delete files.
+#
+# FIRST BARE RUN: 62 files, 2 findings, both real, both repaired in this change. check.sh
+# named the link checker by a bare scripts/ spelling in a comment while the checker lives at
+# website/scripts/check-links.mjs and the step two lines below spells it that way, so the
+# comment now matches the command. check.sh also quotes a measured past failure naming
+# a path under ui/ that exists nowhere -- because the
+# grader lives at the repo root and the steps spell it ../scripts/; that quote carries the
+# pragma, because it is evidence about a failure that has since been fixed, not a name to
+# resolve. A third of the same shape sat OUTSIDE this gate's walk and was repaired anyway:
+# the skill-drift-guard run-tests.sh usage lines named
+# run-tests.sh by a bare scripts/ spelling for a file three directories down. Cost under 0.1s,
+# no service, no network; self-test is 11 directions, including the two that make a false
+# positive fail (a dotfile path must resolve, and a $TMP transcript must not be a finding).
+# Status is ADVISORY for the C25 reason data-testid-compliance is: no workflow runs it yet,
+# so a required label would claim an enforcement nothing performs. Wiring it into
+# dev-ci.yml#static-gates is a separate decision, not this step's to make.
+# Gate: scripts/gates.json -> "comment-script-names".
+step "comment script names" "node scripts/check-comment-script-names.mjs" node scripts/check-comment-script-names.mjs
+step "comment script names self-test" "node scripts/check-comment-script-names.mjs --self-test" node scripts/check-comment-script-names.mjs --self-test
 # TOOLING-CIPYTHONPIN-01: the interpreter itself was the one unenforced floor. AGENTS.md
 # section 5 pins the gate scripts at >= 3.12 and three local runners already resolve it
 # - scripts/python-env.sh for the check.sh matrix, .githooks/pre-commit for the hook,

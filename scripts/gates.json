@@ -2463,6 +2463,18 @@
         "workflow": "dev-ci.yml",
         "job": "static-gates"
       }
+    },
+    {
+      "id": "comment-script-names",
+      "label": "Comment script names",
+      "status": "advisory",
+      "runners": {
+        "check.sh": [
+          "comment script names",
+          "comment script names self-test"
+        ]
+      },
+      "_note": "A comment that names a script path is read as a FACT by every checker that walks raw text with a path-shaped regex, and three rounds in one session paid that bill - each found by a DIFFERENT gate. Round 43: verify-release-workflow.py extracts referenced paths from the RAW workflow text, so a pin comment reading a gate script spelled out produced \"referenced path missing: <that name>\" and reddened a CI-required gate. Round 44: verify-runner-claims.py CLAIM_RES treats ANY script-looking name within 40 chars of the phrase \"in CI\" as a CI-enforcement claim, so the SAME comment example read as a claim that the named gate runs in CI - red since the commit that added it, and invisible because round 43 ran the sibling verify-runner-commands.py and not that one. Both were one defect: a name a human typed into a comment, unmetered. This gate grades the fact underneath both - a comment-named scripts/*.py|mjs|sh that exists NOWHERE in the tree. Population is THE RUNNER FAMILY ONLY, and that is a measured decision rather than a guess: .github/workflows/*.yml (live workflows), .githooks/* (every hook is a runner git invokes) and scripts/*.sh (the matrix and its helpers), 62 files. A whole-repo probe over 3,958 text files measured 11 rows and the runner-family slice is the one whose rows are all defects - a checker own body comments are full of synthetic fixture paths (7 of the 11 were under scripts/, of which two are a temp-dir fixture named bad.sh inside one self-test narrative), so the number is recorded in the file header and check.sh so a later round can widen the population with it in hand. Run positions are NOT this population: verify-runner-commands.py grades those and resolves them correctly, so the two gates never grade one shape. A dollar-sign token is skipped (it names a copy of the tree in a temp directory, not a path in this one), and so is an absolute path; the HIST vocabulary is inherited from verify-runner-claims.py (every entry describes a past state by construction) and the pragma is \"comment-script-names: allow\". Reads the disk, not HEAD: the question is whether a reader can resolve the name, and a lane mid-edit does not delete files, unlike the citation gates whose line numbers slide under a dirty tree. FIRST BARE RUN: 62 files, 2 findings, both real, both repaired in this change - a comment naming the link checker by a bare scripts/ spelling while the checker lives under website/scripts/ and the step two lines below spells it that way, and a comment quoting a measured past failure that named a path under ui/ which exists nowhere (that one carries the pragma, because it is evidence about a failure that has since been fixed, not a name to resolve). A third of the same shape sat OUTSIDE the walk and was repaired anyway. The 11-direction self-test includes the two directions that make a false positive fail: a dotfile path must resolve (the leading-dot token shape was added because a real one graded as absent) and a dollar-variable transcript must not be a finding. ADVISORY per the C25 ruling data-testid-compliance follows: no workflow runs it yet, so a required label would claim an enforcement nothing performs."
     }
   ],
   "classified_check_sh_steps": {
