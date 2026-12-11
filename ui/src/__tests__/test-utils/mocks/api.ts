@@ -109,7 +109,7 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
     exportSalesByHourScoped: vi.fn((_token: string) => Promise.resolve([])),
     exportEodReportScoped: vi.fn((_token: string) => Promise.resolve(null)),
     // e-Faktur (PER-11/PJ/2025). Both are REAL calls from the history screen --
-    // SalesHistoryScreen.tsx:567 stamps an NSFP and :591 creates a pengganti --
+    // SalesHistoryScreen.tsx:771 stamps an NSFP and :826 creates a pengganti --
     // and both were missing here, so any suite routing through this factory
     // reached the factory's proxy-less undefined and threw at call time. The
     // shape mirrors FakturPajakDto (api/sales.ts:458) exactly, because the

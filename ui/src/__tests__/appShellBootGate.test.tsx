@@ -453,8 +453,8 @@ describe('AppShell boot gate — unknown is not a licence', () => {
 // A rejected create_session raises one toast and then goes quiet: the toast
 // expires, sessionToken stays null, and every token-taking command downstream
 // fails or no-ops with nothing on screen to say why. `sessionError` is the
-// context field that outlives the toast (WorkspaceContext.tsx:86) and
-// `retrySessionToken` the action that re-plays the attempt (:92). These cases
+// context field that outlives the toast (WorkspaceContext.tsx:87) and
+// `retrySessionToken` the action that re-plays the attempt (:93). These cases
 // pin that AppShell renders them — inside the ONE `bootBadges` element, so all
 // twelve of its post-login render sites, the !activeWorkspace picker branch
 // included, inherit the banner from a single insertion.

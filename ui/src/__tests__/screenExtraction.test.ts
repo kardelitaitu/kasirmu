@@ -1023,7 +1023,7 @@ const SCREENS: ScreenEntry[] = [
     // All three are composed at runtime by files THIS entry already walks -- SettingsPage
     // registers settings/components/SettingsTopbar.tsx and settings/sections/SyncSection.tsx
     // as additionalTsx -- yet they still never enter the used set, because each arrives as
-    // the conditional tail of a template literal (SettingsTopbar.tsx:187 settings-save-dot
+    // the conditional tail of a template literal (SettingsTopbar.tsx:203 settings-save-dot
     // + --hidden, :193 settings-btn-revert + --hidden, SyncSection.tsx:333 settings-sync-dot
     // + --ok / --err by syncResult) and the extractor strips interpolations. So the claim
     // is composition inside this feature, not ownership by a foreign sheet: one prefix per
@@ -1699,7 +1699,7 @@ const SCREENS: ScreenEntry[] = [
     // the media block) and :84, -number at :65 and :160, -date at :69 and :164 -- none
     // of them was ever rescued by 'sc-hist-item--', which is why replacing it with one
     // name costs nothing and struck 2026-09-15 · DSH · removes an open grant.
-    // This screen paints the same family at StockCountHistory.tsx:161 and declared none of
+    // This screen paints the same family at StockCountHistory.tsx:175 and declared none of
     // it -- a silent borrower whose badges were styled only through the flow's static import of
     // the list screen. The cite makes that dependency named; 'sc-badge' is its static leaner.
     parentCss: ['inventory/StockCountBadge.css'],

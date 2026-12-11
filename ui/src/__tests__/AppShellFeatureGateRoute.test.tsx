@@ -6,7 +6,7 @@
 //   entered directly ('#/some-route'). The nav/list path filters by feature
 //   (getNavItems at menu-registry/index.ts:94, getEnabledPages at
 //   page-registry/index.ts:147), but the render-decision path does not:
-//   AppShell.tsx:640 computes
+//   AppShell.tsx:663 computes
 //       pageDenied = pageRegistration && !isPageAccessible(pageRegistration, userRole, userPermissions)
 //   and isPageAccessible (page-registry/index.ts:119-131) forwards ONLY
 //   requiredRole + requiredPermission to passesGate. PageRegistration.feature

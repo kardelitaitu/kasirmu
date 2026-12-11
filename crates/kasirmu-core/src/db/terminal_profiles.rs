@@ -72,7 +72,7 @@ impl Store<'_> {
         // a bare `string`, so an unknown value surfaced as a raw
         // `CHECK constraint failed` naming no field.
         // The front-end branches on `profileType === 'kds_kiosk'`
-        // (`useTerminalProfile.ts:79`), so the vocabulary is a real contract, and
+        // (`useTerminalProfile.ts:26`), so the vocabulary is a real contract, and
         // one lookup names the reject instead of leaking a storage fault.
         const PROFILE_TYPES: [&str; 4] = [
             "counter_pos",
