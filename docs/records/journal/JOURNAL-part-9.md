@@ -3225,3 +3225,51 @@ the literal empty string of the org-layer COALESCE array and is correct. The fin
 register entry is parked behind another lane uncommitted 141 lines in
 `docs/records/findings/audit-open-findings.md`, so this record and the plan row carry
 the finding until that lane lands.
+
+## 2026-12-11 - The comment-citation gate graduated from a local runner to a merge gate
+
+Problem
+Round 38 shipped `scripts/check-comment-citations.mjs` ADVISORY, per the C25 ruling
+`data-testid-compliance` follows: no workflow ran it, so a required label would have
+claimed an enforcement nothing performs. The class it grades was invisible to both
+existing citation gates, so the honesty was right and the enforcement was absent.
+
+Solution
+The CI steps first, the status second — the arc `entry-point-guard` took in round
+18 and `citation-drift` in round 35. `.github/workflows/dev-ci.yml:1871` gained
+`- name: Comment citations`.
+Its liveness proof sits on the next line, `.github/workflows/dev-ci.yml:1873` holding
+`- name: Comment citations self-test`.
+Both were inserted between the citation-drift block and the ORDERING RULE comment, so the
+job ascending-cost rule still holds and the two whole-repo scans stay last where it puts
+them.
+
+Cost measured 2026-12-11: 0.90s for the gate and 0.56s for the self-test, against
+`comment-citations: 1352 citation(s) in 2208 file(s); 0 cannot reach what they name
+(129 historical, 149 unresolvable)` — both under the 2s mark the rule is built on.
+
+`scripts/gates.json:2438` promoted the row `"status"` from `"advisory"` to `"required"`,
+and gained a `ci` block naming `static-gates`.
+The row `_note` was rewritten from the intention to the record: it promised the promotion,
+and it now dates it.
+
+The proof is the drift checker, not the eye. `scripts/verify-ci-docs-drift.py` exits 0
+with 0 drift items, and that is the direct proof the promotion is satisfiable because
+`required` demands the job NOT carry `continue-on-error` and `static-gates` does not.
+Also exit 0: `verify-workflow-syntax.py` (5 workflows parse),
+`verify-gate-completeness.py` (244 `check.sh` steps against 248 declared runner labels),
+`check-gate-runners.py` (157 gates against 199 CI steps in 18 jobs), and
+`verify-selftests-wired.py` unchanged at 111 of 113.
+
+Test counts
+The gate at HEAD: 1352 citations in 2208 files, 0 findings, exit 0. Self-test: 11 PASS
+rows (its banner counts 10 cases — graded classes, exemption vocabulary, the HEAD round
+trip).
+
+Remaining risks
+The findings-register entry for TOOLING-BLANKTARGETGATE-01 is still parked:
+`docs/records/findings/audit-open-findings.md` carries another lane 141 uncommitted lines,
+so this record and the plan row carry the finding until that lane lands.
+The gate still grades coordinate reach, not coordinate meaning — the same deliberate
+limit its sibling documents in its own header.
+

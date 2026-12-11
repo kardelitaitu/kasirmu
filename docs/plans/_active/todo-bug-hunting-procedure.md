@@ -1832,6 +1832,38 @@ root-only sites stays a recorded measurement because its class
   files, `py_compile` over the two scripts).
 
 
+
+### Round 41 (executed 2026-12-11) — tooling: the comment-citation gate graduated from a
+local runner to a CI-required merge gate
+
+Round 38 shipped `scripts/check-comment-citations.mjs` ADVISORY per the C25 ruling
+`data-testid-compliance` follows, because no workflow ran it: a required label would have
+claimed an enforcement nothing performs. This round closed that gap, and the order is the
+arc `entry-point-guard` took in round 18 and `citation-drift` in round 35 — the CI steps
+first, the status second.
+
+What landed: `.github/workflows/dev-ci.yml:1871` gained `- name: Comment citations` with
+`- name: Comment citations self-test` two lines below it, inserted between the
+citation-drift block and the ORDERING RULE comment, and `scripts/gates.json:2438` promoted
+the row `"status"` from `"advisory"` to `"required"` with a `ci` block naming
+`static-gates`.
+
+Cost measured: 0.90s for the gate and 0.56s for the self-test, both under the 2s mark the
+ordering rule is built on, so the two whole-repo scans stay last where it puts them.
+
+Verified at the committed state (all exit 0): the gate itself (1352 citations in 2208
+files, 0 findings), its self-test (11 PASS rows), `verify-ci-docs-drift.py` with 0 drift
+items — the direct proof the promotion is satisfiable, since `required` demands the job
+NOT carry `continue-on-error` — plus `verify-workflow-syntax.py`,
+`verify-gate-completeness.py`, `check-gate-runners.py` and `verify-selftests-wired.py`
+(111 of 113, unchanged).
+
+Open after this round: the findings-register entry for TOOLING-BLANKTARGETGATE-01 is
+parked behind another lane 141 uncommitted lines in
+`docs/records/findings/audit-open-findings.md`, and the gate still grades coordinate
+reach rather than coordinate meaning.
+
+
 ## 11. Acceptance — what earns `done-`
 
 
