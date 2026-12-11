@@ -44,6 +44,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { invokedAsMain } from './lib/entry-point.mjs';
 
 /** One newline, spelled once so no string literal has to carry a raw escape. */
 const NL = String.fromCharCode(10);
@@ -381,15 +382,12 @@ function main(argv) {
   return 0;
 }
 
-const invokedAsMain = (() => {
-  try {
-    const a = process.argv[1];
-    if (!a) return false;
-    const u = new URL(import.meta.url);
-    const r = path.resolve(a);
-    return u.href === new URL('file://' + r).href;
-  } catch (e) {
-    return false;
-  }
-})();
-if (invokedAsMain) process.exit(main(process.argv));
+// The compare itself lives in ./lib/entry-point.mjs (TOOLING-SYMLINKGUARD-01, 9d953008d):
+// this file first carried a homebrew compare of its own -- a seventh copy of the idiom
+// the shared module exists to end. It answered false for a SYMLINKED invocation, because
+// node resolves import.meta.url to the real path while process.argv[1] keeps the name the
+// caller typed, so the checker exited 0 having run NOTHING. That is not theoretical here:
+// scripts/sabotage-selftests.py stages its mutants through exactly such a symlink, which
+// is how the copy was caught -- every gutted candidate scored a vacuous SURVIVED because
+// the self-test never executed. The shared spelling realpaths both sides.
+if (invokedAsMain(process.argv[1], import.meta.url)) process.exit(main(process.argv));

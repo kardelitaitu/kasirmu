@@ -1306,6 +1306,32 @@ step "updater signature self-test" "node scripts/verify-updater-signature.mjs --
 step "entry-point guard" "node scripts/check-entry-point-guard.mjs" node scripts/check-entry-point-guard.mjs
 step "entry-point guard self-test" "node scripts/check-entry-point-guard.mjs --self-test" node scripts/check-entry-point-guard.mjs --self-test
 
+# A source comment that names a line in another file is a claim about that file, and
+# nothing graded it outside the UI: featureCommentPaths.test.ts roots its walk in
+# ui/src/features|api|hooks|components|utils|app, so every crates/, apps/, platform/,
+# modules/, foundation/, scripts/ and website/ comment carried an ungraded coordinate.
+# ~70 of them were repaired by hand across rounds 23-31; the drift was never a
+# one-off, and the only reason it stopped being written is that nobody was looking.
+# This gate reads HEAD (git ls-tree + cat-file --batch, never the working tree - a
+# dirty file is not graded yet, and a working-tree gate echoes another lane's tree
+# forever) and grades the one class a line number can carry: a citation whose start
+# line is past the end of its target, or a range that overruns it. The scope is
+# COMPLEMENTARY - every prefix that gate roots its walk in is excluded here, so two
+# gates never grade the same line. Historical records keep their exemptions by verb,
+# by AS OF <sha> stamp and by pragma; a citation whose target does not resolve is
+# prose, not a finding. It found two real ones on its first bare run, both in this
+# same file: scripts/check.sh:405 pointed at a pre-split audit stub, and
+# verify-debt-markers.py:165 pointed at the journal INDEX rather than the part-1
+# entry that quotes the marker. The bare step is the gate; the self-test step is its
+# liveness proof - 9 cases against a throwaway git repo, including the round-trip
+# that proves an UNCOMMITTED target edit is invisible (the whole reason it reads HEAD).
+# Status is ADVISORY for the C25 reason data-testid-compliance is: no workflow runs
+# it yet, so a required label would claim an enforcement nothing performs. Wiring it
+# into dev-ci.yml is a separate decision, not this step's to make.
+# Gate: scripts/gates.json -> "citation-drift".
+step "citation drift" "node scripts/check-citation-drift.mjs" node scripts/check-citation-drift.mjs
+step "citation drift self-test" "node scripts/check-citation-drift.mjs --self-test" node scripts/check-citation-drift.mjs --self-test
+
 # verify-quota-coverage.sh declares a --self-test that no runner invoked. Found by
 # extending verify-selftests-wired.py to .sh -- the same extension-shaped hole .mjs was
 # two rounds earlier. NOTE WHAT THIS IS NOT: verify-quota-coverage.sh itself is one of
