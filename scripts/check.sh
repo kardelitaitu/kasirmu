@@ -1332,6 +1332,28 @@ step "entry-point guard self-test" "node scripts/check-entry-point-guard.mjs --s
 step "citation drift" "node scripts/check-citation-drift.mjs" node scripts/check-citation-drift.mjs
 step "citation drift self-test" "node scripts/check-citation-drift.mjs --self-test" node scripts/check-citation-drift.mjs --self-test
 
+# TOOLING-COMMENTCITATIONS: the blank-target class the two citation gates could not see
+# between them. check-citation-drift.mjs grades only past-EOF and range-overrun;
+# featureCommentPaths.test.ts grades blank and punct but walks only the eight UI feature
+# roots. So a `path:line` in a comment under crates/, apps/, platform/, modules/,
+# foundation/, scripts/, website/ or ui/e2e that drifted onto a blank or punctuation-only
+# line was graded by NOTHING. This gate grades that class for LEADING comment lines over
+# the whole repo, reads HEAD like its sibling (git ls-tree plus one cat-file --batch round
+# trip, so a dirty file is not graded yet), and excludes the same eight UI prefixes so two
+# gates never grade one line. Exemptions are the round-37 vocabulary: a HIST verb on the
+# cite line or the line above, an AS OF <sha> stamp within two lines or anywhere in the
+# comment block above the citation, and the pragma 'comment-citation: allow' -
+# a claim about the past is not drift. First bare run over HEAD read 1342 citations and 14
+# findings, every one of them the hand-repaired drift that 53def216a landed minutes
+# earlier; the gate went green on that commit, which is the proof it grades the same
+# population the census did. Cost: under a second, no service, no network.
+# Status is ADVISORY for the C25 reason data-testid-compliance is: no workflow runs it yet,
+# so a required label would claim an enforcement nothing performs. Wiring it into
+# dev-ci.yml#static-gates is a separate decision, not this step to make.
+# Gate: scripts/gates.json -> "comment-citations".
+step "comment citations" "node scripts/check-comment-citations.mjs" node scripts/check-comment-citations.mjs
+step "comment citations self-test" "node scripts/check-comment-citations.mjs --self-test" node scripts/check-comment-citations.mjs --self-test
+
 # verify-quota-coverage.sh declares a --self-test that no runner invoked. Found by
 # extending verify-selftests-wired.py to .sh -- the same extension-shaped hole .mjs was
 # two rounds earlier. NOTE WHAT THIS IS NOT: verify-quota-coverage.sh itself is one of
