@@ -2198,6 +2198,19 @@ Census at this round: probe-ci-locally: 199 step(s) - 181 green, 4 red, 14 skipp
 
 
 
+### Round 53 (executed 2026-12-12) — bug hunt: the settings write moved inside a rusqlite transaction, pinned by a source pin
+
+The register harvest took SET-WRITE-TX-01 (register :5212, filed 2026-12-10, round 16) out of the 14 rows still carrying an OPEN marker, as the smallest golden-rule violation: SettingsRepository::set (modules/settings/src/repository.rs:105) ran its UPSERT in AUTOCOMMIT with no transaction around it, against the AGENTS.md section 3 MUST. Nil blast radius measured (zero production callers), and dormant is not exempt.
+
+Three measurements set the shape: rusqlite 0.31 exposes Connection::is_autocommit to no safe path a SQL callback can reach (Context hands over values, not the connection) and the crate is #![deny(unsafe_code)], so no runtime assertion can tell the two modes apart once a single-statement UPSERT is atomic in both; SELECT changes() returns 1 for every one of (insert / same value new timestamp / identical value and timestamp / different value), so a rows == 0 fail-closed branch is unreachable by construction; and no gate exists for the rule (grep over scripts/, .githooks/, the skills' scripts, gates.json, check.sh: nothing) because AGENTS.md section 3 lists it agent-enforced like Money — 1,603 SQL call sites in 201 production files sit behind that, most legitimately inside a caller's transaction, so a whole-repo static gate is not a one-round unit.
+
+The repair is the modules/sales/src/repository.rs:328-344 idiom: unchecked_transaction on the same connection, a fresh NamespacedStore over Store::new(&tx) so the P3.2 ownership check still grades the statement, the rows-affected count read, rollback on zero, commit. The pin set_writes_inside_a_transaction (repository_tests.rs) is the gift_cards_dynamic_where_tests.rs idiom — read the production source and grade it — because the contract is a copy that must stay honest. Kill proof: the HEAD body in place, panic "set must open a transaction (SET-WRITE-TX-01)", 0 passed / 1 failed, the file restored byte-identical. Green: 23 unit tests (22 before) plus the doc test, cargo clippy -p modules-settings --all-targets -- -D warnings exit 0, rustfmt --check --edition 2024 clean (the hook's edition — 2021 invents an import-order diff that is not there).
+
+Self-inflicted defect, caught only by re-running the citation gates after the commit: the first commit cited rusqlite lib.rs:1012, both HEAD-reading gates resolved that bare suffix to modules/settings/src/lib.rs (111 lines) and reported past EOF. A citation pointing OUTSIDE the repo resolves by unique suffix to a same-named local file and its line numbers are graded against it — repaired by naming the crate and the method, not a foreign line number, in a new commit (never an amend); both gates then reported 0 findings over 1,358 citations.
+
+Verify (exit codes from unpiped runs): cargo test -p modules-settings → 23 passed / 0 failed (+1 doc test); cargo clippy -p modules-settings --all-targets -- -D warnings → exit 0; rustfmt --check --edition 2024 over both paths → exit 0; node scripts/check-citation-drift.mjs → 0 findings over 1,358 citations; node scripts/check-comment-citations.mjs → 0 findings; node scripts/check-comment-script-names.mjs → clean over 62 runner files; python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py → 0 unresolved; check-api-surface.py → CLEAN. Two commits: a0d7b3e84 (the repair) and 81b5f372a (the citation reword), each through wtree-guard own → verify → commit → release.
+
+
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
 classification is not an acceptance):
