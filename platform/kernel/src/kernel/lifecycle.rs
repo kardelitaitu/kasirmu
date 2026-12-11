@@ -517,22 +517,48 @@ impl Kernel {
     ///
     /// - [`KernelError::MissingDependency`] if a dependency is not registered.
     /// - [`KernelError::CircularDependency`] if a cycle is detected.
+    ///
+    /// A dependency declared more than once by the same module is treated as
+    /// a single edge: the graph is built from each module's DISTINCT
+    /// dependencies, so `in_degree` and the decrement loop cannot disagree
+    /// and a redundant declaration cannot be misreported as a cycle.
+    /// Manifests stay stricter — `ModuleManifest::validate` rejects a
+    /// duplicate dependency outright — but a module registered through
+    /// [`register`](Self::register) never passed a manifest, so its edges
+    /// are read as the set they mean.
     pub(crate) fn resolve_dependencies(&self) -> Result<Vec<&'static str>, KernelError> {
         let module_ids: HashSet<&str> = self.modules.keys().copied().collect();
         if module_ids.is_empty() {
             return Ok(Vec::new());
         }
 
-        // Build the dependency graph: module → [its direct dependencies].
+        // Build the dependency graph: module → [its DISTINCT direct
+        // dependencies].
+        //
+        // The dedup is what makes the two halves of Kahn's algorithm agree.
+        // `in_degree` is seeded from the length of this list, but the inner
+        // loop below decrements a dependent's in-degree at most ONCE per
+        // dependency id — `deps.contains(&id)` is a single boolean per
+        // candidate. Seeding from a raw `deps.len()` that still holds a
+        // duplicate therefore left the dependent's degree permanently
+        // one too high, so it was never enqueued and a perfectly valid
+        // module graph was reported as `CircularDependency`. A dependency
+        // relationship is a set: naming the edge twice does not create two
+        // obligations, so the edge is counted once here.
+        //
+        // Sorting is not required for correctness; it keeps the resolved
+        // order reproducible for a fixed module set.
         let mut graph: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
         for (&id, module) in &self.modules {
-            let deps = collect_dependencies(module.as_ref());
+            let mut deps = collect_dependencies(module.as_ref());
             // Validate that all declared deps are registered.
             for &dep in &deps {
                 if !module_ids.contains(dep) {
                     return Err(KernelError::MissingDependency { module: id, dep });
                 }
             }
+            deps.sort_unstable();
+            deps.dedup();
             graph.insert(id, deps);
         }
 
