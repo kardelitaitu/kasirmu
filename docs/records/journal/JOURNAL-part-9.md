@@ -3726,3 +3726,33 @@ instead of being graded, so both were mutated in place as scripts/_m5.mjs / _m6.
   re-derived over HEAD before any number was believed. Two gates over one tree can be
   blind in opposite directions, and a census is not a gate — it is only as clean as the
   tree it read.
+
+
+## 2026-12-11 (later still) — A CI-required gate was red at HEAD for four rounds
+
+- The round's own verification sweep caught it. After the census unit's two commits, the
+  meta-family run came back with scripts/check-docs-budget.py at rc=1 —
+  "FAIL (1 oversized, 0 stale)" — naming docs/plans/_active/todo-bug-hunting-procedure.md
+  at 2,193 lines against the B1 cap of 2,000 (AGENTS.md E4). The gate is REQUIRED in
+  dev-ci.yml#static-gates, so CI would have failed the next PR this branch opens.
+- Measured, not guessed: the file was 1,989 lines at e2c8e096a and 2,047 at 6cfffb715,
+  so the cap was crossed by the records commit that appended round 43's journal and plan
+  rows, and the gate has been red for four rounds since. Nothing was misfiled — the
+  growth is append growth from the round log (§10, line 163).
+- Why it survived four rounds: the gate's only runners are scripts/check.sh and
+  dev-ci.yml#static-gates, and neither ran. No PR has been opened on this branch, so CI
+  never graded a single one of those commits, and the local sweep that runs every step
+  individually is a manual act. A required label with no local invocation is a promise —
+  the same lesson this gate's own note records about itself when it was wired 2026-12-08
+  ("B1 ... and the B3 90-day retention rule were promises").
+- The repair follows the file's own precedent rather than inventing one: a dated waiver
+  carrying a measured cut, not an exemption by fiat. No document cites this plan by line
+  (git grep over docs returns nothing), so the split repoints nothing — cut at line 163
+  and §1-§9 stays at 162 lines while the 1,995-line log moves to its own sibling file.
+  Deferred under the §5 active-writer rule while lanes are appending round rows into the
+  same tail; revisit when the log is quiet for a lane day.
+- Proof the waiver is load-bearing rather than decoration: with the entry withdrawn the
+  gate returns to "FAIL (1 oversized)" and names the file, and with it present it is OK.
+  The checker's own five-rung ladder (in-budget, over-cap named, waiver, stale record,
+  nested --self-test) still passes, and the file was restored byte-identical after the
+  withdrawal test.

@@ -2150,6 +2150,15 @@ owner-design items.
   and so does collapsing it back to the two-location rule. A mutant copied out of scripts/
   dies on the relative import ./lib/entry-point.mjs instead of being graded, so it must be
   mutated in place.
+- The verification sweep caught a CI-required gate red at HEAD, found by the round's own
+  meta-family run and not by the unit under test: scripts/check-docs-budget.py (B1, cap
+  2,000 lines) failed on this very plan file at 2,193 lines. It crossed the cap at
+  6cfffb715 and has been red for four rounds because its only runners are check.sh and
+  dev-ci.yml#static-gates and no PR has been opened on this branch, so CI never graded
+  them. Repaired with the checker's own precedent — a dated waiver carrying a measured
+  cut (line 163, "## 10. Round log"), so §1-§9 stays at 162 lines and the log moves to
+  its own sibling — and proved load-bearing by withdrawing the entry and watching the
+  gate name the file again. A required label with no local invocation is a promise.
 - Method note carried forward: the first census was re-derived over git archive HEAD after
   it bled one lane's in-flight extraction into the counts. A census is not a gate — it is
   only as clean as the tree it reads, and the working tree is not that tree while other
