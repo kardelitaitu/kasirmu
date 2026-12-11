@@ -1353,6 +1353,29 @@ step "citation drift self-test" "node scripts/check-citation-drift.mjs --self-te
 # Gate: scripts/gates.json -> "comment-citations".
 step "comment citations" "node scripts/check-comment-citations.mjs" node scripts/check-comment-citations.mjs
 step "comment citations self-test" "node scripts/check-comment-citations.mjs --self-test" node scripts/check-comment-citations.mjs --self-test
+# TOOLING-CIPYTHONPIN-01: the interpreter itself was the one unenforced floor. AGENTS.md
+# section 5 pins the gate scripts at >= 3.12 and three local runners already resolve it
+# - scripts/python-env.sh for the check.sh matrix, .githooks/pre-commit for the hook,
+# scripts/python-interpreter.mjs for the Node tests - but .github/workflows/*.yml
+# carried NO setup-python step, so every `python3 scripts/x.py` in CI resolved to
+# whatever the runner image shipped and the suite could die at IMPORT (measured 2026-12-11:
+# scripts/verify-ci-docs-drift.py:204 `TypeError: unsupported operand type(s) for |:
+# 'types.GenericAlias' and 'NoneType'` under the host python3.9.6; green under 3.12).
+# This gate fails when a live workflow run: step invokes an interpreter without a version
+# pin, so the pin cannot be dropped again. A $PYTHON reference is NOT a pin for it:
+# nothing on the runner resolves it, which was the whole hole. Two-pass by design (collect
+# the pinned jobs first, then flag) so a pin appearing later in a job counts for its
+# earlier steps. Line-oriented, not a YAML parse, so the gate runs on a file mid-edit and
+# leaves the parse verdict to verify-workflow-syntax.py. Self-test = 8 directions
+# including the mixed job that has both spellings and must flag only the unpinned one,
+# and the unreadable root that must return exit 2 rather than report clean.
+# Status is ADVISORY for the C25 reason data-testid-compliance is: no workflow runs it
+# yet, so a required label would claim an enforcement nothing performs. Wiring it into
+# dev-ci.yml#static-gates is a separate decision, not this step to make.
+# Gate: scripts/gates.json -> "ci-python-pin".
+step "ci python pin" "node scripts/check-ci-python-pin.mjs" node scripts/check-ci-python-pin.mjs
+step "ci python pin self-test" "node scripts/check-ci-python-pin.mjs --self-test" node scripts/check-ci-python-pin.mjs --self-test
+
 
 # verify-quota-coverage.sh declares a --self-test that no runner invoked. Found by
 # extending verify-selftests-wired.py to .sh -- the same extension-shaped hole .mjs was
