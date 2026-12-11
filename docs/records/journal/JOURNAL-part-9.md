@@ -3273,3 +3273,51 @@ so this record and the plan row carry the finding until that lane lands.
 The gate still grades coordinate reach, not coordinate meaning — the same deliberate
 limit its sibling documents in its own header.
 
+
+## 2026-12-11 — Eleven CI lanes ran locally at HEAD, and every one of them was green
+
+**Problem.** The branch carries CI jobs whose commands no local gate runs: the
+`cargo-nextest` workspace lane, the `release-bridge-test` release-profile lane, the
+`ui-test` analytics-timezone and font-claims steps, the `release-readiness` quartet of
+updater self-tests, the `go-gate` format check, and `coverage-floors`. Round 36 measured one
+of them red; this round measured the rest.
+
+**Why it survived.** Each of those steps is reachable only through
+`.github/workflows/dev-ci.yml`, and the local fail-fast suite is silent past the first red
+step — so a green `scripts/check.sh` says nothing about a lane it does not contain.
+
+**What was measured** (exit codes from unpiped runs, at HEAD `88c78bc9c`):
+
+- `cargo nextest run --workspace --all-features` — exit 0, 11,853 run / 11,853 passed / 6 skipped, 224.3 s (the CI job minus its 3-way shard).
+- `python3 scripts/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml` — exit 0: 11,853 `testcase` elements, no `flakyFailure` and no `failure` (the CI step verbatim).
+- `cargo nextest run -p kasirmu-bridge --release` — exit 0, 1,603 passed / 1 skipped, 50.2 s — the same 1,603 the debug profile runs.
+- `python3 scripts/check-tz-invariance.py` — exit 0, an identical 430 passed under five host zones; `--self-test` exit 0 (13 cases + the 5-rung ladder).
+- `node scripts/check-font-claims.mjs` — exit 0, 16 of 16 covered rows agreed.
+- `node scripts/check-release-version.mjs --self-test`, `node scripts/verify-updater-signature.mjs --self-test` and `node scripts/generate-latest-json.mjs --self-test` — exit 0 each (the third proves minisign sign/verify and the pubkey round trip).
+- `RUSTC_WRAPPER=` (empty) `node scripts/check-updater-compat.mjs` — exit 0: generated updater signatures are accepted by the real Tauri client verifier.
+- `gofmt -l apps/license-server` — no files listed.
+- `OZ_TEST_PG_URL` against the dev container `cargo llvm-cov nextest --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-bridge` — exit 0, 9,285 run / 9,285 passed / 5 skipped, 99.3 s; `python3 scripts/verify-coverage-floors.py --json /tmp/k-r40-coverage-probe.json` — exit 0, foundation 98.4 (floor 97.0), kasirmu-core 83.5 (81.0), modules-inventory 87.2 (76.0), platform-sync 76.0 (66.0), workspace total 81.5% over 63,038 / 77,321 lines; its `--self-test` exit 0 (6 cases + 6 shell rungs).
+
+**Test counts.** 11,853 nextest + 1,603 release-profile + 2,150 timezone assertions (5 x 430) + 9,285
+instrumented + 101 self-test cases all green; the Rust workspace suite was already 11,812 at HEAD
+this session and the UI suite 13,145.
+
+**Remaining risks.** Two lanes stay red for reasons that are not the repo:
+`RUSTDOCFLAGS=-D warnings cargo doc` trips on another lane's mid-extraction
+`apps/desktop-tauri/src/lib.rs` (green at HEAD) and `go test -short ./...` needs the `go.mod`
+1.25.0 pin rather than the host's Go 1.27.4 — round 38's row already carries that correction.
+
+**Why the coverage floors were NOT raised.** `scripts/coverage-floors.json` `_policy` says
+raising a floor needs no justification beyond the measurement, and the numbers clear their floors by
+1.4 to 11.2 points. They are still left alone: the floors gate every merge, and this is one host's
+measurement (macOS, llvm-cov 0.9.4, a live PG) rather than the CI environment the `_measured` block
+records. A floor raised on these figures could go red in CI on the environment difference alone, and
+a floor that fires for an environment is the round-6 pattern of a gate nobody reads. Raising them
+belongs in a commit that also re-measures in CI, which is the shape `_moving_a_floor` already asks for.
+
+**Shared-resource note.** The coverage lane was started only after probing the shared container
+`oz-pg-test-15432` idle: no `oz_sync_test_%@BT@@ database and no concurrent cargo or nextest
+process, because the documented flake is two concurrent PG runs dropping each other's databases.
+
+**Solution.** No code change. A clean pass earns nothing on its own, and inventing a defect to
+justify a round is the failure mode the procedure's §9 forbids.

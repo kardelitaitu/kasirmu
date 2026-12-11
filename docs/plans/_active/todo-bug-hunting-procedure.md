@@ -1864,6 +1864,35 @@ parked behind another lane 141 uncommitted lines in
 reach rather than coordinate meaning.
 
 
+
+### Round 42 (executed 2026-12-11) — gate health: the CI lanes nobody runs locally, measured green at HEAD
+
+The round-36 TOOLING-GATERED-01 method applied to the rest of `.github/workflows/dev-ci.yml`: run
+every merge-gating lane that no local gate contains, and record the count of green lanes rather
+than a verdict. Every command below exits 0 at HEAD `88c78bc9c`, unpiped:
+
+| CI job | Local command | Result |
+|---|---|---|
+| cargo-nextest | `cargo nextest run --workspace --all-features` | exit 0 — 11,853 run / 11,853 passed / 6 skipped, 224.3 s |
+| cargo-nextest | `python3 scripts/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml` | exit 0 — 11,853 testcase elements, no flakyFailure, no failure |
+| release-bridge-test | `cargo nextest run -p kasirmu-bridge --release` | exit 0 — 1,603 passed / 1 skipped, 50.2 s |
+| coverage-floors | `OZ_TEST_PG_URL=... cargo llvm-cov nextest --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-bridge --json` | exit 0 — 9,285 run / 9,285 passed / 5 skipped, 99.3 s |
+| coverage-floors | `python3 scripts/verify-coverage-floors.py --json /tmp/k-r40-coverage-probe.json` | exit 0 — foundation 98.4 (97.0), core 83.5 (81.0), inventory 87.2 (76.0), platform-sync 76.0 (66.0) |
+| ui-test | `python3 scripts/check-tz-invariance.py` and its `--self-test` | exit 0 — 430 passed under 5 host zones; 13 cases + 5 rungs |
+| ui-test | `node scripts/check-font-claims.mjs` | exit 0 — 16 of 16 covered rows agreed |
+| release-readiness | `node scripts/check-release-version.mjs --self-test` | exit 0 |
+| release-readiness | `node scripts/verify-updater-signature.mjs --self-test` | exit 0 (incl. tamper rejection) |
+| release-readiness | `node scripts/generate-latest-json.mjs --self-test` | exit 0 (minisign + pubkey round trip) |
+| release-readiness | `RUSTC_WRAPPER=` empty, `node scripts/check-updater-compat.mjs` | exit 0 — signatures accepted by the real verifier |
+| go-gate | `test -z "$(gofmt -l apps/license-server)"` | exit 0 — no files listed |
+
+No `fix()` commit: a clean pass earns nothing. The coverage floors were deliberately NOT raised:
+they gate every merge and this is one host's measurement, so a raise belongs in a commit that also
+re-measures in CI (`_moving_a_floor`). The two red lanes that remain are attributed to other lanes
+(rustdoc, a dirty `apps/desktop-tauri/src/lib.rs` mid-extraction) or to the host toolchain
+(`go test -short` under Go 1.27.4 against the `go.mod` 1.25.0 pin, corrected by round 38's row).
+
+
 ## 11. Acceptance — what earns `done-`
 
 
