@@ -22,7 +22,7 @@
 //!   surfacing as an infrastructure error. That leak is what closed it.
 //!
 //! **The gate-KIND half is now CLOSED, and it turned out to be one door rather than
-//! six.** R10 shape 1 (owner, 2026-09-20; `done-todo-owner-rulings.md:258`) named
+//! six.** R10 shape 1 (owner, 2026-09-20; `done-todo-owner-rulings.md:253`) named
 //! exactly one case: `get_customer_scoped` gated non-scope-aware where its bridge
 //! twin gated scope-aware. Measured at this tip, the bridge's `customers.rs` gates
 //! scope-aware in **one** place only — `get_scoped` at `:430` — while
@@ -42,7 +42,7 @@
 //! this one long before the campaign started; the bridge is not at fault and
 //! is not internally consistent about it either — `gift_cards`, `loyalty` and
 //! `purchasing` all use the open-before-gate order this shell used. The ruling that
-//! settled it is R10 in `done-todo-owner-rulings.md:272`, and it chose the
+//! settled it is R10 in `done-todo-owner-rulings.md:253`, and it chose the
 //! **scope-aware, gate-first** form as authoritative — so the bridge's ordering was
 //! the design and this shell's was the divergence, which is why the five commands
 //! above were corrected rather than the bridge. Those three bridge siblings are
@@ -97,7 +97,7 @@ pub async fn list_customers_scoped(
 /// moved to this shape). Gated on `customers:view` like every other
 /// customer read.
 ///
-/// **Delegated 2026-09-25 under R10's gate-KIND half** (`done-todo-owner-rulings.md:272`),
+/// **Delegated 2026-09-25 under R10's gate-KIND half** (`done-todo-owner-rulings.md:253`),
 /// which rules the scope-aware gate authoritative wherever the two shells disagree.
 /// This body used to gate with the non-scope-aware `require_customer_permission`
 /// while `kasirmu_bridge::customers::get_scoped` gated with the scope-aware

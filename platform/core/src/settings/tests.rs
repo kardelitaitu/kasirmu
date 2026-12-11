@@ -1676,7 +1676,7 @@ const SHAPED_UNDECRYPTABLE: &str =
 #[test]
 fn pinned_probe_values_are_the_two_shapes_this_path_cannot_tell_apart() {
     // The referee is the crate's OWN format gate, reached through the public
-    // smtp reader — the one family (kasirmu-crypto src/lib.rs:576-582) that separates
+    // smtp reader — the one family (crates/kasirmu-crypto/src/lib.rs:575-582) that separates
     // "never encrypted" from "tampered". Used as a shape oracle only; the
     // smtp key has nothing to do with the five columns below.
     assert_eq!(

@@ -9,7 +9,7 @@ perf: N/A — no I/O, no transport, no device.
 */
 //! Loopback EDC terminal simulator — a card terminal with no vendor behind it.
 //!
-//! **Why this exists.** R8 (owner, 2026-09-20; `done-todo-owner-rulings.md:228`)
+//! **Why this exists.** R8 (owner, 2026-09-20; `done-todo-owner-rulings.md:219`)
 //! ruled option (iii): build the loopback simulator *now*, because it covers the
 //! state machine — timeout, retry, cancel, receipt, and fail-closed on an
 //! incomplete read — with no vendor at all. Option (i), a real codec, stays

@@ -84,8 +84,8 @@ ALLOWLIST = {
     # (plan-docs-system-and-budget.md, §5): the append surface is shared, so a
     # two-file move cannot be made safe against a writer that read the file
     # before it wrote. The measured shape when it is done: every live citation
-    # INTO part 9 sits at or below line 540 (the register's two
-    # `JOURNAL-part-9.md:96` and `audit-open-findings.md:4290` -> `:540` pins),
+    # INTO part 9 sits at or below line 540 (the register's two pins
+    # `JOURNAL-part-9.md:96` and `audit-open-findings.md:4290` have MOVED to line 540),
     # so cutting from the first heading after them -- the 2026-12-10 "The two
     # product types" entry at line 1375 -- leaves part 9 at about 1,374 lines
     # and part 10 at about 825 with no citation repointed. The parts index

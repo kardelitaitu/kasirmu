@@ -131,7 +131,7 @@ export function useEdcTenderPhase({
   //
   // It cannot simply disable Complete for 'card': card is also a MANUAL tender —
   // a payment taken on some other machine — and that path is intended
-  // (PaymentModalSaleFlow.test.tsx:2665 "keeps manual card"). So the gate keys on
+  // (PaymentModalSaleFlow.test.tsx:2668 "keeps manual card"). So the gate keys on
   // the EVIDENCE of a failed attempt, not on the method.
   const [terminalFailed, setTerminalFailed] = useState(false);
   const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(

@@ -104,7 +104,7 @@ function findMockTable(args: unknown): MockTable | null {
 
 function createMockTable(args: unknown): MockTable | null {
   const raw = unwrap(args);
-  // The command takes the table either boxed as `table` (api/tables.ts:41) or
+  // The command takes the table either boxed as `table` (api/tables.ts:40) or
   // flattened; both shapes appear across the call sites.
   const input = (raw['table'] ?? raw) as Partial<MockTable>;
   const id = `table-mock-${Date.now()}`;

@@ -21,7 +21,7 @@ import { openRestaurantSidebarRow } from './helpers';
 // clears both. A screen that warned and left Save armed would write model defaults over the
 // merchant's real settings — the data loss the whole pattern exists to prevent.
 //
-// The failing read is `get_setting_scoped` (`api/settings.ts:361`), every read of the screen
+// The failing read is `get_setting_scoped` (`api/settings.ts:355`), every read of the screen
 // going through it. Forced through `window.__MOCK_FAIL`, the seam rounds 221, 223, 225 and 227
 // have each used.
 

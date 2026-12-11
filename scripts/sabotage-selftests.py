@@ -1030,7 +1030,7 @@ CENSUS_UNFLAGGED = (
     # UNQUOTED --self-test (deliberately explicit, its own lines 21-23 explain
     # why), so SELF_TEST_FLAG's quoted-only rule rightly keeps it out of the
     # carrier set -- but the convention sweep catches it by name. Wired at
-    # check.sh:295 + dev-ci.yml:1038; it is itself in RUNNER_FILES.
+    # check.sh:375 + dev-ci.yml:1061; it is itself in RUNNER_FILES.
     ("scripts/check-auditor-selftests.sh",
      (("check-auditor-selftests.sh", (".github/workflows/dev-ci.yml", "scripts/check.sh")),)),
     # check-docs-budget.py LEFT this list 2026-12-09: commit 75bbaf819 gave

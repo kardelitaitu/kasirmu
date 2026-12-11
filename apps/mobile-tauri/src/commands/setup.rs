@@ -158,7 +158,7 @@ pub async fn provision_device(
 
 /// Re-seed the default role presets for this session's store.
 ///
-/// **Registered here under R3 (owner, 2026-09-20; `done-todo-owner-rulings.md:100`),
+/// **Registered here under R3 (owner, 2026-09-20; `done-todo-owner-rulings.md:79`),
 /// option (ii).** R3's option (i) — seeding as part of the setup completion path —
 /// is satisfied already and by a later design than the ruling assumed: ADR #56
 /// §2.2/§2.3 retired `complete_setup`/`write_setup` outright, and the replacement
