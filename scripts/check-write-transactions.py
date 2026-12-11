@@ -22,11 +22,24 @@ is safe when it runs through one of four doors, in descending order of strength:
               the evidence is local to the function that writes.
   tx-handle   the statement runs through a handle named tx or conn
               (tx.execute(..), ns_own(Store::new(&tx)).execute(..)).
-  tx-param    the function receives a &Transaction / &mut Transaction parameter,
-              so the door belongs to the caller's transaction.
+  tx-param    the function receives a &Transaction / &mut Transaction
+              parameter, so the door belongs to the caller's transaction.
   conn-param  the function receives a &Connection parameter: the write may sit
               inside a caller's transaction, and this census CANNOT see the
               caller, so the door is counted and named and never graded.
+
+BOTH param buckets match the house spelling, not just the bare one. The first
+version of these two regexes allowed an ampersand, optional whitespace, an
+optional "mut", and the type name - which matches a bare `&Transaction` but NOT the
+`&rusqlite::Transaction` this repository actually writes - so 17 of the 104
+censused doors were PHANTOM doors, all of them helpers whose own names say so
+(`upsert_stock_summary_in_tx`, `create_product_variant_on`,
+`create_kds_order_fanout_in_tx`, `mark_synced_on`, `reverse_loyalty_on_refund`,
+`remove_transfer_line_on`, `assign_table_order_on`, `apply_remote_table_status_on`,
+`release_table_on`) and whose doc comments name the Deref they were written for.
+Round 50 widened both with one shared QUALIFIER group and re-measured: 104 doors
+became 87 and conn-param 6 became 23, so exactly the 17 phantom doors moved to
+the bucket they were always in.
 
 Anything else is a DOOR: a write in autocommit, graded by position, because
 SET-WRITE-TX-01 itself taught the ordering rule - a transaction that opens after
@@ -39,9 +52,24 @@ A write whose SQL is not a literal at the call site (a const this file does not
 define, a format!() template, a parameter) is counted UNRESOLVED and never
 graded. The measurement behind that split, over HEAD on 2026-12-12: 1,303 SQL
 call sites across 152 production files, of which 524 are unresolved and 322 are
-writes graded - 154 own-tx, 56 tx-handle, 2 tx-param, 6 conn-param and 104
-DOORS. So the honest number is the pair, not the one number that flatters, and
-the doors are real by the rule rather than by an atomicity argument.
+writes graded - 171 own-tx, 41 tx-handle, 2 tx-param, 23 conn-param and 85
+DOORS. (The first count published 6 conn-param and 104 doors; the param regexes
+missed the fully-qualified spelling, and the 17 phantom doors it counted are
+part of today's 23 - see the bucket list above.) Inside those totals: the 15
+tx-handle sites the widened OWN_TX re-read as own-tx, and the 3
+mark_push_attempt sites IMG-WORKER-RACE-01 repaired. Measured over the staged
+post-repair tree on 2026-12-12. So the honest number is the pair, not the one
+number that flatters, and the doors are real by the rule rather than by an
+atomicity argument.
+
+ROUND-50 ADDENDUM (the second constructor): the transaction a function opens is
+not only spelled as a METHOD. rusqlite also constructs one as an associated
+function, rusqlite::Transaction::new_unchecked(conn, behavior), which is the
+only spelling a shared &Connection can reach - Connection::transaction_with_
+behavior takes &mut self. It emits the same BEGIN as the methods (deferred,
+immediate or exclusive by its argument), so a census that recognizes only the
+method call reports the constructor as NO transaction and re-opens the door
+over a function that does open one. Both spellings are in OWN_TX.
 
 The 12 writes that moved between those two measurements are the accessor chain,
 and they are the reason this gate exists. The first reader skipped ANY call whose
@@ -63,7 +91,7 @@ the door and not the semantics - the same sentence the repaired
 modules/settings/src/repository.rs now carries ("The rule is the door, not the
 semantics"). A census that insisted on a multi-statement sequence before it
 flagged a write would therefore never have caught the defect this gate exists
-behind. The 104 doors are recorded in the baseline as accepted debt with a note,
+behind. The 85 doors are recorded in the baseline as accepted debt with a note,
 not deleted, so the gate refuses a NEW one.
 
 A connection the caller opened is invisible here, which is why conn-param is a
@@ -142,7 +170,11 @@ CALLS = (
 # position of the match is compared against the position of the write, so a
 # transaction that opens after the write guards nothing.
 OWN_TX = re.compile(
-    r"(?:unchecked_transaction|immediate_transaction|with_transaction|transaction|savepoint)\s*\("
+    # Transaction::new_unchecked is the constructor a shared &Connection can
+    # reach: Connection::transaction_with_behavior takes &mut self, which a
+    # Store-style holder cannot offer. It emits the same BEGIN as the method
+    # spellings above, behavior chosen by its second argument.
+    r"(?:unchecked_transaction|immediate_transaction|with_transaction|transaction|savepoint|Transaction::new_unchecked)\s*\("
 )
 
 CHAR_LITERAL = re.compile(r"'(?:\\.|[^\\'])'")
@@ -151,8 +183,9 @@ STRING_RE = re.compile(r'"((?:[^"\\]|\\.|\n)*)"')
 CONST_RE = re.compile(r"\b(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*\"")
 WRITE_WORDS = re.compile(r"\b(insert|update|delete|replace|create|drop|alter|truncate)\b", re.I)
 READ_WORDS = re.compile(r"\b(select|pragma|explain|analyze)\b", re.I)
-TX_PARAM = re.compile(r"&\s*(?:mut\s+)?Transaction\b")
-CONN_PARAM = re.compile(r"&\s*(?:mut\s+)?Connection\b")
+QUALIFIER = r"(?:[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*::)?"
+TX_PARAM = re.compile(r"&\s*(?:mut\s+)?" + QUALIFIER + r"Transaction\b")
+CONN_PARAM = re.compile(r"&\s*(?:mut\s+)?" + QUALIFIER + r"Connection\b")
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DOOR_ORDER = ("own-tx", "tx-handle", "tx-param", "conn-param", "door")
 
@@ -752,6 +785,28 @@ fn tx_param_write(tx: &Transaction) -> rusqlite::Result<usize> {
 fn conn_param_write(conn: &Connection) -> rusqlite::Result<usize> {
     conn.execute("INSERT INTO t (a) VALUES (?1)", [1])
 }
+
+fn conn_param_fq_write(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+    conn.execute("INSERT INTO t (a) VALUES (?1)", [1])
+}
+
+fn tx_param_fq_write(tx: &rusqlite::Transaction) -> rusqlite::Result<usize> {
+    tx.execute("INSERT INTO t (a) VALUES (?1)", [1])
+}
+
+    fn new_unchecked_tx_write(&self) -> rusqlite::Result<usize> {
+        let mut tx = rusqlite::Transaction::new_unchecked(
+            self.ns.conn(),
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let attempts: i32 = tx
+            .query_row("SELECT attempts FROM t", [], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0);
+        let rows = tx.execute("UPDATE t SET attempts = ?1", [attempts + 1])?;
+        tx.commit()?;
+        Ok(rows)
+    }
 """
 
 
@@ -880,6 +935,40 @@ def self_test() -> int:
             "a &Connection parameter is named conn-param and never graded",
             "fn conn_param_write" in names,
             False,
+        )
+        # The round-50 defect both directions: a fully-qualified parameter is the
+        # spelling this repo writes, and a regex that matches only the bare
+        # "&Connection" turns every helper into a phantom door. These two names
+        # are the census of products.rs / kds.rs / tables.rs, shrunk to size.
+        want(
+            "a fully-qualified &rusqlite::Connection parameter is conn-param",
+            "fn conn_param_fq_write" in names,
+            False,
+        )
+        want(
+            "a fully-qualified &rusqlite::Transaction parameter is never a door",
+            "fn tx_param_fq_write" in names,
+            False,
+        )
+
+        want(
+            "Transaction::new_unchecked opens a door-closing transaction",
+            "fn new_unchecked_tx_write" in names,
+            False,
+        )
+        # The door verdict alone cannot grade this direction: the fixture writes through
+        # the transaction handle, so with the constructor unrecognized it moves to
+        # tx-handle, which is also not a door. The bucket is what the round-50
+        # widening changes, so the bucket is what is asserted - see KP2 in the record.
+        want(
+            "Transaction::new_unchecked counts as own-tx, not tx-handle",
+            payload["population"]["modules"]["own-tx"],
+            4,
+        )
+        want(
+            "Transaction::new_unchecked leaves the tx-handle bucket where it was",
+            payload["population"]["modules"]["tx-handle"],
+            2,
         )
         want(
             "exactly five doors in the fixture",

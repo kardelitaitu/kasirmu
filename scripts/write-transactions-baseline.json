@@ -1,549 +1,430 @@
 {
-  "_note": "Round 49 baseline, taken 2026-12-12 over HEAD. doors: every write site with no transaction evidence, accepted so the gate can refuse a NEW one. population: the measured census the POPULATION_FLOOR sits below.",
+  "_note": "Round 50 re-baseline, taken 2026-12-12 over HEAD after the mark_push_attempt repair. doors: every write site with no transaction evidence, accepted so the gate can refuse a NEW one. population: the measured census the POPULATION_FLOOR sits below. Round 49 had 104 doors here; round 50 widened the tx-param / conn-param regexes past their bare spelling (&rusqlite::Connection / &rusqlite::Transaction are the house style this repo writes) and 17 phantom doors - all of them _in_tx / _on / _with_conn helpers - left this file, so it held 87. The same round widened OWN_TX to Transaction::new_unchecked (the only spelling a shared &Connection can reach), moving 15 tx-handle sites into own-tx, and repaired IMG-WORKER-RACE-01 - image_refs.rs mark_push_attempt now reads and writes its counter inside one BEGIN IMMEDIATE - which closed 3 of its doors. 2 sites left and 2 shifted line numbers arrived, so it now holds 85.",
   "doors": {
-    "crates/kasirmu-core/src/db/audit.rs:513:.execute": {
-      "fn": "fn enqueue_audit_for_sync",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT INTO offline_queue (id, action, payload, status, retry_count, l"
-    },
-    "crates/kasirmu-core/src/db/audit.rs:558:.execute": {
-      "fn": "fn insert_audit",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT INTO audit_log (id, user_id, action, target_type, target_id, de"
+    "crates/kasirmu-core/src/db/cart.rs:43:.execute": {
+      "fn": "fn override_active_cart_deduction_location",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "UPDATE active_carts SET location_override_at = strftime('%Y-%m-%dT%H:%"
     },
     "crates/kasirmu-core/src/db/cart.rs:190:.execute": {
       "fn": "fn delete_active_cart",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM active_carts WHERE id = ?1"
-    },
-    "crates/kasirmu-core/src/db/cart.rs:43:.execute": {
-      "fn": "fn override_active_cart_deduction_location",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE active_carts SET location_override_at = strftime('%Y-%m-%dT%H:%"
     },
     "crates/kasirmu-core/src/db/customers.rs:231:.execute": {
       "fn": "fn create_customer",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO customers (id, name, email, phone, notes, created_at, upda"
     },
     "crates/kasirmu-core/src/db/customers.rs:289:.execute": {
       "fn": "fn update_customer",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE customers SET name = ?1, email = ?2, phone = ?3, notes = ?4, up"
     },
     "crates/kasirmu-core/src/db/customers.rs:424:.execute": {
       "fn": "fn delete_customer",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM customers WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/downgrade.rs:83:.execute": {
       "fn": "fn persist_over_quota_markers",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM over_quota_markers WHERE tenant_id = ?1"
-    },
-    "crates/kasirmu-core/src/db/image_refs.rs:260:.prepare": {
-      "fn": "fn gc_images",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "DELETE FROM image_refs WHERE tenant_id = ?1 AND refcount = 0 AND datet"
-    },
-    "crates/kasirmu-core/src/db/image_refs.rs:290:.execute": {
-      "fn": "fn enqueue_image_push",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT OR IGNORE INTO image_push_queue (hash, size_bytes, next_attempt"
-    },
-    "crates/kasirmu-core/src/db/image_refs.rs:327:.execute": {
-      "fn": "fn mark_push_attempt",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "DELETE FROM image_push_queue WHERE hash = ?1"
-    },
-    "crates/kasirmu-core/src/db/image_refs.rs:346:.execute": {
-      "fn": "fn mark_push_attempt",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "DELETE FROM image_push_queue WHERE hash = ?1"
-    },
-    "crates/kasirmu-core/src/db/image_refs.rs:377:.execute": {
-      "fn": "fn mark_push_attempt",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE image_push_queue SET attempts = ?1, next_attempt_at = strftime("
-    },
-    "crates/kasirmu-core/src/db/image_refs.rs:388:.execute": {
-      "fn": "fn clear_push_entry",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "DELETE FROM image_push_queue WHERE hash = ?1"
     },
     "crates/kasirmu-core/src/db/image_refs.rs:63:.execute": {
       "fn": "fn ref_image",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at) "
     },
     "crates/kasirmu-core/src/db/image_refs.rs:87:.execute": {
       "fn": "fn unref_image",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE image_refs SET refcount = MAX(refcount - 1, 0), updated_at = ?1"
+    },
+    "crates/kasirmu-core/src/db/image_refs.rs:260:.prepare": {
+      "fn": "fn gc_images",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "DELETE FROM image_refs WHERE tenant_id = ?1 AND refcount = 0 AND datet"
+    },
+    "crates/kasirmu-core/src/db/image_refs.rs:290:.execute": {
+      "fn": "fn enqueue_image_push",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "INSERT OR IGNORE INTO image_push_queue (hash, size_bytes, next_attempt"
+    },
+    "crates/kasirmu-core/src/db/image_refs.rs:332:.execute": {
+      "fn": "fn mark_push_attempt",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12). A SINGLE autocommit DELETE on the success path: one statement is its own transaction, and the read-modify-write next to it in the same function is now inside the immediate transaction IMG-WORKER-RACE-01 opened, so there is nothing left to serialize here.",
+      "sql": "DELETE FROM image_push_queue WHERE hash = ?1"
+    },
+    "crates/kasirmu-core/src/db/image_refs.rs:410:.execute": {
+      "fn": "fn clear_push_entry",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "DELETE FROM image_push_queue WHERE hash = ?1"
+    },
+    "crates/kasirmu-core/src/db/kds_devices.rs:59:.execute": {
+      "fn": "fn register_kds_device",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "INSERT INTO kds_devices (id, name, restaurant_pos_id, station_ids, cre"
     },
     "crates/kasirmu-core/src/db/kds_devices.rs:138:.execute": {
       "fn": "fn update_kds_device_status",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE kds_devices SET connection_status = ?1, last_seen_at = ?2, upda"
     },
     "crates/kasirmu-core/src/db/kds_devices.rs:154:.execute": {
       "fn": "fn deactivate_kds_device",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE kds_devices SET is_active = 0, updated_at = ?1 WHERE id = ?2"
     },
-    "crates/kasirmu-core/src/db/kds_devices.rs:59:.execute": {
-      "fn": "fn register_kds_device",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT INTO kds_devices (id, name, restaurant_pos_id, station_ids, cre"
+    "crates/kasirmu-core/src/db/kds_ops.rs:28:.execute": {
+      "fn": "fn ack_kds_order",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "UPDATE kds_orders SET status = 'preparing', started_at = ?1, acked_by_"
     },
     "crates/kasirmu-core/src/db/kds_ops.rs:155:.execute": {
       "fn": "fn mark_stale_kds_devices",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE kds_devices SET connection_status = 'stale', updated_at = ?1 WH"
     },
     "crates/kasirmu-core/src/db/kds_ops.rs:186:.execute": {
       "fn": "fn deactivate_stale_kds_devices",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE kds_devices SET is_active = 0, updated_at = ?1 WHERE connection"
-    },
-    "crates/kasirmu-core/src/db/kds_ops.rs:28:.execute": {
-      "fn": "fn ack_kds_order",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE kds_orders SET status = 'preparing', started_at = ?1, acked_by_"
     },
     "crates/kasirmu-core/src/db/locations.rs:113:.execute": {
       "fn": "fn set_location_ticket_prefix",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE locations SET ticket_prefix = ?1, updated_at = strftime('%Y-%m-"
     },
     "crates/kasirmu-core/src/db/locations.rs:308:.execute": {
       "fn": "fn update_location_profile",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE locations SET name = ?1, address = ?2, tax_id = ?3, currency = "
     },
     "crates/kasirmu-core/src/db/locations.rs:376:.execute": {
       "fn": "fn delete_location_profile",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM locations WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/loyalty.rs:150:.execute": {
       "fn": "fn get_or_create_loyalty_account",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT OR IGNORE INTO loyalty_accounts (id, customer_id, tier_id, upda"
-    },
-    "crates/kasirmu-core/src/db/loyalty.rs:650:.execute": {
-      "fn": "fn earn_points_with_conn",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT OR IGNORE INTO loyalty_accounts (id, customer_id, tier_id, upda"
-    },
-    "crates/kasirmu-core/src/db/loyalty.rs:708:.execute": {
-      "fn": "fn earn_points_with_conn",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT INTO loyalty_transactions (id, account_id, sale_id, points, txn"
-    },
-    "crates/kasirmu-core/src/db/loyalty.rs:730:.execute": {
-      "fn": "fn earn_points_with_conn",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE loyalty_accounts SET points = points + ?1, lifetime_points = li"
-    },
-    "crates/kasirmu-core/src/db/loyalty.rs:858:.execute": {
-      "fn": "fn reverse_loyalty_on_refund",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT INTO loyalty_transactions (id, account_id, sale_id, points, txn"
     },
     "crates/kasirmu-core/src/db/loyalty/tier.rs:129:.execute": {
       "fn": "fn update_tier",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE loyalty_tiers SET name = ?1, min_points = ?2, points_per_unit ="
     },
     "crates/kasirmu-core/src/db/memos.rs:379:.execute": {
       "fn": "fn stop_memo",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE memos SET status = 'stopped', stopped_at = ?2, stopped_by = ?3,"
     },
     "crates/kasirmu-core/src/db/memos.rs:450:.execute": {
       "fn": "fn mark_recipient_delivered",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE memo_recipients SET delivery_status = 'delivered', delivered_at"
     },
     "crates/kasirmu-core/src/db/memos.rs:475:.execute": {
       "fn": "fn acknowledge_memo",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE memo_recipients SET delivery_status = 'acknowledged', delivered"
     },
     "crates/kasirmu-core/src/db/memos.rs:495:.execute": {
       "fn": "fn sweep_expired",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE memos SET status = 'expired', updated_at = ?2 WHERE tenant_id ="
     },
     "crates/kasirmu-core/src/db/memos.rs:511:.execute": {
       "fn": "fn sweep_all_expired",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE memos SET status = 'expired', updated_at = ?1 WHERE status = 'p"
     },
     "crates/kasirmu-core/src/db/memos.rs:527:.execute": {
       "fn": "fn sweep_ended_to_archived",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE memos SET status = 'archived', archived_at = ?1, updated_at = ?"
     },
     "crates/kasirmu-core/src/db/memos.rs:558:.execute": {
       "fn": "fn sweep_expired_archives",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM memos WHERE status = 'archived' AND archived_at IS NOT NUL"
-    },
-    "crates/kasirmu-core/src/db/offline.rs:359:.execute": {
-      "fn": "fn mark_synced_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE offline_queue SET status = 'synced', synced_at = strftime('%Y-%"
-    },
-    "crates/kasirmu-core/src/db/offline.rs:428:.execute": {
-      "fn": "fn mark_synced_for_tenant_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE offline_queue SET status = 'synced', synced_at = strftime('%Y-%"
-    },
-    "crates/kasirmu-core/src/db/offline.rs:506:.execute": {
-      "fn": "fn mark_resolved_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE offline_queue SET status = 'synced', synced_at = strftime('%Y-%"
     },
     "crates/kasirmu-core/src/db/offline.rs:533:.execute": {
       "fn": "fn mark_offline_failed",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE offline_queue SET status = 'failed', last_error = ?1, retry_cou"
     },
     "crates/kasirmu-core/src/db/offline.rs:550:.execute": {
       "fn": "fn mark_offline_failed_for_tenant",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE offline_queue SET status = 'failed', last_error = ?1, retry_cou"
     },
     "crates/kasirmu-core/src/db/offline.rs:583:.execute": {
       "fn": "fn delete_offline_item",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM offline_queue WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/offline.rs:595:.execute": {
       "fn": "fn delete_offline_item_for_tenant",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM offline_queue WHERE id = ?1 AND tenant_id = ?2"
     },
     "crates/kasirmu-core/src/db/offline.rs:727:.execute": {
       "fn": "fn set_sync_pull_state",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO sync_pull_state (id, since, cursor) VALUES (1, ?1, ?2) ON "
     },
     "crates/kasirmu-core/src/db/offline/enqueue.rs:144:.execute": {
       "fn": "fn enqueue_offline_preserving_item",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO offline_queue (id, action, payload, status, retry_count, l"
     },
     "crates/kasirmu-core/src/db/offline/enqueue.rs:249:.execute": {
       "fn": "fn enqueue_offline_inner",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO offline_queue (id, action, payload, status, retry_count, l"
     },
     "crates/kasirmu-core/src/db/payables.rs:86:.execute": {
       "fn": "fn create_payable_in_tx",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO payables (id, tenant_id, supplier_id, po_id, source, refer"
     },
     "crates/kasirmu-core/src/db/plans.rs:73:.execute": {
       "fn": "fn set_tenant_plan",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO tenant_plans (tenant_id, plan, updated_at) VALUES (?1, ?2,"
     },
     "crates/kasirmu-core/src/db/popularity.rs:751:.execute": {
       "fn": "fn record_product_search",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO product_activity (id, sku, event_type) VALUES (?1, ?2, 'se"
     },
     "crates/kasirmu-core/src/db/popularity.rs:778:.execute": {
       "fn": "fn recompute_popularity",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE products SET popularity_score = ?1 WHERE sku = ?2"
     },
     "crates/kasirmu-core/src/db/popularity.rs:986:.prepare_cached": {
       "fn": "fn recompute_popularity_batch",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE products SET popularity_score = ?1 WHERE sku = ?2"
-    },
-    "crates/kasirmu-core/src/db/products.rs:172:.execute": {
-      "fn": "fn upsert_stock_summary_in_tx",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALU"
-    },
-    "crates/kasirmu-core/src/db/products.rs:358:.execute": {
-      "fn": "fn create_product_variant_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, "
-    },
-    "crates/kasirmu-core/src/db/products.rs:474:.execute": {
-      "fn": "fn update_product_variant_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE product_variants SET name = ?1, price_minor = ?2, currency = ?3"
-    },
-    "crates/kasirmu-core/src/db/products_categories.rs:117:.execute": {
-      "fn": "fn delete_category",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "DELETE FROM categories WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/products_categories.rs:47:.execute": {
       "fn": "fn create_category",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO categories (id, name, colour, icon) VALUES (?1, ?2, ?3, ?4"
     },
     "crates/kasirmu-core/src/db/products_categories.rs:85:.execute": {
       "fn": "fn update_category",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE categories SET name = ?1, colour = ?2, icon = ?3 WHERE id = ?4"
     },
-    "crates/kasirmu-core/src/db/products_stock_query.rs:167:.execute": {
-      "fn": "fn insert_stock_movement_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT INTO stock_movements (id, item_id, delta, reason, source_termin"
+    "crates/kasirmu-core/src/db/products_categories.rs:117:.execute": {
+      "fn": "fn delete_category",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "DELETE FROM categories WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/profile/user.rs:219:.execute": {
       "fn": "fn set_user_avatar",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE users SET avatar = ?1, updated_at = ?2 WHERE id = ?3"
     },
     "crates/kasirmu-core/src/db/promotions.rs:164:.execute": {
       "fn": "fn update_promotion",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE promotions SET name = ?1, description = ?2, promo_type = ?3, va"
     },
     "crates/kasirmu-core/src/db/promotions.rs:202:.execute": {
       "fn": "fn delete_promotion",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM promotions WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/promotions.rs:244:.execute": {
       "fn": "fn record_promotion_application",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO promotion_applications (id, promotion_id, sale_id, discoun"
     },
     "crates/kasirmu-core/src/db/provisioning.rs:208:.execute": {
       "fn": "fn provision_terminal",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO provisioning (terminal_id, tenant_id, location_id, owner_u"
     },
     "crates/kasirmu-core/src/db/provisioning.rs:258:.execute": {
       "fn": "fn link_provisioning",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE provisioning SET tenant_id = ?1, device_id = ?2, mode = 'linked"
     },
     "crates/kasirmu-core/src/db/provisioning.rs:277:.execute": {
       "fn": "fn set_provisioning_home_region",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE provisioning SET home_region = ?1 WHERE terminal_id = ?2"
     },
     "crates/kasirmu-core/src/db/receivables.rs:85:.execute": {
       "fn": "fn create_receivable_in_tx",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, "
     },
     "crates/kasirmu-core/src/db/reports/product_sales.rs:421:.execute": {
       "fn": "fn acknowledge_stock_alert",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE stock_alert_events SET status = 'acknowledged', acknowledged_at"
     },
     "crates/kasirmu-core/src/db/sales.rs:533:.execute": {
       "fn": "fn hold_cart",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO held_carts (id, label, cart_data, item_count, total_minor,"
     },
     "crates/kasirmu-core/src/db/sales.rs:658:.execute": {
       "fn": "fn delete_held_cart",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM held_carts WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/sales.rs:675:.execute": {
       "fn": "fn save_receipt_barcode",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO receipt_barcodes (id, sale_id, barcode) VALUES (?1, ?2, ?3"
+    },
+    "crates/kasirmu-core/src/db/staff.rs:76:.execute": {
+      "fn": "fn seed_default_roles",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "INSERT INTO roles (id, name, description, permissions, created_at, upd"
     },
     "crates/kasirmu-core/src/db/staff.rs:629:.execute": {
       "fn": "fn create_user_in_tx",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO users (id, username, pin_hash, display_name, role_id, crea"
     },
     "crates/kasirmu-core/src/db/staff.rs:648:.execute": {
       "fn": "fn create_user_in_tx",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
     },
     "crates/kasirmu-core/src/db/staff.rs:764:.execute": {
       "fn": "fn update_user_in_tx",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
-    },
-    "crates/kasirmu-core/src/db/staff.rs:76:.execute": {
-      "fn": "fn seed_default_roles",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "INSERT INTO roles (id, name, description, permissions, created_at, upd"
     },
     "crates/kasirmu-core/src/db/staff.rs:783:.execute": {
       "fn": "fn update_user_pin",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE users SET pin_hash = ?1, updated_at = ?2 WHERE id = ?3"
     },
     "crates/kasirmu-core/src/db/staff/login.rs:178:.execute": {
       "fn": "fn clear_login_attempts",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM login_attempts WHERE username = ?1"
     },
     "crates/kasirmu-core/src/db/staff/login.rs:189:.execute": {
       "fn": "fn clear_login_attempts_by_device",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM login_attempts WHERE device_id = ?1"
-    },
-    "crates/kasirmu-core/src/db/stock_transfers.rs:413:.execute": {
-      "fn": "fn remove_transfer_line_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "DELETE FROM stock_transfer_lines WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/stripe.rs:29:.execute": {
       "fn": "fn set_stripe_customer",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO stripe_customers (stripe_customer_id, tenant_id, updated_a"
     },
     "crates/kasirmu-core/src/db/suppliers.rs:123:.execute": {
       "fn": "fn create_supplier",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO suppliers (id, code, name, contact_person, phone, email, a"
     },
     "crates/kasirmu-core/src/db/suppliers.rs:225:.execute": {
       "fn": "fn update_supplier",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE suppliers SET code=?1, name=?2, contact_person=?3, phone=?4, em"
     },
     "crates/kasirmu-core/src/db/suppliers.rs:263:.execute": {
       "fn": "fn delete_supplier",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM suppliers WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/tables.rs:152:.execute": {
       "fn": "fn create_table",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO tables (id, name, capacity, pos_x, pos_y, shape, width, he"
     },
     "crates/kasirmu-core/src/db/tables.rs:187:.execute": {
       "fn": "fn update_table",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE tables SET name = ?1, capacity = ?2, pos_x = ?3, pos_y = ?4, sh"
     },
     "crates/kasirmu-core/src/db/tables.rs:246:.execute": {
       "fn": "fn delete_table",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM tables WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/tables.rs:295:.execute": {
       "fn": "fn update_table_status",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE tables SET status = ?1, updated_at = ?2 WHERE id = ?3"
-    },
-    "crates/kasirmu-core/src/db/tables.rs:338:.execute": {
-      "fn": "fn assign_table_order_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE tables SET status = 'occupied', active_sale_id = ?1, updated_at"
-    },
-    "crates/kasirmu-core/src/db/tables.rs:372:.execute": {
-      "fn": "fn release_table_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE tables SET status = 'cleaning', active_sale_id = NULL, updated_"
-    },
-    "crates/kasirmu-core/src/db/tables.rs:441:.execute": {
-      "fn": "fn apply_remote_table_status_on",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "UPDATE tables SET status = ?1, active_sale_id = ?2, updated_at = ?3 WH"
-    },
-    "crates/kasirmu-core/src/db/terminal_overrides.rs:111:.execute": {
-      "fn": "fn clear_terminal_overrides",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "DELETE FROM terminal_feature_overrides WHERE terminal_id = ?1"
     },
     "crates/kasirmu-core/src/db/terminal_overrides.rs:77:.execute": {
       "fn": "fn set_terminal_override",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO terminal_feature_overrides (terminal_id, feature, enabled,"
     },
     "crates/kasirmu-core/src/db/terminal_overrides.rs:95:.execute": {
       "fn": "fn delete_terminal_override",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM terminal_feature_overrides WHERE terminal_id = ?1 AND feat"
     },
-    "crates/kasirmu-core/src/db/terminal_profiles.rs:106:.execute": {
-      "fn": "fn delete_terminal_profile",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
-      "sql": "DELETE FROM terminal_profiles WHERE terminal_id = ?1"
+    "crates/kasirmu-core/src/db/terminal_overrides.rs:111:.execute": {
+      "fn": "fn clear_terminal_overrides",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "DELETE FROM terminal_feature_overrides WHERE terminal_id = ?1"
     },
     "crates/kasirmu-core/src/db/terminal_profiles.rs:92:.execute": {
       "fn": "fn set_terminal_profile",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "INSERT INTO terminal_profiles (terminal_id, profile_type, locked_scree"
+    },
+    "crates/kasirmu-core/src/db/terminal_profiles.rs:106:.execute": {
+      "fn": "fn delete_terminal_profile",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
+      "sql": "DELETE FROM terminal_profiles WHERE terminal_id = ?1"
     },
     "crates/kasirmu-core/src/db/terminals.rs:314:.execute": {
       "fn": "fn update_terminal",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE terminals SET name = ?1, device_id = ?2, terminal_secret = ?3, "
     },
     "crates/kasirmu-core/src/db/terminals.rs:340:.execute": {
       "fn": "fn ping_terminal",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE terminals SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'no"
     },
     "crates/kasirmu-core/src/db/terminals.rs:359:.execute": {
       "fn": "fn delete_terminal",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM terminals WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/terminals.rs:381:.execute": {
       "fn": "fn update_terminal_binding",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE terminals SET bound_location_id = ?1, bound_instance_id = ?2, b"
     },
     "crates/kasirmu-core/src/db/terminals.rs:437:.execute": {
       "fn": "fn clear_terminal_binding",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE terminals SET bound_location_id = NULL, bound_instance_id = NUL"
     },
     "crates/kasirmu-core/src/db/workspaces_lifecycle.rs:252:.execute": {
       "fn": "fn touch_instance_access",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE workspace_instances SET last_accessed_at = strftime('%Y-%m-%dT%"
     },
     "crates/kasirmu-core/src/db/workspaces_lifecycle.rs:411:.execute": {
       "fn": "fn archive_instance",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE workspace_instances SET status = 'archived', updated_at = strft"
     },
     "crates/kasirmu-core/src/db/workspaces_lifecycle.rs:456:.execute": {
       "fn": "fn update_workspace_instance",
-      "note": "pre-existing door accepted by the round-49 baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it",
+      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE workspace_instances SET name = ?2, description = COALESCE(?3, d"
-    }
-  },
-  "population": {
-    "core-db": {
-      "conn-param": 6,
-      "door": 104,
-      "files": 97,
-      "own-tx": 149,
-      "sites": 1261,
-      "tx-handle": 52,
-      "tx-param": 0,
-      "unresolved": 510,
-      "writes": 311
-    },
-    "modules": {
-      "conn-param": 0,
-      "door": 0,
-      "files": 55,
-      "own-tx": 5,
-      "sites": 42,
-      "tx-handle": 4,
-      "tx-param": 2,
-      "unresolved": 14,
-      "writes": 11
     }
   }
 }
