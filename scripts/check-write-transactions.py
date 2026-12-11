@@ -71,6 +71,25 @@ immediate or exclusive by its argument), so a census that recognizes only the
 method call reports the constructor as NO transaction and re-opens the door
 over a function that does open one. Both spellings are in OWN_TX.
 
+ROUND-51 ADDENDUM (the shape of a door): the census now records whether a door
+holds ONE transaction-uncovered write or MORE THAN ONE, and the report prints
+both counts. The count is of DOORS, not of statements: mark_push_attempt
+still runs three writes, two of them inside one BEGIN IMMEDIATE, and it is
+single because only its success-path DELETE is uncovered. A single
+autocommit statement is wrapped in a transaction by SQLite itself, so a one-write
+door is not a defect - the round-50 triage read all 85 doors by hand to reach that
+conclusion, and the count replaces that read. A multi-write door is the shape that
+actually loses atomicity (IMG-WORKER-RACE-01 wrote three statements, two workers
+read-modify-wrote the same row, and every landed value was an update lost).
+Measured over HEAD 05fdf1ccc on 2026-12-12: 85 doors, 83 single-statement and 2
+multi-write - and both of those two are crates/kasirmu-core/src/db/staff.rs
+create_user_in_tx, whose own doc comment (staff.rs:572-579) says it writes on
+self.conn WITHOUT opening a transaction because the caller must already hold one
+on this connection, and whose every caller does Store::new(&tx) (staff.rs:540,
+profile/user.rs:147, provisioning.rs:846). The shape is therefore a TRIAGE
+POINTER, not a verdict: it names the fns whose statements are not already
+atomic, and the by-design spelling is the same one round 50 measured 17 times.
+
 The 12 writes that moved between those two measurements are the accessor chain,
 and they are the reason this gate exists. The first reader skipped ANY call whose
 receiver ended in a close paren as a double-graded prepared statement, which made
@@ -440,13 +459,24 @@ def line_of(code: str, at: int) -> int:
 
 
 def census_family(
-    rel: str, code: str, bucket_counts: dict[str, int], doors: list[dict[str, str]]
+    rel: str,
+    code: str,
+    bucket_counts: dict[str, int],
+    doors: list[dict[str, str]],
+    door_shapes: dict[str, int] | None = None,
 ) -> tuple[int, int, int]:
-    """Grade one file: (sites, writes, unresolved)."""
+    """Grade one file: (sites, writes, unresolved).
+
+    The per-door shape field (single / multi) is collected while walking the
+    call sites, because the shape is a property of the whole fn, not of the
+    statement, and each door is appended once its fn has been fully walked.
+    """
     consts = const_map(code)
     sites = writes = unresolved = 0
     for start, end, _head in fn_spans(code):
         body = code[start:end]
+        fn_doors: list[dict[str, str]] = []
+        fn_writes = 0
         sig = code[start : start + 500].split("{")[0]
         txs = [m.start() for m in OWN_TX.finditer(body)]
         tx_param = bool(TX_PARAM.search(sig))
@@ -488,6 +518,7 @@ def census_family(
                 if kind != "write":
                     continue
                 writes += 1
+                fn_writes += 1
                 recv_tx = bool(re.search(r"\btx\b", recv))
                 if any(t < at for t in txs):
                     bucket = "own-tx"
@@ -501,15 +532,23 @@ def census_family(
                     bucket = "door"
                 bucket_counts[bucket] += 1
                 if bucket == "door":
-                    doors.append(
-                        {
-                            "file": rel,
-                            "line": line_of(code, start + at),
-                            "fn": _head.strip(),
-                            "call": call.strip("("),
-                            "sql": " ".join(sql.split())[:70],
-                        }
-                    )
+                    door = {
+                        "file": rel,
+                        "line": line_of(code, start + at),
+                        "fn": _head.strip(),
+                        "call": call.strip("("),
+                        "sql": " ".join(sql.split())[:70],
+                    }
+                    fn_doors.append(door)
+        for door in fn_doors:
+            door["writes_in_fn"] = str(fn_writes)
+            # Doors, not statements: a fn whose other writes run through a
+            # transaction is single, because those statements are atomic.
+            shape = "multi" if len(fn_doors) > 1 else "single"
+            door["shape"] = shape
+            doors.append(door)
+            if door_shapes is not None:
+                door_shapes[shape] = door_shapes.get(shape, 0) + 1
     return sites, writes, unresolved
 
 
@@ -598,15 +637,24 @@ def main(argv: list[str] | None = None) -> int:
         doors: list[dict[str, str]] = []
         try:
             for label, files in families.items():
-                counts = {"files": len(files), "sites": 0, "writes": 0, "unresolved": 0}
+                counts = {
+                    "files": len(files),
+                    "sites": 0,
+                    "writes": 0,
+                    "unresolved": 0,
+                    "single": 0,
+                    "multi": 0,
+                }
                 buckets: dict[str, int] = {k: 0 for k in DOOR_ORDER}
                 reader.load(files)
+                shapes: dict[str, int] = {}
                 for rel in files:
                     code = mask_comments(reader.read(rel))
-                    s, w, u = census_family(rel, code, buckets, doors)
+                    s, w, u = census_family(rel, code, buckets, doors, shapes)
                     counts["sites"] += s
                     counts["writes"] += w
                     counts["unresolved"] += u
+                counts.update(shapes)
                 counts.update(buckets)
                 scope[label] = counts
         finally:
@@ -653,6 +701,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"{c['writes']} write(s) graded, {c['unresolved']} unresolved - "
                 f"own-tx {c['own-tx']}, tx-handle {c['tx-handle']}, "
                 f"tx-param {c['tx-param']}, conn-param {c['conn-param']}, door {c['door']}"
+                f"    of those doors: {c['single']} single-statement, "
+                f"{c['multi']} multi-write (an atomicity gap)"
             )
         if args.report_only:
             print("  NOT JUDGING (--report-only)")
@@ -804,6 +854,29 @@ fn tx_param_fq_write(tx: &rusqlite::Transaction) -> rusqlite::Result<usize> {
             .optional()?
             .unwrap_or(0);
         let rows = tx.execute("UPDATE t SET attempts = ?1", [attempts + 1])?;
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    // The shape the round-51 triage counts: TWO writes in one function with
+    // no transaction anywhere, so neither statement is atomic with the other.
+    // This is the fixture of IMG-WORKER-RACE-01, shrunk to size.
+    fn multi_write_no_tx(&self) -> rusqlite::Result<usize> {
+        self.ns.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        self.ns.conn().execute("UPDATE t SET a = ?1 WHERE b = ?2", [1, 2])
+    }
+
+    // The other side of the shape rule, and the direction that grades it: ONE
+    // transaction-covered write plus ONE autocommit write in the same fn. The
+    // count is of doors, not of statements, so this fn is single - counting
+    // statements would flag it and miss the point entirely.
+    fn door_before_tx_write(&self) -> rusqlite::Result<usize> {
+        let rows = self.ns.conn().execute("INSERT INTO t2 (a) VALUES (?1)", [1])?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.ns.conn(),
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        tx.execute("UPDATE t SET a = ?1", [1])?;
         tx.commit()?;
         Ok(rows)
     }
@@ -963,20 +1036,30 @@ def self_test() -> int:
         want(
             "Transaction::new_unchecked counts as own-tx, not tx-handle",
             payload["population"]["modules"]["own-tx"],
-            4,
+            5,
         )
         want(
             "Transaction::new_unchecked leaves the tx-handle bucket where it was",
             payload["population"]["modules"]["tx-handle"],
             2,
         )
+        # Two fns each yield TWO doors, so the count is eight while the
+        # distinct names are seven. Both halves, because the shape is per door
+        # and the door is per statement.
         want(
-            "exactly five doors in the fixture",
-            names,
+            "seven doors in the fixture, six distinct functions",
+            (len(names), len(set(names))),
+            (8, 7),
+        )
+        want(
+            "the distinct door names",
+            sorted(set(names)),
             [
                 "fn accessor_prepare_chain",
                 "fn accessor_write",
                 "fn const_write",
+                "fn door_before_tx_write",
+                "fn multi_write_no_tx",
                 "fn multiline_write",
                 "fn tx_after_write",
             ],
@@ -998,6 +1081,34 @@ def self_test() -> int:
             "a prepare chain is not double-graded, so it adds no unresolved site",
             payload["population"]["modules"]["unresolved"],
             1,
+        )
+
+        # The round-51 addendum: a door holding one write is not a defect at all,
+        # and the census must say so per door. A mutant that counts every door as
+        # multi fails the first direction; one that never splits fails the second.
+        want(
+            "a two-write door carries its shape per door",
+            sorted(d["writes_in_fn"] for d in doors if d["fn"] == "fn multi_write_no_tx"),
+            ["2", "2"],
+        )
+        want(
+            "the population splits single from multi",
+            (payload["population"]["modules"]["single"], payload["population"]["modules"]["multi"]),
+            (6, 2),
+        )
+        # The shape, per door, which is what a triage filters on: the fn whose
+        # only uncovered write sits BEFORE a transaction is single, and the fn
+        # with two uncovered writes is multi. The first is the direction that
+        # grades the count as doors rather than statements.
+        want(
+            "a fn with one uncovered write and one covered write is single",
+            sorted(d["shape"] for d in doors if d["fn"] == "fn door_before_tx_write"),
+            ["single"],
+        )
+        want(
+            "a fn with two uncovered writes is multi, per door",
+            sorted(d["shape"] for d in doors if d["fn"] == "fn multi_write_no_tx"),
+            ["multi", "multi"],
         )
 
         # The floor's two halves, graded purely: population_floor_violation names
@@ -1022,11 +1133,14 @@ def self_test() -> int:
         # with the other half deleted.
         rc = run(WRITE_TX_SOURCE, tmp, "accepted",
                  baseline_doors={k: {"note": "fixture door"}
-                                 for k in ("modules/repository.rs:27:.execute",
+                 for k in ("modules/repository.rs:27:.execute",
                            "modules/repository.rs:35:.prepare",
                            "modules/repository.rs:54:.execute",
                            "modules/repository.rs:61:.execute",
-                           "modules/repository.rs:72:.execute")})
+                           "modules/repository.rs:72:.execute",
+                           "modules/repository.rs:137:.execute",
+                           "modules/repository.rs:138:.execute",
+                           "modules/repository.rs:146:.execute")})
         want("a baseline-accepted door exits 0", rc, 0)
         rc = run(WRITE_TX_SOURCE, tmp, "stale",
                  baseline_doors={"modules/repository.rs:27:.execute": {"note": "fixture door"},
