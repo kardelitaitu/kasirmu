@@ -18,7 +18,7 @@
 
 ---
 
-## 2026-12-11 — The plain-text fallback divided by nothing, so a $500 charge printed "50000 USD", so a $500 charge printed "50000 USD"
+## 2026-12-11 — The plain-text fallback divided by nothing, so a $500 charge printed "50000 USD"
 
 **Problem:** `TemplateParameter::currency` (`crates/kasirmu-notification/src/lib.rs`) built the plain-text `fallback_value` as `format!("{amount} {code}")` — the minor-unit integer with the code glued on. That field is where Meta's docs put the human-readable text, rendered on a client that cannot show the currency widget, so it was the only amount many readers ever saw. USD minor is cents: `currency("USD", 50_000)` printed `"50000 USD"` where the amount is $500.00, a 100× overstatement shown to the customer. KWD, exponent 3, was worse in the other direction — 12 fils came out as `"12 KWD"` rather than `0.012 KWD`, a 1,000× overstatement. The same constructor's doc comment claimed `currency("IDR", 50_000)` renders "Rp50.000", which is true of the widget but was never true of the fallback it sits beside. It went uncaught because the only test of this constructor (`crates/kasirmu-notification/src/lib_tests.rs`, `template_parameter_currency`) asserted the widget's fields — `currency_code` and `amount_1000` — and never the `text` one.
 
