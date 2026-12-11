@@ -2227,6 +2227,12 @@ conn-param 6, door 104, all 104 baselined in scripts/write-transactions-baseline
 door outside the baseline or a stale entry exiting 1. Status ADVISORY, no ci block; the
 promotion arc needs the two dev-ci.yml#static-gates steps first, then the flip.
 
+Next unit (recorded, not owner design): the 104 baselined doors are now the detector for the
+next SET-WRITE-TX-01. The queue is ranked by call traffic, so triage starts at the door with the
+most write traffic in crates/kasirmu-core/src/db (the sales and products families), and the rule
+for accepting a repair is the one the round-54 fixture already pins: an own-tx BEFORE the write,
+not after it.
+
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
 classification is not an acceptance):
