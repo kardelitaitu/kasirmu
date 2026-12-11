@@ -3424,3 +3424,95 @@ on the host Go 1.27.4 (encoding/json/v2 makes pocketbase v0.39.6 re-enter
 `Collection.UnmarshalJSON` through its own type alias to the 1 GB stack limit) and green under
 the pin `go.mod` declares and the CI gate exports. The one REAL red was the gate above, and it
 was mine.
+
+## 2026-12-11 — The interpreter floor was enforced everywhere except the one runner nobody audits
+
+### Problem
+
+AGENTS.md §5 pins the gate scripts at **>= Python 3.12** and the repo resolves that floor in
+three of its four runners: `scripts/python-env.sh` for the check.sh matrix,
+`.githooks/pre-commit` for the hook, and `scripts/python-interpreter.mjs` for the
+Node tests. The fourth runner — GitHub Actions — was the one place it was not enforced:
+`.github/workflows/*.yml` contained **zero** `setup-python` / `python-version` occurrences, so
+every `run: python3 scripts/x.py` step resolved to whatever the runner image shipped.
+A census over the five live workflows measured 115 invocations in 9 jobs, **all unpinned**.
+
+### Why it survived
+
+Every checker that watches the runners watches their *content*, not their *interpreter*.
+`verify-runner-commands.py` resolves script PATHS (241 references across 8 runner files);
+`verify-runner-claims.py` audits positive CI-enforcement prose; `verify-workflow-syntax.py`
+parses. None of them can see that a job has no Python at all, so the missing pin was
+invisible to the three gates most likely to notice it.
+
+The local half looked healthy, which is the trap: `bash scripts/check.sh` resolves its
+interpreter through the newest-first ladder and is green on this host. The hazard only
+fires on a runner image or a host with a different `python3` — which is exactly what
+this machine has. Measured 2026-12-11, with the host `python3` 3.9.6:
+
+- `python3 scripts/verify-ci-docs-drift.py --self-test` exits 1 with
+  `TypeError: unsupported operand type(s) for |: "types.GenericAlias" and "NoneType"` at
+  `scripts/verify-ci-docs-drift.py:204` — the `list[dict] | None` annotation in
+  `load_gates()`, which 3.9 cannot evaluate. Green under `python3.12`.
+- `python3 scripts/test-runner-labels.py` exits 2 refusing to compare against an
+  unknown baseline. Green under `python3.12`.
+- `python3 scripts/check-api-drift-table.py --self-test` exits 1 with
+  `TypeError: write_text() got an unexpected keyword argument "newline"` at
+  `scripts/check-api-drift-table.py:242` — `Path.write_text` gained `newline` in 3.10.
+  Green under `python3.12`.
+
+This is the same class as GO-LANE-TOOLCHAIN-01 (round 36): a red that belongs to the host
+toolchain, not the repository. Recorded, not patched — the fix belongs where the floor is
+declared, not in the checker.
+
+### Solution
+
+Two parts, in the established order (the arc `entry-point-guard` took in round 18,
+`citation-drift` in round 35, `comment-citations` in round 39): pin the floor, then ship the
+gate that keeps the pin.
+
+1. **Pin.** `832b1b967` added one `actions/setup-python` step to each of the nine jobs
+   that invoke a gate script, pinned at `3.12`. The SHA was sourced, not invented:
+   `a26af69be951a213d495a4c3e4e4022e16d87065` is the only commit-position 40-hex string on
+   the v5 release page, cross-checked against the commit page and the raw `action.yml`.
+   Nine blocks, 108 inserted lines, 0 deletions.
+2. **Gate.** New `scripts/check-ci-python-pin.mjs` fails when a live workflow `run:`
+   step invokes an interpreter without a version pin. A `$PYTHON` reference is NOT a pin
+   for it — nothing on the runner resolves it, which was the whole hole. Two-pass by
+   design: the pinned-job set is collected first, so a pin appearing later in a job
+   covers its earlier steps. Line-oriented rather than a YAML parse, so it runs on a file
+   mid-edit and leaves the parse verdict to `verify-workflow-syntax.py`. Exit 2 on an
+   unreadable root: it refuses rather than reporting clean.
+
+   The checker carries the repo's own entry-point helper
+   (`import { invokedAsMain } from "./lib/entry-point.mjs"`), not a fresh raw compare —
+   the seventh copy of the idiom TOOLING-SYMLINKGUARD-01 exists to end. Its first draft
+   reproduced it and answered exit 0 with no output; the entry-point guard is what caught it.
+
+### Test counts
+
+- `node scripts/check-ci-python-pin.mjs` → exit 0, `clean - 5 workflow(s), every python invocation is pinned`.
+- `--self-test` → exit 0, 8 directions, including the mixed job that carries both
+  spellings on one step list and must flag only the unpinned one.
+- Sabotage: `scripts/check-ci-python-pin.mjs` is census index 5 of 122;
+  `--skip 5 --limit 1` → `KILLED exit 0 -> 1`, 0 SURVIVED.
+- Hand unpin: replacing one `- uses: actions/setup-python@` line made the gate name
+  `dev-ci.yml:240 job website - python3 scripts/verify-website-assets.py` and exit 1; the
+  workflow was restored (diff against HEAD = 0 lines) and the gate returned clean.
+- Entry-point guard: 63 `.mjs` files scanned, 0 raw compares; a symlinked invocation runs
+  the bare check and the self-test instead of exiting 0 silently.
+- Wiring meta gates: `bash -n scripts/check.sh`, `json.tool` on gates.json,
+  `verify-gate-completeness.py` (every step named or classified), `check-gate-runners.py`
+  (158 gates, every declared runner resolves), `verify-selftests-wired.py` (112 of 114),
+  `verify-ci-docs-drift.py` (0 drift items), `verify-workflow-syntax.py` (5 workflows parse) —
+  all exit 0.
+
+### Remaining risks
+
+- The pin covers the nine jobs that invoke a gate script today. A new job needs its own
+  step, and the gate is what fails when it is missing — that is the point of shipping it.
+- The gate is ADVISORY for the C25 reason `data-testid-compliance` is: no workflow runs
+  it yet, so a required label would claim an enforcement nothing performs. Promotion is
+  the same two-step arc: add the CI steps, then flip the status.
+- Line-oriented parsing accepts a workflow no YAML parser would; that verdict stays with
+  `verify-workflow-syntax.py`, which is deliberately unchanged.

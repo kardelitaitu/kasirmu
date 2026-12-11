@@ -1951,6 +1951,64 @@ coverage floors + self-test and `check-tz-invariance.py` from `ui/`, `npm test` 
 another lane's 141 uncommitted lines.
 
 
+### Round 46 (executed 2026-12-11) — gate health: the interpreter floor was enforced in three of four runners
+
+**Symptom.** Round 43 ran the `ci-docs-drift` lane by hand and three steps went red under
+bare `python3`: `verify-ci-docs-drift.py --self-test` (TypeError on a `list[dict] | None`
+annotation), `test-runner-labels.py` (exit 2, unreadable baseline) and
+`check-api-drift-table.py --self-test` (TypeError on `write_text(newline=)`). All three
+were green under `python3.12` — the documented host-toolchain hazard, not repo defects.
+
+**Root cause.** AGENTS.md §5 pins the gate scripts at Python >= 3.12 and the repo resolves
+that floor in `scripts/python-env.sh` (check.sh), `.githooks/pre-commit` and
+`scripts/python-interpreter.mjs` (Node tests). The GitHub Actions runner was the FOURTH
+place and it resolved nothing: `.github/workflows/*.yml` had zero `setup-python`
+steps, so 115 checker invocations across 9 jobs ran whatever the image shipped. The three
+checkers that watch the runners watch their content (paths, prose, syntax), never their
+interpreter — so the missing pin was invisible to the gates most likely to notice it.
+
+**Fix.** `832b1b967` pins the nine jobs at 3.12 with
+`actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5` (SHA sourced from the
+v5 release page, cross-checked against the commit and `action.yml`). New
+`scripts/check-ci-python-pin.mjs` then fails when a live workflow `run:` step invokes an
+interpreter without a version pin. A `$PYTHON` reference is not a pin for it. Two-pass so a
+later pin covers a job's earlier steps; line-oriented so it grades a mid-edit file; exit 2 on
+an unreadable root rather than a false clean. 8 self-test directions incl. the mixed job.
+
+**Kill proofs.** Sabotage census index 5 of 122 → `KILLED exit 0 -> 1`, 0 SURVIVED. Hand
+unpin → the gate names `dev-ci.yml:240 job website` and exits 1. Symlinked invocation →
+runs, does not exit 0 silently. Entry-point guard: 63 `.mjs` files, 0 raw compares.
+
+**Wiring.** Two `check.sh` steps + one ADVISORY `gates.json` row, per the C25 ruling
+`data-testid-compliance` follows: no workflow runs it yet, so a required label would
+claim an enforcement nothing performs. Meta gates green: `bash -n`, `json.tool`,
+`verify-gate-completeness`, `check-gate-runners` (158 gates), `verify-selftests-wired`
+(112 of 114), `verify-ci-docs-drift` (0 drift items), `verify-workflow-syntax` (5 workflows).
+
+**Method note.** The second half of the round re-ran the three unpinned steps under
+`python3.12` and all were green, which is the attribution: a red that follows the
+interpreter is a host hazard. The same reasoning that closed GO-LANE-TOOLCHAIN-01 in round
+36 with a documented warning rather than a patch — the fix belongs where the floor is
+declared, which is what the pin does.
+
+**Next unit (recorded, not owner design).** Promote this gate into `dev-ci.yml#static-gates` and
+flip its `gates.json` status ADVISORY -> REQUIRED, the same arc `entry-point-guard` took in
+round 18 and `citation-drift` in round 35. The UPDR-01 wiring and the PLG-LINETARGET-01
+implementation remain the open owner-design items; neither is touched here.
+**The self-inflicted defect, caught by the sweep rather than by me.** The full sabotage
+sweep after the pin scored `verify-release-workflow.py` PATH ALREADY RED. Bare run: one
+finding, `referenced path missing: scripts/x.py` -- the checker scans paths over the RAW
+workflow text with no comment stripping, so my own pin comment prose reddened a
+CI-required gate on the commit that pinned the interpreter. Reworded to prose in all ten
+blocks. The sweep also proved the `unpinned action` mutation anchor had been split by the pin
+block and was printing `SKIP anchor missing` -- an anchor that cannot be found proves nothing.
+Re-pointed to the adjacent checkout+setup-node pair; all 8 mutations CAUGHT, 4-rung ladder
+green, and both detectors re-proved KILLED by their own sabotage slice.
+
+**Final sweep table (after both repairs).** 122 checkers, 0 SURVIVED, 122 killed, 0
+RELOCATION-SENSITIVE, 0 NO MUTATABLE FUNCTION, 0 PATH ALREADY RED -- the first fully clean
+table. Rust workspace: 11812 passed / 0 failed / 109 ignored, 123 `test result:` lines.
+
 ## 11. Acceptance — what earns `done-`
 
 
