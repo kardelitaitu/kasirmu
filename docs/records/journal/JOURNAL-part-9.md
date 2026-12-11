@@ -3149,3 +3149,79 @@ Remaining risks
   land, that lane re-points all three in its own commit.
 - The findings register is still dirty with another lane's 141 uncommitted lines,
   so this round's finding rides here and in the plan only.
+
+## 2026-12-11 — The blank-target class two citation gates could not see between them
+
+Problem
+
+A comment citation (`path:line`) is a claim about another file, and nothing graded the
+class where the coordinate lands on a blank or punctuation-only line outside the eight UI
+feature roots. Two gates existed and were blind in opposite directions:
+`scripts/check-citation-drift.mjs` grades only the past-EOF and range-overrun classes,
+while `ui/src/__tests__/featureCommentPaths.test.ts` grades blank and punctuation-only
+but roots its walk in the eight UI prefixes (features, api, hooks, components, utils,
+app, theme, __tests__). So every citation under `crates/`, `apps/`, `platform/`,
+`modules/`, `foundation/`, `scripts/`, `website/` and `ui/e2e/` carried a coordinate no
+gate could reach, and the whole-repo census measured 18 of them (15 blank, 2 past-EOF,
+1 range-overrun) over 3860 tracked files. The two shapes that mattered: a migration
+comment citing an ADR paragraph that had moved (crates/kasirmu-core/migrations
+20261012_stock_summary_qty_nonnegative.sql:13), and an e2e spec citing the CSS rule
+whose line had drifted under a later sheet edit (ui/e2e/memo-overlay.spec.ts:35).
+
+Why it survived
+
+Round 25 named the follow-up almost verbatim — "a gate-ready census must grade the
+whole RANGE rather than the first line, and read HEAD rather than the working tree" —
+and rounds 23 to 31 then repaired about seventy rows by hand without landing the gate.
+The reason is structural, not laziness: each row needed its own verification against
+`git show HEAD:<path>`, so the census stayed a probe, and a probe does not fail a build.
+The population was also small enough to look like a backlog rather than a defect class.
+
+Solution
+
+Two commits. `53def216a` docs(citations): the seventeen comment citations the
+whole-repo census proved moved, re-anchored across 16 files (+22/-20) — every anchor
+verified against `git show HEAD:` before the edit, and the two historical claims
+reworded rather than re-pointed (the root-manifest `[profile.release]` block in
+`crates/kasirmu-bridge/src/testing_tests.rs`, and the `JOURNAL-part-9.md` pin in
+`scripts/check-docs-budget.py`, now stamped with the verb the exemption list carries).
+`80713e962` fix(tooling): `scripts/check-comment-citations.mjs` (new, 458 lines) plus
+its check.sh steps and its gates.json row. Eight load-bearing decisions: it reads HEAD
+through `git ls-tree -r HEAD --name-only -z` plus one `git cat-file --batch` round trip
+(a dirty file is not graded yet, the same contract `check-citation-drift.mjs` carries);
+it excludes the same eight UI prefixes so two gates never grade one line; it threads
+block-comment depth in a single pass and treats a Rust attribute as not a comment
+opener; it grades the WHOLE cited range, not its first line; its exemptions are the
+round-37 census vocabulary rather than a new one (a HIST verb on the cite line or the
+line above, an `AS OF <sha>` stamp within two lines or anywhere in the comment block
+above, the pragma `comment-citation: allow`); an unresolvable target is prose, not a
+finding; an empty population exits 2 rather than reading as a pass; and the footer is
+the shared `invokedAsMain` import, never a homebrew entry-point compare.
+
+Test counts
+
+Self-test exit 0, 11 rows (three graded classes, four exemption spellings, the
+HEAD round trip that proves an uncommitted target edit is invisible, the non-blank
+leave-alone, the unresolvable-target row). Bare run at HEAD: 1341 comment citations in
+2207 files, 0 findings, 129 historical, 138 unresolvable. Reads 1352 citations in 2208
+files at the committed HEAD once the gate file itself is in scope. The detector is
+proven alive rather than asserted: `sabotage-selftests.py --skip 7 --limit 1` reports
+`check-comment-citations.mjs git KILLED exit 0 -> 1`, 0 SURVIVED. Meta gates all exit 0
+— verify-gate-completeness, check-gate-runners, verify-ci-docs-drift, and
+verify-selftests-wired at 111 of 113 (was 110 of 112). Through a symlink the self-test
+still prints its banner and exits 0, which is the TOOLING-SYMLINKGUARD-01 check.
+
+Remaining risks
+
+ADVISORY by the C25 ruling `data-testid-compliance` follows — no workflow runs it
+yet, so a required label would claim an enforcement nothing performs. The promotion
+path is recorded in gates.json: two dev-ci.yml#static-gates steps first, then the
+status flip, the arc entry-point-guard took in round 18 and citation-drift in round
+35. One class stays OUT of this gate deliberately: a citation to a line that exists
+but holds the wrong thing. A coordinate carries no symbol, so grading that class needs
+the meaning the comment MEANS and carries a real false-positive rate — the
+documented one is `crates/kasirmu-core/src/db/regional_tests.rs:176`, which points at
+the literal empty string of the org-layer COALESCE array and is correct. The findings
+register entry is parked behind another lane uncommitted 141 lines in
+`docs/records/findings/audit-open-findings.md`, so this record and the plan row carry
+the finding until that lane lands.

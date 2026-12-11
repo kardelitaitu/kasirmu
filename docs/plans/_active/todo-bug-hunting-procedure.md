@@ -1802,6 +1802,36 @@ touch-target reset is gone from theme/components.css (no gate flags it — the t
 line is non-blank), and the themeTokenCompliance.test.ts calibration count of 9
 root-only sites stays a recorded measurement because its class
 (`TAILED_TOKEN_REFS`, test:2952) cannot be re-derived by hand.
+
+### Round 40 (executed 2026-12-11) — tooling: the blank-target comment-citation gate, and the eighteen citations it found
+
+- The census: 3860 tracked files, 18 residual rows (15 blank, 2 past-EOF, 1
+  range-overrun), reading HEAD. The class existed because the two citation gates are
+  blind in opposite directions — `check-citation-drift.mjs` grades only past-EOF and
+  range-overrun, and `featureCommentPaths.test.ts` grades blank and punct but walks
+  only the eight UI feature prefixes, so `crates/`, `apps/`, `platform/`, `modules/`,
+  `foundation/`, `scripts/`, `website/` and `ui/e2e/` had no grader at all.
+- The repair (`53def216a` docs(citations), 16 files +22/-20): every anchor measured
+  against `git show HEAD:<path>` before the edit — the owner-rulings citations to
+  their real R3/R8/R10 line, the ADR paragraph to :482, the smtp reader family to
+  `crates/kasirmu-crypto/src/lib.rs:575-582`, the sabotage wiring comment to
+  `check.sh:375 + dev-ci.yml:1061`, four e2e coordinates, the restore commands to
+  `apps/desktop-tauri/src/commands/data.rs:144-209`, and the dev-mock table shape to
+  `api/tables.ts:40`. Two historical claims were REWORDED, not re-pointed, so they
+  stay true without inventing a coordinate.
+- The gate (`80713e962` fix(tooling), 3 files +492): `scripts/check-comment-citations.mjs`,
+  458 lines, grading blank/punct-RANGE plus past-EOF plus range-overrun for LEADING
+  comment lines over the whole repo at HEAD. Its own header records what it does NOT
+  grade (a line that exists but holds the wrong thing) and why. Two check.sh steps and
+  a gates.json row, status ADVISORY with the promotion path written down.
+- Verified: self-test 11 rows exit 0; bare 0 findings;
+  `sabotage-selftests.py --skip 7 --limit 1` KILLED exit 0 -> 1 with 0 SURVIVED;
+  verify-gate-completeness / check-gate-runners / verify-ci-docs-drift exit 0;
+  verify-selftests-wired 111 of 113; symlink self-test exit 0; the re-anchored Rust and
+  UI paths re-check clean (`cargo check` over five crates, `npx eslint` over eight UI
+  files, `py_compile` over the two scripts).
+
+
 ## 11. Acceptance — what earns `done-`
 
 
