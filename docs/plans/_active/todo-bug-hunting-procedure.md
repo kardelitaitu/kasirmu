@@ -2214,6 +2214,19 @@ Verify (exit codes from unpiped runs): cargo test -p modules-settings → 23 pas
 NEXT UNIT (round 48, recorded for the round that follows): the transaction census behind SET-WRITE-TX-01 measured 1,603 SQL call sites across 201 production .rs files with NO gate anywhere grading the AGENTS.md section 3 MUST (grep over scripts/, .githooks/, .agents/skills/*/scripts, scripts/gates.json and scripts/check.sh for unchecked_transaction / outside a transaction / never write returns nothing, and section 3 lists the rule agent-enforced like Money). Most of those sites run inside a caller-owned transaction, so the unit that fits one round is a SPAN-AWARE static census of the own-transaction idiom (fn bodies that call .execute/.query without a transaction or a tx/conn parameter) shipped ADVISORY over the modules/* and crates/kasirmu-core/src/db families first, not the whole workspace - measured dormant code has no caller and repairing it changes a door no caller holds, which is a behaviour change nobody can observe, so the census must grade a DOOR (is a write outside a transaction) rather than a change. Held out of this round on purpose: TOP-PIN-01 (register :3271), TENANT-UNIQUE-01 (register :3683), MISC-TAXDIV-NEGATIVE (register :5222) and UPDR-01 / PLG-LINETARGET-01, the last two owner-design.
 
 
+### Round 54 (executed 2026-12-13) - tooling: the transaction MUST has a gate
+
+AGENTS.md section 3 marks the rusqlite-transaction MUST agent-enforced with no gate, the same
+class as Money. The census behind SET-WRITE-TX-01 measured 1,603 SQL call sites in 201
+production .rs files, the overwhelming majority inside a CALLER-owned transaction, so the
+new scripts/check-write-transactions.py grades a DOOR (a SQL write with no transaction
+evidence in scope), not a change. Measured: modules 55 files / 42 sites / 11 writes / 14
+unresolved - own-tx 5, tx-handle 4, tx-param 2, conn-param 0, door 0; crates/kasirmu-core/src/db
+97 files / 1261 sites / 311 writes / 510 unresolved - own-tx 149, tx-handle 52, tx-param 0,
+conn-param 6, door 104, all 104 baselined in scripts/write-transactions-baseline.json with a
+door outside the baseline or a stale entry exiting 1. Status ADVISORY, no ci block; the
+promotion arc needs the two dev-ci.yml#static-gates steps first, then the flip.
+
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
 classification is not an acceptance):

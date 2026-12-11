@@ -3816,3 +3816,69 @@ The repair follows the house idiom, taken from modules/sales/src/repository.rs:3
 The defect this round's own commit created is recorded here because it was caught only by re-running the gates AFTER the commit. a0d7b3e84's doc comment cited rusqlite lib.rs:1012 as the home of Connection::is_autocommit. Both HEAD-reading citation gates resolve a bare suffix against the repo, found modules/settings/src/lib.rs (111 lines), and reported the citation as past EOF — two false DRIFTED rows, red in the same round the commit landed. The class: a citation that points OUTSIDE the repository resolves by unique suffix to a same-named local file, and its line numbers are graded against that file. Repaired by naming the crate and the method instead of the foreign line number in 81b5f372a (a new commit, never an amend), after which both gates report 0 findings over 1,358 citations. This is the family's own rule in a new place — a citation must survive a resolver you do not control — and it is why the round ends with both citation gates re-run at the new HEAD rather than at the tree.
 
 Still open and unchanged by this round, all parked behind another lane's uncommitted docs/records/findings/audit-open-findings.md: TOP-PIN-01, TENANT-UNIQUE-01 and MISC-TAXDIV-NEGATIVE from the same harvest, plus the two owner-design rows carried since earlier rounds, UPDR-01 (the wiring needs a success discriminator) and PLG-LINETARGET-01 (the sale model has no per-line discount field). The rustdoc AppState repair at apps/desktop-tauri/src/lib.rs:9 and the ARCHITECTURE.md:1 -> manager.rs:162 citation stay parked behind the same lane's in-flight extraction of both lib.rs files.
+
+
+## 2026-12-13 - the transaction MUST has a gate: a DOOR, not a change
+
+AGENTS.md section 3 lists "rusqlite transactions for SQLite writes" beside the Money rule as
+agent-enforced with no gate, and the settings upsert that SET-WRITE-TX-01 repaired was the proof
+of what that costs: one INSERT in autocommit, atomic in autocommit too, and a violation anyway.
+The rule is the door, not the semantics - a sentence now carried by
+modules/settings/src/repository.rs itself. A gate that grades a CHANGE would be noise on that
+evidence: the census behind the finding measured 1,603 SQL call sites in 201 production .rs
+files, and the overwhelming majority are legitimately inside a CALLER-owned transaction. So
+scripts/check-write-transactions.py grades a DOOR - a SQL write with no transaction evidence
+in scope - over modules/*.rs and crates/kasirmu-core/src/db/*.rs.
+
+Measured 2026-12-12 over HEAD: modules 55 files / 42 sites / 11 writes / 14 unresolved -
+own-tx 5, tx-handle 4, tx-param 2, conn-param 0, door 0. crates/kasirmu-core/src/db 97 files /
+1261 sites / 311 writes / 510 unresolved - own-tx 149, tx-handle 52, tx-param 0, conn-param 6,
+door 104. The 104 doors are baselined in scripts/write-transactions-baseline.json, each keyed
+file:line:call with its note/fn/sql, and a door outside the baseline - or a stale baseline
+entry - exits 1, so the population cannot quietly grow. The door count is the number to watch
+when the next transaction-shaped defect is reported: it is the queue the census opened.
+
+Four design decisions, each carrying its evidence. (1) own-tx requires the transaction to open
+BEFORE the write - a savepoint taken after a statement has run is not a transaction around it,
+so fn tx_after_write is a door even though the line above it opens one. (2) A conn receiver is
+NOT a transaction handle, so the receiver rule is the narrow tx; a &Connection parameter is
+the conn-param bucket, counted and named and NEVER graded, because rusqlite Transaction derefs
+to Connection and a &Connection param can be a caller transaction in disguise. (3) An accessor
+chain such as self.ns.conn().prepare(...)?.execute([..]) IS a site - the first reader skipped
+every receiver ending in a close parenthesis as a double-graded prepared statement, which made
+it blind to the exact shape SET-WRITE-TX-01 shipped; only a prepare/prepare_cached tail is
+skipped now, chased past a trailing ?, and the fixture pins both halves of that (accessor_write
+is a door, and the prepare chain adds no unresolved site). (4) Reads HEAD through ONE git
+cat-file --batch round trip, never the working tree, because a lane mid-edit through
+crates/kasirmu-core/src/db would read as a door that does not exist.
+
+Two reader defects cost the checker its first two runs, both recorded in the file docstring so
+a later reader does not simplify them back. The header check compared parts[-1] against "blob"
+when parts[-1] is the SIZE, so every read returned an empty string, and the rev was a bare path
+that git cat-file --batch cannot resolve - it takes HEAD:path; together they produced a census
+of zero sites. The rewritten reader then deadlocked, because the interactive pattern (write one
+rev, flush, read one header) holds the pipe buffer while git waits for more input and the caller
+waits for a header that never comes - the one shape that works writes every rev at once plus a
+trailing newline, closes stdin and parses the stream sequentially. And BYTES NOT TEXT is
+load-bearing there: git sizes blobs in bytes, text mode sizes in characters, and
+modules/crm/src/lib.rs carries em dashes, so a character count sits below the byte count, the
+parse under-consumes and every later file is read out of its own body as a header.
+
+The floor is dead code without a caller, and an unverified floor is worse than none. The first
+POPULATION_FLOOR numbers were guesses, and the empty-population self-test direction caught
+that main() never called floor_violation at all - the census printed zeros and exited 0. The
+floors now sit below the measured numbers (modules {files:40, sites:15, writes:4}, core-db
+{files:75, sites:500, writes:100}) and enforce only on a real census, never under --report-only,
+the should_enforce_floor pattern copied from scripts/verify-architecture-boundaries.py:1245.
+Eight mutants were killed to prove it bites: blind skip, skip nothing, the ordering rule
+dropped, the floor enforced on a fixture, judging itself disabled, the floor never firing, the
+masker disabled, and the conn-param exemption removed. Two of them needed a new direction after
+the first proof run - the prepare-chain double-grade is invisible in the door list because an
+execute carrying parameters rather than SQL lands UNRESOLVED, so the assertion moved to the
+unresolved count.
+
+Status is ADVISORY, for the C25 reason comment-script-names is: no workflow runs it yet, so a
+required label would claim an enforcement nothing performs. Promotion needs the two
+dev-ci.yml#static-gates steps first and then the flip - the same arc entry-point-guard took in
+round 18, citation-drift in round 35, comment-citations in round 41 and ci-python-pin in round
+44.
