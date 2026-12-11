@@ -1902,6 +1902,21 @@ Running every `scripts/check.sh` step individually (the round-36 method) found t
 
 **Verified** (unpiped): `check-rbac-citations.py` exit 0 (862 files read); `check-ci-claims.py` 0 findings; `verify-agents-mirrors.py` exit 0; `check-dead-refs.py` exit 0 on all three registers; `check-cite-lines.py` flags nothing inside my ranges (plan 217/497/553/671/1200/1202 and journal <=2272 are the pre-existing other-lane rows); `git diff --numstat` plan 48/48, journal 36/36.
 
+### Round 44 (executed 2026-12-11) — gate health: the CI-required core-size ratchet was red at HEAD on four committed bug fixes
+
+The round-36 step-by-step sweep found `scripts/verify-core-size.py` red at step 113 at HEAD: `measured 41415 vs ceiling 41298 (+117 lines)`, all of it in the `db` half of the ADR-67 partition (`db 28150 (ceiling 28033, +117)` + `non-db 13265 (ceiling 13265, +0)`). The gate runs in CI as `core-size-ratchet` (`scripts/gates.json:1983`, `required`), so the branch was red on a merge gate.
+
+**Attribution was measured with the checker's own masker**, not read off the raw diff: a materialized tree at `1116351f0` counted through `measure()` and compared to HEAD gives db 28033 -> 28150 (+117) across four files — `db/kds_orders.rs` +69 from `b9ac19faf` (the Expo recall puts a served ticket back on the pass), `db/products_crud.rs` +23 from `0df08b108` and `685f5edab`, `db/sales_crud.rs` +20 and `db/sales.rs` +5 from `43c81ba43` — while `non_db_ceiling` did not move at all.
+
+**Repair** (`7d189ca7f` chore(gates), `scripts/core-size-baseline.json` 3/3): `db_ceiling` 28033 -> 28150, whole-crate `ceiling` 41298 -> 41415, `non_db_ceiling` unchanged at 13265, with the attribution, the two refused alternatives and the caveat appended to the file's own RAISE HISTORY.
+
+**Extraction was refused on the file's own recorded fact**: the measure counts production lines across the whole of `crates/kasirmu-core/src`, so splitting a file moves the number by zero lines; the only lever is moving code out of the crate, which the ADR-67 `db` budget explicitly tolerates. The per-file 1000-line budget stayed green (longest 864 masked).
+
+**The raise was proved not to have weakened the detector**: with the ceiling one line below the measured value (`--baseline-file` on a scratch copy), the gate exits 1 with `db 28150 (ceiling 28149, +1)` — the round-19 lesson applied to a size ratchet. Green at the committed state: the gate (headroom 0), its self-test (38/38 cases, 26/26 ladder rungs), `json.load` on the baseline.
+
+**Round-41 step-sweep residue, all attributed elsewhere and deliberately untouched**: `check-rust-doc-paths.py` and rustdoc step 12 (another lane's untracked `app_builder.rs` / `app_setup.rs` / `setup_*` extraction of `apps/desktop-tauri/src/lib.rs` and `apps/mobile-tauri/src/lib.rs`, 179/148 lines on disk against 1558/1974 at HEAD); `go test -short` (host Go 1.27.4 against the `go.mod` 1.25.0 pin — the gate command pins the toolchain and CI installs the same pin); step 216 `check-cite-lines.py`, which reads the dirty working tree and is itself another lane's in-flight edit.
+
+
 
 
 ## 11. Acceptance — what earns `done-`
