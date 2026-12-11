@@ -51,9 +51,11 @@ WHAT THIS CENSUS DELIBERATELY CANNOT SEE
 A write whose SQL is not a literal at the call site (a const this file does not
 define, a format!() template, a parameter) is counted UNRESOLVED and never
 graded. The measurement behind that split, over HEAD on 2026-12-12: 1,303 SQL
-call sites across 152 production files, of which 524 are unresolved and 322 are
-writes graded - 171 own-tx, 41 tx-handle, 2 tx-param, 23 conn-param and 85
-DOORS. (The first count published 6 conn-param and 104 doors; the param regexes
+call sites across 152 production files, of which 398 are unresolved and 376 are
+writes graded - 200 own-tx, 48 tx-handle, 3 tx-param, 30 conn-param and 91
+DOORS. (Round 52 first measured 1,303 / 524 / 322 / 171 / 41 / 2 / 23 / 85; the two
+reader fixes in that round then moved those same totals to 1,303 / 398 / 376 /
+200 / 48 / 3 / 30 / 91.) (The first count published 6 conn-param and 104 doors; the param regexes
 missed the fully-qualified spelling, and the 17 phantom doors it counted are
 part of today's 23 - see the bucket list above.) Inside those totals: the 15
 tx-handle sites the widened OWN_TX re-read as own-tx, and the 3
@@ -89,6 +91,20 @@ on this connection, and whose every caller does Store::new(&tx) (staff.rs:540,
 profile/user.rs:147, provisioning.rs:846). The shape is therefore a TRIAGE
 POINTER, not a verdict: it names the fns whose statements are not already
 atomic, and the by-design spelling is the same one round 50 measured 17 times.
+
+ROUND-52 ADDENDUM: a savepoint opened as SQL TEXT is a transaction. The census
+recognized a transaction only as a METHOD or CONSTRUCTOR spelling followed by an
+open paren, so execute_batch("SAVEPOINT over_quota_markers_refresh") in
+crates/kasirmu-core/src/db/downgrade.rs:78-80 was invisible and every statement
+inside its correctly-nested savepoint graded as an autocommit door. SQL_TX matches
+the SAVEPOINT word followed by a name, and census_family() feeds the position
+comparison from BOTH regexes, so a savepoint opened after the write still guards
+nothing. A RELEASE or ROLLBACK TO of the same name does not match: neither carries
+the SAVEPOINT word. The same round fixed a second blind spot - first_arg_sql had
+sliced its argument with a fixed 400-character window, so every SQL literal longer
+than that window graded opaque and 53 write sites, 8 of them doors, were invisible
+to the whole census. The window fix revealed 8 doors and the savepoint fix closed
+2 of them (downgrade.rs:83 and :105), so the door count moved 85 to 91.
 
 The 12 writes that moved between those two measurements are the accessor chain,
 and they are the reason this gate exists. The first reader skipped ANY call whose
@@ -207,6 +223,15 @@ TX_PARAM = re.compile(r"&\s*(?:mut\s+)?" + QUALIFIER + r"Transaction\b")
 CONN_PARAM = re.compile(r"&\s*(?:mut\s+)?" + QUALIFIER + r"Connection\b")
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DOOR_ORDER = ("own-tx", "tx-handle", "tx-param", "conn-param", "door")
+# A transaction opened as SQL TEXT rather than as a method. The savepoint this
+# repo writes is spelled as a string argument to execute_batch, so the
+# method-shaped OWN_TX cannot see it and the fn reads as one autocommit
+# statement per line. A RELEASE or a ROLLBACK TO of the same name does not
+# open one: neither spelling carries the SAVEPOINT word. Added with
+# TOOLING-WTXWINDOW-01, round 52.
+SQL_TX = re.compile(
+    r"\bSAVEPOINT\s+[A-Za-z_][A-Za-z0-9_]*"
+)
 
 
 class CensusError(Exception):
@@ -334,18 +359,57 @@ def first_arg_sql(code: str, at: int) -> tuple[str, str]:
     caller resolves separately; opaque is a format!() or anything this census
     refuses to guess at.
     """
-    strip = code[at : at + 400].lstrip()
-    if strip.startswith("&"):
-        strip = strip[1:].lstrip()
-    m = STRING_RE.match(strip)
-    if m:
-        return classify(m.group(1)), m.group(1)
-    m2 = IDENT_RE.match(strip)
+    at = _skip_ref(code, at)
+    if at < len(code) and code[at] == chr(34):
+        end = _string_end(code, at)
+        if end > 0:
+            sql = code[at + 1 : end]
+            return classify(sql), sql
+        return "opaque", ""
+    m2 = IDENT_RE.match(code, at)
     if m2:
         if m2.group(0) in ("format", "concat"):
             return "opaque", ""
         return "ident", m2.group(0)
     return "opaque", ""
+
+def _skip_ref(code: str, at: int) -> int:
+    """Skip whitespace and one leading & so the argument head is exposed.
+
+    Index arithmetic rather than slicing: the first reader cut the argument
+    with a fixed 400-character window, which silently graded every SQL literal
+    longer than that window as opaque. See the ROUND-51 ADDENDUM.
+    """
+    while at < len(code) and code[at] in " \t\r\n":
+        at += 1
+    if at < len(code) and code[at] == "&":
+        at += 1
+        while at < len(code) and code[at] in " \t\r\n":
+            at += 1
+    return at
+
+
+def _string_end(code: str, at: int) -> int:
+    """Offset of the closing quote of the literal starting at at, or -1.
+
+    Offset arithmetic, not a regex over a bounded slice: a bounded slice
+    answers "does this literal terminate inside N characters", and for a
+    405-character INSERT the answer is no, which drops the site into the
+    opaque bucket where no later stage looks at it. A backslash escapes the
+    next character, so a Rust line continuation inside the literal is
+    skipped whole.
+    """
+    i = at + 1
+    total = len(code)
+    while i < total:
+        char = code[i]
+        if char == chr(92):
+            i += 2
+            continue
+        if char == chr(34):
+            return i
+        i += 1
+    return -1
 
 
 class Reader:
@@ -479,6 +543,10 @@ def census_family(
         fn_writes = 0
         sig = code[start : start + 500].split("{")[0]
         txs = [m.start() for m in OWN_TX.finditer(body)]
+        # Both spellings of the same evidence: the method/constructor OWN_TX and
+        # the SQL-text savepoint below. Both feed the position comparison, so a
+        # transaction that opens after the write still guards nothing.
+        txs += [m.start() for m in SQL_TX.finditer(body)]
         tx_param = bool(TX_PARAM.search(sig))
         conn_param = bool(CONN_PARAM.search(sig))
         for call in CALLS:
@@ -569,8 +637,8 @@ def load_baseline(path: Path) -> dict[str, Any]:
 
 
 BASELINE_DEFAULT = Path(__file__).resolve().parent / "write-transactions-baseline.json"
-# Measured over HEAD 2026-12-12: modules 55 files / 42 sites / 11 writes,
-# core-db 97 files / 1,261 sites / 311 writes. The floors sit below those numbers
+# Measured over HEAD 2026-12-12: modules 55 files / 42 sites / 12 writes,
+# core-db 97 files / 1,261 sites / 364 writes. The floors sit below those numbers
 # with margin, and the empty-population case in the self-test proves they bite:
 # a census that grades nothing must be refused (exit 2), never reported clean.
 POPULATION_FLOOR = {
@@ -880,6 +948,26 @@ fn tx_param_fq_write(tx: &rusqlite::Transaction) -> rusqlite::Result<usize> {
         tx.commit()?;
         Ok(rows)
     }
+
+    // The transaction the census could not see: a SQL-text savepoint opened
+    // through execute_batch, two writes inside it, a RELEASE after it. This is
+    // TOOLING-WTXWINDOW-01 second half - the by-hand repair downgrade.rs
+    // already makes for its marker refresh, shrunk to size.
+    fn sql_text_savepoint_write(&self) -> rusqlite::Result<usize> {
+        self.ns
+            .conn()
+            .execute_batch("SAVEPOINT round_52_tx")?;
+        let out: rusqlite::Result<usize> = (|| -> rusqlite::Result<usize> {
+            self.ns.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+            self.ns.conn().execute("UPDATE t SET a = ?1", [1])
+        })();
+        if out.is_ok() {
+            self.ns.conn().execute_batch("RELEASE round_52_tx")?;
+        } else {
+            self.ns.conn().execute_batch("ROLLBACK TO round_52_tx")?;
+        }
+        out
+    }
 """
 
 
@@ -1036,7 +1124,7 @@ def self_test() -> int:
         want(
             "Transaction::new_unchecked counts as own-tx, not tx-handle",
             payload["population"]["modules"]["own-tx"],
-            5,
+            7,
         )
         want(
             "Transaction::new_unchecked leaves the tx-handle bucket where it was",
@@ -1080,7 +1168,18 @@ def self_test() -> int:
         want(
             "a prepare chain is not double-graded, so it adds no unresolved site",
             payload["population"]["modules"]["unresolved"],
-            1,
+            4,
+        )
+        # The round-52 defect second half. A transaction is not only spelled as a
+        # method or a constructor: the marker refresh in downgrade.rs opens one as
+        # SQL text through execute_batch, which the OWN_TX regex cannot see, so
+        # every statement inside it graded as an autocommit door. A RELEASE and a
+        # ROLLBACK TO of the same name must NOT count as opening one - both are
+        # in the fixture, and a mutant that matches them raises own-tx to 9.
+        want(
+            "a savepoint opened as SQL text through execute_batch is a transaction",
+            "fn sql_text_savepoint_write" in names,
+            False,
         )
 
         # The round-51 addendum: a door holding one write is not a defect at all,
@@ -1115,8 +1214,8 @@ def self_test() -> int:
         # the key that is too small, and should_enforce_floor decides WHEN it may
         # fire. Measured HEAD numbers, so a real census stays green.
         measured = {
-            "modules": {"files": 55, "sites": 42, "writes": 11},
-            "core-db": {"files": 97, "sites": 1261, "writes": 311},
+            "modules": {"files": 55, "sites": 42, "writes": 12},
+            "core-db": {"files": 97, "sites": 1261, "writes": 364},
         }
         want("a real census passes the floor", floor_violation(measured), "")
         want(

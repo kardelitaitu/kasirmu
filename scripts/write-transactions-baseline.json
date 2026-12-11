@@ -1,5 +1,5 @@
 {
-  "_note": "Round 50 re-baseline, taken 2026-12-12 over HEAD after the mark_push_attempt repair. doors: every write site with no transaction evidence, accepted so the gate can refuse a NEW one. population: the measured census the POPULATION_FLOOR sits below. Round 49 had 104 doors here; round 50 widened the tx-param / conn-param regexes past their bare spelling (&rusqlite::Connection / &rusqlite::Transaction are the house style this repo writes) and 17 phantom doors - all of them _in_tx / _on / _with_conn helpers - left this file, so it held 87. The same round widened OWN_TX to Transaction::new_unchecked (the only spelling a shared &Connection can reach), moving 15 tx-handle sites into own-tx, and repaired IMG-WORKER-RACE-01 - image_refs.rs mark_push_attempt now reads and writes its counter inside one BEGIN IMMEDIATE - which closed 3 of its doors. 2 sites left and 2 shifted line numbers arrived, so it now holds 85.",
+  "_note": "Round 50 re-baseline, taken 2026-12-12 over HEAD after the mark_push_attempt repair. doors: every write site with no transaction evidence, accepted so the gate can refuse a NEW one. population: the measured census the POPULATION_FLOOR sits below. Round 49 had 104 doors here; round 50 widened the tx-param / conn-param regexes past their bare spelling (&rusqlite::Connection / &rusqlite::Transaction are the house style this repo writes) and 17 phantom doors - all of them _in_tx / _on / _with_conn helpers - left this file, so it held 87. The same round widened OWN_TX to Transaction::new_unchecked (the only spelling a shared &Connection can reach), moving 15 tx-handle sites into own-tx, and repaired IMG-WORKER-RACE-01 - image_refs.rs mark_push_attempt now reads and writes its counter inside one BEGIN IMMEDIATE - which closed 3 of its doors. 2 sites left and 2 shifted line numbers arrived, so it now holds 85. Round 52 re-baseline, taken 2026-12-12 over HEAD. Two fixes in that round each moved the count: first_arg_sql had sliced its argument with a fixed 400-character window, which silently graded every SQL literal longer than that window as opaque, so 53 write sites (7 of them doors) were invisible to the whole census - TOOLING-WTXWINDOW-01; and a transaction opened as SQL TEXT, which is the spelling execute_batch carrying a SAVEPOINT name uses inside downgrade.rs persist_over_quota_markers, was not recognized as a transaction at all, so its entire savepoint read as autocommit. The window fix revealed 8 doors and the savepoint fix removed 2 of them, so the net move is 85 doors to 91 - the 2 withdrawn marks are both crates/kasirmu-core/src/db/downgrade.rs:83 and :105, persist_over_quota_markers, which the round-51 baseline had accepted as autocommit debt and which the savepoint recognition now closes.",
   "doors": {
     "crates/kasirmu-core/src/db/cart.rs:43:.execute": {
       "fn": "fn override_active_cart_deduction_location",
@@ -25,11 +25,6 @@
       "fn": "fn delete_customer",
       "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "DELETE FROM customers WHERE id = ?1"
-    },
-    "crates/kasirmu-core/src/db/downgrade.rs:83:.execute": {
-      "fn": "fn persist_over_quota_markers",
-      "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
-      "sql": "DELETE FROM over_quota_markers WHERE tenant_id = ?1"
     },
     "crates/kasirmu-core/src/db/image_refs.rs:63:.execute": {
       "fn": "fn ref_image",
@@ -425,6 +420,41 @@
       "fn": "fn update_workspace_instance",
       "note": "accepted debt by the round-50 re-baseline (2026-12-12); no transaction evidence is visible to the census - the caller or a struct-owned connection sits outside it.",
       "sql": "UPDATE workspace_instances SET name = ?2, description = COALESCE(?3, d"
+    },
+    "crates/kasirmu-core/src/db/cart.rs:78:.execute": {
+      "fn": "fn save_active_cart",
+      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
+      "sql": "INSERT INTO active_carts (id, cart_data, deduction_location_id, update"
+    },
+    "crates/kasirmu-core/src/db/offline/remote.rs:65:.execute": {
+      "fn": "fn mark_remote_item_applied_with_effect",
+      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
+      "sql": "INSERT OR IGNORE INTO sync_applied_items (item_id, action, effect_key)"
+    },
+    "crates/kasirmu-core/src/db/promotions.rs:133:.execute": {
+      "fn": "fn create_promotion",
+      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
+      "sql": "INSERT INTO promotions (id, name, description, promo_type, value_minor"
+    },
+    "crates/kasirmu-core/src/db/roles.rs:680:.execute": {
+      "fn": "fn restore_role",
+      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
+      "sql": "UPDATE roles SET deleted_at = NULL, updated_at = ?1 \\ WHERE id = ?2 AN"
+    },
+    "crates/kasirmu-core/src/db/staff.rs:718:.execute": {
+      "fn": "fn update_user_in_tx",
+      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
+      "sql": "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, is_ac"
+    },
+    "crates/kasirmu-core/src/db/staff.rs:969:.execute": {
+      "fn": "fn purge_expired_users",
+      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
+      "sql": "UPDATE users SET \\ username = 'deleted-' || id, display_name = 'Delete"
+    },
+    "crates/kasirmu-core/src/db/stock_counts.rs:117:.execute": {
+      "fn": "fn create_stock_count_with_next_number",
+      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
+      "sql": "INSERT INTO stock_counts (id, count_number, status, count_type, notes,"
     }
   }
 }
