@@ -1671,6 +1671,37 @@ The entry that quotes the `(TODO 3f)` marker is `docs/records/journal/JOURNAL-pa
 
 **Remaining risk, stated rather than hidden.** The graded class is line-REACHABILITY only. A citation whose target line exists but holds something else needs the symbol the comment MEANS, which a line number does not carry, and the false-positive rate is real and measured: `crates/kasirmu-core/src/db/regional_tests.rs:176` cites `db/regional.rs:114`, which really is the literal empty string inside the org-layer COALESCE array. Punctuation is sometimes the claim.
 
+### Round 35 (executed 2026-12-11) — tooling: the citation drift gate runs in CI, so its label is required
+
+The C25 objection that kept the gate advisory — "no workflow runs it, so a required
+label would claim an enforcement nothing performs" — was removed rather than argued
+around. Two steps in `.github/workflows/dev-ci.yml#static-gates` (`Citation drift`,
+`Citation drift self-test`, at :1833 and :1835 after the blank-line repair) sit after
+the entry-point guard's pair and above the job's ORDERING RULE, because their measured
+cost is 0.75s and 0.42s and the rule orders by ascending cost. `scripts/gates.json`
+promotes the row `advisory` -> `required` and gains the `ci` block naming
+dev-ci.yml/static-gates; the promotion sentence now records the arc instead of the
+intention.
+
+**The proof is the drift checker, not the eye.** `verify-ci-docs-drift.py` fails a
+`required` gate whose job carries `continue-on-error: true` (static-gates carries
+none) and an `advisory` gate whose job lacks it, so exit 0 with 0 drift items is the
+checker's own confirmation that the promotion is satisfiable — the same proof the
+entry-point guard's round-18 promotion needed. Alongside it: `verify-gate-completeness`
+(every check.sh step still named by a runner label), `check-gate-runners` (every
+declared runner resolves, so CI steps match against the declared job),
+`verify-workflow-syntax` (5 workflows parse), `verify-selftests-wired` (110 of 112) and
+`verify-selftest-sweep` (109 of 112), the bare gate exit 0 over 1342 citations in 2218
+files, and the self-test exit 0 with 9 fixture rows. `b1d1ef3d7` is the commit.
+
+**What stays open, stated plainly.** The gate grades line reachability, not meaning: a
+coordinate that lands on a line which exists but holds something else is invisible to
+it, by design, because the false-positive rate on that class is real
+(`crates/kasirmu-core/src/db/regional_tests.rs:176` cites the literal empty string and
+is correct). The findings register remains parked behind another lane's 141
+uncommitted lines, so this row and the journal entry are the whole record for now.
+
+
 ## 11. Acceptance — what earns `done-`
 
 

@@ -2900,3 +2900,46 @@ roster row is ADVISORY under the C25 ruling `data-testid-compliance` follows, an
 promoting it takes the two steps `dev-ci.yml#static-gates` needs first. The findings
 register is parked again behind another lane's 141 uncommitted lines, so this round's
 entries ride in the journal and the plan.
+
+## 2026-12-11 — The citation gate outgrew the ADVISORY label it shipped with
+
+**Problem.** The citation-drift gate shipped in the previous round under the C25 ruling
+`data-testid-compliance` follows: a required label with no runner claimed an
+enforcement nothing performed, so the row sat at `status: advisory` with runners
+`check.sh` only. That left the exact gap the gate was written to close open where it
+costs the most — a comment citation that drifts on a feature branch is invisible to a
+PR until merge, because no workflow ran the check that would name it. The row's own
+`_note` recorded the promotion path rather than the promotion.
+
+**Solution.** Two steps in `.github/workflows/dev-ci.yml#static-gates` — `Citation
+drift` (node scripts/check-citation-drift.mjs) and `Citation drift self-test` —
+inserted after the entry-point guard's pair and above the job's ORDERING RULE, with a
+comment carrying the same four sections the entry-point guard's carries: why it exists,
+what it proves, the measured cost, and the `Gate:` line that binds the step to the
+manifest. `scripts/gates.json` promotes the row `advisory` -> `required` and gains a
+`ci` block; the promotion sentence is rewritten so the row records the arc rather than
+the intention: the CI steps first, then the status, so a required label always names an
+enforcement CI performs.
+
+**Cost measured, and why the placement keeps the rule true.** 0.75s for the gate and
+0.42s for the self-test over 1342 citations in 2218 files at HEAD — below the 2s mark
+that every step above the ordering rule sits under, and the gate reads HEAD through
+`git ls-tree` plus one `cat-file --batch` round trip, so no service and no source tree
+walk is involved. The two whole-repo scans stay last.
+
+**Test counts.** `verify-workflow-syntax.py` exit 0 (5 workflows parse and declare
+jobs); `verify-gate-completeness.py` exit 0; `check-gate-runners.py` exit 0 (every
+declared runner resolves); `verify-ci-docs-drift.py` exit 0 with **0 drift items** —
+the direct proof that a `required` status is satisfiable, since that checker fails a
+required gate whose job carries `continue-on-error: true` and an advisory gate whose
+job lacks it; `verify-selftests-wired.py` exit 0 (110 of 112); `verify-selftest-sweep.py`
+exit 0 (109 self-tests across 112 checkers); the bare gate exit 0 (0 findings, 119
+historical, 139 unresolvable) and its self-test exit 0 (9 fixture cases). One
+cosmetic repair paid immediately: the insert dropped the blank line before the
+ORDERING RULE comment, restored to match the entry-point guard's shape.
+
+**Remaining risks.** The graded class is still line-*reachability* only — a coordinate
+on a line that exists but holds something else needs the meaning the comment MEANS, and
+its false-positive rate is measured, not assumed. The findings register is parked again
+behind another lane's 141 uncommitted lines, so this round's entry rides here and in
+the plan. `b1d1ef3d7` is the commit.
