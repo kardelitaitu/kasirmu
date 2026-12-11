@@ -2730,61 +2730,62 @@ entries for this round's family stay parked behind another lane's 141 uncommitte
 
 ## 2026-12-11 — Thirty comment citations that pointed at punctuation
 
-**Problem.** The citation census's @@BT@@PUNCT@@BT@@ bucket held 44 rows at the start of this
+**Problem.** The citation census's `PUNCT` bucket held 44 rows at the start of this
 round: citations whose target line is nothing but punctuation, so the row proves nothing
 about the coordinate it names. The census's own classifier
-(@@BT@@/tmp/k-r28-census.py:95-150@@BT@@) grades a citation to a NON-punctuation line as always
-acceptable, which means the @@BT@@text/range OK@@BT@@ bucket cannot see drift at all — a coordinate that
+(`/tmp/k-r28-census.py:95-150`) grades a citation to a NON-punctuation line as always
+acceptable, which means the `text/range OK` bucket cannot see drift at all — a coordinate that
 moved two hundred lines still reads green as long as its new line holds text. So the only
 way to work the tail is to read each row by hand.
 
 **Solution.** One re-anchor per site, each target line read from
-@@BT@@git show HEAD:<path>@@BT@@ before the edit, then the wtree-guard own/verify/check cycle and
-a single one-line pathspec commit — @@BT@@ecb3e978e@@BT@@, 31 files, 36 insertions and 35
+`git show HEAD:<path>` before the edit, then the wtree-guard own/verify/check cycle and
+a single one-line pathspec commit — `ecb3e978e`, 31 files, 36 insertions and 35
 deletions. Thirty of the 44 rows were closed. The census at the committed state:
-@@BT@@PUNCT 44 -> 10@@BT@@, @@BT@@text/range OK 2097 -> 2131@@BT@@, @@BT@@EOF 0@@BT@@, @@BT@@HIST 13@@BT@@ unchanged.
+`PUNCT 44 -> 10`, `text/range OK 2097 -> 2131`, `EOF 0`, `HIST 13` unchanged.
 
 Three of the thirty earned more than a line number:
 
-- @@BT@@apps/mobile-tauri/src/commands/staff_tests.rs:322@@BT@@ cited @@BT@@staff.rs:538@@BT@@ for the
-  tablet's duplicate of the desktop's role-assignment policy. @@BT@@:538@@BT@@ is a doc-comment line
-  inside @@BT@@update_role_scoped@@BT@@; the policy itself is @@BT@@enforce_role_assignment_policy@@BT@@
-  at @@BT@@crates/kasirmu-bridge/src/staff.rs:255@@BT@@. The citation now names the function.
-- @@BT@@ui/src/dev-mock/handlers/floorplan.ts:178@@BT@@ claimed @@BT@@api/tables.ts:81 documents
-  'cleaning'@@BT@@ as the post-release state. The word appears nowhere in the 93-line API file, and
-  nowhere in the bridge's @@BT@@release_table_scoped@@BT@@ either — only the e2e specs and this
+- `apps/mobile-tauri/src/commands/staff_tests.rs:322` cited `staff.rs:538` for the
+  tablet's duplicate of the desktop's role-assignment policy. `:538` is a doc-comment line
+  inside `update_role_scoped`; the policy itself is `enforce_role_assignment_policy`
+  at `crates/kasirmu-bridge/src/staff.rs:255`. The citation now names the function.
+- `ui/src/dev-mock/handlers/floorplan.ts:178` claimed `api/tables.ts:81 documents
+  'cleaning'` as the post-release state. The word appears nowhere in the 93-line API file, and
+  nowhere in the bridge's `release_table_scoped` either — only the e2e specs and this
   mock assert it. The comment now cites the wrapper it actually emulates,
-  @@BT@@updateTableStatusScoped@@BT@@ at @@BT@@ui/src/api/tables.ts:67@@BT@@, and states the transition as
+  `updateTableStatusScoped` at `ui/src/api/tables.ts:67`, and states the transition as
   this handler's own contract instead of as a documented one.
-- Four UI suites (@@BT@@noiseDitherCompliance@@BT@@, @@BT@@focusVisibleCompliance@@BT@@,
-  @@BT@@screenExtraction@@BT@@, @@BT@@cartExtraction@@BT@@) all cited @@BT@@scripts/verify-ftl-orphans.py:237@@BT@@
-  for the exact-or-boundary rule they lift to class names. @@BT@@:237@@BT@@ is inside the
-  @@BT@@snapshot_paths@@BT@@ docstring; the rule itself is the set comprehension at @@BT@@:410@@BT@@ —
-  @@BT@@n == p or n.startswith(p + "-")@@BT@@. Four call sites, one real line, all now pointing at it.
+- Four UI suites (`noiseDitherCompliance`, `focusVisibleCompliance`,
+  `screenExtraction`, `cartExtraction`) all cited line 237 of
+  `scripts/verify-ftl-orphans.py` for the exact-or-boundary rule they lift to class
+  names. That line is inside the
+  `snapshot_paths` docstring; the rule itself is the set comprehension at `:410` —
+  `n == p or n.startswith(p + "-")`. Four call sites, one real line, all now pointing at it.
 
 Three of the 44 targets were never where the census said they were, because its
-unique-suffix resolver bound a bare name to the wrong base: @@BT@@workspaces/tools.tsx@@BT@@ is
-at @@BT@@ui/src/features/workspaces/tools.tsx@@BT@@, @@BT@@AppearanceSettings.tsx@@BT@@ at
-@@BT@@ui/src/features/settings/AppearanceSettings.tsx@@BT@@, and @@BT@@tableLabel.ts@@BT@@ at
-@@BT@@ui/src/features/sales/utils/tableLabel.ts@@BT@@. Each citation now names its full path, so the
+unique-suffix resolver bound a bare name to the wrong base: `workspaces/tools.tsx` is
+at `ui/src/features/workspaces/tools.tsx`, `AppearanceSettings.tsx` at
+`ui/src/features/settings/AppearanceSettings.tsx`, and `tableLabel.ts` at
+`ui/src/features/sales/utils/tableLabel.ts`. Each citation now names its full path, so the
 resolver cannot mis-bind it again.
 
-**Test counts.** @@BT@@npx eslint@@BT@@ over the twelve changed UI files: exit 0.
-@@BT@@python3.12 scripts/verify-ipc-parity.py --self-test@@BT@@: exit 0, 29 cases + 72 extra guards,
-199 assertions, 592 registered + 157 aliasable. @@BT@@python3.12 scripts/verify-ftl-orphans.py
---self-test@@BT@@: exit 0. @@BT@@cargo check@@BT@@ over the seven touched crates — @@BT@@kasirmu-cloud@@BT@@,
-@@BT@@kasirmu-api@@BT@@, @@BT@@kasirmu-bridge@@BT@@, @@BT@@kasirmu-mobile@@BT@@, @@BT@@kasirmu-core@@BT@@, @@BT@@kasirmu-local-api@@BT@@,
-@@BT@@platform-sync@@BT@@ — exit 0, 34.39s. @@BT@@bash -n scripts/check.sh@@BT@@: OK.
+**Test counts.** `npx eslint` over the twelve changed UI files: exit 0.
+`python3.12 scripts/verify-ipc-parity.py --self-test`: exit 0, 29 cases + 72 extra guards,
+199 assertions, 592 registered + 157 aliasable. `python3.12 scripts/verify-ftl-orphans.py
+--self-test`: exit 0. `cargo check` over the seven touched crates — `kasirmu-cloud`,
+`kasirmu-api`, `kasirmu-bridge`, `kasirmu-mobile`, `kasirmu-core`, `kasirmu-local-api`,
+`platform-sync` — exit 0, 34.39s. `bash -n scripts/check.sh`: OK.
 
-**Remaining risks.** Ten @@BT@@PUNCT@@BT@@ rows stay open, and none is a defect. Two are the test's
-own worked examples of the stale class (@@BT@@featureCommentPaths.test.ts:404@@BT@@ and @@BT@@:489@@BT@@);
-two are the checker's own (@@BT@@check-cite-lines.py:101@@BT@@ and @@BT@@:412@@BT@@ cite @@BT@@rekey.rs:590@@BT@@
+**Remaining risks.** Ten `PUNCT` rows stay open, and none is a defect. Two are the test's
+own worked examples of the stale class (`featureCommentPaths.test.ts:404` and `:489`);
+two are the checker's own (`check-cite-lines.py:101` and `:412` cite `rekey.rs:590`
 deliberately, in a file that is another lane's dirty tree); one points into
-another lane's untracked new test file; one is @@BT@@regional_tests.rs:176@@BT@@, whose target line
-IS the literal @@BT@@""@@BT@@ and which is therefore a census false positive, not drift; and the
-two @@BT@@PaymentModal@@BT@@ rows plus @@BT@@products_tests.rs:93@@BT@@ were rejected as unverifiable
+another lane's untracked new test file; one is `regional_tests.rs:176`, whose target line
+IS the literal `""` and which is therefore a census false positive, not drift; and the
+two `PaymentModal` rows plus `products_tests.rs:93` were rejected as unverifiable
 because no symbol on their target lines matches what the comment claims. The
-@@BT@@KdsMainContent.tsx:132@@BT@@ row is already HIST-shaped with an @@BT@@AS OF 38d64900e^@@BT@@ stamp; the
+`KdsMainContent.tsx:132` row is already HIST-shaped with an `AS OF 38d64900e^` stamp; the
 census's HIST vocabulary simply does not know that spelling, so a correct historical
 record is reported as drift until the vocabulary widens.
 
@@ -3321,3 +3322,19 @@ process, because the documented flake is two concurrent PG runs dropping each ot
 
 **Solution.** No code change. A clean pass earns nothing on its own, and inventing a defect to
 justify a round is the failure mode the procedure's §9 forbids.
+
+## 2026-12-11 — The registers shipped carrying unsubstituted placeholders and citations no gate could grade
+
+**Problem.** Round 41 ran every step of `scripts/check.sh` individually and three gates came back red on my own register rows, all of them the same shape: text that was committed before the thing that grades it existed.
+
+1. The `@@BT@@PUNCT@@BT@@`-shaped placeholder tokens — 40 in the plan and 118 in the journal, the pre-backtick-builder scheme from the era when a literal backtick broke the harness parse — were committed verbatim, so the rows rendered as the literal characters instead of code spans.
+2. 95 markdown table-cell citations in the plan's PUNCT re-anchor table (rows 1533-1564) were written bare. `check-cite-lines.py` recognises a citation only inside backticks, so the whole table sat outside the graded population while the audit still reported a citation count — the blind spot `scripts/check-rbac-citations.py` RULE 2 exists to catch, and it did.
+3. Round 23's sentence "a `required` job per `scripts/gates.json:205`" was read by `.agents/skills/docs-auditor/scripts/check-ci-claims.py` as a claim about a CI job named `required`: its `claims_job()` matches the literal pattern `required` job, and the word is a `gates.json` STATUS. `cargo-clippy` is a live job, so the sentence was true and the reading was wrong.
+
+**Solution.** Three repairs, each verified against its own gate before the commit: the placeholder pass (a pure string replace, no regex), the span-aware table pass, and the sentence rewording to "a job whose `scripts/gates.json:205` status is `required`" — same claim, no backticked adjective beside the noun.
+
+**The self-inflicted defect, and why the first repair was worse than the defect.** The first table pass used single-character lookarounds to avoid re-wrapping an already-backticked citation. They only inspect ONE character, so on a citation already inside backticks the lookbehind passed at the interior and the failing lookahead backtracked the digit group: the pass re-wrapped the inside of a correct citation and took the rbac finding count from 95 to 142+. The write tool then dropped the backslash before the backtick in the corrected script's regex, so the backtick closed the Python string and the run died with `SyntaxError: unterminated string literal` at line 25 — the backslash-drop failure this session has paid for four times, in a new place each time. The recovery rebuilt both files from `git show HEAD:<path>` after proving the working tree held nothing foreign (`git diff --numstat` was exactly my two edited ranges), then re-ran with a span-aware pass that never touches a citation inside a backtick span.
+
+**Test counts.** `check-rbac-citations.py` exit 0 (862 files read); `check-ci-claims.py` 0 findings; `verify-agents-mirrors.py` exit 0; `check-dead-refs.py` exit 0, 0 unresolved, on all three registers; `check-cite-lines.py` reports 34 journal rows and 6 plan rows, every flagged line at or below 2272 against my ranges at 2733-2788 and 1179/1527-1587 — the pre-existing other-lane and dirty-tree rows only. `git diff --numstat` after the repair: plan 48/48, journal 36/36, exactly the lines the three repairs name.
+
+**Remaining risks.** The journal's 34 flagged rows are other lanes' historical rows and known dirty-tree false positives (`crates/kasirmu-bridge/src/data_tests.rs`, the two mid-extraction `lib.rs` files). The findings register stays parked: `docs/records/findings/audit-open-findings.md` still carries another lane's 141 uncommitted lines, so this entry rides here and in the plan only.

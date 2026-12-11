@@ -1176,7 +1176,7 @@ duplicate was removed while applying this row, with nothing deleted but the repe
 - `apps/mobile-tauri/src/commands/sync_tests.rs:944`, `:949`, `:953` — the tablet's copy of the same three asserts.
 - `crates/kasirmu-api/src/routes/sales_tenant_tests.rs:171`, `:182` — `needless_borrows_for_generic_args` on `&[&id]` and `&[&id, TENANT_A]`.
 
-**Why it survived:** clippy is a pre-push gate by policy (AGENTS.md §5.2) and `.githooks/pre-push` runs only `cargo check --workspace` + rustfmt, so no landing lane ran it; the only two readers are the fail-fast local gate (`scripts/check.sh:178`) and `dev-ci.yml#cargo-clippy`, a `required` job per `scripts/gates.json:205` — so the branch's CI has been red.
+**Why it survived:** clippy is a pre-push gate by policy (AGENTS.md §5.2) and `.githooks/pre-push` runs only `cargo check --workspace` + rustfmt, so no landing lane ran it; the only two readers are the fail-fast local gate (`scripts/check.sh:178`) and `dev-ci.yml#cargo-clippy`, a job whose `scripts/gates.json:205` status is `required` — so the branch's CI has been red.
 
 **Repair** — a spelling change, no behaviour: `assert!(x, "msg")` / `assert!(!x, "msg")` replace the literal-bool `assert_eq!` twins (the value moves into the failure text instead of a diff), and both `&[...]` borrows drop (`&[&str; 1]` and `[&str; 1]` both implement rusqlite's `Params`). No production code, no assertion weakened, dropped or re-scoped.
 
@@ -1524,66 +1524,66 @@ since round 13, so a pathspec commit would sweep their work (AGENTS.md §7.3). T
 
 ### Round 32 (executed 2026-12-11) — tooling: the citation census's punctuation tail, thirty of forty-four rows re-anchored
 
-The census's residual @@BT@@PUNCT@@BT@@ bucket (44 rows) was worked one row at a time, each
-target line read from @@BT@@git show HEAD:<path>@@BT@@ before the edit. Thirty rows closed in
-@@BT@@ecb3e978e@@BT@@ (31 files, +36/-35); ten remain open and none is a defect.
+The census's residual `PUNCT` bucket (44 rows) was worked one row at a time, each
+target line read from `git show HEAD:<path>` before the edit. Thirty rows closed in
+`ecb3e978e` (31 files, +36/-35); ten remain open and none is a defect.
 
 | Citing site | Was | Now | The line that moved it |
 |---|---|---|---|
-| apps/cloud-server/src/db_tests.rs:95 | routes/sales.rs:311 | routes/sales.rs:332 | claim_sale_idempotency call |
-| apps/cloud-server/src/quota_detector.rs:430 | pg/products.rs:664 | pg/products.rs:671 | INSERT INTO products |
-| apps/license-server/admin_auth_session_test.go:17 | web_otp.go:357 | web_otp.go:111 | func (s *otpStore) storeCodeFor |
-| apps/mobile-tauri/src/commands/hardware.rs:232 | hardware.rs:443 | hardware.rs:305 | print_sales_receipt_scoped (the ADR #49 twin) |
-| apps/mobile-tauri/src/commands/pos_tests.rs:142 | commands/pos.rs:161 | commands/pos.rs:157 | location_resolver::resolve_primary_location |
-| apps/mobile-tauri/src/commands/settings_tests.rs:2148 | settings.rs:766 | settings.rs:780 | require_permission_for_user |
-| apps/mobile-tauri/src/commands/staff_tests.rs:322 | staff.rs:545 | staff.rs:255 | enforce_role_assignment_policy (the fn, not a doc line) |
-| apps/mobile-tauri/src/commands/tables.rs:62 | tables.rs:64 | tables.rs:67 | create_table_scoped |
-| crates/kasirmu-api/src/lib_tests.rs:1020 | kasirmu-local-api/src/lib.rs:434 | :488 | allow_terminal_credentials: false |
-| crates/kasirmu-bridge/src/hardware.rs:429 | typed.rs:657 | typed.rs:703 | get_currency_thousands_separator |
-| crates/kasirmu-bridge/src/settings/core_tests.rs:62 | hardware.rs:431 | hardware.rs:444 | .filter(|v| !v.is_empty()) |
-| crates/kasirmu-core/src/db/inventory_seam.rs:102 | sales_lifecycle.rs:280 | sales_lifecycle.rs:279 | get_default_location_id |
-| crates/kasirmu-core/src/db/inventory_seam_tests.rs:116 | sales_lifecycle.rs:280 | sales_lifecycle.rs:279 | get_default_location_id |
-| platform/core/src/database/starter_catalog.rs:111 | commands/products.rs:169 | commands/products.rs:172 | stock_qty: pwd.stock_qty |
-| platform/sync/src/daemon_tests.rs:1850 | daemon.rs:149 | daemon.rs:374 | request_token_client_credentials |
-| scripts/check.sh:565 | sync_store_tests.rs:1256 | sync_store_tests.rs:1499 | async fn pg_integration_conflict_detection_end_to_end |
-| scripts/verify-ipc-parity.py:438, :4447 | ui/src/api/products.ts:175 | ui/src/api/products.ts:178 | export const adjustStock |
-| scripts/verify-ipc-parity.py:1463 | verify-scoped-reads.py:266 | verify-scoped-reads.py:218 | with io.open(path, encoding="utf-8") as fh |
-| ui/e2e/restaurant-modifier-groups-persist.spec.ts:8 | menuEditorLogic.ts:257 | features/restaurant/screens/menuEditorLogic.ts:260 | serializeDraftModifierGroups |
-| ui/e2e/restaurant-tables-empty-section.spec.ts:12 | dev-mock/handlers/floorplan.ts:66 | ui/src/dev-mock/handlers/floorplan.ts:92 | const mockSections: string[] = Array.from(...) |
-| ui/e2e/restaurant-tables-print-bill.spec.ts:121 | api/sales.ts:985 | ui/src/api/sales.ts:1019 | print_sales_receipt_scoped wrapper |
-| ui/src/__tests__/AppearanceSettings.test.tsx:336 | AppearanceSettings.tsx:134 | ui/src/features/settings/AppearanceSettings.tsx:182 | await setBrandLogoPath(sessionToken, path) |
-| ui/src/__tests__/OrderTypeDependentValueRule.test.ts:129 | tableLabel.ts:81 | ui/src/features/sales/utils/tableLabel.ts:82 | export function matchesTableBill |
-| ui/src/__tests__/mockFactorySurface.test.ts:336 | hardware.rs:631 | hardware.rs:736 | print_edc_settlement_slip_scoped |
-| ui/src/__tests__/screenExtraction.test.ts:2775 | workspaces/tools.tsx:161 | ui/src/features/workspaces/tools.tsx:164 | route: 'promotions' |
-| ui/src/dev-mock/handlers/floorplan.ts:178 | api/tables.ts:81 | api/tables.ts:67 | updateTableStatusScoped (and the 'documents' claim dropped) |
-| ui/src/features/sales/payment/useEdcTenderPhase.ts:134 | PaymentModalSaleFlow.test.tsx:1825 | PaymentModalSaleFlow.test.tsx:2665 | it('a list without the edc rail ... keeps manual card') |
-| ui/src/features/settings/screens/CreditFacilityCard.tsx:13 | typed.rs:283,293,308 | typed.rs:285,290,295,307,312,361 | the printer/scanner/credit Typed accessors |
-| ui/src/__tests__/noiseDitherCompliance.test.ts:599 | verify-ftl-orphans.py:237 | verify-ftl-orphans.py:410 | the n == p or n.startswith(p + "-") comprehension |
-| ui/src/__tests__/focusVisibleCompliance.test.ts:266 | verify-ftl-orphans.py:237 | verify-ftl-orphans.py:410 | same comprehension |
-| ui/src/__tests__/screenExtraction.test.ts:3718 | verify-ftl-orphans.py:237 | verify-ftl-orphans.py:410 | same comprehension |
-| ui/src/__tests__/cartExtraction.test.ts:139 | verify-ftl-orphans.py:237 | verify-ftl-orphans.py:410 | same comprehension |
+| `apps/cloud-server/src/db_tests.rs:95` | `routes/sales.rs:311` | `routes/sales.rs:332` | claim_sale_idempotency call |
+| `apps/cloud-server/src/quota_detector.rs:430` | `pg/products.rs:664` | `pg/products.rs:671` | INSERT INTO products |
+| `apps/license-server/admin_auth_session_test.go:17` | `web_otp.go:357` | `web_otp.go:111` | func (s *otpStore) storeCodeFor |
+| `apps/mobile-tauri/src/commands/hardware.rs:232` | `hardware.rs:443` | `hardware.rs:305` | print_sales_receipt_scoped (the ADR #49 twin) |
+| `apps/mobile-tauri/src/commands/pos_tests.rs:142` | `commands/pos.rs:161` | `commands/pos.rs:157` | location_resolver::resolve_primary_location |
+| `apps/mobile-tauri/src/commands/settings_tests.rs:2148` | `settings.rs:766` | `settings.rs:780` | require_permission_for_user |
+| `apps/mobile-tauri/src/commands/staff_tests.rs:322` | `staff.rs:545` | `staff.rs:255` | enforce_role_assignment_policy (the fn, not a doc line) |
+| `apps/mobile-tauri/src/commands/tables.rs:62` | `tables.rs:64` | `tables.rs:67` | create_table_scoped |
+| `crates/kasirmu-api/src/lib_tests.rs:1020` | `kasirmu-local-api/src/lib.rs:434` | :488 | allow_terminal_credentials: false |
+| `crates/kasirmu-bridge/src/hardware.rs:429` | `typed.rs:657` | `typed.rs:703` | get_currency_thousands_separator |
+| `crates/kasirmu-bridge/src/settings/core_tests.rs:62` | `hardware.rs:431` | `hardware.rs:444` | .filter(|v| !v.is_empty()) |
+| `crates/kasirmu-core/src/db/inventory_seam.rs:102` | `sales_lifecycle.rs:280` | `sales_lifecycle.rs:279` | get_default_location_id |
+| `crates/kasirmu-core/src/db/inventory_seam_tests.rs:116` | `sales_lifecycle.rs:280` | `sales_lifecycle.rs:279` | get_default_location_id |
+| `platform/core/src/database/starter_catalog.rs:111` | `commands/products.rs:169` | `commands/products.rs:172` | stock_qty: pwd.stock_qty |
+| `platform/sync/src/daemon_tests.rs:1850` | `daemon.rs:149` | `daemon.rs:374` | request_token_client_credentials |
+| `scripts/check.sh:565` | `sync_store_tests.rs:1256` | `sync_store_tests.rs:1499` | async fn pg_integration_conflict_detection_end_to_end |
+| `scripts/verify-ipc-parity.py:438`, :4447 | `ui/src/api/products.ts:175` | `ui/src/api/products.ts:178` | export const adjustStock |
+| `scripts/verify-ipc-parity.py:1463` | `verify-scoped-reads.py:266` | `verify-scoped-reads.py:218` | with io.open(path, encoding="utf-8") as fh |
+| `ui/e2e/restaurant-modifier-groups-persist.spec.ts:8` | `menuEditorLogic.ts:257` | `features/restaurant/screens/menuEditorLogic.ts:260` | serializeDraftModifierGroups |
+| `ui/e2e/restaurant-tables-empty-section.spec.ts:12` | `dev-mock/handlers/floorplan.ts:66` | `ui/src/dev-mock/handlers/floorplan.ts:92` | const mockSections: string[] = Array.from(...) |
+| `ui/e2e/restaurant-tables-print-bill.spec.ts:121` | `api/sales.ts:985` | `ui/src/api/sales.ts:1019` | print_sales_receipt_scoped wrapper |
+| `ui/src/__tests__/AppearanceSettings.test.tsx:336` | `AppearanceSettings.tsx:134` | `ui/src/features/settings/AppearanceSettings.tsx:182` | await setBrandLogoPath(sessionToken, path) |
+| `ui/src/__tests__/OrderTypeDependentValueRule.test.ts:129` | `tableLabel.ts:81` | `ui/src/features/sales/utils/tableLabel.ts:82` | export function matchesTableBill |
+| `ui/src/__tests__/mockFactorySurface.test.ts:336` | `hardware.rs:631` | `hardware.rs:736` | print_edc_settlement_slip_scoped |
+| `ui/src/__tests__/screenExtraction.test.ts:2775` | `workspaces/tools.tsx:161` | `ui/src/features/workspaces/tools.tsx:164` | route: 'promotions' |
+| `ui/src/dev-mock/handlers/floorplan.ts:178` | `api/tables.ts:81` | `api/tables.ts:67` | updateTableStatusScoped (and the 'documents' claim dropped) |
+| `ui/src/features/sales/payment/useEdcTenderPhase.ts:134` | `PaymentModalSaleFlow.test.tsx:1825` | `PaymentModalSaleFlow.test.tsx:2665` | it('a list without the edc rail ... keeps manual card') |
+| `ui/src/features/settings/screens/CreditFacilityCard.tsx:13` | `typed.rs:283`,293,308 | `typed.rs:285`,290,295,307,312,361 | the printer/scanner/credit Typed accessors |
+| `ui/src/__tests__/noiseDitherCompliance.test.ts:599` | `verify-ftl-orphans.py:237` | `verify-ftl-orphans.py:410` | the n == p or n.startswith(p + "-") comprehension |
+| `ui/src/__tests__/focusVisibleCompliance.test.ts:266` | `verify-ftl-orphans.py:237` | `verify-ftl-orphans.py:410` | same comprehension |
+| `ui/src/__tests__/screenExtraction.test.ts:3718` | `verify-ftl-orphans.py:237` | `verify-ftl-orphans.py:410` | same comprehension |
+| `ui/src/__tests__/cartExtraction.test.ts:139` | `verify-ftl-orphans.py:237` | `verify-ftl-orphans.py:410` | same comprehension |
 
 Three lessons the round paid for:
 
 1. **A target that is not where the census said** — the unique-suffix resolver bound three
-   bare names (@@BT@@workspaces/tools.tsx@@BT@@, @@BT@@AppearanceSettings.tsx@@BT@@, @@BT@@tableLabel.ts@@BT@@) to the wrong base
+   bare names (`workspaces/tools.tsx`, `AppearanceSettings.tsx`, `tableLabel.ts`) to the wrong base
    directory. Each citation now names its full path, which is the only fix that survives.
-2. **A citation to a real but silent line** — @@BT@@staff.rs:538@@BT@@ is a doc-comment line and
-   @@BT@@api/tables.ts:67@@BT@@ documents nothing about @@BT@@'cleaning'@@BT@@. Both comments named a plausible
+2. **A citation to a real but silent line** — `staff.rs:538` is a doc-comment line and
+   `api/tables.ts:67` documents nothing about `'cleaning'`. Both comments named a plausible
    neighbour instead of the thing they meant; both were re-pointed at the symbol.
-3. **A false-positive row is not a defect** — @@BT@@regional_tests.rs:176@@BT@@ cites @@BT@@db/regional.rs:114@@BT@@
-   and that line really is the literal @@BT@@""@@BT@@ inside the org-layer COALESCE array. The census
+3. **A false-positive row is not a defect** — `regional_tests.rs:176` cites `db/regional.rs:114`
+   and that line really is the literal `""` inside the org-layer COALESCE array. The census
    flags it because punctuation-only proves nothing, not because the number is wrong.
 
-Verification at the committed state: @@BT@@npx eslint@@BT@@ over the twelve changed UI files exit 0;
-@@BT@@cargo check@@BT@@ over the seven touched crates exit 0; @@BT@@python3.12 scripts/verify-ipc-parity.py
---self-test@@BT@@ exit 0; @@BT@@python3.12 scripts/verify-ftl-orphans.py --self-test@@BT@@ exit 0; the census
-reports @@BT@@EOF 0 / HIST 13 / PUNCT 10 / symbol-anchored 15 / text-and-range OK 2131@@BT@@.
+Verification at the committed state: `npx eslint` over the twelve changed UI files exit 0;
+`cargo check` over the seven touched crates exit 0; `python3.12 scripts/verify-ipc-parity.py
+--self-test` exit 0; `python3.12 scripts/verify-ftl-orphans.py --self-test` exit 0; the census
+reports `EOF 0 / HIST 13 / PUNCT 10 / symbol-anchored 15 / text-and-range OK 2131`.
 
-The ten remaining @@BT@@PUNCT@@BT@@ rows are enumerated in the journal entry for this round: two and
+The ten remaining `PUNCT` rows are enumerated in the journal entry for this round: two and
 two are the test's and the checker's own worked examples of the stale class, one points into
-another lane's untracked file, one is the @@BT@@regional_tests@@BT@@ false positive, three were rejected
-as unverifiable, and one is a correct @@BT@@AS OF 38d64900e^@@BT@@ record the HIST vocabulary does not
+another lane's untracked file, one is the `regional_tests` false positive, three were rejected
+as unverifiable, and one is a correct `AS OF 38d64900e^` record the HIST vocabulary does not
 yet recognise.
 
 
@@ -1891,6 +1891,17 @@ they gate every merge and this is one host's measurement, so a raise belongs in 
 re-measures in CI (`_moving_a_floor`). The two red lanes that remain are attributed to other lanes
 (rustdoc, a dirty `apps/desktop-tauri/src/lib.rs` mid-extraction) or to the host toolchain
 (`go test -short` under Go 1.27.4 against the `go.mod` 1.25.0 pin, corrected by round 38's row).
+
+### Round 43 (executed 2026-12-11) — gate health: the plan and journal registers carried three ungradeable citation shapes
+
+Running every `scripts/check.sh` step individually (the round-36 method) found three gates red on my own register rows: `check-rbac-citations.py` RULE 2 flagged 95 bare table-cell citations in this file's rows 1533-1564, `check-ci-claims.py` read the gates.json STATUS word `required` as a CI job name at line 1179, and the placeholder tokens `@@BT@@` were still literal in this file (40 occurrences) and in `docs/records/journal/JOURNAL-part-9.md` (118).
+
+**Repair** — a pure placeholder substitution in both files; a span-aware backtick pass over the plan's table rows that never touches a citation already inside a backtick span (95 citations across 32 rows); and the sentence in the round-23 row reworded to "a job whose `scripts/gates.json:205` status is `required`" so the checker reads a status instead of a job. One journal citation that named a line of `scripts/verify-ftl-orphans.py` was demoted to a bare line number in prose (the round-31 shape), because that target line carries no symbol to anchor on.
+
+**The round's own defect.** The first table pass used single-character lookarounds, which backtracked an already-backticked citation and mangled 32 correct rows before being rebuilt from `git show HEAD:<path>`; the corrected script had to build its regex with `chr(96)` because the write tool drops the backslash that escapes a backtick. **Lesson: a negative lookaround is one character wide — test it against an already-correct row before running it over a table.**
+
+**Verified** (unpiped): `check-rbac-citations.py` exit 0 (862 files read); `check-ci-claims.py` 0 findings; `verify-agents-mirrors.py` exit 0; `check-dead-refs.py` exit 0 on all three registers; `check-cite-lines.py` flags nothing inside my ranges (plan 217/497/553/671/1200/1202 and journal <=2272 are the pre-existing other-lane rows); `git diff --numstat` plan 48/48, journal 36/36.
+
 
 
 ## 11. Acceptance — what earns `done-`
