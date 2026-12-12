@@ -4812,3 +4812,95 @@ that nobody counted. Part 8 escapes the arithmetic only because the journal went
 so its row was re-derived by hand in a later round. All nine rows now agree with their file on disk - including part 9, whose row this very
 paragraph moved (it read 4726 lines / 443.6 KB at the start of this round and 4805 /
 448.9 KB before this paragraph was appended).
+## 2026-12-13 - Nine writes the census could not see were wearing a format! head
+
+### The shape the grader filed unresolved
+
+`scripts/check-write-transactions.py` counts a write and grades it by the shape of
+its SQL argument. Round 56 taught it that a first argument naming a bind array is
+not an SQL argument at all, and that a `let` string literal is one. The rule left
+the half of the tree that ASSEMBLES its SQL: a call whose first argument is an
+ident that resolves to a `format!` or `String::from(...)` head. 33 such rows were
+filed unresolved, and a hand audit of the eight files carrying them found that
+NINE were real writes - the majority of that bucket - including one PII write
+(`db/profile/user.rs:366 fn write_user_profile_with`, `UPDATE users SET,
+19 bind params) whose only protection was an unwritten two-caller contract.
+
+| site | SQL head | bucket after the repair |
+| --- | --- | --- |
+| `db/products_stock_adjust/ledger.rs:257` `rebuild_stock_summary_for` | `INSERT INTO stock_summary ...` (let rebuild_sql) | own-tx |
+| `db/products_stock_adjust/ledger.rs:271` same fn | `INSERT INTO inventory ...` (let agg_sql) | own-tx |
+| `db/products_stock_adjust/ledger.rs:299` same fn | `UPDATE inventory ...` (let zero_sql) | own-tx |
+| `db/products_stock_adjust/ledger.rs:244` same fn | `DELETE FROM ...` (inline) | own-tx |
+| `db/kds_lines.rs:430` | `UPDATE kds_line_items ...` (inline) | own-tx |
+| `db/kds_orders.rs:521` | `UPDATE kds_orders ...` (inline) | tx-handle |
+| `db/products_crud.rs:576` | `UPDATE products SET ...` (inline) | own-tx |
+| `db/receipt_code.rs:375` `ensure_entity_index` | `UPDATE {table} SET index_id ...` (inline) | tx-handle |
+| `db/profile/user.rs:366` `write_user_profile_with` | `UPDATE users SET ...` (let) | **door** |
+
+### The repair, in three halves
+
+1. `fmt_let_map(code, taken)` resolves `let NAME = format!("HEAD", ..)` and
+   `let NAME = String::from("HEAD")` to the HEAD literal, merged after `let_map`
+   as a fallback only for names not already bound and never for a `BIND_ARGS`
+   name. The whitespace skip past `m.end()` is load-bearing:
+   `let heal_sql = format!(\n    "SELECT ...` puts the head on the NEXT line and
+   without it only 11 of the 33 rows resolve.
+2. `first_arg_sql` grades an inline `format!`/`concat!`/`String::from` argument
+   by the head literal the caller wrote - the old `format`/`concat` short-circuit
+   returning opaque is removed.
+3. An ident that RESOLVES to a verbless literal now joins the unresolved population
+   instead of falling through as a READ. `format!("{} WHERE wi.location_id = ?1
+   ...", base)` puts its verb in the interpolated part, so the head is silent;
+   calling that a read is the guess this census refuses to make. Over HEAD that is
+   three `list_*` reads in `db/workspaces_instances.rs`.
+
+### What it measured
+
+Measured over HEAD on 2026-12-13 (the Reader reads HEAD blobs, not the working
+tree): sites 1068 -> 965, unresolved 398 -> 34, writes 376 -> 373, doors 89 -> 90.
+The site drop is the round-56 `BIND_ARGS` half now measured with its second
+spelling: 76 `stmt.query_map([], |row| ...)` rows whose SQL was already graded at
+the `prepare` are refused, exactly as an empty bind-array first argument. Every
+other bucket is byte-identical (core-db own-tx 204, tx-handle 49, conn-param 30,
+tx-param 0; modules unchanged) and `--callers` / `--chains` stay green at 16 traced
+fns / 53 protected call sites / 0 no-tx and 89 terminals / 87 reach a
+transaction. No baseline row was withdrawn - the no-collateral evidence that the
+bucket was protection all along.
+
+### The one new door, and why the baseline carries the evidence by hand
+
+`crates/kasirmu-core/src/db/profile/user.rs:366 fn write_user_profile_with` was the
+refusal the gate printed: a write outside any transaction. Its two production
+callers each open one first -
+`apps/mobile-tauri/src/commands/staff.rs:340` (`db.unchecked_transaction()` at
+:391, call at :461) and `crates/kasirmu-bridge/src/staff.rs:726` (opens at :773,
+calls at :837, whose comment says "Single-statement write, safe inside this
+transaction."). The caller census cannot trace it: `multi_door_fns` takes
+`shape == "multi"` only and this fn holds ONE write, so the baseline entry carries
+the two-caller evidence in its note. That is a genuine single-write door for a
+write that is genuinely protected today, recorded as exactly that.
+
+### Pinned, and killed
+
+The fixture in `WRITE_TX_SOURCE` gained six fns (`fmt_let_write` (a door at line
+97), `fmt_let_read`, `fmt_let_read_multiline` (the head on the next line - the
+whitespace skip), `inline_fmt_write` (+1 tx-handle), `inline_fmt_read`,
+`fmt_fragment_stays_unresolved`), twelve new directions, and three re-based ones.
+Self-test 84 -> 96 directions. Five kill proofs, one per reader half, each killed
+by a DIFFERENT direction: a reader returning no format! binding fails the door
+count, one keeping the empty array fails the unresolved total, one unable to read
+an inline head fails the tx-handle total, one unable to skip the newline fails the
+unresolved total again, and one reading a verbless head as a statement fails it in
+the other direction.
+
+### The settlement
+
+34 rows stay unresolved and are now an honest residue rather than a 398-row
+unknown: eleven transaction-control statements (`BEGIN IMMEDIATE`, `COMMIT`,
+`SAVEPOINT`, `RELEASE`, `ROLLBACK` - openers and closers, no verb), the
+`namespaced.rs` `sql: &str` facades, and the placeholder-first heads. The earlier
+plan row estimated ~90 ident rows in that bucket; the instrument measures 48 ident
+rows (42 `sql` + 2 `query` + 4 `*_sql`), 103 opaque rows of which 101 are reads and
+2 are writes now graded, and those 11 control statements.
+
