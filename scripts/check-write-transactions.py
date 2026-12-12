@@ -332,6 +332,64 @@ fails the door count, one that keeps counting the empty array fails the unresolv
 total, one that cannot read an inline head fails the tx-handle total, one that
 cannot skip the newline fails the unresolved total again, and one that reads a
 verbless head as a statement fails it in the other direction).
+ROUND-60 ADDENDUM (a continuation joins two halves of one literal, and a span
+walk adopted an impl block): two repairs in the same round, found by the same
+hand audit that walked the round-59 residue - 28 core-db unresolved rows and 1
+modules row, the 11 transaction-control statements, and the hand question of
+whether any read-shaped opaque row is a write in disguise.
+
+1. STRING_RE could not read a Rust BACKSLASH line continuation. The pattern
+   carried three arms - a char class, backslash-any, and a newline - and NONE
+   of them matches a backslash followed by a NEWLINE, because the backslash-any
+   arm has no DOTALL. So a literal written in the continuation spelling
+   resolved NOTHING for all five readers that consult it: const_map, let_map,
+   fmt_let_map and both first_arg_sql branches. Five of the files the round-59
+   audit walked wear that spelling. Measured over HEAD on 2026-12-13:
+   core-db 965 sites / 374 writes / 28 unresolved BEFORE (round 59 left 34),
+   965 / 373 / 34 after the widening - one write made visible,
+   db/kds_orders.rs:521 update_kds_status, a let-bound format! whose fn opens
+   its own transaction at :509, so it grades OWN-TX and not tx-handle - and
+   five reads resolved (products_crud.rs:991 and :1055,
+   tax/assignments.rs:135 and :206, rates.rs:269). No new door, so no baseline
+   row. The round-59 plan row and the journal table both listed
+   kds_orders.rs:521 among the writes that round graded: it was NOT graded
+   then - it was unresolved, and round 60 grades it. The honest per-round
+   counts are eight writes in round 59 and one in round 60.
+
+   The arm alone was not the whole repair. A Rust backslash NEWLINE pair is
+   SYNTAX, not content: it means the newline and the indentation that opens
+   the next line are not part of the string. STRING_RE now matches the pair, and
+   CONT_RE removes it plus that indentation, so the head literal a reader sees
+   is the SQL the runtime will build and not a text holding a stray backslash.
+
+2. fn_spans found a body by code.find of the opening brace after a header, with
+   no test that the brace belonged to that header. A trait method DECLARATION -
+   no body - adopted the next item that opens a brace, which can be an ENTIRE
+   IMPL BLOCK, so every write inside it was graded under the first declared
+   name and collected whichever sibling fn happened to open a transaction.
+   Measured over the whole population: exactly one file wears the shape today
+   (db/facade.rs, four declared methods and one impl block, so ONE span covered
+   six headers) and it holds zero SQL call sites, so nothing is mis-graded at
+   HEAD - the defect was latent, not live, and the repair moves NO census
+   number. The repair is two halves of one fact, and only one of them is
+   load-bearing: a declaration ends with a semicolon before the first brace and
+   a header that owns a body never does; and a body cannot hold another header
+   between the header and its opening brace, so a header in that gap proves the
+   brace is not ours. Kill proofs: removing the semicolon half fails four
+   directions (the impl write loses its own name); removing the next-header half
+   alone is GREEN, because the semicolon decides - it is recorded here as the
+   secondary half rather than pretended to be a graded one.
+
+The residue is now 28 core-db rows and 1 modules row. By hand, all 11
+transaction-control statements are openers and closers inside fns whose writes
+are already graded, and the only execute left is the Namespace::execute facade
+(namespaced.rs:310), which takes sql: &str and is graded at its literal-SQL
+call sites. query_map / query_row / query / prepare / prepare_cached cannot
+write, so the residue holds no ungraded write - the hand question round 59 left
+open (is any read-shaped opaque row a write in disguise?) is closed NO,
+mechanically rather than by fn naming. Self-test 96 -> 102 directions; three
+kill proofs, two of them killed by the fixture (the third is the documented
+secondary half).
 """
 from __future__ import annotations
 
@@ -387,7 +445,7 @@ OWN_TX = re.compile(
 
 CHAR_LITERAL = re.compile(r"'(?:\\.|[^\\'])'")
 FN_HEAD = re.compile(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*")
-STRING_RE = re.compile(r'"((?:[^"\\]|\\.|\n)*)"')
+STRING_RE = re.compile(r'"((?:[^"\\]|\\.|\\\n|\n)*)"')
 CONST_RE = re.compile(r"\b(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*\"")
 # The round-56 half: a LET binding of a string literal, scoped to the fn it is
 # written in. It is deliberately a separate regex and NOT a third alternative in
@@ -560,11 +618,31 @@ def fn_spans(code: str) -> list[tuple[int, int, str]]:
     """
     spans: list[tuple[int, int, str]] = []
     open_end = -1
-    for m in FN_HEAD.finditer(code):
+    # ALL headers first: the second half of the swallow check below needs the NEXT
+    # header, and finding it after the fact re-walks the whole file.
+    matches = list(FN_HEAD.finditer(code))
+    for i, m in enumerate(matches):
         if m.start() < open_end:
             continue
         brace = code.find("{", m.end())
         if brace < 0:
+            continue
+        # The swallow: a header with NO BODY adopts the next item that opens a
+        # brace. A trait method DECLARATION is exactly that header - it ends with a
+        # semicolon - and the next item to open a brace can be an entire IMPL
+        # block, so one span covers every fn in the impl and the first
+        # declaration collects their sites as its own. Two halves of one fact: a
+        # declaration ends with a semicolon before the first brace and a header
+        # that owns a body never does; and a body cannot hold another header
+        # between the header and its opening brace, so a header in that gap
+        # proves the brace is not ours. Measured over the population: exactly one
+        # file wears the shape today (db/facade.rs, four declared methods and one
+        # impl block, so ONE span covered six headers) and it holds zero SQL call
+        # sites - the defect was latent, not live, so this changes NO census
+        # number today; the cost of leaving it is any site added to that file.
+        gap = code[m.end() : brace]
+        nxt = matches[i + 1] if i + 1 < len(matches) else None
+        if ";" in gap or (nxt is not None and nxt.start() < brace):
             continue
         depth = 0
         j = brace
@@ -581,13 +659,36 @@ def fn_spans(code: str) -> list[tuple[int, int, str]]:
     return spans
 
 
+# A Rust string literal may join two of its lines with a BACKSLASH followed by
+# a NEWLINE: the pair means the newline and the indentation that opens the
+# next line are not part of the string. STRING_RE now matches the pair, so a
+# reader that took s.group(1) plain carried backslash, newline and indentation
+# into the SQL text and no verb could be found in it - the kds_orders.rs:521
+# spelling, the one write the round-60 repair made visible. The pattern is
+# built from chr(92) rather than written as a literal, so the file carries no
+# backslash of its own for a later edit to double again.
+CONT_RE = re.compile(chr(92) * 2 + "r?" + chr(92) + "n[ " + chr(92) + "t]*")
+
+
+def lit_body(s: re.Match) -> str:
+    """The Rust string text a STRING_RE match carries, line continuation removed.
+
+    See CONT_RE above: a backslash NEWLINE pair and the indentation that
+    follows it are syntax, not content, so they are removed before the text is
+    classified. A literal with no continuation is returned unchanged.
+    """
+    text = s.group(1)
+    if chr(92) in text:
+        text = CONT_RE.sub("", text)
+    return text
+
 def const_map(code: str) -> dict[str, str]:
     """const/static NAME: &str = "SQL" in this file, by name. File-scoped."""
     out: dict[str, str] = {}
     for m in CONST_RE.finditer(code):
         s = STRING_RE.match(code, m.end() - 1)
         if s:
-            out[m.group(1)] = s.group(1)
+            out[m.group(1)] = lit_body(s)
     return out
 
 
@@ -606,7 +707,7 @@ def let_map(code: str) -> dict[str, str]:
     for m in LET_RE.finditer(code):
         s = STRING_RE.match(code, m.end() - 1)
         if s:
-            out[m.group(1)] = s.group(1)
+            out[m.group(1)] = lit_body(s)
     return out
 
 
@@ -645,7 +746,7 @@ def fmt_let_map(code: str, taken: dict[str, str] | None = None) -> dict[str, str
             at += 1
         s = STRING_RE.match(code, at)
         if s:
-            out[name] = s.group(1)
+            out[name] = lit_body(s)
     return out
 
 
@@ -695,7 +796,7 @@ def first_arg_sql(code: str, at: int) -> tuple[str, str]:
             at += 1
         s = STRING_RE.match(code, at)
         if s:
-            return classify(s.group(1)), s.group(1)
+            return classify(lit_body(s)), lit_body(s)
         return "unknown", ""
     m2 = IDENT_RE.match(code, at)
     if m2:
@@ -2051,6 +2152,25 @@ impl Repo {
         let frag = format!("AND sku IN ({})");
         self.ns.conn().execute(&frag, params![1])
     }
+    fn fmt_let_write_continuation(&self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<usize> {
+        let sql = format!(
+            "UPDATE t SET a = ?1 WHERE id = ?2" \
+
+            " AND b = ?3" \
+
+            " AND c = ?4"
+        );
+        tx.execute(&sql, params![1, 2, 3, 4])
+    }
+
+    fn fmt_let_read_continuation(&self) -> rusqlite::Result<i64> {
+        let sql = format!(
+            "SELECT COUNT(*) FROM t WHERE a = ?1" \
+
+            " AND b = ?2"
+        );
+        self.ns.conn().query_row(&sql, params![1, 2], |row| row.get(0))
+    }
 }
 
 fn read_only(conn: &Connection) -> rusqlite::Result<usize> {
@@ -2274,6 +2394,29 @@ fn read_through_handle(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
     sel.query_map(params![1], |row| row.get(0))
         .collect::<rusqlite::Result<Vec<_>>>()
 }
+
+trait DeclaredOnly {
+    fn declared_read(&self, conn: &Connection) -> rusqlite::Result<i64>;
+}
+
+impl DeclaredOnly for Store<'_> {
+    fn declared_read(&self, conn: &Connection) -> rusqlite::Result<i64> {
+        conn.query_row("SELECT 1", [], |row| row.get(0))
+    }
+
+    fn sibling_in_tx(&self) -> rusqlite::Result<usize> {
+        let tx = self.ns.conn().unchecked_transaction()?;
+        let n = tx.execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    fn declared_door(&self) -> rusqlite::Result<usize> {
+        self.ns.conn().execute("DELETE FROM t WHERE a = ?1", [1])
+    }
+}
+
+}
 """
 
 
@@ -2430,7 +2573,7 @@ def self_test() -> int:
         want(
             "Transaction::new_unchecked counts as own-tx, not tx-handle",
             payload["population"]["modules"]["own-tx"],
-            10,
+            11,
         )
         # 8 since round 59, was 7 since round 56, 5 before it and 2 before round
         # 55: each widening added received-handle fixtures and none to any other
@@ -2446,16 +2589,16 @@ def self_test() -> int:
         want(
             "Transaction::new_unchecked leaves the tx-handle bucket where it was",
             payload["population"]["modules"]["tx-handle"],
-            8,
+            9,
         )
         # One fn yields a door PER STATEMENT it leaves uncovered, so the count
         # exceeds the distinct names by one - the shape is per door and the door
         # is per statement, which is what the direction above grades. Round 59
         # added fmt_let_write, a single-write door, so both numbers rose by one.
         want(
-            "eleven doors in the fixture, ten distinct functions",
+            "twelve doors in the fixture, eleven distinct functions",
             (len(names), len(set(names))),
-            (11, 10),
+            (12, 11),
         )
         want(
             "the distinct door names",
@@ -2466,6 +2609,7 @@ def self_test() -> int:
                 "fn bind_arg_with_literal_sql",
                 "fn const_named_params",
                 "fn const_write",
+                "fn declared_door",
                 "fn door_before_tx_write",
                 "fn fmt_let_write",
                 "fn multi_write_no_tx",
@@ -2512,9 +2656,59 @@ def self_test() -> int:
             "a bind-array call is not a SQL site, so it joins no bucket",
             (payload["population"]["modules"]["sites"],
              payload["population"]["modules"]["unresolved"]),
-            (49, 10),
+            (54, 10),
         )
-        # The three halves of round 59, each pinned where it acts. The two writes
+
+        # --- round 60: a continuation joins two halves of one literal ------
+        # STRING_RE had no arm for a backslash followed by a NEWLINE (no
+        # DOTALL), so a literal written in the continuation spelling resolved
+        # NOTHING for all five readers and the write it carried was filed
+        # unresolved. The fixture carries both halves so a mutant cannot pass
+        # by grading only the tree.
+        want(
+            "a head literal joined by a backslash continuation is graded, not unresolved",
+            "fn fmt_let_write_continuation" in names,
+            False,
+        )
+        want(
+            "a continuation-joined head literal can carry a READ, resolved",
+            "fn fmt_let_read_continuation" in names,
+            False,
+        )
+        joined = fmt_let_map(
+            'let sql = format!("UPDATE t SET a = ?1 '
+            + chr(92)
+            + chr(10)
+            + 'WHERE id = ?2")'
+        )
+        want(
+            "fmt_let_map joins the two halves of a continuation literal",
+            joined["sql"],
+            "UPDATE t SET a = ?1 WHERE id = ?2",
+        )
+        # --- round 60: a declaration adopted the impl block after it --------
+        # fn_spans took the first brace after a header with no test that the
+        # brace belonged to that header, so a trait method DECLARATION (no
+        # body) adopted the next item that opens a brace, which can be an
+        # ENTIRE IMPL BLOCK. The fixture pins all three halves: the write
+        # inside the impl keeps its own name, the read is not a door under a
+        # declaration, and a sibling fn transaction does not cover a write in
+        # another fn.
+        want(
+            "a write inside an impl block is not graded under a trait declaration",
+            "fn declared_door" in names,
+            True,
+        )
+        want(
+            "a read inside an impl block is not a door under a trait declaration",
+            "fn declared_read" in names,
+            False,
+        )
+        want(
+            "a sibling fn transaction does not cover a write in another fn",
+            "fn sibling_in_tx" in names,
+            False,
+        )        # The three halves of round 59, each pinned where it acts. The two writes
         # the sharpening exposed in the TREE - ledger.rs rebuild_stock_summary_for
         # and products_crud.rs - are named in the plan row; the fixture carries
         # the same shapes so a mutant cannot pass by grading only the tree.
@@ -2627,7 +2821,7 @@ def self_test() -> int:
         want(
             "the population splits single from multi",
             (payload["population"]["modules"]["single"], payload["population"]["modules"]["multi"]),
-            (9, 2),
+            (10, 2),
         )
         # The shape, per door, which is what a triage filters on: the fn whose
         # only uncovered write sits BEFORE a transaction is single, and the fn
@@ -2675,11 +2869,12 @@ def self_test() -> int:
                            "modules/repository.rs:61:.execute",
                            "modules/repository.rs:72:.execute",
                            "modules/repository.rs:97:.execute",
-                           "modules/repository.rs:192:.execute",
-                           "modules/repository.rs:193:.execute",
-                           "modules/repository.rs:201:.execute",
-                           "modules/repository.rs:343:.execute",
-                           "modules/repository.rs:354:.execute")})
+                           "modules/repository.rs:208:.execute",
+                           "modules/repository.rs:209:.execute",
+                           "modules/repository.rs:217:.execute",
+                           "modules/repository.rs:359:.execute",
+                           "modules/repository.rs:370:.execute",
+                           "modules/repository.rs:399:.execute")})
         want("a baseline-accepted door exits 0", rc, 0)
         rc = run(WRITE_TX_SOURCE, tmp, "stale",
                  baseline_doors={"modules/repository.rs:27:.execute": {"note": "fixture door"},
