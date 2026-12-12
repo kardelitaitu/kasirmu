@@ -4533,3 +4533,89 @@ no-call-site loop; KP13 removing the shape priority (real census naming all ten 
 `--callers` stays outside CI for the round-53 decision: it walks the repo-wide production
 `.rs` population and grades a triage claim about baselined debt rather than a change a PR
 introduces.
+## 2026-12-12 — A bind array is not an SQL argument
+
+The fourth direction the transaction census could not reach, and the first that was pure
+bookkeeping rather than a shape of write. `first_arg_sql()` reads the first
+argument of a SQL call as the SQL it runs; when that argument is a rusqlite BIND array —
+`stmt.execute(params![id])`, `stmt.query_row(rusqlite::params![id], ...)` —
+there is no SQL in it at all. The SQL was graded at the `prepare`. The census read the
+bind array as an unresolvable SQL ident, filed the site UNRESOLVED, and moved on: a real write
+through an already-prepared Statement handle joined no bucket, and the door census could not
+see it. The `execute(params![..])` shape is a WRITE, so the blind spot sat exactly
+where it hurts most.
+
+The measurement: the 284 ident-shaped unresolved sites inside the 398 collapse to **14 distinct
+names**, and **235 of them are a bind array** — `params` 196, `rusqlite` 21,
+`param_refs` 10, `bound` 4, `binds` 2, `params_refs` 1, `ids_only` 1.
+So three-quarters of the "unresolved" population was never a SQL question at all. Ten of the
+bind sites are `.execute(params![..])` writes through a prepared handle, and the
+stock-movement insert in `products_stock_adjust/ledger.rs` is the one the repair promoted:
+its `let insert_sql = "INSERT INTO stock_movements ..."` beside a
+`for (product_id, shortfall, sku) in shortfalls` loop was graded UNRESOLVED at HEAD and
+is graded own-tx now.
+
+Two changes, and they are separable. `BIND_ARGS` skips a first argument whose name is
+one of the seven measured bind spellings — guarded by `consts.get(sql) is None`, so a
+binding that DOES resolve keeps its grade, which is why `const_named_params` (a
+`let params = "INSERT ..."` beside a `stmt.execute(params)` call) still earns a door.
+And `let_map()` resolves `let <name> = "literal"` the way `const_map()` already resolved
+`const|static` — **per function**, not file-scoped.
+
+### THE SELF-DEFECT I SHIPPED — the file-scoped shadow, and why the two-regex split is the fix
+
+The first widening folded `let` into `CONST_RE` itself, which made the file-scoped
+`const_map()` resolve a `let params = "INSERT ..."` in ONE fn for a bind call in a
+DIFFERENT fn — cross-fn shadow. Measured on the fixture: tx-param 0 → 2, conn-param 3 → 4,
+sites 39 → 47, writes 26 → 33. `const_map()` stays file-scoped because consts really are
+file-scoped; the let binding gets its own regex and its own fn-scoped map, merged per fn in
+`census_family()` as `consts = {**file_consts, **let_map(body)}`. The real tree holds no
+`let <bind-name> = "literal"`, so the census numbers did not move under that mutant —
+the fixture is the only place the defect is pinned, and it stays pinned. A second and smaller
+defect in the same edit: the skip first sat AFTER `sites += 1`, so a skipped bind call was
+still counted as a SQL site (fixture sites 47, not 44). Moving it before the count, exactly
+like the existing `PREPARE_TAIL` chase, is what makes the declining site count honest.
+
+### THE MEASUREMENT, and why the door count is the number that matters
+
+Both runs with identical args, the HEAD copy of the checker kept as the control:
+
+| | HEAD | after |
+|---|---|---|
+| sites | 1,303 | 1,068 |
+| unresolved | 398 | 162 |
+| writes graded | 376 | 377 |
+| own-tx | 200 | 203 |
+| tx-handle | 48 | 52 |
+| conn-param | 30 | 30 |
+| tx-param | 3 | 3 |
+| doors | 89 | 89 |
+
+Doors UNCHANGED, no baseline row withdrawn, no new door — the same no-collateral evidence the
+last three rounds produced, and it is the point of the census family: a repair that moved a
+door would be a repair that changed a claim about DEBT, and this one changed only how much of
+the tree the census can NAME. Per-file diffing showed exactly one file moving a write
+(`ledger.rs` 0 → 1, own-tx) and the other movers losing only unresolved rows.
+
+### KILL PROOFS KP14–KP18
+
+KP14 `BIND_ARGS = frozenset()` — the inflation defect returns, census sites 1,261 and
+unresolved 386 (+227 each). KP15 the skip moved back after the count — the census still names
+227 rows it does not grade, and exactly ONE fixture direction fails (the sites column of the
+new `(44, 10)` pair), which is the proof that column is load-bearing. KP16 the precedence
+guard dropped — `const_named_params` loses its door (9, 8 names). KP17 `let_map()` dropped
+— the `ledger.rs` write is lost again (writes 365 → 364, unresolved 159 → 160). KP18
+`let` folded into `CONST_RE` — the cross-fn shadow, caught by the fixture and by
+nothing else. Self-test 71 → 72 directions; census rc 0; `--callers` still reports 16
+multi-write fns, 53 protected call sites, 0 without a transaction in the caller.
+
+### WHAT IS LEFT, STATED HONESTLY
+
+The unresolved population is 162 rather than 398 and is an honest unknown rather than a
+bookkeeping artefact: about 90 of them are ident-shaped, 9 of the 14 names are
+`format!`/`Lazy`-built and cannot be resolved without evaluating the template, and the
+remainder are opaque. That is the next unit on the recorded plan, and round 52 already walked
+it by hand and found exactly one write inside an existing transaction — so the expected yield
+is one more promotion, if that. The honest framing is that this round did not find a bug; it
+removed 236 rows of noise so the next round reads a population it can actually judge.
+

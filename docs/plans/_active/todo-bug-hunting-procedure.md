@@ -2612,7 +2612,66 @@ transaction) and then the recorded conn rows walked BY WRITE TRAFFIC for a real 
 rather than only tracing multi-write fns. The rule stays that a repair is accepted only when
 the transaction opens BEFORE the write, and that a closure is never graded on its own words.
 
-**NEXT UNIT:** the traced population is now doors + conn-param multi fns, so the unit left is
+
+### Round 63 (executed 2026-12-12) — tooling: a bind array is not an SQL argument, so the unresolved population halved without moving a door
+
+The fourth direction the census could not reach, and the first that was bookkeeping rather than a
+shape of write. `first_arg_sql()` reads the first argument of a SQL call as the SQL it
+runs; when the argument is a rusqlite BIND array — `stmt.execute(params![id])` — there is no
+SQL in it, because the SQL was graded at the `prepare`. The census read the bind array as an
+unresolvable SQL ident and filed the site UNRESOLVED, so a real WRITE through an already-prepared
+Statement handle joined no bucket. The measurement that sized the blind spot: the 284 ident-shaped
+unresolved sites inside the 398 collapse to **14 distinct names**, and **235 of them are a bind
+array** (`params` 196, `rusqlite` 21, `param_refs` 10, `bound` 4, `binds` 2,
+`params_refs` 1, `ids_only` 1) — so three-quarters of the "unresolved" population
+was never a SQL question at all.
+
+Two separable changes. `BIND_ARGS` skips a first argument named by one of the seven measured
+bind spellings, guarded by `consts.get(sql) is None` so a binding that DOES resolve keeps its
+grade — `const_named_params`, a `let params = "INSERT ..."` beside a
+`stmt.execute(params)` call, still earns a door. `let_map()` resolves `let <name> = "literal"`
+the way `const_map()` already resolved `const|static`, **per function** and not file-scoped:
+the first widening folded `let` into `CONST_RE` and the file-scoped map then resolved one fn's
+`let params = "INSERT ..."` for a bind call in a DIFFERENT fn (cross-fn shadow; fixture tx-param 0 →
+2, conn-param 3 → 4). `const_map()` stays file-scoped because consts are; the let binding gets
+its own regex and its own map, merged per fn in `census_family()` as
+`consts = {**file_consts, **let_map(body)}`.
+
+Measured with identical args, the HEAD copy of the checker kept as the control: sites 1,303 → 1,068,
+unresolved 398 → 162, writes 376 → 377, own-tx 200 → 203, tx-handle 48 → 52, conn-param and tx-param
+unchanged, **doors 89 → 89** — no baseline row withdrawn and no new door, the same no-collateral
+evidence the last three rounds produced. The one promoted write is
+`products_stock_adjust/ledger.rs` (its `let insert_sql = "INSERT INTO stock_movements ..."`
+beside the shortfalls loop), moving 0 writes → 1, own-tx. Per-file diffing proved every other mover
+lost only unresolved rows.
+
+Kill proofs KP14–KP18, each a throwaway copy at `/tmp/_kpN.py` run against BOTH the self-test
+and the real census, all five red with the live checker green: KP14 `BIND_ARGS = frozenset()`
+(census sites 1,261 and unresolved 386, +227 each — the inflation defect returns); KP15 the skip moved
+back after `sites += 1` (my own shipped defect; exactly ONE fixture direction fails, the sites
+column of the new `(44, 10)` pair, which is the proof that column is load-bearing); KP16 the
+precedence guard dropped (`const_named_params` loses its door, 9 doors / 8 names); KP17
+`let_map()` dropped (the `ledger.rs` write is lost again — writes 365 → 364,
+unresolved 159 → 160); KP18 `let` folded into `CONST_RE` (the cross-fn shadow, pinned by
+the fixture and by nothing else, because no real file holds a `let <bind-name> = "literal"`).
+Self-test 71 → 72 directions; census rc 0; `--callers` unchanged at 16 multi-write fns, 53
+protected call sites, 0 without a transaction in the caller.
+
+The framing worth keeping: this round did not find a bug. It removed 236 rows of noise so the next
+round reads a population it can judge. What is left of the unresolved population is honest — about
+90 ident-shaped sites, of which 9 of the 14 names are `format!`/`Lazy`-built and cannot
+be resolved without evaluating the template, plus the opaque tail.
+
+**NEXT UNIT:** the traced population is now doors + conn-param + tx-handle multi-write fns (16 fns,
+53 sites, all protected) and the bind-array bookkeeping is closed, so the unit left is the walk of
+the recorded conn rows BY WRITE TRAFFIC for a real atomicity gap — never walked, and the 12
+conn-param writes inside the four fns are protected by their callers today, which is the claim a
+caller can drift away from without the callee changing. The `unresolved` population (162 sites
+at the working tree) stays the measured low-yield alternative: round 52 walked it by hand and
+exactly one site resolved to a write inside an existing transaction, and 9 of the 14 ident names
+cannot be resolved without evaluating a `format!` template. The rule stays that a repair is
+accepted only when the transaction opens BEFORE the write, and that a closure is never graded on its
+own words.**NEXT UNIT:** the traced population is now doors + conn-param multi fns, so the unit left is
 to widen the same recorder to the `tx-handle` receiver bucket (48 sites at HEAD, also counted
 and never graded) and to the `unresolved` population, and then to walk the recorded conn rows
 by write traffic for a real atomicity gap rather than only tracing multi-write fns — the 12
