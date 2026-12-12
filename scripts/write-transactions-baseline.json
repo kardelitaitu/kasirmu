@@ -445,6 +445,11 @@
       "fn": "fn purge_expired_users",
       "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
       "sql": "UPDATE users SET \\ username = 'deleted-' || id, display_name = 'Delete"
+    },
+    "crates/kasirmu-core/src/db/profile/user.rs:366:.execute": {
+      "fn": "fn write_user_profile_with",
+      "sql": "UPDATE users SET {PROFILE_ASSIGNMENTS}, updated_at = ?19 WHERE id = ?2",
+      "note": "accepted by the round-59 sharpening (2026-12-13). A let-bound format! head literal carries the verb, so the census now grades this write, which the old reader filed unresolved. Both production callers open a transaction BEFORE the write and both are fn update_staff_scoped: apps/mobile-tauri/src/commands/staff.rs:340 (db.unchecked_transaction() at :391, call at :461) and crates/kasirmu-bridge/src/staff.rs:726 (:773, call at :837, whose comment reads \"ADR #35 D6: the profile columns ... follow the same atomic update. Single-statement write, safe inside this transaction.\"). The caller census does NOT trace it - multi_door_fns takes shape == \"multi\" only and this fn holds one write - so the caller evidence is recorded here by hand rather than graded."
     }
   },
   "chain_roots": [

@@ -292,6 +292,46 @@ code is still a root by construction (population() drops tests), a loop still
 terminates as a reported cycle rather than a verdict, and the walk still cannot
 grade a door opened outside the traced names.
 
+ROUND-59 ADDENDUM (a format! head carries the verb, and a verbless one does not):
+the round-56 widening resolved a bind array and a let-bound LITERAL, and left the
+half of the tree that ASSEMBLES its SQL - 33 rows, 8 of them real writes, in the
+files a hand audit walked (db/products_stock_adjust/ledger.rs
+rebuild_stock_summary_for, db/products_stock_adjust/movements.rs, db/kds_lines.rs,
+db/kds_orders.rs, db/products_crud.rs, db/receipt_code.rs ensure_entity_index and
+db/profile/user.rs write_user_profile_with - the round-59 plan row records each).
+Three readers now cover it. (1) fmt_let_map binds
+`let NAME = format!("HEAD", ..)` and `let NAME = String::from("HEAD")` to the HEAD
+literal, advancing past newline and space so a literal that opens on the NEXT line
+resolves (without that skip only 11 of the 33 rows do); a name let_map already
+bound wins, and a BIND_ARGS name is never read, for the cross-fn shadow reason
+LET_RE documents. (2) first_arg_sql grades an INLINE format!/concat!/String::from
+argument by the head literal the caller wrote, and returns unknown - never a guess -
+when the head carries no verb. (3) an ident that RESOLVES to a verbless literal now
+joins the unresolved population instead of falling through as a read:
+format!("{} WHERE wi.location_id = ?1 ...", base) puts its verb in the
+interpolated part, so the head is silent, and calling that a read is the guess this
+census refuses to make (over HEAD that is three list_store_instances reads in
+db/workspaces_instances.rs). Measured over HEAD on 2026-12-13: sites 1068 -> 965
+(the round-56 BIND_ARGS half, now measured with the 76 empty-array query_map rows
+refused as the second spelling of the same skip), unresolved 398 -> 34, writes 376
+-> 373, and doors 89 -> 90 with exactly ONE new door -
+db/profile/user.rs:366 write_user_profile_with, baselined with the two-caller
+evidence (apps/mobile-tauri/src/commands/staff.rs:340 opens at :391 and calls at
+:461; crates/kasirmu-bridge/src/staff.rs:726 opens at :773 and calls at :837),
+because the caller census traces a multi-write fn only and this one holds a single
+write. Every other bucket is byte-identical (core-db own-tx 204, tx-handle 49,
+conn-param 30, tx-param 0; modules unchanged), no baseline row was withdrawn, and
+--callers and --chains both stay green (16 traced fns, 53 protected call sites, 0
+no-tx; 89 terminals, 87 reach a transaction). The 34 that stay unresolved are the
+11 transaction-control statements (BEGIN IMMEDIATE / COMMIT / SAVEPOINT / RELEASE /
+ROLLBACK, which are openers and closers and carry no verb either), the facade fns
+that take sql: &str (namespaced.rs), and the placeholder-first heads whose verb is
+interpolated. Self-test 84 -> 96 directions; five kill proofs, one per reader half,
+each killed by a DIFFERENT direction (a reader that returns no format! binding
+fails the door count, one that keeps counting the empty array fails the unresolved
+total, one that cannot read an inline head fails the tx-handle total, one that
+cannot skip the newline fails the unresolved total again, and one that reads a
+verbless head as a statement fails it in the other direction).
 """
 from __future__ import annotations
 
@@ -357,6 +397,25 @@ CONST_RE = re.compile(r"\b(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]
 # cross-fn shadow the census must never do. The fn-scoped map is merged per fn in
 # census_family, so a binding can only ever serve the fn that wrote it.
 LET_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*\"")
+# The round-59 half: the SAME binding, but for a SQL text BUILT at runtime.
+# `let sql = format!("UPDATE products SET {} WHERE sku = ?")` and
+# `let insert_sql = String::from("INSERT INTO stock_movements ...")` are both
+# invisible to LET_RE, which reads a string literal only, so the write their
+# prepare opened was UNRESOLVED: 33 of the 162 unresolved rows at HEAD on
+# 2026-12-13 wore this shape (ledger.rs rebuild_stock_summary_for, kds_lines.rs,
+# products_crud.rs, receipt_code.rs, profile/user.rs). Only the HEAD literal is
+# read - the part before the first interpolation - because that is where the
+# statement's verb lives, and a head with no verb stays unresolved, which is
+# the direction that fails closed.
+FMT_LET_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(?:format!|concat!|String::from)\s*\("
+)
+# The three builders again, as a FIRST ARGUMENT instead of a binding:
+# conn.execute(&format!("UPDATE {table} SET index_id = ?1 WHERE id = ?2")) - the
+# receipt_code.rs:375 write through a caller-owned handle. The bang keeps this
+# off the bare identifiers `format` and `concat`, which the IDENT branch of
+# first_arg_sql still resolves by name exactly as it resolves any other local.
+MACRO_HEAD = re.compile(r"(?:format!|concat!|String::from)\s*\(")
 WRITE_WORDS = re.compile(r"\b(insert|update|delete|replace|create|drop|alter|truncate)\b", re.I)
 READ_WORDS = re.compile(r"\b(select|pragma|explain|analyze)\b", re.I)
 QUALIFIER = r"(?:[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*::)?"
@@ -551,6 +610,45 @@ def let_map(code: str) -> dict[str, str]:
     return out
 
 
+def fmt_let_map(code: str, taken: dict[str, str] | None = None) -> dict[str, str]:
+    """let NAME [: type] = format!("HEAD", ..) in this fn, by name. FN-SCOPED.
+
+    The half of the binding the tree writes more often than the literal half,
+    and the reason the unresolved population was not a triage of writes: a SQL
+    text ASSEMBLED at runtime still carries its verb in the head literal, so a
+    census that refused to look at it filed 33 rows unreadable, 8 of them real
+    writes (ledger.rs rebuild_stock_summary_for, kds_lines.rs,
+    products_crud.rs, receipt_code.rs, profile/user.rs - the hand audit behind
+    the round-59 plan row). Only the head is recorded. Two refusals keep the
+    reader from guessing:
+
+    * a name `taken` (let_map) already bound wins. The literal
+      binding is what the code reads; a format! of the same name would be a
+      guess at a text nobody wrote.
+    * a name in BIND_ARGS is never read here, for the cross-fn shadow reason
+      LET_RE documents - `let params = format!(...)` is a bind array
+      with a format! in it, not SQL, whatever its shape.
+
+    A head with no verb - format!("AND sku IN ({})") - is classified unknown by
+    classify() and stays unresolved. That is the direction that fails closed,
+    and it is what the fmt_fragment fixture pins.
+    """
+    out: dict[str, str] = {}
+    for m in FMT_LET_RE.finditer(code):
+        name = m.group(1)
+        if name in out or (taken is not None and name in taken):
+            continue
+        if name in BIND_ARGS:
+            continue
+        at = m.end()
+        while at < len(code) and code[at] in " \t\r\n":
+            at += 1
+        s = STRING_RE.match(code, at)
+        if s:
+            out[name] = s.group(1)
+    return out
+
+
 def classify(sql: str) -> str:
     if WRITE_WORDS.search(sql):
         return "write"
@@ -562,23 +660,48 @@ def classify(sql: str) -> str:
 def first_arg_sql(code: str, at: int) -> tuple[str, str]:
     """(kind, text) for the first argument starting at offset at.
 
-    kind is write / read / unknown / ident / opaque. ident names a const the
-    caller resolves separately; opaque is a format!() or anything this census
-    refuses to guess at.
+    kind is write / read / unknown / ident / bind / inline. ident names a const
+    the caller resolves separately; opaque is a spelling this census refuses to
+    guess at; bind is a rusqlite bind array, which is not an SQL argument at
+    all; inline is a format!()/concat!/String::from() argument, graded by the
+    HEAD literal it opens with.
     """
     at = _skip_ref(code, at)
+    # An EMPTY bind array as the first argument: stmt.query_map([], |row| ...).
+    # The SQL was graded at the prepare that produced the handle, so this call
+    # is the PREPARE_TAIL double-grade class in a second spelling - the array is
+    # where the binds would be and it is empty. Over HEAD on 2026-12-13 the
+    # tree writes it 76 times, and every one of those rows was counted as an
+    # SQL site this census then refused to read. It is a SKIP, so it lands next
+    # to PREPARE_TAIL above the site count rather than inside the unresolved
+    # branch, for the reason that comment gives.
+    if at + 1 < len(code) and code[at] == "[" and code[at + 1] == "]":
+        return "bind", ""
     if at < len(code) and code[at] == chr(34):
         end = _string_end(code, at)
         if end > 0:
             sql = code[at + 1 : end]
             return classify(sql), sql
         return "opaque", ""
+    # A builder as the first argument: conn.execute(&format!("UPDATE {table}
+    # SET index_id = ?1 WHERE id = ?2")). The head literal is the part of the
+    # text the caller wrote, so classify() can grade it; the interpolated tail
+    # is not, and a head that carries no verb returns unknown - which
+    # census_family files unresolved rather than resolving by guesswork.
+    macro = MACRO_HEAD.match(code, at)
+    if macro:
+        at = macro.end()
+        while at < len(code) and code[at] in " \t\r\n":
+            at += 1
+        s = STRING_RE.match(code, at)
+        if s:
+            return classify(s.group(1)), s.group(1)
+        return "unknown", ""
     m2 = IDENT_RE.match(code, at)
     if m2:
-        if m2.group(0) in ("format", "concat"):
-            return "opaque", ""
         return "ident", m2.group(0)
     return "opaque", ""
+
 
 def _skip_ref(code: str, at: int) -> int:
     """Skip whitespace and one leading & so the argument head is exposed.
@@ -773,7 +896,12 @@ def census_family(
         # `let sql = "..."` would otherwise shadow each other, and the last one
         # read would win for both. The fn-local binding wins over a file const of
         # the same name, because that is what the call resolves against.
-        consts = {**file_consts, **let_map(body)}
+        literals = let_map(body)
+        # The round-59 half: a fn that BUILDS its SQL still names it, and the
+        # head literal of the builder still carries the verb. Merged after
+        # let_map and keyed the same way, so a literal binding wins over a
+        # built one of the same name - the code reads the literal.
+        consts = {**file_consts, **literals, **fmt_let_map(body, literals)}
         fn_doors: list[dict[str, str]] = []
         fn_writes = 0
         sig = code[start : start + 500].split("{")[0]
@@ -807,7 +935,7 @@ def census_family(
                 if chased.endswith(")") and PREPARE_TAIL.search(chased):
                     continue
                 kind, sql = first_arg_sql(code, start + at + len(call))
-                if (
+                if kind == "bind" or (
                     kind == "ident"
                     and sql in BIND_ARGS
                     and consts.get(sql) is None
@@ -823,7 +951,10 @@ def census_family(
                     # lookup keeps the precedence honest: a `let params = "INSERT
                     # .."` in scope resolves the ident and the site keeps its
                     # grade, which is the over-reach the const_named_params fixture
-                    # pins.
+                    # pins. The `bind` half is the same spell as an EMPTY array -
+                    # stmt.query_map([], |row| ...) - which first_arg_sql reads
+                    # itself rather than leaving it to the ident path, because an
+                    # empty array is not a name anything can bind.
                     continue
                 sites += 1
                 if kind == "ident":
@@ -833,6 +964,21 @@ def census_family(
                         continue
                     kind = classify(got)
                     sql = got
+                    if kind == "unknown":
+                        # A resolved name whose literal carries NO verb is not a
+                        # read and not a write: it is a statement this census
+                        # cannot grade, which is what unresolved MEANS. The tree
+                        # writes the shape as a placeholder-FIRST head -
+                        # format!("{} WHERE wi.location_id = ?1 ...", base) -
+                        # where the verb is the interpolated part, so the head
+                        # literal is silent. Over HEAD on 2026-12-13 that is
+                        # three list_store_instances reads in
+                        # db/workspaces_instances.rs. Dropping the site instead
+                        # (the old behaviour when the elif below was the only
+                        # unknown branch) called a verbless statement a READ,
+                        # which is the guess this census refuses to make.
+                        unresolved += 1
+                        continue
                 elif kind in ("opaque", "unknown"):
                     unresolved += 1
                     continue
@@ -1850,6 +1996,61 @@ impl Repo {
         tx.commit()?;
         Ok(rows)
     }
+
+    // The round-59 half A: a SQL text BUILT at runtime, bound to a name, whose
+    // head literal still carries the verb. The let-literal half (let_map) was
+    // already read; this is the format! half, and without it the write is
+    // invisible - ledger.rs rebuild_stock_summary_for, kds_lines.rs,
+    // products_crud.rs, receipt_code.rs and profile/user.rs all wear it. No
+    // transaction anywhere in this fn, so it is the door the sharpening found
+    // at profile/user.rs:366, shrunk to size.
+    fn fmt_let_write(&self) -> rusqlite::Result<usize> {
+        let sql = format!("UPDATE t SET a = ?1 WHERE id = ?2");
+        self.ns.conn().execute(&sql, params![1, 2])
+    }
+
+    // The read half, and the direction that keeps a resolved read from staying
+    // unresolved: 101 of the 103 opaque rows were reads, and a census that
+    // resolved only writes would leave them as noise the next round re-reads.
+    fn fmt_let_read(&self) -> rusqlite::Result<i64> {
+        let sql = format!("SELECT COUNT(*) FROM t WHERE a = ?1");
+        self.ns.conn().query_row(&sql, params![1], |r| r.get(0))
+    }
+
+    // The spelling ledger.rs actually writes: the literal starts on the line
+    // AFTER the format!(. A reader that expects the head at the macro's open
+    // paren resolves NOTHING in this fn - measured, that first attempt found 11
+    // of the 33 rows - so the whitespace skip is pinned by its own fn rather
+    // than left to the literal head above.
+    fn fmt_let_read_multiline(&self) -> rusqlite::Result<i64> {
+        let heal_sql = format!(
+            "SELECT COUNT(*) FROM t WHERE a = ?1"
+        );
+        self.ns.conn().query_row(&heal_sql, params![1], |r| r.get(0))
+    }
+
+    // The half C: the builder INLINE as the first argument. receipt_code.rs:375
+    // writes it through a caller-owned handle, so it grades tx-handle - which is
+    // why this fixture takes a tx parameter instead of opening its own.
+    fn inline_fmt_write(&self, tx: &rusqlite::Transaction<'_, rusqlite::Connection>) -> rusqlite::Result<usize> {
+        tx.execute(&format!("UPDATE t SET a = ?1 WHERE id = ?2"), params![1, 2])
+    }
+
+    // The read half of the same, which is what a census that graded only inline
+    // WRITES would leave unresolved.
+    fn inline_fmt_read(&self) -> rusqlite::Result<i64> {
+        self.ns.conn().query_row(&format!("SELECT COUNT(*) FROM t WHERE a = ?1"), params![1], |r| r.get(0))
+    }
+
+    // The refusal, and the reason this widening is not a heuristic: a fragment
+    // whose head carries no verb is NOT guessed at. format!("AND sku IN ({})")
+    // grades unknown and stays unresolved - the direction that fails closed. A
+    // census that inferred a verb from the interpolations would grade rows it
+    // cannot read, which is how a gate earns a green it never measured.
+    fn fmt_fragment_stays_unresolved(&self) -> rusqlite::Result<usize> {
+        let frag = format!("AND sku IN ({})");
+        self.ns.conn().execute(&frag, params![1])
+    }
 }
 
 fn read_only(conn: &Connection) -> rusqlite::Result<usize> {
@@ -2231,27 +2432,30 @@ def self_test() -> int:
             payload["population"]["modules"]["own-tx"],
             10,
         )
-        # 7 since round 56, was 5 before it and 2 before round 55: each widening
-        # added received-handle fixtures and none to any other bucket. Round 56
-        # added two (let_sql_bind_write and stmt_handle_bind_write each
-        # prepare_cached through a received handle, which is a tx-handle WRITE),
-        # round 55 added three (two in tx_handle_write, one in
-        # tx_handle_write_single). The number is a pin because it is a SUM: a
-        # mutant that grades a received handle as a DOOR moves them out of this
-        # bucket, and one that stops grading a prepared write moves them out of
-        # writes entirely - both fail this direction.
+        # 8 since round 59, was 7 since round 56, 5 before it and 2 before round
+        # 55: each widening added received-handle fixtures and none to any other
+        # bucket. Round 56 added two (let_sql_bind_write and
+        # stmt_handle_bind_write each prepare_cached through a received handle,
+        # which is a tx-handle WRITE), round 55 added three (two in
+        # tx_handle_write, one in tx_handle_write_single), and round 59 added one
+        # (inline_fmt_write, the inline format! through a received handle). The
+        # number is a pin because it is a SUM: a mutant that grades a received
+        # handle as a DOOR moves them out of this bucket, and one that stops
+        # grading a prepared write moves them out of writes entirely - both fail
+        # this direction.
         want(
             "Transaction::new_unchecked leaves the tx-handle bucket where it was",
             payload["population"]["modules"]["tx-handle"],
-            7,
+            8,
         )
-        # Four fns each yield more than ONE door, so the count is ten while the
-        # distinct names are nine (two of the four yield two each). Both halves,
-        # because the shape is per door and the door is per statement.
+        # One fn yields a door PER STATEMENT it leaves uncovered, so the count
+        # exceeds the distinct names by one - the shape is per door and the door
+        # is per statement, which is what the direction above grades. Round 59
+        # added fmt_let_write, a single-write door, so both numbers rose by one.
         want(
-            "ten doors in the fixture, nine distinct functions",
+            "eleven doors in the fixture, ten distinct functions",
             (len(names), len(set(names))),
-            (10, 9),
+            (11, 10),
         )
         want(
             "the distinct door names",
@@ -2263,6 +2467,7 @@ def self_test() -> int:
                 "fn const_named_params",
                 "fn const_write",
                 "fn door_before_tx_write",
+                "fn fmt_let_write",
                 "fn multi_write_no_tx",
                 "fn multiline_write",
                 "fn tx_after_write",
@@ -2280,7 +2485,12 @@ def self_test() -> int:
         )
         # A prepare chain whose execute is graded a second time cannot be seen
         # in the door list - the execute carries params, not SQL, so it lands
-        # UNRESOLVED. The count is therefore the half that proves the skip.
+        # UNRESOLVED. The count is therefore the half that proves the skip, and
+        # it is a SUM with a swap inside it: round 59 refused the chained
+        # fixture empty-array query_map (-1 unresolved) while adding the
+        # fmt_fragment fn (+1, a head with no verb), so the total stays 10. A
+        # mutant that removes the bind skip takes it to 11; one that resolves
+        # the fragment takes it to 9.
         want(
             "a prepare chain is not double-graded, so it adds no unresolved site",
             payload["population"]["modules"]["unresolved"],
@@ -2292,15 +2502,86 @@ def self_test() -> int:
         # calls - the ledger let-sql shape (let_sql_bind_write), the
         # stmt-handle shape and the read-through-handle query_map
         # (read_through_handle) - and the pair below is what a mutant that counts
-        # them again breaks in BOTH columns: sites 44 -> 47, unresolved 10 -> 13.
-        # The sites half is the load-bearing one, because the skip sits BEFORE
-        # sites += 1 next to PREPARE_TAIL: a census that skipped only inside the
-        # unresolved branch would still inflate the population it names.
+        # them again breaks in BOTH columns: 49 -> 52 sites and 10 -> 13
+        # unresolved at HEAD of the fixture, with the six round-59 fns already
+        # inside the number. The sites half is the load-bearing one, because the
+        # skip sits BEFORE sites += 1 next to PREPARE_TAIL: a census that
+        # skipped only inside the unresolved branch would still inflate the
+        # population it names.
         want(
             "a bind-array call is not a SQL site, so it joins no bucket",
             (payload["population"]["modules"]["sites"],
              payload["population"]["modules"]["unresolved"]),
-            (44, 10),
+            (49, 10),
+        )
+        # The three halves of round 59, each pinned where it acts. The two writes
+        # the sharpening exposed in the TREE - ledger.rs rebuild_stock_summary_for
+        # and products_crud.rs - are named in the plan row; the fixture carries
+        # the same shapes so a mutant cannot pass by grading only the tree.
+        want(
+            "a let-bound format! write is graded, and it is a door",
+            "fn fmt_let_write" in names,
+            True,
+        )
+        want(
+            "an inline format! write is graded as a tx-handle write",
+            "fn inline_fmt_write" in names,
+            False,
+        )
+        want(
+            "a let-bound format! READ is resolved rather than unreadable",
+            "fn fmt_let_read" in names,
+            False,
+        )
+        want(
+            "a format! read whose head literal opens on the NEXT line is resolved",
+            "fn fmt_let_read_multiline" in names,
+            False,
+        )
+        want(
+            "an inline format! read is resolved rather than unreadable",
+            "fn inline_fmt_read" in names,
+            False,
+        )
+        # The fail-closed half, and the one direction that would go RED if the
+        # fragment were resolved by guesswork: a head with no verb joins the
+        # unresolved population (pinned at 10 above) rather than being read as a
+        # statement it does not name.
+        want(
+            "a head literal with no verb is never graded by guesswork",
+            "fn fmt_fragment_stays_unresolved" in names,
+            False,
+        )
+        # The reader halves, pinned at the reader rather than through the
+        # population, so a mutant cannot restore the old behaviour and still pass
+        # by moving a count somewhere else.
+        want(
+            "a format! head literal opening on the next line is still bound",
+            fmt_let_map('let sql = format!(\n    "UPDATE t SET a = ?1 WHERE id = ?2"\n);'),
+            {"sql": "UPDATE t SET a = ?1 WHERE id = ?2"},
+        )
+        want(
+            "a let literal wins over a format! binding of the same name",
+            fmt_let_map(
+                'let sql = "SELECT 1"; let sql = format!("UPDATE t SET a = ?1");',
+                {"sql": "SELECT 1"},
+            ),
+            {},
+        )
+        want(
+            "a BIND_ARGS name is never read as a format! SQL head",
+            fmt_let_map('let params = format!("INSERT INTO t (a) VALUES (?1)");'),
+            {},
+        )
+        want(
+            "an empty bind array as the first argument is not an SQL argument",
+            first_arg_sql("stmt.query_map([], |row| row.get(0))", 15),
+            ("bind", ""),
+        )
+        want(
+            "an inline format! head with no verb is unknown, not a guess",
+            first_arg_sql('conn.execute(&format!("AND sku IN ({})"), params![1])', 13),
+            ("unknown", "AND sku IN ({})"),
         )
         # The round-52 defect second half. A transaction is not only spelled as a
         # method or a constructor: the marker refresh in downgrade.rs opens one as
@@ -2346,7 +2627,7 @@ def self_test() -> int:
         want(
             "the population splits single from multi",
             (payload["population"]["modules"]["single"], payload["population"]["modules"]["multi"]),
-            (8, 2),
+            (9, 2),
         )
         # The shape, per door, which is what a triage filters on: the fn whose
         # only uncovered write sits BEFORE a transaction is single, and the fn
@@ -2382,7 +2663,10 @@ def self_test() -> int:
 
         # A door the baseline accepts is not a finding; withdrawing it is stale
         # and therefore red. Both directions, because one half alone would pass
-        # with the other half deleted.
+        # with the other half deleted. The key list is the eleven keys the census
+        # above reports, so it is re-derived whenever a fixture fn is added - a
+        # missing row would make THIS direction red, which is the price of a
+        # fixture that carries doors.
         rc = run(WRITE_TX_SOURCE, tmp, "accepted",
                  baseline_doors={k: {"note": "fixture door"}
                  for k in ("modules/repository.rs:27:.execute",
@@ -2390,11 +2674,12 @@ def self_test() -> int:
                            "modules/repository.rs:54:.execute",
                            "modules/repository.rs:61:.execute",
                            "modules/repository.rs:72:.execute",
-                           "modules/repository.rs:137:.execute",
-                           "modules/repository.rs:138:.execute",
-                           "modules/repository.rs:146:.execute",
-                           "modules/repository.rs:288:.execute",
-                           "modules/repository.rs:299:.execute")})
+                           "modules/repository.rs:97:.execute",
+                           "modules/repository.rs:192:.execute",
+                           "modules/repository.rs:193:.execute",
+                           "modules/repository.rs:201:.execute",
+                           "modules/repository.rs:343:.execute",
+                           "modules/repository.rs:354:.execute")})
         want("a baseline-accepted door exits 0", rc, 0)
         rc = run(WRITE_TX_SOURCE, tmp, "stale",
                  baseline_doors={"modules/repository.rs:27:.execute": {"note": "fixture door"},
