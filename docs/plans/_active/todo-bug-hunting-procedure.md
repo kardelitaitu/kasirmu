@@ -2451,3 +2451,11 @@ statement, so a by-hand audit that finds no read-modify-write closes the class: 
 census is already at the point where its own detector is the only thing finding work, and
 the next round should spend itself on the sales and products families with the
 `written`/`read` word lists extended first.
+**NEXT UNIT:** the census undercounted protection once already and both blind doors were real
+transactions, so the next unit is the same shape-ward: run the census and take the 89
+remaining doors (85 single, 4 multi) by write traffic - sales and products families first -
+and check each fn for a third opening spelling a Rust-method match could miss
+(`execute_batch("BEGIN")` bare, a `SAVEPOINT` whose name is a bind parameter, or a
+`with_immediate_transaction` reached through a `&mut Connection`) before accepting any
+repair. The rule stays that a repair is accepted only when the transaction opens BEFORE
+the write, and that a closure is never graded on its own words.
