@@ -4182,3 +4182,134 @@ verify-runner-commands 251 refs, verify-runner-claims 10 claims, verify-ci-docs-
 check-docs-budget, verify-root-policy, check-ci-python-pin, check-comment-script-names, the
 three citation gates, check-entry-point-guard, check-dead-refs, `json.tool` on both JSON
 files and `bash -n scripts/check.sh`.
+
+## 2026-12-12 — The census could not see a savepoint with a QUOTED name, so the undercount direction got its third repair
+
+The round-58 plan row asked for the same shape-ward run again: take the 89 remaining doors
+(85 single, 4 multi) by write traffic and check each fn for a third opening spelling a
+Rust-method match could miss, before accepting any repair. The answer is a NEGATIVE census,
+and it is worth recording because it decided the round rather than any door.
+
+CENSUS A — every transaction-opening spelling over the graded trees
+(SAVEPOINT|BEGIN|savepoint|Savepoint|unchecked_transaction|immediate_transaction|
+with_transaction|Transaction::new) measures 163 candidate lines, of which exactly 4
+carry an opening word in CODE: three BEGIN and one SAVEPOINT. All four are the
+already-known sites — downgrade.rs:80 (the round-52 savepoint fix), popularity.rs:982
+and stock_counts.rs:114 (the round-51 BEGIN IMMEDIATE fix). The lower-case savepoint
+names at downgrade.rs:146 and :156 sit inside error-format strings, which the
+upper-case SQL_TX correctly cannot match. Everything else in the 163 is
+unchecked_transaction or Transaction::new_unchecked, which OWN_TX already owns.
+
+CENSUS B — each of the 89 door fns walked forward from its header for an unmatched
+begin/savepoint spelling measures 5 hits, ALL of them comments that mask_comments()
+blanks: image_refs.rs:342 and :350, staff.rs:575, tables.rs:318. No production site
+carries a third unmatched opening spelling, so no repair is due and the unit becomes a
+blind-direction READER widening — the honest outcome, not a manufactured door.
+
+The three spellings the plan row named were each dispositioned with a measurement rather
+than a guess: a bare execute_batch("BEGIN") string is ALREADY covered, because the
+round-51 widening makes the mode word optional (and appears nowhere); a SAVEPOINT
+whose name is a bind (SAVEPOINT ?1) appears nowhere and is not valid SQLite, because a
+savepoint name is a name — plain or quoted — never a bind; and
+with_immediate_transaction is ALREADY covered, because OWN_TX carries no leading
+boundary, so the immediate_transaction tail matches inside
+with_immediate_transaction().
+
+The one real gap the same census found: SQL_TX accepted a savepoint name only as a
+plain [A-Za-z_][A-Za-z0-9_]* identifier. The SQLite grammar treats a savepoint NAME as
+a name — a quoted identifier or a string literal — so SAVEPOINT "over_quota" is the same
+statement as SAVEPOINT over_quota. A fn opened that way would grade every statement
+inside it as an autocommit DOOR: the census baselining debt for protection the code
+already had, the same undercount direction as TOOLING-WTXBEGIN-01.
+
+THE FIX (commit c93078432, fix(tooling): see a savepoint with a QUOTED name as a
+transaction, 2 files, +91/-4). SQL_TX now accepts a plain name, a double-quoted name,
+or a single-quoted name, each quote branch carrying an OPTIONAL leading backslash, because
+mask_comments() preserves string contents RAW and a Rust escaped quote reaches the regex
+as those two characters rather than as one quote. The inner group backtracks correctly, so
+an escaped closing quote still closes the name. Proof pairs measured through the module:
+plain name MATCH, escaped-double-quoted name MATCH, escaped-single-quoted name MATCH,
+RELEASE / ROLLBACK TO / BEGINNING NO MATCH, BEGIN and BEGIN IMMEDIATE MATCH.
+
+The fixture gained fn sql_text_savepoint_quoted_write at the END of WRITE_TX_SOURCE —
+it opens SAVEPOINT "round_52_q", writes twice in a closure, and RELEASEs or ROLLBACK TOs
+the same quoted name — plus one new direction, a savepoint with a QUOTED name opened as
+SQL text is a transaction. Population expectations moved own-tx 8 -> 10 (the fn adds TWO
+covered write sites, one per statement) and unresolved 7 -> 10 (its three execute_batch
+calls classify as neither read nor write, which is honest). Self-test: 38 directions,
+OK.
+
+MEASURED EFFECT, decisive and identical by design: the report-only census after the
+widening reads core-db 97 files / 1261 sites / 364 writes / 387 unresolved — own-tx 197,
+tx-handle 48, tx-param 0, conn-param 30, door 89 (85 single + 4 multi) — and modules 55/42/
+12/11, door 0. Those are exactly the numbers frozen at a5afcefa9: no new door, no stale
+baseline entry, and the judging run (no --report-only) also exits 0.
+
+KILL PROOF KP8: removing the two quoted-name branches fails the self-test with the
+distinct door name fn sql_text_savepoint_quoted_write, the direction a savepoint with a
+QUOTED name ... at expected False / got True, the population splits at expected (6, 2) /
+got (6, 4), and a baseline-accepted door at expected 0 / got 1. The real census over the
+mutant is unchanged at 89 doors because no production site uses the spelling — which is
+the honest blind-direction story: the FIXTURE is the detector and the census is the
+no-collateral evidence.
+
+The gates.json row write-transactions gained a ROUND-52 ADDENDUM paragraph, and the
+19 stray newlines the round-51 insertion left mid-sentence (they had serialised as
+literal backslash escapes in the JSON diff) were normalised to spaces.
+
+VERIFICATION at c93078432, all exit 0 unpiped: self-test 38 directions; report-only and
+judging censuses; the 8 meta checkers (verify-gate-completeness, check-gate-runners
+5 workflows / 1 tooling exemption / 13 self_test commands, verify-selftests-wired 114 of
+116, verify-runner-commands 251 refs, verify-runner-claims 10 claims, verify-ci-docs-drift
+0 drift, verify-workflow-syntax, verify-release-workflow); check-docs-budget OK;
+verify-root-policy clean; the 3 node citation gates (citation drift no findings, comment
+citations no findings, comment script names clean over 62 runner files); the docs-auditor
+trio (check-dead-refs 0 unresolved, check-adr-status 0 drift, check-api-surface CLEAN);
+json.tool on gates.json and the baseline; bash -n scripts/check.sh. Both my paths
+(scripts/check-write-transactions.py, scripts/gates.json) clean afterwards; 23 dirty
+leftovers, all other lanes.
+
+The durable lesson, saved to agentmemory: the third-spelling hunt is a NEGATIVE census
+first — measure every opening spelling over the graded trees AND walk every door fn, and
+only then decide repair vs widen. Two censuses in opposite blind directions is what
+separated a real gap (the quoted NAME) from the three spellings that only looked open.
+
+### THE PROMOTION — the fifth traversal of the arc (commit `6b6df1f52`)
+ci(static-gates): run the write-transaction door gate, so its label is required
+
+
+The gates.json row `write-transactions` carried the sentence "Promotion needs the two
+dev-ci.yml#static-gates steps first, then the flip" since round 49, and the arc has now
+been walked a FIFTH time (entry-point-guard round 18, citation-drift round 35,
+comment-citations round 41, ci-python-pin round 44).
+
+**Placement and cost.** The two steps sit after the comment-citations / CI-python-pin
+pair and BEFORE the `# ORDERING RULE FOR THIS JOB` comment, so the ascending-cost rule
+the job states stays true. Cost measured unpiped first: **0.42s for the gate, 0.13s for
+the self-test**. The gate needs no `--root` / `--baseline-file` flags in CI, because
+`main()` defaults the root to the script's own repository and the baseline to
+`scripts/write-transactions-baseline.json`, and it reads HEAD through ONE
+`git cat-file --batch` round trip, so a lane mid-edit through `crates/kasirmu-core/src/db`
+cannot redden it.
+
+**The flip.** `scripts/gates.json` row `write-transactions`: status `advisory` ->
+`required`, and the row gained `"ci": {"workflow": "dev-ci.yml", "job": "static-gates"}`.
+The wire format was re-proven before the edit
+(`json.dumps(data, indent=2, ensure_ascii=False) + chr(10)` byte-identical to the HEAD
+blob, 220,805 bytes) and the non-ASCII count was asserted unchanged at 28.
+
+**The proof a promotion is satisfiable** is `scripts/verify-ci-docs-drift.py` exit 0 -
+"0 drift item(s)" - because that checker grades that a required row must name a job that
+really runs it and that the job must NOT carry `continue-on-error: true`. With it:
+`verify-runner-claims.py` 10 claims hold, `verify-workflow-syntax.py` 5 workflows,
+`verify-gate-completeness.py`, `check-gate-runners.py` (declared runners resolve,
+13 self_test commands), `verify-runner-commands.py` 253 script references (was 251 - the
+two new steps), `verify-selftests-wired.py` 114 of 116, `verify-release-workflow.py`.
+Both new steps were also executed verbatim as CI invokes them
+(`python3 scripts/check-write-transactions.py` and with `--self-test`): rc 0 each, the
+census reading core-db 97/1261/364/387 own-tx 197, door 89 (85 single + 4 multi), modules
+door 0, and the self-test at 38 directions.
+
+The consequence is the point of the gate: a NEW uncovered SQL write is now refused at PR
+time rather than accumulating silently between by-hand sweeps - which is the whole
+reason the 89 doors are baselined with per-door notes instead of waived.

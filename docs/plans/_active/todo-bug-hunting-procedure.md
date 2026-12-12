@@ -2459,3 +2459,48 @@ and check each fn for a third opening spelling a Rust-method match could miss
 `with_immediate_transaction` reached through a `&mut Connection`) before accepting any
 repair. The rule stays that a repair is accepted only when the transaction opens BEFORE
 the write, and that a closure is never graded on its own words.
+### Round 59 (executed 2026-12-12) — tooling: no third opening spelling exists, so the reader was widened to the quoted savepoint NAME, and the door gate was promoted to required
+
+**Unit.** The round-58 row queued the same shape-ward run: take the 89 remaining doors
+(85 single, 4 multi) by write traffic and check each fn for a third opening spelling a
+Rust-method match could miss, before accepting any repair.
+
+**Negative census, and it decided the round.** Every transaction-opening spelling over the
+graded trees measures 163 candidate lines, of which 4 carry an opening word in CODE
+(three BEGIN, one SAVEPOINT) and all four are the already-known sites
+(`downgrade.rs:80`, `popularity.rs:982`, `stock_counts.rs:114`). Walking each of the 89
+door fns forward from its header for an unmatched spelling measures 5 hits, ALL of them
+comments `mask_comments()` blanks (`image_refs.rs:342`, `:350`, `staff.rs:575`,
+`tables.rs:318`). No production site carries a third unmatched spelling, so **no repair
+is due** and the unit is a blind-direction reader widening. The three spellings the row
+named were dispositioned by measurement: a bare `execute_batch("BEGIN")` string is
+already covered by the round-51 optional mode word; a `SAVEPOINT` whose name is a bind is
+not valid SQLite (a savepoint name is a name, plain or quoted, never a bind); and
+`with_immediate_transaction` is already covered because `OWN_TX` carries no leading
+boundary.
+
+**The one real gap.** `SQL_TX` accepted a savepoint name only as a plain identifier, but
+the SQLite grammar may name a savepoint with a quoted identifier or a string literal, so
+a fn opened that way would grade every statement inside it as an autocommit DOOR — the
+undercount direction of TOOLING-WTXBEGIN-01. Fixed in `c93078432`
+(`fix(tooling): see a savepoint with a QUOTED name as a transaction`, +91/-4) with the two
+quoted-name branches, each carrying an OPTIONAL leading backslash, pinned by the new
+fixture fn `sql_text_savepoint_quoted_write` and a new direction; self-test 38 directions.
+Kill proof KP8 fails the self-test and leaves the real census unchanged at 89 doors — the
+fixture is the detector, the census is the no-collateral evidence.
+
+**Promotion (the fifth arc traversal, `6b6df1f52`).** Two steps added to
+`dev-ci.yml#static-gates` (Write transactions + self-test, 0.42s / 0.13s measured
+unpiped, placed before the ORDERING RULE comment) and `scripts/gates.json` row
+`write-transactions` flipped `advisory` -> `required` with the `ci` block. Proof:
+`verify-ci-docs-drift.py` exit 0, plus the whole meta sweep and both new steps executed
+verbatim. A NEW uncovered SQL write is now refused at PR time.
+
+**NEXT UNIT:** the reader is now clean in every direction measured — the next unit is to
+take the multi doors as the triage tier and prove each caller-held claim by name, since a
+single door is its own SQLite transaction and a multi door is the only atomicity risk.
+`staff.rs:629`/`:648` (`create_user_in_tx`), `:718`/`:764` (`update_user_in_tx`) and
+`:969` (`purge_expired_users`) are baselined by design on the `staff.rs:572-579` note and
+three call sites (`staff.rs:540`, `profile/user.rs:147`, `provisioning.rs:846`); the unit
+is to re-verify each of those three callers still holds a transaction at HEAD, because
+the note is prose and a caller can drift without editing the callee.
