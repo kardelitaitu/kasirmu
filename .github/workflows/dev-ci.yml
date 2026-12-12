@@ -1991,6 +1991,36 @@ jobs:
       - name: CI python pin self-test
         run: node scripts/check-ci-python-pin.mjs --self-test
 
+      # ── Write transactions: the door every SQL write runs through ─────────
+      #
+      # WHY IT EXISTS. AGENTS.md section 3 marks the rusqlite-transaction MUST as
+      # agent-enforced with NO gate, the same class as Money, and the census behind
+      # SET-WRITE-TX-01 (round 48) measured 1,603 SQL call sites in 201 production
+      # .rs files, the overwhelming majority legitimately inside a CALLER-owned
+      # transaction. Grading a change would therefore be pure noise, so this gate
+      # grades a DOOR: a SQL write with no transaction evidence in scope. The
+      # evidence for the door shape is SET-WRITE-TX-01 itself -- the settings UPSERT
+      # was ONE statement, atomic in autocommit too, and was still graded a
+      # violation, because the rule is the door and not the semantics.
+      #
+      # WHAT IT PROVES. It reads HEAD through ONE git cat-file --batch round trip
+      # (never the working tree, because a lane mid-edit through
+      # crates/kasirmu-core/src/db would read as a door that does not exist), masks
+      # comments, and buckets every write: own-tx (the fn opens a transaction
+      # BEFORE the write), tx-handle, tx-param, conn-param (caller-owned, counted
+      # and never graded), door. A door NOT in scripts/write-transactions-baseline.json
+      # or a stale baseline entry exits 1, so the population cannot quietly grow;
+      # the 89 baselined doors (85 single, 4 multi) each carry their own note and
+      # the 4 multi are the only atomicity risk, all caller-held by design.
+      #
+      # Cost measured 2026-12-12: 0.42s for the gate, 0.13s for the self-test.
+      #
+      # Gate: scripts/gates.json -> "write-transactions".
+      - name: Write transactions
+        run: python3 scripts/check-write-transactions.py
+      - name: Write transactions self-test
+        run: python3 scripts/check-write-transactions.py --self-test
+
       # ORDERING RULE FOR THIS JOB, and the reason these two sit last rather than
       # where they used to. Every step above measured 0-2s; these two are whole-
       # repo scans at 10s and 11s, so they are the most expensive thing left here
