@@ -2764,7 +2764,85 @@ undoorned path) has never been tested against the tree. The measured low-yield a
 stays the `unresolved` population (162 sites at HEAD, ~90 ident-shaped, of which 9 of the 14
 names are `format!`/`Lazy`-built and need template evaluation). The rule stays that a repair
 is accepted only when the transaction opens BEFORE the write, and that a closure is never
-graded on its own words.**NEXT UNIT:** the traced population is now doors + conn-param multi fns, so the unit left is
+graded on its own words.
+### Round 65 (2026-12-13) - the walk now visits every branch, and the branch is where the gap would have been
+
+**The unit.** The blind direction the round-64 row left behind, executed: `chain_terminals` returned on
+the first own-tx or no-tx call site it reached, so a callee holding two branches was answered with the
+branch the walk happened to reach first. The mode existed to test an assumption (a `param` grade IS an
+assumption) and inherited it.
+
+**The repair.** `chain_terminals` now walks EVERY call site of a callee and appends one terminal per
+site: an own-tx site IS the door, a no-tx site IS the gap, and a param or self site hands the question
+one frame up. Two directions pinned the short-circuit and were rewritten; a third was added in the
+direction that stays green (a callee whose two branches each reach a door), because a widening is not
+believed only on its refusals. Self-test 84 → 85 directions.
+
+**Measured over HEAD (2026-12-13), before / after:** chain terminals 18 → **89**; reach a transaction
+16 → **87**; reach none 0 → **0**; dead-end 2 → **2**; cycle 0 → **0**; deeper than depth 0 → **0**. Every
+other census is byte-identical (core-db 97 files / 1034 sites / 365 writes / 159 unresolved - own-tx
+198, tx-handle 48, tx-param 0, conn-param 30, door 89 = 85 single + 4 multi; modules 55/34/12/3; caller
+census 16 traced fns - 2 door, 4 conn-param, 10 tx-handle - across 53 protected call sites with 0
+no-tx). The 18 became 89 because two callees hold every branch in the tree:
+`adjust_stock_at_location_with_reason` 25 terminals and `check_stock_threshold_and_alert_in_tx` 25,
+then `clear_tier_default` 6, `earn_points_with_conn` 4, nine fns at 3, two at 2, two at 1. The two dead
+ends are the pair the baseline already names (`create_product_if_absent_with_tx` →
+`create_product_if_absent_in_tx`, products_stock_query.rs:230; `set_audit_rate_limit_for_test` →
+`reset_audit_rate_limit_for_test`, audit.rs:383). **The verdict is a measurement, not an assumption:**
+no chain in the tree reaches a frame that opens no transaction, and that is now true of every branch
+rather than of the branch the walk reached first. The queue.rs arms appearing three times per fn are
+by design - two callees are called from BOTH `apply_remote_in_tx` (one hop, param) and the legacy
+`apply_remote` mirror, whose stock arms open their own transaction.
+
+**The cycle figure from the earlier probe is retracted.** The round-64 row repeated a hand probe that
+reported 5 cycle terminals; that figure was produced by the dropped backslash the round-64 journal
+entry records at JOURNAL-part-9.md:4653-4659 (`^fns+` losing its backslash, so no frame name was
+stripped and dead ends read as cycles). A fresh probe that recurses only through kind `param`/`self`
+and prints any path revisit found **zero** cycles for the six named fns, and the live walk agrees. The
+cycle machinery is alive and pinned by direction 16; `adjust_stock_in_tx`
+(products_stock_query.rs:436) is called from exactly one production site (appliers.rs:199, inside
+`apply_stock_delta_in_tx`), which is itself called by two frames whose transaction opens in queue.rs —
+a chain, not a loop.
+
+**The self-defect.** The `chain_terminals` docstring still carried the paragraph the short-circuit was
+written under ("A fn with any own-tx caller is protected through that caller, so the walk records the
+tx terminal and stops there") for two hours after the repair deleted the behaviour, in a file whose
+every number had been re-measured - the round-44 lesson in a new place: nothing fails, and a reader
+trusts the sentence. The paragraph now describes the branch walk, including what the widening did NOT
+close (a frame reached only from test code is still a root, because `population()` drops tests; a loop
+is still a reported cycle rather than a verdict; a door opened outside the traced names is still
+ungraded).
+
+**Pins and kills.** Direction 17 expects BOTH terminals of a callee with one protected and one
+unprotected caller, sorted, with the refusal naming the fn and the frame; direction 18 expects the same
+shape green when both branches reach a door; directions 11 and 16 (root location, cycle) unchanged.
+Kill proofs, each mutated on a scratch copy with the original left byte-identical, control rc 0 at 85
+directions: **KP20** the no-tx branch never dispatched — direction 13 red (expected (1, 1), got (0, 1))
+and direction 17 reports a `root` where a `no-tx` belongs (the silently-wrong direction, the same shape
+as the dropped backslash); **KP21** the walk stops at the first door again — directions 17 and 18 red;
+**KP22** only the first call site of a callee is walked — directions 17 and 18 red. The tell worth
+keeping: direction 12, the green two-hop chain, passes under all three mutants, so only a two-branch
+fixture can grade a walk that claims to visit both. A first KP21 attempt died as a SyntaxError and was
+redone as a `break` — a mutant killed by a parse error is not evidence.
+
+**Registers.** Journal part-9 gained an entry at EOF ("The walk stopped at the first door it found, and
+the other branch was the one it existed to find") with the before/after table, the retraction, the
+stale-sentence defect and the kills; gates.json gained a ROUND-58 ADDENDUM pure-appended to the
+write-transactions `_note` (160 gates unchanged, every other gate byte-identical, non-ascii preserved
+at 28). Re-deriving the index row forced a re-measurement of every row in it: the Lines column of
+parts 1-7 was never a measurement but the pre-split range width beside it, so all seven read eight
+lines short of their files (part 1 reads 1980 for a 1988-line file). All nine rows now agree with
+their file on disk; part 9 reads 4814 lines / 449.7 KB. The stale block below this row is the
+superseded round-63 statement, retained as the insertion landmark.
+
+**NEXT UNIT:** the walk now measures every branch it can see, and what it cannot see is named (test
+frames, loops, doors outside the traced 16 fns) — so the unit left is the `unresolved` population, 162
+sites at HEAD of which ~90 are ident-shaped and 9 of the 14 names are `format!`/`Lazy`-built and need
+template evaluation, where the honest unknown is now small enough to walk by hand. The measured
+low-yield alternative stays the conn rows, and the rule stays that a repair is accepted only when the
+transaction opens BEFORE the write.
+
+**NEXT UNIT:** the traced population is now doors + conn-param multi fns, so the unit left is
 to widen the same recorder to the `tx-handle` receiver bucket (48 sites at HEAD, also counted
 and never graded) and to the `unresolved` population, and then to walk the recorded conn rows
 by write traffic for a real atomicity gap rather than only tracing multi-write fns — the 12

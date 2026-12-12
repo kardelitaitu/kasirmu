@@ -13,15 +13,15 @@ E4: *read whole files, one call, up to 2,000 lines*. At 13,433 lines the journal
 
 | Part | Pre-split lines | Lines | Size |
 |---|---|---:|---:|
-| [part 1](JOURNAL-part-1.md) | 4-1983 | 1980 | 188 KB |
-| [part 2](JOURNAL-part-2.md) | 1984-3088 | 1105 | 177 KB |
-| [part 3](JOURNAL-part-3.md) | 3089-5076 | 1988 | 291 KB |
-| [part 4](JOURNAL-part-4.md) | 5077-6265 | 1189 | 157 KB |
-| [part 5](JOURNAL-part-5.md) | 6266-8222 | 1957 | 146 KB |
-| [part 6](JOURNAL-part-6.md) | 8223-10168 | 1946 | 112 KB |
-| [part 7](JOURNAL-part-7.md) | 10169-12153 | 1985 | 177 KB |
+| [part 1](JOURNAL-part-1.md) | 4-1983 | 1988 | 187 KB |
+| [part 2](JOURNAL-part-2.md) | 1984-3088 | 1113 | 176 KB |
+| [part 3](JOURNAL-part-3.md) | 3089-5076 | 1996 | 289 KB |
+| [part 4](JOURNAL-part-4.md) | 5077-6265 | 1197 | 156 KB |
+| [part 5](JOURNAL-part-5.md) | 6266-8222 | 1965 | 144 KB |
+| [part 6](JOURNAL-part-6.md) | 8223-10168 | 1954 | 110 KB |
+| [part 7](JOURNAL-part-7.md) | 10169-12153 | 1993 | 175 KB |
 | [part 8](JOURNAL-part-8.md) | 12154-13432 | 2066 | 162 KB |
-| [part 9](JOURNAL-part-9.md) | - | 4726 | 443.6 KB |
+| [part 9](JOURNAL-part-9.md) | - | 4814 | 449.7 KB |
 
 Part 9 is not part of the 2026-10-02 split: it was opened on 2026-12-10 because part 8 reached the 2,000-line cap, and new entries append there in the same order.
 

@@ -4724,3 +4724,91 @@ The framing worth keeping: a `param` grade is the one claim this family takes on
 this round every chain in the tree has been walked to the frame that holds its door. The walk found
 no gap, which is the result the walk exists to be able to produce.
 
+## 2026-12-13 - The walk stopped at the first door it found, and the other branch was the one it existed to find
+
+**The unit.** The round-56 entry closed by naming its own blind direction: the conservative own-tx
+short-circuit. A callee called from a frame that opens a transaction AND from a frame that opens
+none was answered with the protected frame alone, because chain_terminals returned on the first
+own-tx or no-tx call site it reached and never visited a second one. The mode had been written to
+test an assumption and had inherited it: --chains exists because a param grade is an assumption,
+and the short-circuit made a whole branch of the tree one too.
+
+**The repair.** chain_terminals now walks EVERY call site of a callee and appends one terminal per
+site - an own-tx site IS the door, a no-tx site is the gap, and a param or self site hands the
+question one frame up. Two self-test directions pinned the short-circuit and were rewritten; a
+third was added in the direction that stays GREEN (a callee with two branches that each reach a
+door, so the widening is not believed only on its refusals). Self-test 84 -> 85 directions.
+
+### What it measured over HEAD on 2026-12-13
+
+| | before (round 56, short-circuit) | after (every branch) |
+|---|---|---|
+| chain terminals | 18 | **89** |
+| reach a transaction | 16 | **87** |
+| reach none (the gap) | 0 | **0** |
+| dead-end | 2 | **2** |
+| cycle | 0 | **0** |
+| deeper than CHAIN_DEPTH | 0 | **0** |
+
+Every census besides the walk is byte-identical: core-db 97 files / 1034 sites / 365 writes / 159
+unresolved (own-tx 198, tx-handle 48, tx-param 0, conn-param 30, door 89 = 85 single + 4 multi),
+modules 55/34/12/3 (own-tx 5, tx-handle 4, tx-param 3), and the caller census unchanged at 16 traced
+fns - 2 door, 4 conn-param, 10 tx-handle - across 53 protected call sites with 0 no-tx. The 18
+became 89 because two callees carry every branch in the tree:
+adjust_stock_at_location_with_reason 25 terminals and check_stock_threshold_and_alert_in_tx 25, then
+clear_tier_default 6, earn_points_with_conn 4, nine fns at 3, two at 2 and two at 1. The two dead
+ends are the pair the baseline already names (create_product_if_absent_with_tx ->
+create_product_if_absent_in_tx at products_stock_query.rs:230, set_audit_rate_limit_for_test ->
+reset_audit_rate_limit_for_test at audit.rs:383), so **no atomicity gap in the tree** is now
+measured on every branch instead of on the branch the walk happened to reach first. The queue.rs
+arms appearing three times per fn are by design: two callees are called from BOTH apply_remote_in_tx
+(one hop, param) and the legacy apply_remote mirror, whose stock arms open their own transaction.
+
+### THE SELF-DEFECT - the sentence that outlived the code that made it true
+
+The docstring still carried the paragraph the short-circuit was written under: "A fn with any
+own-tx caller is protected through that caller, so the walk records the tx terminal and stops
+there." It described behaviour the repair had deleted two hours earlier, in a file whose every
+number had been re-measured. This is the round-44 lesson in a new place - a stale rationale is a
+defect even when every number is right, because nothing fails and a reader trusts it. The paragraph
+now describes the branch walk, including what the widening did NOT close: a frame reached only from
+test code is still a root by construction (population() drops tests), a loop still terminates as a
+reported cycle rather than a verdict, and a door opened outside the traced names is still ungraded.
+
+### What was pinned, and what was killed
+
+Direction 17 expects BOTH terminals of a callee with one protected and one unprotected caller,
+sorted, and expects rc 1 with the refusal naming the fn and the frame; direction 18 expects the same
+shape green when both branches reach a door. Direction 11 (the root naming its file and line) and
+direction 16 (the cycle) are unchanged and still pin those two terminals. Kill proofs, each mutated
+on a scratch copy with the original left byte-identical, control green at 85 directions:
+
+- **KP20** the no-tx branch is never dispatched (the no-tx kind renamed). Direction 13 red (expected
+  (1, 1), got (0, 1)) and direction 17 reports a root where a no-tx belongs - the silently-wrong
+  direction, the same shape as the round-56 dropped backslash.
+- **KP21** the walk stops at the first door again, i.e. the short-circuit restored as a break.
+  Directions 17 and 18 red, each reporting only the terminal the old walk would have produced.
+- **KP22** only the first call site of a callee is walked. Directions 17 and 18 red.
+
+The tell worth keeping: KP21 is invisible on a single-branch fixture. Direction 12 - the two-hop
+chain that reaches a transaction - passes under every one of these mutants. Only a fixture with two
+branches can grade a walk that claims to visit both, which is the same lesson as the sabotage sweep:
+a checker green under its own killer is a checker that graded nothing.
+
+### What this round leaves behind
+
+The walk now measures every branch it can see, and what it cannot see is unchanged and named: test
+code, loops, and doors outside the traced 16 fns. The recorded next unit is the unresolved
+population - 162 sites at HEAD, about 90 of them ident-shaped with 9 of the 14 names built by
+format!/Lazy - where the honest unknown is now small enough to walk by hand, which it was not when
+the census reported 398.
+
+A last housekeeping fact worth recording, because it is the same class of defect as the stale
+sentence above: re-deriving the JOURNAL.md index row forced a re-measurement of every row, and the
+Lines column of parts 1-7 is not a measurement at all. Each of those seven rows read exactly the
+pre-split line range beside it (part 1: 4-1983 = 1980 lines), while the split files themselves carry
+1988, 1113, 1996, 1197, 1965, 1954 and 1993 - the split left an eight-line header block in each part
+that nobody counted. Part 8 escapes the arithmetic only because the journal went on appending there,
+so its row was re-derived by hand in a later round. All nine rows now agree with their file on disk - including part 9, whose row this very
+paragraph moved (it read 4726 lines / 443.6 KB at the start of this round and 4805 /
+448.9 KB before this paragraph was appended).

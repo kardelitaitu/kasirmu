@@ -266,6 +266,31 @@ protected caller is not walked past that caller, so the walk never grades a fram
 that was never the callee's door. Measured over HEAD on 2026-12-13: 18 terminals -
 16 reach a transaction, 0 reach none, 2 dead-end, 0 cycle, 0 deeper than 8 - and both
 dead ends are named in the baseline chain_roots rows with the reason each is safe.
+ROUND-58 ADDENDUM (the branch walk, and the short-circuit it removed): the first
+walk stopped at the first door it found. A callee with one own-tx caller and one
+param caller was reported as a SINGLE tx terminal, so the second branch - the one
+the whole mode exists to grade - was never visited. That is the same assumption
+`--chains` was built to test, reintroduced inside the tester, and it is now gone:
+`chain_terminals` walks EVERY call site, appends one terminal per site (own-tx is
+the door, no-tx is the gap), and only then hands a param or self frame up one
+level. Measured over HEAD on 2026-12-13: 89 terminals - 87 reach a transaction, 0
+reach none, 2 dead-end, 0 cycle, 0 deeper than 8 - against 18 before, with the
+door census and the caller census byte-identical (core-db 97 files / 1034 sites /
+365 writes / 159 unresolved, door 89 = 85 single + 4 multi; modules 55/34/12/3; 16
+traced fns - 2 door + 4 conn-param + 10 tx-handle - 53 protected call sites, 0
+no-tx). The 18 became 89 because the two hottest callees each carry every branch
+in the tree: adjust_stock_at_location_with_reason 25 terminals and
+check_stock_threshold_and_alert_in_tx 25, then clear_tier_default 6,
+earn_points_with_conn 4, nine fns at 3, two at 2 and two at 1. The two dead ends
+are the baselined ones (create_product_if_absent_with_tx ->
+create_product_if_absent_in_tx at products_stock_query.rs:230,
+set_audit_rate_limit_for_test -> reset_audit_rate_limit_for_test at audit.rs:383),
+so the verdict is unchanged and better evidenced: **no atomicity gap in the
+tree**, now measured on every branch instead of on the branch the walk happened
+to reach first. What the widening did NOT close: a frame reached only from test
+code is still a root by construction (population() drops tests), a loop still
+terminates as a reported cycle rather than a verdict, and the walk still cannot
+grade a door opened outside the traced names.
 
 """
 from __future__ import annotations
@@ -1398,10 +1423,15 @@ def chain_terminals(
     cycle  the chain loops back onto a frame already on it.
     depth  the chain runs past CHAIN_DEPTH frames.
 
-    A fn with any own-tx caller is protected through that caller, so the walk
-    records the tx terminal and stops there: one frame holding the door is the
-    answer the assumption needed, and descending past it would grade callers
-    that were never the callee's door in the first place.
+    EVERY branch of a callee is walked, one terminal per call site. The first
+    version of this walk stopped at the first own-tx caller it found and graded
+    nothing else, which reintroduced the one assumption the mode was written to
+    test: a callee called from a frame that opens a transaction AND from a frame
+    that opens none was reported through the protected frame alone, so the
+    unprotected path - the only thing this mode exists to find - was invisible.
+    Walking every site costs nothing measurable (89 terminals over HEAD instead
+    of 18) and removes the need for a reader to trust that the walk happened to
+    reach the interesting branch first.
     """
     origin = origin or name
     if name in seen:
@@ -1426,35 +1456,43 @@ def chain_terminals(
                 "line": spot[1],
             }
         ]
-    owned = [s for s in sites if s["kind"] == "own-tx"]
-    if owned:
-        s = owned[0]
-        return [
-            {
-                "terminal": "tx",
-                "fn": origin,
-                "frame": bare_fn(s["fn"]),
-                "file": s["file"],
-                "line": s["line"],
-            }
-        ]
-    bare = [s for s in sites if s["kind"] == "no-tx"]
-    if bare:
-        s = bare[0]
-        return [
-            {
-                "terminal": "no-tx",
-                "fn": origin,
-                "frame": bare_fn(s["fn"]),
-                "file": s["file"],
-                "line": s["line"],
-            }
-        ]
+    # EVERY branch is walked. A callee with one protected caller is still called
+    # from somewhere else, and the first version of this walk stopped at the
+    # protected frame and treated the other branch as not its business - which
+    # is exactly the assumption this mode exists to test. One terminal per call
+    # site: an own-tx site IS the door, a no-tx site is the gap, and a param or
+    # self site hands the question to the frame above it.
     out: list[dict[str, str]] = []
     for s in sites:
-        out += chain_terminals(
-            bare_fn(s["fn"]), sites_of, origin, depth - 1, seen, defs_of
-        )
+        kind = s["kind"]
+        if kind == "own-tx":
+            out.append(
+                {
+                    "terminal": "tx",
+                    "fn": origin,
+                    "frame": bare_fn(s["fn"]),
+                    "file": s["file"],
+                    "line": s["line"],
+                }
+            )
+        elif kind == "no-tx":
+            out.append(
+                {
+                    "terminal": "no-tx",
+                    "fn": origin,
+                    "frame": bare_fn(s["fn"]),
+                    "file": s["file"],
+                    "line": s["line"],
+                }
+            )
+        else:
+            # param and self: the door belongs to the caller caller, so the
+            # chain continues one frame up. A self site re-enters the name the
+            # walk already holds, which the seen guard turns into a cycle
+            # terminal rather than an unbounded descent.
+            out += chain_terminals(
+                bare_fn(s["fn"]), sites_of, origin, depth - 1, seen, defs_of
+            )
     return out
 
 
@@ -3084,13 +3122,13 @@ impl Store {
             ({"tx": 0, "no-tx": 0, "root": 0, "cycle": 1, "depth": 0}, 0),
         )
 
-        # The short-circuit that keeps the walk conservative. A callee with ONE
-        # protected caller is protected through that caller, so the walk records the
-        # transaction it found and stops: descending past it would grade callers
-        # that were never the callee door, and would turn a fn one frame wraps
-        # safely into a refusal about a different frame. Here the callee has two
+        # The blind direction the first walk left, now closed. A callee with TWO
         # callers - one opening a transaction, one taking a handle whose own caller
-        # opens none - and the answer is the frame that opens it, exactly once.
+        # opens none - was reported as the protected frame alone: the walk stopped
+        # at the first door it found and treated the other branch as not its
+        # business, which is exactly the assumption this mode exists to test. Both
+        # branches are walked now, one terminal per call site, so the unprotected
+        # path is the refusal instead of the silence.
         chain_own = """
 fn update_staff_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
@@ -3106,14 +3144,53 @@ fn update_staff_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         }
         payload17, rc17, err17 = chains_of(chain_callee, short_files)
         want(
-            "a callee with one protected caller is not walked past that caller",
-            [(t["terminal"], t["frame"]) for t in payload17["chains"]["terminals"]],
-            [("tx", "update_staff_scoped")],
+            "a callee with one protected caller is still walked on its other branch",
+            sorted(
+                (t["terminal"], t["frame"]) for t in payload17["chains"]["terminals"]
+            ),
+            [("no-tx", "update_user"), ("tx", "update_staff_scoped")],
         )
         want(
-            "the short-circuited walk is green, and says nothing about the other branch",
-            (payload17["chains"]["counts"]["no-tx"], rc17),
-            (0, 0),
+            "the unprotected branch is the refusal, and it names the fn and the frame",
+            (
+                payload17["chains"]["counts"]["no-tx"],
+                rc17,
+                CHAIN_NAME in err17,
+                "no transaction" in err17,
+                "update_user" in err17,
+            ),
+            (1, 1, True, True, True),
+        )
+        # The same repair in the direction that stays GREEN, because a widening
+        # that only ever produces refusals is a widening nobody believes. Both
+        # branches reach a door here: the direct caller opens one, and the param
+        # branch is followed up to the frame that opens one for the middle frame.
+        chain_door_two = """
+fn update_owner_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    create_owner_in_tx(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+"""
+        payload18, rc18, err18 = chains_of(
+            chain_callee,
+            {
+                "apps/mobile-tauri/src/commands/staff.rs": chain_middle,
+                "apps/desktop-tauri/src/commands/staff.rs": chain_own,
+                "platform/sync/src/queue.rs": chain_door_two,
+            },
+        )
+        want(
+            "every branch reaching a transaction is one tx terminal per branch, and green",
+            (
+                sorted(
+                    (t["terminal"], t["frame"])
+                    for t in payload18["chains"]["terminals"]
+                ),
+                rc18,
+            ),
+            ([("tx", "update_owner_scoped"), ("tx", "update_staff_scoped")], 0),
         )
 
     if cases:
