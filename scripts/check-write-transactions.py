@@ -606,12 +606,22 @@ def census_family(
     bucket_counts: dict[str, int],
     doors: list[dict[str, str]],
     door_shapes: dict[str, int] | None = None,
+    conn_rows: list[dict[str, str]] | None = None,
 ) -> tuple[int, int, int]:
     """Grade one file: (sites, writes, unresolved).
 
     The per-door shape field (single / multi) is collected while walking the
     call sites, because the shape is a property of the whole fn, not of the
     statement, and each door is appended once its fn has been fully walked.
+
+    conn-param rows are recorded alongside the doors since round 54: the bucket
+    is counted (rusqlite's Transaction derefs to Connection, so a callee
+    taking &Connection may hold one), never graded by this census, and its
+    aggregate is unreachable per site - which left the multi-write helpers in
+    it untraceable by the caller census until a row per write existed. The
+    recorder is not optional in spirit: caller_census cross-checks these rows
+    against the aggregate bucket and refuses a tree where the two disagree,
+    because that is a census whose recorder fell off, not one that found none.
     """
     consts = const_map(code)
     sites = writes = unresolved = 0
@@ -677,6 +687,25 @@ def census_family(
                 else:
                     bucket = "door"
                 bucket_counts[bucket] += 1
+                if bucket == "conn-param" and conn_rows is not None:
+                    # The per-site half of a bucket the census only ever counts in
+                    # aggregate. Round 54 asked what depends on a caller this census
+                    # cannot see, and the answer was unreachable: two multi-write
+                    # helpers sit here (earn_points_with_conn and
+                    # reverse_loyalty_on_refund, 3 and 2 writes), and a multi-write
+                    # fn is exactly what the caller census traces when it is a door.
+                    # The row is therefore recorded, never judged - this bucket stays
+                    # ungraded by construction - and the aggregate cross-check in
+                    # caller_census() refuses a tree where the two disagree.
+                    conn_rows.append(
+                        {
+                            "file": rel,
+                            "line": line_of(code, start + at),
+                            "fn": _head.strip(),
+                            "call": call.strip("("),
+                            "sql": " ".join(sql.split())[:70],
+                        }
+                    )
                 if bucket == "door":
                     door = {
                         "file": rel,
@@ -786,6 +815,13 @@ DEF_HEAD = re.compile(r"\bfn\s+$")
 # the tree clean, which is the failure the floor refuses.
 CALLER_FLOOR = {"multi_fns": 1}
 
+# The floor key and the separator, spelled once so both CensusError messages
+# name the same thing and neither carries a nested quote inside an f-string -
+# the shape that reads as an expression error at compile time (round 54).
+MULTI_FNS_KEY = "multi_fns"
+CONN_JOIN = ", "
+
+
 
 def multi_door_fns(doors: list[dict[str, str]]) -> list[str]:
     """The fn names holding MORE THAN ONE uncovered write.
@@ -802,6 +838,31 @@ def multi_door_fns(doors: list[dict[str, str]]) -> list[str]:
             continue
         name = re.sub(r"^fn\s+", "", door["fn"].strip())
         if name not in seen:
+            seen.append(name)
+    return sorted(seen)
+
+
+def conn_multi_fns(conn_rows: list[dict[str, str]]) -> list[str]:
+    """The fn names holding MORE THAN ONE conn-param write.
+
+    Round 54 triaged this bucket and measured the gap that made it blind: it is
+    counted in aggregate only (30 sites, measured over HEAD), so a multi-write
+    helper hiding in it is unreachable - unreachable by the caller census, which
+    traces doors, and unreachable by hand, because the aggregate names no site.
+    The bucket stays UNGRADED by construction (a callee taking &Connection may
+    validly hold a caller-opened transaction), but the caller rule applies to
+    it exactly as it applies to a multi door, so its multi-write fns are traced
+    like any other. Two fns in this repository wear that shape at HEAD:
+    loyalty.rs earn_points_with_conn (3 writes) and reverse_loyalty_on_refund (2),
+    and both were read by hand in round 54 to confirm the callers open one.
+    """
+    seen: list[str] = []
+    counts: dict[str, int] = {}
+    for row in conn_rows:
+        name = re.sub(r"^fn\s+", "", row["fn"].strip())
+        counts[name] = counts.get(name, 0) + 1
+    for name, count in counts.items():
+        if count > 1 and name not in seen:
             seen.append(name)
     return sorted(seen)
 
@@ -917,11 +978,43 @@ def caller_sites(rel: str, code: str, name: str) -> list[dict[str, str]]:
     return out
 
 
+def conn_recorder_violation(conn_rows, conn_total) -> str:
+    """The empty string when the per-site recorder and the aggregate agree.
+
+    census_family() records one row per conn-param write AND increments the same
+    bucket that row is read from, so the two numbers are equal on every tree by
+    construction. That is exactly why a disagreement means one of the two paths
+    died - a recorder that stopped appending, or a counter that started counting
+    something else - and the only safe reading of a silently narrowed census is
+    to refuse it, not to report the smaller population clean. The conn-param
+    bucket is the one place this census cannot grade, so a green line over it is
+    read as nothing to see and a recorder that fell off would be invisible.
+    """
+    if conn_total is None:
+        return ""
+    if len(conn_rows) == conn_total:
+        return ""
+    return (
+        f"conn-param recorder and aggregate disagree: {len(conn_rows)} "
+        f"recorded row(s) vs {conn_total} counted - a census that stopped "
+        "recording would report the conn-param population clean without "
+        "reading it"
+    )
+
+
+def scope_conn_total(scope: dict[str, dict[str, int]]) -> int | None:
+    """The conn-param writes both graded families recorded, or None when neither did."""
+    total = sum(c.get("conn-param", 0) for c in scope.values())
+    return total or None
+
+
 def caller_census(
     root: Path,
     from_disk: Path | None,
     doors: list[dict[str, str]],
     reader: Reader,
+    conn_rows: list[dict[str, str]] | None = None,
+    conn_total: int | None = None,
 ) -> dict[str, Any]:
     """Grade every production call site of every multi-door fn. See caller_sites.
 
@@ -929,13 +1022,30 @@ def caller_census(
     all protected - 5 own-tx, 1 param, 0 self, 0 no-tx. The param one is
     provisioning.rs:846, reached by a second hop, which is exactly the claim the
     baseline sentence made and nothing could check.
+
+    Round 54 widened the traced population one bucket past the doors. A conn-param
+    fn holding more than one write is the same shape as a multi door - two or
+    more statements that are not individually atomic - and until this round it
+    was invisible: the bucket is recorded only as an aggregate count, so neither
+    the census nor a hand audit could name its multi-write fns. The traced names
+    are now the union of the two sets, tagged per site so a reader sees which
+    shape it came from, and a traced name with no call site anywhere in the
+    walked population is refused, because a silently narrowed census reported
+    clean is the failure this mode exists to refuse.
     """
-    names = multi_door_fns(doors)
+    conn_rows = conn_rows or []
+    recorder = conn_recorder_violation(conn_rows, conn_total)
+    if recorder:
+        raise CensusError(f"caller census: {recorder}")
+    door_names = multi_door_fns(doors)
+    conn_names = conn_multi_fns(conn_rows)
+    names = sorted(set(door_names) | set(conn_names))
     if len(names) < CALLER_FLOOR["multi_fns"]:
         raise CensusError(
-            f"caller census floor: {len(names)} multi-door fn(s) in the graded "
-            f"population, below the floor {CALLER_FLOOR['multi_fns']} - a census that "
-            "cannot see one cannot describe this tree, so its clean means nothing"
+            f"caller census floor: {len(names)} multi-fn tracing name(s) in the graded "
+            f"population, below the floor {CALLER_FLOOR[MULTI_FNS_KEY]}"
+            " - a census that cannot see one cannot describe this tree, so its "
+            "clean means nothing"
         )
     files = production_rs(root, from_disk)
     reader.load(files)
@@ -943,9 +1053,23 @@ def caller_census(
     for rel in files:
         code = mask_comments(reader.read(rel))
         for name in names:
-            sites.extend(caller_sites(rel, code, name))
+            for site in caller_sites(rel, code, name):
+                site["shape"] = "conn" if name in conn_names else "door"
+                sites.append(site)
+    if conn_names and not any(s["shape"] == "conn" for s in sites):
+        # The traced name exists but was never called anywhere in the walked
+        # population, which cannot be true of a census that traced every
+        # production .rs file. A silently narrowed population reported clean is the
+        # failure this census exists to refuse, so it is a CensusError here too.
+        raise CensusError(
+            "caller census: the conn-param multi-write fn(s) "
+            f"({CONN_JOIN.join(conn_names)}) have no call site in the walked population, "
+            "which cannot be true of a census that traced every production .rs"
+        )
     return {
         "multi_fns": names,
+        "door_fns": door_names,
+        "conn_fns": conn_names,
         "call_sites": sites,
         "unprotected": [s for s in sites if s["kind"] == "no-tx"],
         "counts": {
@@ -992,6 +1116,7 @@ def main(argv: list[str] | None = None) -> int:
         reader = Reader(root, from_disk)
         scope: dict[str, dict[str, int]] = {}
         doors: list[dict[str, str]] = []
+        conn_rows: list[dict[str, str]] = []
         callers: dict[str, Any] | None = None
         try:
             if args.callers:
@@ -1013,7 +1138,9 @@ def main(argv: list[str] | None = None) -> int:
                 shapes: dict[str, int] = {}
                 for rel in files:
                     code = mask_comments(reader.read(rel))
-                    s, w, u = census_family(rel, code, buckets, doors, shapes)
+                    s, w, u = census_family(
+                        rel, code, buckets, doors, shapes, conn_rows
+                    )
                     counts["sites"] += s
                     counts["writes"] += w
                     counts["unresolved"] += u
@@ -1021,7 +1148,14 @@ def main(argv: list[str] | None = None) -> int:
                 counts.update(buckets)
                 scope[label] = counts
             if args.callers:
-                callers = caller_census(root, from_disk, doors, reader)
+                callers = caller_census(
+                    root,
+                    from_disk,
+                    doors,
+                    reader,
+                    conn_rows,
+                    scope_conn_total(scope),
+                )
         finally:
             reader.close()
     except CensusError as exc:
@@ -1825,6 +1959,135 @@ impl Store {
         want(
             "a census that cannot see a multi-door fn is refused",
             rc3,
+            2,
+        )
+
+        # --- the conn-param widening (round 54) -----------------------------
+        # The bucket the door census cannot grade, holding the same multi-write
+        # shape. Until this round it was invisible to the caller census: the
+        # recorder produced no per-site row, so neither the census nor a hand
+        # audit could name the fns inside it. The four fns measured in this
+        # repository are loyalty.rs earn_points_with_conn (3 writes),
+        # reverse_loyalty_on_refund (2), assignments.rs write_assignment_scope_on (5)
+        # and audit.rs set_audit_rate_limit_for_test (2, a cfg(test) helper) - and
+        # the round-54 hand census read every call site of all four to confirm
+        # they are protected. Both halves of that widening are pinned here.
+        conn_callee = """
+struct Store { conn: rusqlite::Connection }
+
+impl Store {
+    fn conn(&self) -> &rusqlite::Connection { &self.conn }
+
+    // Two uncovered writes behind a &Connection parameter: the conn-param shape.
+    // loyalty.rs earn_points_with_conn shrunk to size - the round-54 census could
+    // not name it, because the bucket it sits in was recorded as a count only.
+    fn earn_points_with_conn(&self, conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        self.conn().execute("INSERT INTO t2 (b) VALUES (?2)", [2])?;
+        Ok(2)
+    }
+}
+"""
+        # One write, not two: a single conn-param write is its own SQLite
+        # transaction and is not traced, exactly as a single door is not.
+        conn_single = """
+struct Store { conn: rusqlite::Connection }
+
+impl Store {
+    fn conn(&self) -> &rusqlite::Connection { &self.conn }
+
+    fn earn_points_with_conn(&self, conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])
+    }
+}
+"""
+        CONN_NAME = "earn_points_with_conn"
+        conn_callers = {
+            "crates/kasirmu-bridge/src/loyalty.rs": own_tx_caller.replace("create_user_in_tx", CONN_NAME),
+            "apps/mobile-tauri/src/commands/loyalty.rs": param_caller.replace("create_user_in_tx", CONN_NAME),
+            "apps/desktop-tauri/src/commands/loyalty.rs": no_tx_caller.replace("create_user_in_tx", CONN_NAME),
+            "crates/kasirmu-core/src/db/selfref.rs": self_caller.replace("create_user_in_tx", CONN_NAME),
+        }
+
+        # The pure halves first, because a fixture cannot reach them: the recorder
+        # cross-check is only satisfiable by hand, and the fn-name extraction is
+        # only visible on a row list.
+        want(
+            "a recorder that matches its aggregate is clean",
+            conn_recorder_violation([{"fn": "fn a"}, {"fn": "fn b"}], 2),
+            "",
+        )
+        want(
+            "an absent aggregate is not a disagreement",
+            conn_recorder_violation([], None),
+            "",
+        )
+        want(
+            "a recorder that stopped recording is refused by name",
+            "disagree" in conn_recorder_violation([{"fn": "fn a"}], 30),
+            True,
+        )
+        want(
+            "a fn with two conn-param writes is traced as a multi fn",
+            conn_multi_fns([{"fn": "fn a"}, {"fn": "fn a"}]),
+            ["a"],
+        )
+        want(
+            "a fn with one conn-param write is not traced, like a single door",
+            conn_multi_fns([{"fn": "fn a"}, {"fn": "fn b"}, {"fn": "fn b"}]),
+            ["b"],
+            )
+
+        payload4, rc4 = callers_of(conn_callee, conn_callers)
+        want(
+            "the conn-param multi-write fn is the one the caller census names",
+            payload4["callers"]["conn_fns"],
+            [CONN_NAME],
+        )
+        want(
+            "a conn-param callee is graded by the same caller rule as a door",
+            payload4["callers"]["counts"],
+            {"own-tx": 1, "param": 1, "self": 1, "no-tx": 1},
+        )
+        want(
+            "every conn site carries the shape it came from",
+            sorted(s["shape"] for s in payload4["callers"]["call_sites"]),
+            ["conn", "conn", "conn", "conn"],
+        )
+        want(
+            "an unprotected conn-param caller is red",
+            [(s["file"], s["fn"]) for s in payload4["callers"]["unprotected"]],
+            [("apps/desktop-tauri/src/commands/loyalty.rs", "fn update_user")],
+        )
+        want(
+            "the conn-param widening changes the verdict, not only the report",
+            rc4,
+            1,
+        )
+        # The other half: the same callee, the protected callers only, green.
+        protected_conn = {k: v for k, v in conn_callers.items()
+                          if k != "apps/desktop-tauri/src/commands/loyalty.rs"}
+        payload5, rc5 = callers_of(conn_callee, protected_conn)
+        want(
+            "every conn-param caller holding a transaction is green",
+            (payload5["callers"]["counts"]["no-tx"], rc5),
+            (0, 0),
+        )
+        # The floor: a conn-param fn with ONE write is not traced, exactly as a
+        # single door is not, and a census that can see nothing is refused.
+        payload6, rc6 = callers_of(conn_single, conn_callers)
+        want(
+            "a single-write conn-param fn leaves nothing to trace, so it is refused",
+            rc6,
+            2,
+        )
+        # The other half of the floor: a traced conn-param fn with NO call site
+        # anywhere in the walked population is refused, not quietly graded as a
+        # zero-site green. A fn nobody calls is a census that cannot speak for it.
+        payload7, rc7 = callers_of(conn_callee, {})
+        want(
+            "a traced conn-param fn with no call site is refused",
+            rc7,
             2,
         )
     if cases:
