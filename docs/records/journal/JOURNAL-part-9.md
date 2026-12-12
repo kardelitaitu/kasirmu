@@ -4390,3 +4390,76 @@ fn update_user among them. The two other branches were already pinned by fixture
 so this mutant closes the one class the fixture could not: a real tree where five of the six
 call sites do hold transactions. `scripts/check-write-transactions.py` was then restored and
 `cmp` against the HEAD blob reported identical.
+
+## 2026-12-12 — The bucket that could not be reached now records a row per write
+
+The round-54 triage of the `conn-param` bucket ended in a negative verdict — 30 sites,
+12 of them in four multi-write fns, every call site protected, no repair earned — and a
+negative verdict is exactly what a census that names nothing cannot deliver. The bucket is
+COUNTED and NEVER GRADED, which was read for years as "nothing here to see". Measured over
+`scripts/write-transactions-baseline.json` and the live checker, that reading had two blind
+spots rather than one:
+
+1. **No per-site listing.** `census_family()` increments the `conn-param` bucket and records
+   no row, so a hand audit had to replay the whole classification ladder from outside the
+   checker to answer "which sites are these?" — the probe (`/tmp/probe54b.py`) replays it
+   faithfully and names the same 30 rows over 10 files, but that work is unreproducible by
+   anyone who does not know the internals.
+2. **Multi-write fns inside the bucket are invisible to `--callers`.** The round-53 caller
+   census traces `multi_door_fns(doors)`, i.e. doors only. Two or more writes behind a
+   `&Connection` parameter is the same shape as a multi door — two or more statements that
+   SQLite will not wrap together — and a caller that stops opening its transaction converts
+   accepted debt into an atomicity gap with no gate red, precisely the gap round 53 closed
+   for the four multi doors.
+
+Four fns wear that shape at HEAD: `loyalty.rs` `earn_points_with_conn` (3 writes, `:650`,
+`:708`, `:730`), `loyalty.rs` `reverse_loyalty_on_refund` (2, `:858`, `:874`),
+`assignments.rs` `write_assignment_scope_on` (5) and `audit.rs`
+`set_audit_rate_limit_for_test` (2, a `cfg(test)` helper). The round-54 hand census already
+read every production call site of all four — 10 own-tx, 4 param, 0 self, 0 no-tx, 0
+unprotected — so the widening had to reproduce that verdict rather than invent one.
+
+The repair records a row per conn-param write and keeps the bucket ungraded. `census_family()`
+gains a `conn_rows` recorder (file, line, fn, call, sql) beside the bucket it already
+increments; `conn_multi_fns()` mirrors `multi_door_fns()` exactly (a fn holding more than one
+row); `caller_census()` traces the UNION of door and conn names, tags every site with the
+shape it came from, and raises a `CensusError` for a traced name with no call site anywhere
+in the walked population. A `&Connection` parameter may validly carry a caller-opened
+transaction — rusqlite `Transaction` derefs to `Connection` — so the bucket stays counted
+and never graded, and the caller rule is applied to its multi-write fns rather than to the
+bucket.
+
+**The cross-check that makes a widening safe.** `census_family()` records one row per write
+AND increments the same bucket, so the two numbers are equal on every tree by construction.
+That is why a disagreement means one of the two paths died, and why the only safe reading of a
+silently narrowed census is to refuse it: `conn_recorder_violation()` compares the recorded
+row count with the aggregate from the same scope (`scope_conn_total()`) and a disagreement
+raises before the floor. The `conn-param` bucket is the one place this census cannot grade, so
+a green line over it reads as "nothing to see" and a recorder that fell off would be invisible
+— the same asymmetry `--callers` was built for in round 53, one bucket further out.
+
+Measured over HEAD `7870f7b54` after the edit: the door census is unchanged — core-db 97
+files / 1,261 sites / 364 writes / 387 unresolved, own-tx 197, tx-handle 48, tx-param 0,
+conn-param 30, door 89 (85 single + 4 multi), 0 new, 0 stale; modules door 0 — while the
+caller census widens from **2 multi-write fns / 6 sites to 6 fns / 14 sites**:
+`door_fns` `[create_user_in_tx, update_user_in_tx]`, `conn_fns`
+`[earn_points_with_conn, reverse_loyalty_on_refund, set_audit_rate_limit_for_test,
+write_assignment_scope_on]`, counts own-tx 10 / param 4 / self 0 / no-tx 0, unprotected empty
+— which is the round-54 hand verdict, reproduced. So no repair is earned for the four fns,
+and the widening is a detector rather than a change. Self-test 45 -> 58 directions.
+
+Three kill proofs, each mutated in place as `scripts/_t.py` and restored byte-identical
+afterwards (`cmp` clean, mutant deleted): **KP8** disables the `conn_rows` append — detected
+in BOTH directions, the self-test and the real census, with `conn-param recorder and aggregate
+disagree: 0 recorded row(s) vs 30 counted - a census that stopped recording would report the
+conn-param population clean without reading it`; **KP9** raises the `conn_multi_fns`
+threshold from `> 1` to `> 3` — detected by the self-test on the `conn_fns` direction; **KP10**
+removes the no-call-site refusal — detected by the self-test with `a traced conn-param fn with
+no call site is refused: expected 2, got 0`. The first KP8 draft was thrown away because it
+renamed the call target instead of disabling the call and crashed with `NameError`, which
+detects nothing.
+
+The durable lesson: a bucket that is counted and never graded must still RECORD per site,
+because a count names nothing. Aggregate-only counting is not neutrality — it is the shape
+that hides a caller-owned door from every gate that reads the bucket, and the fix is the same
+in every lane: record the row, then let the existing rule reach it.

@@ -2528,3 +2528,46 @@ single door is its own SQLite transaction and a multi door is the only atomicity
 three call sites (`staff.rs:540`, `profile/user.rs:147`, `provisioning.rs:846`); the unit
 is to re-verify each of those three callers still holds a transaction at HEAD, because
 the note is prose and a caller can drift without editing the callee.
+
+### Round 61 (executed 2026-12-12) — tooling: the conn-param bucket records a row per write, and the caller census traces it
+
+The round-54 triage of the `conn-param` bucket measured 30 sites over 10 files, 12 of them
+inside four multi-write fns, every call site protected — a negative verdict the census could
+not itself deliver, because the bucket is counted in aggregate only. Two blind spots, one
+cause: `census_family()` increments `conn-param` and records no row, so no per-site listing
+exists, and `--callers` traces `multi_door_fns(doors)`, so a multi-write fn behind a
+`&Connection` parameter was invisible to the caller rule. Four fns wear that shape at HEAD:
+`loyalty.rs` `earn_points_with_conn` (3 writes), `reverse_loyalty_on_refund` (2),
+`assignments.rs` `write_assignment_scope_on` (5), `audit.rs` `set_audit_rate_limit_for_test`
+(2, `cfg(test)`) — and the round-54 hand census already read all 14 call sites (10 own-tx,
+4 param, 0 unprotected), so the widening had to reproduce that verdict, not invent one.
+
+Repair: `census_family()` records one row per conn-param write (file, line, fn, call, sql)
+while the bucket stays counted and NEVER graded — a `&Connection` param may carry a
+caller-opened transaction, since rusqlite `Transaction` derefs to `Connection`;
+`conn_multi_fns()` mirrors `multi_door_fns()`; `caller_census()` traces the UNION of door and
+conn names, tags each site with its shape, and refuses a traced name with no call site in the
+walked population. The safety property is a cross-check: the recorder and the aggregate are
+fed by the same write, so `conn_recorder_violation()` refuses a tree where they disagree — a
+recorder that stopped appending would otherwise report the one ungraded bucket clean without
+reading it.
+
+Measured over HEAD `7870f7b54`: the door census is unchanged (core-db own-tx 197, conn-param
+30, door 89 = 85 single + 4 multi, 0 new, 0 stale) while the caller census widens from 2
+fns / 6 sites to 6 / 14 — `door_fns` `[create_user_in_tx, update_user_in_tx]`, `conn_fns`
+`[earn_points_with_conn, reverse_loyalty_on_refund, set_audit_rate_limit_for_test,
+`write_assignment_scope_on]`, counts own-tx 10 / param 4 / 0 unprotected — the hand verdict
+reproduced, so no repair is earned and the widening is a detector. Self-test 45 -> 58
+directions; kill proofs KP8 (recorder disabled — 0 recorded row(s) vs 30 counted, red in both
+directions), KP9 (`conn_multi_fns` threshold), KP10 (no-call-site refusal removed).
+`scripts/gates.json` row `write-transactions` `_note` gained the round-54 addendum and its
+round-53 splice seam was repaired (the sentence it had been spliced into read
+`directions.same class as Money`, and `the door belongs to the caller caller` had a doubled
+word) — a garbled rationale is a defect nothing fails on.
+
+**NEXT UNIT:** the traced population is now doors + conn-param multi fns, so the unit left is
+to widen the same recorder to the `tx-handle` receiver bucket (48 sites at HEAD, also counted
+and never graded) and to the `unresolved` population, and then to walk the recorded conn rows
+by write traffic for a real atomicity gap rather than only tracing multi-write fns — the 12
+conn-param writes inside the four fns are protected by their callers today, and a caller can
+drift without the callee changing, which is the claim only a census can keep true.
