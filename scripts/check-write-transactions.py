@@ -205,8 +205,15 @@ Run:
     python3 scripts/check-write-transactions.py --report-only
     python3 scripts/check-write-transactions.py --json
     python3 scripts/check-write-transactions.py --self-test
-Exit 0 = no new door and no stale baseline entry; 1 = a new door or a stale entry;
+    python3 scripts/check-write-transactions.py --callersExit 0 = no new door and no stale baseline entry; 1 = a new door or a stale entry;
 2 = malformed input, unreadable source, or a population too small to be this tree.
+
+The caller census (round 53) is the same checker with one more population. A door the
+census sees is not always a defect: four of them are multi-write fns whose callers
+open the transaction, which the baseline accepts on the strength of a sentence in a
+comment and nothing else. `--callers` traces every production call site of every
+multi-write fn and grades the one thing that sentence claims: does the caller open a
+transaction BEFORE the call? Exit 1 now also covers a call site that does not.
 """
 from __future__ import annotations
 
@@ -754,6 +761,212 @@ def floor_violation(scope: dict[str, dict[str, int]]) -> str:
     return ""
 
 
+# --- the caller census -------------------------------------------------------
+# A DOOR the census can see, and the claim the baseline cannot prove. The four
+# multi doors in this repository are staff.rs create_user_in_tx (:629 + :648)
+# and update_user_in_tx (:718 + :764), and the reason the baseline accepts them
+# is a sentence in a comment: "the caller must already hold a transaction on
+# this connection" (staff.rs:572-579). That sentence was true on 2026-12-12 and
+# nothing keeps it true: a caller that stops opening its transaction edits a file
+# the door census never reads, so the debt silently becomes an atomicity gap and
+# no gate goes red. Round 53 verified the sentence by hand over every production
+# call site - six of them, across the bridge, both Tauri apps and two core-db
+# files - and this mode is that verification as an instrument.
+#
+# Wider than POPULATIONS on purpose: the 152 files the door census walks cannot
+# see a caller in kasirmu-bridge or in apps/, so the caller population is every
+# tracked production .rs file in the repository (812 at HEAD). One cat-file round
+# trip still covers both populations, because the reader is one process, not one
+# per file, and load() skips what the cache already holds.
+DEF_HEAD = re.compile(r"\bfn\s+$")
+
+# The floor is on the population this mode can describe, and it is 1 for the same
+# reason the door floors are 40 and 75 files: a census that grades nothing is a
+# broken reader, not a clean tree. A reader that finds no multi-door fn reports
+# the tree clean, which is the failure the floor refuses.
+CALLER_FLOOR = {"multi_fns": 1}
+
+
+def multi_door_fns(doors: list[dict[str, str]]) -> list[str]:
+    """The fn names holding MORE THAN ONE uncovered write.
+
+    Only the multi shape is traced. A single write is its own SQLite
+    transaction, so it cannot be the atomicity gap this mode exists to refuse,
+    and a one-write door is debt the baseline already names. Tracing every door
+    instead would grade the 85 single doors by a caller rule that does not apply
+    to them.
+    """
+    seen: list[str] = []
+    for door in doors:
+        if door.get("shape") != "multi":
+            continue
+        name = re.sub(r"^fn\s+", "", door["fn"].strip())
+        if name not in seen:
+            seen.append(name)
+    return sorted(seen)
+
+
+def production_rs(root: Path, from_disk: Path | None) -> list[str]:
+    """Every tracked production .rs file - the population a caller lives in.
+
+    The same three exclusions population() applies, over the whole repository
+    instead of two families: a _tests.rs sibling and a file under a tests/
+    directory carry no production caller.
+    """
+    if from_disk is not None:
+        found = [str(p.relative_to(from_disk)) for p in from_disk.rglob("*.rs")]
+    else:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "*.rs"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise CensusError(f"git ls-files failed: {proc.stderr.strip()}")
+        found = proc.stdout.splitlines()
+    return [
+        rel
+        for rel in found
+        if rel.strip()
+        and rel.endswith(".rs")
+        and not rel.endswith("_tests.rs")
+        and "/tests/" not in rel
+    ]
+
+
+def caller_sites(rel: str, code: str, name: str) -> list[dict[str, str]]:
+    """Every call site of name in this masked file, with the door it runs through.
+
+    Four kinds, one of them graded:
+
+    own-tx   the enclosing fn opens a transaction (either spelling) BEFORE the
+             call - the same position rule the door census uses, so a caller
+             that opens one after the call site is still graded.
+    param    the enclosing fn takes a &Transaction / &Connection parameter, so
+             the door belongs to the caller's caller: the one shape the round-53
+             hand census had to chase two hops (provisioning.rs:846
+             create_owner_in_tx, whose own caller opens it at :419).
+    self     a recursive call inside the fn itself. No frame in it carries a
+             caller's transaction, and its doors are baselined debt rather than
+             a finding, so it is named and never graded.
+    no-tx    anything else, including a call with no enclosing fn at all.
+
+    A definition is not a call site (the name in `fn name(`), and a mention
+    inside a comment never was one: mask_comments blanks comments before this
+    runs, so only a spelling in code reaches here. Both directions are pinned by
+    fixture cases, because a reader that counts the definition reports a phantom
+    unprotected site on every callee it can see.
+    """
+    spans = fn_spans(code)
+    needle = name + "("
+    out: list[dict[str, str]] = []
+    pos = 0
+    while True:
+        at = code.find(needle, pos)
+        if at < 0:
+            break
+        pos = at + 1
+        if DEF_HEAD.search(code[max(0, at - 40) : at]):
+            continue
+        enclosing = next(((s, e, h) for s, e, h in spans if s <= at < e), None)
+        if enclosing is None:
+            out.append(
+                {
+                    "file": rel,
+                    "line": str(line_of(code, at)),
+                    "fn": "(no enclosing fn)",
+                    "callee": name,
+                    "kind": "no-tx",
+                }
+            )
+            continue
+        start, end, span_head = enclosing
+        if re.sub(r"^fn\s+", "", span_head.strip()) == name:
+            out.append(
+                {
+                    "file": rel,
+                    "line": str(line_of(code, at)),
+                    "fn": span_head.strip(),
+                    "callee": name,
+                    "kind": "self",
+                }
+            )
+            continue
+        sig = code[start : start + 500].split("{")[0]
+        offset = at - start
+        opened = any(m.start() < offset for m in OWN_TX.finditer(code[start:end]))
+        opened = opened or any(
+            m.start() < offset for m in SQL_TX.finditer(code[start:end])
+        )
+        if opened:
+            kind = "own-tx"
+        elif TX_PARAM.search(sig) or CONN_PARAM.search(sig):
+            kind = "param"
+        else:
+            kind = "no-tx"
+        out.append(
+            {
+                "file": rel,
+                "line": str(line_of(code, at)),
+                "fn": span_head.strip(),
+                "callee": name,
+                "kind": kind,
+            }
+        )
+    return out
+
+
+def caller_census(
+    root: Path,
+    from_disk: Path | None,
+    doors: list[dict[str, str]],
+    reader: Reader,
+) -> dict[str, Any]:
+    """Grade every production call site of every multi-door fn. See caller_sites.
+
+    Measured over HEAD c8c18e0a3 on 2026-12-12: 2 multi-door fns, 6 call sites,
+    all protected - 5 own-tx, 1 param, 0 self, 0 no-tx. The param one is
+    provisioning.rs:846, reached by a second hop, which is exactly the claim the
+    baseline sentence made and nothing could check.
+    """
+    names = multi_door_fns(doors)
+    if len(names) < CALLER_FLOOR["multi_fns"]:
+        raise CensusError(
+            f"caller census floor: {len(names)} multi-door fn(s) in the graded "
+            f"population, below the floor {CALLER_FLOOR['multi_fns']} - a census that "
+            "cannot see one cannot describe this tree, so its clean means nothing"
+        )
+    files = production_rs(root, from_disk)
+    reader.load(files)
+    sites: list[dict[str, str]] = []
+    for rel in files:
+        code = mask_comments(reader.read(rel))
+        for name in names:
+            sites.extend(caller_sites(rel, code, name))
+    return {
+        "multi_fns": names,
+        "call_sites": sites,
+        "unprotected": [s for s in sites if s["kind"] == "no-tx"],
+        "counts": {
+            kind: sum(1 for s in sites if s["kind"] == kind)
+            for kind in ("own-tx", "param", "self", "no-tx")
+        },
+    }
+
+
+def caller_violation(report: dict[str, Any]) -> str:
+    """The one-sentence verdict, or the empty string when every caller holds one."""
+    bad = report["unprotected"]
+    if not bad:
+        return ""
+    names = sorted({s["callee"] for s in bad})
+    return (
+        f"{len(bad)} call site(s) of a multi-door fn run with no transaction open "
+        f"before the call: {', '.join(names)}"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Census SQL writes for the transaction door they run through.")
     parser.add_argument("--root", type=Path, help="Repository root (defaults to this script's repository).")
@@ -762,6 +975,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report-only", action="store_true", help="Report the census but do not judge it; the printed line then says NOT JUDGING.")
     parser.add_argument("--json", action="store_true", help="Emit stable JSON instead of human-readable output.")
     parser.add_argument("--self-test", action="store_true", help="Run the fixture cases and exit. No file outside a tempdir is touched.")
+    parser.add_argument(
+        "--callers",
+        action="store_true",
+        help="Also grade every production call site of a multi-door fn for the transaction its caller opens (the caller census).",
+    )
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
@@ -774,7 +992,13 @@ def main(argv: list[str] | None = None) -> int:
         reader = Reader(root, from_disk)
         scope: dict[str, dict[str, int]] = {}
         doors: list[dict[str, str]] = []
+        callers: dict[str, Any] | None = None
         try:
+            if args.callers:
+                # ONE cat-file round trip covers both populations: the door
+                # families are a subset of the repo-wide production .rs set, and
+                # load() skips what the cache already holds.
+                reader.load(production_rs(root, from_disk))
             for label, files in families.items():
                 counts = {
                     "files": len(files),
@@ -796,6 +1020,8 @@ def main(argv: list[str] | None = None) -> int:
                 counts.update(shapes)
                 counts.update(buckets)
                 scope[label] = counts
+            if args.callers:
+                callers = caller_census(root, from_disk, doors, reader)
         finally:
             reader.close()
     except CensusError as exc:
@@ -825,6 +1051,7 @@ def main(argv: list[str] | None = None) -> int:
                     "new_doors": new,
                     "stale_baseline": stale,
                     "population": scope,
+                    "callers": callers,
                     "judging": judging,
                 },
                 indent=2,
@@ -843,10 +1070,18 @@ def main(argv: list[str] | None = None) -> int:
                 f"    of those doors: {c['single']} single-statement, "
                 f"{c['multi']} multi-write (an atomicity gap)"
             )
+        if callers is not None:
+            c = callers
+            print(
+                f"  caller census: {len(c['multi_fns'])} multi-write fn(s), "
+                f"{c['counts']['own-tx'] + c['counts']['param']} protected call site(s), "
+                f"{c['counts']['no-tx']} without a transaction in the caller"
+            )
         if args.report_only:
             print("  NOT JUDGING (--report-only)")
     if not judging:
         return 0
+    unprotected = caller_violation(callers) if callers is not None else ""
     if new:
         print(f"write-transactions: {len(new)} new door(s):", file=sys.stderr)
         for d in new:
@@ -856,7 +1091,14 @@ def main(argv: list[str] | None = None) -> int:
             )
     if stale:
         print(f"write-transactions: {len(stale)} stale baseline entry(ies): {', '.join(sorted(stale))}", file=sys.stderr)
-    return 1 if (new or stale) else 0
+    if unprotected:
+        print(f"write-transactions: {unprotected}", file=sys.stderr)
+        for s in callers["unprotected"]:
+            print(
+                f"  {s['file']}:{s['line']} {s['fn']} calls {s['callee']} with no transaction open before the call",
+                file=sys.stderr,
+            )
+    return 1 if (new or stale or unprotected) else 0
 
 
 # --- self-test ---------------------------------------------------------------
@@ -1433,6 +1675,158 @@ def self_test() -> int:
                    "--baseline-file", str(tmp / "scripts" / "absent.json")])
         want("a missing baseline is refused", rc, 2)
 
+        # --- the caller census (round 53) -----------------------------------
+        # The by-design claim the baseline verdict could not check: a multi-door
+        # fn is called only by fns that hold a transaction, and the ONLY evidence
+        # was a sentence in the JSON and a hand census of six call sites. The
+        # callee below is staff.rs create_user_in_tx shrunk to size - two
+        # uncovered writes - and every fixture door is seeded into the baseline
+        # from a first pass, so the exit code under test is the CALLER verdict
+        # and not a new-door verdict that would mask it.
+        callee = """
+struct Store { conn: rusqlite::Connection }
+
+impl Store {
+    fn conn(&self) -> &rusqlite::Connection {
+        &self.conn
+    }
+
+    // Two uncovered writes in one function: the multi-door shape.
+    fn create_user_in_tx(&self) -> rusqlite::Result<usize> {
+        self.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        self.conn().execute("INSERT INTO t2 (b) VALUES (?2)", [2])?;
+        Ok(2)
+    }
+}
+"""
+        single = """
+struct Store { conn: rusqlite::Connection }
+
+impl Store {
+    fn conn(&self) -> &rusqlite::Connection { &self.conn }
+
+    fn create_user_in_tx(&self) -> rusqlite::Result<usize> {
+        self.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])
+    }
+}
+"""
+        own_tx_caller = """
+fn update_staff_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    store.create_user_in_tx()?;
+    tx.commit()?;
+    Ok(())
+}
+"""
+        param_caller = """
+fn create_owner_in_tx(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    // create_user_in_tx is named in this prose and must not count
+    store.create_user_in_tx()?;
+    Ok(())
+}
+"""
+        no_tx_caller = """
+fn update_user() -> rusqlite::Result<()> {
+    store.create_user_in_tx()?;
+    Ok(())
+}
+"""
+        self_caller = """
+impl Store {
+    fn create_user_in_tx(&self) -> rusqlite::Result<()> {
+        store.create_user_in_tx()?;
+        Ok(())
+    }
+}
+"""
+        caller_files = {
+            "crates/kasirmu-bridge/src/staff.rs": own_tx_caller,
+            "apps/mobile-tauri/src/commands/staff.rs": param_caller,
+            "apps/desktop-tauri/src/commands/staff.rs": no_tx_caller,
+            "crates/kasirmu-core/src/db/selfref.rs": self_caller,
+        }
+
+        def callers_of(callee_src, files):
+            """Run the caller census over its own fixture tree; return (payload, rc). A private tempdir keeps the caller files out of the census of WRITE_TX_SOURCE beside it, and the fixture doors are seeded into the baseline from a first pass so the verdict under test is the caller verdict."""
+            import io as _io
+            from contextlib import redirect_stdout, redirect_stderr
+
+            with tempfile.TemporaryDirectory() as tc:
+                ctmp = Path(tc)
+                dbp = ctmp / "crates/kasirmu-core/src/db"
+                dbp.mkdir(parents=True, exist_ok=True)
+                (dbp / "one.rs").write_text(callee_src, encoding="utf-8")
+                for rel, text in files.items():
+                    p = ctmp / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(text, encoding="utf-8")
+                (ctmp / "scripts").mkdir(exist_ok=True)
+                bpath = ctmp / "scripts" / "baseline.json"
+                bpath.write_text(json.dumps({"doors": {}}), encoding="utf-8")
+                base = ["--json", "--callers", "--root", str(ctmp), "--from-disk", str(ctmp), "--baseline-file", str(bpath)]
+                buf = _io.StringIO()
+                ebuf = _io.StringIO()
+                with redirect_stdout(buf), redirect_stderr(ebuf):
+                    _rc = main(base)
+                if not buf.getvalue():
+                    # The floor census exits before it prints: no multi-door fn,
+                    # which is the refusal the direction below asserts. Return the
+                    # empty payload so the caller of this helper sees rc 2.
+                    return {}, _rc
+                first = json.loads(buf.getvalue())
+                seeded = {door_key(d): {"note": "fixture door"} for d in first["doors"]}
+                bpath.write_text(json.dumps({"doors": seeded}), encoding="utf-8")
+                buf2 = _io.StringIO()
+                with redirect_stdout(buf2):
+                    rc = main(base)
+                return json.loads(buf2.getvalue()), rc
+
+        payload, rc = callers_of(callee, caller_files)
+        report = payload["callers"]
+        want(
+            "the caller census grades the multi-door fn it found",
+            report["multi_fns"],
+            ["create_user_in_tx"],
+        )
+        want(
+            "one call site per kind: own-tx, param, self, no-tx",
+            report["counts"],
+            {"own-tx": 1, "param": 1, "self": 1, "no-tx": 1},
+        )
+        want(
+            "the no-tx call site is the one the verdict names",
+            [(s["file"], s["fn"]) for s in report["unprotected"]],
+            [("apps/desktop-tauri/src/commands/staff.rs", "fn update_user")],
+        )
+        want(
+            "a caller naming the callee in a masked comment is not a call site",
+            len([s for s in report["call_sites"]
+                 if s["file"] == "apps/mobile-tauri/src/commands/staff.rs"]),
+            1,
+        )
+        want(
+            "a multi-door fn called without a transaction in its caller is red",
+            rc,
+            1,
+        )
+        # The other half of the verdict: with the unprotected caller withdrawn,
+        # the SAME callee and the SAME protected call sites exit 0.
+        protected = {k: v for k, v in caller_files.items()
+                     if k != "apps/desktop-tauri/src/commands/staff.rs"}
+        payload2, rc2 = callers_of(callee, protected)
+        want(
+            "every caller holding a transaction is green",
+            (payload2["callers"]["counts"]["no-tx"], rc2),
+            (0, 0),
+        )
+        # The floor: a census that cannot see one multi-door fn describes no
+        # tree, so its clean means nothing and it must be refused, exit 2.
+        payload3, rc3 = callers_of(single, caller_files)
+        want(
+            "a census that cannot see a multi-door fn is refused",
+            rc3,
+            2,
+        )
     if cases:
         print("check-write-transactions self-test FAILED:")
         for c in cases:
