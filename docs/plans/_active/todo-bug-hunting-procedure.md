@@ -2378,3 +2378,76 @@ gates; json.tool on gates.json; bash -n scripts/check.sh.
   families first; accepting a repair only when the transaction opens BEFORE the write. The
   4 multi doors are already read and are all by design, so the triage is a by-hand audit
   of the single doors to confirm none is a read-modify-write.
+
+### Round 58 (executed 2026-12-12) — tooling: a BEGIN IMMEDIATE opened as SQL text was
+  invisible, so two real transactions graded as autocommit doors
+
+
+**Round 51 second finding, TOOLING-WTXBEGIN-01.** The triage census of the 91 baselined
+doors read every one of them as a SINGLE statement except the four by-design multi doors
+(`staff.rs` `create_user_in_tx` / `update_user_in_tx` per `staff.rs:572-579`), so a single
+autocommit statement — which SQLite makes its own transaction — is not an atomicity gap and
+no door in that tier earns a repair. The census did surface a defect of the opposite
+direction: `SQL_TX`
+(`scripts/check-write-transactions.py`) matched a transaction opened as SQL TEXT only when it
+was spelled `SAVEPOINT <name>`, so a transaction opened as
+`execute_batch("BEGIN IMMEDIATE")` was invisible to `OWN_TX` as well and every statement
+inside it graded as an autocommit door. Two real doors wore that clothes, both measured over
+the graded population with `git grep "BEGIN"`:
+
+- `crates/kasirmu-core/src/db/popularity.rs:982` — `self.conn.execute_batch("BEGIN IMMEDIATE")?;`,
+  then a closure at `:984-991` holding the `prepare_cached` UPDATE at `:986`,
+  `COMMIT` at `:994` / `ROLLBACK` at `:998`.
+- `crates/kasirmu-core/src/db/stock_counts.rs:112-114` — `let owned = self.conn.is_autocommit();`
+  `if owned { self.conn.execute_batch("BEGIN IMMEDIATE")?; }`, then the write at `:117` and
+  the commit-or-rollback at `:175-180`.
+
+This is the census UNDERCOUNTING protection, not missing a defect — the repair makes the
+reader able to see a transaction that was already there.
+
+**The fix** — `SQL_TX` widened to a shared opening-word test:
+`r"\bSAVEPOINT\s+[A-Za-z_][A-Za-z0-9_]*"` OR `r"|\bBEGIN(?:\s+(?:IMMEDIATE|DEFERRED|EXCLUSIVE))?\b"`.
+The trailing `\b` keeps `BEGINNING` from matching, and a COMMIT / ROLLBACK / RELEASE of the
+same name does not match because none carries the opening word. `census_family()` already
+feeds the position comparison from both regexes, so a savepoint or a BEGIN opened AFTER the
+write still guards nothing. Comments are masked before this runs, so only string contents
+reach the regex; the whole-repo `git grep "BEGIN"` census over the graded trees found 51
+lines, of which 2 are code and 49 are comment prose.
+
+**Measured before / after over the whole graded population** (both checker versions
+snapshotted, each run `--root <repo> --baseline-file scripts/write-transactions-baseline.json
+--report-only --json`): core-db own-tx 195 → 197, door 91 → 89, single 87 → 85, multi 4,
+and every other bucket identical (97 files / 1261 sites / 364 writes / 387 unresolved,
+tx-handle 48, tx-param 0, conn-param 30). No NEW door appeared, so the widening moved
+exactly the two intended rows and nothing else.
+
+**Baseline withdrawal** — the two now-stale entries (`popularity.rs:986:.prepare_cached`,
+`stock_counts.rs:117:.execute`) were withdrawn from
+`scripts/write-transactions-baseline.json`, which holds 89 doors again. The withdrawal
+records the real reason in the `_note` (the transaction WAS there and the reader could not
+see it) rather than deleting silently. Wire format re-proven first:
+`json.dumps(old, indent=2, ensure_ascii=False) + chr(10)` is byte-identical to the HEAD
+blob, so the diff is a pure subtraction of two rows plus one appended paragraph.
+
+**Self-test 37 directions** — a new fixture fn `sql_text_begin_write` at the END of
+`WRITE_TX_SOURCE`, which opens `execute_batch("BEGIN IMMEDIATE")`, runs one write inside a
+closure, then COMMIT on Ok and ROLLBACK otherwise, plus one new direction ("a BEGIN
+IMMEDIATE opened as SQL text through execute_batch is a transaction"). The fixture
+population expectations moved own-tx 7 → 8 and unresolved 4 → 7, and the module docstring
+gained a `ROUND-51 ADDENDUM` paragraph and its measured totals now read 89 doors.
+
+**Kill proof KP7** — the BEGIN alternative alone removed on a scratch copy written IN PLACE
+as `scripts/_t.py` (a mutant copied outside `scripts/` dies on its relative import): the
+self-test fails with `expected 8, got 7` and `expected (8, 7), got (9, 8)`, and the real
+census fails with `2 new door(s)` naming exactly `popularity.rs:986` and
+`stock_counts.rs:117`. The mutant was deleted and the checker restored byte-identical
+(`cmp` clean) afterwards.
+
+**Committed as `5511effd7`** — `fix(tooling): see a BEGIN IMMEDIATE opened as SQL text as a
+transaction`, three files, +67/-22.
+
+**NEXT** — the 89 remaining doors, triaged by write traffic. Every one reads as a single
+statement, so a by-hand audit that finds no read-modify-write closes the class: the
+census is already at the point where its own detector is the only thing finding work, and
+the next round should spend itself on the sales and products families with the
+`written`/`read` word lists extended first.

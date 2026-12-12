@@ -4104,3 +4104,81 @@ not move the verdict. Everything else unresolved is a `params!()` argument whose
 SQL was already graded at the prepare above it, a `format!()`/dynamic WHERE the
 census deliberately refuses to guess at, or `rusqlite::params![]/
 params_from_iter()`.
+## 2026-12-12 — The census could not see a BEGIN IMMEDIATE, and both doors it hid were real
+
+**Round 51 second finding, TOOLING-WTXBEGIN-01.** The door triage the round-57 row queued
+finished first: every one of the 91 baselined doors read as a SINGLE statement except the
+four already-baselined-by-design multi doors (`staff.rs:629`, `:648`, `:718`, `:764` —
+`create_user_in_tx` and `update_user_in_tx`, caller-held per the `staff.rs:572-579` note with
+`Store::new(&tx)` at `staff.rs:540`, `profile/user.rs:147`, `provisioning.rs:846`). A single
+autocommit statement is its own SQLite transaction, so a one-write door is not an atomicity
+gap, and no door in that tier earns a repair. The by-hand audit of the highest-traffic ones
+agreed: `image_refs.rs:63` `ref_image` is an `INSERT OR IGNORE` with `ON CONFLICT refcount+1`,
+so the upsert IS the read-modify-write and is atomic; `image_refs.rs:87` `unref_image` is a
+guarded `UPDATE refcount = MAX(refcount - 1, 0)`; `stock_counts.rs:117` allocates its
+`count_number` inside the statement (`SELECT CNT-suffix MAX+1`), so there is no
+SELECT-then-INSERT window.
+
+The audit did find a defect, in the opposite direction. `SQL_TX` in
+`scripts/check-write-transactions.py` recognized a transaction opened as SQL TEXT only when
+it was spelled `SAVEPOINT <name>` — the round-52 widening. A transaction opened as
+`execute_batch("BEGIN IMMEDIATE")` was therefore invisible to `OWN_TX` as well, and every
+statement inside it graded as an autocommit door. Two real doors wore that clothes, both
+found by a `git grep "BEGIN"` census over the graded trees (51 lines: 2 code, 49 comment
+prose, and `mask_comments()` blanks comments while preserving string contents so the regex
+never sees the prose):
+
+- `crates/kasirmu-core/src/db/popularity.rs:982` — `self.conn.execute_batch("BEGIN IMMEDIATE")?;`,
+  then a closure at `:984-991` holding the `prepare_cached` UPDATE at `:986`,
+  `COMMIT` at `:994` / `ROLLBACK` at `:998`.
+- `crates/kasirmu-core/src/db/stock_counts.rs:112-114` — `let owned = self.conn.is_autocommit();`
+  `if owned { self.conn.execute_batch("BEGIN IMMEDIATE")?; }`, then the write at `:117` and
+  the commit-or-rollback at `:175-180`.
+
+The census UNDERCOUNTED protection, so removing those two baselined rows repairs the reader
+rather than accepting debt.
+
+**The fix** widened `SQL_TX` to a shared opening-word test — `SAVEPOINT <name>` OR
+`BEGIN [IMMEDIATE|DEFERRED|EXCLUSIVE]`. The trailing `\b` keeps `BEGINNING` from matching; a
+COMMIT / ROLLBACK / RELEASE does not match because none carries the opening word; and
+`census_family()` already feeds the same position comparison from both regexes, so a
+transaction opened after the write still guards nothing.
+
+**Measured before / after over the whole graded population** (both checker versions
+snapshotted, each run `--root <repo> --baseline-file scripts/write-transactions-baseline.json
+--report-only --json`): core-db own-tx 195 → 197, door 91 → 89, single 87 → 85, multi 4,
+every other bucket identical (97 files / 1261 sites / 364 writes / 387 unresolved,
+tx-handle 48, tx-param 0, conn-param 30). No NEW door appeared, so the widening moved
+exactly the two intended rows into own-tx and nothing else.
+
+**Baseline withdrawal** — the two now-stale entries were withdrawn from
+`scripts/write-transactions-baseline.json`, which holds 89 doors again, and the `_note`
+records the real reason (the transaction WAS there and the reader could not see it) rather
+than deleting silently. The wire format was re-proven first:
+`json.dumps(old, indent=2, ensure_ascii=False) + chr(10)` is byte-identical to the HEAD blob,
+so the diff is a pure subtraction of two rows plus one appended paragraph.
+
+**Self-test 37 directions** — a new fixture fn `sql_text_begin_write` at the END of
+`WRITE_TX_SOURCE`, which opens `execute_batch("BEGIN IMMEDIATE")`, runs one write inside a
+closure, then COMMIT on Ok and ROLLBACK otherwise, plus the direction "a BEGIN IMMEDIATE
+opened as SQL text through execute_batch is a transaction". The fixture population
+expectations moved own-tx 7 → 8 and unresolved 4 → 7 (the three `execute_batch` calls
+classify as neither read nor write and land UNRESOLVED, which is honest), and the module
+docstring gained a `ROUND-51 ADDENDUM` paragraph with its totals now reading 89 doors.
+
+**Kill proof KP7** — the BEGIN alternative alone removed on a scratch copy written IN PLACE
+as `scripts/_t.py`, because a mutant copied outside `scripts/` dies on its relative import
+instead of being graded. The self-test fails with `expected 8, got 7` and
+`expected (8, 7), got (9, 8)`; the real census fails with `2 new door(s)` naming exactly
+`popularity.rs:986` `recompute_popularity_batch` and `stock_counts.rs:117`
+`create_stock_count_with_next_number`. The mutant was deleted and the checker restored
+byte-identical (`cmp` clean).
+
+Committed as `5511effd7` — `fix(tooling): see a BEGIN IMMEDIATE opened as SQL text as a
+transaction`, three files, +67/-22. Full gate sweep after the commit: the 8 meta checkers
+(verify-gate-completeness, check-gate-runners, verify-selftests-wired 114 of 116,
+verify-runner-commands 251 refs, verify-runner-claims 10 claims, verify-ci-docs-drift
+0 drift, verify-workflow-syntax 5 workflows, verify-release-workflow) all exit 0, plus
+check-docs-budget, verify-root-policy, check-ci-python-pin, check-comment-script-names, the
+three citation gates, check-entry-point-guard, check-dead-refs, `json.tool` on both JSON
+files and `bash -n scripts/check.sh`.
