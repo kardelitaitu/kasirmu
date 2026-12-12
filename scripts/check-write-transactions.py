@@ -52,10 +52,10 @@ A write whose SQL is not a literal at the call site (a const this file does not
 define, a format!() template, a parameter) is counted UNRESOLVED and never
 graded. The measurement behind that split, over HEAD on 2026-12-12: 1,303 SQL
 call sites across 152 production files, of which 398 are unresolved and 376 are
-writes graded - 200 own-tx, 48 tx-handle, 3 tx-param, 30 conn-param and 91
+writes graded - 200 own-tx, 48 tx-handle, 3 tx-param, 30 conn-param and 89
 DOORS. (Round 52 first measured 1,303 / 524 / 322 / 171 / 41 / 2 / 23 / 85; the two
 reader fixes in that round then moved those same totals to 1,303 / 398 / 376 /
-200 / 48 / 3 / 30 / 91.) (The first count published 6 conn-param and 104 doors; the param regexes
+200 / 48 / 3 / 30 / 89.) (The first count published 6 conn-param and 104 doors; the param regexes
 missed the fully-qualified spelling, and the 17 phantom doors it counted are
 part of today's 23 - see the bucket list above.) Inside those totals: the 15
 tx-handle sites the widened OWN_TX re-read as own-tx, and the 3
@@ -63,6 +63,25 @@ mark_push_attempt sites IMG-WORKER-RACE-01 repaired. Measured over the staged
 post-repair tree on 2026-12-12. So the honest number is the pair, not the one
 number that flatters, and the doors are real by the rule rather than by an
 atomicity argument.
+
+ROUND-51 ADDENDUM (the third SQL-text spelling): SQL_TX matched only a
+SAVEPOINT word followed by a name, so a transaction opened as SQL TEXT
+through execute_batch(BEGIN IMMEDIATE) was invisible to BOTH regexes and
+every statement inside it graded as an autocommit door. Two real doors
+wore that clothes - crates/kasirmu-core/src/db/popularity.rs:982
+recompute_popularity_batch and crates/kasirmu-core/src/db/stock_counts.rs:112-114
+create_stock_count_with_next_number, each of which opens its own
+transaction and then commits or rolls back - so the census UNDERCOUNTED
+protection, the opposite direction of a missed defect. SQL_TX now also
+matches the whole BEGIN family (IMMEDIATE / DEFERRED / EXCLUSIVE), a trailing
+word boundary keeps BEGINNING from matching, and a COMMIT / ROLLBACK /
+RELEASE of the same name does not match because none carries the opening
+word. Comments are masked before this runs, so only string contents reach
+the regex. Measured over the graded population before / after: core-db
+own-tx 195 -> 197, door 91 -> 89, single 87 -> 85, multi 4, and every other
+bucket identical - no new door, so the widening moved exactly those two
+rows. Both baseline entries were withdrawn, and the fixture gained a
+sql_text_begin_write case pinning the spelling in both directions.
 
 ROUND-50 ADDENDUM (the second constructor): the transaction a function opens is
 not only spelled as a METHOD. rusqlite also constructs one as an associated
@@ -223,14 +242,20 @@ TX_PARAM = re.compile(r"&\s*(?:mut\s+)?" + QUALIFIER + r"Transaction\b")
 CONN_PARAM = re.compile(r"&\s*(?:mut\s+)?" + QUALIFIER + r"Connection\b")
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DOOR_ORDER = ("own-tx", "tx-handle", "tx-param", "conn-param", "door")
-# A transaction opened as SQL TEXT rather than as a method. The savepoint this
-# repo writes is spelled as a string argument to execute_batch, so the
-# method-shaped OWN_TX cannot see it and the fn reads as one autocommit
-# statement per line. A RELEASE or a ROLLBACK TO of the same name does not
-# open one: neither spelling carries the SAVEPOINT word. Added with
-# TOOLING-WTXWINDOW-01, round 52.
+# A transaction opened as SQL TEXT rather than as a method. This repo writes two
+# spellings, both as a string argument to execute_batch, so the method-shaped
+# OWN_TX cannot see either and the fn reads as one autocommit statement per
+# line: a SAVEPOINT <name> (TOOLING-WTXWINDOW-01, round 52, downgrade.rs:78) and
+# a BEGIN [IMMEDIATE|DEFERRED|EXCLUSIVE] (TOOLING-WTXBEGIN-01, round 51,
+# popularity.rs:982 and stock_counts.rs:114). Both feed the position comparison,
+# so a transaction that opens AFTER the write still guards nothing. What does
+# NOT open one: a RELEASE, a ROLLBACK TO or a COMMIT of the same name - none of
+# them carries the opening word. The trailing boundary keeps BEGINNING from
+# matching, and comments are masked before this runs, so only the string
+# contents (the SQL itself) reach the regex.
 SQL_TX = re.compile(
     r"\bSAVEPOINT\s+[A-Za-z_][A-Za-z0-9_]*"
+    r"|\bBEGIN(?:\s+(?:IMMEDIATE|DEFERRED|EXCLUSIVE))?\b"
 )
 
 
@@ -949,6 +974,24 @@ fn tx_param_fq_write(tx: &rusqlite::Transaction) -> rusqlite::Result<usize> {
         Ok(rows)
     }
 
+    // The other SQL-text spelling, and the round-51 half of the same defect:
+    // recompute_popularity_batch in popularity.rs opens its transaction as SQL
+    // text through execute_batch (BEGIN IMMEDIATE), so a reader that
+    // only understands SAVEPOINT graded the UPDATE inside it as autocommit.
+    // A COMMIT and a ROLLBACK must NOT count as opening one - a mutant that
+    // matches them raises own-tx without covering anything.
+    fn sql_text_begin_write(&self) -> rusqlite::Result<usize> {
+        self.ns.conn().execute_batch("BEGIN IMMEDIATE")?;
+        let out: rusqlite::Result<usize> = (|| -> rusqlite::Result<usize> {
+            self.ns.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])
+        })();
+        if out.is_ok() {
+            self.ns.conn().execute_batch("COMMIT")?;
+        } else {
+            self.ns.conn().execute_batch("ROLLBACK")?;
+        }
+        out
+    }
     // The transaction the census could not see: a SQL-text savepoint opened
     // through execute_batch, two writes inside it, a RELEASE after it. This is
     // TOOLING-WTXWINDOW-01 second half - the by-hand repair downgrade.rs
@@ -1124,7 +1167,7 @@ def self_test() -> int:
         want(
             "Transaction::new_unchecked counts as own-tx, not tx-handle",
             payload["population"]["modules"]["own-tx"],
-            7,
+            8,
         )
         want(
             "Transaction::new_unchecked leaves the tx-handle bucket where it was",
@@ -1168,7 +1211,7 @@ def self_test() -> int:
         want(
             "a prepare chain is not double-graded, so it adds no unresolved site",
             payload["population"]["modules"]["unresolved"],
-            4,
+            7,
         )
         # The round-52 defect second half. A transaction is not only spelled as a
         # method or a constructor: the marker refresh in downgrade.rs opens one as
@@ -1179,6 +1222,18 @@ def self_test() -> int:
         want(
             "a savepoint opened as SQL text through execute_batch is a transaction",
             "fn sql_text_savepoint_write" in names,
+            False,
+        )
+        # The round-51 half of the same defect: BEGIN [IMMEDIATE] is a transaction
+        # opened as SQL text, and the census must see it as one. The by-hand pair is
+        # popularity.rs recompute_popularity_batch and stock_counts.rs
+        # create_stock_count_with_next_number, both of which the old reader graded
+        # autocommit. A COMMIT and a ROLLBACK must NOT count as opening one - both
+        # are in the fixture, so a mutant that matches them raises own-tx without
+        # covering anything.
+        want(
+            "a BEGIN IMMEDIATE opened as SQL text through execute_batch is a transaction",
+            "fn sql_text_begin_write" in names,
             False,
         )
 
