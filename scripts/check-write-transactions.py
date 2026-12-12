@@ -214,6 +214,22 @@ open the transaction, which the baseline accepts on the strength of a sentence i
 comment and nothing else. `--callers` traces every production call site of every
 multi-write fn and grades the one thing that sentence claims: does the caller open a
 transaction BEFORE the call? Exit 1 now also covers a call site that does not.
+
+ROUND-55 ADDENDUM: the traced population is no longer the doors alone. Two widening
+rounds took it past the buckets the door census cannot grade - conn-param (54) and
+tx-handle (55) - because a fn that writes two or more statements through a handle its
+caller opened is caller-owned by exactly the multi-door rule, and until those rounds
+nothing could name one of them: conn-param and tx-handle are counted as aggregates and
+were recorded per site only from round 54 and 55 respectively. Measured over HEAD
+b6b3ad16d on 2026-12-12: 16 traced fns - 2 door, 4 conn-param, 10 tx-handle - across
+53 call sites (36 own-tx, 17 param, 0 self, 0 no-tx). The 10 tx-handle fns are the
+ones a hand census measured 39 call sites for (26 own-tx, 13 param, 0 no-tx), and the
+machine run reproduced that verdict exactly while closing the one name that census
+had not reached, claim_statutory_number_for_sale (3 own-tx call sites: fiscal.rs:590,
+sales_checkout.rs:923, sales_lifecycle.rs:741). The tx bucket is GRADED - a receiver
+spelled tx is protected - so its rows are a recorder, never a judgement, and the same
+aggregate cross-check that guards the conn recorder guards this one: a census that
+stopped recording would report the tx-handle population clean without reading it.
 """
 from __future__ import annotations
 
@@ -607,6 +623,7 @@ def census_family(
     doors: list[dict[str, str]],
     door_shapes: dict[str, int] | None = None,
     conn_rows: list[dict[str, str]] | None = None,
+    tx_rows: list[dict[str, str]] | None = None,
 ) -> tuple[int, int, int]:
     """Grade one file: (sites, writes, unresolved).
 
@@ -622,6 +639,17 @@ def census_family(
     recorder is not optional in spirit: caller_census cross-checks these rows
     against the aggregate bucket and refuses a tree where the two disagree,
     because that is a census whose recorder fell off, not one that found none.
+
+    tx-handle rows are recorded the same way since round 55. That bucket IS
+    graded - a receiver spelled tx is a transaction handle, so the statement is
+    protected - and the row adds what the grade cannot say: WHO opens that
+    handle. A callee taking a &Transaction parameter and writing two or more
+    statements through it is caller-owned exactly as a multi door is, and until
+    this round nothing could name one of them: the bucket was an aggregate count
+    with no per-site row, so a multi-write *_in_tx helper was invisible to the
+    caller census and to a hand audit alike. Same rule as the conn bucket - the
+    row is a recorder, never a judgement, and the aggregate cross-check applies
+    to it unchanged.
     """
     consts = const_map(code)
     sites = writes = unresolved = 0
@@ -698,6 +726,19 @@ def census_family(
                     # ungraded by construction - and the aggregate cross-check in
                     # caller_census() refuses a tree where the two disagree.
                     conn_rows.append(
+                        {
+                            "file": rel,
+                            "line": line_of(code, start + at),
+                            "fn": _head.strip(),
+                            "call": call.strip("("),
+                            "sql": " ".join(sql.split())[:70],
+                        }
+                    )
+                if bucket == "tx-handle" and tx_rows is not None:
+                    # See the docstring: this bucket is graded, so the row is not
+                    # a verdict about the statement - it is the only way to say
+                    # which fn opens the handle the write runs through.
+                    tx_rows.append(
                         {
                             "file": rel,
                             "line": line_of(code, start + at),
@@ -867,6 +908,28 @@ def conn_multi_fns(conn_rows: list[dict[str, str]]) -> list[str]:
     return sorted(seen)
 
 
+def tx_multi_fns(tx_rows: list[dict[str, str]]) -> list[str]:
+    """The fn names holding MORE THAN ONE tx-handle write.
+
+    The mirror of conn_multi_fns, for the bucket the census CAN grade: a write
+    whose receiver is spelled tx runs inside a transaction, so the census says
+    protected and stops. What it cannot say is WHOSE transaction that is. A
+    callee taking a &Transaction parameter and writing two statements through
+    it is caller-owned by exactly the rule multi_door_fns traces, and ten such
+    fns exist at HEAD (nine in core-db, one in modules/inventory) - invisible
+    until the row per write existed. Traced, never judged, for the same reason.
+    """
+    seen: list[str] = []
+    counts: dict[str, int] = {}
+    for row in tx_rows:
+        name = re.sub(r"^fn\s+", "", row["fn"].strip())
+        counts[name] = counts.get(name, 0) + 1
+    for name, count in counts.items():
+        if count > 1 and name not in seen:
+            seen.append(name)
+    return sorted(seen)
+
+
 def production_rs(root: Path, from_disk: Path | None) -> list[str]:
     """Every tracked production .rs file - the population a caller lives in.
 
@@ -1008,6 +1071,35 @@ def scope_conn_total(scope: dict[str, dict[str, int]]) -> int | None:
     return total or None
 
 
+def tx_recorder_violation(tx_rows, tx_total) -> str:
+    """The empty string when the per-site recorder and the aggregate agree.
+
+    Same argument as conn_recorder_violation, over the one bucket this census
+    grades on a spelling rather than on evidence of an open frame: the write is
+    protected because its receiver is named tx, and nothing checks that the tx
+    the callee receives was opened by the caller. The two numbers are equal on
+    every tree by construction - one append and one increment from the same
+    statement - so a disagreement is a recorder that fell off, and the only safe
+    reading of a silently narrowed census is to refuse it.
+    """
+    if tx_total is None:
+        return ""
+    if len(tx_rows) == tx_total:
+        return ""
+    return (
+        f"tx-handle recorder and aggregate disagree: {len(tx_rows)} "
+        f"recorded row(s) vs {tx_total} counted - a census that stopped "
+        "recording would report the tx-handle population clean without "
+        "reading it"
+    )
+
+
+def scope_tx_total(scope: dict[str, dict[str, int]]) -> int | None:
+    """The tx-handle writes both graded families recorded, or None when neither did."""
+    total = sum(c.get("tx-handle", 0) for c in scope.values())
+    return total or None
+
+
 def caller_census(
     root: Path,
     from_disk: Path | None,
@@ -1015,13 +1107,19 @@ def caller_census(
     reader: Reader,
     conn_rows: list[dict[str, str]] | None = None,
     conn_total: int | None = None,
+    tx_rows: list[dict[str, str]] | None = None,
+    tx_total: int | None = None,
 ) -> dict[str, Any]:
     """Grade every production call site of every multi-door fn. See caller_sites.
 
-    Measured over HEAD c8c18e0a3 on 2026-12-12: 2 multi-door fns, 6 call sites,
-    all protected - 5 own-tx, 1 param, 0 self, 0 no-tx. The param one is
-    provisioning.rs:846, reached by a second hop, which is exactly the claim the
-    baseline sentence made and nothing could check.
+    Measured over HEAD b6b3ad16d on 2026-12-12: 16 traced fns (2 door, 4 conn-param,
+    10 tx-handle), 53 call sites, all protected - 36 own-tx, 17 param, 0 self,
+    0 no-tx. The door half alone measured 2 fns over 6 sites (5 own-tx, 1 param,
+    0 self, 0 no-tx); the param one is provisioning.rs:846, reached by a second
+    hop, which is exactly the claim the baseline sentence made and nothing could
+    check, and the round-55 census confirmed it at 4 param sites in the conn
+    family too (write_assignment_scope_on at assignments.rs and
+    set_audit_rate_limit_for_test at audit.rs).
 
     Round 54 widened the traced population one bucket past the doors. A conn-param
     fn holding more than one write is the same shape as a multi door - two or
@@ -1032,14 +1130,33 @@ def caller_census(
     shape it came from, and a traced name with no call site anywhere in the
     walked population is refused, because a silently narrowed census reported
     clean is the failure this mode exists to refuse.
+
+    Round 55 widened it one bucket further, into the bucket the census CAN grade.
+    A write whose receiver is spelled tx is protected, and the grade says nothing
+    about whose transaction that is: a callee taking tx: &Transaction and writing
+    two statements through it is caller-owned by the multi-door rule, and ten such
+    fns exist at HEAD (fiscal.rs claim_statutory_number_for_sale, kds.rs
+    create_kds_order_with_target_in_tx, kds_orders.rs
+    cancel_kds_orders_for_sale_in_tx, products_stock_adjust/adjust.rs
+    adjust_stock_at_location_with_reason and
+    check_stock_threshold_and_alert_in_tx, products_stock_query.rs
+    adjust_stock_in_tx and create_product_if_absent_with_tx, provisioning.rs
+    provision_device_inner, tax/scopes.rs clear_tier_default,
+    modules/inventory/src/handlers.rs handle_line). The first line of this
+    docstring is the measured result: 16 fns, 53 sites, 0 no-tx.
     """
     conn_rows = conn_rows or []
-    recorder = conn_recorder_violation(conn_rows, conn_total)
-    if recorder:
-        raise CensusError(f"caller census: {recorder}")
+    tx_rows = tx_rows or []
+    conn_recorder = conn_recorder_violation(conn_rows, conn_total)
+    if conn_recorder:
+        raise CensusError(f"caller census: {conn_recorder}")
+    tx_recorder = tx_recorder_violation(tx_rows, tx_total)
+    if tx_recorder:
+        raise CensusError(f"caller census: {tx_recorder}")
     door_names = multi_door_fns(doors)
     conn_names = conn_multi_fns(conn_rows)
-    names = sorted(set(door_names) | set(conn_names))
+    tx_names = tx_multi_fns(tx_rows)
+    names = sorted(set(door_names) | set(conn_names) | set(tx_names))
     if len(names) < CALLER_FLOOR["multi_fns"]:
         raise CensusError(
             f"caller census floor: {len(names)} multi-fn tracing name(s) in the graded "
@@ -1054,22 +1171,35 @@ def caller_census(
         code = mask_comments(reader.read(rel))
         for name in names:
             for site in caller_sites(rel, code, name):
-                site["shape"] = "conn" if name in conn_names else "door"
+                if name in tx_names:
+                    site["shape"] = "tx"
+                elif name in conn_names:
+                    site["shape"] = "conn"
+                else:
+                    site["shape"] = "door"
                 sites.append(site)
-    if conn_names and not any(s["shape"] == "conn" for s in sites):
-        # The traced name exists but was never called anywhere in the walked
-        # population, which cannot be true of a census that traced every
-        # production .rs file. A silently narrowed population reported clean is the
-        # failure this census exists to refuse, so it is a CensusError here too.
-        raise CensusError(
-            "caller census: the conn-param multi-write fn(s) "
-            f"({CONN_JOIN.join(conn_names)}) have no call site in the walked population, "
-            "which cannot be true of a census that traced every production .rs"
-        )
+    for label, group, shape, joiner in (
+        ("tx-handle", tx_names, "tx", CONN_JOIN),
+        ("conn-param", conn_names, "conn", CONN_JOIN),
+    ):
+        if group and not any(s["shape"] == shape for s in sites):
+            # The traced name exists but was never called anywhere in the walked
+            # population, which cannot be true of a census that traced every
+            # production .rs file. A silently narrowed population reported clean is the
+            # failure this census exists to refuse, so it is a CensusError here too.
+            # The bucket name and the shape tag are deliberately separate: the
+            # message names the bucket a reader recognises from the census line,
+            # and the tag is what the report groups by.
+            raise CensusError(
+                f"caller census: the {label} multi-write fn(s) "
+                f"({joiner.join(group)}) have no call site in the walked population, "
+                "which cannot be true of a census that traced every production .rs"
+            )
     return {
         "multi_fns": names,
         "door_fns": door_names,
         "conn_fns": conn_names,
+        "tx_fns": tx_names,
         "call_sites": sites,
         "unprotected": [s for s in sites if s["kind"] == "no-tx"],
         "counts": {
@@ -1086,7 +1216,7 @@ def caller_violation(report: dict[str, Any]) -> str:
         return ""
     names = sorted({s["callee"] for s in bad})
     return (
-        f"{len(bad)} call site(s) of a multi-door fn run with no transaction open "
+        f"{len(bad)} call site(s) of a multi-write fn run with no transaction open "
         f"before the call: {', '.join(names)}"
     )
 
@@ -1117,6 +1247,7 @@ def main(argv: list[str] | None = None) -> int:
         scope: dict[str, dict[str, int]] = {}
         doors: list[dict[str, str]] = []
         conn_rows: list[dict[str, str]] = []
+        tx_rows: list[dict[str, str]] = []
         callers: dict[str, Any] | None = None
         try:
             if args.callers:
@@ -1139,7 +1270,7 @@ def main(argv: list[str] | None = None) -> int:
                 for rel in files:
                     code = mask_comments(reader.read(rel))
                     s, w, u = census_family(
-                        rel, code, buckets, doors, shapes, conn_rows
+                        rel, code, buckets, doors, shapes, conn_rows, tx_rows
                     )
                     counts["sites"] += s
                     counts["writes"] += w
@@ -1155,6 +1286,8 @@ def main(argv: list[str] | None = None) -> int:
                     reader,
                     conn_rows,
                     scope_conn_total(scope),
+                    tx_rows,
+                    scope_tx_total(scope),
                 )
         finally:
             reader.close()
@@ -1208,6 +1341,8 @@ def main(argv: list[str] | None = None) -> int:
             c = callers
             print(
                 f"  caller census: {len(c['multi_fns'])} multi-write fn(s), "
+                f"{len(c['door_fns'])} door + {len(c['conn_fns'])} conn-param + "
+                f"{len(c['tx_fns'])} tx-handle, "
                 f"{c['counts']['own-tx'] + c['counts']['param']} protected call site(s), "
                 f"{c['counts']['no-tx']} without a transaction in the caller"
             )
@@ -1465,6 +1600,37 @@ fn tx_param_fq_write(tx: &rusqlite::Transaction) -> rusqlite::Result<usize> {
         }
         out
     }
+
+    // The round-55 shape: a callee that RECEIVES a transaction handle and
+    // writes through it. The receiver is spelled tx, so the receiver rule
+    // fires, the write grades tx-handle - protected - and the grade stops
+    // there. Nothing asked who opened the handle, which is the caller job,
+    // so this fn is the fixture every tx-handle direction measures. The
+    // parameter is spelled the way the tree spells it (&Transaction holding
+    // a &Connection) so the caller census sees a real callee, not a
+    // synthetic one - provision_device_inner in provisioning.rs wears
+    // exactly these clothes and holds ten writes through it.
+    fn tx_handle_write(
+        &self,
+        tx: &rusqlite::Transaction<'_, &rusqlite::Connection>,
+    ) -> rusqlite::Result<usize> {
+        let rows = tx.execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        tx.execute("UPDATE t SET a = ?1 WHERE b = ?2", [1, 2])?;
+        Ok(rows)
+    }
+
+    // The single-write half: ONE statement through a received handle grades
+    // the same bucket and must NOT be traced by the caller census, because
+    // the traced set counts writes per fn. Without this the floor could be
+    // met by a one-write helper that no caller owes anything to, which is
+    // the undercount direction - a traced population that looks complete
+    // while the real multi-write helpers stay unnamed.
+    fn tx_handle_write_single(
+        &self,
+        tx: &rusqlite::Transaction<'_, &rusqlite::Connection>,
+    ) -> rusqlite::Result<usize> {
+        tx.execute("INSERT INTO t (a) VALUES (?1)", [1])
+    }
 """
 
 
@@ -1623,10 +1789,15 @@ def self_test() -> int:
             payload["population"]["modules"]["own-tx"],
             10,
         )
+        # 5 since round 55, was 2: the two received-handle fixtures above add three
+        # writes to this bucket (two in tx_handle_write, one in
+        # tx_handle_write_single) and none to any other, which is exactly what
+        # makes the number a pin - a mutant that grades a received handle as a
+        # DOOR moves all three out of this bucket and the direction fails.
         want(
             "Transaction::new_unchecked leaves the tx-handle bucket where it was",
             payload["population"]["modules"]["tx-handle"],
-            2,
+            5,
         )
         # Two fns each yield TWO doors, so the count is eight while the
         # distinct names are seven. Both halves, because the shape is per door
@@ -1905,17 +2076,26 @@ impl Store {
                 if not buf.getvalue():
                     # The floor census exits before it prints: no multi-door fn,
                     # which is the refusal the direction below asserts. Return the
-                    # empty payload so the caller of this helper sees rc 2.
-                    return {}, _rc
+                    # empty payload so the caller of this helper sees rc 2 - and
+                    # the refusal text, because exit code 2 is shared by the caller
+                    # floor, the population floor and the no-call-site refusal, so a
+                    # direction that grades only the code passes under a mutant that
+                    # removed the refusal it was written for.
+                    return {}, _rc, ebuf.getvalue()
                 first = json.loads(buf.getvalue())
                 seeded = {door_key(d): {"note": "fixture door"} for d in first["doors"]}
                 bpath.write_text(json.dumps({"doors": seeded}), encoding="utf-8")
                 buf2 = _io.StringIO()
-                with redirect_stdout(buf2):
+                ebuf2 = _io.StringIO()
+                with redirect_stdout(buf2), redirect_stderr(ebuf2):
                     rc = main(base)
-                return json.loads(buf2.getvalue()), rc
+                return (
+                    (json.loads(buf2.getvalue()) if buf2.getvalue() else {}),
+                    rc,
+                    ebuf.getvalue() + ebuf2.getvalue(),
+                )
 
-        payload, rc = callers_of(callee, caller_files)
+        payload, rc, err = callers_of(callee, caller_files)
         report = payload["callers"]
         want(
             "the caller census grades the multi-door fn it found",
@@ -1947,19 +2127,21 @@ impl Store {
         # the SAME callee and the SAME protected call sites exit 0.
         protected = {k: v for k, v in caller_files.items()
                      if k != "apps/desktop-tauri/src/commands/staff.rs"}
-        payload2, rc2 = callers_of(callee, protected)
+        payload2, rc2, err2 = callers_of(callee, protected)
         want(
             "every caller holding a transaction is green",
             (payload2["callers"]["counts"]["no-tx"], rc2),
             (0, 0),
         )
         # The floor: a census that cannot see one multi-door fn describes no
-        # tree, so its clean means nothing and it must be refused, exit 2.
-        payload3, rc3 = callers_of(single, caller_files)
+        # tree, so its clean means nothing and it must be refused, exit 2 - and
+        # by name, because the caller floor, the population floor and the
+        # no-call-site refusal all exit 2.
+        payload3, rc3, err3 = callers_of(single, caller_files)
         want(
-            "a census that cannot see a multi-door fn is refused",
-            rc3,
-            2,
+            "a census that cannot see a multi-door fn is refused by name",
+            (rc3, "caller census floor" in err3),
+            (2, True),
         )
 
         # --- the conn-param widening (round 54) -----------------------------
@@ -2038,7 +2220,7 @@ impl Store {
             ["b"],
             )
 
-        payload4, rc4 = callers_of(conn_callee, conn_callers)
+        payload4, rc4, err4 = callers_of(conn_callee, conn_callers)
         want(
             "the conn-param multi-write fn is the one the caller census names",
             payload4["callers"]["conn_fns"],
@@ -2067,7 +2249,7 @@ impl Store {
         # The other half: the same callee, the protected callers only, green.
         protected_conn = {k: v for k, v in conn_callers.items()
                           if k != "apps/desktop-tauri/src/commands/loyalty.rs"}
-        payload5, rc5 = callers_of(conn_callee, protected_conn)
+        payload5, rc5, err5 = callers_of(conn_callee, protected_conn)
         want(
             "every conn-param caller holding a transaction is green",
             (payload5["callers"]["counts"]["no-tx"], rc5),
@@ -2075,20 +2257,160 @@ impl Store {
         )
         # The floor: a conn-param fn with ONE write is not traced, exactly as a
         # single door is not, and a census that can see nothing is refused.
-        payload6, rc6 = callers_of(conn_single, conn_callers)
+        payload6, rc6, err6 = callers_of(conn_single, conn_callers)
         want(
-            "a single-write conn-param fn leaves nothing to trace, so it is refused",
-            rc6,
-            2,
+            "a single-write conn-param fn leaves nothing to trace, so the caller floor refuses it",
+            (rc6, "caller census floor" in err6),
+            (2, True),
         )
         # The other half of the floor: a traced conn-param fn with NO call site
         # anywhere in the walked population is refused, not quietly graded as a
         # zero-site green. A fn nobody calls is a census that cannot speak for it.
-        payload7, rc7 = callers_of(conn_callee, {})
+        payload7, rc7, err7 = callers_of(conn_callee, {})
         want(
-            "a traced conn-param fn with no call site is refused",
-            rc7,
-            2,
+            "a traced conn-param fn with no call site is refused by name",
+            (rc7, "conn-param multi-write fn" in err7),
+            (2, True),
+        )
+
+        # --- the tx-handle widening (round 55) -----------------------------
+        # The bucket the census CAN grade, which is exactly why it stayed blind:
+        # a write whose receiver is spelled tx is protected, the grade says
+        # protected, and nothing asks WHO OPENED the handle the callee received.
+        # Ten fns in this repository hold two or more such writes - fiscal.rs
+        # claim_statutory_number_for_sale (2), kds.rs create_kds_order_with_target_in_tx (2),
+        # kds_orders.rs cancel_kds_orders_for_sale_in_tx (2),
+        # products_stock_adjust/adjust.rs adjust_stock_at_location_with_reason (3) and
+        # check_stock_threshold_and_alert_in_tx (2),
+        # products_stock_query.rs adjust_stock_in_tx (2) and
+        # create_product_if_absent_with_tx (3), provisioning.rs provision_device_inner (10,
+        # taking tx: &Connection), tax/scopes.rs clear_tier_default (3),
+        # modules/inventory/src/handlers.rs handle_line (4) - and until this round
+        # no census could name one of them. Same widening as round 54, same two
+        # halves: a recorder cross-check and a name extractor on the pure side,
+        # and the same four caller kinds plus the two floor refusals.
+        tx_callee = """
+struct Store { conn: rusqlite::Connection }
+
+impl Store {
+    fn conn(&self) -> &rusqlite::Connection { &self.conn }
+
+    // Two writes behind a RECEIVED transaction handle: the tx-handle shape, and
+    // the one the census already grades protected. provision_device_inner in
+    // provisioning.rs shrunk to size - ten writes through this same receiver.
+    fn provision_device_inner(
+        &self,
+        tx: &rusqlite::Transaction<'_, &rusqlite::Connection>,
+    ) -> rusqlite::Result<usize> {
+        let rows = tx.execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        tx.execute("UPDATE t SET a = ?1 WHERE b = ?2", [1, 2])?;
+        Ok(rows)
+    }
+}
+"""
+        # One write, not two: the bucket grades either way, so the direction that
+        # separates them is the TRACED set, not the verdict about the statement.
+        tx_single = """
+struct Store { conn: rusqlite::Connection }
+
+impl Store {
+    fn conn(&self) -> &rusqlite::Connection { &self.conn }
+
+    fn provision_device_inner(
+        &self,
+        tx: &rusqlite::Transaction<'_, &rusqlite::Connection>,
+    ) -> rusqlite::Result<usize> {
+        tx.execute("INSERT INTO t (a) VALUES (?1)", [1])
+    }
+}
+"""
+        TX_NAME = "provision_device_inner"
+        tx_callers = {
+            "crates/kasirmu-bridge/src/staff.rs": own_tx_caller.replace("create_user_in_tx", TX_NAME),
+            "apps/mobile-tauri/src/commands/staff.rs": param_caller.replace("create_user_in_tx", TX_NAME),
+            "apps/desktop-tauri/src/commands/staff.rs": no_tx_caller.replace("create_user_in_tx", TX_NAME),
+            "crates/kasirmu-core/src/db/selfref.rs": self_caller.replace("create_user_in_tx", TX_NAME),
+        }
+
+        # The pure halves first, for the reason the conn ones were: a fixture
+        # cannot reach a recorder disagreement, and the extraction is only
+        # visible on a row list.
+        want(
+            "a recorder that matches its aggregate is clean",
+            tx_recorder_violation([{"fn": "fn a"}, {"fn": "fn b"}], 2),
+            "",
+        )
+        want(
+            "an absent aggregate is not a disagreement",
+            tx_recorder_violation([], None),
+            "",
+        )
+        want(
+            "a recorder that stopped recording is refused by name",
+            "disagree" in tx_recorder_violation([{"fn": "fn a"}], 30),
+            True,
+        )
+        want(
+            "a fn with two tx-handle writes is traced as a multi fn",
+            tx_multi_fns([{"fn": "fn a"}, {"fn": "fn a"}]),
+            ["a"],
+        )
+        want(
+            "a fn with one tx-handle write is not traced, like a single door",
+            tx_multi_fns([{"fn": "fn a"}, {"fn": "fn b"}, {"fn": "fn b"}]),
+            ["b"],
+        )
+
+        payload8, rc8, err8 = callers_of(tx_callee, tx_callers)
+        want(
+            "the tx-handle multi-write fn is the one the caller census names",
+            payload8["callers"]["tx_fns"],
+            [TX_NAME],
+        )
+        want(
+            "a tx-handle callee is graded by the same caller rule as a door",
+            payload8["callers"]["counts"],
+            {"own-tx": 1, "param": 1, "self": 1, "no-tx": 1},
+        )
+        want(
+            "every tx site carries the shape it came from",
+            sorted(s["shape"] for s in payload8["callers"]["call_sites"]),
+            ["tx", "tx", "tx", "tx"],
+        )
+        want(
+            "an unprotected tx-handle caller is red",
+            [(s["file"], s["fn"]) for s in payload8["callers"]["unprotected"]],
+            [("apps/desktop-tauri/src/commands/staff.rs", "fn update_user")],
+        )
+        want(
+            "the tx-handle widening changes the verdict, not only the report",
+            rc8,
+            1,
+        )
+        # The other half: the same callee, the protected callers only, green.
+        protected_tx = {k: v for k, v in tx_callers.items()
+                        if k != "apps/desktop-tauri/src/commands/staff.rs"}
+        payload9, rc9, err9 = callers_of(tx_callee, protected_tx)
+        want(
+            "every tx-handle caller holding a transaction is green",
+            (payload9["callers"]["counts"]["no-tx"], rc9),
+            (0, 0),
+        )
+        # The floor: a received handle holding ONE write is not traced, exactly
+        # as a single door is not, and a census that can see nothing is refused.
+        payload10, rc10, err10 = callers_of(tx_single, tx_callers)
+        want(
+            "a single-write tx-handle fn leaves nothing to trace, so the caller floor refuses it",
+            (rc10, "caller census floor" in err10),
+            (2, True),
+        )
+        # The other half of the floor: a traced fn with no call site anywhere in
+        # the walked population is refused, not quietly graded as a zero-site green.
+        payload11, rc11, err11 = callers_of(tx_callee, {})
+        want(
+            "a traced tx-handle fn with no call site is refused by name",
+            (rc11, "tx-handle multi-write fn" in err11),
+            (2, True),
         )
     if cases:
         print("check-write-transactions self-test FAILED:")
