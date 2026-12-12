@@ -2565,6 +2565,53 @@ round-53 splice seam was repaired (the sentence it had been spliced into read
 `directions.same class as Money`, and `the door belongs to the caller caller` had a doubled
 word) — a garbled rationale is a defect nothing fails on.
 
+### Round 62 (executed 2026-12-12) — tooling: the graded bucket never said who opened the handle, and the caller census now traces it
+
+The `tx-handle` receiver bucket was the third direction the transaction census could not
+reach, and its blindness runs OPPOSITE to the round-57 / round-58 repairs: those readers
+undercounted protection (a transaction opened as SQL text was invisible, so real doors were
+baselined as debt), while this one graded a write PROTECTED and stopped, so nothing asked who
+opened the handle the callee receives. A callee taking `tx: &Transaction` and writing two
+statements through it is caller-owned by the very rule the door census already enforces, and
+ten such fns exist at HEAD — including `provisioning.rs` `provision_device_inner`, whose
+parameter is `tx: &Connection` and whose ten writes therefore grade tx-handle by the receiver
+rule rather than conn-param, because the ladder tests `recv_tx` first. That ordering was the
+gap: the bucket was recorded as an aggregate count (48 sites) and never as a row.
+
+Repair, the same shape as the round-54 conn-param widening one bucket further:
+`census_family()` appends one row per tx-handle write (file, line, fn, call, sql) when a
+recorder is passed, bounded by `tx_recorder_violation()`, which refuses a tree where the
+recorded rows and the counted bucket disagree — a recorder that stopped appending would report
+the ONE bucket this census GRADES as clean without reading it. `tx_multi_fns()` mirrors
+`multi_door_fns()` and `conn_multi_fns()` exactly, `caller_census()` traces the union of door +
+conn + tx names, each site carries the shape it came from (tx beats conn beats door, because
+one fn can sit in two buckets), and the no-call-site refusal loops over the two handle buckets
+so a narrowed population cannot read as a zero-site green.
+
+Measured over HEAD `b6b3ad16d`, reproducing the round-54 hand verdict and closing the one name
+it had not reached: 16 traced fns (2 door + 4 conn-param + 10 tx-handle), 53 call sites, 36
+own-tx / 17 param / 0 self / 0 no-tx, unprotected `[]`; the tx half is 39 sites (26 own-tx,
+13 param) and adds `claim_statutory_number_for_sale` at `fiscal.rs:590`,
+`sales_checkout.rs:923`, `sales_lifecycle.rs:741`. The DOOR census is unchanged (core-db
+own-tx 197, tx-handle 48, conn-param 30, door 89 = 85 single + 4 multi; modules door 0), so no
+baseline row moves — the no-collateral evidence that the tx bucket was protection all along.
+
+The lesson worth carrying out of this round is about the checker and not the code: the kill
+proofs initially asserted an EXIT CODE, and exit 2 is shared by the caller floor, the
+population floor and the no-call-site refusal, so a direction written for one refusal passed
+under a mutant that removed it. `callers_of()` now returns stderr as a third value and the
+three directions assert the refusal TEXT. Renaming the refusal labels to the real bucket names
+separately broke every run, because the per-site shape tag still carried the short spelling —
+the fix decoupled the bucket label the message names from the shape tag the report groups by.
+
+**NEXT UNIT:** the traced population is now doors + conn-param + tx-handle multi-write fns
+(16 fns, 53 sites, all protected), so the unit left is the `unresolved` population (387 sites
+at HEAD, counted and never graded — 284 unresolvable idents and 240 opaque-or-unknown, already
+audited by hand in round 52 where exactly one resolved to a write inside an existing
+transaction) and then the recorded conn rows walked BY WRITE TRAFFIC for a real atomicity gap
+rather than only tracing multi-write fns. The rule stays that a repair is accepted only when
+the transaction opens BEFORE the write, and that a closure is never graded on its own words.
+
 **NEXT UNIT:** the traced population is now doors + conn-param multi fns, so the unit left is
 to widen the same recorder to the `tx-handle` receiver bucket (48 sites at HEAD, also counted
 and never graded) and to the `unresolved` population, and then to walk the recorded conn rows

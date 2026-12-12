@@ -4463,3 +4463,73 @@ The durable lesson: a bucket that is counted and never graded must still RECORD 
 because a count names nothing. Aggregate-only counting is not neutrality — it is the shape
 that hides a caller-owned door from every gate that reads the bucket, and the fix is the same
 in every lane: record the row, then let the existing rule reach it.
+## 2026-12-12 — The bucket that is graded never said who opened the handle
+
+The `tx-handle` receiver bucket was the third direction the transaction census could not
+reach, and the shape of the blindness is worth naming precisely, because it is the opposite
+of the round-51 and round-52 defects. Those two readers **undercounted protection**: a
+transaction opened as SQL text was invisible, so real doors were baselined as debt. This one
+**overcounted debt as safety**: a write whose receiver is spelled `tx` was graded PROTECTED
+and the census stopped there, so nothing ever asked who opened the handle the callee
+receives. A callee taking `tx: &Transaction` and writing two statements through it is
+caller-owned by exactly the rule `census_family()` already enforces for doors — and ten such
+fns exist at HEAD.
+
+The dry census first: the 10 fns holding 2+ tx-handle writes, every one taking
+`tx: &rusqlite::Transaction<_>` or `tx: &Connection` — `fiscal.rs`
+`claim_statutory_number_for_sale` (2), `kds.rs` `create_kds_order_with_target_in_tx` (2),
+`kds_orders.rs` `cancel_kds_orders_for_sale_in_tx` (2), `products_stock_adjust/adjust.rs`
+`adjust_stock_at_location_with_reason` (3) and `check_stock_threshold_and_alert_in_tx` (2),
+`products_stock_query.rs` `adjust_stock_in_tx` (2) and `create_product_if_absent_with_tx` (3),
+`provisioning.rs` `provision_device_inner` (10, and its parameter is `tx: &Connection`, so its
+writes grade tx-handle by the receiver rule and NOT conn-param, because the ladder tests
+`recv_tx` first — the gap this round closes is exactly that ordering), `tax/scopes.rs`
+`clear_tier_default` (3), and `modules/inventory/src/handlers.rs` `handle_line` (4).
+19 more fns hold exactly one, and a single tx-handle write is not a caller claim at all.
+
+`census_family()` now appends one row per tx-handle write (file, line, fn, call, sql) when a
+recorder is passed, mirroring the round-54 conn-param append. The cross-check that makes the
+widening safe is the same one: the recorder and the aggregate are fed by the same write, so
+`tx_recorder_violation()` refuses a tree where the two disagree — a recorder that stopped
+appending would report the ONE bucket this census GRADES as clean without reading it, and the
+reader would believe it. `tx_multi_fns()` mirrors `multi_door_fns()` and `conn_multi_fns()`
+exactly; `caller_census()` traces the union of all three fn sets; a site carries the shape it
+came from, with tx beating conn beating door because one fn can sit in two buckets; and the
+no-call-site refusal is a loop over the two handle buckets so a silently narrowed population
+cannot read as a zero-site green.
+
+Measured over HEAD `b6b3ad16d`, reproducing the round-54 hand census exactly and closing the
+one name it had left unmeasured: 16 traced fns (2 door + 4 conn-param + 10 tx-handle), 53 call
+sites, 36 own-tx / 17 param / 0 self / 0 no-tx, unprotected `[]`. The tx half alone is 39
+sites (26 own-tx, 13 param) and includes `claim_statutory_number_for_sale` at
+`fiscal.rs:590` `fn issue_tax_invoice_for_sale`, `sales_checkout.rs:923
+`fn complete_sale_deduction_core` and `sales_lifecycle.rs:741
+`fn complete_sale_with_resolved_shortfalls_in_locations`, which the hand census had not
+reached. The DOOR census is unchanged — core-db own-tx 197, tx-handle 48, conn-param 30,
+door 89 = 85 single + 4 multi; modules door 0 — so the widening adds no door and withdraws no
+baseline row, which is the no-collateral evidence that the tx bucket was protection all
+along and never debt.
+
+### THE SELF-DEFECT — a kill proof that proved nothing, found by strengthening a direction
+
+The pure recorder halves and the two floor refusals initially asserted the exit code alone.
+Exit 2 is shared by the caller floor, the population floor and the no-call-site refusal, so a
+direction written for one refusal **passed under a mutant that removed the very refusal it
+was written for**. `callers_of()` now returns a third value (stderr) and the three directions
+assert the refusal TEXT. A second self-defect in the same edit: renaming the refusal labels
+to the real bucket names (`tx-handle` / `conn-param`) silently broke every run, because the
+per-site shape tag still carried `tx` / `conn` and the refusal then fired on a healthy tree —
+the fix decoupled the bucket label (what the message names) from the shape tag (what the
+report groups by) in the loop tuple.
+
+Kill proofs, each mutated in place as `scripts/_t.py` and restored byte-identical afterwards:
+KP8 disabling the recorder append (real census, `0 recorded row(s) vs 52 counted`); KP9 a
+second append mutant writing into `conn_rows` instead (`89 recorded row(s) vs 52 counted`);
+KP10 neutralising `tx_recorder_violation` — the self-test red while the real census stays
+green, which is exactly why the pure halves are asserted; KP11 raising `tx_multi_fns` to
+`count > 0` (29 fns / 95 sites instead of 10 / 39); KP12 dropping the tx entry from the
+no-call-site loop; KP13 removing the shape priority (real census naming all ten fns).
+
+`--callers` stays outside CI for the round-53 decision: it walks the repo-wide production
+`.rs` population and grades a triage claim about baselined debt rather than a change a PR
+introduces.
