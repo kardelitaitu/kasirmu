@@ -503,18 +503,27 @@ pub async fn prepare_and_launch_update(
     require_pre_update_backup(backup_error.as_deref())?;
     let backup_path_opt = backup_result.ok().map(|_| backup_str.clone());
 
-    // Save previous version and backup path in settings
-    let _ = db_guard.execute(
-        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        rusqlite::params![SETTING_PREVIOUS_VERSION, current_version],
-    );
-    if let Some(ref bp) = backup_path_opt {
-        let _ = db_guard.execute(
+    // Save previous version and backup path in settings. Both writes are fail-closed,
+    // and deliberately so: `require_pre_update_backup` above refuses an update whose
+    // backup could not be taken, and the symmetric refusal here is for the metadata
+    // that names it. Discarding the error (the old `let _ =`) left a backup on disk
+    // with no settings row pointing at it, so the rollback path would find no previous
+    // version and no last backup path — silent, one round later.
+    db_guard
+        .execute(
             "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            rusqlite::params![SETTING_LAST_BACKUP_PATH, bp],
-        );
+            rusqlite::params![SETTING_PREVIOUS_VERSION, current_version],
+        )
+        .map_err(|e| AppError::Internal(format!("Save previous version: {e}")))?;
+    if let Some(ref bp) = backup_path_opt {
+        db_guard
+            .execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                rusqlite::params![SETTING_LAST_BACKUP_PATH, bp],
+            )
+            .map_err(|e| AppError::Internal(format!("Save last backup path: {e}")))?;
     }
 
     Ok(PrepareUpdateResult {
