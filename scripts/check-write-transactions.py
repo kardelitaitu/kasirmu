@@ -125,6 +125,35 @@ than that window graded opaque and 53 write sites, 8 of them doors, were invisib
 to the whole census. The window fix revealed 8 doors and the savepoint fix closed
 2 of them (downgrade.rs:83 and :105), so the door count moved 85 to 91.
 
+ROUND-52 ADDENDUM (the quoted savepoint NAME): SQL_TX accepted a savepoint name
+only as a plain identifier, but a savepoint NAME is a name in the SQLite grammar
+and may be a quoted identifier or a string literal, so SAVEPOINT "over_quota" is
+the same statement as SAVEPOINT over_quota. A fn opened that way would grade
+every statement inside it as an autocommit DOOR, so the ledger would pay a
+hand-audit for protection the code already had - the same undercount direction
+as TOOLING-WTXBEGIN-01, repaired for the next use rather than behind a measured
+door. Both quote spellings now match, each with an optional leading backslash,
+because mask_comments() preserves string contents RAW and a Rust escaped quote
+reaches the regex as backslash + quote rather than as one quote. The census
+taken first, to answer the question the round-52 plan row asked: NO third
+spelling exists in the code. Over modules/*.rs and crates/kasirmu-core/src/db,
+every transaction-opening spelling measures 163 candidate lines, of which 3
+carry a BEGIN and 1 a SAVEPOINT in CODE, and all four are the already-known
+sites (downgrade.rs:80, popularity.rs:982, stock_counts.rs:114); walking each
+of the 89 door fns forward from its header for an unmatched begin/savepoint
+spelling measures 5 hits, ALL of them COMMENTS that mask_comments() blanks
+(image_refs.rs:342 and :350, staff.rs:575, tables.rs:318). The three spellings
+the plan row named were dispositioned: a bare execute_batch(BEGIN) string was
+already covered by the round-51 optional mode word; a SAVEPOINT whose name is a
+bind (SAVEPOINT ?1) is not valid SQLite, because a savepoint name is a name,
+plain or quoted, never a bind; and with_immediate_transaction was already
+covered, because OWN_TX alternation carries no leading boundary, so the
+immediate_transaction tail matches inside it. The production numbers are
+therefore IDENTICAL before and after this widening - core-db own-tx 197, door
+89 (85 single + 4 multi), sites 1261, unresolved 387; modules door 0 - and the
+kill proof is the FIXTURE direction, not the census, because the census has
+nothing left to find.
+
 The 12 writes that moved between those two measurements are the accessor chain,
 and they are the reason this gate exists. The first reader skipped ANY call whose
 receiver ended in a close paren as a double-graded prepared statement, which made
@@ -253,8 +282,25 @@ DOOR_ORDER = ("own-tx", "tx-handle", "tx-param", "conn-param", "door")
 # them carries the opening word. The trailing boundary keeps BEGINNING from
 # matching, and comments are masked before this runs, so only the string
 # contents (the SQL itself) reach the regex.
+
+# The savepoint NAME is a name in the SQLite grammar, not only a bare identifier:
+# it may be a quoted identifier or a string literal, so SAVEPOINT "over_quota"
+# is the same statement as SAVEPOINT over_quota. A reader that accepts only the
+# plain spelling grades every statement inside a quoted-name savepoint as
+# autocommit - the undercount direction of TOOLING-WTXBEGIN-01, where the census
+# baselined real doors as debt because it could not see the protection they
+# already had. Both quote spellings therefore match, with an optional leading
+# backslash in each, because mask_comments() preserves string CONTENTS RAW and
+# a Rust escaped quote (chr(92) + chr(34)) reaches the regex as those two
+# characters rather than as one quote. Round 52 measured the whole graded
+# population for a third unmatched spelling and found none - see the census in
+# the round-52 journal entry - so this is a blind-direction repair for the next
+# use, pinned by fixture directions, not a repair behind a measured door.
 SQL_TX = re.compile(
-    r"\bSAVEPOINT\s+[A-Za-z_][A-Za-z0-9_]*"
+    r"\bSAVEPOINT\s+(?:[A-Za-z_][A-Za-z0-9_]*"
+    r"|\\?"
+    r'"(?:[^"\\]|\\.)*\\?"'
+    r"|\\?\'(?:[^'\\]|\\.)*\\?\')"
     r"|\bBEGIN(?:\s+(?:IMMEDIATE|DEFERRED|EXCLUSIVE))?\b"
 )
 
@@ -1011,6 +1057,38 @@ fn tx_param_fq_write(tx: &rusqlite::Transaction) -> rusqlite::Result<usize> {
         }
         out
     }
+
+    // The third SQL-text savepoint spelling, and the round-52 blind-direction
+    // repair: a savepoint NAME may be a quoted identifier or a string literal in
+    // the SQLite grammar, so SAVEPOINT "round_52_q" is the same statement as
+    // SAVEPOINT round_52_q. No measured door wears those clothes - the round-52
+    // census found no unmatched opening spelling anywhere in the graded
+    // population - so this pins the direction for the next use. Without it a
+    // quoted-name savepoint grades every statement inside it as an autocommit
+    // DOOR: the undercount direction of TOOLING-WTXBEGIN-01, where the ledger
+    // paid a hand-audit for protection the code already had. The RELEASE and the
+    // ROLLBACK TO carry the same quoted name and must NOT match - neither
+    // carries the opening word, and a mutant that matches them raises own-tx
+    // without covering anything.
+    fn sql_text_savepoint_quoted_write(&self) -> rusqlite::Result<usize> {
+        self.ns
+            .conn()
+            .execute_batch("SAVEPOINT \"round_52_q\"")?;
+        let out: rusqlite::Result<usize> = (|| -> rusqlite::Result<usize> {
+            self.ns.conn().execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+            self.ns.conn().execute("UPDATE t SET a = ?1", [1])
+        })();
+        if out.is_ok() {
+            self.ns
+                .conn()
+                .execute_batch("RELEASE \"round_52_q\"")?;
+        } else {
+            self.ns
+                .conn()
+                .execute_batch("ROLLBACK TO \"round_52_q\"")?;
+        }
+        out
+    }
 """
 
 
@@ -1167,7 +1245,7 @@ def self_test() -> int:
         want(
             "Transaction::new_unchecked counts as own-tx, not tx-handle",
             payload["population"]["modules"]["own-tx"],
-            8,
+            10,
         )
         want(
             "Transaction::new_unchecked leaves the tx-handle bucket where it was",
@@ -1211,7 +1289,7 @@ def self_test() -> int:
         want(
             "a prepare chain is not double-graded, so it adds no unresolved site",
             payload["population"]["modules"]["unresolved"],
-            7,
+            10,
         )
         # The round-52 defect second half. A transaction is not only spelled as a
         # method or a constructor: the marker refresh in downgrade.rs opens one as
@@ -1222,6 +1300,15 @@ def self_test() -> int:
         want(
             "a savepoint opened as SQL text through execute_batch is a transaction",
             "fn sql_text_savepoint_write" in names,
+            False,
+        )
+        # The round-52 third spelling: a savepoint NAME may be a quoted identifier
+        # or a string literal. The fixture below opens one that way, so a reader that
+        # accepts only the plain spelling reports the fn as a door. No measured site
+        # uses it today, which is exactly why it belongs in the fixture.
+        want(
+            "a savepoint with a QUOTED name opened as SQL text is a transaction",
+            "fn sql_text_savepoint_quoted_write" in names,
             False,
         )
         # The round-51 half of the same defect: BEGIN [IMMEDIATE] is a transaction
