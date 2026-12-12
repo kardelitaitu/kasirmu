@@ -50,12 +50,13 @@ WHAT THIS CENSUS DELIBERATELY CANNOT SEE
 
 A write whose SQL is not a literal at the call site (a const this file does not
 define, a format!() template, a parameter) is counted UNRESOLVED and never
-graded. The measurement behind that split, over HEAD on 2026-12-12: 1,303 SQL
-call sites across 152 production files, of which 398 are unresolved and 376 are
-writes graded - 200 own-tx, 48 tx-handle, 3 tx-param, 30 conn-param and 89
+graded. The measurement behind that split, over the working tree on 2026-12-12:
+1,068 SQL call sites across 152 production files, of which 162 are unresolved and
+377 are writes graded - 203 own-tx, 52 tx-handle, 3 tx-param, 30 conn-param and 89
 DOORS. (Round 52 first measured 1,303 / 524 / 322 / 171 / 41 / 2 / 23 / 85; the two
 reader fixes in that round then moved those same totals to 1,303 / 398 / 376 /
-200 / 48 / 3 / 30 / 89.) (The first count published 6 conn-param and 104 doors; the param regexes
+200 / 48 / 3 / 30 / 89; the ROUND-56 repair below cut the same totals to the
+1,068 / 162 / 377 pair.) (The first count published 6 conn-param and 104 doors; the param regexes
 missed the fully-qualified spelling, and the 17 phantom doors it counted are
 part of today's 23 - see the bucket list above.) Inside those totals: the 15
 tx-handle sites the widened OWN_TX re-read as own-tx, and the 3
@@ -63,6 +64,25 @@ mark_push_attempt sites IMG-WORKER-RACE-01 repaired. Measured over the staged
 post-repair tree on 2026-12-12. So the honest number is the pair, not the one
 number that flatters, and the doors are real by the rule rather than by an
 atomicity argument.
+
+ROUND-56 ADDENDUM (a bind array is not an SQL argument): the 284 ident-shaped
+unresolved sites inside the 398 collapse to 14 distinct names, and 235 of them
+are a rusqlite BIND array (params, rusqlite::params!, param_refs, params_refs,
+binds, bound, ids_only) sitting as the FIRST argument of a call on an
+ALREADY-PREPARED Statement handle - stmt.execute(params![id]). The SQL was
+graded at the prepare; first_arg_sql read the bind array as an unresolvable SQL
+ident, so the site joined no bucket and a real write through a prepared handle
+was invisible to the door census. BIND_ARGS (named after the measured
+spellings) now skips such a first argument, guarded by consts.get(sql) is None so
+a binding that DOES resolve keeps its grade, and a per-fn let_map resolves
+`let insert_sql = "INSERT ..."` the way const_map already resolved const|static
+literals. The stock-movement insert in db/products_stock_adjust/ledger.rs is the
+one write that moved out of unresolved into own-tx. Measured 2026-12-12: sites
+-235, unresolved -236, writes +1, doors UNCHANGED at 89 with no baseline row
+withdrawn and no new door - which is the evidence the bucket was protection all
+along. The blind spot that REMAINS: 162 unresolved sites, of which about 90 are
+ident-shaped and 9 of the 14 names are format!/Lazy-built, so they cannot be
+resolved without evaluating the template.
 
 ROUND-51 ADDENDUM (the third SQL-text spelling): SQL_TX matched only a
 SAVEPOINT word followed by a name, so a transaction opened as SQL TEXT
@@ -287,12 +307,44 @@ CHAR_LITERAL = re.compile(r"'(?:\\.|[^\\'])'")
 FN_HEAD = re.compile(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*")
 STRING_RE = re.compile(r'"((?:[^"\\]|\\.|\n)*)"')
 CONST_RE = re.compile(r"\b(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*\"")
+# The round-56 half: a LET binding of a string literal, scoped to the fn it is
+# written in. It is deliberately a separate regex and NOT a third alternative in
+# CONST_RE above, because const_map is called once per FILE: putting `let` there
+# would let a `let params = "INSERT ..."` in one fn resolve the literal
+# `params![..]` bind array of a call in a DIFFERENT fn, which is exactly the
+# cross-fn shadow the census must never do. The fn-scoped map is merged per fn in
+# census_family, so a binding can only ever serve the fn that wrote it.
+LET_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*\"")
 WRITE_WORDS = re.compile(r"\b(insert|update|delete|replace|create|drop|alter|truncate)\b", re.I)
 READ_WORDS = re.compile(r"\b(select|pragma|explain|analyze)\b", re.I)
 QUALIFIER = r"(?:[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*::)?"
 TX_PARAM = re.compile(r"&\s*(?:mut\s+)?" + QUALIFIER + r"Transaction\b")
 CONN_PARAM = re.compile(r"&\s*(?:mut\s+)?" + QUALIFIER + r"Connection\b")
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# The round-56 half of the blind spot. A Statement invocation whose FIRST
+# argument is a rusqlite BIND array - stmt.execute(params![id]),
+# stmt.query_map(params![a, b], |r| ...), stmt.query_row(rusqlite::params![id]) -
+# is read by first_arg_sql as an unresolvable SQL identifier, which is wrong in
+# both directions at once: the call is not a new SQL site (the SQL was graded
+# at the prepare, the same place the PREPARE_TAIL chase above refuses to grade
+# a second time), and counting it unresolved inflates the population this census
+# reports it cannot see. Measured over the working tree on 2026-12-12, these
+# spellings are 235 of the 284 ident-shaped unresolved sites: params 196,
+# rusqlite 21, param_refs 10, bound 4, binds 2, params_refs 1, ids_only 1. The
+# set is MEASURED, not exhaustive - a spelling the tree does not write yet joins
+# it when the census own unresolved report names one, never in advance.
+BIND_ARGS = frozenset(
+    {
+        "binds",
+        "bound",
+        "ids_only",
+        "param_refs",
+        "params",
+        "params_refs",
+        "rusqlite",
+    }
+)
 DOOR_ORDER = ("own-tx", "tx-handle", "tx-param", "conn-param", "door")
 # A transaction opened as SQL TEXT rather than as a method. This repo writes two
 # spellings, both as a string argument to execute_batch, so the method-shaped
@@ -429,9 +481,28 @@ def fn_spans(code: str) -> list[tuple[int, int, str]]:
 
 
 def const_map(code: str) -> dict[str, str]:
-    """const/static NAME: &str = "SQL" in this file, by name."""
+    """const/static NAME: &str = "SQL" in this file, by name. File-scoped."""
     out: dict[str, str] = {}
     for m in CONST_RE.finditer(code):
+        s = STRING_RE.match(code, m.end() - 1)
+        if s:
+            out[m.group(1)] = s.group(1)
+    return out
+
+
+def let_map(code: str) -> dict[str, str]:
+    """let NAME [: type] = "SQL" in this fn, by name. FN-SCOPED - see LET_RE.
+
+    The shape is ledger.rs:221, which writes
+    `let insert_sql = "INSERT INTO stock_movements ..."` and hands it to
+    prepare_cached. CONST_RE read const/static only, so the write that prepare
+    opened was UNRESOLVED: the census refused to grade a write whose SQL literal
+    sat four lines above the call. Called per fn by census_family, never per
+    file, so a binding can only serve the fn that wrote it - the reason this is
+    a separate reader and not a third alternative inside CONST_RE.
+    """
+    out: dict[str, str] = {}
+    for m in LET_RE.finditer(code):
         s = STRING_RE.match(code, m.end() - 1)
         if s:
             out[m.group(1)] = s.group(1)
@@ -651,10 +722,16 @@ def census_family(
     row is a recorder, never a judgement, and the aggregate cross-check applies
     to it unchanged.
     """
-    consts = const_map(code)
+    file_consts = const_map(code)
     sites = writes = unresolved = 0
     for start, end, _head in fn_spans(code):
         body = code[start:end]
+        # A let binding is fn-scoped and const_map is file-scoped, so the two
+        # are merged per fn rather than once per file: two fns each holding a
+        # `let sql = "..."` would otherwise shadow each other, and the last one
+        # read would win for both. The fn-local binding wins over a file const of
+        # the same name, because that is what the call resolves against.
+        consts = {**file_consts, **let_map(body)}
         fn_doors: list[dict[str, str]] = []
         fn_writes = 0
         sig = code[start : start + 500].split("{")[0]
@@ -687,8 +764,26 @@ def census_family(
                 chased = recv.rstrip().rstrip("?").rstrip()
                 if chased.endswith(")") and PREPARE_TAIL.search(chased):
                     continue
-                sites += 1
                 kind, sql = first_arg_sql(code, start + at + len(call))
+                if (
+                    kind == "ident"
+                    and sql in BIND_ARGS
+                    and consts.get(sql) is None
+                ):
+                    # An unresolvable first argument that names a rusqlite BIND
+                    # array is not an SQL argument at all, so the call is not a
+                    # new SQL site: the SQL was graded at the prepare, exactly as
+                    # the PREPARE_TAIL chase above refuses to grade
+                    # conn.prepare(SQL)?.execute(params) twice. The skip therefore
+                    # sits before the site count, next to PREPARE_TAIL rather than
+                    # inside the unresolved branch, so the population is not
+                    # inflated by 235 rows that carry no SQL to grade. The consts
+                    # lookup keeps the precedence honest: a `let params = "INSERT
+                    # .."` in scope resolves the ident and the site keeps its
+                    # grade, which is the over-reach the const_named_params fixture
+                    # pins.
+                    continue
+                sites += 1
                 if kind == "ident":
                     got = consts.get(sql)
                     if got is None:
@@ -1631,6 +1726,60 @@ fn tx_param_fq_write(tx: &rusqlite::Transaction) -> rusqlite::Result<usize> {
     ) -> rusqlite::Result<usize> {
         tx.execute("INSERT INTO t (a) VALUES (?1)", [1])
     }
+
+    // The round-56 shape, and the one the ledger.rs write wears: the SQL literal
+    // sits in a `let` binding above the call, the statement is prepared FROM that
+    // binding, and the write runs through the STATEMENT HANDLE with a bind array
+    // as the first argument. Two corrections in one fn, and both halves must be
+    // true: the prepare resolves its SQL from the let binding, so the write is
+    // graded at all; and the execute is not a second SQL site, so the same write
+    // is neither counted twice nor filed unresolved.
+    fn let_sql_bind_write(tx: &rusqlite::Transaction<'_, rusqlite::Connection>) -> rusqlite::Result<usize> {
+        let insert_sql = "INSERT INTO t (a) VALUES (?1)";
+        let mut insert_stmt = tx.prepare_cached(insert_sql)?;
+        let rows = insert_stmt.execute(params![1])?;
+        Ok(rows)
+    }
+
+    // The same handle shape with the SQL literal inline, which is what
+    // movements.rs already does: the execute adds no site, no unresolved row and
+    // no door. If it did, one reused statement would be graded once per loop it
+    // appears in.
+    fn stmt_handle_bind_write(tx: &rusqlite::Transaction<'_, rusqlite::Connection>) -> rusqlite::Result<usize> {
+        let mut insert_stmt = tx.prepare_cached("INSERT INTO t (a) VALUES (?1)")?;
+        let rows = insert_stmt.execute(params![1])?;
+        Ok(rows)
+    }
+
+// The over-reach direction. The bind array is only the SECOND argument here, so
+// the bind rule must not fire: this is the ordinary
+// conn.execute("INSERT ...", params![..]) spelling, and a mutant that skips any
+// call mentioning params loses this door. The receiver is a local handle, not a
+// &Connection parameter, so there is nothing to protect the write.
+fn bind_arg_with_literal_sql() -> rusqlite::Result<usize> {
+    let conn = rusqlite::Connection::open_in_memory()?;
+    conn.execute("INSERT INTO t (a) VALUES (?1)", params![1])
+}
+
+// The precedence direction. An unresolvable bind spelling is skipped only when
+// nothing in scope resolves it; here a `let params = "INSERT ..."` resolves, so
+// the call is graded by its real SQL and stays a door. This is what stops the
+// bind list from swallowing a write whose SQL is spelled with a name the list
+// happens to share.
+fn const_named_params() -> rusqlite::Result<usize> {
+    let params = "INSERT INTO t (a) VALUES (?1)";
+    let conn = rusqlite::Connection::open_in_memory()?;
+    conn.execute(params, [1])
+}
+
+// The read half: a query_map through a statement handle is not a SQL site either,
+// so it cannot be an unresolved row. The fixture already had `chained` with an
+// empty array for this shape; the bind spelling is the one the tree writes.
+fn read_through_handle(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
+    let mut sel = conn.prepare("SELECT id FROM t WHERE a = ?1")?;
+    sel.query_map(params![1], |row| row.get(0))
+        .collect::<rusqlite::Result<Vec<_>>>()
+}
 """
 
 
@@ -1789,23 +1938,27 @@ def self_test() -> int:
             payload["population"]["modules"]["own-tx"],
             10,
         )
-        # 5 since round 55, was 2: the two received-handle fixtures above add three
-        # writes to this bucket (two in tx_handle_write, one in
-        # tx_handle_write_single) and none to any other, which is exactly what
-        # makes the number a pin - a mutant that grades a received handle as a
-        # DOOR moves all three out of this bucket and the direction fails.
+        # 7 since round 56, was 5 before it and 2 before round 55: each widening
+        # added received-handle fixtures and none to any other bucket. Round 56
+        # added two (let_sql_bind_write and stmt_handle_bind_write each
+        # prepare_cached through a received handle, which is a tx-handle WRITE),
+        # round 55 added three (two in tx_handle_write, one in
+        # tx_handle_write_single). The number is a pin because it is a SUM: a
+        # mutant that grades a received handle as a DOOR moves them out of this
+        # bucket, and one that stops grading a prepared write moves them out of
+        # writes entirely - both fail this direction.
         want(
             "Transaction::new_unchecked leaves the tx-handle bucket where it was",
             payload["population"]["modules"]["tx-handle"],
-            5,
+            7,
         )
-        # Two fns each yield TWO doors, so the count is eight while the
-        # distinct names are seven. Both halves, because the shape is per door
-        # and the door is per statement.
+        # Four fns each yield more than ONE door, so the count is ten while the
+        # distinct names are nine (two of the four yield two each). Both halves,
+        # because the shape is per door and the door is per statement.
         want(
-            "seven doors in the fixture, six distinct functions",
+            "ten doors in the fixture, nine distinct functions",
             (len(names), len(set(names))),
-            (8, 7),
+            (10, 9),
         )
         want(
             "the distinct door names",
@@ -1813,6 +1966,8 @@ def self_test() -> int:
             [
                 "fn accessor_prepare_chain",
                 "fn accessor_write",
+                "fn bind_arg_with_literal_sql",
+                "fn const_named_params",
                 "fn const_write",
                 "fn door_before_tx_write",
                 "fn multi_write_no_tx",
@@ -1837,6 +1992,22 @@ def self_test() -> int:
             "a prepare chain is not double-graded, so it adds no unresolved site",
             payload["population"]["modules"]["unresolved"],
             10,
+        )
+        # The round-56 half of the same refusal, and the reason this round was
+        # one at all: a call whose FIRST argument is a rusqlite BIND array is not
+        # an SQL argument, so it is not a site. The fixture carries three such
+        # calls - the ledger let-sql shape (let_sql_bind_write), the
+        # stmt-handle shape and the read-through-handle query_map
+        # (read_through_handle) - and the pair below is what a mutant that counts
+        # them again breaks in BOTH columns: sites 44 -> 47, unresolved 10 -> 13.
+        # The sites half is the load-bearing one, because the skip sits BEFORE
+        # sites += 1 next to PREPARE_TAIL: a census that skipped only inside the
+        # unresolved branch would still inflate the population it names.
+        want(
+            "a bind-array call is not a SQL site, so it joins no bucket",
+            (payload["population"]["modules"]["sites"],
+             payload["population"]["modules"]["unresolved"]),
+            (44, 10),
         )
         # The round-52 defect second half. A transaction is not only spelled as a
         # method or a constructor: the marker refresh in downgrade.rs opens one as
@@ -1882,7 +2053,7 @@ def self_test() -> int:
         want(
             "the population splits single from multi",
             (payload["population"]["modules"]["single"], payload["population"]["modules"]["multi"]),
-            (6, 2),
+            (8, 2),
         )
         # The shape, per door, which is what a triage filters on: the fn whose
         # only uncovered write sits BEFORE a transaction is single, and the fn
@@ -1928,7 +2099,9 @@ def self_test() -> int:
                            "modules/repository.rs:72:.execute",
                            "modules/repository.rs:137:.execute",
                            "modules/repository.rs:138:.execute",
-                           "modules/repository.rs:146:.execute")})
+                           "modules/repository.rs:146:.execute",
+                           "modules/repository.rs:288:.execute",
+                           "modules/repository.rs:299:.execute")})
         want("a baseline-accepted door exits 0", rc, 0)
         rc = run(WRITE_TX_SOURCE, tmp, "stale",
                  baseline_doors={"modules/repository.rs:27:.execute": {"note": "fixture door"},
