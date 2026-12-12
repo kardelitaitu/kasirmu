@@ -1420,9 +1420,11 @@ step "comment script names" "node scripts/check-comment-script-names.mjs" node s
 # rusqlite Transaction derefs to Connection and a &Connection param can therefore be a
 # caller transaction in disguise), door. Reads HEAD, not the working tree, because a lane
 # mid-edit through crates/kasirmu-core/src/db would read as a door that does not exist.
-# The 104 open doors are baselined in scripts/write-transactions-baseline.json and a door
-# outside the baseline, or a stale baseline entry, exits 1. Status is ADVISORY, the same
-# C25 reason comment-script-names is; cost is one git batch read, no toolchain, no lint.
+# The 91 open doors are baselined in scripts/write-transactions-baseline.json and a door
+# outside the baseline, or a stale baseline entry, exits 1. Cost is one git batch read, no
+# toolchain, no lint. The 4 multi doors are caller-held by design and are the only
+# atomicity risk; run the checker with --callers to grade that claim instead of trusting
+# the baseline sentence.
 # Gate: scripts/gates.json -> "write-transactions".
 step "write transactions" "$PYTHON scripts/check-write-transactions.py" "$PYTHON" scripts/check-write-transactions.py
 step "write transactions self-test" "$PYTHON scripts/check-write-transactions.py --self-test" "$PYTHON" scripts/check-write-transactions.py --self-test

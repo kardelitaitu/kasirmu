@@ -2015,6 +2015,10 @@ jobs:
       #
       # Cost measured 2026-12-12: 0.42s for the gate, 0.13s for the self-test.
       #
+      # The caller census (--callers) is NOT a CI step: it traces the whole repo-wide
+      # production .rs population instead of two families, and the mode grades a triage
+      # claim about the 4 multi doors rather than a change a PR introduces.
+      #
       # Gate: scripts/gates.json -> "write-transactions".
       - name: Write transactions
         run: python3 scripts/check-write-transactions.py
