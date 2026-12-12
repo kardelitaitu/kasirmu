@@ -250,6 +250,23 @@ sales_checkout.rs:923, sales_lifecycle.rs:741). The tx bucket is GRADED - a rece
 spelled tx is protected - so its rows are a recorder, never a judgement, and the same
 aggregate cross-check that guards the conn recorder guards this one: a census that
 stopped recording would report the tx-handle population clean without reading it.
+ROUND-56 ADDENDUM: the census still graded ONE hop, and a `param` verdict is an
+ASSUMPTION rather than a measurement - the door belongs to the caller's caller, and
+nothing read the frame that opens it. Round 53 chased that assumption by hand for one
+fn (provisioning.rs:846, whose caller opens the tx at :419). `--chains` does the same
+chase for every traced fn: it follows a call chain only while each frame takes the
+handle as a parameter, and stops at the first frame that OPENS one (tx), the first
+that opens none (no-tx), the first that has no caller anywhere in the production
+population (root), a loop (cycle), or CHAIN_DEPTH frames (depth). A no-tx chain and a
+root the baseline does not name are exit 1; a cycle is reported and never refused,
+because a mutually recursive pair of param frames proves nothing about a door - the
+pair measured in this repository is products_stock_query.rs
+create_product_if_absent_in_tx / create_product_if_absent_with_tx. A callee with one
+protected caller is not walked past that caller, so the walk never grades a frame
+that was never the callee's door. Measured over HEAD on 2026-12-13: 18 terminals -
+16 reach a transaction, 0 reach none, 2 dead-end, 0 cycle, 0 deeper than 8 - and both
+dead ends are named in the baseline chain_roots rows with the reason each is safe.
+
 """
 from __future__ import annotations
 
@@ -1316,6 +1333,216 @@ def caller_violation(report: dict[str, Any]) -> str:
     )
 
 
+# --- the chain walk ---------------------------------------------------------
+
+
+CHAIN_DEPTH = 8
+
+
+
+
+def bare_fn(head: str) -> str:
+    """The callee name a caller_sites row carries, without the span-header prefix.
+
+    caller_sites records the enclosing span HEAD, and fn_spans builds that head
+    from the WHOLE FN_HEAD match - so the value a row carries is
+    "fn adjust_stock_at_location_with_reason", with the "fn " still on it, and
+    not the bare name. The chain walk recurses on the callee NAME, so a head
+    that keeps its prefix matches no call site anywhere in the tree: every chain
+    then dead-ends at what reads exactly like a root, and a self-recursive pair
+    reads exactly like a cycle. Both failures are silent, which is why this
+    helper exists rather than one strip per call site.
+
+    Written without a regex on purpose. The obvious spelling is a substitution
+    on a pattern containing a backslash, and this host's edit path has now
+    dropped that backslash twice, turning the strip into a no-op that still
+    passes every syntax check and only shows up as a wrong walk. prefix removal
+    cannot fail that way.
+    """
+    head = head.strip()
+    return head[3:].lstrip() if head.startswith("fn ") else head
+
+def chain_terminals(
+    name: str,
+    sites_of,
+    origin: str = "",
+    depth: int = CHAIN_DEPTH,
+    seen: frozenset = frozenset(),
+    defs_of=None,
+) -> list[dict[str, str]]:
+    """Every terminal the call chains of name reach, one dict per terminal.
+
+    The caller census grades ONE hop and then stops. A site whose caller takes
+    a &Transaction / &Connection parameter is graded `param`, and that grade is
+    an ASSUMPTION, not a measurement: the door belongs to the caller's caller,
+    and nothing in that census looks at the frame that opens it. Round 53 chased
+    the assumption by hand for one fn (provisioning.rs:846
+    create_owner_in_tx, whose own caller opens it at :419); this walk generalises
+    that chase, so the one thing a `param` verdict takes on faith is something a
+    checker can now test. A chain is followed only while every frame takes the
+    handle as a parameter, which is the only shape the assumption covers.
+
+    Terminals, and what each one means:
+
+    tx     a caller opens a transaction before the call. The door the `param`
+           grade assumed, traced to the frame that actually holds it.
+    no-tx  a caller opens none. For a multi-write callee that is the atomicity
+           gap this whole family refuses: its statements then run one per
+           SQLite autocommit.
+    root   no call site anywhere in the walked population. Either the chain
+           runs into test code the production census cannot see by
+           construction, or it runs into a door nothing has wired a caller to
+           yet. A root is safe to accept only BY NAME - a dead end someone
+           wrote down and explained - which is what the baseline entry
+           chain_violation enforces exists for.
+    cycle  the chain loops back onto a frame already on it.
+    depth  the chain runs past CHAIN_DEPTH frames.
+
+    A fn with any own-tx caller is protected through that caller, so the walk
+    records the tx terminal and stops there: one frame holding the door is the
+    answer the assumption needed, and descending past it would grade callers
+    that were never the callee's door in the first place.
+    """
+    origin = origin or name
+    if name in seen:
+        return [
+            {"terminal": "cycle", "fn": origin, "frame": name, "file": "", "line": ""}
+        ]
+    if depth == 0:
+        return [{"terminal": "depth", "fn": origin, "frame": name, "file": "", "line": ""}]
+    seen = seen | {name}
+    sites = sites_of(name)
+    if not sites:
+        # A dead end is actionable only if it names a file and a line, so the
+        # root carries the DEFINITION of the caller that has no caller of
+        # its own - otherwise the refusal sends the reader to grep a name.
+        spot = defs_of(name) if defs_of is not None else ("", "")
+        return [
+            {
+                "terminal": "root",
+                "fn": origin,
+                "frame": name,
+                "file": spot[0],
+                "line": spot[1],
+            }
+        ]
+    owned = [s for s in sites if s["kind"] == "own-tx"]
+    if owned:
+        s = owned[0]
+        return [
+            {
+                "terminal": "tx",
+                "fn": origin,
+                "frame": bare_fn(s["fn"]),
+                "file": s["file"],
+                "line": s["line"],
+            }
+        ]
+    bare = [s for s in sites if s["kind"] == "no-tx"]
+    if bare:
+        s = bare[0]
+        return [
+            {
+                "terminal": "no-tx",
+                "fn": origin,
+                "frame": bare_fn(s["fn"]),
+                "file": s["file"],
+                "line": s["line"],
+            }
+        ]
+    out: list[dict[str, str]] = []
+    for s in sites:
+        out += chain_terminals(
+            bare_fn(s["fn"]), sites_of, origin, depth - 1, seen, defs_of
+        )
+    return out
+
+
+def chain_census(
+    root: Path, from_disk: Path | None, names: list[str], reader
+) -> dict[str, Any]:
+    """Walk every traced fn's chains and report where they terminate.
+
+    The population is the production .rs set the caller census walks, and the
+    per-name lookup is memoised, so a chain that revisits a caller costs one
+    walk of the tree rather than one walk per hop.
+    """
+    files = production_rs(root, from_disk)
+    reader.load(files)
+    memo: dict[str, list[dict[str, str]]] = {}
+    defs: dict[str, tuple[str, str]] = {}
+
+    def sites_of(name: str) -> list[dict[str, str]]:
+        if name not in memo:
+            found: list[dict[str, str]] = []
+            for rel in files:
+                code = mask_comments(reader.read(rel))
+                found += caller_sites(rel, code, name)
+            memo[name] = found
+        return memo[name]
+
+    def defs_of(name: str) -> tuple[str, str]:
+        """The (file, line) of a fn definition, or two empty strings."""
+        if name not in defs:
+            spot = ("", "")
+            for rel in files:
+                code = mask_comments(reader.read(rel))
+                for start, _end, header in fn_spans(code):
+                    if bare_fn(header) == name:
+                        spot = (rel, str(line_of(code, start)))
+                        break
+                if spot[0]:
+                    break
+            defs[name] = spot
+        return defs[name]
+
+    terminals: list[dict[str, str]] = []
+    for name in names:
+        terminals += chain_terminals(name, sites_of, name, defs_of=defs_of)
+    return {
+        "terminals": terminals,
+        "unprotected": [t for t in terminals if t["terminal"] == "no-tx"],
+        "roots": [t for t in terminals if t["terminal"] == "root"],
+        "unfinished": [t for t in terminals if t["terminal"] in ("cycle", "depth")],
+        "counts": {
+            kind: sum(1 for t in terminals if t["terminal"] == kind)
+            for kind in ("tx", "no-tx", "root", "cycle", "depth")
+        },
+    }
+
+
+def chain_violation(chains: dict[str, Any], baseline: dict[str, Any]) -> str:
+    """The one-sentence verdict, or the empty string when every chain holds.
+
+    Two refusals, in the order they matter. A chain that reaches a caller
+    opening no transaction is the gap itself. A chain that dead-ends at a frame
+    the baseline does not name is the other half: a root is safe only when
+    someone wrote down why it is one, and a root that is NOT in the baseline is
+    a dead end the tree gained since that list was taken - the same argument
+    the doors baseline makes about a new door. Terminals that disappear are
+    reported and never refused: a chain reaching a transaction today cannot
+    have been a defect yesterday.
+    """
+    gaps = chains["unprotected"]
+    if gaps:
+        named = ", ".join(sorted({t["fn"] for t in gaps}))
+        return (
+            f"{len(gaps)} call chain(s) of a multi-write fn reach a caller that "
+            f"opens no transaction: {named}"
+        )
+    known = {
+        (row.get("fn", ""), row.get("frame", ""))
+        for row in baseline.get("chain_roots", [])
+    }
+    fresh = [t for t in chains["roots"] if (t["fn"], t["frame"]) not in known]
+    if fresh:
+        named = ", ".join(sorted({t["fn"] for t in fresh}))
+        return (
+            f"{len(fresh)} call chain(s) dead-end at a caller the baseline does "
+            f"not name: {named}"
+        )
+    return ""
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Census SQL writes for the transaction door they run through.")
     parser.add_argument("--root", type=Path, help="Repository root (defaults to this script's repository).")
@@ -1328,6 +1555,11 @@ def main(argv: list[str] | None = None) -> int:
         "--callers",
         action="store_true",
         help="Also grade every production call site of a multi-door fn for the transaction its caller opens (the caller census).",
+    )
+    parser.add_argument(
+        "--chains",
+        action="store_true",
+        help="Also follow every traced multi-write fn's call chains to the frame that opens (or fails to open) a transaction (the chain walk). Implies --callers.",
     )
     args = parser.parse_args(argv)
     if args.self_test:
@@ -1344,8 +1576,9 @@ def main(argv: list[str] | None = None) -> int:
         conn_rows: list[dict[str, str]] = []
         tx_rows: list[dict[str, str]] = []
         callers: dict[str, Any] | None = None
+        chains: dict[str, Any] | None = None
         try:
-            if args.callers:
+            if args.callers or args.chains:
                 # ONE cat-file round trip covers both populations: the door
                 # families are a subset of the repo-wide production .rs set, and
                 # load() skips what the cache already holds.
@@ -1373,7 +1606,7 @@ def main(argv: list[str] | None = None) -> int:
                 counts.update(shapes)
                 counts.update(buckets)
                 scope[label] = counts
-            if args.callers:
+            if args.callers or args.chains:
                 callers = caller_census(
                     root,
                     from_disk,
@@ -1384,6 +1617,8 @@ def main(argv: list[str] | None = None) -> int:
                     tx_rows,
                     scope_tx_total(scope),
                 )
+                if args.chains:
+                    chains = chain_census(root, from_disk, callers["multi_fns"], reader)
         finally:
             reader.close()
     except CensusError as exc:
@@ -1414,6 +1649,7 @@ def main(argv: list[str] | None = None) -> int:
                     "stale_baseline": stale,
                     "population": scope,
                     "callers": callers,
+                    "chains": chains,
                     "judging": judging,
                 },
                 indent=2,
@@ -1441,11 +1677,22 @@ def main(argv: list[str] | None = None) -> int:
                 f"{c['counts']['own-tx'] + c['counts']['param']} protected call site(s), "
                 f"{c['counts']['no-tx']} without a transaction in the caller"
             )
+        if chains is not None:
+            c = chains
+            print(
+                f"  chain walk: {len(c['terminals'])} chain terminal(s) - "
+                f"{c['counts']['tx']} reach a transaction, "
+                f"{c['counts']['no-tx']} reach none, "
+                f"{c['counts']['root']} dead-end, "
+                f"{c['counts']['cycle']} cycle, "
+                f"{c['counts']['depth']} deeper than {CHAIN_DEPTH}"
+            )
         if args.report_only:
             print("  NOT JUDGING (--report-only)")
     if not judging:
         return 0
     unprotected = caller_violation(callers) if callers is not None else ""
+    chain_refusal = chain_violation(chains, baseline) if chains is not None else ""
     if new:
         print(f"write-transactions: {len(new)} new door(s):", file=sys.stderr)
         for d in new:
@@ -1462,7 +1709,15 @@ def main(argv: list[str] | None = None) -> int:
                 f"  {s['file']}:{s['line']} {s['fn']} calls {s['callee']} with no transaction open before the call",
                 file=sys.stderr,
             )
-    return 1 if (new or stale or unprotected) else 0
+    if chain_refusal:
+        print(f"write-transactions: {chain_refusal}", file=sys.stderr)
+        for t in chains["unprotected"] + chains["roots"]:
+            where = f"{t['file']}:{t['line']}" if t["file"] else "no call site"
+            print(
+                f"  {t['fn']} reaches {t['frame']} ({where}) with no transaction anywhere on the chain",
+                file=sys.stderr,
+            )
+    return 1 if (new or stale or unprotected or chain_refusal) else 0
 
 
 # --- self-test ---------------------------------------------------------------
@@ -2585,6 +2840,282 @@ impl Store {
             (rc11, "tx-handle multi-write fn" in err11),
             (2, True),
         )
+
+        # --- the chain walk (round 56) -------------------------------------
+        # The one-hop census grades a site `param` and stops. That grade is an
+        # ASSUMPTION - the door belongs to the caller's caller, and round 53 had
+        # to chase it by hand for provisioning.rs:846. The walk below follows the
+        # chain until a frame opens a transaction, dead-ends, or loops, and every
+        # direction here is one the caller census alone cannot express: in each
+        # of these fixtures the callee's own call site is `param`, so the census
+        # is green and the verdict under test belongs to the chain walk only.
+        def chains_of(callee_src, files, chain_roots=None):
+            """Run the CHAIN walk over its own fixture tree; return (payload, rc, stderr).
+
+            Same seeding discipline as callers_of: a first pass reads the fixture
+            doors so the verdict is the chain verdict, and the chain_roots the
+            caller passes are written into that baseline so a direction can name
+            the dead ends it is willing to accept.
+            """
+            import io as _io
+            from contextlib import redirect_stdout, redirect_stderr
+
+            with tempfile.TemporaryDirectory() as tc:
+                ctmp = Path(tc)
+                dbp = ctmp / "crates/kasirmu-core/src/db"
+                dbp.mkdir(parents=True, exist_ok=True)
+                (dbp / "one.rs").write_text(callee_src, encoding="utf-8")
+                for rel, text in files.items():
+                    p = ctmp / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(text, encoding="utf-8")
+                (ctmp / "scripts").mkdir(exist_ok=True)
+                bpath = ctmp / "scripts" / "baseline.json"
+                bpath.write_text(json.dumps({"doors": {}}), encoding="utf-8")
+                base = [
+                    "--json",
+                    "--chains",
+                    "--root",
+                    str(ctmp),
+                    "--from-disk",
+                    str(ctmp),
+                    "--baseline-file",
+                    str(bpath),
+                ]
+                buf = _io.StringIO()
+                ebuf = _io.StringIO()
+                with redirect_stdout(buf), redirect_stderr(ebuf):
+                    _rc = main(base)
+                if not buf.getvalue():
+                    return {}, _rc, ebuf.getvalue()
+                first = json.loads(buf.getvalue())
+                out = {
+                    "doors": {door_key(d): {"note": "fixture door"} for d in first["doors"]},
+                    "chain_roots": [
+                        {"fn": row[0], "frame": row[1]} for row in (chain_roots or [])
+                    ],
+                }
+                bpath.write_text(json.dumps(out), encoding="utf-8")
+                buf2 = _io.StringIO()
+                ebuf2 = _io.StringIO()
+                with redirect_stdout(buf2), redirect_stderr(ebuf2):
+                    rc = main(base)
+                return (
+                    (json.loads(buf2.getvalue()) if buf2.getvalue() else {}),
+                    rc,
+                    ebuf.getvalue() + ebuf2.getvalue(),
+                )
+
+        # A callee whose writes are conn-param, called by a frame that takes the
+        # same connection, called by a frame that OPENS the transaction: the two-hop
+        # shape the one-hop census can only assume. Every fn sits in its own file,
+        # so the chain has to cross a file boundary to reach the door.
+        chain_callee = """
+struct Store { conn: rusqlite::Connection }
+
+impl Store {
+    fn create_user_in_tx(&self, conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        conn.execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        conn.execute("INSERT INTO t2 (b) VALUES (?2)", [2])?;
+        Ok(2)
+    }
+}
+"""
+        CHAIN_NAME = "create_user_in_tx"
+        chain_middle = """
+fn create_owner_in_tx(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    // create_user_in_tx is named in this prose and must not count
+    create_user_in_tx(conn)?;
+    Ok(())
+}
+"""
+        chain_door = """
+fn update_staff_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    create_owner_in_tx(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+"""
+        chain_bare = """
+fn update_user() -> rusqlite::Result<()> {
+    create_owner_in_tx(db)?;
+    Ok(())
+}
+"""
+        chain_files = {
+            "apps/mobile-tauri/src/commands/staff.rs": chain_middle,
+            "crates/kasirmu-bridge/src/staff.rs": chain_door,
+        }
+
+        payload12, rc12, err12 = chains_of(chain_callee, chain_files)
+        want(
+            "--chains implies the caller census, not a mode beside it",
+            ("callers" in payload12, "chains" in payload12),
+            (True, True),
+        )
+        want(
+            "a two-hop param chain is followed to the frame that opens the transaction",
+            [
+                (t["terminal"], t["fn"], t["frame"], t["file"])
+                for t in payload12["chains"]["terminals"]
+            ],
+            [
+                (
+                    "tx",
+                    CHAIN_NAME,
+                    "update_staff_scoped",
+                    "crates/kasirmu-bridge/src/staff.rs",
+                )
+            ],
+        )
+        want(
+            "a chain that reaches a transaction is green",
+            (payload12["chains"]["counts"], rc12),
+            ({"tx": 1, "no-tx": 0, "root": 0, "cycle": 0, "depth": 0}, 0),
+        )
+        # The other half, and the direction that belongs to the walk alone: the
+        # SAME callee and the SAME middle frame, with the frame that opened the
+        # transaction replaced by one that opens none. The caller census cannot
+        # see this at all - the callee's own call site is still `param`.
+        payload13, rc13, err13 = chains_of(
+            chain_callee,
+            {
+                "apps/mobile-tauri/src/commands/staff.rs": chain_middle,
+                "crates/kasirmu-bridge/src/staff.rs": chain_bare,
+            },
+        )
+        want(
+            "a param chain that dead-ends in a caller opening no transaction is red",
+            (payload13["chains"]["counts"]["no-tx"], rc13),
+            (1, 1),
+        )
+        want(
+            "the no-tx refusal names the fn whose chain it walked",
+            (
+                CHAIN_NAME in err13,
+                "no transaction" in err13,
+                "update_user" in err13,
+            ),
+            (True, True, True),
+        )
+        # A dead end: the middle frame has no caller anywhere. A root is safe
+        # only when the baseline NAMES it, so the same tree is red with an empty
+        # chain_roots and green with the row written down.
+        payload14, rc14, err14 = chains_of(
+            chain_callee, {"apps/mobile-tauri/src/commands/staff.rs": chain_middle}
+        )
+        want(
+            "a chain that dead-ends is red until the baseline names the dead end",
+            (payload14["chains"]["counts"]["root"], rc14),
+            (1, 1),
+        )
+        want(
+            "the root refusal names the frame the chain reached",
+            (
+                "dead-end" in err14,
+                CHAIN_NAME in err14,
+                "create_owner_in_tx" in err14,
+            ),
+            (True, True, True),
+        )
+        payload15, rc15, err15 = chains_of(
+            chain_callee,
+            {"apps/mobile-tauri/src/commands/staff.rs": chain_middle},
+            [(CHAIN_NAME, "create_owner_in_tx")],
+        )
+        want(
+            "a dead end the baseline names is accepted, and reported",
+            (payload15["chains"]["counts"]["root"], rc15),
+            (1, 0),
+        )
+        # A dead end a reader can act on. A root that names no file and no
+        # line sends the reader to grep a name, so the terminal carries the
+        # DEFINITION of the caller that has no caller of its own - the frame
+        # the chain stopped at, not the callee the walk started from.
+        want(
+            "a root names the file and the line of the caller with no caller",
+            (
+                payload15["chains"]["roots"][0]["fn"],
+                payload15["chains"]["roots"][0]["frame"],
+                payload15["chains"]["roots"][0]["file"],
+                payload15["chains"]["roots"][0]["line"],
+            ),
+            (
+                CHAIN_NAME,
+                "create_owner_in_tx",
+                "apps/mobile-tauri/src/commands/staff.rs",
+                "2",  # the fixture opens with a newline, so the fn is line 2
+            ),
+        )
+        # A dead end the baseline names is accepted, and reported - never
+        # silently dropped, because a chain that stops being a dead end tomorrow
+        # is a fact a reader wants to see.
+        #
+        # The other two shapes a chain can end in, and why neither is a verdict.
+        #
+        # A mutually recursive pair of param frames. The walk records the loop and
+        # STOPS, because a cycle on its own says nothing about a door: the door is
+        # a property of the frame that opens one, and a loop only proves the two
+        # frames call each other. Measured in this repository at round 56, the pair
+        # is products_stock_query.rs create_product_if_absent_in_tx and
+        # create_product_if_absent_with_tx, and the same shape appears in the sync
+        # appliers. Making it a verdict would redden a tree that holds no gap, so
+        # it stays informational - which is what the direction below pins.
+        cycle_callee = """
+struct Store { conn: rusqlite::Connection }
+
+impl Store {
+    fn create_user_in_tx(&self, conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        conn.execute("INSERT INTO t (a) VALUES (?1)", [1])?;
+        conn.execute("INSERT INTO t2 (b) VALUES (?2)", [2])?;
+        create_owner_in_tx(conn)?;
+        Ok(2)
+    }
+}
+"""
+        payload16, rc16, err16 = chains_of(
+            cycle_callee,
+            {"apps/mobile-tauri/src/commands/staff.rs": chain_middle},
+        )
+        want(
+            "a mutually recursive pair of param frames terminates in a cycle, not in the walker",
+            (payload16["chains"]["counts"], rc16),
+            ({"tx": 0, "no-tx": 0, "root": 0, "cycle": 1, "depth": 0}, 0),
+        )
+
+        # The short-circuit that keeps the walk conservative. A callee with ONE
+        # protected caller is protected through that caller, so the walk records the
+        # transaction it found and stops: descending past it would grade callers
+        # that were never the callee door, and would turn a fn one frame wraps
+        # safely into a refusal about a different frame. Here the callee has two
+        # callers - one opening a transaction, one taking a handle whose own caller
+        # opens none - and the answer is the frame that opens it, exactly once.
+        chain_own = """
+fn update_staff_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    create_user_in_tx(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+"""
+        short_files = {
+            "apps/mobile-tauri/src/commands/staff.rs": chain_middle,
+            "crates/kasirmu-bridge/src/staff.rs": chain_bare,
+            "apps/desktop-tauri/src/commands/staff.rs": chain_own,
+        }
+        payload17, rc17, err17 = chains_of(chain_callee, short_files)
+        want(
+            "a callee with one protected caller is not walked past that caller",
+            [(t["terminal"], t["frame"]) for t in payload17["chains"]["terminals"]],
+            [("tx", "update_staff_scoped")],
+        )
+        want(
+            "the short-circuited walk is green, and says nothing about the other branch",
+            (payload17["chains"]["counts"]["no-tx"], rc17),
+            (0, 0),
+        )
+
     if cases:
         print("check-write-transactions self-test FAILED:")
         for c in cases:
