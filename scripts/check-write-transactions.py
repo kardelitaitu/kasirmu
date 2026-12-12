@@ -50,7 +50,7 @@ WHAT THIS CENSUS DELIBERATELY CANNOT SEE
 
 A write whose SQL is not a literal at the call site (a const this file does not
 define, a format!() template, a parameter) is counted UNRESOLVED and never
-graded. The measurement behind that split, over the working tree on 2026-12-12:
+graded. The measurement behind that split, over HEAD on 2026-12-12:
 1,068 SQL call sites across 152 production files, of which 162 are unresolved and
 377 are writes graded - 203 own-tx, 52 tx-handle, 3 tx-param, 30 conn-param and 89
 DOORS. (Round 52 first measured 1,303 / 524 / 322 / 171 / 41 / 2 / 23 / 85; the two
@@ -329,7 +329,7 @@ IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # both directions at once: the call is not a new SQL site (the SQL was graded
 # at the prepare, the same place the PREPARE_TAIL chase above refuses to grade
 # a second time), and counting it unresolved inflates the population this census
-# reports it cannot see. Measured over the working tree on 2026-12-12, these
+# reports it cannot see. Measured over HEAD on 2026-12-12, these
 # spellings are 235 of the 284 ident-shaped unresolved sites: params 196,
 # rusqlite 21, param_refs 10, bound 4, binds 2, params_refs 1, ids_only 1. The
 # set is MEASURED, not exhaustive - a spelling the tree does not write yet joins
