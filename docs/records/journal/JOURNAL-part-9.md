@@ -4379,3 +4379,14 @@ repair, so the remaining work is a triage of the 4 multi doors — which those c
 are all caller-held and correctly so — and the conn-param bucket of 30, which the census
 cannot see by construction.
 
+
+THE KILL PROOF (recorded after the commit, because it belongs with the mode). The own-tx
+branch of `caller_sites` was disabled in place as `scripts/_t.py` — `opened = any(m.start()
+< offset for m in OWN_TX.finditer(...))` replaced by `opened = False` — and the live census
+answered as it should: `caller census: 2 multi-write fn(s), 1 protected call site(s), 5`
+without a transaction in the caller` and exit 1, naming `crates/kasirmu-core/src/db/staff.rs:683`
+fn update_user among them. The two other branches were already pinned by fixture directions
+(a masked prose mention that must not count, a &Connection param that must read as `param`),
+so this mutant closes the one class the fixture could not: a real tree where five of the six
+call sites do hold transactions. `scripts/check-write-transactions.py` was then restored and
+`cmp` against the HEAD blob reported identical.
