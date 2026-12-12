@@ -4834,6 +4834,8 @@ NINE were real writes - the majority of that bucket - including one PII write
 | `db/products_stock_adjust/ledger.rs:244` same fn | `DELETE FROM ...` (inline) | own-tx |
 | `db/kds_lines.rs:430` | `UPDATE kds_line_items ...` (inline) | own-tx |
 | `db/kds_orders.rs:521` | `UPDATE kds_orders ...` (inline) | tx-handle |
+| `db/kds_orders.rs:521` (round 60) | `UPDATE kds_orders ...` (let, joined by a backslash NEWLINE) | own-tx |
+| **Round-59 total** | the eight rows above are round 59; this one is round 60 | **8, not 9** |
 | `db/products_crud.rs:576` | `UPDATE products SET ...` (inline) | own-tx |
 | `db/receipt_code.rs:375` `ensure_entity_index` | `UPDATE {table} SET index_id ...` (inline) | tx-handle |
 | `db/profile/user.rs:366` `write_user_profile_with` | `UPDATE users SET ...` (let) | **door** |
@@ -4903,4 +4905,100 @@ unknown: eleven transaction-control statements (`BEGIN IMMEDIATE`, `COMMIT`,
 plan row estimated ~90 ident rows in that bucket; the instrument measures 48 ident
 rows (42 `sql` + 2 `query` + 4 `*_sql`), 103 opaque rows of which 101 are reads and
 2 are writes now graded, and those 11 control statements.
+
+
+## 2026-12-13 - A continuation joined two halves of one literal, and a span walk
+adopted an impl block
+
+Round 60 of the write-transactions census. The unit was the residue of the round-59
+repair: 28 core-db unresolved rows and 1 modules row, the 11
+transaction-control statements, and the hand question of whether any read-shaped opaque
+row is a write in disguise. The hand audit closed both questions and found TWO MORE
+READERS that could not see a spelling the tree writes.
+
+THE FIRST DEFECT - a backslash NEWLINE is syntax, not content. STRING_RE carried
+three arms - a char class, a backslash-any arm, and a newline - and NONE of them
+matches a backslash followed by a NEWLINE, because the backslash-any arm has no
+DOTALL. A literal written in the continuation spelling therefore resolved NOTHING
+for all five readers that consult the regex: const_map, let_map, fmt_let_map and both
+first_arg_sql branches. Five of the files the round-59 audit walked wear that
+spelling - products_crud.rs, tax/assignments.rs and rates.rs in among them. The
+repair is two halves, and the second is the one that matters: STRING_RE now matches
+the pair, and CONT_RE removes it. A Rust string literal joined across two lines with
+a backslash means the newline and the indentation that opens the next line are NOT
+PART OF THE STRING - the runtime sees one line, and a reader that kept the backslash
+and the newline was holding a text no SQL parser would ever receive.
+
+Measured over HEAD, core-db: 965 sites / 374 writes / 28 unresolved before round 60
+(round 59 left 34), and 965 / 373 / 34 for the round-59 state the registers describe.
+ONE write became visible: db/kds_orders.rs:521 update_kds_status, whose
+let-bound format! joins its UPDATE across a backslash NEWLINE and whose fn opens
+Transaction::new_unchecked at :509 - so it grades OWN-TX and not tx-handle. Five
+reads resolved: products_crud.rs:991 and :1055, tax/assignments.rs:135 and :206,
+rates.rs:269. NO new door, so no baseline row.
+
+THE ROUND-59 REGISTER ROW IS WRONG, in my own text. The JOURNAL table at
+JOURNAL-part-9.md:4836 and the plan row at
+docs/plans/_active/todo-bug-hunting-procedure.md:2854 both list kds_orders.rs:521
+among the writes the round-59 sharpening graded. It was NOT graded then - it was
+unresolved, which is exactly what the residual table it sits in counted. The honest
+per-round split is eight writes in round 59 and one in round 60, and the registers
+now say so. The defect is the same class as the double-escaped gates.json of round
+43: a number reached a register that no measurement behind it had produced.
+
+THE SECOND DEFECT - a span walk that adopted an impl block for a declaration.
+fn_spans found a body by code.find of the opening brace after a header, with no test
+that the brace belonged to that header. A trait method DECLARATION - a signature
+and a semicolon, no body - adopted the next item in the file that opens a brace,
+and that item can be an ENTIRE IMPL BLOCK. Every write inside it was then graded
+under the first declared name and collected whichever sibling fn happened to open a
+transaction. Measured over the whole population: exactly one file wears the shape
+today, db/facade.rs, with four declared methods and one impl block - ONE span covered
+six headers - and it holds ZERO SQL call sites, so nothing is mis-graded at HEAD.
+The defect is LATENT, not live: the census number did not move, and the cost is any
+site a future edit adds to that file.
+
+The repair is two halves of one fact, and only one of them is load-bearing:
+
+  gap = code[m.end() : brace]
+  nxt = matches[i + 1] if i + 1 < len(matches) else None
+  if ";" in gap or (nxt is not None and nxt.start() < brace):
+      continue
+
+A declaration ends with a semicolon before the first brace, and a header that owns a
+body never does - so the semicolon decides. The next-header check is the second half
+and is NOT load-bearing: removing it alone leaves the self-test green. That is
+recorded here rather than hidden, because a kill proof that fails to kill is only
+honest when the register says which half it graded.
+
+WHAT WAS PINNED. Self-test 96 -> 102 directions. Six new directions, one per half
+of each repair: a continuation head write is graded rather than filed unresolved; a
+continuation head read is resolved; fmt_let_map on a let-bound format! whose head
+literal is joined by a backslash NEWLINE returns the joined literal; a write inside
+an impl block keeps its own name; a read inside an impl block is not a door under a
+trait declaration; and a sibling fn transaction does not cover a write in another fn.
+The fixture carries both spellings - fmt_let_write_continuation and
+fmt_let_read_continuation, and a trait DeclaredOnly plus impl holding declared_read,
+sibling_in_tx and declared_door.
+
+WHAT WAS KILLED. Three kill proofs, one per half. M-A drops the continuation arm
+from STRING_RE - killed, the joined-literal direction fails with a reader that
+returns no binding at all. M-B drops the semicolon half - killed, four directions
+fail, among them the impl write losing its own name and the baseline-accepted-door
+seed list. M-C drops the next-header half alone - GREEN, and recorded as the
+secondary half. Control: OK - 102 direction(s).
+
+WHAT THE RESIDUE NOW IS. 28 core-db rows and 1 modules row. By hand, all 11
+transaction-control statements are openers and closers inside fns whose writes are
+already graded: db/downgrade.rs persist_over_quota_markers (SAVEPOINT :80, RELEASE
+:135, ROLLBACK TO :141, RELEASE :151, writes :83 DELETE and :105 INSERT own-tx),
+db/popularity.rs recompute_popularity_batch (BEGIN IMMEDIATE :982, COMMIT :994,
+ROLLBACK :998, write :986 own-tx), db/stock_counts.rs
+create_stock_count_with_next_number (BEGIN :114, COMMIT :175, ROLLBACK :180,
+ROLLBACK :193, write :117 own-tx). And no read-shaped opaque row is a write in
+disguise - MECHANICALLY, not by fn naming: of the 28 rows that remain, exactly ONE
+is an .execute, crates/kasirmu-core/src/db/namespaced.rs:310, the Namespace::execute
+facade that takes sql: &str and is graded at its literal-SQL call sites. The other
+27 are .query_map / .query_row / .query / .prepare / .prepare_cached, which rusqlite
+cannot write with. The hand question round 59 left open is closed NO.
 
