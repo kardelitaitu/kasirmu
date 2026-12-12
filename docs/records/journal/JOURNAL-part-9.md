@@ -4313,3 +4313,69 @@ door 0, and the self-test at 38 directions.
 The consequence is the point of the gate: a NEW uncovered SQL write is now refused at PR
 time rather than accumulating silently between by-hand sweeps - which is the whole
 reason the 89 doors are baselined with per-door notes instead of waived.
+## 2026-12-12 — The caller-held door claim is a sentence; now it is a census
+
+The transaction-door gate grades its four doors and accepts 89 of them in a baseline.
+Four of the 89 are a different shape: they hold TWO statements, so autocommit really does
+lose atomicity there, and their own doc comment says the caller must already hold a
+transaction. That claim has never been graded by anything. The doors it is about are
+
+    crates/kasirmu-core/src/db/staff.rs:629  fn create_user_in_tx   (multi, 2 writes)
+    crates/kasirmu-core/src/db/staff.rs:648  fn create_user_in_tx   (multi, 2 writes)
+    crates/kasirmu-core/src/db/staff.rs:718  fn update_user_in_tx   (multi, 2 writes)
+    crates/kasirmu-core/src/db/staff.rs:764  fn update_user_in_tx   (multi, 2 writes)
+
+and their callers, verified by hand before the mode existed: staff.rs:540 in fn create_user
+(unchecked_transaction at :539), staff.rs:683 in fn update_user (at :681),
+crates/kasirmu-core/src/db/profile/user.rs:147 in fn create_user_with_profile (at :145,
+Store::new(&tx) then the call, commit at :186, rollback at :173),
+crates/kasirmu-core/src/db/provisioning.rs:846 in fn create_owner_in_tx (a &Connection
+param — the two-hop case: its own caller provision_device opens at :419, passes tx at :523,
+commits at :425), crates/kasirmu-bridge/src/staff.rs:809 in fn update_staff_scoped
+(at :773), apps/mobile-tauri/src/commands/staff.rs:429 in the same-named fn (at :391).
+apps/desktop-tauri/src/commands/staff.rs:271 delegates to the bridge fn, so it has no
+call site of its own. Seven further textual hits are comment prose that mask_comments()
+blanks before anything reads them.
+
+WHAT WAS BUILT. `--callers` in `scripts/check-write-transactions.py` adds one more
+population to the same census: every tracked production `.rs` in the repo (git ls-files
+minus `_tests.rs` and `tests/`), read in the same single `git cat-file --batch` round trip
+because the two door families are a subset of it. It takes the fn names of the multi-write
+doors, resolves every call site of each name, and grades the one thing the note claims —
+does the enclosing function open a transaction BEFORE the call? A call site classifies as
+`own-tx` (OWN_TX or SQL_TX before the call), `param` (a `&Transaction`/`&Connection` sig),
+`self` (the definition itself, named and never graded) or `no-tx` (everything else). Only
+the last bucket fails. The population floor is `multi_fns: 1`, so a fixture or a tree with
+no multi door exits 2 rather than reading clean, and the verdict folds into exit 1 —
+`return 1 if (new or stale or unprotected) else 0`.
+
+MEASURED. Over HEAD 50f8871eb the unchanged door census is core-db 97 files / 1261 sites /
+364 writes / 387 unresolved, own-tx 197, tx-handle 48, tx-param 0, conn-param 30, door 89
+(85 single / 4 multi); modules door 0. The new line: `caller census: 2 multi-write fn(s),
+6 protected call site(s), 0 without a transaction in the caller` — five own-tx, one param,
+six sites, reproducing the hand census exactly. Self-test 45 directions (was 38), the new
+family driving a five-file fixture tree with its own tempdir so it does not disturb the
+shared one.
+
+THE DEFECT THE FIXTURE EXPOSED, which is the reason this mode was nearly abandoned. The
+self-test helper ran `main()` with `--callers` on its FIRST pass to harvest the doors, so
+the `CALLER_FLOOR` refusal fired before anything was printed, `json.loads("")` raised, and
+the assertion message — "caller census printed nothing: rc=2 stderr= floor: 0 multi-door
+fn(s) in the graded population" — read as a census failure while it was a correct verdict.
+The repair was in the helper, not the checker: capture rc and both buffers and treat an
+empty stdout as a verdict (`return {}, rc`). Four splice defects came with it (trailing
+commas on the fixture strings building 1-tuples; a `+ NL,` joiner that was also a tuple;
+an `mkdir` that never ran; a dead seed-argument line), and one wrong turn where five
+verification passes over the fixture file listing were spent proving a tree that was
+never wrong — the value that was wrong was the door list the helper carried.
+
+WHY IT IS NOT A CI STEP. It traces 812 production files instead of two families, and what
+it grades is a claim about a triage note rather than a change a PR introduces; the record
+lives in the dev-ci.yml comment block beside the gate instead. It is the local instrument
+for the next door-triage round, and it runs in 0.4s.
+
+Open for the next rounds: the 85 single-statement doors are not atomicity gaps and need no
+repair, so the remaining work is a triage of the 4 multi doors — which those census says
+are all caller-held and correctly so — and the conn-param bucket of 30, which the census
+cannot see by construction.
+

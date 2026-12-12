@@ -1167,6 +1167,30 @@ another lane's uncommitted area-table rewrite (§7.3).
 `## 11. Acceptance — what earns `done-`` headings (another lane's earlier insert); the
 duplicate was removed while applying this row, with nothing deleted but the repeated line.
 
+### Round 60 (executed 2026-12-12) — tooling: the caller-held door claim became a census
+
+The transaction-door gate grades its four doors and accepts 89 of them in a baseline.
+Four of the 89 are a different shape: they hold TWO statements, so autocommit really does
+lose atomicity there, and their own doc comment says the caller must already hold a
+transaction. That claim had never been graded by anything. `--callers` in
+`scripts/check-write-transactions.py` resolves every production call site of every
+multi-write door fn and grades the one thing the note claims — does the caller open a
+transaction BEFORE the call? — with kinds own-tx / param / self / no-tx, only the last
+failing, a `multi_fns: 1` population floor, and exit 1 folded into the census verdict.
+Over HEAD 50f8871eb after the fix: 2 multi-write fns, 6 protected call sites,
+0 unprotected; the door census itself is unchanged (core-db door 89 = 85 single +
+4 multi). Two commits: `c0586020d` (the mode, +396/-2) and `50f8871eb` (the registers,
+the dev-ci comment saying why it is not a CI step, the stale ADVISORY sentence in
+check.sh removed). The self-test is 45 directions, up from 38.
+
+NEXT UNIT (not owner design): the 85 single-statement doors are settled — a single
+autocommit statement is its own SQLite transaction, so it is not an atomicity gap and
+needs no repair. The open work is the conn-param bucket (30 sites): the census cannot see
+the caller by construction, and this round proved the shape of the instrument that can
+(a caller census over the whole production population). Apply it to a named sample of
+the 30 — image_refs and offline first — and record each call site found, accepting a
+repair only when the transaction opens BEFORE the write.
+
 ### Round 23 (executed 2026-12-11) — gate health: `check.sh` was red at step 11 from four committed lint failures
 
 `bash scripts/check.sh` fail-fast stopped at `11. checking clippy workspace... FAIL` (`/tmp/k-r22-check.log`, `CHECKSH_EXIT=1`) after ten green steps — a log four lines long that read as a flake. Nine errors in four committed, clean test files (`git status --porcelain -- <path>` empty on each, which is what made the repair mine to make):
