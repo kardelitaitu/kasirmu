@@ -2671,7 +2671,100 @@ at the working tree) stays the measured low-yield alternative: round 52 walked i
 exactly one site resolved to a write inside an existing transaction, and 9 of the 14 ident names
 cannot be resolved without evaluating a `format!` template. The rule stays that a repair is
 accepted only when the transaction opens BEFORE the write, and that a closure is never graded on its
-own words.**NEXT UNIT:** the traced population is now doors + conn-param multi fns, so the unit left is
+own words.
+
+### Round 64 (2026-12-13) — the conn write-traffic walk, shipped as `--chains`
+
+The recorded unit was the walk of the recorded conn rows **by write traffic** for a real atomicity
+gap, rather than only the multi-write fns `--callers` traces. It is now a mode inside the checker:
+`python3.12 scripts/check-write-transactions.py --chains --root . --baseline-file
+scripts/write-transactions-baseline.json` (implies `--callers`).
+
+**What the traffic probe measured first** (`/tmp/_conn_traffic.py`): conn rows 30 across 22 distinct
+fns; every conn fn has exactly ONE call site and every one is `param` (own-tx 0, self 0, no-tx 0);
+write traffic `write_assignment_scope_on` 5, `earn_points_with_conn` 3, `reverse_loyalty_on_refund` 2,
+`set_audit_rate_limit_for_test` 2, and 18 fns at 1 write. So widening the trace to all 22 adds 18
+single-write fns and changes no verdict — `--callers` had already traced the four that matter.
+
+**Why one hop was not enough.** A site whose caller takes `&Connection` is graded `param`, and that
+grade is an ASSUMPTION: the door belongs to the caller's caller, and nothing read the frame that
+opens it. Round 53 chased one such fn by hand (provisioning.rs:846, whose caller opens the tx at
+:419); a chain walk generalises that chase so the assumption becomes something a checker tests.
+
+**The walk.** `CHAIN_DEPTH = 8`; `chain_terminals(name, sites_of, origin, depth, seen, defs_of)`
+recurses only while each frame takes the handle as a parameter and stops at five terminals — `tx`
+(a caller opens one before the call), `no-tx` (none), `root` (no call site anywhere in the
+production population), `cycle`, `depth`. A no-tx chain and a root the baseline does not name are
+exit 1; a cycle is **reported and never refused**, because a mutually recursive pair of param frames
+proves nothing about a door — the pair in this tree is `products_stock_query.rs`
+`create_product_if_absent_in_tx` / `create_product_if_absent_with_tx`. A callee with one own-tx
+caller is not walked past that caller, so the walk never grades a frame that was never the callee
+door. `chain_census()` walks the same repo-wide production set `--callers` uses (812 files, not the
+152 the door census grades) with memoised `sites_of` / `defs_of`; `chain_violation()` refuses an
+unnamed root and reports a disappeared one.
+
+**Two silent failures of my own, both worth keeping.** (1) The first implementation printed 17
+terminals — 12 tx, 5 cycle, 0 root — which contradicted the hand probe's 3 roots. The cause was a
+**dropped backslash**: `re.sub(r"^fns+", "", s["fn"].strip())` matches nothing when the head is
+`fn create_owner_in_tx`, so every frame kept its `fn ` prefix and no call site ever matched, so
+mutual recursion *and* a genuine root both read as a cycle. The fix is `bare_fn()` — strip the
+prefix with `startswith` and slicing, **no regex**, because a regex through the write tool is one
+dropped backslash away from matching nothing. (2) `chains_of` first passed the raw doors dict as
+the whole baseline and died on "baseline must be an object with a 'doors' object" — read the
+loader contract before reusing a helper.
+
+**A root is now actionable.** A dead end that names no file and no line sends the reader to grep a
+name, so the terminal carries the DEFINITION of the caller that has no caller of its own (`defs_of`
+built from `fn_spans` over the same file set) — the frame the chain stopped at, not the callee the
+walk started from.
+
+**Measured over HEAD on 2026-12-13** (rc 0): the door census and the caller census are UNCHANGED —
+core-db 97 files / 1034 sites / 365 writes / 159 unresolved, own-tx 198, tx-handle 48, conn-param 30,
+door 89 = 85 single + 4 multi; modules 55/34/12/3; 16 multi-write fns (2 door + 4 conn-param + 10
+tx-handle), 53 protected call sites, 0 no-tx. **Chain walk: 18 terminals — 16 tx, 0 no-tx, 2 root,
+0 cycle, 0 depth.** So the conn-row write-traffic walk discharges with **no atomicity gap in the
+tree**. 12 of the 16 tx terminals name their door frame (`adjust_stock_scoped`
+bridge/products/stock.rs:76, `apply_remote` sync/queue.rs:623, `apply_remote_atomic_full` :327,
+`create_refund` refunds.rs:495 and :427, `issue_tax_invoice_for_sale` fiscal.rs:590,
+`create_tax_rate_scoped` kasirmu-api/src/pg/tax_rates.rs:323, `create_kds_order_with_target`
+kds.rs:98, `create_user_with_profile` profile/user.rs:147, `earn_points` loyalty.rs:363, `handle`
+modules/inventory/src/handlers.rs:254, `provision_device` provisioning.rs:420,
+`update_staff_scoped` apps/mobile-tauri/src/commands/staff.rs:429, `write_assignment_scope`
+assignments.rs:532).
+
+The **2 dead ends** are baselined with a reason each: `create_product_if_absent_with_tx` reaches
+`create_product_if_absent_in_tx` (products_stock_query.rs:230), a caller-owned-tx wrapper with
+ZERO production callers — `scripts/verify-quota-coverage.sh:121` already records it as a public
+Store create door nothing has wired a caller to yet, so nothing ungated runs today and whoever
+wires it up must gate first; and `set_audit_rate_limit_for_test` reaches
+`reset_audit_rate_limit_for_test` (audit.rs:383), whose only callers are test code, which
+`population()` drops by construction. A root that disappears is reported, never refused.
+
+**Pins.** Self-test 72 → 84 directions (ten chain directions plus one pinning the root location):
+`--chains` implies the caller census; a two-hop param chain is followed to the frame that opens the
+transaction; that chain is green; the same tree with the door withdrawn is red and names the fn, the
+phrase and the frame; a dead end is red until the baseline names it and green once it does; a cycle
+terminates as a cycle with rc 0; the own-tx short-circuit yields exactly one terminal. Kill proofs
+KP14–KP19, each mutated in place on a scratch copy and the original left byte-identical — M1 the
+recursion replaced by `return []` (walk never recurses past one hop), M2 the chain baseline
+ignored, M3 the own-tx short-circuit removed, M4 a no-tx caller relabelled `root`, M5 the `seen`
+set dropped, M6 the root definition location dropped. Control: 84 directions, rc 0.
+
+The framing worth keeping: a `param` grade is the one claim this family takes on faith, and after
+this round every chain in the tree has been walked to the frame that holds its door — the answer
+found no gap, which is the result the walk exists to be able to produce.
+
+**NEXT UNIT:** the short-circuit is the blind direction this round left: a callee with one
+own-tx caller and one param caller whose chain reaches a no-tx frame is reported as a SINGLE
+tx terminal, so the unprotected second path is invisible by design (round-57 direction 10
+pins it). The repair is to walk every branch and tag the protected one, so a fn is green only
+when EVERY chain it holds reaches a transaction — and to re-measure the 16 traced fns under
+it, because the assumption that made the short-circuit safe (a callee with a door has no
+undoorned path) has never been tested against the tree. The measured low-yield alternative
+stays the `unresolved` population (162 sites at HEAD, ~90 ident-shaped, of which 9 of the 14
+names are `format!`/`Lazy`-built and need template evaluation). The rule stays that a repair
+is accepted only when the transaction opens BEFORE the write, and that a closure is never
+graded on its own words.**NEXT UNIT:** the traced population is now doors + conn-param multi fns, so the unit left is
 to widen the same recorder to the `tx-handle` receiver bucket (48 sites at HEAD, also counted
 and never graded) and to the `unresolved` population, and then to walk the recorded conn rows
 by write traffic for a real atomicity gap rather than only tracing multi-write fns — the 12

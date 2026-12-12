@@ -4619,3 +4619,108 @@ it by hand and found exactly one write inside an existing transaction — so the
 is one more promotion, if that. The honest framing is that this round did not find a bug; it
 removed 236 rows of noise so the next round reads a population it can actually judge.
 
+## 2026-12-13 - The param grade was an assumption, and the chain walk tested it
+
+The `--callers` census grades a site whose caller takes a `&Connection` parameter as `param`, and
+that word is a judgement about a frame it never reads: the door belongs to the caller's caller, and
+nothing in the census looked at the frame that opens it. Round 53 chased that assumption by hand
+for one fn. This round shipped the chase as a mode, `--chains`, and measured what it says about
+every traced fn in the tree.
+
+The traffic question came first, because the recorded unit was the walk of the recorded conn rows
+BY WRITE TRAFFIC. There are 30 conn rows across 22 distinct fns; every one of those fns has exactly
+ONE call site, and every one of those sites is `param`. Write traffic is `write_assignment_scope_on`
+5, `earn_points_with_conn` 3, `reverse_loyalty_on_refund` 2, `set_audit_rate_limit_for_test` 2, and
+18 fns at 1 write - so widening the trace past the four multi-write fns `--callers` already traced
+would add 18 names and change no verdict. That answered the recorded unit's first half, and the
+second half needed the walk.
+
+`chain_terminals(name, sites_of, origin, depth, seen, defs_of)` follows a chain only while each frame
+takes the handle as a parameter, and stops at one of five terminals: `tx` (a caller opens one before
+the call - the door the `param` grade assumed, traced to the frame that holds it), `no-tx` (none,
+which for a multi-write callee is the atomicity gap this whole family refuses, because its
+statements then run one per SQLite autocommit), `root` (no call site anywhere in the production
+population), `cycle`, `depth`. A no-tx chain and a root the baseline does not name are exit 1. A
+cycle is reported and never refused, and that is a decision rather than an omission: a mutually
+recursive pair of param frames proves nothing about a door, because the door is a property of the
+frame that OPENS one, and the pair measured in this repository - `products_stock_query.rs`
+`create_product_if_absent_in_tx` and `create_product_if_absent_with_tx` - holds no gap. A callee
+with one own-tx caller is not walked past that caller, so the walk never grades a frame that was
+never the callee's door.
+
+### THE SELF-DEFECT - a dropped backslash that failed silently, in the direction that matters
+
+The first run reported 17 terminals: 12 tx, 5 cycle, 0 root. The hand probe had found 3 roots. The
+five cycles were not cycles - they were a regex that matched nothing. Lines 1383/1395/1403 read
+re.sub(r"^fns+", "", s["fn"].strip()), because the backslash in r"^fn\s+" was dropped on the way
+to disk, exactly as the write tool drops backslashes in regexes. The pattern ^fns+ cannot match
+fn create_owner_in_tx, so every frame kept its "fn " prefix, no call site matched a name, and a
+frame with no caller looked identical to a frame that loops. Two failures, one cause: a genuine
+dead end was reported as a cycle, and a cycle was reported where a root should have been.
+
+The repair is `bare_fn()` - startswith and slicing, NO regex at all, because a regex is one dropped
+backslash away from matching nothing and still parsing. After it, the walk printed exactly the
+hand-probe answer. The lesson generalises past this checker: a pattern that silently matches
+nothing is the one defect a self-test cannot see unless a direction asserts the positive, and this
+family has now been bitten by the same write-tool behaviour twice.
+
+### What the walk measured
+
+Over HEAD on 2026-12-13, with the door census and the caller census unchanged (core-db 97 files /
+1034 sites / 365 writes / 159 unresolved, own-tx 198, tx-handle 48, conn-param 30, door 89 = 85
+single + 4 multi; modules 55/34/12/3; 16 multi-write fns - 2 door, 4 conn-param, 10 tx-handle - 53
+protected call sites, 0 no-tx): **18 chain terminals - 16 reach a transaction, 0 reach none, 2
+dead-end, 0 cycle, 0 deeper than 8.** Twelve of the tx terminals name the frame that holds the
+door (`adjust_stock_scoped` bridge/products/stock.rs:76, `apply_remote` sync/queue.rs:623,
+`apply_remote_atomic_full` :327, `create_refund` refunds.rs:495 and :427,
+`issue_tax_invoice_for_sale` fiscal.rs:590, `create_tax_rate_scoped` kasirmu-api/src/pg/tax_rates.rs:323,
+`create_kds_order_with_target` kds.rs:98, `create_user_with_profile` profile/user.rs:147,
+`earn_points` loyalty.rs:363, `handle` modules/inventory/src/handlers.rs:254, `provision_device`
+provisioning.rs:420, `update_staff_scoped` apps/mobile-tauri/src/commands/staff.rs:429,
+`write_assignment_scope` assignments.rs:532).
+
+The round's answer is that **the conn-row write-traffic walk discharges with no atomicity gap in the
+tree**. Both dead ends are baselined with the reason each is safe: `create_product_if_absent_with_tx`
+reaches `create_product_if_absent_in_tx` (products_stock_query.rs:230), a caller-owned-tx wrapper
+with ZERO production call sites, which `scripts/verify-quota-coverage.sh:121` already records as a
+public Store create door nothing has wired a caller to yet - nothing ungated runs today, and whoever
+wires it up must gate first; and `set_audit_rate_limit_for_test` reaches
+`reset_audit_rate_limit_for_test` (audit.rs:383), whose only callers are test code, which
+`population()` drops by construction. A root that disappears is reported, never refused, so the day
+either gains a production caller the walk follows the chain instead of waving it through.
+
+### A root a reader can act on
+
+The first version of a root terminal carried no file and no line, which makes a refusal a grep
+exercise. `defs_of` now resolves the DEFINITION of the caller that has no caller of its own from
+`fn_spans` over the same production set, so the terminal names the frame the chain stopped at and
+the refusal text reads `create_product_if_absent_with_tx reaches create_product_if_absent_in_tx
+(crates/kasirmu-core/src/db/products_stock_query.rs:230) with no transaction anywhere on the chain`.
+
+### What was pinned, and what was killed
+
+Self-test 72 -> 84 directions. Eleven of them are new: `--chains` implies the caller census; a two-hop
+param chain is followed to the frame that opens the transaction, asserted by name and file; that
+chain is green; the same tree with the door withdrawn is red, and the refusal names the fn, the
+phrase and the frame; a dead end is red until the baseline names it and green once it does; a root
+carries the definition file and line of the caller with no caller; a mutually recursive pair
+terminates as a cycle with rc 0; and the own-tx short-circuit yields exactly one terminal. Kill
+proofs KP14-KP19, each mutated on a scratch copy with the original left byte-identical: M1 the
+recursion replaced by `return []` (the walk never recurses past one hop), M2 the chain baseline
+ignored, M3 the own-tx short-circuit removed, M4 a no-tx caller relabelled `root`, M5 the `seen`
+set dropped, M6 the root definition location dropped. All six killed; the control passed at 84
+directions.
+
+### The blind direction this round leaves behind
+
+The short-circuit is the honest gap in the new mode, and the plan row names it as the next unit. A
+callee with one own-tx caller and one param caller whose chain reaches a no-tx frame is reported as
+a SINGLE tx terminal, so the unprotected second path is invisible by design - direction 10 pins that
+short-circuit deliberately, and the assumption under it (a callee with a door has no undoorned path)
+has never been tested against the tree. The repair is to walk every branch and tag the protected
+one, so a fn is green only when EVERY chain it holds reaches a transaction.
+
+The framing worth keeping: a `param` grade is the one claim this family takes on faith, and after
+this round every chain in the tree has been walked to the frame that holds its door. The walk found
+no gap, which is the result the walk exists to be able to produce.
+
