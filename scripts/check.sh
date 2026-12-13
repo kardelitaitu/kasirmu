@@ -1420,11 +1420,19 @@ step "comment script names" "node scripts/check-comment-script-names.mjs" node s
 # rusqlite Transaction derefs to Connection and a &Connection param can therefore be a
 # caller transaction in disguise), door. Reads HEAD, not the working tree, because a lane
 # mid-edit through crates/kasirmu-core/src/db would read as a door that does not exist.
-# The 91 open doors are baselined in scripts/write-transactions-baseline.json and a door
+# The 114 open doors are baselined in scripts/write-transactions-baseline.json and a door
 # outside the baseline, or a stale baseline entry, exits 1. Cost is one git batch read, no
-# toolchain, no lint. The 4 multi doors are caller-held by design and are the only
-# atomicity risk; run the checker with --callers to grade that claim instead of trusting
-# the baseline sentence.
+# toolchain, no lint.
+#
+# 100 of those doors are single-statement (atomic in autocommit anyway) and 14 are
+# multi-write, which is where the atomicity question actually lives. This comment used to
+# say "the 4 multi doors are caller-held by design" -- measured 2026-12-14, the census
+# reports 14 multi doors and `--callers` finds 10 call sites of a multi-write fn with no
+# transaction open before the call, so "caller-held by design" was a claim about a
+# population that had already grown under it. Neither `--callers` nor `--chains` is wired
+# into this matrix (both exit 1 today); the two steps below run the plain census and its
+# self-test. Treat the multi count as the triage pointer it is and run the verdict flags
+# by hand before quoting the baseline sentence.
 # Gate: scripts/gates.json -> "write-transactions".
 step "write transactions" "$PYTHON scripts/check-write-transactions.py" "$PYTHON" scripts/check-write-transactions.py
 step "write transactions self-test" "$PYTHON scripts/check-write-transactions.py --self-test" "$PYTHON" scripts/check-write-transactions.py --self-test
