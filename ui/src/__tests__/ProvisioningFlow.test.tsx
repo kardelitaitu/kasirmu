@@ -117,6 +117,8 @@ vi.mock('@fluent/react', () => ({
           'auth-pair-scan-qr': 'Scan this QR code with your phone or visit { $url }',
           'auth-setup-google-desc': 'Sign in, or create an account automatically if you are new.',
           'auth-setup-google-failed': 'Could not sign in with Google. Please try again.',
+          'auth-setup-google-failed-reserved':
+            "This email address belongs to the server's administrator account, which cannot be used to sign in to a shop. Use your own account.",
           // Linked-account panel (email code / Google sign-in / tablet pairing).
           'setup-account-google': 'Continue with Google',
           'setup-account-linked': 'Linked to { $email }.',

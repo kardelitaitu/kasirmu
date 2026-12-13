@@ -78,6 +78,8 @@ vi.mock('@fluent/react', () => ({
           'auth-setup-back': 'Back',
           'auth-setup-waiting-browser': 'Waiting for your browser to finish signing in…',
           'auth-setup-google-failed': 'Could not sign in with Google. Please try again.',
+          'auth-setup-google-failed-reserved':
+            "This email address belongs to the server's administrator account, which cannot be used to sign in to a shop. Use your own account.",
           'auth-email-label': 'Email Address',
           'auth-email-placeholder': 'you@example.com',
           // Desktop-link email login (ADR #54 §2.6): address -> code, or

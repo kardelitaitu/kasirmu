@@ -489,7 +489,17 @@ auth-setup-email = Sign in with email
 auth-setup-email-desc = We email a one-time code, or you can use your password.
 auth-setup-back = Back
 auth-setup-waiting-browser = Waiting for your browser to finish signing in…
+# The generic sentence, and the fallback whenever the reason is not one the app recognizes.
+# The four below name the reason the licence server gave, so a deliberate refusal is not
+# reported as a transient failure the merchant should simply retry.
 auth-setup-google-failed = Could not sign in with Google. Please try again.
+auth-setup-google-failed-reserved = This email address belongs to the server's administrator account, which cannot be used to sign in to a shop. Use your own account.
+auth-setup-google-failed-unverified = Google has not confirmed this email address, so it cannot be linked. Try another account.
+auth-setup-google-failed-org-mismatch = This Google account does not belong to the organization this device is already set up for. Sign in with the account that owns it.
+auth-setup-google-failed-org-conflict = This Google account is already linked to a different organization.
+auth-setup-google-failed-cancelled = Sign-in was cancelled in the browser. You can try again.
+auth-setup-google-failed-busy = Another sign-in is already in progress. Wait a moment, then try again.
+auth-setup-google-failed-no-return = The browser never came back to the app. Try again, and finish the sign-in in the browser window that opens.
 auth-email-label = Email Address
 auth-email-placeholder = store@example.com
 # Desktop-link email login (ADR #54 §2.6). The screen walks address -> code, or

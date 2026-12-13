@@ -447,7 +447,15 @@ auth-setup-email = Masuk dengan email
 auth-setup-email-desc = Kami mengirim kode sekali pakai, atau Anda bisa memakai kata sandi.
 auth-setup-back = Kembali
 auth-setup-waiting-browser = Menunggu browser Anda menyelesaikan proses masuk…
+# Kalimat umum, dan cadangan bila alasannya tidak dikenali aplikasi.
 auth-setup-google-failed = Tidak dapat masuk dengan Google. Silakan coba lagi.
+auth-setup-google-failed-reserved = Alamat email ini milik akun administrator server, yang tidak dapat dipakai untuk masuk ke toko. Gunakan akun Anda sendiri.
+auth-setup-google-failed-unverified = Google belum mengonfirmasi alamat email ini, sehingga tidak dapat ditautkan. Coba akun lain.
+auth-setup-google-failed-org-mismatch = Akun Google ini bukan milik organisasi yang sudah terpasang di perangkat ini. Masuk dengan akun pemiliknya.
+auth-setup-google-failed-org-conflict = Akun Google ini sudah tertaut ke organisasi lain.
+auth-setup-google-failed-cancelled = Proses masuk dibatalkan di browser. Anda dapat mencoba lagi.
+auth-setup-google-failed-busy = Proses masuk lain sedang berjalan. Tunggu sebentar, lalu coba lagi.
+auth-setup-google-failed-no-return = Browser tidak kembali ke aplikasi. Coba lagi, dan selesaikan proses masuk di jendela browser yang terbuka.
 auth-email-label = Alamat Email
 auth-email-placeholder = toko@example.com
 # Desktop-link email login (lihat shared.ftl).

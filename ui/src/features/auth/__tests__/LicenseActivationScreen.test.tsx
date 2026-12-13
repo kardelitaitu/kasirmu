@@ -111,6 +111,10 @@ vi.mock('@fluent/react', () => ({
         'auth-setup-google': 'Sign in with Google',
         'auth-setup-google-desc': 'Sign in, or create an account automatically if you are new.',
         'auth-setup-google-failed': 'Could not sign in with Google. Please try again.',
+        'auth-setup-google-failed-reserved':
+          "This email address belongs to the server's administrator account, which cannot be used to sign in to a shop. Use your own account.",
+        'auth-setup-google-failed-no-return':
+          'The browser never came back to the app. Try again, and finish the sign-in in the browser window that opens.',
         'auth-setup-email': 'Sign in with email',
         'auth-setup-email-desc': 'We email a one-time code, or you can use your password.',
         'auth-setup-pair': 'Pair this device to your organization',
@@ -946,6 +950,52 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
       // Not activated, and the two routes are still offered for a retry.
       expect(mockOnActivated).not.toHaveBeenCalled();
       expect(screen.getByTestId('setup-pair')).toBeInTheDocument();
+    });
+
+    it('names the reason the server refused an admin address instead of saying "try again"', async () => {
+      // The deployment admin address is refused for every shop by design — retrying can never
+      // work, so the generic sentence sent the merchant round the same loop. The bridge wraps
+      // the server token in one sentence; the screen must read it, not collapse it.
+      const { linkDeviceGoogle } = await import('@/api/license');
+      vi.mocked(linkDeviceGoogle).mockRejectedValue({
+        kind: 'invalid',
+        message: 'the sign-in was not completed (refused_reserved)',
+      });
+      render(<LicenseActivationScreen onActivated={mockOnActivated} />);
+
+      fireEvent.click(screen.getByTestId('setup-google'));
+
+      await waitFor(
+        () =>
+          expect(screen.getByTestId('setup-google-error')).toHaveAttribute(
+            'data-reason',
+            'auth-setup-google-failed-reserved',
+          ),
+        FAST_WAIT,
+      );
+      expect(mockOnActivated).not.toHaveBeenCalled();
+    });
+
+    it('keeps the generic sentence for a failure with no recognized reason', async () => {
+      const { linkDeviceGoogle } = await import('@/api/license');
+      vi.mocked(linkDeviceGoogle).mockRejectedValue({
+        kind: 'internal',
+        message: 'loopback accept failed: connection reset',
+      });
+      render(<LicenseActivationScreen onActivated={mockOnActivated} />);
+
+      fireEvent.click(screen.getByTestId('setup-google'));
+
+      await waitFor(
+        () =>
+          expect(screen.getByTestId('setup-google-error')).toHaveAttribute(
+            'data-reason',
+            'auth-setup-google-failed',
+          ),
+        FAST_WAIT,
+      );
+      // No backend detail reaches the screen.
+      expect(screen.getByTestId('setup-google-error')).not.toHaveTextContent('loopback');
     });
 
     it('goes back from the pairing view to the entry screen', () => {
