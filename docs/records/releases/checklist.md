@@ -111,7 +111,14 @@
 - [ ] Desktop **installers** build (raw `cargo build --release` is not a release artifact):
   - Linux: `cargo tauri build --bundles appimage,deb`
   - Windows: `cargo tauri build --bundles nsis,msi` (code-signed when `UPDATER_CERT` is set)
-  - macOS: `cargo tauri build --bundles dmg`
+  - macOS: `bash scripts/build-dmg-macos.sh` — wraps `cargo tauri build --bundles dmg`
+    with `CI=true` (the bundler's own non-interactive path, which makes create-dmg skip
+    its Finder AppleScript) and then verifies the DMG: hdiutil checksum, mount, bundle id,
+    version parity, Applications symlink, exec arch, and signing posture. The raw command
+    fails at the last step on any host that has not granted Automation access to Finder
+    (`AppleEvent timed out (-1712)`), after spending the full compile.
+    The build is ad-hoc signed and not notarized: see the script header for what a real
+    Developer ID + `APPLE_*` credential set would add.
 - [ ] Desktop binary size < 80 MB
 - [ ] UI bundle builds: `cd ui && npm run build`
 - [ ] UI bundle size < 5 MB
