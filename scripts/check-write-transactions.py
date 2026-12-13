@@ -408,10 +408,108 @@ from typing import Any
 # (apps/, platform/, foundation/, crates/*) are NOT in this population; their
 # call sites were measured but not graded, and the note in gates.json records
 # that scope so a later round widens with the number in hand.
-POPULATIONS: tuple[tuple[str, str], ...] = (
-    ("modules", "modules/*.rs"),
-    ("core-db", "crates/kasirmu-core/src/db/*.rs"),
+# The round-68 widening. The two families below graded 152 of the 812 tracked
+# production .rs files at HEAD on 2026-12-13, so 197 writes and 30 doors - the
+# Tauri command layer, kasirmu-bridge, the cloud server, platform/, the API
+# routes - ran with NO transaction evidence asked of them at all. The caller
+# census already walked all 812 files (see the comment above DEF_HEAD) and its
+# own note said why: "the 152 files the door census walks cannot see a caller in
+# kasirmu-bridge or in apps/". Round 48 deferred this widening on the premise
+# that the rest is dormant code with no caller; measured now that premise is
+# false - the rest holds 30 doors, 14 of them multi-write, and the caller
+# evidence the census itself baselined for the profile/user.rs door points into
+# apps/mobile-tauri/src/commands/staff.rs.
+#
+# A spec is a tuple of git pathspecs. The third family is "everything the two
+# tracked families do not cover": one positive pathspec (the whole tree) minus
+# the two family roots by pathspec exclusion magic, so a file added under a new
+# crate is graded without this list being edited. Exclusion by ROOT rather than
+# by pattern is what keeps the families disjoint, which matters because the same
+# writer can be reached from both sides of a re-export.
+POPULATIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("modules", ("modules/*.rs",)),
+    ("core-db", ("crates/kasirmu-core/src/db/*.rs",)),
+    (
+        "rest",
+        (
+            ".",
+            ":!modules",
+            ":!crates/kasirmu-core/src/db",
+        ),
+    ),
 )
+
+# The round-68 second half: the production filter was name-shaped, and the tree
+# carries test code under production names. Measured at HEAD, seven tracked files
+# are named tests.rs / testing.rs / test_helpers.rs (apps/mobile-tauri/
+# src/commands/testing.rs, crates/kasirmu-bridge/src/testing.rs,
+# crates/kasirmu-security/src/test_helpers.rs, platform/core/src/settings/,
+# platform/kernel/src/kernel/, platform/sync/src/), and
+# platform/core/src/database/identity_sync.rs holds four #[test] fns whose
+# writes seed an in-memory db. Neither spelling is caught by `_tests.rs` or
+# `/tests/`, so both were graded as production SQL - which is how a test fixture
+# can be counted as an uncovered door. Dropping the whole FILE is the right call
+# for the helper files, because a helper exists only to serve tests; an in-file
+# #[test] fn is dropped by the span walk instead, so a production fn in the same
+# file keeps its grade.
+TEST_SUPPORT_NAMES = frozenset(
+    {
+        "tests.rs",
+        "testing.rs",
+        "test_helpers.rs",
+        "tests_helpers.rs",
+        "benches.rs",
+    }
+)
+
+
+def is_production(rel: str) -> bool:
+    """Whether a tracked .rs path is production code for the door census.
+
+    Two spellings of test code the old filter missed, both measured at HEAD: a
+    file NAMED tests.rs / testing.rs / test_helpers.rs (seven tracked files), and
+    the conventional _tests.rs sibling plus a tests/ directory. A file is
+    dropped by name; a #[test] fn inside a production-named file is handled by
+    the span walk, because dropping the whole file there would silently ungrade
+    every production fn it holds.
+    """
+    if not rel.endswith(".rs") or rel.endswith("_tests.rs") or "/tests/" in rel:
+        return False
+    return rel.rsplit("/", 1)[-1] not in TEST_SUPPORT_NAMES
+TEST_ATTR = re.compile(r"#[[]\s*(?:cfg\(\s*)?(?:tokio::)?test\b")
+
+
+def is_test_frame(code: str, start: int) -> bool:
+    """Whether the fn whose header starts at start carries a test attribute.
+
+    The attribute lines attached to THIS header, and only those. It walks LINE
+    boundaries, not a character window, and both halves are measured defects:
+    a 96-character window reaches backwards past a short sibling body and into
+    that sibling's attribute, which grades a production caller - one
+    opening its own transaction - as a test frame and drops the site the census
+    exists to count; and a window that stops at `fn` alone misses an
+    attribute on the line above an `async fn`, because the walk breaks
+    on the word `async`. The walk therefore starts at the beginning of the
+    header LINE, so an attribute on that same line, or a preceding one, is
+    seen, and stops at the first non-attribute line above it. The line above a
+    production fn is its sibling closing brace, which breaks the walk, so a
+    sibling attribute can never be seen here. The direction that found this
+    failed with the caller-census no-call-site refusal, because a sibling
+    attribute sitting about 66 characters above a real caller skipped it.
+    """
+    hline = code.rfind(chr(10), 0, start) + 1
+    if TEST_ATTR.search(code[hline:start]):
+        return True
+    for line in reversed(code[:hline].split(chr(10))):
+        s = line.strip()
+        if not s:
+            continue
+        if not s.startswith("#["):
+            break
+        if TEST_ATTR.search(s):
+            return True
+    return False
+
 
 # The tail of a receiver that proves the SQL was already graded at a prepare:
 # only this shape is skipped as a double-grade, an accessor chain is graded.
@@ -750,7 +848,18 @@ def fmt_let_map(code: str, taken: dict[str, str] | None = None) -> dict[str, str
     return out
 
 
+# A PRAGMA is not a data write, and the `truncate` in
+# `PRAGMA wal_checkpoint(TRUNCATE)` is that pragma's mode argument, not the DDL
+# keyword WRITE_WORDS matches. rusqlite runs a pragma on the connection, so no
+# transaction the caller could hold open changes what it does: grading it as a
+# write through a door reports an atomicity gap where there is no statement to
+# make atomic. Measured at HEAD, that is crates/kasirmu-cli/src/commands/
+# backup.rs:82 fn run_restore, one of the 25 doors the rest widening surfaced.
+# It stays a graded SITE - a reader can still see it ran - and stops being a
+# write.
 def classify(sql: str) -> str:
+    if re.match(r"\s*pragma\b", sql, re.I):
+        return "read"
     if WRITE_WORDS.search(sql):
         return "write"
     if READ_WORDS.search(sql):
@@ -924,16 +1033,47 @@ class Reader:
         self.cache = {}
 
 
+def _from_disk_files(from_disk: Path, specs: tuple[str, ...]) -> list[str]:
+    """The same population, read from a fixture copy instead of git.
+
+    Two halves so a fixture cannot double-grade a file. A positive pathspec is a
+    directory glob, exactly as before. An EXCLUDED pathspec (`:!modules`) has no
+    git to evaluate it on a disk copy, so it is applied here as a path-prefix
+    filter - the same root the real pathspec excludes, and the only spelling the
+    fixture walk needs, because the fixture never contains a symlink or a nested
+    crate whose root differs.
+    """
+    positives = [s for s in specs if not s.startswith(":!")]
+    excludes = [s[len(":!"):].rstrip("/") for s in specs if s.startswith(":!")]
+    found: list[str] = []
+    if positives == ["."] or not positives:
+        found = [str(p.relative_to(from_disk)) for p in from_disk.rglob("*.rs")]
+    else:
+        for spec in positives:
+            base = from_disk / spec[: -len("/*.rs")] if spec.endswith("/*.rs") else from_disk / spec
+            found.extend(str(p.relative_to(from_disk)) for p in base.rglob("*.rs"))
+    kept: list[str] = []
+    for rel in found:
+        if any(rel == ex or rel.startswith(ex + "/") for ex in excludes):
+            continue
+        kept.append(rel)
+    return kept
+
+
 def population(root: Path, from_disk: Path | None) -> dict[str, list[str]]:
-    """The production .rs files per family, by rel path."""
+    """The production .rs files per family, by rel path.
+
+    Three ways in, one filter out: git ls-files per spec (the real census), a
+    disk walk (a fixture), and is_production at the end for both. The filter is
+    the only place a test spelling is decided, so a new family cannot forget it.
+    """
     out: dict[str, list[str]] = {}
-    for label, pattern in POPULATIONS:
+    for label, specs in POPULATIONS:
         if from_disk is not None:
-            base = from_disk / pattern[: -len("/*.rs")] if pattern.endswith("/*.rs") else from_disk / pattern
-            found = sorted(str(p.relative_to(from_disk)) for p in base.rglob("*.rs"))
+            found = _from_disk_files(from_disk, specs)
         else:
             proc = subprocess.run(
-                ["git", "-C", str(root), "ls-files", pattern],
+                ["git", "-C", str(root), "ls-files", *specs],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -941,11 +1081,7 @@ def population(root: Path, from_disk: Path | None) -> dict[str, list[str]]:
             if proc.returncode != 0:
                 raise CensusError(f"git ls-files failed: {proc.stderr.strip()}")
             found = [line for line in proc.stdout.splitlines() if line.strip()]
-        out[label] = [
-            rel
-            for rel in found
-            if rel.endswith(".rs") and not rel.endswith("_tests.rs") and "/tests/" not in rel
-        ]
+        out[label] = sorted({rel for rel in found if is_production(rel)})
     return out
 
 
@@ -991,6 +1127,17 @@ def census_family(
     file_consts = const_map(code)
     sites = writes = unresolved = 0
     for start, end, _head in fn_spans(code):
+        # The round-68 third half. A file is not the only spelling of test code:
+        # platform/core/src/database/identity_sync.rs holds four #[test] fns that
+        # seed an in-memory db, and their writes graded as production DOORS - the
+        # file is production-named, so is_production keeps it and the span walk
+        # walked the test fns with the rest. Measured at HEAD, that is four of the
+        # 30 doors the widening surfaces, all inside `mod tests { ... }`. A test fn
+        # never reaches a shipped transaction, so grading one is a false door and a
+        # reader who trusts the count walks the wrong file. The attribute is the
+        # evidence, and it is read from the text immediately before the fn header.
+        if is_test_frame(code, start):
+            continue
         body = code[start:end]
         # A let binding is fn-scoped and const_map is file-scoped, so the two
         # are merged per fn rather than once per file: two fns each holding a
@@ -1005,7 +1152,25 @@ def census_family(
         consts = {**file_consts, **literals, **fmt_let_map(body, literals)}
         fn_doors: list[dict[str, str]] = []
         fn_writes = 0
-        sig = code[start : start + 500].split("{")[0]
+        # The header is read to the fn BODY brace, never from a fixed window.
+        #
+        # The window was 500 characters and it under-graded a real transaction
+        # parameter: crates/kasirmu-api/src/routes/settings.rs fn apply_ops_sqlite
+        # takes `conn: &rusqlite::Transaction<'_>`, but its parameter list opens
+        # with a six-line comment (O-M27, the note that records the type change
+        # that repaired the defect), so the masked file carries ~1,400 blanked
+        # characters before the first parameter and the window cut the header at
+        # "fn apply_ops_sqlite(" - tx_param False, conn_param False, and its
+        # DELETE at :568 graded a DOOR the signature already refuses. Same class
+        # as the ROUND-51 ADDENDUM in _skip_ref: a bounded slice answers "does
+        # this fit in N characters", and for a long doc comment between the
+        # header and its parameters the answer is no, silently.
+        #
+        # The brace is the boundary that is always right: span starts at the
+        # `fn` keyword and the first brace after it opens the body, so nothing
+        # between them can be anything but the header. One find() per fn.
+        brace = code.find("{", start)
+        sig = code[start:brace] if brace > 0 else code[start : start + 500]
         txs = [m.start() for m in OWN_TX.finditer(body)]
         # Both spellings of the same evidence: the method/constructor OWN_TX and
         # the SQL-text savepoint below. Both feed the position comparison, so a
@@ -1333,14 +1498,17 @@ def production_rs(root: Path, from_disk: Path | None) -> list[str]:
         if proc.returncode != 0:
             raise CensusError(f"git ls-files failed: {proc.stderr.strip()}")
         found = proc.stdout.splitlines()
-    return [
-        rel
-        for rel in found
-        if rel.strip()
-        and rel.endswith(".rs")
-        and not rel.endswith("_tests.rs")
-        and "/tests/" not in rel
-    ]
+    # The SAME filter population() applies, not a second copy of its first
+    # half. The caller population was the LAST place still name-shaped only: it
+    # dropped a _tests.rs sibling and a tests/ directory and nothing else, so the
+    # seven tracked files named tests.rs / testing.rs / test_helpers.rs were
+    # walked as callers. Measured over HEAD, platform/core/src/database/
+    # identity_sync.rs and starter_catalog.rs hold #[test] fns that call the real
+    # production doors - 34 of the 42 unprotected call sites the rest widening
+    # first measured, every one a test frame naming a production callee. A caller
+    # census that grades a test fn reports a refusal the tree does not have, and
+    # the reader who trusts it walks production code that is already protected.
+    return [rel for rel in found if is_production(rel)]
 
 
 def caller_sites(rel: str, code: str, name: str) -> list[dict[str, str]]:
@@ -1375,6 +1543,17 @@ def caller_sites(rel: str, code: str, name: str) -> list[dict[str, str]]:
         if at < 0:
             break
         pos = at + 1
+        # A callee NAME is a whole identifier, not a suffix of one. The needle is
+        # `name + "("`, and code.find matches it inside a longer name too: at
+        # HEAD that produced two phantom rows naming a multi-write `schema` -
+        # crates/kasirmu-core/src/db/recovery.rs:124 fn build_schema and :170 fn
+        # validate_candidate, both of them the CALL to `build_schema()`, whose
+        # tail is the eight characters `schema(`. A caller census that reports a
+        # refusal the tree does not have is worse than one that reports fewer: the
+        # reader walks eight real sites against forty-two and stops trusting the
+        # count. The guard is the character immediately before the match.
+        if at > 0 and (code[at - 1].isalnum() or code[at - 1] == "_"):
+            continue
         if DEF_HEAD.search(code[max(0, at - 40) : at]):
             continue
         enclosing = next(((s, e, h) for s, e, h in spans if s <= at < e), None)
@@ -1390,6 +1569,17 @@ def caller_sites(rel: str, code: str, name: str) -> list[dict[str, str]]:
             )
             continue
         start, end, span_head = enclosing
+        # The SAME test-fn skip census_family applies, and for the same reason.
+        # Measured over HEAD, the rest widening put 34 #[test] frames into the
+        # caller census: platform/core/src/database/identity_sync.rs and
+        # starter_catalog.rs are production-NAMED, so is_production keeps both,
+        # and the caller population has no other filter. A #[test] fn that calls
+        # a real door names a refusal the tree does not have, and it is 34 of the
+        # 42 unprotected sites first measured - which is how a census reports
+        # "42 without a transaction in the caller" when the production answer is
+        # 8. Reader trusts the number, walks eight real sites against forty-two.
+        if is_test_frame(code, start):
+            continue
         if re.sub(r"^fn\s+", "", span_head.strip()) == name:
             out.append(
                 {
@@ -2997,6 +3187,22 @@ impl Store {
             "crates/kasirmu-core/src/db/selfref.rs": self_caller,
         }
 
+        # A PRAGMA is not a data write, and `truncate` is that pragma's mode
+        # argument rather than the DDL keyword WRITE_WORDS matches. Graded as a
+        # write it produced one of the 25 doors the rest widening surfaced -
+        # crates/kasirmu-cli/src/commands/backup.rs:82 fn run_restore - and an
+        # atomicity gap where rusqlite runs the statement on the connection, so
+        # no transaction the caller could hold open changes what it does.
+        want(
+            "a PRAGMA is a graded site and never a write: truncate is a mode, not DDL",
+            (
+                classify("PRAGMA wal_checkpoint(TRUNCATE)"),
+                classify("PRAGMA foreign_keys = ON"),
+                classify("DELETE FROM settings WHERE id = ?1"),
+            ),
+            ("read", "read", "write"),
+        )
+
         def callers_of(callee_src, files):
             """Run the caller census over its own fixture tree; return (payload, rc). A private tempdir keeps the caller files out of the census of WRITE_TX_SOURCE beside it, and the fixture doors are seeded into the baseline from a first pass so the verdict under test is the caller verdict."""
             import io as _io
@@ -3088,6 +3294,57 @@ impl Store {
             "a census that cannot see a multi-door fn is refused by name",
             (rc3, "caller census floor" in err3),
             (2, True),
+        )
+        # A callee NAME is a whole identifier, not a suffix of one. The needle is
+        # `name + "("`, and code.find matches it inside a longer name too: at
+        # HEAD the caller census named recovery.rs:124 fn build_schema and :170 fn
+        # validate_candidate as two `schema` call sites with no transaction,
+        # which are the CALL to `build_schema()` - the tail of that name IS the
+        # needle. A refusal the tree does not have costs more than a missing one,
+        # because the reader stops trusting the count and walks eight real sites
+        # against forty-two. The fixture puts the callee's name at the tail of a
+        # longer fn name and asserts the phantom is not reported.
+        # The callee is named so that another fn's name ENDS with it, which
+        # is the whole defect: the needle is `schema(` and the match lands
+        # inside `load_schema(`. The fixture carries one genuine caller (own-tx)
+        # and one long-named fn that calls something else entirely, so the only
+        # difference a mutant makes is the phantom.
+        schema_callee = """
+struct Store { conn: rusqlite::Connection }
+fn schema(conn: &Connection) {
+    conn.execute("CREATE TABLE IF NOT EXISTS t (id INTEGER)", []).unwrap();
+    conn.execute("INSERT INTO t VALUES (1)", []).unwrap();
+}
+"""
+        suffix_caller = """
+struct Store { conn: rusqlite::Connection }
+fn read_config(conn: &Connection) {
+    conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0)).unwrap();
+}
+fn load_schema() {
+    read_config(&conn());
+}
+fn apply_schema() {
+    let tx = conn().unchecked_transaction().unwrap();
+    schema(&tx);
+    tx.commit().unwrap();
+}
+"""
+        payload_s, rc_s, err_s = callers_of(schema_callee, {"platform/rest/src/seed.rs": suffix_caller})
+        want(
+            "a fn whose name ends with the callee name is not a call site of it",
+            (payload_s["callers"]["counts"]["no-tx"], rc_s),
+            (0, 0),
+        )
+        want(
+            "the long-named fn is not reported as a caller of the callee",
+            sorted(s["fn"] for s in payload_s["callers"]["unprotected"]),
+            [],
+        )
+        want(
+            "the callee still has its production caller, so the fixture grades it",
+            payload_s["callers"]["multi_fns"],
+            ["schema"],
         )
 
         # --- the conn-param widening (round 54) -----------------------------
@@ -3671,6 +3928,115 @@ fn update_owner_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
                 rc18,
             ),
             ([("tx", "update_owner_scoped"), ("tx", "update_staff_scoped")], 0),
+        )
+
+        # --- the third family (round 66) ------------------------------------
+        # POPULATIONS walked two directories until round 66, so the 660 files
+        # outside modules/ and core db/ were graded by nothing at all. The
+        # "rest" family closes that with a pathspec-exclusion-by-root spec, and
+        # the fixture above has to prove THREE things the real census gets free:
+        # that the family is walked from a fixture, that the exclusion prefixes
+        # drop the two positive families instead of double-grading them, and
+        # that is_production filters a test-support name that sits INSIDE the
+        # rest root (platform/core/src/settings/tests.rs and its six siblings
+        # were graded as production callers at HEAD). Without a fixture file in
+        # the rest root the whole family runs through an empty population, which
+        # is exactly how the hole survived round 48.
+        rest_probe = """
+fn update_rate_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    create_user_in_tx(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+"""
+        rest_probe = """
+fn update_rate_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    create_user_in_tx(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+"""
+        payload19, rc19, err19 = chains_of(
+            chain_callee,
+            {
+                "crates/kasirmu-api/src/routes/rest_probe.rs": rest_probe,
+                "crates/kasirmu-api/src/routes/testing.rs": rest_probe,
+            },
+        )
+        want(
+            "the rest family is walked from a fixture, and a test-support name inside it is not",
+            (
+                payload19["population"]["rest"]["files"],
+                payload19["population"]["modules"]["files"],
+                payload19["population"]["core-db"]["files"],
+            ),
+            # The chain fixture ships no modules/ file, so that family is empty
+            # here - and is still named, which is the point: three families are
+            # reported from one disk walk instead of two.
+            (1, 0, 1),
+        )
+        want(
+            "a rest-family frame is a frame the chain walk can reach",
+            [(t["terminal"], t["file"]) for t in payload19["chains"]["terminals"]],
+            [("tx", "crates/kasirmu-api/src/routes/rest_probe.rs")],
+        )
+        want(
+            "a chain that reaches a rest-family transaction is green",
+            (payload19["chains"]["counts"], rc19),
+            ({"tx": 1, "no-tx": 0, "root": 0, "cycle": 0, "depth": 0}, 0),
+        )
+
+        # --- a #[test] frame is not a caller (round 66) ----------------------
+        # The rest widening first measured 42 unprotected call sites and the
+        # production answer was always 8: 34 of them were #[test] fns in two
+        # production-NAMED files (platform/core/src/database/identity_sync.rs and
+        # starter_catalog.rs), which is_production keeps because the name is
+        # production. A test that seeds an in-memory db opens no transaction
+        # because it does not need one, so the count was noise that buried the
+        # eight real ones. The fixture puts a #[test] fn and a #[tokio::test]
+        # beside a production caller and asserts neither is graded.
+        testfn_callee = schema_callee
+        testfn_caller = """
+struct Store { conn: rusqlite::Connection }
+#[test]
+fn seeds_an_in_memory_db() {
+    schema(&conn());
+}
+#[tokio::test]
+async fn seeds_with_a_runtime() {
+    schema(&conn());
+}
+fn apply_it(db: &rusqlite::Connection) {
+    let tx = db.unchecked_transaction().unwrap();
+    schema(&tx);
+    tx.commit().unwrap();
+}
+#[test] fn inline_attr_seeds() { schema(&conn()); }
+"""
+        payload20, rc20, err20 = callers_of(
+            testfn_callee,
+            {"platform/rest/src/seed.rs": testfn_caller},
+        )
+        want(
+            "a #[test] or #[tokio::test] frame is not a caller of the callee",
+            (
+                payload20["callers"]["counts"]["no-tx"],
+                sorted(s["fn"] for s in payload20["callers"]["unprotected"]),
+                payload20["callers"]["counts"]["own-tx"],
+            ),
+            (0, [], 1),
+        )
+        want(
+            "an attribute on the same line as the fn header is seen too",
+            payload20["callers"]["counts"]["no-tx"],
+            0,
+        )
+        want(
+            "the production caller beside them is still graded, so the census is not empty",
+            payload20["callers"]["multi_fns"],
+            ["schema"],
         )
 
     if cases:

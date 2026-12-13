@@ -5002,3 +5002,147 @@ facade that takes sql: &str and is graded at its literal-SQL call sites. The oth
 27 are .query_map / .query_row / .query / .prepare / .prepare_cached, which rusqlite
 cannot write with. The hand question round 59 left open is closed NO.
 
+## 2026-12-13 - The census walked 152 files and called the other 660 dormant
+
+### The unit
+
+The recorded next unit was the walk itself. POPULATIONS was
+(`modules`, `modules/*.rs`) and (`core-db`,
+`crates/kasirmu-core/src/db/*.rs`) - 152 of 812 tracked production
+.rs files. Walking the other 660 with the SAME census_family and the SAME
+reader measured 594 sites / 207 writes / 70 unresolved in them: own-tx 115,
+tx-handle 23, tx-param 0, conn-param 31, door 38 (22 single + 16 multi).
+The round-48 decision to defer the widening rested on the premise that the rest
+is dormant code with no caller. Measured, that premise is FALSE: the baselined
+profile/user.rs door has caller evidence pointing into
+apps/mobile-tauri/src/commands/staff.rs, which lives in the 660. The comment
+above DEF_HEAD already admitted the hole by name - the 152 files the door census
+walks cannot see a caller in kasirmu-bridge or in apps/ - and it was still
+deferred, which is the shape of a defect that has already been described and not
+repaired.
+
+### Three defects found inside the hole
+
+1. THE POPULATION FILTER WAS NAME-SHAPED ONLY. It dropped a _tests.rs sibling
+and a tests/ directory and nothing else, so seven tracked files NAMED tests.rs /
+testing.rs / test_helpers.rs were graded as production:
+apps/mobile-tauri/src/commands/testing.rs, crates/kasirmu-bridge/src/testing.rs,
+crates/kasirmu-security/src/test_helpers.rs,
+platform/core/src/settings/test_helpers.rs, platform/core/src/settings/tests.rs,
+platform/kernel/src/kernel/tests.rs, platform/sync/src/test_helpers.rs.
+
+2. TEST CODE ALSO LIVES IN PRODUCTION-NAMED FILES. platform/core/src/database/
+identity_sync.rs holds four #[test] fns that seed an in-memory db, and their
+writes graded as production DOORS - two fns
+(refreshes_auth_fields_when_the_row_already_exists and
+refuses_to_displace_another_identity_for_the_same_username) with two writes each
+at :267/:274 and :307/:314. A test fn never reaches a shipped transaction.
+
+3. THE MULTI SHAPE COUNTS STATEMENTS, NOT PATHS. Two doors are labelled multi
+although no execution can run both statements: apps/cloud-server/src/webhooks.rs
+fn record_event_processed (:771 PG branch and :786 sqlite branch, mutually
+exclusive by a `return Ok(())` between them, with the file comment at
+:750-757 saying atomicity is deliberately left to its own) and
+crates/kasirmu-bridge/src/settings.rs fn get_hardware_settings (:344 in step 2
+which returns, :379 in the step-3 fallback). The genuine multi rows are
+tax_rates.rs create_tax_rate (:304 + :320, sequential stamps), updater.rs
+prepare_and_launch_update (:507 + :513, settings writes discarding both errors),
+and workspaces.rs repair_store_db_from_global_rows (:147 + :160, two sequential
+loops).
+
+### The repair, and what the widened tree measures
+
+A THIRD family ("rest", ("." , ":!modules",
+":!crates/kasirmu-core/src/db")) with pathspec-exclusion-by-root, so a file under
+a new crate is graded without editing the list. TEST_SUPPORT_NAMES plus
+is_production() as the ONE filter both families use. _from_disk_files() carries
+the same walk into the fixture tree. And three repairs found while reading the
+doors:
+
+- A callee NAME was matched as a SUFFIX of a longer identifier. The needle is
+  `name + "("`, and code.find matches it inside a longer name - at HEAD that
+  produced two phantom rows, crates/kasirmu-core/src/db/recovery.rs:124 fn
+  build_schema and :170 fn validate_candidate, both of them the CALL to
+  `build_schema()`, whose tail is the eight characters `schema(`. Fixed with an
+  identifier-boundary guard. DEF_HEAD cannot catch it: the text before the needle
+  is `fn build_`, and its pattern requires the match to end exactly at the needle.
+  Caller census unprotected: 42 -> 14 -> 10 after both fixes.
+- A PRAGMA was graded as a WRITE. classify() tests WRITE_WORDS before READ_WORDS
+  and `truncate` in PRAGMA wal_checkpoint(TRUNCATE) matches, which made
+  crates/kasirmu-cli/src/commands/backup.rs:82 fn run_restore a new door. rusqlite
+  runs a pragma on the connection, so no transaction the caller could hold open
+  changes what it does; the arm reads it and nothing else.
+- A fixed 96-character window for the test-frame skip (below).
+
+Measured over HEAD, the basis the Reader reads: whole tree 1554 sites / 575
+writes / 97 unresolved, buckets own-tx 324, tx-handle 75, tx-param 4, conn-param
+57, door 115, shapes single 101 / multi 14. Per family: core-db 97 files / 962
+sites / 371 writes / 28 unresolved - own-tx 205, tx-handle 49, tx-param 0,
+conn-param 27, door 90 (86 single + 4 multi); modules 55 / 32 / 12 / 1; rest 653
+files / 561 sites / 192 writes / 68 unresolved - own-tx 114, tx-handle 23,
+tx-param 1, conn-param 30, door 24 (14 single + 10 multi). The 90 baselined doors
+are all still found, stale_baseline is EMPTY, and the 24 new ones are refused
+until each is baselined with a written reason. The isolation proof: an old-sig
+variant of the checker gives sites 1554 / writes 575 / unresolved 97 IDENTICAL
+either way, with only the door count moving - so the signature repair that
+removed the one false door (crates/kasirmu-api/src/routes/settings.rs:568 fn
+apply_ops_sqlite, whose closure write inherited a parameter declared OUTSIDE the
+closure) drops no site.
+
+The rest-family fixture was the second half of the repair: the fixture shipped
+only modules/ and core-db files, so the third family walked an EMPTY population
+- exactly how the hole survived round 48. Three directions added, kill proofs
+M1 (exclusion-prefix list disabled) and M2 (is_production returns True) both
+KILLED, M3 (the caller-side test-fn skip removed) SURVIVED, which is why the
+next repair exists.
+
+### THE SELF-DEFECT - a character window that skipped the caller it was looking for
+
+The test-frame skip was `pre = code[max(0, start - 96) : start]` followed by a
+substring test for #[test] / #[tokio::test] / #[cfg(test)]. Two measured defects,
+both found by the direction written to pin the repair:
+
+- A fixed 96-character WINDOW reaches backwards past a short sibling body and
+  into that sibling ATTRIBUTE. In the new fixture the distance from
+  #[tokio::test] to fn apply_it is about 66 characters, so a production caller
+  opening its own transaction was skipped as a test frame and the caller census
+  refused with "the conn-param multi-write fn(s) (schema) have no call site in the
+  walked population". That is a refusal the tree does not have, reported at
+  exit 2 - the noise class this whole family was built to remove.
+- A window that stops at `fn` alone misses #[tokio::test] above an `async fn`,
+  because the walk breaks on the word `async`.
+
+is_test_frame(code, start) walks LINE boundaries instead: it starts at the
+beginning of the header LINE (so an attribute on that same line, or a preceding
+one, is seen) and stops at the first non-attribute line above it. The line above
+a production fn is its sibling closing brace, which breaks the walk, so a sibling
+attribute can never be seen here. Both kill proofs KILLED: removing the
+header-line check fails the inline-attribute direction (expected (0, [], 1), got
+(1, ['fn inline_attr_seeds'], 1)), and replacing the break with a continue
+fails the test-fn direction with the no-call-site KeyError. Self-test 106 ->
+112 directions.
+
+### The one door that was a real defect
+
+apps/mobile-tauri/src/commands/updater.rs fn prepare_and_launch_update wrote two
+settings stamps with BOTH ERRORS DISCARDED (`let _ =` SETTING_PREVIOUS_VERSION,
+SETTING_LAST_BACKUP_PATH) while the load-bearing VACUUM beside them IS
+fail-closed. A discarded error left a backup on disk with no settings row
+pointing at it, so the rollback path would find no previous version and no last
+backup path - silent, one round later. Committed 34d0f943a fix(mobile): refuse an
+update whose previous-version stamp was not written; the two lines moved from
+:507/:513 to :513/:521 in HEAD. The other 23 doors are baselined with written
+reasons: single-statement autocommit is atomic by itself on both engines, OR
+IGNORE / OR REPLACE is idempotent so a retry is the repair, the two webhooks.rs
+and the two settings.rs pairs are branch-exclusive, and the two tax_rates.rs
+stamps are conditional and same-row. One note names the census shape read as a
+limitation, not an acceptance of a real gap.
+
+### What the chain walk says now, and the unit it names
+
+Over the widened tree the walk measures 205 terminals: 133 reach a transaction,
+60 reach none, 4 dead-end, 8 cycle, 0 deeper than 8. The caller census reports
+10 direct unprotected sites; the other 50 no-tx terminals are deeper frames
+reached through `param` recursion, which is the first time that population has
+been enumerated at all. It is a measurement, not yet a verdict: each of the 60
+must be read before any of them is called a gap. NEXT UNIT.
