@@ -77,7 +77,7 @@ pub async fn link_device_google(
     }
     // The link earned a sync credential whenever the server could issue one; store it now so
     // the device is ready to sync (ADR #54 §2.5 step 7).
-    store_earned_credential(&state, account.terminal.as_ref()).await?;
+    store_earned_credential(&state, account.terminal.as_ref()).await;
     Ok(account)
 }
 
@@ -158,7 +158,7 @@ pub async fn link_device_email_consume(
         &code,
     )
     .await?;
-    store_earned_credential(&state, account.terminal.as_ref()).await?;
+    store_earned_credential(&state, account.terminal.as_ref()).await;
     Ok(account)
 }
 
@@ -166,13 +166,25 @@ pub async fn link_device_email_consume(
 ///
 /// A link that earned nothing is not an error: the account is linked either way, and the reply's
 /// `issued` flag is what tells the two apart.
+///
+/// A storage failure is ALSO not a link failure. Propogating it made a successful sign-in report
+/// "Could not sign in with Google" — the merchant's second complaint on 2026-12-14, after a link
+/// whose credential had in fact been stored. The two facts are separate: the account is linked,
+/// and sync needs the credential. So the error is logged and swallowed here, and the sync
+/// settings surface (`has_api_key: false`, `enabled: false`) is where a missing credential is
+/// visible and fixable, rather than being reported as a failed sign-in.
 async fn store_earned_credential(
     state: &State<'_, AppState>,
     terminal: Option<&kasirmu_core::desktop_link::TerminalCredential>,
-) -> Result<(), AppError> {
+) {
     let ctx = state.bridge_ctx();
-    kasirmu_bridge::sync::store_linked_terminal(&ctx, terminal).await?;
-    Ok(())
+    if let Err(error) = kasirmu_bridge::sync::store_linked_terminal(&ctx, terminal).await {
+        tracing::warn!(
+            %error,
+            "device link succeeded but the sync credential could not be stored; \
+             the account is linked and sync can be re-enabled in Settings"
+        );
+    }
 }
 
 /// Starts a device-code pairing session (ADR #56 §2.5 / §5 Q1).
@@ -203,7 +215,7 @@ pub async fn poll_device_pairing(
     if resp.status == "claimed"
         && let Some(ref terminal) = resp.terminal
     {
-        store_earned_credential(&state, Some(terminal)).await?;
+        store_earned_credential(&state, Some(terminal)).await;
     }
     Ok(resp)
 }
