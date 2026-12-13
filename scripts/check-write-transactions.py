@@ -476,7 +476,14 @@ def is_production(rel: str) -> bool:
     if not rel.endswith(".rs") or rel.endswith("_tests.rs") or "/tests/" in rel:
         return False
     return rel.rsplit("/", 1)[-1] not in TEST_SUPPORT_NAMES
-TEST_ATTR = re.compile(r"#[[]\s*(?:cfg\(\s*)?(?:tokio::)?test\b")
+# Written as an escaped literal bracket, not the "[[ ]]" character-class spelling this
+# line carried until 2026-12-14. That spelling still MATCHED (a class holding one
+# character is that character's match), but Python parsed it through the nested-set
+# path and emitted `FutureWarning: Possible nested set at position 2` on every run of
+# this checker - including every CI invocation. Behaviour was correct and the warning
+# still cost something: a warning on a gate's stderr trains readers to skim past the
+# line where a real one would appear. Same predicate, no class:
+TEST_ATTR = re.compile("#\\[\\s*(?:cfg\\(\\s*)?(?:tokio::)?test\\b")
 
 
 def is_test_frame(code: str, start: int) -> bool:
