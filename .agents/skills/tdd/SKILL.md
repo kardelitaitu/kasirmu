@@ -3,7 +3,15 @@ name: tdd
 description: Test-driven development workflow for kasir.mu — the 7-phase loop (Analyze → Find Weaknesses → Red/Green/Refactor → Verify → Journal → Update Docs → Commit), the fast TDD loop tooling (scripts/test-tdd.sh, [profile.tdd], nextest), and per-layer testing conventions. Use when fixing a bug, adding a feature test-first, or running a TDD cycle in any kasirmu-* crate, platform/*, modules/*, app, or ui/.
 ---
 
-<!-- Amendment 2026-10-09 (BK): .githooks/pre-commit now runs 8 steps — the
+<!-- Amendment 2026-12-14 (BK): .githooks/pre-commit now runs 9 steps — a
+     `cargo check --all-targets` over the crates a commit stages was added as
+     step 9 after `HEAD` sat unbuildable for 207 commits (commit 43c81ba43
+     changed a signature and missed two call sites; none of the previous eight
+     steps ran `cargo`). The version/finding notes below describe the 8-step
+     hook as it stood on their dates and are left as dated records. -->
+
+<!-- Amendment 2026-10-09 (BK): .githooks/pre-commit runs 8 steps as of this
+     date — the
      stamp below re-measured `grep -c '^# ──'` as seven, matching the file at
      the time. The pre-commit hook gained a check-only Rust format step over
      the staged .rs files, and the enumerated list in the body was updated
@@ -186,7 +194,7 @@ Small, focused, well-described — while context is fresh.
 - Branch naming: `feat/<name>`, `fix/<name>`, `test/<name>`, `refactor/<name>`, `docs/<name>`, `chore/<name>`.
 - Conventional Commits: `fix(sync): quarantine poison remote items after retry budget` — summary ≤ 72 chars, imperative mood, body explains *why*.
 - One behavior per commit. The commit is the unit of review and bisect.
-- The `.githooks/pre-commit` hook runs automatically if `core.hooksPath` is set — don't bypass with `--no-verify`; fix the issue instead. **Source of truth is the hook itself: `grep -n '^# ──' .githooks/pre-commit`, and `AGENTS.md` enumerates every step with its rationale.** There are eight: LF normalization, staged bundle parity, FTL dedupe, migration column-type lint, PG drift guard, Go, FTL orphan lint (step 7, fires only when a `.ftl` is staged), and Rust format (step 8, a check-only `rustfmt --check` over the staged `.rs` files). cargo fmt was a pre-commit AUTO-format step until 2026-09-13, when it was removed — the step ran `cargo fmt --all`, the whole workspace, so under concurrent agents it reformatted every other session's in-flight `.rs` files in the working tree. Step 8 is check-only (never `-w`) and scoped to the staged files, so it cannot rewrite anyone else's work; the workspace-wide `cargo fmt --all -- --check` stays in pre-push (advisory since 2026-10-08), CI, `check.sh` and `release.sh`. Heavy UI typecheck and Vitest i18n run under pre-push (`scripts/run-pre-push.py`) and CI. `scripts/verify-agents-mirrors.py` polices `AGENTS.md` and its mirrors against the hook, so a restated count that disagrees is a red build.
+- The `.githooks/pre-commit` hook runs automatically if `core.hooksPath` is set — don't bypass with `--no-verify`; fix the issue instead. **Source of truth is the hook itself: `grep -n '^# ──' .githooks/pre-commit`, and `AGENTS.md` enumerates every step with its rationale.** There are nine: LF normalization, staged bundle parity, FTL dedupe, migration column-type lint, PG drift guard, Go, FTL orphan lint (step 7, fires only when a `.ftl` is staged), Rust format (step 8, a check-only `rustfmt --check` over the staged `.rs` files), and Rust compile (step 9, `cargo check --all-targets` over the crates the commit stages — added 2026-12-14 after `HEAD` sat unbuildable for 207 commits). cargo fmt was a pre-commit AUTO-format step until 2026-09-13, when it was removed — the step ran `cargo fmt --all`, the whole workspace, so under concurrent agents it reformatted every other session's in-flight `.rs` files in the working tree. Step 8 is check-only (never `-w`) and scoped to the staged files, so it cannot rewrite anyone else's work; the workspace-wide `cargo fmt --all -- --check` stays in pre-push (advisory since 2026-10-08), CI, `check.sh` and `release.sh`. Heavy UI typecheck and Vitest i18n run under pre-push (`scripts/run-pre-push.py`) and CI. `scripts/verify-agents-mirrors.py` polices `AGENTS.md` and its mirrors against the hook, so a restated count that disagrees is a red build.
 - **Never run `git push` without an explicit, direct user order.** The default end state is a local commit plus a report; the human pushes.
 
 ---

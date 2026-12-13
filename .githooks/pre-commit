@@ -338,3 +338,77 @@ if [ -n "$STAGED_RS" ]; then
         exit 1
     fi
 fi
+
+
+# ── Rust compile: affected crates ───────────────────────────────────────────
+# `cargo check --all-targets` over the crates this commit stages, never the
+# whole workspace.
+#
+# WHY THIS STEP EXISTS (added 2026-12-14). Commit 43c81ba43 added a parameter to
+# `insert_sale_line` and updated the callers it knew about; two call sites in
+# `crates/kasirmu-core/src/db/sales_checkout.rs` and `sales_lifecycle.rs` were
+# left on the two-argument form, and `HEAD` stopped compiling. Measured that
+# day: 207 commits landed on top of the break before anyone ran a build, because
+# NOTHING in the commit path compiled anything. The eight steps above are all
+# content gates (line endings, bundles, FTL, migrations, schema drift, Go,
+# rustfmt). The one `cargo check --workspace` in the repo lives in pre-push
+# (`scripts/run-pre-push.py`), and a branch with no upstream never pushes,
+# so that hook never fires either.
+#
+# SCOPE is the `.rs` files this commit stages, mapped to their owning crate by
+# the nearest ancestor `Cargo.toml`. That is the same ownership rule step 8
+# above already uses, and it is what keeps the step inside the pre-commit budget:
+# a `-p`/`--manifest-path` check against the existing target directory is
+# incremental (seconds), while `--workspace` would be the pre-push cost.
+#
+# `--all-targets` on purpose. The break this step was written for was in
+# production code, but the identical shape -- a signature grows, one call site
+# is missed -- lands in `*_tests.rs` and `benches/` just as easily, and a
+# test body that does not compile is still a broken commit.
+#
+# Skipped silently when no `.rs` file is staged; a commit that touches only
+# docs, SQL or `.ftl` should not pay for a compile.
+STAGED_RS_COMPILE=$(git diff --cached --name-only --diff-filter=ACM -- '*.rs' || true)
+if [ -n "$STAGED_RS_COMPILE" ]; then
+    CARGO=""
+    if command -v cargo >/dev/null 2>&1; then
+        CARGO="cargo"
+    elif [ -x "$HOME/.cargo/bin/cargo" ]; then
+        CARGO="$HOME/.cargo/bin/cargo"
+    elif [ -x "/opt/homebrew/opt/rustup/bin/cargo" ]; then
+        CARGO="/opt/homebrew/opt/rustup/bin/cargo"
+    fi
+    if [ -z "$CARGO" ]; then
+        echo "error: cargo not found — install the Rust toolchain or add cargo to PATH. Aborting commit." >&2
+        exit 1
+    fi
+    # One crate root per touched directory. `dirname` walks up to the nearest
+    # Cargo.toml; a .rs file with none above it has no crate to check and is
+    # reported rather than silently dropped.
+    CRATE_DIRS=""
+    for f in $STAGED_RS_COMPILE; do
+        d=$(dirname "$f")
+        while [ "$d" != "." ] && [ "$d" != "/" ] && [ ! -f "$d/Cargo.toml" ]; do
+            d=$(dirname "$d")
+        done
+        if [ -f "$d/Cargo.toml" ]; then
+            CRATE_DIRS="$CRATE_DIRS$d
+"
+        fi
+    done
+    CRATE_DIRS=$(printf '%s' "$CRATE_DIRS" | sort -u | sed '/^$/d')
+    if [ -z "$CRATE_DIRS" ]; then
+        echo "warning: staged .rs files have no owning Cargo.toml — compile step skipped." >&2
+    else
+        for d in $CRATE_DIRS; do
+            echo "  compile: $d"
+            if ! $CARGO check --manifest-path "$d/Cargo.toml" --all-targets --message-format short; then
+                echo "" >&2
+                echo "error: cargo check failed for a crate this commit touches ($d)." >&2
+                echo "  fix: cargo check --manifest-path $d/Cargo.toml --all-targets" >&2
+                echo "  (this step compiles only; it never rewrites your files)" >&2
+                exit 1
+            fi
+        done
+    fi
+fi

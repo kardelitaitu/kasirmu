@@ -252,7 +252,7 @@ def _snapshot_texts(rels: list[str], base: Path = ROOT) -> dict[str, str]:
     """{path: text} for `rels`, read from SNAPSHOT in ONE `git cat-file --batch`.
 
     One process, not one per file: the reference surface is ~700 files under `ui/src`,
-    and the deployed pre-commit budget for all eight steps is under a second. A path git
+    and the deployed pre-commit budget for all nine steps is under a second. A path git
     answers `missing` for is simply absent from the mapping -- the caller decides whether
     absence is a finding or just no allowlist. Raises `SnapshotUnreadable` when the batch
     itself fails; that is the same refusal as an unlistable snapshot.

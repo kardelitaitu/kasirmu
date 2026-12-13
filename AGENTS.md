@@ -109,7 +109,7 @@ value smells stale, refresh via §7.5 folded into a call you already need.
 | Version | Locked at `0.0.42`. NEVER modify version numbers in any manifest. |
 | Commit | ONE permitted form: `git commit -m "<type>(<area>): <subject>" -- path/one path/two`. New files: one chained line `git add -- <paths> && git commit -m "..." -- <paths>`. Full policy + shared-index warnings: §7. |
 | Push | Only on the user's explicit order. Never otherwise. |
-| Gates | Opt-in per clone: `git config core.hooksPath .githooks` — eight steps, §2. |
+| Gates | Opt-in per clone: `git config core.hooksPath .githooks` — nine steps, §2. |
 | UI work | All npm scripts from inside `ui/`. Never bare `tsc`/`eslint` (§5). |
 | Rust work | `cargo check -p <crate>` for iteration. Clippy/workspace tests: pre-push only (§5). |
 | Secrets | user-scope env vars (§4) — mixed `KASIRMU_*` / `OZ_*` prefixes, copy the name verbatim. Never hardcode; never commit `.env`. |
@@ -157,7 +157,7 @@ and re-plans instead of grinding):
 | UI change | Read → edit → `npm run lint && npm run typecheck` (from `ui/`) → commit | 4–6 |
 | Migration change | Edit `*.sql` + registry in `migrations.rs` → `python3 scripts/generate-pg-migration.py` → commit both paths | 5–8 |
 
-## 2. Pre-commit gates — eight steps
+## 2. Pre-commit gates — nine steps
 
 Opt in per clone: `git config core.hooksPath .githooks`. Each step fires only on the
 paths it cares about:
@@ -170,6 +170,7 @@ paths it cares about:
 6. **Go gate**
 7. **FTL orphan lint**
 8. **Rust format (staged)**
+9. **Rust compile (affected crates)**
 
 The labels are bold for a reason: `scripts/verify-agents-mirrors.py` grades this list
 (`N. **name**`) against the hook's own section names, and an unbolded list is read as a
@@ -178,6 +179,10 @@ numeral alone, which leaves the names ungraded.
 Per-step commands and CI backstops: `docs/operations/agent-gates.md`. `cargo fmt` is
 not a pre-commit step (removed 2026-09-13); formatting is check-only via pre-push,
 `dev-ci.yml#cargo-check`, `scripts/check.sh`, and `scripts/release.sh`.
+
+Step 9 was added 2026-12-14 after `HEAD` sat unbuildable for 207 commits (see §7.3):
+the eight steps above are content gates and none of them compiled anything. It runs
+`cargo check --all-targets` over the crates the commit stages, never the workspace.
 
 ## 3. Critical directives (MUST FOLLOW)
 
