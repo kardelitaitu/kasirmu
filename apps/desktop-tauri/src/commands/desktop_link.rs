@@ -42,11 +42,17 @@ pub async fn link_device_google(
         }
     };
     let base_url = kasirmu_core::attestation::resolved_origin().url;
-    let account = kasirmu_bridge::desktop_link::link_device(
+    // Raised in BOTH arms below: a refusal explains itself in the app window, so the merchant
+    // has to be looking at it, not at the browser tab that just finished.
+    let account = match kasirmu_bridge::desktop_link::link_device(
         &base_url,
         &api_key,
         &machine_id,
         LINK_WAIT,
+        // The macOS bundle registers no URL scheme (no CFBundleURLTypes, no deep-link plugin),
+        // so the tab must not navigate anywhere: aiming it at kasirmu://return is what made
+        // Safari answer "the address is invalid" after a link that had actually succeeded.
+        kasirmu_bridge::desktop_link::BrowserHandoff::CloseWindow,
         |url: String| async move {
             // The app's own opener: https-only and percent-encoded by ADR #38's rule, so the
             // consent URL — which carries our loopback redirect as a query value — is the only
@@ -56,7 +62,19 @@ pub async fn link_device_google(
                 .map_err(|e| kasirmu_bridge::error::BridgeError::Internal(e.to_string()))
         },
     )
-    .await?;
+    .await
+    {
+        Ok(account) => account,
+        Err(error) => {
+            if let Some(app) = state.app.as_ref() {
+                crate::app_setup::bring_main_window_to_front(app);
+            }
+            return Err(error.into());
+        }
+    };
+    if let Some(app) = state.app.as_ref() {
+        crate::app_setup::bring_main_window_to_front(app);
+    }
     // The link earned a sync credential whenever the server could issue one; store it now so
     // the device is ready to sync (ADR #54 §2.5 step 7).
     store_earned_credential(&state, account.terminal.as_ref()).await?;

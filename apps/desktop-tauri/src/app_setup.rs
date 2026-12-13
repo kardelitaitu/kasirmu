@@ -262,9 +262,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // position flash while window-state restores its position/size.
     // After setup completes we explicitly show it. If the window
     // is not found (e.g. headless/CI), this is a no-op.
-    if let Some(main_window) = app.get_webview_window("main") {
-        let _ = main_window.show();
-    }
+    bring_main_window_to_front(app.handle());
 
     setup_cloud::configure(app)?;
     setup_daemons::configure(app)?;
@@ -272,4 +270,24 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     setup_local_api::configure(app)?;
 
     Ok(())
+}
+
+/// Shows the main window and brings it to the front.
+///
+/// Used at startup, and after the device-link flow: the Google consent screen runs in the
+/// system browser, so when it finishes the app is behind a browser window. Without this the
+/// merchant is left in a tab that (correctly) no longer navigates anywhere, wondering whether
+/// the sign-in landed.
+///
+/// Every step is best-effort and ignored: a shell without a window (headless, CI, the tablet)
+/// has nothing to raise, and a window manager that refuses the request must not fail setup.
+pub(crate) fn bring_main_window_to_front(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.show();
+    // A minimised window stays minimised on macOS even after show()/set_focus().
+    let _ = window.unminimize();
+    let _ = window.set_focus();
 }

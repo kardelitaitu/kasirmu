@@ -43,6 +43,9 @@ pub async fn link_device_google(
         &api_key,
         &machine_id,
         LINK_WAIT,
+        // Android registers the scheme in the manifest (intent-filter VIEW + BROWSABLE, data
+        // scheme "kasirmu"), so the tab can offer a button straight back into the app.
+        kasirmu_bridge::desktop_link::BrowserHandoff::DeepLink("kasirmu://return"),
         move |url: String| {
             let app_handle = app_handle.clone();
             async move {
