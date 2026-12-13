@@ -2,7 +2,7 @@
 num: 54
 area: security
 title: "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking"
-status: Proposed (2026-09-19) — PARTLY LANDED. Amended 2026-10-07: §2.5 (desktop loopback + PKCE) is implemented — `crates/kasirmu-core/src/desktop_link.rs` (523 lines, `generate_pkce`/`pkce_challenge`), the Go side `apps/license-server/.../desktop_link_google.go` with `/start`, `/callback` and `/consume`, and the Tauri `link_device_google` command. §2.4 (the web server-side redirect) is NOT implemented: the website Worker has no Google path. So "nothing implemented" is false for desktop and true for web.
+status: Proposed (2026-09-19) — PARTLY LANDED. Amended 2026-10-07: §2.5 (desktop loopback + PKCE) is implemented — `crates/kasirmu-core/src/desktop_link.rs` (523 lines, `generate_pkce`/`pkce_challenge`), the Go side `apps/license-server/.../desktop_link_google.go` with `/start`, `/callback` and `/consume`, and the Tauri `link_device_google` command. §2.4 (the web server-side redirect) is NOT implemented: the website Worker has no Google path. So "nothing implemented" is false for desktop and true for web. Amended 2026-12-14: the served loopback page no longer navigates to an unregistered URL scheme — the return route is declared per shell (`BrowserHandoff`), which is what made Safari report "the address is invalid" on macOS after a link that had succeeded; see §2.5.
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Fresh full audit; the 2026-09-29 stamp is merged at the bottom as original evidence, delimiters stripped so it cannot nest. · MAJOR — A SPLICED BULLET, the FIFTH instance of a defect class THIS FILE'S OWN HISTORY documents: it has already needed six separate split-repairs (3ded047d2, ab9a41969, 94ad73f62, 87b01f92e, b25b5c1b7, 3f3d1bc88), each commit message naming the same mechanism — an edit that inserted a note in the middle of existing prose. One survived: the §7 P4 bullet read "**P4 — Email variant + tablet exclusion.** The purpose-bound link code (§2.6) and the" and then, after a six-line inserted "As shipped" paragraph, the orphan tail "platform helper that keeps the Google control off Android." The sentence's two halves were on either side of an insert. Repaired by reading the ORIGINAL commit (ac3b2dd4e) to recover the intended two-line bullet and placing the "As shipped" note after it, where a note belongs — not by deleting either half, since both are live content. This is the first repair in this file that did not require re-joining prose: the bullet was a stub by construction, only its order was wrong. · MINOR — four dead citations in §7-P3 and §8, all in the same paragraph family and all naming files that never existed under those names: `crates/kasirmu-bridge/src/oauth.rs` (the module is `desktop_link.rs`, which holds PKCE, URL build and redirect-URI validation), `apps/desktop-tauri/src/commands/account_link.rs` (the command is `desktop_link.rs`, the same basename in both shells), `ui/src/api/account.ts` (the wrapper is `ui/src/api/license.ts`, `linkDeviceGoogle` at :88 invoking `link_device_google`), and `oauth_tests.rs` in §8 (the suite is `desktop_link_tests.rs`). Repaired in place with a dated citation-correction note that RECORDS the wrong names rather than silently swapping them, because a reader who has seen the old spelling in a sibling document needs to know it was never real. · VERIFIED AND LEFT ALONE: the feature itself is shipped and substantial — `ui/src/app/tablet/TabletAppShell.tsx` mounts the same SetupWizard so the tablet exclusion is real code, `crates/kasirmu-core/src/desktop_link.rs`, `apps/{desktop,mobile}-tauri/src/commands/desktop_link.rs`, `ui/src/api/license.ts`, `website/src/lib/safe-next.ts` (the `?next=` origin-comparison guard), `website/worker.ts` and `crates/kasirmu-bridge/src/{browser.rs,desktop_link.rs}` all exist, and `desktop_link_tests.rs` covers PKCE derivation, URL construction and `redirect_uri` validation. · NOT re-measured: the live OAuth round-trip, the Google Console client configuration, and the browser-shaped failure modes §5 records from observation. -->
@@ -456,12 +456,21 @@ Three details that are the difference between working and nearly working:
   listener that ends its one-shot accept on the first request loses the callback and strands the
   user. A request carrying neither parameter is answered `404` and skipped — pinned by a test that
   sends the favicon first.
-- **The served page is static and never reflects the query.** Anything can navigate the user's
-  browser at the loopback port, so interpolating `link_error` would be script injection into a page
-  they are looking at. A test drives a `<script>` payload through and asserts the page stays clean.
+- **The served page never reflects the query.** Anything can navigate the user's browser at the
+  loopback port, so interpolating `link_error` would be script injection into a page they are
+  looking at. A test drives a `<script>` payload through and asserts the page stays clean. The
+  page DOES describe the outcome, from a fixed table keyed on the server's own reason tokens
+  (`refused_reserved`, `busy`, `access_denied`, …) and a generic sentence otherwise — a refusal
+  and a success are not the same event, and the tab is where the merchant is looking.
 - **The accepted socket is set back to blocking explicitly.** Whether it inherits the listener's
   non-blocking mode is platform-defined; if it does, `read_line` returns empty before the request
   arrives and the callback is silently lost.
+- **The page's RETURN route is the shell's to declare.** `BrowserHandoff` is passed in by the
+  caller: `DeepLink("kasirmu://return")` on Android, which registers the scheme in its manifest,
+  and `CloseWindow` on desktop, which registers none. The first version hardcoded the deep link
+  and a `<meta refresh>` at it; on macOS that scheme is unhandled, so Safari answered "the
+  address is invalid" for a link that had in fact succeeded (2026-12-14). The bridge cannot
+  decide this itself — it is headless by contract and may not depend on tauri to ask.
 
 **Shipped 2026-09-19 (orchestration):** `link_device` runs the flow from bind to linked account —
 bind, PKCE, start, hand the consent URL to the launcher, wait, consume — and takes the launcher
