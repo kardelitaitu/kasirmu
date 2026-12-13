@@ -803,7 +803,7 @@ impl Store<'_> {
         )?;
 
         for line in &sale.lines {
-            insert_sale_line(&tx, line)?;
+            insert_sale_line(&tx, line, "default")?;
         }
 
         // ── TRANSACTIONAL OUTBOX (main checkout path) ───────────────────

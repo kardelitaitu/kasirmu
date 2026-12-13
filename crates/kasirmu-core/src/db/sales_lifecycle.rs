@@ -628,7 +628,7 @@ impl Store<'_> {
         apply_customer_stats_on_completion(&tx, &sale.id);
 
         for line in &sale.lines {
-            insert_sale_line(&tx, line)?;
+            insert_sale_line(&tx, line, "default")?;
         }
 
         // ── TRANSACTIONAL OUTBOX (ADR-19 §6b shortfall-resolved path) ───────────────────
