@@ -2259,6 +2259,39 @@ def derive_door_note(
     )
 
 
+def census_exit_code(
+    door_problems: bool, verdict_problems: bool, report_only: bool
+) -> int:
+    """The exit code, split into the two classes of finding this tool reports.
+
+    The split is the whole point of --report-only and it is worth stating as a
+    function rather than as one boolean expression inside main(), because the
+    shape it replaces was wrong for a year:
+
+    door_problems     a door outside the baseline, or a stale baseline entry.
+                      This is the gate's verdict and it FAILS THE RUN in either
+                      mode - --report-only may suppress the verdict flags, never
+                      the ledger's own consistency.
+    verdict_problems  the --callers / --chains lists. Both grade a triage claim
+                      over the repo-wide production population, so neither is a
+                      defect verdict on its own (the census header calls the
+                      shape "a TRIAGE POINTER, not a verdict") and both are
+                      suppressed under --report-only.
+
+    The bug this function exists to keep dead: an `if not judging: return 0`
+    sat ABOVE the block that printed the evidence, so a report-only run emitted
+    the two summary lines and NONE of the lists - a count with no list - and any
+    caller wiring these steps into a matrix would have wired a step that prints
+    nothing. Verified on the fix: --callers --report-only prints all 10 sites
+    and exits 0, --callers alone exits 1.
+    """
+    if door_problems:
+        return 1
+    if verdict_problems and not report_only:
+        return 1
+    return 0
+
+
 def chain_violation(chains: dict[str, Any], baseline: dict[str, Any]) -> str:
     """The one-sentence verdict, or the empty string when every chain holds.
 
@@ -2520,15 +2553,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"  {t['fn']} reaches {t['frame']} ({where}) with no transaction anywhere on the chain",
                 file=sys.stderr,
             )
-    # --report-only is the runner's one way to PRINT the verdict flags without
-    # failing a lane on them, which is what wires them into a matrix honestly:
-    # both modes grade a triage claim about baselined debt over the repo-wide
-    # production population, so they belong in the "runs on every full run, a
-    # human reads the list" class, not the "blocks a push" class. The door
-    # verdict keeps its exit code, so this branch cannot weaken the gate.
-    if args.report_only:
-        return 1 if (new or stale) else 0
-    return 1 if (new or stale or unprotected or chain_refusal) else 0
+    return census_exit_code(
+        door_problems=bool(new or stale),
+        verdict_problems=bool(unprotected or chain_refusal),
+        report_only=args.report_only,
+    )
 
 
 # --- self-test ---------------------------------------------------------------
@@ -4590,6 +4619,41 @@ fn apply_it(db: &rusqlite::Connection) {
             "without the #[cfg(test)] attribute the same fns are graded again",
             payload22["callers"]["counts"]["no-tx"] >= 1,
             True,
+        )
+
+        # census_exit_code: the door verdict fails the run in EITHER mode, and a
+        # report-only run suppresses only the verdict flags. Written because the
+        # shape this replaces (`if not judging: return 0` above the print block)
+        # made --report-only emit a count with no list, and nothing pinned it.
+        want(
+            "a clean census exits 0",
+            census_exit_code(door_problems=False, verdict_problems=False, report_only=False),
+            0,
+        )
+        want(
+            "a new door fails the run",
+            census_exit_code(door_problems=True, verdict_problems=False, report_only=False),
+            1,
+        )
+        want(
+            "a verdict flag alone fails a judging run",
+            census_exit_code(door_problems=False, verdict_problems=True, report_only=False),
+            1,
+        )
+        want(
+            "a verdict flag alone passes a report-only run",
+            census_exit_code(door_problems=False, verdict_problems=True, report_only=True),
+            0,
+        )
+        want(
+            "report-only never excuses a new door",
+            census_exit_code(door_problems=True, verdict_problems=False, report_only=True),
+            1,
+        )
+        want(
+            "report-only never excuses both at once",
+            census_exit_code(door_problems=True, verdict_problems=True, report_only=True),
+            1,
         )
 
     if cases:
