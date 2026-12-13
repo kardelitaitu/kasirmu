@@ -486,6 +486,59 @@ def is_production(rel: str) -> bool:
 TEST_ATTR = re.compile("#\\[\\s*(?:cfg\\(\\s*)?(?:tokio::)?test\\b")
 
 
+TEST_MOD_ATTR = re.compile(
+    '#\\[\\s*cfg\\(\\s*test\\s*\\)\\s*\\]\\s*'
+    '(?:#\\[\\s*path\\s*=\\s*"[^"]*"\\s*\\]\\s*)?'
+    '(?:pub(?:\\([^)]*\\))?\\s+)?mod\\b'
+)
+
+
+def enclosing_test_mod(code: str, start: int) -> bool:
+    """Whether start sits inside a #[cfg(test)] mod block.
+
+    The fn-level attribute walk in is_test_frame cannot see one of these: it stops
+    at the first line that is not an attribute, and a 'mod tests {' line is not an
+    attribute. So every fn INSIDE a '#[cfg(test)] mod tests { ... }' was graded as
+    production code, however test-only its enclosing item. That is the shape the
+    round-68 note named and did not close: identity_sync.rs declares
+    '#[cfg(test)] mod tests' at :144 and its 'fn schema' (:150) and
+    'fn seed_global_user' (:176) still reach the chain walk as roots that reach no
+    transaction anywhere - true of a test, meaningless as a finding.
+
+    Measured 2026-12-14: of 546 '#[cfg(test)]' lines in the tree, 535 attach to a
+    '#[path = "..._tests.rs"]' module declaration (already excluded with its file)
+    and 5 attach to a plain 'mod tests {'. The mod attribute is the only one whose
+    reach the fn-level walk misses, and it is the only shape graded here.
+
+    A 'mod x;' declaration carries no braces, so nothing nests inside it and the
+    match is skipped. The containment test walks braces forward from the mod's own
+    opener rather than counting backwards from start, so a string literal or a
+    nested block between the two cannot make a production fn look enclosed.
+    """
+    if 'cfg(test)' not in code:
+        return False
+    for m in TEST_MOD_ATTR.finditer(code):
+        if m.end() > start:
+            break
+        brace = code.find('{', m.end(), m.end() + 200)
+        if brace < 0 or brace > start:
+            continue
+        depth = 0
+        i = brace
+        while i < start:
+            ch = code[i]
+            if ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        if i >= start and depth > 0:
+            return True
+    return False
+
+
 def is_test_frame(code: str, start: int) -> bool:
     """Whether the fn whose header starts at start carries a test attribute.
 
@@ -515,7 +568,9 @@ def is_test_frame(code: str, start: int) -> bool:
             break
         if TEST_ATTR.search(s):
             return True
-    return False
+    # Nothing on the fn itself. A fn nested inside a #[cfg(test)] mod is still
+    # test-only code - the attribute belongs to its parent item, not to it.
+    return enclosing_test_mod(code, start)
 
 
 # The tail of a receiver that proves the SQL was already graded at a prepare:
@@ -4163,6 +4218,79 @@ fn apply_it(db: &rusqlite::Connection) {
             "the production caller beside them is still graded, so the census is not empty",
             payload20["callers"]["multi_fns"],
             ["schema"],
+        )
+
+        # --- a fn inside #[cfg(test)] mod is not a caller either (round 69) --
+        # The fn-level attribute walk stops at the first non-attribute line, and
+        # 'mod tests {' is not an attribute, so every fn nested inside a
+        # '#[cfg(test)] mod tests { ... }' was graded as production code however
+        # test-only its parent. Measured 2026-12-14: of 546 '#[cfg(test)]' lines
+        # in the tree, 535 attach to a '#[path = "..._tests.rs"]' module (already
+        # excluded with its file) and 5 attach to a plain 'mod tests {'.
+        # platform/core/src/database/identity_sync.rs is the one that still reached
+        # the chain walk: ':144' declares the mod and 'fn schema' (:150) and
+        # 'fn seed_global_user' (:176) were reported as roots reaching no
+        # transaction, which is what a test helper does by design.
+        mod_callee = schema_callee
+        mod_caller = """
+struct Store { conn: rusqlite::Connection }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Two writes behind no transaction: graded as a production door before this
+    // case existed, because the attribute belongs to the mod and not to this fn.
+    fn seed_an_in_memory_db() {
+        schema(&conn());
+    }
+
+    // A NESTED module: the enclosing test walk must not stop at the nearest
+    // brace pair, because that one is a plain block inside the same test mod.
+    mod inner {
+        fn also_seeds() {
+            schema(&conn());
+        }
+    }
+}
+#[cfg(test)]
+#[path = "seed_tests.rs"]
+mod seed_tests;
+
+fn apply_it(db: &rusqlite::Connection) {
+    let tx = db.unchecked_transaction().unwrap();
+    schema(&tx);
+    tx.commit().unwrap();
+}
+"""
+        payload21, rc21, err21 = callers_of(
+            mod_callee,
+            {"platform/rest/src/seed.rs": mod_caller},
+        )
+        want(
+            "a fn inside #[cfg(test)] mod is not a caller, nested module included",
+            (
+                payload21["callers"]["counts"]["no-tx"],
+                sorted(s["fn"] for s in payload21["callers"]["unprotected"]),
+                payload21["callers"]["counts"]["own-tx"],
+            ),
+            (0, [], 1),
+        )
+        want(
+            "the production caller beside a test mod is still graded",
+            payload21["callers"]["multi_fns"],
+            ["schema"],
+        )
+        # The other direction: a MOD-LESS file with the same bodies must still be
+        # graded, or the walk would be dropping production code by proximity.
+        prod_caller = mod_caller.replace("#[cfg(test)]\nmod tests {", "mod tests {")
+        payload22, rc22, _err22 = callers_of(
+            mod_callee,
+            {"platform/rest/src/seed.rs": prod_caller},
+        )
+        want(
+            "without the #[cfg(test)] attribute the same fns are graded again",
+            payload22["callers"]["counts"]["no-tx"] >= 1,
+            True,
         )
 
     if cases:
