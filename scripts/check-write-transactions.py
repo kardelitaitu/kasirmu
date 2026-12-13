@@ -1887,7 +1887,10 @@ def bare_fn(head: str) -> str:
     return head[3:].lstrip() if head.startswith("fn ") else head
 
 def frame_attributable(
-    site: dict[str, str], name: str, defs_files: dict[str, set[str]] | None
+    site: dict[str, str],
+    name: str,
+    defs_files: dict[str, set[str]] | None,
+    allow: frozenset[str] | None = None,
 ) -> bool:
     """True when a call site of `name` can be a call of the fn being walked.
 
@@ -1900,7 +1903,38 @@ def frame_attributable(
     definition anywhere (an unqualified call then has only one target). Neither
     condition reaching, the honest verdict is that the frame cannot be named -
     not a gap.
+
+    `allow` is the closed set of files one definition can live in, carried down
+    the walk. Once a hop has been attributed to a caller, that caller's OWN
+    definition is known by file: the call site that reached it named the file.
+    Every later hop is therefore checked against that file and not against the
+    whole tree, which is what ends the class the name-keyed walk cannot - a
+    `self.record(` inside an impl whose file also defines a free `fn record`
+    is a call of the METHOD and never reaches the free fn's callers.
     """
+    if allow is not None:
+        # A hop of the walk follows ONE definition, and the call site that
+        # reached it already named the file that definition lives in. So the
+        # next hop is checked against that definition, not against every fn in
+        # the tree that shares the name:
+        #
+        #   one definition of the name -> an unqualified call has exactly one
+        #     possible target, so any site can be it (the pre-existing rule).
+        #   several definitions -> only a site in the attributed file can be a
+        #     call of the attributed def. A bare name( in another file resolves
+        #     to that file's own fn of the same name, which is a different
+        #     definition and must not continue this chain.
+        #
+        # This is the part a name-keyed walk cannot express: without it,
+        # self.record( inside crates/qris-core/src/notification.rs reaches the
+        # call sites of fn record in five other files, and fn matches is reported
+        # as a frame of the CLI rekey chain.
+        local = defs_files.get(name) if defs_files else None
+        if not local:
+            return True
+        if len(local) == 1:
+            return True
+        return site["file"] in allow and site["file"] in local
     if defs_files is None:
         return True
     holders = defs_files.get(name)
@@ -1919,6 +1953,7 @@ def chain_terminals(
     seen: frozenset = frozenset(),
     defs_of=None,
     defs_files: dict[str, set[str]] | None = None,
+    allow: frozenset[str] | None = None,
 ) -> list[dict[str, str]]:
     """Every terminal the call chains of name reach, one dict per terminal.
 
@@ -1990,7 +2025,7 @@ def chain_terminals(
     out: list[dict[str, str]] = []
     for s in sites:
         kind = s["kind"]
-        if not frame_attributable(s, name, defs_files):
+        if not frame_attributable(s, name, defs_files, allow):
             # A call of a NAME is not a call of a DEFINITION. The walk holds
             # names only, and when a name is carried by more than one fn the
             # sites in other files are calls to some other fn that happens to
@@ -2040,6 +2075,15 @@ def chain_terminals(
             # chain continues one frame up. A self site re-enters the name the
             # walk already holds, which the seen guard turns into a cycle
             # terminal rather than an unbounded descent.
+            #
+            # The frame one hop up is the one THIS site names, so the next hop
+            # is attributed against the file this site lives in and not against
+            # the whole tree. That is the second half of def-keying: a name that
+            # is carried by several fs can only be followed once a file has been
+            # chosen, and a call site chooses it. Without the narrowed set, a
+            # self.record( inside one impl re-enters the call sites of every fn
+            # in the tree that happens to carry that name - the residual defect
+            # the round-69 name-keyed walk left in this branch.
             out += chain_terminals(
                 bare_fn(s["fn"]),
                 sites_of,
@@ -2048,6 +2092,7 @@ def chain_terminals(
                 seen,
                 defs_of,
                 defs_files,
+                frozenset({s["file"]}),
             )
     return out
 
@@ -2856,6 +2901,46 @@ def self_test() -> int:
         "with no def set the walk stays attached to every site",
         frame_attributable({"file": "a/other.rs"}, "schema", None),
         True,
+    )
+    # The second half of def-keying: once a hop has been attributed to a caller,
+    # that caller's definition is known by FILE, so the next hop is checked
+    # against that definition rather than against every fn sharing the name.
+    # Without it, `self.record(` in a file that also defines a free `fn record`
+    # continues a chain that belongs to another file's `record`: measured over
+    # HEAD 2026-12-14, that produced SIX phantom no-tx terminals (fn matches in
+    # crates/qris-core/src/notification.rs, fn observe in the CRDT version
+    # vector, three benches and a CLI run) for the write_target chain alone.
+    want(
+        "a uniquely carried name is attributable from any file, allow set or not",
+        frame_attributable(
+            {"file": "a/other.rs"}, "schema", {"schema": {"a/one.rs"}},
+            frozenset({"a/one.rs"}),
+        ),
+        True,
+    )
+    want(
+        "with an allow set, a site in the attributed file is attributable",
+        frame_attributable(
+            {"file": "a/one.rs"}, "schema", {"schema": {"a/one.rs", "a/two.rs"}},
+            frozenset({"a/one.rs"}),
+        ),
+        True,
+    )
+    want(
+        "a site carrying the name but outside the attributed def is not",
+        frame_attributable(
+            {"file": "a/two.rs"}, "schema", {"schema": {"a/one.rs", "a/two.rs"}},
+            frozenset({"a/one.rs"}),
+        ),
+        False,
+    )
+    want(
+        "a site in the attributed file of a name defined elsewhere is not",
+        frame_attributable(
+            {"file": "a/one.rs"}, "schema", {"schema": {"a/two.rs", "a/three.rs"}},
+            frozenset({"a/one.rs"}),
+        ),
+        False,
     )
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
