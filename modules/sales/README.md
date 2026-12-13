@@ -13,7 +13,7 @@
      `tests/boundary_contract.rs` all exist; every §Currently Owns path resolves; manifest.json
      matches the Module Info table row for row (version 1.0.0, deps `[inventory]`, three
      permissions); registration is genuinely in `init_module_system`, called from
-     `apps/desktop-tauri/src/lib.rs:270`.
+     `apps/desktop-tauri/src/app_setup.rs:146`.
      · NOT re-measured: the runtime behaviour of the mirror, and whether the stub hooks ever fire
      in a live shell. -->
 
