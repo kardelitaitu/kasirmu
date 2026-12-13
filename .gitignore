@@ -330,6 +330,14 @@ manager-journal.md
 /.agents/scratch/
 /.agents/target/
 /.agents/*.py
+# Same rule for the JS/TS spelling of the same thing: one-off mutation and probe
+# scripts an agent writes beside its work. .agents/probe-gut.mjs (a mutant
+# generator that blanks a detector body to prove the detector can fail) sat
+# untracked in `git status` for days only because the pattern above names .py
+# and not .mjs. Its siblings probe-index/parse/scope.py are already covered;
+# this keeps the class covered instead of the extension. Still on disk, still out
+# of status.
+/.agents/*.mjs
 # Owner sign-off 2026-09-13: kept on disk, out of status. Both are provably
 # redundant (..rev_ae_bridge_commands.rs is byte-identical to
 # crates/kasirmu-bridge/src/topology/commands.rs; orphan-mod-rs.diff's shims
