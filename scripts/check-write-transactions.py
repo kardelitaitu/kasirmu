@@ -2434,6 +2434,11 @@ def main(argv: list[str] | None = None) -> int:
             f"measured evidence in {baseline_path.name}"
         )
     judging = not args.report_only
+    # A report-only run prints the SAME verdicts as a judging one - the lists are
+    # the reason the mode exists - and only the exit code differs. The old
+    # `if not judging: return 0` sat ABOVE the print block, so --report-only
+    # printed the two summary lines and none of the evidence, which makes the
+    # mode a count without a list and the run useless to the human it is for.
     if args.json:
         print(
             json.dumps(
@@ -2488,9 +2493,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         if args.report_only:
-            print("  NOT JUDGING (--report-only)")
-    if not judging:
-        return 0
+            print("  NOT JUDGING (--report-only): the door verdict still decides the exit code")
     unprotected = caller_violation(callers) if callers is not None else ""
     chain_refusal = chain_violation(chains, baseline) if chains is not None else ""
     if new:
@@ -2517,6 +2520,14 @@ def main(argv: list[str] | None = None) -> int:
                 f"  {t['fn']} reaches {t['frame']} ({where}) with no transaction anywhere on the chain",
                 file=sys.stderr,
             )
+    # --report-only is the runner's one way to PRINT the verdict flags without
+    # failing a lane on them, which is what wires them into a matrix honestly:
+    # both modes grade a triage claim about baselined debt over the repo-wide
+    # production population, so they belong in the "runs on every full run, a
+    # human reads the list" class, not the "blocks a push" class. The door
+    # verdict keeps its exit code, so this branch cannot weaken the gate.
+    if args.report_only:
+        return 1 if (new or stale) else 0
     return 1 if (new or stale or unprotected or chain_refusal) else 0
 
 

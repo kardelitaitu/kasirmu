@@ -1429,13 +1429,25 @@ step "comment script names" "node scripts/check-comment-script-names.mjs" node s
 # say "the 4 multi doors are caller-held by design" -- measured 2026-12-14, the census
 # reports 14 multi doors and `--callers` finds 10 call sites of a multi-write fn with no
 # transaction open before the call, so "caller-held by design" was a claim about a
-# population that had already grown under it. Neither `--callers` nor `--chains` is wired
-# into this matrix (both exit 1 today); the two steps below run the plain census and its
-# self-test. Treat the multi count as the triage pointer it is and run the verdict flags
-# by hand before quoting the baseline sentence.
+# population that had already grown under it.
+#
+# The two verdict modes are wired in below as --report-only steps, and that flag is what
+# makes the wiring honest. Both modes grade a TRIAGE claim over the repo-wide production
+# population: `--callers` names multi-write fns whose call sites open no transaction, and
+# `--chains` names roots that reach no transaction anywhere. Neither is a defect verdict
+# on its own -- the census header says as much at check-write-transactions.py:122-130
+# ("the shape is therefore a TRIAGE POINTER, not a verdict"), and a matrix that failed on
+# them would make 10 correct caller-held helpers and 13 unresolved chain roots into
+# 23 reasons to bypass the run. So they PRINT their lists on every full run and a human
+# reads them; the door verdict above is still the only thing whose exit code blocks.
+# Before 2026-12-14 --report-only was unusable for this: an `if not judging: return 0`
+# sat above the print block, so it emitted the two summary lines and none of the
+# evidence -- a count with no list. Fixed in the same commit that wires these steps.
 # Gate: scripts/gates.json -> "write-transactions".
 step "write transactions" "$PYTHON scripts/check-write-transactions.py" "$PYTHON" scripts/check-write-transactions.py
 step "write transactions self-test" "$PYTHON scripts/check-write-transactions.py --self-test" "$PYTHON" scripts/check-write-transactions.py --self-test
+step "write transactions callers (advisory)" "$PYTHON scripts/check-write-transactions.py --callers --report-only" "$PYTHON" scripts/check-write-transactions.py --callers --report-only
+step "write transactions chains (advisory)" "$PYTHON scripts/check-write-transactions.py --chains --report-only" "$PYTHON" scripts/check-write-transactions.py --chains --report-only
 
 step "comment script names self-test" "node scripts/check-comment-script-names.mjs --self-test" node scripts/check-comment-script-names.mjs --self-test
 # TOOLING-CIPYTHONPIN-01: the interpreter itself was the one unenforced floor. AGENTS.md
