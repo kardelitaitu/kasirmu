@@ -2906,6 +2906,79 @@ POPULATIONS was `modules/*.rs` + `crates/kasirmu-core/src/db/*.rs` - 152 of 812 
 
 **NEXT UNIT:** the chain walk now measures 205 terminals over the widened tree - 133 reach a transaction, 60 reach none, 4 dead-end, 8 cycle - while the caller census reports only 10 direct unprotected sites, so about 50 no-tx terminals are deeper frames reached through `param` recursion and have NEVER been enumerated. Each of the 60 must be read before any of them is called a gap; the 8 cycles are the second open question (the round-62 retraction proved a hand probe can report cycles that do not exist).
 
+### Round 69 (2026-12-13) - the walk followed a name, and a name is not a definition
+
+**The unit** was the round-68 NEXT UNIT: the chain walk measured 205 terminals over the widened
+population - 133 reach a transaction, 60 reach none, 4 dead-end, 8 cycle - while the caller
+census names only 10 direct unprotected sites, so about 50 no-tx terminals are deeper frames
+reached through `param` recursion that had never been enumerated. Each of the 60 was read.
+
+**The 60 deduplicate to 16 rows and 8 callees:** ensure_schema_migrations_table 34, write_target
+12, record_event_processed 5, create_tax_rate 4, repair_store_db_from_global_rows 2,
+get_hardware_settings 1, run_init_db 1, seed_primary_store 1.
+
+**The mechanism** is that the walk holds NAMES and recurses on the CALLER name. write_target has
+ONE definition (crates/kasirmu-cli/src/commands/rekey.rs:593) and ONE call site (rekey.rs:584,
+fn apply_outcome :573, kind param), whose own caller is `fn record` (rekey.rs:465) - and `record`
+is defined SIX times, so the walk followed the call sites of all six: `self.record(` in fn
+matches (crates/qris-core/src/notification.rs:402/:412), in fn observe
+(platform/sync/src/crdt/version_vector.rs:110), three benches (crates/kasirmu-core/benches/
+wal_ondisk.rs:419/:473/:482), audit_middleware, push_handler, spawn_watched_registered and
+`fn run` (crates/kasirmu-cli/src/commands/mod.rs:186). Same shape for
+ensure_schema_migrations_table: ONE definition (platform/core/src/database/migrations.rs:308)
+and TWO call sites in that file (`fn run` :89 and `fn rollback` :266), but `run` is defined EIGHT
+times, so 34 terminals reached rate-limit / auth / plan / redirect middlewares,
+request_id / security_headers middleware, serve, seed_store_databases, run_migrate, benches
+and examples - none of which can open this connection. Def counts measured over the production
+population: run 8, record 6, new 168, matches 2, observe 2, create_tax_rate 3,
+list_workspaces 4, create_tax_rate_scoped 4, get_hardware_settings_scoped 3.
+
+**The repair:** NEW module-level `frame_attributable(site, name, defs_files) -> bool` before
+chain_terminals. Two conditions make a site a genuine call: the site file holds a definition
+(a module-local call), or the name is carried by exactly one definition anywhere. Otherwise
+the chain stops at a terminal of its own - `ambiguous`, reported and never refused - instead
+of guessing. chain_terminals gained a 7th parameter, chain_census builds a FULL holders walk
+(name -> every file carrying a definition) separate from defs_of (which stops at the first
+def because a root needs one file and one line, not a census), and the census returns and
+counts the new terminal kind.
+
+**Measured after, over HEAD:** chain walk 201 terminals - 130 reach a transaction, 20 reach
+none, 4 dead-end, 6 cycle, 0 deeper than 8, 41 of them frames the walk cannot name. The 20
+no-tx rows deduplicate to 16: the 10 genuine direct sites the caller census already names
+(record_event_processed x5 at apps/cloud-server/src/webhooks.rs:376/:394/:426/:596/:687;
+repair_store_db_from_global_rows x2 at crates/kasirmu-bridge/src/workspaces.rs:262/:890;
+run_init_db at crates/kasirmu-cli/src/commands/mod.rs:163; seed_primary_store at
+apps/desktop-tauri/src/state.rs:355; get_hardware_settings at
+crates/kasirmu-bridge/src/settings.rs:423), THREE fresh roots (prepare_and_launch_update
+reaching itself at apps/mobile-tauri/src/commands/updater.rs:463; schema reaching schema at
+platform/core/src/database/identity_sync.rs:150; seed_global_user reaching seed_global_user
+at identity_sync.rs:176), the ONE baselined root (create_product_if_absent_with_tx ->
+create_product_if_absent_in_tx, crates/kasirmu-core/src/db/products_stock_query.rs:230), and
+SIX residual write_target rows still wandering. Every other census number is byte-identical:
+the gate rc 0 with core-db 97 files / 962 sites / 371 writes / 28 unresolved - own-tx 205,
+tx-handle 49, tx-param 0, conn-param 27, door 90; modules 55/32/12/1; rest 653 files / 561
+sites / 192 writes / 68 unresolved - own-tx 114, tx-handle 23, tx-param 1, conn-param 30,
+door 24; baseline 114 doors, stale_baseline EMPTY; --callers unchanged (27 multi-write fns,
+7 door + 8 conn-param + 12 tx-handle, 59 protected, 10 without a transaction).
+
+**Self-test 112 -> 116 directions:** three pinned count dicts re-based with the new key, plus
+FOUR unit directions on frame_attributable. Kill proof M-ATTR (the filter always returns True)
+KILLED with expected False, got True; control OK - 116 direction(s).
+
+**The residual, honest:** the walk is still keyed by NAME, so a qualified `self.record(` in a
+file that ALSO defines a same-named fn is still followed (crates/qris-core/src/
+notification.rs defines `fn record`, so fn matches survives as a write_target frame). The repair
+that ends the class is a DEF-KEYED walk: carry (name, file, impl) down every hop and follow
+only the call sites whose receiver and impl scope resolve to that definition. That is the next
+unit; until then the 10 genuine no-tx rows stay outside the gate the way --callers and
+--chains do, and the six wandering rows are recorded rather than accepted.
+
+**NEXT UNIT:** the def-keyed walk (name, file, impl) carried through every hop, then the cycle
+terminals re-measured with the ambiguity filter in place (6 now, was 8), then the three
+fresh roots (updater.rs:463, identity_sync.rs:150/:176) read and either baselined with a
+written reason or repaired - a root the baseline does not name is refused, so they are the
+one thing this round leaves actionable.
+
 **NEXT UNIT:** the traced population is now doors + conn-param multi fns, so the unit left is
 to widen the same recorder to the `tx-handle` receiver bucket (48 sites at HEAD, also counted
 and never graded) and to the `unresolved` population, and then to walk the recorded conn rows

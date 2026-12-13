@@ -5146,3 +5146,12 @@ Over the widened tree the walk measures 205 terminals: 133 reach a transaction,
 reached through `param` recursion, which is the first time that population has
 been enumerated at all. It is a measurement, not yet a verdict: each of the 60
 must be read before any of them is called a gap. NEXT UNIT.
+
+## 2026-12-13 - The walk followed a name, and a name is not a definition
+
+
+### The unit
+
+TASK AS OF THIS BLOCK (history): goal-2d4e7be2 rev 1, round 8/256, same objective, active/armed. Branch 0.0.42, HEAD 0d2f236ed. The registry text is NOT yet written and nothing is committed.
+
+THE REPAIR in scripts/check-write-transactions.py (5 edits, all applied with the edit tool; a JS-built python string replace failed twice with "old_string was not found" and a re-runnable line-surgery script /tmp/_g16.py re-inserted one line a second time, which was found by grep and dropped with /tmp/_g21.py): (1) NEW module-level def frame_attributable(site, name, defs_files) -> bool placed BEFORE def chain_terminals, docstring naming the measured shape (run 8 defs, record 6, new 168) and the two conditions that make a site a genuine call (the site file holds a definition, i.e. a module-local call; or the name is carried by exactly one definition anywhere), with the empty/no-def-set cases returning True. (2) chain_terminals gained a 7th parameter defs_files and, at the TOP of its `for s in sites:` loop, appends a terminal {"terminal": "ambiguous", "fn": origin, "frame": bare_fn(s["fn"]), "file": s["file"], "line": s["line"]} and continues when frame_attributable is False, with a 14-line comment naming the ensure_schema_migrations_table and write_target measurements. (3) the recursive call in the param/self branch now passes defs_files as the 7th argument (rewritten as a multi-line call). (4) chain_census builds holders: dict[str, set[str]] with a FULL walk (for rel in files: for start, _end, header in fn_spans(code): holders.setdefault(bare_fn(header), set()).add(rel)) placed after memo - separate from defs_of, which stops at the FIRST def because a root needs one file and one line, not a census; the full walk is what makes len(holders) > 1 detectable, and it carries a comment measuring run 8 / record 6 / matches 2 / observe 2 / create_tax_rate 3 / list_workspaces 4 / new 168. (5) chain_census passes defs_files=holders, returns "ambiguous": [...] and counts "ambiguous".

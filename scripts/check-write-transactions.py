@@ -1824,6 +1824,31 @@ def bare_fn(head: str) -> str:
     head = head.strip()
     return head[3:].lstrip() if head.startswith("fn ") else head
 
+def frame_attributable(
+    site: dict[str, str], name: str, defs_files: dict[str, set[str]] | None
+) -> bool:
+    """True when a call site of `name` can be a call of the fn being walked.
+
+    The walk holds names. A name is a fn only once, and in this tree the common
+    ones are many: `run` is defined eight times, `record` six, `new` one hundred
+    and sixty-eight, and a caller census that searches the whole population for
+    the text `name(` finds the call sites of ALL of them. Two conditions make a
+    site a genuine call: the site sits in a file that holds a definition (a
+    module-local call resolves there), or the name is carried by exactly one
+    definition anywhere (an unqualified call then has only one target). Neither
+    condition reaching, the honest verdict is that the frame cannot be named -
+    not a gap.
+    """
+    if defs_files is None:
+        return True
+    holders = defs_files.get(name)
+    if not holders:
+        return True
+    if site["file"] in holders:
+        return True
+    return len(holders) == 1
+
+
 def chain_terminals(
     name: str,
     sites_of,
@@ -1831,6 +1856,7 @@ def chain_terminals(
     depth: int = CHAIN_DEPTH,
     seen: frozenset = frozenset(),
     defs_of=None,
+    defs_files: dict[str, set[str]] | None = None,
 ) -> list[dict[str, str]]:
     """Every terminal the call chains of name reach, one dict per terminal.
 
@@ -1902,6 +1928,31 @@ def chain_terminals(
     out: list[dict[str, str]] = []
     for s in sites:
         kind = s["kind"]
+        if not frame_attributable(s, name, defs_files):
+            # A call of a NAME is not a call of a DEFINITION. The walk holds
+            # names only, and when a name is carried by more than one fn the
+            # sites in other files are calls to some other fn that happens to
+            # share it - measured over HEAD: the callee
+            # ensure_schema_migrations_table has ONE definition and TWO call
+            # sites, both in migrations.rs, but their caller is `fn run`, and
+            # `run` is defined EIGHT times, so the walk followed the call sites
+            # of all eight and reported 34 terminals reaching rate-limit
+            # middleware, auth middleware and bench harnesses that never open
+            # this connection. Same shape for write_target: its caller
+            # `fn record` is defined SIX times, and `self.record(` in a CRDT
+            # version vector ends the chain in fn observe. A frame the walk
+            # cannot name is a terminal of its own - reported, never refused -
+            # and the chain stops there instead of guessing.
+            out.append(
+                {
+                    "terminal": "ambiguous",
+                    "fn": origin,
+                    "frame": bare_fn(s["fn"]),
+                    "file": s["file"],
+                    "line": s["line"],
+                }
+            )
+            continue
         if kind == "own-tx":
             out.append(
                 {
@@ -1928,7 +1979,13 @@ def chain_terminals(
             # walk already holds, which the seen guard turns into a cycle
             # terminal rather than an unbounded descent.
             out += chain_terminals(
-                bare_fn(s["fn"]), sites_of, origin, depth - 1, seen, defs_of
+                bare_fn(s["fn"]),
+                sites_of,
+                origin,
+                depth - 1,
+                seen,
+                defs_of,
+                defs_files,
             )
     return out
 
@@ -1945,6 +2002,21 @@ def chain_census(
     files = production_rs(root, from_disk)
     reader.load(files)
     memo: dict[str, list[dict[str, str]]] = {}
+
+    holders: dict[str, set[str]] = {}
+
+    # Every file that carries a definition of a name. defs_of above stops at the
+    # first one (a root needs a file and a line, not a census), but the
+    # attribution test needs the WHOLE set: a name defined in two files is a
+    # name the walk cannot resolve, however many times the first match happens
+    # to sit in the frame under test. Measured over HEAD, the names the walk
+    # meets are carried this unevenly: run 8 definitions, record 6, matches 2,
+    # observe 2, create_tax_rate 3, list_workspaces 4, new 168.
+    for rel in files:
+        code = mask_comments(reader.read(rel))
+        for start, _end, header in fn_spans(code):
+            holders.setdefault(bare_fn(header), set()).add(rel)
+
     defs: dict[str, tuple[str, str]] = {}
 
     def sites_of(name: str) -> list[dict[str, str]]:
@@ -1965,6 +2037,7 @@ def chain_census(
                 for start, _end, header in fn_spans(code):
                     if bare_fn(header) == name:
                         spot = (rel, str(line_of(code, start)))
+                        holders.setdefault(name, set()).add(rel)
                         break
                 if spot[0]:
                     break
@@ -1973,15 +2046,19 @@ def chain_census(
 
     terminals: list[dict[str, str]] = []
     for name in names:
-        terminals += chain_terminals(name, sites_of, name, defs_of=defs_of)
+        terminals += chain_terminals(
+            name, sites_of, name, defs_of=defs_of, defs_files=holders
+        )
     return {
         "terminals": terminals,
         "unprotected": [t for t in terminals if t["terminal"] == "no-tx"],
         "roots": [t for t in terminals if t["terminal"] == "root"],
         "unfinished": [t for t in terminals if t["terminal"] in ("cycle", "depth")],
+        "ambiguous": [t for t in terminals if t["terminal"] == "ambiguous"],
+        "ambiguous": [t for t in terminals if t["terminal"] == "ambiguous"],
         "counts": {
             kind: sum(1 for t in terminals if t["terminal"] == kind)
-            for kind in ("tx", "no-tx", "root", "cycle", "depth")
+            for kind in ("tx", "no-tx", "root", "cycle", "depth", "ambiguous")
         },
     }
 
@@ -2161,6 +2238,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"{c['counts']['root']} dead-end, "
                 f"{c['counts']['cycle']} cycle, "
                 f"{c['counts']['depth']} deeper than {CHAIN_DEPTH}"
+                + (
+                    f", {c['counts']['ambiguous']} of them frames the walk "
+                    f"cannot name by the name it holds"
+                    if c["counts"].get("ambiguous")
+                    else ""
+                )
             )
         if args.report_only:
             print("  NOT JUDGING (--report-only)")
@@ -2676,6 +2759,42 @@ def self_test() -> int:
         want(f"{label}: json names the population", "population" in payload, True)
         return payload
 
+    # A call of a NAME is not a call of a DEFINITION, and the chain walk holds
+    # names only. Measured over HEAD on 2026-12-13, the callee
+    # ensure_schema_migrations_table has ONE definition and TWO call sites,
+    # both in migrations.rs - but their caller is `fn run`, and `run` is
+    # defined EIGHT times, so the walk followed the call sites of all eight
+    # and reported 34 terminals reaching rate-limit middleware, auth
+    # middleware and bench harnesses that never open this connection. Same
+    # shape for write_target: its caller `fn record` is defined six times and
+    # `self.record(` in a CRDT version vector ended the chain in fn observe.
+    # A name carried twice is a name the walk cannot resolve.
+    want(
+        "a call in another file of a name carried twice is not attributable",
+        frame_attributable(
+            {"file": "a/other.rs"}, "schema", {"schema": {"a/one.rs", "a/two.rs"}}
+        ),
+        False,
+    )
+    want(
+        "a call in the defining file is attributable, however many carry it",
+        frame_attributable(
+            {"file": "a/one.rs"}, "schema", {"schema": {"a/one.rs", "a/two.rs"}}
+        ),
+        True,
+    )
+    want(
+        "an unqualified call of a uniquely carried name is attributable",
+        frame_attributable(
+            {"file": "a/other.rs"}, "schema", {"schema": {"a/one.rs"}}
+        ),
+        True,
+    )
+    want(
+        "with no def set the walk stays attached to every site",
+        frame_attributable({"file": "a/other.rs"}, "schema", None),
+        True,
+    )
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         payload = census_of(WRITE_TX_SOURCE, tmp, "census")
@@ -3747,7 +3866,7 @@ fn update_user() -> rusqlite::Result<()> {
         want(
             "a chain that reaches a transaction is green",
             (payload12["chains"]["counts"], rc12),
-            ({"tx": 1, "no-tx": 0, "root": 0, "cycle": 0, "depth": 0}, 0),
+            ({"tx": 1, "no-tx": 0, "root": 0, "cycle": 0, "depth": 0, "ambiguous": 0}, 0),
         )
         # The other half, and the direction that belongs to the walk alone: the
         # SAME callee and the SAME middle frame, with the frame that opened the
@@ -3856,7 +3975,7 @@ impl Store {
         want(
             "a mutually recursive pair of param frames terminates in a cycle, not in the walker",
             (payload16["chains"]["counts"], rc16),
-            ({"tx": 0, "no-tx": 0, "root": 0, "cycle": 1, "depth": 0}, 0),
+            ({"tx": 0, "no-tx": 0, "root": 0, "cycle": 1, "depth": 0, "ambiguous": 0}, 0),
         )
 
         # The blind direction the first walk left, now closed. A callee with TWO
@@ -3985,7 +4104,7 @@ fn update_rate_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         want(
             "a chain that reaches a rest-family transaction is green",
             (payload19["chains"]["counts"], rc19),
-            ({"tx": 1, "no-tx": 0, "root": 0, "cycle": 0, "depth": 0}, 0),
+            ({"tx": 1, "no-tx": 0, "root": 0, "cycle": 0, "depth": 0, "ambiguous": 0}, 0),
         )
 
         # --- a #[test] frame is not a caller (round 66) ----------------------
