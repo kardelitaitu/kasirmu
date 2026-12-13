@@ -5155,3 +5155,63 @@ must be read before any of them is called a gap. NEXT UNIT.
 TASK AS OF THIS BLOCK (history): goal-2d4e7be2 rev 1, round 8/256, same objective, active/armed. Branch 0.0.42, HEAD 0d2f236ed. The registry text is NOT yet written and nothing is committed.
 
 THE REPAIR in scripts/check-write-transactions.py (5 edits, all applied with the edit tool; a JS-built python string replace failed twice with "old_string was not found" and a re-runnable line-surgery script /tmp/_g16.py re-inserted one line a second time, which was found by grep and dropped with /tmp/_g21.py): (1) NEW module-level def frame_attributable(site, name, defs_files) -> bool placed BEFORE def chain_terminals, docstring naming the measured shape (run 8 defs, record 6, new 168) and the two conditions that make a site a genuine call (the site file holds a definition, i.e. a module-local call; or the name is carried by exactly one definition anywhere), with the empty/no-def-set cases returning True. (2) chain_terminals gained a 7th parameter defs_files and, at the TOP of its `for s in sites:` loop, appends a terminal {"terminal": "ambiguous", "fn": origin, "frame": bare_fn(s["fn"]), "file": s["file"], "line": s["line"]} and continues when frame_attributable is False, with a 14-line comment naming the ensure_schema_migrations_table and write_target measurements. (3) the recursive call in the param/self branch now passes defs_files as the 7th argument (rewritten as a multi-line call). (4) chain_census builds holders: dict[str, set[str]] with a FULL walk (for rel in files: for start, _end, header in fn_spans(code): holders.setdefault(bare_fn(header), set()).add(rel)) placed after memo - separate from defs_of, which stops at the FIRST def because a root needs one file and one line, not a census; the full walk is what makes len(holders) > 1 detectable, and it carries a comment measuring run 8 / record 6 / matches 2 / observe 2 / create_tax_rate 3 / list_workspaces 4 / new 168. (5) chain_census passes defs_files=holders, returns "ambiguous": [...] and counts "ambiguous".
+
+MEASURED AFTER the repair (python3.12 scripts/check-write-transactions.py --chains --root .
+--baseline-file scripts/write-transactions-baseline.json, rc 1): "chain walk: 201 chain terminal(s) -
+130 reach a transaction, 20 reach none, 4 dead-end, 6 cycle, 0 deeper than 8, 41 of them frames the
+walk cannot name by the name it holds". The 20 no-tx rows deduplicate to 16: the 10 genuine direct
+sites the caller census already names (record_event_processed x5 at
+apps/cloud-server/src/webhooks.rs:376/:394/:426/:596/:687; repair_store_db_from_global_rows x2 at
+crates/kasirmu-bridge/src/workspaces.rs:262/:890; run_init_db at
+crates/kasirmu-cli/src/commands/mod.rs:163; seed_primary_store at
+apps/desktop-tauri/src/state.rs:355; get_hardware_settings at
+crates/kasirmu-bridge/src/settings.rs:423), THREE fresh roots (prepare_and_launch_update reaching
+itself at apps/mobile-tauri/src/commands/updater.rs:463; schema reaching schema at
+platform/core/src/database/identity_sync.rs:150; seed_global_user reaching seed_global_user at
+identity_sync.rs:176), the ONE baselined root (create_product_if_absent_with_tx ->
+create_product_if_absent_in_tx at crates/kasirmu-core/src/db/products_stock_query.rs:230), and SIX
+residual write_target rows still wandering.
+
+KILL PROOF M-ATTR (driver /tmp/_g28.py, mutant /tmp/_kp8/mut.py = a scratch copy of the checker with
+`if defs_files is None:` replaced by `if True:` so frame_attributable always returns True): KILLED -
+rc 1 with "a call in another file of a name carried twice is not attributable: expected False, got
+True". Control (the unmutated copy) OK - 116 direction(s). The human chain-walk print gained the
+ambiguous count with a conditional suffix, so a tree without ambiguous terminals prints the old
+sentence.
+
+VERIFICATION at the commit, unpiped: self-test 116 directions rc 0; the plain gate rc 0 with the
+three families unchanged (core-db 97 files / 962 sites / 371 writes / 28 unresolved - own-tx 205,
+tx-handle 49, tx-param 0, conn-param 27, door 90; modules 55/32/12/1; rest 653 files / 561 sites /
+192 writes / 68 unresolved - own-tx 114, tx-handle 23, tx-param 1, conn-param 30, door 24);
+--callers rc 1 with the SAME sentence as before the repair (27 multi-write fns, 7 door + 8
+conn-param + 12 tx-handle, 59 protected, 10 without a transaction); json.tool on
+scripts/write-transactions-baseline.json rc 0 with the baseline still 114 doors and stale_baseline
+empty; check-citation-drift.mjs (1370 citations, 0 findings), check-comment-citations.mjs (1370, 0
+findings) and check-comment-script-names.mjs clean over 62 runner files - and note the three .mjs
+gates must be invoked with node, not python3.12, which reports an unterminated string literal at
+the first comment line; verify-gate-completeness, check-gate-runners (5 workflows / 1 exemption /
+13 self_test commands), verify-ci-docs-drift (0 drift), verify-runner-claims (10 claims),
+verify-runner-commands, verify-workflow-syntax, verify-release-workflow, verify-selftests-wired,
+check-dead-refs.py (0 unresolved), check-adr-status.py (0 drift), check-api-surface.py CLEAN,
+check-docs-budget OK, verify-root-policy clean, check-rbac-citations.py OK,
+check-entry-point-guard.mjs 66 .mjs / 0 raw compares, and bash -n scripts/check.sh.
+
+WHAT THE REPAIR DOES NOT DO (the residual, honest): the walk is still keyed by NAME, so a qualified
+`self.record(` / `x.record(` in a file that also DEFINES a same-named fn is still followed
+(crates/qris-core/src/notification.rs defines fn record, so fn matches survives as a write_target
+frame). The repair that ends the class is a DEF-KEYED walk: carry (name, file, impl) down every hop
+and follow only the call sites whose receiver and impl scope resolve to that definition. The 10
+genuine no-tx rows stay outside the gate the way --callers and --chains themselves do, and the six
+wandering rows are recorded here rather than accepted into a baseline.
+
+NEXT UNIT: the def-keyed walk (name, file, impl) carried through every hop, then the cycle
+terminals re-measured with the ambiguity filter in place (6 now, was 8), then the three fresh roots
+(updater.rs:463, identity_sync.rs:150/:176) read and either baselined with a written reason or
+repaired - a root the baseline does not name is refused, so they are the one thing this round
+leaves actionable.
+
+MEDIA REFS: none.
+Open objectives carried verbatim: UPDR-01 wiring stays OPEN as owner-design work (needs a success
+discriminator); PLG-LINETARGET-01 implementation stays OPEN as owner-design work (the sale model has
+no per-line discount field). The PR/push decision is the user (branch 0.0.42 has no upstream and no
+open PR).
