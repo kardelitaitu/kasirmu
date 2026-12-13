@@ -322,6 +322,12 @@ if [ -n "$STAGED_RS" ]; then
         RUSTFMT="$HOME/.cargo/bin/rustfmt"
     elif [ -x "$HOME/.cargo/bin/rustfmt.exe" ]; then
         RUSTFMT="$HOME/.cargo/bin/rustfmt.exe"
+    elif [ -x "/opt/homebrew/opt/rustup/bin/rustfmt" ]; then
+        # Homebrew's rustup ships shims here and does NOT populate ~/.cargo/bin on
+        # macOS, which is the setup recorded in AGENTS.md section 5. Without this
+        # arm the step aborted every Rust-touching commit on the current dev host
+        # with "rustfmt not found" (measured 2026-12-14).
+        RUSTFMT="/opt/homebrew/opt/rustup/bin/rustfmt"
     fi
     if [ -z "$RUSTFMT" ]; then
         echo "error: rustfmt not found — 'rustup component add rustfmt', or add ~/.cargo/bin to PATH. Aborting commit." >&2

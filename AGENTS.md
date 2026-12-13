@@ -1,6 +1,15 @@
 # Agents Configuration & Rules
 
-<!-- Amendment 2026-10-09 (BK): §2 gains an EIGHTH step — **Rust format
+<!-- Amendment 2026-12-14 (BK): §2 now names **nine** pre-commit steps. Step 9,
+     **Rust compile (affected crates)**, runs `cargo check --all-targets` over the
+     crates a commit stages. It was added because `HEAD` sat unbuildable for 207
+     commits: `43c81ba43` grew `insert_sale_line`'s signature and missed two call
+     sites, and none of steps 1-8 ran `cargo` at all — the repository's one
+     `cargo check --workspace` lives in pre-push, and a branch with no upstream
+     never pushes. The dated stamps below still describe the hook as it stood on
+     their own dates and are left as records; the live count is this one. -->
+
+<!-- Amendment 2026-10-09 (BK): §2 gained an EIGHTH step — **Rust format
      (staged)**, a check-only `rustfmt --check` over the .rs files a commit
      stages. The stamp below formerly named a "seven-step gate count", which was right
      when written and is right no longer: the step was added because the
@@ -12,7 +21,8 @@
 <!-- Audit stamp: 2026-09-27 · BK · status: ACCURATE · version lock: 0.0.42
      change: roundtrip-economy rewrite — quick card (§0), economy protocol (§1),
      task playbook folded into §1; chunk-read rule replaced by whole-file reads (E4);
-     eight-step gate count named explicitly (§2); discovery directive gains fallback order. -->
+     gate count named explicitly at §2 (eight at the time; nine since 2026-12-14);
+     discovery directive gains fallback order. -->
 
 <!-- Correction 2026-09-29 (docs-auditor, round 6): the stamp above claimed ACCURATE
      while §4 named four variables the code does not read — KASIRMU_ADMIN_KEY,
@@ -181,7 +191,7 @@ not a pre-commit step (removed 2026-09-13); formatting is check-only via pre-pus
 `dev-ci.yml#cargo-check`, `scripts/check.sh`, and `scripts/release.sh`.
 
 Step 9 was added 2026-12-14 after `HEAD` sat unbuildable for 207 commits (see §7.3):
-the eight steps above are content gates and none of them compiled anything. It runs
+steps 1–8 above are content gates and none of them compiled anything. It runs
 `cargo check --all-targets` over the crates the commit stages, never the workspace.
 
 ## 3. Critical directives (MUST FOLLOW)
