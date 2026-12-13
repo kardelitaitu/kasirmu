@@ -1,0 +1,456 @@
+//! Long-lived background daemons for the desktop shell: prune, image push,
+//! email scheduler, session cleanup, KDS health, memo expiry, topology
+//! retention, audit retention/hash-chain and the PG sync daemon.
+//!
+//! Extracted from `run()`'s setup closure (2026-12-10, SC-3). Invariant: each
+//! daemon takes a clone of the state it needs and runs detached — nothing here
+//! joins a daemon, and a panic inside one must never take the shell down.
+
+use crate::commands;
+use crate::state::AppState;
+use kasirmu_security::mask::mask_token;
+use tauri::Manager;
+
+pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
+    let prune_db = app.state::<AppState>().db.clone();
+    platform_startup::spawn_daemon("prune daemon", async move {
+        platform_sync::daemon::SyncDaemon::start_prune_task(prune_db);
+    });
+
+    // ── Background image push daemon (spec 0046b §3.6) ───────
+    // Drains the local `image_push_queue` to the cloud batch
+    // endpoint on a jittered cadence (60–300 s). No-ops until sync
+    // is configured (SyncConfig::from_settings returns None) and
+    // while the queue is empty.
+    {
+        let push_db = app.state::<AppState>().db.clone();
+        let push_app_handle = app.handle().clone();
+        platform_startup::spawn_daemon("image push", async move {
+            let cache_dir = push_app_handle.path().app_cache_dir().unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "image push: no app cache dir");
+                std::path::PathBuf::from(".")
+            });
+            let scheduler = crate::image_push::ImagePushScheduler::new(push_db, cache_dir);
+            scheduler.run().await;
+        });
+    }
+
+    // ── Background email report scheduler ──────────────────
+    let email_db = app.state::<AppState>().db.clone();
+    platform_startup::spawn_daemon("email report scheduler", async move {
+        crate::email_scheduler::run_scheduler_loop(email_db).await;
+    });
+
+    // ── Background session cleanup daemon (TTL expiry) ──────
+    // Runs every 5 minutes to sweep expired sessions from the
+    // in-memory store. Expired sessions are also caught during
+    // resolve_session, so this is a safety net + memory reclaimer.
+    {
+        let session_store = app.state::<AppState>().session_store.clone();
+        platform_startup::spawn_daemon("session cleanup", async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
+            // Skip the first tick so startup isn't delayed.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let Ok(mut store) = session_store.write() else {
+                    tracing::warn!("session store lock poisoned — skipping cleanup cycle");
+                    continue;
+                };
+                let before = store.len();
+                store.retain(|token, ctx| {
+                    if ctx.is_expired() {
+                        tracing::trace!(
+                            token = %mask_token(token),
+                            "session cleanup: removing expired session"
+                        );
+                        false
+                    } else {
+                        true
+                    }
+                });
+                let pruned = before - store.len();
+                if pruned > 0 {
+                    tracing::info!(
+                        "session cleanup: pruned {pruned} expired session(s), \
+                                 {remaining} remain",
+                        remaining = store.len()
+                    );
+                }
+            }
+        });
+    }
+
+    // ── KDS device health monitoring daemon ──────────────────
+    // Runs every 60 seconds, per store database, to:
+    // 1. Mark connected devices as stale if they haven't pinged recently
+    // 2. Deactivate devices that have been stale for too long (24h)
+    // 3. Prune old KDS orders in terminal states (30-day retention)
+    //
+    // KDS orders and devices live in PER-STORE databases
+    // (db_manager.open_store), not in the global identity DB
+    // (`AppState.db`) — cycling only over the global DB made this
+    // whole daemon a silent no-op (its target tables were always
+    // empty there). Iterate the manager's open store IDs instead;
+    // the connection map grows as stores are opened, so only
+    // databases that actually exist are touched.
+    {
+        let db_manager = app.state::<AppState>().db_manager.clone();
+        platform_startup::spawn_daemon("kds health monitoring", async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                for store_id in db_manager.open_store_ids() {
+                    let Ok(conn) = db_manager.open_store(&store_id) else {
+                        tracing::warn!(store_id, "kds health: store db unavailable");
+                        continue;
+                    };
+                    let Ok(db) = conn.lock() else {
+                        tracing::warn!(store_id, "kds health: store db lock poisoned");
+                        continue;
+                    };
+                    let store = kasirmu_core::db::Store::new(&db);
+                    // 1. Mark stale devices (no ping in 30s).
+                    if let Err(e) = store.mark_stale_kds_devices(30) {
+                        tracing::warn!(error = %e, store_id, "kds health: mark_stale failed");
+                    }
+                    // 2. Deactivate long-offline devices (stale for 24h).
+                    if let Err(e) = store.deactivate_stale_kds_devices(86400) {
+                        tracing::warn!(error = %e, store_id, "kds health: deactivate_stale failed");
+                    }
+                    // 3. Prune old terminal-state orders (30-day retention).
+                    if let Err(e) = store.cleanup_old_kds_orders(30) {
+                        tracing::warn!(error = %e, store_id, "kds health: cleanup failed");
+                    }
+                }
+            }
+        });
+    }
+
+    // ── Memo expiry sweep daemon ───────────────────────────────
+    // Runs every 5 minutes to transition published Memos past their
+    // `expires_at` to `expired` — the domain's Published → Expired
+    // edge — and then runs the two retention stages on the same tick:
+    // ended Memos (`stopped`/`expired`) → `archived` (stamping
+    // `archived_at`), and deletion of archives past the fixed 30-day
+    // window (ruled 2026-09-07). The display read path already filters
+    // by `expires_at`/status, so this is record hygiene: it makes
+    // `expired`/`archived` live statuses rather than values that only
+    // exist in the enum, keeps the partial `idx_memos_expiry`
+    // (status='published') from accumulating stale rows, and enforces
+    // the retention promise. Mirrors the session-cleanup and
+    // KDS-retention daemons; operates on the global identity DB where
+    // Memos live.
+    {
+        let db = app.state::<AppState>().db.clone();
+        platform_startup::spawn_daemon("memo expiry sweep", async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
+            // Skip the first tick so startup isn't delayed.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                // Phase 1 — local sweeps + snapshot, under one lock
+                // acquisition with NO awaits inside the block: the
+                // `Store` borrow of the guard is not `Send`, so the
+                // guard must die here, lexically, before the HTTP
+                // await below.
+                let push_state = {
+                    let conn = db.lock().await;
+                    let store = kasirmu_core::db::Store::new(&conn);
+                    match store.sweep_all_expired(&now) {
+                        Ok(n) if n > 0 => {
+                            tracing::info!("memo expiry sweep: expired {n} memo(s)")
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(error = %e, "memo expiry sweep failed"),
+                    }
+                    match store.sweep_ended_to_archived(&now) {
+                        Ok(n) if n > 0 => {
+                            tracing::info!("memo retention sweep: archived {n} memo(s)")
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!(error = %e, "memo retention sweep failed")
+                        }
+                    }
+                    match store
+                        .sweep_expired_archives(&now, kasirmu_core::memo::RETENTION_WINDOW_DAYS)
+                    {
+                        Ok(n) if n > 0 => {
+                            tracing::info!("memo retention sweep: deleted {n} archived memo(s)")
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!(error = %e, "memo retention delete failed")
+                        }
+                    }
+                    // Cloud reconciliation (2026-09-07 cloud-read
+                    // ruling): push the tenant's COMPLETE memo
+                    // state — the cloud upserts and deletes by
+                    // omission, so a previously failed push
+                    // self-corrects on this tick. Best-effort: a
+                    // failure only logs; the next tick re-pushes.
+                    match kasirmu_core::sync_client::SyncConfig::from_settings(&store) {
+                        Ok(Some(config)) => match store.collect_memo_sync_snapshot() {
+                            Ok(snapshot) => Some((config, snapshot)),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "memo snapshot failed");
+                                None
+                            }
+                        },
+                        Ok(None) => None,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "memo sync config read failed");
+                            None
+                        }
+                    }
+                };
+                // Phase 2 — HTTP push, no lock or borrow held.
+                if let Some((config, snapshot)) = push_state {
+                    let ack =
+                        kasirmu_core::sync_client::push_memos_to_server(&config, &snapshot).await;
+                    match ack {
+                        Ok(ack) if ack.upserted > 0 || ack.deleted > 0 => {
+                            tracing::info!(
+                                "memo cloud push: {} upserted, {} deleted",
+                                ack.upserted,
+                                ack.deleted
+                            )
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "memo cloud push failed (retries next tick)"
+                        ),
+                    }
+                }
+            }
+        });
+    }
+
+    // ── Topology revision retention (ADR #46 §4) ───────────────
+    // Deflates restorable snapshots beyond the newest
+    // TOPOLOGY_REVISION_RESTORABLE_KEEP per branch while keeping every
+    // row's who/when/why. Shape copied from the memo expiry sweep
+    // above, for two reasons that are not interchangeable:
+    //
+    // - `state.db` is the GLOBAL database, which is where
+    //   topology_revisions lives, keyed by branch_id. The kds health
+    //   loop walks per-store databases via open_store_ids() and is the
+    //   wrong handle for this table.
+    // - 300s is already generous for a configuration table pruned a few
+    //   times a month; startup-only pruning would be worse still, since
+    //   a desktop app may run for weeks without restarting.
+    {
+        let db = app.state::<AppState>().db.clone();
+        platform_startup::spawn_daemon("topology revision retention", async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
+            // Skip the first tick so startup isn't delayed.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let conn = db.lock().await;
+                match commands::topology::cleanup_old_topology_revisions(
+                    &conn,
+                    commands::topology::TOPOLOGY_REVISION_RESTORABLE_KEEP,
+                ) {
+                    Ok(n) if n > 0 => {
+                        tracing::info!("topology revision retention: deflated {n} snapshot(s)")
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        "topology revision retention sweep failed"
+                    ),
+                }
+            }
+        });
+    }
+
+    // ── Audit retention sweep daemon (todo-global-saas-2.md P1) ─
+    // Enforces the adopted tier schedule (Free purge-all, Plus 90d,
+    // Pro 180d, Premium 1y, Enterprise 3y default) on every DB that
+    // carries an audit_log table: the GLOBAL database (Memos-adjacent
+    // system events, api.write entries, sale/stock/product events from
+    // the module handlers) AND each open per-store database (the
+    // store-scoped entries the audit screen reads). Every 15 minutes —
+    // audit rows expire on day boundaries, so 5-minute sweeps would
+    // buy nothing. Same std-sync Mutex discipline as the KDS health
+    // daemon: the guard lives only inside a lexical block.
+    //
+    // Fail-closed asymmetry: an unreadable/tampered subscription row
+    // SKIPS the tick (a purge triggered by corrupted data would be
+    // irreversible; a skipped sweep just delays deletion to a later
+    // tick), while a validly-signed Free row purges everything.
+    {
+        let db = app.state::<AppState>().db.clone();
+        let db_manager = app.state::<AppState>().db_manager.clone();
+        platform_startup::spawn_daemon("audit retention sweep", async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(900));
+            // Skip the first tick so startup isn't delayed.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                // Resolve the tier ONCE per tick from the global DB,
+                // the same read model the caps command projects from.
+                // NOT fail-closed here, deliberately inverted: a
+                // missing/tampered/unreadable row (`loaded == false`)
+                // SKIPS the whole tick, because the fail-closed
+                // projection is Free and a purge triggered by
+                // corrupted data would be irreversible — a skipped
+                // sweep only delays deletion to a later tick. A
+                // validly-signed Free row purges, as the schedule
+                // demands. debug_upgrade is false: the dev Free→Premium
+                // promotion must never widen a purge.
+                let tier = {
+                    let conn = db.lock().await;
+                    let store = kasirmu_core::db::Store::new(&conn);
+                    let ent = kasirmu_core::entitlements::build_entitlements(
+                        &store,
+                        kasirmu_core::availability::UsageCounts::default(),
+                        false,
+                    );
+                    if !ent.loaded { None } else { Some(ent.tier) }
+                };
+                let Some(tier) = tier else {
+                    tracing::warn!(
+                        "audit retention sweep: no valid subscription row — skipping tick (fail-closed)"
+                    );
+                    continue;
+                };
+                // Global DB first…
+                {
+                    let conn = db.lock().await;
+                    let store = kasirmu_core::db::Store::new(&conn);
+                    match store.sweep_audit_retention(&tier, &now) {
+                        Ok(n) if n > 0 => tracing::info!(
+                            "audit retention sweep (global): deleted {n} expired audit row(s) (tier: {})",
+                            tier.name()
+                        ),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "audit retention sweep (global) failed"
+                        ),
+                    }
+                }
+                // …then every open per-store DB (the audit screen's
+                // rows live there; closed stores are swept on open by
+                // the next tick after re-open).
+                for store_id in db_manager.open_store_ids() {
+                    let Ok(conn) = db_manager.open_store(&store_id) else {
+                        tracing::warn!(store_id, "audit retention sweep: store db unavailable");
+                        continue;
+                    };
+                    let Ok(db) = conn.lock() else {
+                        tracing::warn!(store_id, "audit retention sweep: store db lock poisoned");
+                        continue;
+                    };
+                    let store = kasirmu_core::db::Store::new(&db);
+                    match store.sweep_audit_retention(&tier, &now) {
+                        Ok(n) if n > 0 => tracing::info!(
+                            store_id,
+                            "audit retention sweep: deleted {n} expired audit row(s) (tier: {})",
+                            tier.name()
+                        ),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(
+                            error = %e, store_id,
+                            "audit retention sweep failed"
+                        ),
+                    }
+                }
+            }
+        });
+    }
+
+    // ── Audit log hash chain integrity verification daemon (P1) ──
+    // Periodically walks every open DB's audit log hash chain and logs
+    // a warning if tampering is detected. The `verify_audit_chain()`
+    // method checks continuity (each entry's previous_hash matches the
+    // prior entry's hash) and integrity (each entry's hash matches its
+    // recomputed canonical SHA-256). A broken chain is critical — it
+    // means the audit log has been tampered with.
+    {
+        let chain_db = app.state::<AppState>().db.clone();
+        let chain_db_manager = app.state::<AppState>().db_manager.clone();
+        platform_startup::spawn_daemon("audit chain verification", async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                // Verify the global DB first.
+                {
+                    let conn = chain_db.lock().await;
+                    let store = kasirmu_core::db::Store::new(&conn);
+                    match store.verify_audit_chain() {
+                        Ok(result) if result.is_valid => {
+                            tracing::debug!(
+                                checked = result.total_checked,
+                                "audit chain verification (global): hash chain is valid"
+                            );
+                        }
+                        Ok(result) => {
+                            tracing::error!(
+                                checked = result.total_checked,
+                                broken_at_id = ?result.broken_at_id,
+                                "CRITICAL: audit log (global) hash chain integrity check FAILED — audit tampering detected"
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                "audit chain verification (global) query failed"
+                            );
+                        }
+                    }
+                }
+                // Then verify every open per-store DB.
+                for store_id in chain_db_manager.open_store_ids() {
+                    let Ok(conn) = chain_db_manager.open_store(&store_id) else {
+                        tracing::warn!(store_id, "audit chain verification: store db unavailable");
+                        continue;
+                    };
+                    let Ok(db) = conn.lock() else {
+                        tracing::warn!(
+                            store_id,
+                            "audit chain verification: store db lock poisoned"
+                        );
+                        continue;
+                    };
+                    let store = kasirmu_core::db::Store::new(&db);
+                    match store.verify_audit_chain() {
+                        Ok(result) if result.is_valid => {
+                            tracing::debug!(
+                                store_id,
+                                checked = result.total_checked,
+                                "audit chain verification: hash chain is valid"
+                            );
+                        }
+                        Ok(result) => {
+                            tracing::error!(
+                                store_id,
+                                checked = result.total_checked,
+                                broken_at_id = ?result.broken_at_id,
+                                "CRITICAL: audit log hash chain integrity check FAILED — audit tampering detected"
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                store_id,
+                                error = %e,
+                                "audit chain verification query failed"
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    Ok(())
+}

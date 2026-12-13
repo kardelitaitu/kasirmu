@@ -1,0 +1,275 @@
+//! Desktop setup phases 1–8 — the ordered warm-up that runs before the
+//! slower background daemons.
+//!
+//! Extracted from `run()`'s setup closure (2026-12-10, SC-3). Key invariant:
+//! the at-rest key is installed BEFORE `state::AppState::new` opens the
+//! database (ADR #50/`storage-key-policy.md`), and a pending restore is
+//! consumed before any connection is cloned into the daemons. Phases 9+
+//! (cloud, daemons, LAN, local API) live in the `setup_*` modules this one
+//! calls in order.
+
+use crate::commands;
+use crate::recovery;
+use crate::state::{self, AppState};
+use crate::{setup_cloud, setup_daemons, setup_lan, setup_local_api};
+use tauri::{Emitter, Manager};
+
+pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // ── Structured logging: file sink first, stdout fallback ──────
+    // Wiring landed 2026-09-29. `try_init_with_file_or_stdout` runs
+    // the LOG-2 directory pre-flight and keeps the first working sink:
+    // the platform-resolved log dir (rolling hourly files, 30-day
+    // retention) when it is writable, stdout when it is not. This is
+    // the first statement so every later log line in `setup` — recovery,
+    // at-rest key, migrations — reaches the file.
+    let log_dir = match app.path().app_log_dir() {
+        Ok(dir) => Some(dir),
+        Err(error) => {
+            eprintln!("[kasirmu] app log dir unavailable ({error}); logging to stdout only");
+            None
+        }
+    };
+    let _ = kasirmu_logging::try_init_with_file_or_stdout(log_dir.as_deref(), "kasirmu", 30);
+
+    // ── Crash telemetry panic hook (Phase 2.2) ────────────────────
+    kasirmu_bridge::diagnostics::install_panic_hook(log_dir.clone());
+
+    // ── Pending restore request (C8, slice S4a) ───────────────────
+    // Consumed BEFORE `AppState::new` below, which opens the database
+    // and runs migrations. This is the only moment the swap is safe:
+    // the live `Arc<Mutex<Connection>>` is cloned into daemons spawned
+    // detached with no handle registry, so a later in-process swap
+    // would fight every one of them.
+    //
+    // A failed recovery must never become a failure to start. The
+    // module returns an outcome rather than an error, every outcome is
+    // logged here, and a refusal leaves the request in place for an
+    // operator while the app boots on the existing database.
+    match state::resolve_db_path(app.handle()) {
+        Ok(db_path) => match recovery::consume_pending_restore(&db_path) {
+            recovery::Outcome::NothingPending => {}
+            recovery::Outcome::AlreadyClaimed => {
+                tracing::warn!(
+                    db = %db_path.display(),
+                    "a restore request is pending but another boot holds the lock; leaving it alone"
+                );
+            }
+            recovery::Outcome::Restored {
+                candidate,
+                snapshot,
+            } => {
+                tracing::info!(
+                    db = %db_path.display(),
+                    candidate = %candidate.display(),
+                    snapshot = %snapshot.display(),
+                    "pending restore request consumed — the database was replaced before it was opened"
+                );
+            }
+            recovery::Outcome::Refused { reason } => {
+                tracing::error!(
+                    db = %db_path.display(),
+                    reason = %reason,
+                    "a pending restore request was refused; booting on the existing database and leaving the request in place"
+                );
+            }
+        },
+        Err(error) => {
+            tracing::error!(
+                error = %error,
+                "cannot resolve the database path to check for a pending restore request; booting normally"
+            );
+        }
+    }
+
+    // ── Per-install at-rest key (C1, slice S2b-2b) ────────────────
+    // Installed BEFORE `AppState::new` below, which opens the database
+    // and is followed by the daemons that decrypt portable credentials
+    // (sync API key, terminal secret, PG password, rate key, LAN PSK,
+    // SMTP password, and the two PII columns).
+    //
+    // ORDER IS LOAD-BEARING. `portable_key` selects the derivation at
+    // call time, so a read that happens before this line uses the legacy
+    // derivation; on an install that already has rows written under the
+    // per-install key, that read FAILS for data which is perfectly
+    // intact. Installing late is worse than not installing at all.
+    //
+    // Synchronous, and every outcome is logged rather than propagated: a
+    // machine with no usable keychain must still start, because with no
+    // key installed the at-rest families derive exactly as they did
+    // before this seam existed. See `kasirmu_bridge::security`.
+    match kasirmu_bridge::security::install_at_rest_key() {
+        kasirmu_bridge::security::InstallKeyOutcome::Ready {
+            installed_now,
+            source,
+        } => {
+            tracing::info!(
+                installed_now,
+                source = ?source,
+                "per-install at-rest key installed"
+            );
+        }
+        kasirmu_bridge::security::InstallKeyOutcome::RefusedNonDurableKeyring => {
+            // Hazard H3. Not an error: the keyring on this machine
+            // cannot hold a key across a restart, so generating one
+            // would orphan every row written under it — including two
+            // families that have no production setter to re-enter.
+            tracing::warn!(
+                "the OS keychain is not durable on this machine, so no \
+                         per-install at-rest key was created; at-rest values keep \
+                         using the previous derivation"
+            );
+        }
+        kasirmu_bridge::security::InstallKeyOutcome::Unavailable(reason) => {
+            tracing::warn!(
+                reason = %reason,
+                "could not reach the OS keychain for the per-install at-rest \
+                 key; at-rest values keep using the previous derivation"
+            );
+        }
+        // `InstallKeyOutcome` is `#[non_exhaustive]`, so a future variant
+        // must not break this build. Nothing here is fatal by design, so
+        // an unknown arm degrades to the same safe statement as the two
+        // above rather than aborting a boot it cannot classify.
+        other => {
+            tracing::warn!(
+                outcome = ?other,
+                "unrecognised per-install at-rest key outcome; at-rest values \
+                 keep using the previous derivation"
+            );
+        }
+    }
+
+    let state =
+        AppState::new(app.handle()).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+
+    // ── Module system lifecycle (shared startup) ──────────────
+    platform_startup::init_module_system(&state.kernel, &state.db_path)?;
+
+    // ── Exchange-rate auto-sync daemon (started for the first time) ─
+    // Landed 2026-09-29: `init_rate_sync` had zero callers in every
+    // shell, so the daemon existed, was audited, and never ran. It is
+    // inert until `rate_sync.enabled` is on (default "0", so no
+    // network call on an untouched install), re-reads that setting and
+    // `rate_sync.interval` every cycle, and ticks before sleeping —
+    // details in `platform/startup/src/rate_sync.rs`. Opening its own
+    // WAL connection rather than sharing `AppState.db`: see
+    // `platform_startup::init_rate_sync_at`.
+    platform_startup::init_rate_sync_at(&state.db_path);
+
+    // ── settings_updated → Tauri event bridge (ADR #22 Phase 0e) ─
+    // The frontend SettingsContext subscribes to `settings_updated`
+    // and triggers a debounced scoped refetch. Without this the
+    // SettingsUpdated handler only logs "settings_updated Tauri
+    // bridge not yet wired" and settings changes never reach the
+    // UI via the event bus (the save-handler markSettingsUpdated
+    // path covers same-terminal saves; this closes the loop for
+    // the EventBus-published events).
+    let app_handle = app.handle().clone();
+    platform_startup::event_handlers::set_settings_emit_fn(Box::new(move |event_name, payload| {
+        let _ = app_handle.emit(event_name, payload);
+    }));
+
+    app.manage(state);
+
+    // Recover a journaled cross-database topology Apply at startup,
+    // before the user can issue another mutation. The Apply mutex
+    // also serializes this recovery with any early UI request.
+    let recovery_app_handle = app.handle().clone();
+    platform_startup::spawn_once("topology recovery", async move {
+        let state = recovery_app_handle.state::<AppState>();
+        if let Err(error) =
+            commands::topology::recover_pending_topology_apply_at_startup(&state).await
+        {
+            tracing::error!(error = %error, "topology recovery failed; Apply remains blocked until recovery succeeds");
+        }
+    });
+
+    // ── Hardware registry bootstrap ───────────────────────────
+    // AppState builds an empty DriverRegistry; until this ran,
+    // nothing ever registered into it, so receipt printing, KDS,
+    // drawer and display commands all resolved None at runtime
+    // while the setup wizard could still list devices.
+    //
+    // Config-driven only, on purpose. DriverRegistry::discover() is
+    // deliberately not called here: it binds whatever is attached
+    // under hardware-derived ids and opens serial and Bluetooth
+    // ports nobody named, which is the same reason card terminals
+    // stay out of discovery. An operator configures hardware on the
+    // settings screen; this turns that into drivers.
+    let hardware_app_handle = app.handle().clone();
+    platform_startup::spawn_once("hardware bootstrap", async move {
+        let state = hardware_app_handle.state::<AppState>();
+        let registry = state.registry.clone();
+        let base_dir = state
+            .db_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .to_path_buf();
+        // Same resolution the settings screen uses, so the profile
+        // this reads is the one the operator edits.
+        let terminal_id = state
+            .terminal_id
+            .lock()
+            .await
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
+        let (profile, terminals) = {
+            let conn = state.db.lock().await;
+            let store = kasirmu_core::db::Store::new(&conn);
+            (
+                platform_startup::hardware::load_profile(&conn, &terminal_id, &base_dir),
+                store.list_active_edc_terminals().unwrap_or_else(|e| {
+                    tracing::warn!(
+                        error = %e,
+                        "could not read configured card terminals; \
+                         the card tender will fail closed"
+                    );
+                    Vec::new()
+                }),
+            )
+        }; // Connection is !Send; the guard is dropped before any await.
+
+        let mut report = match profile {
+            Some(profile) => {
+                platform_startup::hardware::register_hardware(&registry, &profile).await
+            }
+            None => {
+                tracing::info!(
+                    terminal_id = %terminal_id,
+                    "no hardware profile saved yet; nothing to register"
+                );
+                kasirmu_hal::BootstrapReport::default()
+            }
+        };
+        let terminals =
+            platform_startup::hardware::register_card_terminals(&registry, &terminals).await;
+        report.registered.extend(terminals.registered);
+        report.skipped.extend(terminals.skipped);
+        report.rejected.extend(terminals.rejected);
+
+        tracing::info!(%report, "hardware registry bootstrap complete");
+        for (id, reason) in &report.rejected {
+            tracing::warn!(
+                device = %id,
+                reason = %reason,
+                "configured device could not be registered"
+            );
+        }
+    });
+
+    // ── Show the main window after state restore ────────────
+    // The window starts with visible:false to prevent initial
+    // position flash while window-state restores its position/size.
+    // After setup completes we explicitly show it. If the window
+    // is not found (e.g. headless/CI), this is a no-op.
+    if let Some(main_window) = app.get_webview_window("main") {
+        let _ = main_window.show();
+    }
+
+    setup_cloud::configure(app)?;
+    setup_daemons::configure(app)?;
+    setup_lan::configure(app)?;
+    setup_local_api::configure(app)?;
+
+    Ok(())
+}
