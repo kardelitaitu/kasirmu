@@ -117,6 +117,103 @@ fn test_deserialize_manifest_json() {
     assert_eq!(asset.size_bytes, 62450120);
 }
 
+/// The ABI keys the release manifest may use, exactly as `detect_device_abi()`
+/// can report them.
+///
+/// This is the CLIENT half of a contract whose other half is
+/// `scripts/generate-android-manifest.mjs`. The generator's `--self-test` reads
+/// this file and fails when the two disagree, so the pair is checked from both
+/// ends rather than trusted from one. The failure it prevents does not look like
+/// a failure: a manifest keyed `android-arm64` instead of `android-arm64-v8a`
+/// parses cleanly and reads as "no update available" on every device.
+const MANIFEST_ABI_KEYS: [&str; 3] = [
+    "android-arm64-v8a",
+    "android-armeabi-v7a",
+    "android-universal",
+];
+
+#[test]
+fn the_device_abi_is_always_one_of_the_manifest_keys() {
+    let abi = detect_device_abi();
+    assert!(
+        MANIFEST_ABI_KEYS.contains(&abi),
+        "detect_device_abi() returned '{abi}', which is not a key the release manifest uses — \
+         every device on this architecture would silently see no update"
+    );
+}
+
+/// A manifest carrying only the universal fallback must still serve an arm64
+/// device: `select_platform_asset` is what the generator relies on when it
+/// publishes a multi-ABI APK under `android-universal`.
+#[test]
+fn a_universal_only_manifest_reaches_an_arm64_device() {
+    let mut platforms = HashMap::new();
+    platforms.insert(
+        "android-universal".to_string(),
+        AndroidPlatformAsset {
+            url: "https://example.com/kasirmu-universal.apk".to_string(),
+            sha256: "00".repeat(32),
+            size_bytes: 100,
+        },
+    );
+
+    for device in [
+        "android-arm64-v8a",
+        "android-armeabi-v7a",
+        "android-universal",
+    ] {
+        let found = select_platform_asset(&platforms, device);
+        assert!(
+            found.is_some(),
+            "a device reporting '{device}' found no asset in a universal-only manifest"
+        );
+        assert_eq!(found.unwrap().0, "android-universal");
+    }
+}
+
+/// The manifest the generator emits uses these exact JSON keys, and
+/// `AndroidUpdateManifest` is what parses them. This fixture is the serialized
+/// shape `scripts/generate-android-manifest.mjs` produces — including
+/// `release_date`, `version_code`, `min_supported_version` and the
+/// `android-universal` key — so a divergence fails here as well as in the
+/// generator's own self-test.
+#[test]
+fn the_generated_manifest_shape_parses() {
+    let json_data = r#"{
+        "version": "0.0.42",
+        "release_date": "2026-12-14T04:00:00.000Z",
+        "platforms": {
+            "android-universal": {
+                "url": "https://github.com/kardelitaitu/kasirmu/releases/download/v0.0.42/kasirmu-v0.0.42-universal-release.apk",
+                "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "size_bytes": 527
+            }
+        },
+        "version_code": 42,
+        "notes": "Release v0.0.42",
+        "min_supported_version": "0.0.40"
+    }"#;
+
+    let manifest: AndroidUpdateManifest = serde_json::from_str(json_data).unwrap();
+    assert_eq!(manifest.version, "0.0.42");
+    assert_eq!(manifest.version_code, Some(42));
+    assert_eq!(
+        manifest.release_date.as_deref(),
+        Some("2026-12-14T04:00:00.000Z")
+    );
+    assert_eq!(manifest.min_supported_version.as_deref(), Some("0.0.40"));
+    assert_eq!(manifest.notes.as_deref(), Some("Release v0.0.42"));
+
+    let (key, asset) = select_platform_asset(&manifest.platforms, "android-arm64-v8a")
+        .expect("an arm64 device must reach the universal asset");
+    assert_eq!(key, "android-universal");
+    assert_eq!(asset.size_bytes, 527);
+    assert_eq!(asset.sha256.len(), 64);
+    // The generator never emits a signature field: the Android client verifies a
+    // digest instead. A manifest carrying one would mean the wrong generator ran.
+    assert!(!json_data.contains("signature"));
+}
+
 /// UPDR-01 / the desktop-tablet asymmetry: `VACUUM INTO` failing must REFUSE the
 /// update, exactly as the desktop shell refuses when `create_backup` rejects.
 /// The update card already turns this refusal into a localized error and installs
