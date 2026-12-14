@@ -54,7 +54,19 @@ that operators must know how to rotate safely (audit finding **L-4**).
     at `attic/ios.yml.bak`, so an IPA needs the manual route below. The Android
     manifest is what the in-app updater polls, so a release that skips the attach
     step does not fail anything — it just leaves every tablet on its current
-    version. The release-time Docker
+    version.
+
+    **The Android downgrade floor is `vars.MIN_VERSION`, the same repository
+    variable the desktop manifest uses.** Set it and `android.yml` passes
+    `--min-version` to the generator, which writes `min_supported_version` into
+    `latest-android.json`; the client reports `belowMinSupported` and the
+    Settings card warns that the build is unsupported while still offering the
+    download. Leave it unset and the field is ABSENT from the manifest, which is
+    the intended default — a release should not invent a floor. Nothing enforced
+    this field before 2026-12-14: the generator emitted it, the client parsed it,
+    and no code read it, so the warning could never appear.
+
+    The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate
     demanding a `.tar` that no job produces would fail every release.

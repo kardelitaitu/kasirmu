@@ -242,6 +242,9 @@ jobs:
       # A dispatch run still proves the build compiles, which is its purpose.
       - name: Generate the Android update manifest
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          # Optional downgrade floor, the same repo variable release.yml reads.
+          MIN_VERSION: ${{ vars.MIN_VERSION }}
         run: |
           set -euo pipefail
           # Exactly one APK: a manifest entry describes ONE file and ONE digest, so
@@ -259,9 +262,22 @@ jobs:
           # Two independent find calls could otherwise resolve to different files and
           # ship a release whose manifest checksum matches nothing it offers.
           echo "ANDROID_UPDATE_APK=$APK" >> "$GITHUB_ENV"
+          # The downgrade floor, same repo variable release.yml reads for the
+          # desktop manifest (vars.MIN_VERSION). Left unset by default: it is an
+          # operator decision, not something a release should invent.
+          #
+          # This is what makes the client's floor check reachable at all. The
+          # generator has always supported --min-version and the Rust side has
+          # always PARSED min_supported_version, but nothing passed the flag, so
+          # the field was absent from every published manifest and the branch that
+          # reads it could never fire. --min-version is omitted entirely rather
+          # than passed empty, so "unset" stays distinguishable from "0.0.0".
+          extra=()
+          if [ -n "${MIN_VERSION:-}" ]; then extra=(--min-version "$MIN_VERSION"); fi
           node scripts/generate-android-manifest.mjs "${GITHUB_REF_NAME#v}" "$APK" \
             --tauri-properties apps/mobile-tauri/gen/android/app/tauri.properties \
             --notes "Release ${GITHUB_REF_NAME}" \
+            "${extra[@]+"${extra[@]}"}" \
             --out latest-android.json
           echo "--- latest-android.json"
           cat latest-android.json
