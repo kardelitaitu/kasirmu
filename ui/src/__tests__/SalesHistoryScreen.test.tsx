@@ -1531,6 +1531,17 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  it('omits its own title when the host header already shows it (hideTitle)', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen hideTitle />, salesFtl, sharedFtl);
+
+    await waitFor(() => {
+      expect(screen.getByText('sale-001…')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('heading', { name: 'Sales History' })).toBeNull();
+    expect(document.querySelector('.sales-history-header--toolbar')).not.toBeNull();
+  });
+
   it('omits back button when onBack prop is not provided', async () => {
     mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
     renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
