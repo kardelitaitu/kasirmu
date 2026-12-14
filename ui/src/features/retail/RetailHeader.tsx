@@ -64,7 +64,7 @@ export default function RetailHeader({
             {requiredLocalized(l10n, 'retail-skip-to-main')}
           </a>
         )}
-        <header className="retail-header">
+        <header className="retail-header retail-header--minimal">
           <div className="retail-header-store">
             {/* The page title. This sub-view IS the whole screen, and the title was
                 a <span> -- so a screen reader arriving here had no heading root at
@@ -74,11 +74,12 @@ export default function RetailHeader({
           {onBack && (
             <button
               type="button"
-              className="retail-options-tab retail-options-tab--danger"
+              className="retail-options-tab retail-options-tab--danger retail-header-back"
               onClick={onBack}
               aria-label={requiredLocalized(l10n, 'back')}
             >
-              &larr; {l10n.getString('back')}
+              <span aria-hidden="true">&larr; </span>
+              {l10n.getString('back')}
             </button>
           )}
         </header>

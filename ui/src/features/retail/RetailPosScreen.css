@@ -92,6 +92,42 @@
   opacity: 0.55;
 }
 
+/* Minimal header for full-screen sub-views (history, tables, stock lookup):
+   same flat toolbar, a real page-sized title and a neutral back chip. */
+.retail-header--minimal {
+  padding: var(--space-2) var(--space-4);
+}
+
+.retail-header--minimal .retail-header-name {
+  font-size: var(--text-lg);
+}
+
+.retail-header .retail-header-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  height: var(--space-10);
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  font-family: var(--font-sans);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-surface);
+  color: var(--color-fg-secondary);
+  border-radius: var(--radius-md);
+}
+
+.retail-header .retail-header-back:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+  border-color: var(--color-border-hover);
+}
+
+.retail-header .retail-header-back:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
 .retail-header-right {
   display: flex;
   align-items: center;
