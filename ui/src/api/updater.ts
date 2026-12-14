@@ -37,6 +37,15 @@ export interface UpdateCheckResult {
    * the ones that most need the download.
    */
   belowMinSupported: boolean;
+  /**
+   * A NEWER release exists but carries no build for this device's ABI.
+   *
+   * `updateAvailable` is false in that case — correctly, because there is
+   * nothing installable — so without this flag the card printed "Your
+   * application is up to date" for a tablet the release had left behind.
+   * Distinct from an older manifest, which is not a missing build.
+   */
+  releaseWithoutAsset: boolean;
 }
 
 /** Payload emitted on update-download-progress Tauri event. */

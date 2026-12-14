@@ -1009,6 +1009,9 @@ export const systemHandlers: Record<string, MockHandler> = {
     // latest, so a floor it invents would print a forced-update banner over a
     // tablet that is by construction current.
     belowMinSupported: false,
+    // The mock is current by construction, so no release is missing a build
+    // for it. Pinned in the DTO-conformance test like every other key.
+    releaseWithoutAsset: false,
   }),
 
   'start_apk_download': (_args) => '/mock/cache/updates/kasirmu-mock.apk',

@@ -72,6 +72,7 @@ const UPDATE_CHECK: UpdateCheckResult = {
   abiMatched: null,
   minSupportedVersion: null,
   belowMinSupported: false,
+  releaseWithoutAsset: false,
 };
 const PREPARE: PrepareUpdateResult = {
   ready: true,

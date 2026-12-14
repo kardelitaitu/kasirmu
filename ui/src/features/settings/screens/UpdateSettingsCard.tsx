@@ -461,7 +461,40 @@ export function UpdateSettingsCard() {
           </div>
         )}
 
-        {step === 'up_to_date' && !updateInfo?.belowMinSupported && (
+        {step === 'up_to_date' && updateInfo?.releaseWithoutAsset && (
+          // A newer release exists but carries no build for this tablet's ABI,
+          // which is why `updateAvailable` came back false. Rendering the green
+          // "up to date" tick here was literally false: the device is behind,
+          // and the operator was being told the one thing that stops them
+          // looking for a download. There is still nothing to install from
+          // inside the app, so the action is the website, like the floor case.
+          <div className="update-state-box update-state-box--error" role="alert">
+            <div className="update-status-icon" aria-hidden="true">⚠️</div>
+            <p className="update-status-message">
+              <Localized id="settings-updater-no-device-build">
+                A newer version exists, but it has no build for this device.
+              </Localized>
+            </p>
+            <div className="update-action-row">
+              <Button
+                variant="primary"
+                onClick={handleDownloadFromWebsite}
+                data-testid="updater-download-website-btn"
+              >
+                <Localized id="settings-updater-download-website-btn">
+                  Open the download page
+                </Localized>
+              </Button>
+              <Button variant="secondary" onClick={handleCheckUpdate}>
+                <Localized id="settings-updater-check-btn">Check for Updates</Localized>
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {step === 'up_to_date' &&
+          !updateInfo?.belowMinSupported &&
+          !updateInfo?.releaseWithoutAsset && (
           <div className="update-state-box update-state-box--ok">
             <div className="update-status-icon" aria-hidden="true">✓</div>
             <p className="update-status-message">

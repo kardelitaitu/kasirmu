@@ -121,6 +121,11 @@ pub struct UpdateCheckResult {
     /// It is computed here rather than in the renderer so the two shells (and the
     /// dev-mock) cannot disagree about it.
     pub below_min_supported: bool,
+    /// True when a newer release exists but carries no asset for this device's
+    /// ABI — so there is nothing installable here, and "up to date" would be
+    /// false. Distinct from `update_available: false`, which most often means
+    /// the running build IS current.
+    pub release_without_asset: bool,
 }
 
 /// Download progress payload emitted via `update-download-progress`.
@@ -327,6 +332,15 @@ pub fn decide_update(
     let below_min_supported =
         is_below_min_supported(current_version, manifest.min_supported_version.as_deref());
 
+    // `abi_matched` is None when the release carries no asset for THIS device's
+    // ABI. That is a real state, not a missing answer: the manifest was fetched
+    // and it named a newer version, but a build for this tablet is not in it.
+    // The card used to reach it with `update_available: false` and no way to
+    // tell it apart from "you are current", so a device left behind by an
+    // arm64-only publish read "Your application is up to date" forever — the
+    // one sentence that stops an operator looking further.
+    let release_without_asset = newer && abi_matched.is_none();
+
     UpdateCheckResult {
         update_available: newer && download_url.is_some(),
         current_version: current_version.to_string(),
@@ -339,6 +353,7 @@ pub fn decide_update(
         abi_matched,
         min_supported_version: manifest.min_supported_version,
         below_min_supported,
+        release_without_asset,
     }
 }
 

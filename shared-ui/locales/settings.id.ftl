@@ -1256,6 +1256,7 @@ settings-desktop-updater-retry = Coba lagi
 settings-desktop-updater-error = Pembaruan tidak terpasang: { $error }
 settings-desktop-updater-download-website = Buka halaman unduhan
 settings-updater-below-minimum-banner = Versi ini tidak lagi didukung. Pasang pembaruan di bawah untuk tetap terkini.
+settings-updater-no-device-build = Versi baru sudah tersedia, tetapi belum ada versi untuk perangkat ini. Unduh versi terbaru dari situs web dan pasang menimpa aplikasi ini.
 settings-updater-below-minimum-reinstall = Versi ini tidak lagi didukung. Unduh versi terbaru dari situs web dan pasang menimpa aplikasi ini.
 settings-updater-download-website-btn = Buka halaman unduhan
 

@@ -680,6 +680,7 @@ fn test_update_check_result_wire_keys_are_camel_case() {
         abi_matched: Some("android-arm64-v8a".to_string()),
         min_supported_version: Some("0.0.40".to_string()),
         below_min_supported: false,
+        release_without_asset: false,
     };
     let wire = serde_json::to_value(&result).unwrap();
 
@@ -698,6 +699,7 @@ fn test_update_check_result_wire_keys_are_camel_case() {
     assert_eq!(wire["releaseNotes"], serde_json::json!("Fixes"));
     assert_eq!(wire["minSupportedVersion"], serde_json::json!("0.0.40"));
     assert_eq!(wire["belowMinSupported"], serde_json::json!(false));
+    assert_eq!(wire["releaseWithoutAsset"], serde_json::json!(false));
 
     // And the snake_case spelling must be GONE, or the pin passes for the wrong
     // reason the day someone carries both.
@@ -885,6 +887,11 @@ fn decide_update_reports_a_below_floor_device() {
     );
     assert!(result.update_available);
     assert!(result.below_min_supported, "the floor was not enforced");
+    // A newer release WITH a matching asset is installable, so it must not be
+    // reported as having no build for this device. Without this assertion the
+    // asset half of `release_without_asset` was unpinned: dropping it left the
+    // whole suite green.
+    assert!(!result.release_without_asset);
     assert_eq!(result.min_supported_version.as_deref(), Some("0.0.40"));
     // And the download must still be offered: see the doc comment on decide_update.
     assert_eq!(
@@ -921,6 +928,50 @@ fn decide_update_without_an_asset_offers_nothing_to_install() {
     assert!(!result.below_min_supported);
 }
 
+#[test]
+fn decide_update_says_a_newer_release_carries_no_build_for_this_device() {
+    // The case that read as "up to date": the manifest is newer, but the only
+    // asset is for the OTHER ABI. `update_available` is correctly false (there is
+    // nothing to install), so the card needs a separate signal or it prints the
+    // one sentence that stops an operator looking further.
+    let result = decide_update(
+        manifest_at("0.0.42", None, Some("https://example.com/arm64.apk")),
+        "0.0.41",
+        "android-armeabi-v7a",
+    );
+    assert!(!result.update_available, "there is no asset to install");
+    assert!(
+        result.release_without_asset,
+        "a newer release with no build for this ABI must not read as up to date"
+    );
+}
+
+#[test]
+fn decide_update_does_not_call_a_current_device_assetless() {
+    // The negative half: a device that IS current must not be handed the
+    // no-build-for-you message, which would send an operator hunting for a
+    // download that does not exist.
+    let result = decide_update(
+        manifest_at("0.0.42", None, Some("https://example.com/arm64.apk")),
+        "0.0.42",
+        "android-arm64-v8a",
+    );
+    assert!(!result.update_available);
+    assert!(!result.release_without_asset);
+}
+
+#[test]
+fn decide_update_does_not_call_an_older_release_assetless() {
+    // A manifest naming an OLDER version is not a release this device is missing;
+    // it is a manifest this device is ahead of. Claiming a missing build there
+    // would fire on every device the moment a rollback was published.
+    let result = decide_update(
+        manifest_at("0.0.41", None, Some("https://example.com/arm64.apk")),
+        "0.0.42",
+        "android-armeabi-v7a",
+    );
+    assert!(!result.release_without_asset);
+}
 #[test]
 fn decide_update_falls_back_to_the_universal_asset() {
     let mut manifest = manifest_at("0.0.42", None, None);

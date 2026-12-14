@@ -427,6 +427,42 @@ describe('UpdateSettingsCard', () => {
     expect(openExternal.mock.calls[0]?.[0]).toMatch(/^https:\/\/example\.test\/[a-z]{2}\/download\/$/);
   });
 
+  it('does not claim a device is current when the release has no build for it', async () => {
+    // A newer manifest whose only asset is for another ABI. `updateAvailable` is
+    // correctly false -- there is nothing installable -- and the card rendered the
+    // green 'up to date' tick for a device that was BEHIND: the exact sentence
+    // that stops an operator looking for a download.
+    const user = userEvent.setup();
+    openExternal.mockClear();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: false,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: null,
+          sha256: null,
+          abiMatched: null,
+          minSupportedVersion: null,
+          belowMinSupported: false,
+          releaseWithoutAsset: true,
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByText(/no build for this device/)).toBeInTheDocument());
+    expect(screen.queryByText(/up to date/i)).not.toBeInTheDocument();
+
+    // Nothing can be installed from here, so the only useful action is the
+    // website's download page.
+    await user.click(screen.getByTestId('updater-download-website-btn'));
+    await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
+    expect(openExternal.mock.calls[0]?.[0]).toMatch(/^https:\/\/example\.test\/[a-z]{2}\/download\/$/);
+  });
   it('treats a missing bridge method as a failed handoff', async () => {
     // This card only mounts on the tablet shell, and that shell always injects
     // `__kasirmuNative`. So an absent method is not "nothing to do" -- the install

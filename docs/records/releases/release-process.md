@@ -115,6 +115,19 @@ that operators must know how to rotate safely (audit finding **L-4**).
     with this module's `kasirmu-` prefix, and never the `.part` file the current
     attempt is resuming.
 
+    **A release with no build for this tablet no longer reads as "up to date".**
+    The manifest names a newer version, but `decide_update` only sets
+    `update_available` when an asset matches the device's own ABI — correctly,
+    since there would be nothing to install. That left the tablet card on its
+    green "Your application is up to date" branch for a device the release had
+    left behind, which is the one sentence that stops an operator looking
+    further. The result now carries `release_without_asset` (newer version AND
+    no matching asset), and the card answers it with a warning and the website
+    download link. Deliberately narrow: an OLDER manifest is not a missing
+    build, and a current device is not missing one either — both are pinned by
+    their own test, because dropping either half of the condition left the
+    suite green until those cases existed.
+
     The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate
