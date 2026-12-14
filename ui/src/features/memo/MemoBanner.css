@@ -87,6 +87,19 @@
   pointer-events: none;
 }
 
+/* The Store POS sidebar panel sits at z-index --z-dropdown (100) while this
+   fixed stack sits at --z-overlay (300) and stays hit-testable on its two live
+   controls. Measured 1440x720 with two live memos: the stack (y 465-602)
+   painted over the sidebar's Lock Terminal row (y 458-504, elementFromPoint at
+   its centre returned .memo-banner-title) and the bubble close chips sat on
+   top of the panel. The sidebar is the active surface while it is open, so the
+   stack yields to it and returns as soon as the sidebar unmounts. Scoped here,
+   on the stack itself, because the retail sheet owns no .memo-stack class;
+   keyed on the panel's id so this sheet does not claim a retail class name. */
+body:has(#retail-sidebar-panel) .memo-stack {
+  display: none;
+}
+
 /* Row wrapper: a pure height animator. Collapsed until mounted,
    collapsing when exiting; the bubble inside owns every visible
    transform. --memo-delay staggers a BATCH of simultaneous spawns (set

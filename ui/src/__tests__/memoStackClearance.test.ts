@@ -337,6 +337,25 @@ describe('Memo stack clearance — the token chain', () => {
     ).toBe(true);
   });
 
+  it('the retail sidebar hides the memo stack while it is open (no paint over the panel)', () => {
+    // ADDED after measuring the sidebar-open layout at 1440x720 with two live
+    // memos: the fixed stack (z --z-overlay 300) painted over the sidebar
+    // (z --z-dropdown 100) — Lock Terminal y 458-504 returned .memo-banner-title
+    // from elementFromPoint at its centre, and the close chips sat on top of
+    // the panel. The sidebar is the active surface while open, so the stack
+    // yields to it rather than being raised above it.
+    const css = readSheet(SHEETS.memo);
+    const rule = blocksOf(css, 'body:has\\(#retail-sidebar-panel\\) \\.memo-stack');
+    expect(
+      rule.length,
+      'MemoBanner.css must hide .memo-stack while the retail sidebar panel (#retail-sidebar-panel) is open — the stack paints above the sidebar panel and intercepts its rows',
+    ).toBeGreaterThan(0);
+    expect(
+      rule.some((b) => /display:\s*none/.test(b)),
+      'body:has(#retail-sidebar-panel) .memo-stack must declare display: none',
+    ).toBe(true);
+  });
+
   it('no other sheet declares the token — exactly one default, six scoped overrides, one consumer', () => {
     // Scopes: :root default (tokens), .tablet-shell (tablet),
     // .app-layout (desktop), body:has(.settings-footer) (settings),
