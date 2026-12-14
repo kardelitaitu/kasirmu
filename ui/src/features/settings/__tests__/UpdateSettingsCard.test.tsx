@@ -565,6 +565,52 @@ describe('UpdateSettingsCard', () => {
     expect(openExternal.mock.calls[0]?.[0]).toMatch(/^https:\/\/example\.test\/[a-z]{2}\/download\/$/);
   });
 
+  it('renders ONE warning and one action row when both down-level facts hold', async () => {
+    // A release can raise its floor AND ship only the other ABI, which makes
+    // `belowMinSupported` and `releaseWithoutAsset` true together. They used to
+    // be two sibling branches, each rendering the same warning box with the same
+    // action row: the operator saw two stacked warnings and two identical
+    // primary buttons, and `data-testid="updater-download-website-btn"` matched
+    // two elements, so the screen could not be driven by that handle at all.
+    const user = userEvent.setup();
+    openExternal.mockClear();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: false,
+          currentVersion: '0.0.30',
+          latestVersion: '0.0.42',
+          downloadUrl: null,
+          sha256: null,
+          abiMatched: null,
+          minSupportedVersion: '0.0.40',
+          belowMinSupported: true,
+          releaseWithoutAsset: true,
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+
+    // ONE warning, ONE action row. Both handles used to match two elements,
+    // which made the screen undrivable by them.
+    await waitFor(() =>
+      expect(screen.getByText(/no build for this device/)).toBeInTheDocument(),
+    );
+    expect(screen.getAllByTestId('updater-download-website-btn')).toHaveLength(1);
+    expect(screen.queryByText(/up to date/i)).not.toBeInTheDocument();
+    // The floor sentence is NOT also printed: both messages end with the same
+    // "download ... and install it over this app" remedy, so stacking them
+    // repeated the instruction.
+    expect(screen.queryByText(/^This version is no longer supported\./)).toBeNull();
+
+    await user.click(screen.getByTestId('updater-download-website-btn'));
+    await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
+  });
+
   it('re-reads the install permission when the operator returns from Android settings', async () => {
     // The card decides between "Grant Install Permission" and "Install Update
     // Now" by calling `canRequestPackageInstalls()` DURING RENDER. Returning

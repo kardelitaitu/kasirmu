@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useContext } from 'react';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { Localized, useLocalization } from '@fluent/react';
 import { l10nErrorMessage } from '@/utils/app-error';
@@ -575,55 +575,47 @@ export function UpdateSettingsCard() {
           </div>
         )}
 
-        {step === 'up_to_date' && updateInfo?.belowMinSupported && (
-          // No newer release than this build, yet the manifest says this build is
-          // under its floor. "Up to date" would be a false reassurance, so say the
-          // true thing instead: nothing to download from here, reinstall manually.
+        {step === 'up_to_date' &&
+          (updateInfo?.belowMinSupported || updateInfo?.releaseWithoutAsset) && (
+          // No newer release than this build, yet there is still a reason the
+          // operator must act. Two independent facts can hold here, and they can
+          // hold TOGETHER:
           //
-          // This branch used to reuse the `available` branch's sentence -- "Install
-          // the update below to stay current" -- while pointing at a box with no
-          // update in it at all, only a re-check button. An instruction that names
-          // a control the screen does not have is worse than no instruction: the
-          // operator looks for it, does not find it, and concludes the app is stuck.
-          // So this branch gets its own copy AND the action it actually needs.
+          //   * `belowMinSupported` — the manifest's floor is above this build.
+          //   * `releaseWithoutAsset` — a newer release exists but carries no
+          //     build for this tablet's ABI, which is why `updateAvailable` came
+          //     back false.
+          //
+          // They used to be two sibling branches, each with the same warning box
+          // and the same action row. A release that raises its floor AND ships
+          // only the other ABI satisfies both, so the card rendered two stacked
+          // warnings with two identical primary buttons — and two elements
+          // carrying `data-testid="updater-download-website-btn"`, which is not
+          // just noise: a duplicate testid makes the screen untestable by that
+          // handle. One box now, and the sentence is chosen for the combination.
+          //
+          // "Up to date" is never the answer here. It was literally false in
+          // both cases, and it is the one sentence that stops an operator
+          // looking for a download.
           <div className="update-state-box update-state-box--error" role="alert">
             <div className="update-status-icon" aria-hidden="true">⚠️</div>
             <p className="update-status-message">
-              <Localized id="settings-updater-below-minimum-reinstall">
-                This version is no longer supported. Download the latest version from the
-                website and install it over this app.
-              </Localized>
-            </p>
-            <div className="update-action-row">
-              <Button
-                variant="primary"
-                onClick={handleDownloadFromWebsite}
-                data-testid="updater-download-website-btn"
-              >
-                <Localized id="settings-updater-download-website-btn">
-                  Open the download page
+              {/* ONE sentence, chosen by priority, never both. Each of these
+                  two messages already ends with the same remedy ("download from
+                  the website and install it over this app"), so rendering both
+                  printed that instruction twice. The release-without-a-device-build
+                  sentence wins, because it explains why nothing is installable from
+                  inside the app at all — the question this box answers. */}
+              {updateInfo.releaseWithoutAsset ? (
+                <Localized id="settings-updater-no-device-build">
+                  A newer version exists, but it has no build for this device.
                 </Localized>
-              </Button>
-              <Button variant="secondary" onClick={handleCheckUpdate}>
-                <Localized id="settings-updater-check-btn">Check for Updates</Localized>
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {step === 'up_to_date' && updateInfo?.releaseWithoutAsset && (
-          // A newer release exists but carries no build for this tablet's ABI,
-          // which is why `updateAvailable` came back false. Rendering the green
-          // "up to date" tick here was literally false: the device is behind,
-          // and the operator was being told the one thing that stops them
-          // looking for a download. There is still nothing to install from
-          // inside the app, so the action is the website, like the floor case.
-          <div className="update-state-box update-state-box--error" role="alert">
-            <div className="update-status-icon" aria-hidden="true">⚠️</div>
-            <p className="update-status-message">
-              <Localized id="settings-updater-no-device-build">
-                A newer version exists, but it has no build for this device.
-              </Localized>
+              ) : (
+                <Localized id="settings-updater-below-minimum-reinstall">
+                  This version is no longer supported. Download the latest version from the
+                  website and install it over this app.
+                </Localized>
+              )}
             </p>
             <div className="update-action-row">
               <Button
