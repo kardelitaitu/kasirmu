@@ -3318,7 +3318,9 @@ const LINE_HEIGHT_LITERAL_BASELINE: Array<[string, string, number]> = [
   ["1.3", "ui/src/features/retail/RetailPosScreen.css", 1],
   // 2 -> 1 on 2026-12-15: .retail-reminder-row now uses var(--leading-tight)
   // instead of its hardcoded 1.4 line-height (reminder popup restyle).
-  ["1.4", "ui/src/features/retail/RetailPosScreen.css", 1],
+  // 1 -> 0 on 2026-12-15: the row was REMOVED, not moved. .retail-cart-course-chip
+  // now uses var(--leading-tight) (course chip + dropdown refresh), so no 1.4
+  // literal remains in this sheet.
   // 1 -> 0 on 2026-12-15: the row was REMOVED, not moved. .retail-shift-summary
   // now uses var(--leading-snug) (shift modal refresh), so no 1.8 literal
   // remains in this sheet.

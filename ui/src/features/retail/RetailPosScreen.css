@@ -616,9 +616,13 @@
 .retail-th-content {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   gap: var(--space-1);
   width: 100%;
-  /* Sortable headers are now real <button>s — reset the UA button chrome. */
+  /* Sortable headers are now real <button>s — reset the UA button chrome.
+     reset.css centres every button (justify-content: center), which put the
+     "Product Name" label in the middle of a 600px lane while the values
+     under it are left-aligned. Headers follow their column. */
   padding: 0;
   border: none;
   background: none;
@@ -1021,6 +1025,14 @@
 .retail-cart-line:focus-within {
   border-color: var(--color-accent);
   box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+
+/* A cart line with its course menu open must paint above its siblings: each
+   line's entry animation (and its hover transform) creates a stacking context,
+   so without this the next card covered the dropdown while the animation ran. */
+.retail-cart-line--menu-open {
+  position: relative;
+  z-index: 20;
 }
 
 .retail-cart-line-info {
@@ -2503,45 +2515,54 @@ body:has(.retail-fn-bar) {
 .retail-cart-course-chip {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 1px 6px;
-  font-size: 10px;
-  font-weight: var(--font-weight-semibold);
+  gap: var(--space-1);
+  padding: var(--space-0_5) var(--space-2);
+  font-size: var(--text-2xs);
+  font-weight: var(--font-weight-medium);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-full);
   background: var(--color-bg-surface);
   color: var(--color-fg-secondary);
   cursor: pointer;
-  line-height: 1.4;
+  line-height: var(--leading-tight);
   white-space: nowrap;
-  transition: background var(--duration-150) var(--ease-out), border-color var(--duration-150) var(--ease-out);
+  transition: background var(--duration-150) var(--ease-out), border-color var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out);
 }
 
 .retail-cart-course-chip:hover {
   background: var(--color-bg-hover);
-  border-color: var(--color-accent);
+  border-color: var(--color-border-hover);
+  color: var(--color-fg);
 }
 
+.retail-cart-course-chip:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+/* Set state: accent ring + accent text on the neutral chip surface.
+   Do NOT use --color-accent-subtle here: the runtime palette derives it as
+   lighten(accent, 0.7) which is a pale slab (#b9d8fe) in the dark theme. */
 .retail-cart-course-chip--set {
-  background: var(--color-accent-subtle);
+  background: var(--color-bg-surface);
   border-color: var(--color-accent);
   color: var(--color-accent);
 }
 
 .retail-cart-course-dropdown {
   position: absolute;
-  top: 100%;
+  top: calc(100% + var(--space-1));
   left: 0;
   z-index: 50;
-  min-width: 140px;
-  background: var(--color-bg-popover);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
+  min-width: 9rem;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
-  padding: 4px;
+  padding: var(--space-1);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   animation: retail-dropdown-in 120ms var(--ease-out);
 }
 
@@ -2553,25 +2574,34 @@ body:has(.retail-fn-bar) {
 .retail-cart-course-option {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  justify-content: flex-start;
+  gap: var(--space-1_5);
+  width: 100%;
+  min-height: var(--space-8);
+  padding: var(--space-1_5) var(--space-2);
   font-size: var(--text-xs);
   font-weight: var(--font-weight-medium);
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-fg);
   cursor: pointer;
   text-align: left;
-  transition: background var(--duration-100) var(--ease-out);
+  line-height: var(--leading-tight);
+  transition: background var(--duration-100) var(--ease-out), color var(--duration-100) var(--ease-out);
 }
 
 .retail-cart-course-option:hover {
   background: var(--color-bg-hover);
 }
 
+.retail-cart-course-option:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
+
 .retail-cart-course-option--active {
-  background: var(--color-accent-subtle);
+  background: var(--color-bg-hover);
   color: var(--color-accent);
   font-weight: var(--font-weight-semibold);
 }

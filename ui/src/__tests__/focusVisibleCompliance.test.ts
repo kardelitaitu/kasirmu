@@ -518,10 +518,13 @@ describe('Focus-visible compliance', () => {
     // 2083 -> 2085 on 2026-12-15: the Store POS undo bar added :focus-visible
     // rings for its undo and dismiss buttons (two more :focus-visible groups,
     // which the /:focus-visible/ state waiver counts; skipGroups unchanged).
+    // 2085 -> 2087 on 2026-12-15: the Store POS course chip and its dropdown
+    // options gained :focus-visible rings (two more :focus-visible groups;
+    // skipGroups 1296, under 1330). No skip pattern changed.
     expect(
       S.skipSelectors,
-      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2085 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules; 2083 -> 2085 for the undo bar focus rings). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
-    ).toBeLessThanOrEqual(2085);
+      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2087 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules; 2083 -> 2085 for the undo bar focus rings; 2085 -> 2087 for the course chip focus rings). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
+    ).toBeLessThanOrEqual(2087);
     // (4) MEMBERSHIP, not size: the exact list of selectors excused by the
     // compound/descendant boundary rule. Every count above can hold while this set
     // grows by one name, which is what 402b11660 learned for popup -- a floor on

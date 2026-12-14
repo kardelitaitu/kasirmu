@@ -212,7 +212,11 @@ export default function RetailCartPanel({
           <>
             <div className="retail-cart-lines">
               {lines.map((line) => (
-                <div key={line.id} className="retail-cart-line" data-testid="retail-cart-line-item">
+                <div
+                  key={line.id}
+                  className={`retail-cart-line${courseDropdownLine === line.id ? ' retail-cart-line--menu-open' : ''}`}
+                  data-testid="retail-cart-line-item"
+                >
                   <div className="retail-cart-line-info">
                     <div className="retail-cart-line-name">
                       {line.name ?? line.sku}
