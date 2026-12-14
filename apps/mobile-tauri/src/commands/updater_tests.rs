@@ -289,6 +289,54 @@ async fn pruning_keeps_the_newest_snapshots_and_deletes_the_rest() {
     );
 }
 
+/// The regression that a filename comparison ships: the first update to a new
+/// version writes a snapshot whose name sorts BELOW every snapshot taken before
+/// the update, because the version part of the name leads. Pruning after that
+/// write would delete the recovery point it was just given.
+#[tokio::test]
+async fn a_snapshot_taken_across_a_version_change_survives_the_prune() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Three older-version snapshots, all lexically ABOVE the newer version's
+    // name, and all older by their stamp.
+    for name in [
+        "pre_update_1.0.0_20260101_090000.db",
+        "pre_update_1.0.0_20260101_090500.db",
+        "pre_update_1.0.0_20260101_091000.db",
+    ] {
+        std::fs::write(dir.path().join(name), b"snapshot").expect("seed a snapshot");
+    }
+    let just_written = "pre_update_0.0.42_20260101_120000.db";
+    std::fs::write(dir.path().join(just_written), b"snapshot").expect("seed the new one");
+
+    prune_pre_update_backups(dir.path(), 1).await;
+
+    assert_eq!(
+        snapshot_names(dir.path()),
+        vec![just_written.to_string()],
+        "the newest snapshot must survive even when its name sorts first"
+    );
+}
+
+/// A file the writer did not produce is not a snapshot, even with the prefix:
+/// the stamp must parse, or the pruner has no basis to order it.
+#[tokio::test]
+async fn an_unparseable_stamp_is_never_deleted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let unparseable = "pre_update_0.0.41_not-a-timestamp.db";
+    std::fs::write(dir.path().join(unparseable), b"snapshot").expect("seed it");
+    for minute in 0..3 {
+        let name = format!("pre_update_0.0.41_20260101_1200{minute:02}.db");
+        std::fs::write(dir.path().join(name), b"snapshot").expect("seed a snapshot");
+    }
+
+    prune_pre_update_backups(dir.path(), 1).await;
+
+    assert!(
+        snapshot_names(dir.path()).contains(&unparseable.to_string()),
+        "a name this module cannot parse may not be deleted by it"
+    );
+}
+
 #[tokio::test]
 async fn pruning_leaves_unrelated_files_alone() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -331,6 +379,84 @@ async fn pruning_is_a_no_op_below_the_bound_and_on_a_missing_dir() {
     // A directory that does not exist is not an error: the caller has already
     // verified the backup, and this must never turn into a failed install.
     prune_pre_update_backups(&dir.path().join("absent"), 3).await;
+}
+
+/// The reduction is what must pick the NEWEST, and it must be proven on a
+/// list whose order cannot save a first-match-wins bug: the newest entry is
+/// deliberately placed in the middle, and the surrounding names would win a
+/// plain `>`-less scan. Directory iteration order is unspecified, so the
+/// walking version of this test stayed green when the comparison was
+/// replaced by `newest.is_none()` — it only ever proved entry order.
+#[test]
+fn newest_snapshot_name_picks_the_greatest_eligible_name_in_any_order() {
+    let names = [
+        "pre_update_0.0.41_20251231_235959.db",
+        "update.apk",
+        "pre_update_0.0.42_20260101_120000.db",
+        "pre_update_0.0.41_stray.txt",
+        "pre_update_0.0.41_20260101_120001.db",
+        "pre_update_0.0.41_20250601_000000.db",
+    ];
+    assert_eq!(
+        newest_pre_update_snapshot_name(&names).as_deref(),
+        // Lexically SMALLER than `pre_update_0.0.42_20260101_120000.db`, which
+        // carries an older stamp. The only reason the 0.0.42 line may lose is
+        // the stamp, so a name comparison cannot satisfy this assertion.
+        Some("pre_update_0.0.41_20260101_120001.db"),
+        "must reduce to the latest STAMP regardless of version or list order"
+    );
+
+    // A list of only ineligible names is no snapshot at all, not an error.
+    let none = [
+        "update.apk",
+        "pre_update_0.0.41_stray.txt",
+        "pre_update_.db.bak",
+    ];
+    assert_eq!(newest_pre_update_snapshot_name(&none), None);
+}
+
+#[tokio::test]
+async fn newest_snapshot_ignores_other_files_and_reports_none_when_absent() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Nothing yet: a missing recovery point, not a panic and not a non-backup.
+    assert!(newest_pre_update_snapshot(dir.path()).await.is_none());
+
+    seed_snapshots(dir.path(), 2);
+    std::fs::write(dir.path().join("update.apk"), b"not a backup").expect("seed an apk");
+    std::fs::write(
+        dir.path().join("pre_update_0.0.41_stray.txt"),
+        b"wrong suffix",
+    )
+    .expect("seed a lookalike");
+
+    let newest = newest_pre_update_snapshot(dir.path())
+        .await
+        .expect("a snapshot exists")
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    assert_eq!(
+        newest, "pre_update_0.0.41_20260101_120001.db",
+        "must report the NEWEST real snapshot, not an apk or a lookalike name"
+    );
+}
+
+#[tokio::test]
+async fn a_retention_of_zero_never_deletes_a_verified_snapshot() {
+    // `snapshots.len() - keep` underflows at zero, and the caller's own backup
+    // has just been verified. A misconfigured bound must not become a panic or
+    // an empty recovery directory.
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_snapshots(dir.path(), 2);
+
+    prune_pre_update_backups(dir.path(), 0).await;
+
+    assert_eq!(
+        snapshot_names(dir.path()).len(),
+        2,
+        "retention 0 deleted snapshots it may not touch"
+    );
 }
 
 /// The pruner must actually RUN after a backup is taken.

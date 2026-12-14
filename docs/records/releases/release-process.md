@@ -77,6 +77,18 @@ that operators must know how to rotate safely (audit finding **L-4**).
     recovery point for the build being replaced always survives. Pruning is best
     effort: a snapshot that cannot be deleted is logged, never a failed update.
 
+    Ordering is by the timestamp parsed out of the file name, not by the name
+    and not by mtime. The name is `pre_update_<version>_<timestamp>.db`, so the
+    version sorts before the timestamp: after an update to a new version, every
+    older-version snapshot would rank ABOVE the one the current attempt just
+    wrote, and a name comparison would delete the recovery point it was handed.
+    mtime loses to the stamp because a copy, a restore or a stepped clock can
+    move it, while the stamp is the writer's own record. A name whose stamp
+    does not parse is not a snapshot this code wrote, so it is never deleted.
+    `prepare_and_launch_update` also reports the newest surviving snapshot as
+    `backupPath` when `VACUUM INTO` refused because the destination already
+    existed, instead of reporting no recovery point about a file on disk.
+
     The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate
