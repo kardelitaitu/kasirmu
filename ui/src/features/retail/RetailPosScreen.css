@@ -705,9 +705,21 @@
   justify-content: flex-start !important;
   gap: var(--space-2);
   width: 100%;
-  height: 2.25rem;
-  min-height: 0;
+  min-width: 0;
+  height: auto;
+  min-height: 2.25rem;
+  overflow: hidden;
   line-height: var(--leading-tight);
+}
+
+/* A long product name ellipsizes on one line instead of wrapping past the
+   fixed row height and painting over the rows below it (the 768px pane
+   squeezed the name lane to ~90px and the wrapped text overlapped). */
+.retail-col-name .retail-product-btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .retail-col-name .retail-product-btn:hover:not(:disabled) {
@@ -1609,6 +1621,11 @@ body:has(.retail-fn-bar) {
   }
 }
 
+.retail-shift-modal {
+  width: 22rem;
+  padding: var(--space-6);
+}
+
 .retail-shift-modal h3,
 .retail-discount-modal h3,
 .retail-qty-modal h3,
@@ -1636,8 +1653,9 @@ body:has(.retail-fn-bar) {
 .retail-discount-modal input,
 .retail-qty-modal input {
   width: 100%;
+  min-height: var(--space-10);
   padding: var(--space-2_5) var(--space-3);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   border: 1px solid var(--color-pos-modal-input-border);
   background: var(--color-pos-modal-input-bg);
   color: var(--color-pos-modal-input-fg);
@@ -1647,6 +1665,13 @@ body:has(.retail-fn-bar) {
   transition:
     border-color var(--duration-150) var(--ease-out),
     box-shadow var(--duration-150) var(--ease-out);
+}
+
+.retail-shift-modal textarea {
+  min-height: 4.5rem;
+  resize: vertical;
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
 }
 
 .retail-shift-modal input:focus-visible,
@@ -1673,6 +1698,8 @@ body:has(.retail-fn-bar) {
   display: flex;
   gap: var(--space-2);
   margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-pos-modal-input-border);
 }
 
 .retail-shift-modal-actions button {
@@ -1708,14 +1735,15 @@ body:has(.retail-fn-bar) {
 }
 
 .retail-shift-confirm-btn {
-  background: var(--color-success-pos);
-  color: var(--color-pos-on-primary);
-  border: 1px solid var(--color-success-pos);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  border: 1px solid var(--color-accent);
 }
 
 .retail-shift-confirm-btn:hover:not(:disabled) {
-  background: var(--color-success-pos-darker);
-  border-color: var(--color-success-pos-darker);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+  color: var(--color-accent-fg);
 }
 
 .retail-shift-confirm-btn--danger {
@@ -2350,14 +2378,15 @@ body:has(.retail-fn-bar) {
 }
 
 .retail-discount-actions button:last-child {
-  background: var(--color-success-pos);
-  border-color: var(--color-success-pos);
-  color: var(--color-pos-on-primary);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-fg);
 }
 
 .retail-discount-actions button:last-child:hover {
-  background: var(--color-success-pos-darker);
-  border-color: var(--color-success-pos-darker);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+  color: var(--color-accent-fg);
 }
 
 .retail-discount-actions button:focus-visible {
@@ -3023,6 +3052,24 @@ body:has(.retail-fn-bar) {
   .retail-col-sku {
     display: none;
   }
+
+  /* A fixed layout makes the table divide the pane's width across the
+     declared lanes instead of letting the name lane's min-content push the
+     action buttons out of the row (measured at 768px: price clipped, add/edit
+     buttons past the pane edge). The name lane is the one with no declared
+     width, so it gets clipped to what is left rather than painting over the
+     price beside it. */
+  .retail-product-table {
+    table-layout: fixed;
+  }
+
+  .retail-col-name {
+    overflow: hidden;
+  }
+
+  .retail-grid {
+    overflow-x: auto;
+  }
 }
 
 /* ── Narrow-shell tier (ADR-0001 T2 / Slice 5) ────────────────────
@@ -3059,25 +3106,8 @@ body:has(.retail-fn-bar) {
 
    Desktop landscape (a content slot >= 880px) renders exactly as before. */
 @container (max-width: 640px) {
-  .retail-product-table {
-    table-layout: fixed;
-  }
-
-  /* Fixed layout sizes the name lane to whatever is left; without a clip
-     a long name would paint over the price lane rather than end. */
-  .retail-col-name {
-    overflow: hidden;
-  }
-
   .retail-col-stock {
     display: none;
-  }
-
-  /* Any custom column set wider than the pane scrolls instead of losing its
-     right edge: .retail-grid carries overflow-y only, so an over-wide table
-     is clipped today. */
-  .retail-grid {
-    overflow-x: auto;
   }
 
   .retail-search-bar,
@@ -3120,18 +3150,50 @@ body:has(.retail-fn-bar) {
 
 /* Close-shift modal: opened-at info line */
 .retail-shift-opened-info {
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-4);
   font-size: var(--text-sm);
-  color: var(--color-fg-secondary);
-  margin-bottom: var(--space-2_5);
+  color: var(--color-pos-modal-label);
+  background: var(--color-pos-modal-input-bg);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-md);
 }
 
 /* Close-shift modal: notes label */
-.retail-shift-notes-label { margin-top: var(--space-2); }
+.retail-shift-notes-label { margin-top: var(--space-3); }
 
 /* Closed shift summary body */
 .retail-shift-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
   font-size: var(--text-sm);
-  line-height: 1.8;
+  line-height: var(--leading-snug);
+  color: var(--color-pos-modal-fg);
+}
+
+.retail-shift-summary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-pos-modal-input-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.retail-shift-summary > div:last-child {
+  border-bottom: none;
+}
+
+.retail-shift-summary-label {
+  color: var(--color-pos-modal-label);
+}
+
+.retail-shift-summary-value {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pos-modal-fg);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Credit list modal: scrollable body (overrides shared modal base) */

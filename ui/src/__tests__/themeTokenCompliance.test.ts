@@ -3314,7 +3314,9 @@ const LINE_HEIGHT_LITERAL_BASELINE: Array<[string, string, number]> = [
   // literal remains in this sheet.
   ["1.3", "ui/src/features/retail/RetailPosScreen.css", 1],
   ["1.4", "ui/src/features/retail/RetailPosScreen.css", 2],
-  ["1.8", "ui/src/features/retail/RetailPosScreen.css", 1],
+  // 1 -> 0 on 2026-12-15: the row was REMOVED, not moved. .retail-shift-summary
+  // now uses var(--leading-snug) (shift modal refresh), so no 1.8 literal
+  // remains in this sheet.
   // Decision recorded 2026-10-01: `line-height: 1` on `.pos-cart-table-select-btn`
   // is deliberate optical tightening, not a prose measure -- the control is a
   // flex-centred button whose height is padding + content, and `normal` (~1.2)
