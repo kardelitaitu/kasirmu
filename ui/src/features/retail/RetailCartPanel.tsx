@@ -105,6 +105,8 @@ export interface RetailCartPanelProps {
   // Actions
   lineActions: CartLineActions;
   panelActions: CartPanelActions;
+  /** Detach the attached customer from the cart (the strip's remove button). */
+  onClearCustomer?: () => void;
   onUndoRemove: () => void;
   onDismissUndo: () => void;
   onEnsureCart: (currency: string) => void;
@@ -139,6 +141,7 @@ export default function RetailCartPanel({
   cartSwipe,
   lineActions,
   panelActions,
+  onClearCustomer,
   onUndoRemove,
   onDismissUndo,
   onEnsureCart,
@@ -416,10 +419,20 @@ export default function RetailCartPanel({
               </div>
               {selectedCustomer && (
                 <div className="retail-customer-badge">
-                  <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14" aria-hidden="true">
+                  <svg className="retail-customer-badge-icon" viewBox="0 0 20 20" fill="currentColor" width="14" height="14" aria-hidden="true">
                     <path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-7 8a7 7 0 1114 0H3z" />
                   </svg>
-                  <span>{selectedCustomer.name}</span>
+                  <span className="retail-customer-badge-name">{selectedCustomer.name}</span>
+                  {onClearCustomer && (
+                    <button
+                      type="button"
+                      className="retail-customer-badge-remove"
+                      onClick={onClearCustomer}
+                      aria-label={l10n.getString('payment-customer-remove-aria', null, 'Remove customer')}
+                    >
+                      &times;
+                    </button>
+                  )}
                 </div>
               )}
               <div className="retail-cart-actions">

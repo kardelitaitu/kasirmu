@@ -2180,6 +2180,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
           taxSeverity={taxState.severity}
           onRetryTaxEstimate={() => setTaxRetryNonce((n) => n + 1)}
           selectedCustomer={selectedCustomer}
+          onClearCustomer={() => setSelectedCustomer(null)}
           totals={{
             subtotal,
             total,
