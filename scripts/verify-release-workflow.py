@@ -88,6 +88,29 @@ def fixture_root():
 WF = ROOT / ".github" / "workflows" / "release.yml"
 
 
+#: The macOS updater payload is a `<app>.tar.gz`, and saying so in the workflow
+#: is correct, not docker residue. The `.tar` rule exists to catch leftovers from
+#: the docker matrix targets that were cut when this workflow went desktop-only;
+#: an updater archive is the one live `.tar`-shaped path this file legitimately
+#: names, because the client downloads exactly that file.
+#:
+#: A blanket exemption would be a hole (`foo.tar.gz` is not necessarily an updater
+#: payload), so the exemption is narrow: only an archive whose name ends in
+#: `/bundle/macos/` -- the macOS bundler's own output directory, which no docker
+#: target ever wrote to.
+_UPDATER_ARCHIVE_RE = re.compile(r"[^\s'\"]*/bundle/macos/[^\s'\"]*\.app\.tar\.gz")
+
+
+def strip_updater_archive(line: str) -> str:
+    """Drop macOS updater-archive paths so the `.tar` residue rule can still bite.
+
+    Returns the line with every `.../bundle/macos/*.app.tar.gz` path removed.
+    Everything else -- including any other `.tar` spelling, and including a
+    `.tar.gz` this workflow has no business naming -- survives and is graded.
+    """
+    return _UPDATER_ARCHIVE_RE.sub("", line)
+
+
 def validate(text: str, root=None) -> list[str]:
     """Return a list of human-readable problems. Empty means the workflow is sound.
 
@@ -178,7 +201,8 @@ def validate(text: str, root=None) -> list[str]:
             problems.append(
                 f"stale docker-era reference '{tok}' on live line(s) {hits[:5]}")
     tar_hits = [i + 1 for i, l in enumerate(text.splitlines())
-                if re.search(r"\.tar\b", l) and not l.lstrip().startswith("#")]
+                if re.search(r"\.tar\b", strip_updater_archive(l))
+                and not l.lstrip().startswith("#")]
     if tar_hits:
         problems.append(
             f"stale docker-era reference '.tar' on live line(s) {tar_hits[:5]}")
@@ -204,21 +228,50 @@ def validate(text: str, root=None) -> list[str]:
                 f"them (matrix produces {sorted(matrix_ext)}) -- every release "
                 f"would fail")
 
-    # ── Signing must stay fatal ───────────────────────────────────────
+    # ── Signing must stay fatal, and must happen where the build happens ──
+    #
+    # Two separate facts, graded separately, because they now live in two places:
+    #
+    #   (a) SOMETHING hard-fails when the key is absent. An unsigned updater
+    #       artifact is worse than no release: every client rejects it and the
+    #       failure surfaces on a customer's machine. Merely *mentioning* the
+    #       secret passed a mutation that rewrote the guard to `exit 0`, so the
+    #       guard's own branch is required to contain `exit 1`.
+    #
+    #   (b) The key reaches the BUILD. With `createUpdaterArtifacts: true` the
+    #       bundler signs during the build and hard-fails without the key, so a
+    #       guard that only lives in a later publish job would let the build die
+    #       with a confusing error -- or, worse, a future edit could move signing
+    #       back into publish and silently reintroduce the bug this whole change
+    #       fixes (signing the DMG instead of the .app archive).
+    guards = list(re.finditer(
+        r'if \[ -z "\$UPDATER_PRIVATE_KEY" \]; then(.*?)fi', text, re.S))
     if "UPDATER_PRIVATE_KEY" not in text:
         problems.append(
-            "UPDATER_PRIVATE_KEY no longer referenced -- manifest is unsigned")
+            "UPDATER_PRIVATE_KEY no longer referenced -- nothing proves the "
+            "updater artifacts are signed")
+    elif not guards:
+        problems.append(
+            "the UPDATER_PRIVATE_KEY absence guard was restructured or "
+            "removed, so nothing proves a missing key still fails the release")
     else:
-        guard = re.search(
-            r'if \[ -z "\$UPDATER_PRIVATE_KEY" \]; then(.*?)fi', text, re.S)
-        if not guard:
-            problems.append(
-                "the UPDATER_PRIVATE_KEY absence guard was restructured or "
-                "removed, so nothing proves a missing key still fails the release")
-        elif "exit 1" not in guard.group(1):
-            problems.append(
-                "the missing-UPDATER_PRIVATE_KEY branch does not `exit 1` -- an "
-                "UNSIGNED updater manifest would be published silently")
+        for guard in guards:
+            if "exit 1" not in guard.group(1):
+                problems.append(
+                    "a missing-UPDATER_PRIVATE_KEY branch does not `exit 1` -- an "
+                    "UNSIGNED updater artifact would be produced silently")
+        # (b) The build job must be one of the guard's owners.
+        build_start = text.find("  release-build:")
+        publish_start = text.find("  release-publish:")
+        if build_start != -1 and publish_start > build_start:
+            build_block = text[build_start:publish_start]
+            if not any(
+                build_start <= guard.start() < publish_start for guard in guards
+            ):
+                problems.append(
+                    "the UPDATER_PRIVATE_KEY guard is not in release-build -- the "
+                    "build signs the updater payload, so the key must be present "
+                    "there, not only in a later job")
 
     # ── Ordering and privilege ────────────────────────────────────────
     if jobs.get("release-publish", {}).get("needs") != "release-build":
@@ -256,8 +309,12 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("reference a script that does not exist",
      "          node scripts/generate-latest-json.mjs --self-test",
      "          node scripts/generate-latest-manifest.mjs --self-test"),
-    ("make unsigned manifests survivable",
-     '            echo "::error::UPDATER_PRIVATE_KEY secret is not set \u2014 cannot sign updater manifest"\n            exit 1',
+    # Anchored on the GUARD now living in release-build: that is where signing
+    # happens, so that is the branch whose softening must be caught. A mutation
+    # keyed on a publish-job copy would grade a guard that no longer protects
+    # anything (the anchor-missing SKIP below is exactly that failure mode).
+    ("make unsigned updater artifacts survivable",
+     '            echo "::error::UPDATER_PRIVATE_KEY secret is not set \u2014 cannot sign the updater payload"\n            exit 1',
      '            echo "UPDATER_PRIVATE_KEY secret is not set -- skipping signing"\n            exit 0'),
     ("leave a docker guard behind",
      "      - name: Install cargo-nextest",
