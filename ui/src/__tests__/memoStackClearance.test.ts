@@ -337,6 +337,56 @@ describe('Memo stack clearance — the token chain', () => {
     ).toBe(true);
   });
 
+  it('the retail product grid and sub-view scroller reserve the memo band (their own chain link)', () => {
+    // ADDED after measuring 1440x900 with three live memos (?memos=3): the
+    // stack x 21-499 y 572.5-781.5 sat over the last product rows (y 566-802),
+    // and elementFromPoint(200, 590/660/730/750) returned .memo-banner-title /
+    // .memo-banner-text — a click meant for a product opened the memo instead.
+    // The grid scroller ends above the SKU + function bars, so its padding
+    // subtracts that chrome from the inset band; the sub-view scroller runs to
+    // the viewport bottom and uses the band directly (same formula as
+    // SettingsNavTree.css / WorkspaceHome.css).
+    const css = readSheet(SHEETS.retail);
+    const grid = blocksOf(css, 'body:has\\(\\.memo-stack\\) \\.retail-grid');
+    expect(
+      grid.length,
+      'RetailPosScreen.css must declare body:has(.memo-stack) .retail-grid — the fixed stack intercepts clicks on the last product rows at scroll end',
+    ).toBeGreaterThan(0);
+    expect(
+      grid.some((b) =>
+        /padding-bottom:\s*calc\([^;]*var\(--memo-bottom-inset,\s*var\(--space-6\)\)[^;]*\+\s*215px[^;]*\+\s*var\(--space-2\)[^;]*-\s*var\(--space-11\)[^;]*-\s*var\(--touch-target-min\)[^;]*-\s*2\s*\*\s*var\(--space-2\)[^;]*-\s*2px/.test(
+          b.replace(/\s+/g, ' '),
+        ),
+      ),
+      'body:has(.memo-stack) .retail-grid padding-bottom must reserve the memo band (inset + 215px + space-2) minus the SKU + function bar chrome',
+    ).toBe(true);
+    const subview = blocksOf(css, 'body:has\\(\\.memo-stack\\) #retail-subview-main');
+    expect(
+      subview.length,
+      'RetailPosScreen.css must declare body:has(.memo-stack) #retail-subview-main — the History/Table sub-view scroller runs to the viewport bottom under the fixed stack',
+    ).toBeGreaterThan(0);
+    expect(
+      subview.some((b) =>
+        /padding-bottom:\s*calc\(\s*var\(--memo-bottom-inset,\s*var\(--space-6\)\)\s*\+\s*215px\s*\+\s*var\(--space-2\)\s*\)/.test(b),
+      ),
+      'body:has(.memo-stack) #retail-subview-main padding-bottom must be calc(var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2))',
+    ).toBe(true);
+    // Stock Inquiry's ProductLookupScreen root carries height: 100%; unless it
+    // grows with its content, .product-grid overflows it and buries the host
+    // scroller's padding-bottom under that overflow (measured 1024x800 with
+    // three live memos: the lowest card still ended at y 777 under the stack).
+    const plCss = readFileSync(resolve(__dirname, '../features/products/ProductLookupScreen.css'), 'utf-8').replace(/\r\n/g, '\n');
+    const plLookup = blocksOf(plCss, 'body:has\\(\\.memo-stack\\) #retail-subview-main \\.product-lookup');
+    expect(
+      plLookup.length,
+      'ProductLookupScreen.css must let .product-lookup grow (height: auto) while hosted in #retail-subview-main with a memo stack — otherwise the host scroller padding is buried',
+    ).toBeGreaterThan(0);
+    expect(
+      plLookup.some((b) => /height:\s*auto/.test(b)),
+      'body:has(.memo-stack) #retail-subview-main .product-lookup must declare height: auto',
+    ).toBe(true);
+  });
+
   it('the retail sidebar hides the memo stack while it is open (no paint over the panel)', () => {
     // ADDED after measuring the sidebar-open layout at 1440x720 with two live
     // memos: the fixed stack (z --z-overlay 300) painted over the sidebar

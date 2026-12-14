@@ -239,6 +239,12 @@ const SCREENS: ScreenEntry[] = [
     // Nothing newly dead: DEAD stayed 0 pair(s). Seven values struck across three entries, so
     // graded 107 -> 100 and credited moved with it, 107 -> 100; inert and residual stayed 0.
     externalClasses: ['product-card'],
+    // 'memo-stack' (added 2026-12-15) backs the Stock Inquiry clearance override
+    // `body:has(.memo-stack) #retail-subview-main .product-lookup` in
+    // ProductLookupScreen.css — the stack is a fixed SIBLING under #root, so
+    // its class can never appear in this screen's markup; the walk mints it
+    // from the :has() selector.
+    dynamicClassPrefixes: ['memo-stack'],
   },
   {
     name: 'BundleManagementScreen',
@@ -593,6 +599,12 @@ const SCREENS: ScreenEntry[] = [
       'retail-tile',
       'retail-undo-',
       'retail-view-toggle-',
+      // 'memo-stack' (added 2026-12-15) backs the clearance band
+      // `body:has(.memo-stack) .retail-grid` in RetailPosScreen.css — the stack
+      // is a fixed SIBLING under #root, so its class can never appear in the
+      // retail markup; the walk mints it from the :has() selector. Same shape
+      // as the WorkspaceHome entry's 'memo-stack' prefix.
+      'memo-stack',
     ],
   },
   // ── Warehouse ─────────────────────────────────────────

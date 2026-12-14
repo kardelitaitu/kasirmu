@@ -1538,6 +1538,30 @@ body:has(.retail-fn-bar) {
   );
 }
 
+/* The memo stack is fixed (z --z-overlay) and its bubbles re-enable
+   pointer-events on .memo-banner-open, so it physically intercepts clicks on
+   whatever scrolls underneath. Measured 1440x900 with three live memos
+   (?memos=3): stack x 21-499 y 572.5-781.5, last product rows y 566-802 —
+   elementFromPoint(200, 590/660/730/750) returned .memo-banner-title /
+   .memo-banner-text, so a click meant for a product opened the memo instead.
+   Reserve the stack's own band at the end of the scrollers, the same
+   contract SettingsNavTree and WorkspaceHome use (inset + 215px for MAX_STACK
+   bubbles + space-2 gap). The main grid ends above the SKU + function bars,
+   which the inset already accounts for, so subtract that chrome (SKU bar =
+   touch-min control + 2 * space-2 padding + 1px border; fn bar = space-11 +
+   1px border). The sub-view scroller runs to the viewport bottom and needs
+   no subtraction. */
+body:has(.memo-stack) .retail-grid {
+  padding-bottom: calc(
+    var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2)
+    - var(--space-11) - var(--touch-target-min) - 2 * var(--space-2) - 2px
+  );
+}
+
+body:has(.memo-stack) #retail-subview-main {
+  padding-bottom: calc(var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2));
+}
+
 /* ── Empty states ──────────────────────────────────────────── */
 
 .retail-grid-empty,

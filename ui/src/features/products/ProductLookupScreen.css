@@ -16,6 +16,18 @@
   gap: var(--space-5);
 }
 
+/* Store POS Stock Inquiry hosts this screen inside #retail-subview-main, whose
+   own padding-bottom reserves the fixed memo stack's band (RetailPosScreen.css).
+   With height: 100% here, .product-grid overflows this box and buries that
+   padding under its own overflow, so the outer scroller's scrollHeight never
+   grew and the last product cards still ended under the stack (measured
+   1024x800 with three live memos: stack y 570-779, lowest card y 635-777).
+   Let the screen grow with its content so the host's scrollport and its
+   padding own the scroll end. */
+body:has(.memo-stack) #retail-subview-main .product-lookup {
+  height: auto;
+}
+
 .product-lookup--subscreen {
   padding: 0;
   gap: 0;
