@@ -63,7 +63,19 @@ pub struct AndroidUpdateManifest {
 }
 
 /// Result returned to frontend upon update check.
+///
+/// camelCase on the wire, because this struct exists only to be handed to the
+/// renderer and ui/src/api/updater.ts types the answer that way. It used to
+/// serialise snake_case while the TypeScript declared camelCase, so the tablet
+/// card read undefined for every field: the check reported "Your application
+/// is up to date." with an update published, and the download button had no URL.
+/// updater_tests.rs pins the keys now.
+///
+/// The field NAMES also moved to meet the UI (notes -> release_notes,
+/// size_bytes -> file_size_bytes, target_platform -> abi_matched) rather than
+/// making the renderer learn a second vocabulary for the same three facts.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateCheckResult {
     /// Whether a strictly newer version is available.
     pub update_available: bool,
@@ -74,19 +86,23 @@ pub struct UpdateCheckResult {
     /// Remote release date.
     pub release_date: Option<String>,
     /// Remote changelog and release notes.
-    pub notes: Option<String>,
+    pub release_notes: Option<String>,
     /// Download URL for the resolved device ABI.
     pub download_url: Option<String>,
     /// Size of the APK binary in bytes.
-    pub size_bytes: Option<u64>,
+    pub file_size_bytes: Option<u64>,
     /// Expected SHA-256 digest of the APK.
     pub sha256: Option<String>,
     /// Matched platform key (e.g. "android-arm64-v8a").
-    pub target_platform: Option<String>,
+    pub abi_matched: Option<String>,
 }
 
 /// Download progress payload emitted via `update-download-progress`.
+/// camelCase on the wire: the renderer listener (UpdateSettingsCard.tsx) reads
+/// speedBytesPerSec and divides it, so a snake_case payload rendered the
+/// literal string "NaN MB/s".
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadProgressPayload {
     /// Number of bytes received so far.
     pub received_bytes: u64,
@@ -101,7 +117,10 @@ pub struct DownloadProgressPayload {
 }
 
 /// Result of preparing an update (after pre-update backup).
+///
+/// camelCase on the wire, matching ui/src/api/updater.ts.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct PrepareUpdateResult {
     /// Whether preparation and backup succeeded.
     pub ready: bool,
@@ -212,7 +231,7 @@ pub async fn check_app_update(
     let device_abi = detect_device_abi();
     let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
 
-    let (target_platform, download_url, size_bytes, sha256) = match selected_asset {
+    let (abi_matched, download_url, file_size_bytes, sha256) = match selected_asset {
         Some((platform, asset)) => (
             Some(platform),
             Some(asset.url),
@@ -227,11 +246,11 @@ pub async fn check_app_update(
         current_version: current_version.to_string(),
         latest_version: manifest.version,
         release_date: manifest.release_date,
-        notes: manifest.notes,
+        release_notes: manifest.notes,
         download_url,
-        size_bytes,
+        file_size_bytes,
         sha256,
-        target_platform,
+        abi_matched,
     })
 }
 

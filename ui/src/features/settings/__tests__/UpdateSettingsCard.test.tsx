@@ -201,9 +201,10 @@ describe('UpdateSettingsCard', () => {
       }
       if (cmd === 'prepare_and_launch_update') {
         return Promise.resolve({
-          success: true,
+          ready: true,
           backupPath: '/cache/backups/backup.db',
           apkPath: '/cache/updates/app.apk',
+          previousVersion: '0.0.41',
         });
       }
       return Promise.reject(new Error(`Unhandled command: ${cmd}`));

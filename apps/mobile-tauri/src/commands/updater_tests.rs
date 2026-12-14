@@ -240,3 +240,138 @@ fn a_failed_pre_update_backup_refuses_the_update() {
         "the refusal must say why it matters, got: {message}"
     );
 }
+
+// ── Wire-key pins for the OUTBOUND DTOs ────────────────────────────
+//
+// These three structs are serialised straight to the renderer, so their
+// `serde` spelling IS the contract `ui/src/api/updater.ts` types. Every one
+// of them derived `Serialize` with NO `rename_all`, so the wire was
+// snake_case while the TypeScript declared camelCase -- and nothing noticed,
+// because the dev-mock spoke snake_case too and the unit tests mocked the
+// interface rather than the wire.
+//
+// The consequence was not cosmetic. `check_app_update` returned
+// `update_available`, the card read `updateAvailable`, so the check reported
+// "Your application is up to date." on a tablet that had a published update
+// waiting; `downloadUrl` was likewise undefined, so even a forced update had
+// no URL to fetch. The progress listener read `payload.speedBytesPerSec` and
+// rendered "NaN MB/s".
+//
+// Precedent for the DIRECTION of the fix is `commands/sync.rs:30-34`: when the
+// settings page reads `serverUrl`/`hasApiKey`, the shell DTO is what carries
+// the camelCase. These structs are the shell's own and only the renderer
+// consumes them, so the Rust names move to meet the UI.
+//
+// NOTE the manifest structs (`AndroidUpdateManifest`, `AndroidPlatformAsset`)
+// are DELIBERATELY NOT part of this: they are deserialised from the published
+// latest-android.json, whose keys are snake_case by the generator's contract.
+// A `rename_all` on those would break update checking outright.
+
+#[test]
+fn test_update_check_result_wire_keys_are_camel_case() {
+    let result = UpdateCheckResult {
+        update_available: true,
+        current_version: "0.0.41".to_string(),
+        latest_version: "0.0.42".to_string(),
+        release_date: Some("2026-12-14T00:00:00Z".to_string()),
+        release_notes: Some("Fixes".to_string()),
+        download_url: Some("https://example.com/app.apk".to_string()),
+        file_size_bytes: Some(1024),
+        sha256: Some("abc".to_string()),
+        abi_matched: Some("android-arm64-v8a".to_string()),
+    };
+    let wire = serde_json::to_value(&result).unwrap();
+
+    // The keys ui/src/api/updater.ts declares. A missing one reads as
+    // `undefined` in the renderer, which is how "up to date" was shown for a
+    // tablet that was not.
+    assert_eq!(wire["updateAvailable"], serde_json::json!(true));
+    assert_eq!(wire["currentVersion"], serde_json::json!("0.0.41"));
+    assert_eq!(wire["latestVersion"], serde_json::json!("0.0.42"));
+    assert_eq!(
+        wire["downloadUrl"],
+        serde_json::json!("https://example.com/app.apk")
+    );
+    assert_eq!(wire["fileSizeBytes"], serde_json::json!(1024));
+    assert_eq!(wire["abiMatched"], serde_json::json!("android-arm64-v8a"));
+    assert_eq!(wire["releaseNotes"], serde_json::json!("Fixes"));
+
+    // And the snake_case spelling must be GONE, or the pin passes for the wrong
+    // reason the day someone carries both.
+    for stale in [
+        "update_available",
+        "current_version",
+        "size_bytes",
+        "target_platform",
+    ] {
+        assert!(
+            wire.get(stale).is_none(),
+            "wire key {stale} still present: {wire}"
+        );
+    }
+}
+
+#[test]
+fn test_download_progress_wire_keys_are_camel_case() {
+    let payload = DownloadProgressPayload {
+        received_bytes: 512,
+        total_bytes: 2048,
+        percentage: 25.0,
+        speed_bytes_per_sec: 1024,
+        eta_seconds: 2,
+    };
+    let wire = serde_json::to_value(&payload).unwrap();
+
+    // UpdateSettingsCard divides `speedBytesPerSec` by 1 MiB and calls
+    // .toFixed(1) -- on undefined that renders the literal string "NaN MB/s".
+    assert_eq!(wire["receivedBytes"], serde_json::json!(512));
+    assert_eq!(wire["totalBytes"], serde_json::json!(2048));
+    assert_eq!(wire["percentage"], serde_json::json!(25.0));
+    assert_eq!(wire["speedBytesPerSec"], serde_json::json!(1024));
+    assert_eq!(wire["etaSeconds"], serde_json::json!(2));
+    assert!(wire.get("speed_bytes_per_sec").is_none(), "wire: {wire}");
+}
+
+#[test]
+fn test_prepare_update_result_wire_keys_are_camel_case() {
+    let prepared = PrepareUpdateResult {
+        ready: true,
+        apk_path: "/cache/updates/app.apk".to_string(),
+        backup_path: Some("/cache/backups/pre.db".to_string()),
+        previous_version: "0.0.41".to_string(),
+    };
+    let wire = serde_json::to_value(&prepared).unwrap();
+
+    assert_eq!(wire["ready"], serde_json::json!(true));
+    assert_eq!(wire["apkPath"], serde_json::json!("/cache/updates/app.apk"));
+    assert_eq!(
+        wire["backupPath"],
+        serde_json::json!("/cache/backups/pre.db")
+    );
+    assert_eq!(wire["previousVersion"], serde_json::json!("0.0.41"));
+    assert!(wire.get("apk_path").is_none(), "wire: {wire}");
+}
+
+#[test]
+fn test_manifest_still_parses_snake_case_keys() {
+    // The inverse contract, pinned beside the three above so a well-meaning
+    // `rename_all` cannot be added to the manifest structs "for consistency".
+    // This is the shape scripts/generate-android-manifest.mjs writes.
+    let json_data = r#"{
+        "version": "0.0.42",
+        "release_date": "2026-12-14T00:00:00Z",
+        "min_supported_version": "0.0.1",
+        "notes": "Release v0.0.42",
+        "platforms": {
+            "android-arm64-v8a": {
+                "url": "https://example.com/app.apk",
+                "sha256": "abc",
+                "size_bytes": 1024
+            }
+        }
+    }"#;
+    let manifest: AndroidUpdateManifest = serde_json::from_str(json_data).unwrap();
+    assert_eq!(manifest.version, "0.0.42");
+    assert_eq!(manifest.min_supported_version.as_deref(), Some("0.0.1"));
+    assert_eq!(manifest.platforms["android-arm64-v8a"].size_bytes, 1024);
+}

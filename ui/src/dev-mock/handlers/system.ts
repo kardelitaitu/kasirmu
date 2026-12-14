@@ -986,23 +986,33 @@ export const systemHandlers: Record<string, MockHandler> = {
   // ANDROID IN-APP UPDATER
   // ═══════════════════════════════════════════════════════════════
 
+  // camelCase, because the Rust command serialises these structs with
+  // #[serde(rename_all = "camelCase")] (apps/mobile-tauri/src/commands/updater.rs).
+  // The mock answered snake_case, which is much of why the mismatch survived:
+  // the dev-mock agreed with the bug instead of with the shell, so nothing in a
+  // browser could see that the real tablet card reads undefined for every field
+  // and reports "up to date" while an update is published.
   'check_app_update': (_args) => ({
-    update_available: false,
-    current_version: pkg.version,
-    latest_version: pkg.version,
-    release_notes: '### Updates\nNo update available in mock mode.',
-    download_url: null,
+    updateAvailable: false,
+    currentVersion: pkg.version,
+    latestVersion: pkg.version,
+    releaseNotes: '### Updates\nNo update available in mock mode.',
+    downloadUrl: null,
     sha256: null,
-    file_size_bytes: null,
-    abi_matched: 'arm64-v8a',
+    fileSizeBytes: null,
+    // The same key detect_device_abi() reports, not 'arm64-v8a': the card
+    // interpolates this into the downloaded filename, and the Rust contract
+    // test asserts the value comes from that fixed set.
+    abiMatched: 'android-arm64-v8a',
   }),
 
   'start_apk_download': (_args) => '/mock/cache/updates/kasirmu-mock.apk',
 
   'prepare_and_launch_update': (_args) => ({
-    success: true,
-    backup_path: '/mock/cache/backups/pre_update_mock.db',
-    apk_path: '/mock/cache/updates/kasirmu-mock.apk',
+    ready: true,
+    backupPath: '/mock/cache/backups/pre_update_mock.db',
+    apkPath: '/mock/cache/updates/kasirmu-mock.apk',
+    previousVersion: pkg.version,
   }),
 
   'notify_memory_pressure': (_args) => null,

@@ -2,7 +2,16 @@
 
 import { loggedInvoke } from '@/utils/logged-invoke';
 
-/** Result of checking for application updates. */
+/**
+ * Result of checking for application updates.
+ *
+ * Mirrors \`UpdateCheckResult\` in
+ * \`apps/mobile-tauri/src/commands/updater.rs\`, which serialises with
+ * \`#[serde(rename_all = "camelCase")]\` and which the Rust wire-key test pins.
+ * The names here ARE the contract — before that pin existed the two sides
+ * disagreed, and this card read \`undefined\` for every field on a real tablet:
+ * "up to date" shown for a published update, and no URL to download.
+ */
 export interface UpdateCheckResult {
   updateAvailable: boolean;
   currentVersion: string;
@@ -23,11 +32,20 @@ export interface DownloadProgressPayload {
   etaSeconds: number;
 }
 
-/** Result of preparing update (backup created, ready for OS installer). */
+/**
+ * Result of preparing update (backup created, ready for OS installer).
+ *
+ * Mirrors \`PrepareUpdateResult\` in
+ * \`apps/mobile-tauri/src/commands/updater.rs\`, which serialises with
+ * camelCase. The flag is \`ready\`, not \`success\`, and \`backupPath\` is nullable
+ * in the DTO — the command fails closed when the backup cannot be written, so
+ * only a success arrives here today.
+ */
 export interface PrepareUpdateResult {
-  success: boolean;
-  backupPath: string;
+  ready: boolean;
+  backupPath: string | null;
   apkPath: string;
+  previousVersion: string;
 }
 
 /** Android native bridge exposed via WebView JavascriptInterface. */
