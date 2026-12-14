@@ -355,13 +355,11 @@ export function UpdateSettingsCard() {
    * original buttons use, so a retry cannot skip the unsynced-transaction guard.
    */
   const handleRetry = useCallback(() => {
-    if (failedStep === 'download' && downloadedApkPath) {
-      // The transfer finished after all: nothing left to download, so the
-      // useful action is the install that follows it.
-      checkSafetyAndProceed(executeInstall);
-      return;
-    }
     if (failedStep === 'download') {
+      // The DOWNLOAD, always — never the install. There is no APK to install
+      // until a transfer succeeds, so "retry the install" on this arm is either
+      // the same download one step later or, worse, an install of whatever
+      // `downloadedApkPath` happened to hold.
       checkSafetyAndProceed(executeDownload);
       return;
     }
