@@ -262,18 +262,31 @@ try {
   const version = "9.9.9";
   const notes = "updater-compat integration check";
   const platform = "linux-x86_64";
+  // The generator no longer signs: it consumes the .sig a Tauri build wrote.
+  // Stand in for tauri-cli's signer with the same minisign builder, writing the
+  // signature beside the payload exactly as `cargo tauri build` does, and with
+  // the SAME trusted-comment fields (`file:` and `version:`) the real signer
+  // emits — a signature without the version binding would be refused by the
+  // version check the generator now enforces.
+  const testSigPath = `${dummyInstaller}.sig`;
+  writeFileSync(
+    testSigPath,
+    buildMinisignSignature(
+      seed,
+      readFileSync(dummyInstaller),
+      "dummy-installer.bin",
+      keyid,
+      { version }
+    )
+  );
   const gen = spawnSync(
     process.execPath,
     [
       join(ROOT, "scripts", "generate-latest-json.mjs"),
-      version, notes, platform, dummyInstaller,
+      version, notes, platform, testSigPath, dummyInstaller,
       "--verify-pubkey", testPubkeyB64,
     ],
-    {
-      encoding: "utf8",
-      env: { ...process.env, UPDATER_PRIVATE_KEY: seed.toString("hex") },
-      timeout: 60_000,
-    }
+    { encoding: "utf8", timeout: 60_000 }
   );
   if (gen.status !== 0) {
     check("generate-latest-json.mjs ran successfully", false, (gen.stderr || gen.stdout || "").slice(0, 300));

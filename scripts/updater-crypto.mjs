@@ -129,14 +129,22 @@ export function buildMinisignPubkey(raw, keyid) {
 // `settings.version_string()` to sign_file). The manifest generator REFUSES a
 // signature whose bound version disagrees with the version being published, so
 // a synthetic signature standing in for a real one must carry it too.
-export function buildMinisignSignature(seed, fileBytes, filename, keyid) {
+// `options.version` appends `\tversion:<v>` to the trusted comment, which is
+// what tauri-cli's bundler does for every updater payload it signs (it passes
+// `settings.version_string()` to sign_file). The manifest generator REFUSES a
+// signature whose bound version disagrees with the version being published, so
+// a synthetic signature standing in for a real one must carry it too.
+export function buildMinisignSignature(seed, fileBytes, filename, keyid, options = {}) {
   const priv = privateKeyFromSeed(seed);
   // Main signature over BLAKE2b-512 of the file (prehashed mode).
   const hash = createHash("blake2b512").update(fileBytes).digest();
   const sig64 = sign(null, hash, priv);
   // Trusted comment content (the client signs sig64 || content[17:]).
   const timestamp = Math.floor(Date.now() / 1000);
-  const trustedContent = `timestamp:${timestamp}\tfile:${filename}`;
+  let trustedContent = `timestamp:${timestamp}\tfile:${filename}`;
+  if (options.version) {
+    trustedContent += `\tversion:${String(options.version).replace(/^v/, "")}`;
+  }
   // Global signature over sig64 || trusted_comment_content bytes.
   const globalMsg = Buffer.concat([sig64, Buffer.from(trustedContent, "utf8")]);
   const globalSig = sign(null, globalMsg, priv);
@@ -251,9 +259,17 @@ function normalizePublicKey(key) {
 
 // Deterministic test keypair used by both scripts' --self-test and the
 // updater-compat integration check.
+//
+// ⚠️ The keyid is DELIBERATELY not `raw.subarray(0, 8)`. Real minisign keyids
+// are random bytes stored in the pubkey blob, and the committed kasir.mu key is
+// exactly like that (box keyid 4E88178F7DBEF821 vs raw prefix 764D910DC3472B50).
+// When this fixture derived its keyid from the raw key, a verifier that READ the
+// keyid from raw bytes passed here and rejected every genuine signature in
+// production — the test was self-consistent with the bug. Keeping the two
+// different makes that regression fail loudly instead.
 export function testKeypair() {
   const seed = Buffer.alloc(32, 0x42);
   const raw = derivePublicKey(seed);
-  const keyid = raw.subarray(0, 8);
+  const keyid = Buffer.from("7f3c9a51d24e6b08", "hex");
   return { seed, raw, keyid };
 }

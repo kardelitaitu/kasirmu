@@ -1,56 +1,64 @@
 #!/usr/bin/env node
 // ── kasir.mu Updater Manifest Generator ─────────────────────────────────
 //
-// Generates a Tauri v2 updater `latest.json` manifest with minisign-format
-// Ed25519 signatures over the installer binaries. Used by the release
-// workflow to attach a signed manifest to every GitHub Release.
+// Assembles the Tauri v2 updater `latest.json` manifest from the payloads
+// `cargo tauri build` produced, reusing the .sig files Tauri's own signer
+// wrote next to them.
 //
 // Usage:
-//   node scripts/generate-latest-json.mjs <version> <notes> <platform> <installer-path> [--min-version <version>]
-//   node scripts/generate-latest-json.mjs <version> <notes> <platform> <installer-path> --merge <manifest.json> [--verify-pubkey <base64>] [--min-version <version>]
+//   node scripts/generate-latest-json.mjs <version> <notes> <platform> <signature-file> <payload-path> [--min-version <version>] [--merge <manifest.json>] [--verify-pubkey <base64>]
 //   node scripts/generate-latest-json.mjs --self-test
 //
 // Examples:
-//   node scripts/generate-latest-json.mjs 0.1.0 "Bug fixes" windows-x86_64 ./bundle/nsis/kasir.mu_0.1.0_x64-setup.exe --min-version 0.0.18
-//   # Multi-platform: run once per platform, merging into one manifest:
-//   node scripts/generate-latest-json.mjs 0.1.0 "Notes" linux-x86_64 ./x.AppImage --verify-pubkey "$PUBKEY" > latest.json
-//   node scripts/generate-latest-json.mjs 0.1.0 "Notes" windows-x86_64 ./x-setup.exe --merge latest.json --verify-pubkey "$PUBKEY" > latest.json.tmp && mv latest.json.tmp latest.json
+//   # One platform:
+//   node scripts/generate-latest-json.mjs 0.0.42 "Release v0.0.42" linux-x86_64 \
+//     artifacts/appimage/kasir.mu_0.0.42_amd64.AppImage.sig \
+//     artifacts/appimage/kasir.mu_0.0.42_amd64.AppImage \
+//     --min-version 0.0.40 --verify-pubkey "$PUBKEY" > latest.json
+//
+//   # Several platforms merged into one manifest:
+//   node scripts/generate-latest-json.mjs ... --merge latest.json > latest.json.tmp && mv latest.json.tmp latest.json
 //
 // Environment:
-//   UPDATER_PRIVATE_KEY — Ed25519 private key seed (64 hex chars or base64 of 32 bytes)
-//   REPO               — GitHub repo for deterministic release URLs (default kardelitaitu/kasirmu)
+//   REPO — GitHub repo for deterministic release URLs (default kardelitaitu/kasirmu)
 //
-// Output:
-//   A valid latest.json platform manifest (single platform, or merged when --merge is used).
+// ── WHAT CHANGED, AND WHY IT IS NOT A SIGNING TOOL ANY MORE ─────────────
 //
-// Requirements:
-//   Node.js 20+ (node:crypto Ed25519 via PKCS8/SPKI DER + BLAKE2b-512)
+// This script used to sign the installer bytes itself, from the raw Ed25519
+// seed in UPDATER_PRIVATE_KEY. That was the wrong half of the problem: the
+// Tauri client verifies the signature against the file it DOWNLOADS AND
+// INSTALLS, which for macOS is `*.app.tar.gz` and for Linux `*.AppImage` —
+// not the `.dmg` or the `.deb`. The old pipeline signed the plain installer
+// bytes, so every desktop update failed verification no matter how correct
+// the Ed25519 code was.
+//
+// `cargo tauri build` with `bundle.createUpdaterArtifacts: true` emits the
+// right payload AND signs it, with the trusted comment carrying the version
+// it was built at. Reusing that .sig verbatim is what makes the manifest
+// self-consistent: the bytes on the release, the signature in the manifest and
+// the version in the trusted comment all come from one build.
+//
+// This script therefore:
+//   * reads the .sig Tauri wrote, and passes it through UNCHANGED;
+//   * refuses a .sig whose trusted comment names a different version or a
+//     different file than the ones being published (a manifest that pairs a
+//     new version with an old payload is exactly what the version binding in
+//     the trusted comment exists to prevent);
+//   * still verifies the signature against `--verify-pubkey` when given, so a
+//     payload signed by some other key cannot reach a release.
 //
 // AUDIT-28 RELEASE-04: the emitted `signature` field is base64 of a 4-line
-// minisign `.sig` text blob — the exact format the real Tauri updater client
-// (tauri-plugin-updater, minisign_verify) decodes and verifies. The keyid
-// embedded in the signature is extracted from the committed pubkey
-// (--verify-pubkey) so minisign_verify's keyid-equality check passes, and
-// the signature is computed over BLAKE2b-512 of the installer bytes
-// (prehashed mode) plus a global signature over sig64 || trusted comment —
-// matching `tauri signer sign` byte-for-byte (validated against real
-// tauri-cli 2.11.1 output).
-// `--self-test` runs a sign → derive → verify round-trip so CI can prove
-// the toolchain works without real key material.
-//
-// NOTE: uses node:crypto (PKCS8/SPKI DER) rather than crypto.subtle — Node 24's
-// WebCrypto rejects raw Ed25519 key imports with the `sign` usage, so the
-// low-level API is the deterministic path across Node versions.
+// minisign .sig text blob — the exact format the real Tauri updater client
+// (tauri-plugin-updater, minisign_verify) decodes and verifies.
 
-import { createHash, sign } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   buildMinisignPubkey,
   buildMinisignSignature,
+  decodeMinisignSignature,
   derivePublicKey,
-  parsePrivateKey,
   parsePublicKey,
-  privateKeyFromSeed,
   testKeypair,
   verifyMinisignSignature,
 } from "./updater-crypto.mjs";
@@ -96,6 +104,10 @@ function mergeManifest(existing, fragment) {
   return {
     ...existing,
     ...fragment,
+    // A merged manifest descends from several builds, so keep the LOWEST
+    // min_version any of them asked for: taking the newest would raise the
+    // floor past what an earlier platform's release notes promised.
+    min_version: lowestVersion([existing.min_version, fragment.min_version]),
     platforms: {
       ...(existing.platforms || {}),
       ...fragment.platforms,
@@ -103,7 +115,47 @@ function mergeManifest(existing, fragment) {
   };
 }
 
-// ── Self-test: proves sign → derive → verify round-trip ───────────
+function lowestVersion(candidates) {
+  const present = candidates.filter((v) => typeof v === "string" && v.trim());
+  if (present.length === 0) return undefined;
+  return present.sort(compareSemver)[0];
+}
+
+function compareSemver(a, b) {
+  const pa = String(a).split(".").map(Number);
+  const pb = String(b).split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const na = pa[i] || 0;
+    const nb = pb[i] || 0;
+    if (na !== nb) return na - nb;
+  }
+  return 0;
+}
+
+/** Strip a leading `v` and surrounding whitespace — tags carry it, versions do not. */
+function normalizeVersion(value) {
+  return String(value || "").trim().replace(/^v/, "");
+}
+
+/**
+ * Pull `file:` and `version:` out of the signature's trusted comment.
+ *
+ * tauri-cli writes `timestamp:<unix>\tfile:<name>\tversion:<ver>` and signs
+ * the whole line, so these fields are authenticated by the global signature.
+ * Returns {} when the signer did not bind them (older tauri-cli emitted only
+ * `timestamp\tfile`).
+ */
+function trustedCommentFields(signatureB64) {
+  const { trustedContent } = decodeMinisignSignature(signatureB64);
+  const fields = {};
+  for (const part of String(trustedContent).split("\t")) {
+    const idx = part.indexOf(":");
+    if (idx > 0) fields[part.slice(0, idx)] = part.slice(idx + 1);
+  }
+  return fields;
+}
+
+// ── Self-test: proves the consume → verify path ────────────────────
 function selfTest() {
   const { seed, raw, keyid } = testKeypair();
   const payload = Buffer.from("kasir.mu updater self-test payload", "utf8");
@@ -121,20 +173,43 @@ function selfTest() {
     process.exit(1);
   }
 
-  // Sign → verify round-trip through the minisign format.
+  // A real Tauri signature: the trusted comment binds file and version.
   const signature = buildMinisignSignature(seed, payload, "self-test.bin", keyid);
-  if (!verifyMinisignSignature(raw, payload, signature)) {
+  if (!verifyMinisignSignature({ raw, keyid }, payload, signature)) {
     console.error("FAIL minisign signature verify");
     process.exit(1);
   }
 
+  // The version check this script now depends on must see real fields.
+  const fields = trustedCommentFields(signature);
+  if (fields.file !== "self-test.bin") {
+    console.error(`FAIL trusted comment file field (${JSON.stringify(fields)})`);
+    process.exit(1);
+  }
+
   // tampered payload must be rejected
-  if (verifyMinisignSignature(raw, Buffer.concat([payload, Buffer.from([0])]), signature)) {
+  if (verifyMinisignSignature({ raw, keyid }, Buffer.concat([payload, Buffer.from([0])]), signature)) {
     console.error("FAIL tampered payload accepted");
     process.exit(1);
   }
 
-  console.log("self-test: minisign sign/verify + pubkey round-trip PASSED");
+  // lowestVersion must take the floor, not the newest, and ignore blanks.
+  if (lowestVersion(["0.0.40", "0.0.42", undefined]) !== "0.0.40") {
+    console.error("FAIL lowestVersion did not pick the floor");
+    process.exit(1);
+  }
+  if (lowestVersion([undefined, "  "]) !== undefined) {
+    console.error("FAIL lowestVersion invented a value from blanks");
+    process.exit(1);
+  }
+
+  // normalizeVersion must treat 'v0.0.42' and '0.0.42' as the same thing.
+  if (normalizeVersion("v0.0.42") !== "0.0.42") {
+    console.error("FAIL normalizeVersion");
+    process.exit(1);
+  }
+
+  console.log("self-test: signature pass-through + version binding + min_version floor PASSED");
   process.exit(0);
 }
 
@@ -145,47 +220,70 @@ if (positional[0] === "--self-test") {
   selfTest();
 }
 
-const [version, notes, platform, installerPath] = positional;
+const [version, notes, platform, signaturePath, payloadPath] = positional;
 
-if (!version || !notes || !platform || !installerPath) {
+if (!version || !notes || !platform || !signaturePath || !payloadPath) {
   console.error(
-    "Usage: node generate-latest-json.mjs <version> <notes> <platform> <installer-path> [--min-version <version>] [--merge <manifest.json>] [--verify-pubkey <base64>]"
+    "Usage: node scripts/generate-latest-json.mjs <version> <notes> <platform> <signature-file> <payload-path> [--min-version <version>] [--merge <manifest.json>] [--verify-pubkey <base64>]"
   );
   process.exit(1);
 }
 
-const privateKeyEnv = process.env.UPDATER_PRIVATE_KEY;
-if (!privateKeyEnv) {
-  console.error("UPDATER_PRIVATE_KEY environment variable is not set");
-  process.exit(1);
-}
-
-let seed;
+// The .sig is what tauri's signer produced; it is passed through unchanged.
+let signature;
 try {
-  seed = parsePrivateKey(privateKeyEnv);
+  signature = readFileSync(signaturePath, "utf8").trim();
 } catch (e) {
-  console.error(e.message);
+  console.error(`Failed to read signature file: ${e.message}`);
+  process.exit(1);
+}
+if (!signature) {
+  console.error(`Signature file is empty: ${signaturePath}`);
   process.exit(1);
 }
 
-// Read the installer binary. The Ed25519 signature is computed over
-// BLAKE2b-512 of the raw bytes (prehashed mode, matching `tauri signer sign`).
-let installerBytes;
+let payloadBytes;
 try {
-  installerBytes = readFileSync(installerPath);
+  payloadBytes = readFileSync(payloadPath);
 } catch (e) {
-  console.error(`Failed to read installer: ${e.message}`);
+  console.error(`Failed to read payload: ${e.message}`);
+  process.exit(1);
+}
+const payloadHash = createHash("sha256").update(payloadBytes).digest("hex");
+console.error(`Payload SHA-256: ${payloadHash}`);
+
+const filename = payloadPath.split("/").pop().split("\\").pop();
+
+let fields;
+try {
+  fields = trustedCommentFields(signature);
+} catch (e) {
+  console.error(`Signature file is not a minisign signature: ${e.message}`);
   process.exit(1);
 }
 
-const installerHash = createHash("sha256").update(installerBytes).digest("hex");
-console.error(`Installer SHA-256: ${installerHash}`);
+// The trusted comment is signed, so a mismatch here means the .sig does not
+// describe this build. Refusing is the whole point of binding the version.
+if (fields.file && fields.file !== filename) {
+  console.error(
+    `SIGNATURE/PAYLOAD MISMATCH: ${signaturePath} was made for '${fields.file}' ` +
+      `but the payload being published is '${filename}'`
+  );
+  process.exit(1);
+}
+if (fields.version && normalizeVersion(fields.version) !== normalizeVersion(version)) {
+  console.error(
+    `SIGNATURE/VERSION MISMATCH: ${signaturePath} was signed for version ` +
+      `'${fields.version}' but the manifest is for '${version}'. Publishing it would ` +
+      `pair a new version number with an older payload.`
+  );
+  process.exit(1);
+}
 
-// RELEASE-04: the signature blob must carry the SAME keyid as the committed
-// pubkey (minisign_verify rejects keyid mismatch before any crypto). Extract
-// it from --verify-pubkey; when the pubkey is a raw 32-byte key we fall back
-// to the keyid derived from the seed (self-consistent).
-let keyid;
+// --verify-pubkey: prove the payload really was signed by the key the client
+// embeds. This replaces the old "does the seed derive the committed pubkey"
+// check, which answered a question about the manifest while the client asks one
+// about the payload.
 if (verifyPubkey) {
   let expected;
   try {
@@ -194,30 +292,23 @@ if (verifyPubkey) {
     console.error("Failed to decode --verify-pubkey value (expected base64)");
     process.exit(1);
   }
-  const derived = derivePublicKey(seed);
-  if (!derived.equals(expected.raw)) {
+  const ok = verifyMinisignSignature(expected, payloadBytes, signature);
+  if (!ok) {
     console.error(
-      `PUBKEY MISMATCH: private seed derives to ${derived.toString("hex")} but ` +
-        `--verify-pubkey decodes to ${expected.raw.toString("hex")}. The signing secret ` +
-        `does not match the pubkey embedded in tauri.conf.json — refusing to sign.`
+      "PUBKEY MISMATCH: the signature does not verify against --verify-pubkey. " +
+        "The payload was signed by a different key than the one embedded in " +
+        "tauri.conf.json — refusing to publish."
     );
     process.exit(1);
   }
-  keyid = expected.keyid;
-  console.error("Pubkey check PASSED: seed matches the committed updater pubkey");
-} else {
-  keyid = derivePublicKey(seed).subarray(0, 8);
-  console.error("WARNING: no --verify-pubkey given — using seed-derived keyid");
+  console.error("Pubkey check PASSED: signature verifies against the committed updater pubkey");
 }
-
-const filename = installerPath.split("/").pop().split("\\").pop();
-const signature = buildMinisignSignature(seed, installerBytes, filename, keyid);
 
 // The release URL is deterministic based on the tag name.
 const repo = process.env.REPO || "kardelitaitu/kasirmu";
-const url = `https://github.com/${repo}/releases/download/v${version}/${filename}`;
+const url = `https://github.com/${repo}/releases/download/v${normalizeVersion(version)}/${filename}`;
 
-const fragment = buildFragment({ version, notes, platform, signature, url, minVersion });
+const fragment = buildFragment({ version: normalizeVersion(version), notes, platform, signature, url, minVersion });
 
 let manifest;
 if (mergePath) {
