@@ -2885,98 +2885,117 @@ body:has(.retail-fn-bar) {
 
 .retail-edit-modal-dialog {
   width: 100%;
-  max-width: 500px;
+  max-width: 32rem;
+  max-height: calc(100vh - var(--space-8));
   background: var(--color-pos-modal-bg);
   border: 1px solid var(--color-pos-modal-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-xl);
   box-shadow: var(--color-pos-modal-shadow);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  animation: retail-modal-slide-up var(--duration-200) var(--ease-out);
 }
 
 .retail-edit-modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--space-3_5) var(--space-5);
-  background: var(--color-pos-modal-input-bg);
-  border-bottom: 1px solid var(--color-pos-modal-border);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--color-pos-modal-input-border);
 }
 
 .retail-edit-modal-title {
   margin: 0;
-  font-size: var(--text-md);
-  font-weight: 700;
-  color: var(--color-pos-modal-fg);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pos-modal-heading);
 }
 
 .retail-edit-modal-close {
-  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-8);
+  height: var(--space-8);
+  background: transparent;
   border: none;
-  font-size: var(--text-2xl);
+  font-size: var(--text-xl);
   line-height: 1;
   color: var(--color-pos-modal-label);
   cursor: pointer;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  transition: color var(--duration-150) var(--ease-out);
+  border-radius: var(--radius-md);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
 }
 
 .retail-edit-modal-close:hover {
+  background: var(--color-bg-hover);
   color: var(--color-pos-modal-fg);
 }
 
+.retail-edit-modal-close:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
 .retail-edit-modal-form {
-  padding: var(--space-5);
+  padding: var(--space-4) var(--space-5) var(--space-5);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
   background: var(--color-pos-modal-bg);
+  overflow-y: auto;
 }
 
 .retail-edit-form-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   flex: 1;
+  min-width: 0;
 }
 
 .retail-edit-form-row {
   display: flex;
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
 
 .retail-edit-label {
-  font-size: var(--text-xs);
-  font-weight: 600;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
   color: var(--color-pos-modal-label);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
 }
 
 .retail-edit-input {
-  padding: var(--space-2_5) var(--space-3_5);
+  width: 100%;
+  min-height: var(--space-10);
+  padding: var(--space-2_5) var(--space-3);
   font-size: var(--text-base);
   font-family: inherit;
   background: var(--color-pos-modal-input-bg);
-  color: var(--color-pos-modal-fg);
-  border: 1px solid var(--color-pos-modal-border);
-  border-radius: var(--radius-sm);
+  color: var(--color-pos-modal-input-fg);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-md);
   text-align: left !important;
-  transition: border-color var(--duration-150) var(--ease-out);
+  box-sizing: border-box;
+  transition:
+    border-color var(--duration-150) var(--ease-out),
+    box-shadow var(--duration-150) var(--ease-out);
 }
 
-.retail-edit-input:focus {
-  outline: 2px solid var(--color-success-pos);
-  outline-offset: -1px;
-  border-color: var(--color-success-pos);
+.retail-edit-input:focus,
+.retail-edit-input:focus-visible {
+  outline: none;
+  border-color: var(--color-border-focus);
+  box-shadow: inset 0 0 0 1px var(--color-accent-subtle);
 }
 
 .retail-edit-input--readonly {
   background: var(--color-pos-modal-bg);
   color: var(--color-pos-modal-label);
-  border-color: var(--color-pos-modal-border);
+  border-color: var(--color-pos-modal-input-border);
   font-family: var(--font-mono);
   cursor: not-allowed;
   opacity: 0.8;
@@ -2986,20 +3005,28 @@ body:has(.retail-fn-bar) {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--space-3);
-  margin-top: 8px;
+  gap: var(--space-2);
+  margin-top: 0;
   padding-top: var(--space-4);
-  border-top: 1px solid var(--color-pos-modal-border);
+  border-top: 1px solid var(--color-pos-modal-input-border);
 }
 
 .retail-edit-modal-btn {
-  padding: var(--space-2_5) var(--space-5);
-  font-size: var(--text-base);
-  font-weight: 700;
-  font-family: inherit;
-  border-radius: var(--radius-sm);
+  min-height: var(--space-10);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  transition: background-color var(--duration-150) var(--ease-out);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
+}
+
+.retail-edit-modal-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-edit-modal-btn--secondary {
@@ -3014,14 +3041,15 @@ body:has(.retail-fn-bar) {
 }
 
 .retail-edit-modal-btn--primary {
-  background: var(--color-success-pos);
-  color: var(--color-pos-modal-btn-hover-fg);
-  border: 1px solid var(--color-success-pos);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  border: 1px solid var(--color-accent);
 }
 
 .retail-edit-modal-btn--primary:hover {
-  background: var(--color-success-pos-darker);
-  border-color: var(--color-success-pos-darker);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+  color: var(--color-accent-fg);
 }
 
 /* ── Inline-style extraction (P2-P4) ────────────────────────────── */
