@@ -665,6 +665,43 @@ jobs:
           for required in latest.json beta.json SHA256SUMS.txt install.ps1 uninstall.ps1 install.sh uninstall.sh; do
             grep -qx "$required" /tmp/attached.txt || { echo "::error::release asset missing after upload: $required"; exit 1; }
           done
+
+          # Every URL in latest.json must name an asset that is ACTUALLY attached.
+          #
+          # The inventory gate upstream proves an .exe / .AppImage / .app archive
+          # exists; it says nothing about whether the exact FILENAME the manifest
+          # points at exists. A single mismatch is a silent 404 for every client on
+          # that platform, and the client's only report of it is a failed update
+          # nobody sees. That is precisely the macOS failure this release path was
+          # reworked to remove (the manifest used to name a DMG the plugin cannot
+          # install, and before that a payload the release never carried), so the
+          # check runs against the attached list rather than the staging directory.
+          node -e '
+            const fs = require("node:fs");
+            const m = JSON.parse(fs.readFileSync("release-assets/latest.json", "utf8"));
+            const platforms = Object.entries(m.platforms || {});
+            if (platforms.length === 0) {
+              console.error("::error::latest.json lists no platform entry — nothing to update from");
+              process.exit(1);
+            }
+            const names = [];
+            for (const [key, entry] of platforms) {
+              const url = (entry && entry.url) || "";
+              const name = url.split("/").pop();
+              if (!name) {
+                console.error(`::error::latest.json platform ${key} has no payload URL`);
+                process.exit(1);
+              }
+              names.push(name);
+            }
+            fs.writeFileSync("/tmp/manifest-payloads.txt", [...new Set(names)].join("\n") + "\n");
+            console.log(`latest.json names ${new Set(names).size} payload(s): ${[...new Set(names)].join(", ")}`);
+          '
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            grep -qx "$name" /tmp/attached.txt || { echo "::error::latest.json points at $name but no such asset is attached — every client on that platform would get a 404"; exit 1; }
+          done < /tmp/manifest-payloads.txt
+
           echo "Release asset count: $(wc -l < /tmp/attached.txt)"
           echo "Publishing draft release $TAG"
           gh release edit "$TAG" --draft=false

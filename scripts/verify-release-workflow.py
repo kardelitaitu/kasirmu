@@ -273,6 +273,33 @@ def validate(text: str, root=None) -> list[str]:
                     "build signs the updater payload, so the key must be present "
                     "there, not only in a later job")
 
+    # ── Every manifest URL must name an ATTACHED asset ────────────────
+    #
+    # The inventory gate above proves an .exe / .AppImage / .app archive
+    # exists; it says nothing about whether the exact FILENAME latest.json
+    # points at exists. One mismatch is a silent 404 for every client on that
+    # platform, and the client's only report is a failed update nobody sees --
+    # the macOS defect this release path was reworked to remove (the manifest
+    # named a DMG the plugin cannot install). Grading only the staging
+    # directory would miss it, so the check is required to read the ATTACHED
+    # list the publish job already fetched.
+    # Structural, not a substring test: the first draft only looked for the temp
+    # file's NAME, and a fixture that deleted the whole read loop still carried
+    # it in the line that writes the file -- so the rule passed a workflow with
+    # no cross-check at all. Grading the loop's BODY is what actually holds.
+    cross = re.search(
+        r"while IFS= read -r name; do(.*?)done < /tmp/manifest-payloads\.txt",
+        text, re.S)
+    if not cross:
+        problems.append(
+            "release.yml no longer cross-checks latest.json's payload URLs "
+            "against the attached release assets -- a manifest naming an "
+            "unattached file 404s every client on that platform, silently")
+    elif "exit 1" not in cross.group(1):
+        problems.append(
+            "the latest.json/asset cross-check no longer fails on a missing "
+            "asset -- it must exit non-zero, not warn")
+
     # ── Ordering and privilege ────────────────────────────────────────
     if jobs.get("release-publish", {}).get("needs") != "release-build":
         problems.append("release-publish does not need release-build")
@@ -322,6 +349,12 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("publish stops waiting for build",
      "    needs: release-build\n    runs-on: ubuntu-latest\n    timeout-minutes: 30",
      "    runs-on: ubuntu-latest\n    timeout-minutes: 30"),
+    # The manifest/asset cross-check is the one gate that catches a URL naming a
+    # file nobody attached. Softening it back to a warning is the exact shape of
+    # the bug it prevents (a silent 404 on every client of one platform).
+    ("stop failing on an unattached manifest payload",
+     '            grep -qx "$name" /tmp/attached.txt || { echo "::error::latest.json points at $name but no such asset is attached \u2014 every client on that platform would get a 404"; exit 1; }',
+     '            grep -qx "$name" /tmp/attached.txt || echo "::warning::latest.json names $name which is not attached"'),
     ("grant write token repo-wide",
      "permissions:\n  contents: read\n\ndefaults:",
      "permissions:\n  contents: write\n  id-token: write\n\ndefaults:"),
@@ -456,7 +489,18 @@ def self_test(*, _ladder_owner=None) -> int:
         "      - run: |\n"
         "          for ext in AppImage exe; do\n"
         "            echo \"$ext\"\n"
-        "          done\n")
+        "          done\n"
+        # The publish job must also carry the latest.json/asset cross-check,
+        # because the gate requires it to EXIST and to FAIL: the clean fixture
+        # is the control that proves those two rules are satisfied rather than
+        # merely absent.
+        "      - run: |\n"
+        "          cat > /tmp/manifest-payloads.txt <<'FX'\n"
+        "          fx-asset.bin\n"
+        "          FX\n"
+        "          while IFS= read -r name; do\n"
+        "            grep -qx \"$name\" /tmp/attached.txt || { echo \"no such asset is attached: $name\"; exit 1; }\n"
+        "          done < /tmp/manifest-payloads.txt\n")
     src, stext = _shell(CLEAN)
     if src != 0 or "release.yml validates" not in stext:
         shell_bad.append("a clean fixture must exit 0 (src=%d text=%r)" % (src, stext[:200]))
@@ -481,12 +525,24 @@ def self_test(*, _ladder_owner=None) -> int:
     if src != 1 or "UNSIGNED" not in stext:
         shell_bad.append("a signing guard that does not exit 1 must fail "
                          "(src=%d text=%r)" % (src, stext[:100]))
+    # The manifest/asset cross-check: its ABSENCE and its SOFTENING are separate
+    # failures, and a fixture that merely drops the step must not read as clean.
+    src, stext = _shell(CLEAN.replace("done < /tmp/manifest-payloads.txt", "done"))
+    if src != 1 or "cross-check" not in stext:
+        shell_bad.append("a fixture without the latest.json/asset cross-check must "
+                         "fail (src=%d text=%r)" % (src, stext[:100]))
+    src, stext = _shell(CLEAN.replace(
+        '{ echo "no such asset is attached: $name"; exit 1; }',
+        '{ echo "no such asset is attached: $name"; }'))
+    if src != 1 or "exit non-zero" not in stext:
+        shell_bad.append("a cross-check softened to a warning must fail "
+                         "(src=%d text=%r)" % (src, stext[:100]))
     if shell_bad:
         rc = 2
         print("  SHELL    " + "; ".join(shell_bad))
     if rc == 0:
         print(f"\n  self-test: all {len(MUTATIONS)} mutations caught; "
-              "6 shell cases green")
+              "8 shell cases green")
     else:
         print("\n  self-test: a mutation slipped through -- the gate is weaker than claimed")
     # The ladder is DEFINED below and RUN here, as the last thing this function
