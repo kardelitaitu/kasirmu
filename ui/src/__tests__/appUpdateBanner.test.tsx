@@ -68,6 +68,14 @@ vi.mock('@/api/settings', () => ({
 
 vi.mock('@/api/data', () => ({ createBackup: vi.fn(() => Promise.resolve({ path: '/tmp/b.db' })) }));
 
+// The blocked banner's only action leaves the app, so the route is mocked: a real
+// `openUrl` in jsdom is not available and the assertion is about the URL, not the OS.
+const openExternal = vi.hoisted(() => vi.fn((_url: string) => Promise.resolve()));
+vi.mock('@/api/browser', () => ({
+  WEBSITE_ORIGIN: 'https://example.test',
+  openExternalUrl: openExternal,
+}));
+
 const FTL = [
   'update-banner-title = Update available:',
   'update-banner-new-version = new version',
@@ -84,6 +92,8 @@ const FTL = [
   'update-banner-retry-aria = Retry downloading and installing the update',
   'update-banner-version-blocked-title = Update not available:',
   'update-banner-version-blocked-desc = Your version { $current } is below minimum { $minimum }.',
+  'update-banner-version-blocked-action = Download from the website',
+  'update-banner-version-blocked-aria = Open the download page in your browser',
   'update-banner-rollback-title = Update may have failed:',
   'update-banner-rollback-desc = Previous version { $version } available.',
   'update-banner-rollback = Download',
@@ -247,6 +257,24 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
 
     await waitFor(() => expect(screen.getByText(/Update available/i)).toBeInTheDocument());
     expect(screen.queryByText(/Update not available/i)).toBeNull();
+  });
+
+  it('offers the website download from the blocked banner', async () => {
+    // The blocked banner's own sentence says "reinstall from the website", and its
+    // ONLY control was Dismiss -- so the one state where the operator must act
+    // offered no route to the action. The desktop updater refuses to install below
+    // the manifest floor by design, so a hand download is the only way forward.
+    openExternal.mockClear();
+    setUpdate({ rawJson: manifestWithMinVersion('1.0.0') });
+    render(<UpdateBanner />, { wrapper });
+    await waitFor(() => expect(screen.getByText(/Update not available/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /download page/i }));
+
+    await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
+    // Path-prefixed locale plus the download page: the website serves /en/… and
+    // /id/… only, so a bare origin would 404.
+    expect(openExternal.mock.calls[0]?.[0]).toMatch(/^https:\/\/example\.test\/[a-z]{2}\/download\/$/);
   });
 
   it('installs ONCE when Install is double-tapped', async () => {

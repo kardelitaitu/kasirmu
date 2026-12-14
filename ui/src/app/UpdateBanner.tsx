@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useContext } from 'react';
+import { LocaleContext } from '@/i18n/LocaleContext';
 import { Localized, useLocalization } from '@fluent/react';
 import { useVersionStatus } from '@/hooks/useVersionStatus';
 import { createBackup } from '@/api/data';
-import { openExternalUrl } from '@/api/browser';
+import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { getSetting } from '@/api/settings';
 import { plainErrorMessage } from '@/utils/app-error';
 import './UpdateBanner.css';
@@ -137,6 +138,10 @@ function clearUpdaterSetting(key: string): void {
  */
 export default function UpdateBanner() {
   const { l10n } = useLocalization();
+  // The website is path-prefixed (/en/…, /id/…) and the blocked banner's sentence
+  // tells the operator to reinstall FROM THE WEBSITE, so the link has to land on
+  // a page that exists rather than on a bare origin.
+  const locale = useContext(LocaleContext)?.locale ?? 'en';
   const {
     state: versionState,
     currentVersion,
@@ -337,6 +342,16 @@ export default function UpdateBanner() {
     }
   }, [previousVersion]);
 
+  // ── Handle the blocked build's only useful action ────────────
+  //
+  // The blocked banner's own sentence says "Please reinstall from the website", and
+  // its only control was Dismiss -- so the one state where the operator must DO
+  // something offered no way to do it, on a desktop where the in-app updater
+  // deliberately refuses to install a package below the manifest's floor.
+  const handleDownloadFromWebsite = useCallback(() => {
+    void openExternalUrl(`${WEBSITE_ORIGIN}/${locale}/download/`);
+  }, [locale]);
+
   // ── Handle dismiss ────────────────────────────────────────────
   const handleDismiss = useCallback(() => {
     setDismissed(true);
@@ -414,6 +429,14 @@ export default function UpdateBanner() {
           </span>
         </div>
         <div className="update-banner-actions">
+          <button
+            type="button"
+            className="update-banner-btn update-banner-btn--primary"
+            onClick={handleDownloadFromWebsite}
+            aria-label={l10n.getString('update-banner-version-blocked-aria')}
+          >
+            {l10n.getString('update-banner-version-blocked-action')}
+          </button>
           <button
             type="button"
             className="update-banner-btn update-banner-btn--dismiss"
