@@ -4,6 +4,7 @@ import { Localized, useLocalization } from '@fluent/react';
 import { useVersionStatus } from '@/hooks/useVersionStatus';
 import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { getSetting } from '@/api/settings';
+import { isTabletShell } from '@/utils/shellKind';
 import {
   LAST_BACKUP_KEY,
   PREVIOUS_VERSION_KEY,
@@ -41,6 +42,13 @@ const DEFAULT_MIN_VERSION = '0.0.1';
  */
 export default function UpdateBanner() {
   const { l10n } = useLocalization();
+  // The tablet shell has its own updater surface (Settings -> System
+  // Diagnostics, UpdateSettingsCard) and does not register the desktop updater
+  // plugin at all. This banner reads `useVersionStatus`, whose probe cannot
+  // tell a missing plugin from an unanswered check -- on a tablet that surfaced
+  // as "Update status unknown" on the status pill, and the banner's own
+  // Actions would call downloadAndInstall on a null instance.
+  const isTablet = isTabletShell();
   // The website is path-prefixed (/en/…, /id/…) and the blocked banner's sentence
   // tells the operator to reinstall FROM THE WEBSITE, so the link has to land on
   // a page that exists rather than on a bare origin.
@@ -327,7 +335,11 @@ export default function UpdateBanner() {
   }
 
   // Priority 4: Update available banner (existing + backup improvements)
-  if (!updateAvailable || dismissed) {
+  //
+  // `isTablet` is a shape test, NOT a device test: on the tablet this banner has
+  // no updater plugin to drive, so every branch above is unreachable there and
+  // the one below renders nothing.
+  if (isTablet || !updateAvailable || dismissed) {
     return null;
   }
 

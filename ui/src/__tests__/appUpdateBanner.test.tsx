@@ -32,6 +32,7 @@ import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import UpdateBanner from '@/app/UpdateBanner';
+import { setShellKind } from '@/utils/shellKind';
 
 type DownloadEvent =
   | { event: 'Started'; data: { contentLength?: number } }
@@ -154,6 +155,9 @@ function manifestWithMinVersion(min: string) {
 }
 
 beforeEach(() => {
+  // The shell enum is module state; a case that leaves it on 'tablet' would make
+  // every later case render nothing.
+  setShellKind('desktop');
   mocks.version.state = 'latest';
   mocks.version.currentVersion = '0.0.41';
   mocks.version.availableVersion = null;
@@ -164,6 +168,20 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
   it('renders nothing when no update is available', () => {
     render(<UpdateBanner />, { wrapper });
     expect(screen.queryByText(/Update available/i)).toBeNull();
+  });
+
+  it('stays out of the tablet shell, which has its own updater card', () => {
+    // The tablet app does not register the desktop updater plugin, so this
+    // banner has nothing to drive there -- and `useVersionStatus` cannot tell a
+    // missing plugin from an unanswered check, so it would have offered a
+    // downloadAndInstall on a null instance.
+    setShellKind('tablet');
+    setUpdate({ notes: 'Bug fixes' });
+
+    render(<UpdateBanner />, { wrapper });
+
+    expect(screen.queryByText(/Update available/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: /install/i })).toBeNull();
   });
 
   it('renders the update banner when an update is available', async () => {
