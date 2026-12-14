@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import StaffLoginScreen from '@/features/auth/StaffLoginScreen';
 import { checkUsername } from '@/api/staff';
+import { seedFourDigitPin } from './test-utils/pinSeeds';
 
 // ── Hoisted mock helpers ───────────────────────────────────────────
 
@@ -92,6 +93,8 @@ describe('StaffLoginScreen — keyboard and form tests', () => {
     vi.clearAllMocks();
     mockAuthError.mockReturnValue(null);
     vi.mocked(checkUsername).mockResolvedValue({ proceed: true });
+    // The pad only auto-submits at a length this device already knows.
+    for (const u of ['alice', 'bob', 'nonexistent']) seedFourDigitPin(u);
   });
 
   afterEach(() => {

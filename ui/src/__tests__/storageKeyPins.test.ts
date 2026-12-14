@@ -129,6 +129,12 @@ const EXPECTED_KEYS: Record<string, string> = {
   // screen can offer them again without retyping. Per-device state, and a
   // rename would silently drop every remembered cashier on every tablet.
   'kasirmu-recent-cashiers': 'features/auth/StaffLoginScreen.tsx',
+  // How many digits each operator's PIN has, as last seen SUCCEEDING on this
+  // device. Not a credential and not a hint: it only tells the pad when to
+  // submit itself instead of guessing at four, which is what locked out every
+  // 6-digit PIN. A rename would make every pad fall back to its Confirm button
+  // -- recoverable by one tap, but silently, so it is pinned.
+  'kasirmu-pin-lengths': 'utils/pin-length-memo.ts',
 
   // Updater internals -- not user configuration, but persisted, so pinned: a stale
   // previous_version makes the update banner offer an upgrade that already happened.

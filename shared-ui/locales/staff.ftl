@@ -384,3 +384,7 @@ org-switcher-cancel = Cancel
 org-switcher-confirm = Switch
 org-selector-default = Default organization
 org-selector-label = Organization
+
+# Explicit submit for a PIN pad. Shown whenever this device does not already know
+# how long the PIN is, so the pad never has to guess when the entry is finished.
+pin-confirm = Confirm

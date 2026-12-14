@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeAll } from 'vitest';
+import { describe, expect, it, vi, beforeAll, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
@@ -10,6 +10,8 @@ import { ToastProvider } from '@/components/Toast';
 import StaffLoginScreen from '@/features/auth/StaffLoginScreen';
 import { BrandProvider } from '@/contexts/BrandContext';
 import { checkUsername } from '@/api/staff';
+import { seedFourDigitPin } from './test-utils/pinSeeds';
+import { rememberPinLength } from '@/utils/pin-length-memo';
 
 const mockLogin = vi.fn();
 const mockLogout = vi.fn();
@@ -74,6 +76,7 @@ staff-login-submit = Login
 staff-login-error-deactivated = Account is deactivated
 staff-login-error-not-found = User not found
 staff-login-error-connection = Could not verify username. Check your connection.
+pin-confirm = Confirm
 `));
   const l10n = new ReactLocalization([bundle]);
 
@@ -93,6 +96,15 @@ function renderScreen() {
 }
 
 describe('StaffLoginScreen', () => {
+  // The pad auto-submits only at a length this device has seen succeed, so these
+  // tests teach it the 4-digit length they drive. The guessing rule itself is
+  // covered by 'does not auto-submit at an unproven length' below.
+  beforeEach(() => {
+    seedFourDigitPin('admin');
+    seedFourDigitPin('alice');
+    seedFourDigitPin('deactivated_user');
+  });
+
   it('does NOT refocus the input when clicking outside the card (screen background)', async () => {
     // Focus is scoped to the card: clicks on the background gradient do not
     // steal focus back to the input, so a user can scroll or tap elsewhere
@@ -286,7 +298,69 @@ describe('StaffLoginScreen', () => {
       expect(mockLogin).toHaveBeenCalled();
     });
   });
+
+  // ── The remembered PIN length ──────────────────────────────────────
+  //
+  // The pad used to stop at four and submit there, so an operator who had set a
+  // six-digit PIN could not sign in at all: the fifth digit was discarded and the
+  // first four were sent, spending a rate-limit attempt each time. The rule is
+  // now "submit only at a length this device has seen succeed" — which needs the
+  // two cases below, and nothing that branches on the ACCOUNT (STAFF-06).
+
+  it('submits a six-digit PIN whole once this device knows the length', async () => {
+    rememberPinLength('admin', 6);
+    const user = userEvent.setup();
+    renderScreen();
+
+    const input = screen.getByRole('textbox', { name: /username/i });
+    await user.type(input, 'admin');
+    await user.click(screen.getByRole('button', { name: /next/i }));
+    await waitFor(() => {
+      expect(document.querySelector('.staff-login-pin-wrap')).toBeTruthy();
+    });
+
+    const pinPad = document.querySelector('.staff-login-pin-wrap')!;
+    await user.click(pinPad);
+    await user.keyboard('1234');
+    // Four digits is NOT the remembered length here, so nothing is sent yet.
+    expect(mockLogin).not.toHaveBeenCalled();
+
+    await user.keyboard('56');
+    await waitFor(() => {
+      expect(mockLogin).toHaveBeenCalledWith('admin', '123456');
+    });
+    // Exactly one attempt: the four-digit prefix never became its own submission.
+    expect(mockLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for Confirm instead of guessing at an unproven length', async () => {
+    // A first sign-in on this device. Guessing four here is the original bug.
+    const user = userEvent.setup();
+    renderScreen();
+
+    const input = screen.getByRole('textbox', { name: /username/i });
+    await user.type(input, 'newcomer');
+    await user.click(screen.getByRole('button', { name: /next/i }));
+    await waitFor(() => {
+      expect(document.querySelector('.staff-login-pin-wrap')).toBeTruthy();
+    });
+
+    const pinPad = document.querySelector('.staff-login-pin-wrap')!;
+    await user.click(pinPad);
+    await user.keyboard('1234');
+    expect(mockLogin).not.toHaveBeenCalled();
+
+    const confirm = screen.getByTestId('staff-login-confirm');
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+
+    await waitFor(() => {
+      expect(mockLogin).toHaveBeenCalledWith('newcomer', '1234');
+    });
+  });
+
 });
+
 
 // ── CSS integrity: guard against regression of empty or missing :focus-visible rules ──
 // Uses readFileSync to inspect the CSS source directly; JSDOM with css:false

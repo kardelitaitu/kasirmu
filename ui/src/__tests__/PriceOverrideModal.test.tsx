@@ -6,9 +6,11 @@
 // Clear, ⌫) and fireEvent.change for username form field.
 // 11 tests (4 sync render tests moved to PriceOverrideModalSync.test.tsx).
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { withFluent } from '@/i18n/test-utils';
+import { seedFourDigitPin } from './test-utils/pinSeeds';
+import { rememberPinLength } from '@/utils/pin-length-memo';
 import salesFtl from '@/locales/sales.ftl?raw';
 import type { PriceOverrideModalProps } from '@/features/sales/PriceOverrideModal';
 
@@ -69,6 +71,10 @@ function advanceToPinStep(username = 'manager') {
 }
 
 describe('PriceOverrideModal', () => {
+
+  // This device already knows the manager's PIN is 4 digits, which is what lets the
+  // pad auto-submit here. The guessing rule has its own test elsewhere.
+  beforeEach(() => { seedFourDigitPin('manager'); });
   // ── Price step navigation ──────────────────────────────────────
 
   it('closes modal when Cancel is clicked on price step', async () => {
@@ -174,6 +180,74 @@ describe('PriceOverrideModal', () => {
     await waitFor(() => {
       expect(screen.getByRole('status')).toBeInTheDocument();
       expect(screen.getByText('Verifying\u2026')).toBeInTheDocument(); // \u2026 = …
+    });
+  });
+
+  // ── The remembered PIN length ─────────────────────────────────────
+  //
+  // The pad used to stop at four digits and submit there, so a manager whose PIN
+  // is six digits could never approve an override: the fifth digit was refused,
+  // four were sent, and every attempt spent a rate-limit point. The rule is
+  // "submit only at a length this device has seen succeed", plus an explicit
+  // Confirm button whenever it has not.
+
+  it('submits a six-digit PIN whole once this device knows the length', async () => {
+    rememberPinLength('manager', 6);
+    mockStaffLogin.mockResolvedValue({ session: { user_id: 'u-6' } });
+    renderModal();
+    advanceToPinStep();
+
+    typePin('12345');
+    // Five digits is not the remembered length, so nothing has been sent yet.
+    expect(mockStaffLogin).not.toHaveBeenCalled();
+
+    typePin('6');
+    await waitFor(() => {
+      expect(mockStaffLogin).toHaveBeenCalledWith({ username: 'manager', pin: '123456' });
+    });
+    expect(mockStaffLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for Confirm at an unproven length instead of guessing four', async () => {
+    mockStaffLogin.mockResolvedValue({ session: { user_id: 'u-x' } });
+    renderModal();
+    advanceToPinStep('untried-manager');
+
+    typePin('1234');
+    expect(mockStaffLogin).not.toHaveBeenCalled();
+
+    const confirm = screen.getByTestId('price-override-confirm');
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+
+    await waitFor(() => {
+      expect(mockStaffLogin).toHaveBeenCalledWith({ username: 'untried-manager', pin: '1234' });
+    });
+  });
+
+  it('drops a stale hint after one rejection, then submits by Confirm', async () => {
+    // The manager's PIN grew to six digits while this terminal still remembers
+    // four. One attempt is spent at the stale length — a rejection is the only
+    // thing that can reveal the hint is old — and from then on the button decides.
+    rememberPinLength('manager', 4);
+    mockStaffLogin.mockRejectedValueOnce(new Error('Invalid PIN'));
+    mockStaffLogin.mockResolvedValueOnce({ session: { user_id: 'u-6' } });
+    renderModal();
+    advanceToPinStep();
+
+    typePin('1234');
+    await waitFor(() => expect(mockStaffLogin).toHaveBeenCalledTimes(1));
+
+    await waitFor(() => {
+      expect(document.querySelectorAll('.price-override-pin-dot--filled').length).toBe(0);
+    });
+    typePin('123456');
+    expect(mockStaffLogin).toHaveBeenCalledTimes(1);
+    expect(document.querySelectorAll('.price-override-pin-dot').length).toBeGreaterThanOrEqual(6);
+
+    fireEvent.click(screen.getByTestId('price-override-confirm'));
+    await waitFor(() => {
+      expect(mockStaffLogin).toHaveBeenLastCalledWith({ username: 'manager', pin: '123456' });
     });
   });
 });

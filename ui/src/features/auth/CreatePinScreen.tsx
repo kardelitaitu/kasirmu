@@ -4,6 +4,7 @@ import { bootstrapOwner } from '@/api/staff';
 import { useAuth } from '@/contexts/AuthContext';
 import { Localized, useLocalization } from '@fluent/react';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { PIN_MAX_LENGTH, PIN_MIN_LENGTH } from '@/utils/pin-length';
 import './CreatePinScreen.css';
 
 /** Props for the CreatePinScreen component. */
@@ -64,7 +65,7 @@ export default function CreatePinScreen({ onCreated }: CreatePinScreenProps) {
       return;
     }
     // Strip non-digits from PIN fields — paste may inject letters.
-    const digitsOnly = (s: string) => s.replace(/\D/g, '').slice(0, 8);
+    const digitsOnly = (s: string) => s.replace(/\D/g, '').slice(0, PIN_MAX_LENGTH);
     const cleanPin = digitsOnly(pin);
     const cleanConfirm = digitsOnly(confirmPin);
     if (cleanPin !== pin || cleanConfirm !== confirmPin) {
@@ -72,7 +73,7 @@ export default function CreatePinScreen({ onCreated }: CreatePinScreenProps) {
       setConfirmPin(cleanConfirm);
       return; // re-render with cleaned values; user sees digits-only
     }
-    if (cleanPin.length < 4) {
+    if (cleanPin.length < PIN_MIN_LENGTH) {
       setBadFields(new Set(['pin']));
       setErrorMsg(l10n.getString('auth-create-pin-error-pin-length'));
       return;
@@ -217,7 +218,7 @@ export default function CreatePinScreen({ onCreated }: CreatePinScreenProps) {
                 disabled={loading}
                 autoComplete="new-password"
                 inputMode="numeric"
-                maxLength={8}
+                maxLength={PIN_MAX_LENGTH}
               />
             </Localized>
           </div>
@@ -245,7 +246,7 @@ export default function CreatePinScreen({ onCreated }: CreatePinScreenProps) {
                 disabled={loading}
                 autoComplete="new-password"
                 inputMode="numeric"
-                maxLength={8}
+                maxLength={PIN_MAX_LENGTH}
               />
             </Localized>
           </div>

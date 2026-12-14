@@ -34,14 +34,32 @@ function renderModal(props: Partial<PriceOverrideModalProps> = {}) {
   return render(withFluent(<PriceOverrideModal {...defaultProps} {...props} />, salesFtl));
 }
 
-/** Walk price -> username -> pin, leaving the modal on the PIN step. */
-function reachPinStep() {
+/**
+ * Type a PIN one keydown at a time.
+ *
+ * Enter on the PIN step refuses anything shorter than PIN_MIN_LENGTH — a
+ * truncated PIN can only be rejected, and every rejection spends a rate-limit
+ * attempt — so these cases must type a full PIN before they press Enter.
+ */
+function typePin(pad: Element, digits: string) {
+  for (const d of digits) fireEvent.keyDown(pad, { key: d });
+}
+
+/**
+ * Walk price -> username -> pin, leaving the modal on the PIN step.
+ *
+ * These cases pass a manager whose PIN length this device has never recorded,
+ * so the pad does NOT auto-submit and Enter is the only submit path — which is
+ * exactly the path whose double-fire this file guards.
+ */
+function reachPinStep(username = 'unseen-manager') {
   fireEvent.click(screen.getByText('Next'));
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'manager' } });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: username } });
   fireEvent.click(screen.getByText('Next'));
 }
 
 describe('PriceOverrideModal — a double submit must not apply the price twice', () => {
+
   beforeEach(() => {
     mockStaffLogin.mockReset();
     vi.mocked(defaultProps.onConfirm).mockClear();
@@ -60,7 +78,7 @@ describe('PriceOverrideModal — a double submit must not apply the price twice'
     // The PIN step element carries the keydown handler (PriceOverrideModal.tsx:319).
     const pinPad = document.querySelector('.price-override-pin-step')!;
     expect(pinPad, 'the PIN step moved — re-point this guard').not.toBeNull();
-    fireEvent.keyDown(pinPad, { key: '1' });
+    typePin(pinPad, '1234');
     // Two Enters with NO React flush between them — a real double-tap inside one frame,
     // which is exactly the window where `pinSubmitted.current` is still false.
     const { act } = await import('react');
@@ -88,7 +106,7 @@ describe('PriceOverrideModal — a double submit must not apply the price twice'
     reachPinStep();
 
     const pinPad = document.querySelector('.price-override-pin-step')!;
-    fireEvent.keyDown(pinPad, { key: '1' });
+    typePin(pinPad, '1234');
     fireEvent.keyDown(pinPad, { key: 'Enter' });
 
     await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
@@ -105,12 +123,12 @@ describe('PriceOverrideModal — a double submit must not apply the price twice'
     reachPinStep();
 
     const pinPad = document.querySelector('.price-override-pin-step')!;
-    fireEvent.keyDown(pinPad, { key: '1' });
+    typePin(pinPad, '1234');
     fireEvent.keyDown(pinPad, { key: 'Enter' });
     await waitFor(() => expect(mockStaffLogin).toHaveBeenCalledTimes(1));
 
     // Second attempt after the failure: the ref must have been released.
-    fireEvent.keyDown(pinPad, { key: '2' });
+    typePin(pinPad, '5678');
     fireEvent.keyDown(pinPad, { key: 'Enter' });
     await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
     expect(mockStaffLogin).toHaveBeenCalledTimes(2);

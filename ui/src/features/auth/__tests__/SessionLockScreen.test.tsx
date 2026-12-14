@@ -1,6 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import SessionLockScreen from '../SessionLockScreen';
+import { seedFourDigitPin } from '@/__tests__/test-utils/pinSeeds';
+import { rememberPinLength, rememberedPinLength } from '@/utils/pin-length-memo';
 
 const FAST_WAIT = { interval: 5, timeout: 500 } as const;
 
@@ -90,6 +92,8 @@ describe('SessionLockScreen', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
+    // Every case here drives a 4-digit PIN; teach the pad that length so it submits.
+    seedFourDigitPin('alice');
     mockStaffLogin.mockRejectedValue(new Error('Invalid PIN'));
   });
 
@@ -206,13 +210,27 @@ describe('SessionLockScreen', () => {
       expect(screen.getByLabelText(/PIN: 3 of 4 digits entered/)).toBeInTheDocument();
     });
 
-    it('does not allow more than 4 digits', () => {
+    it('accepts a fifth digit, up to the maximum', () => {
+      // This case used to assert the FOURTH digit was the last one accepted,
+      // which is the defect: the create form takes 4-8 digits, so a pad capped
+      // at four could never enter the PIN it had just set. The remembered
+      // length still drives how many dots a fresh pad shows and when it
+      // auto-submits -- it must not truncate the entry.
       sessionStorage.setItem('current-username', 'alice');
       const neverResolve: (v: unknown) => void = () => {};
       mockStaffLogin.mockReturnValue(new Promise(neverResolve));
       render(<SessionLockScreen onUnlock={mockOnUnlock} />);
       enterPinViaButtons('12345');
-      expect(screen.getByLabelText(/PIN: 4 of 4 digits entered/)).toBeInTheDocument();
+      expect(screen.getByLabelText(/PIN: 5 of 5 digits entered/)).toBeInTheDocument();
+    });
+
+    it('stops at the maximum length', () => {
+      sessionStorage.setItem('current-username', 'alice');
+      const neverResolve: (v: unknown) => void = () => {};
+      mockStaffLogin.mockReturnValue(new Promise(neverResolve));
+      render(<SessionLockScreen onUnlock={mockOnUnlock} />);
+      enterPinViaButtons('123456789');
+      expect(screen.getByLabelText(/PIN: 8 of 8 digits entered/)).toBeInTheDocument();
     });
 
     it('Clear button resets all digits', () => {
@@ -460,6 +478,78 @@ describe('SessionLockScreen', () => {
       render(<SessionLockScreen onUnlock={mockOnUnlock} />);
       const bar = document.querySelector('.session-lock-statusbar-mock');
       expect(bar).toBeInTheDocument();
+    });
+  });
+
+  // ── The remembered PIN length ─────────────────────────────────────
+  //
+  // The pad used to stop at four and submit there, so an operator who had set a
+  // six-digit PIN could not unlock at all: the fifth digit was refused and four
+  // were sent, spending a rate-limit attempt on every try. The pad now submits
+  // only at a length this device has seen succeed, and offers Confirm otherwise.
+
+  describe('9. Remembered PIN length', () => {
+    it('submits a six-digit PIN whole once this device knows the length', async () => {
+      sessionStorage.setItem('current-username', 'alice');
+      rememberPinLength('alice', 6);
+      mockStaffLogin.mockResolvedValue(undefined);
+      render(<SessionLockScreen onUnlock={mockOnUnlock} />);
+
+      enterPinViaButtons('12345');
+      expect(mockStaffLogin).not.toHaveBeenCalled();
+
+      enterPinViaButtons('6');
+      await waitFor(() => {
+        expect(mockStaffLogin).toHaveBeenCalledWith({ username: 'alice', pin: '123456' });
+      }, FAST_WAIT);
+      expect(mockStaffLogin).toHaveBeenCalledTimes(1);
+      expect(mockOnUnlock).toHaveBeenCalled();
+    });
+
+    it('waits for Confirm at an unproven length instead of guessing four', async () => {
+      // A first unlock on this device, so the pad has nothing to go on. Guessing
+      // here is exactly the defect; the button is the answer.
+      sessionStorage.setItem('current-username', 'unseen-operator');
+      mockStaffLogin.mockResolvedValue(undefined);
+      render(<SessionLockScreen onUnlock={mockOnUnlock} />);
+
+      enterPinViaButtons('1234');
+      await waitFor(() => {
+        expect(screen.getByTestId('session-lock-confirm')).toBeEnabled();
+      }, FAST_WAIT);
+      expect(mockStaffLogin).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByTestId('session-lock-confirm'));
+      await waitFor(() => {
+        expect(mockStaffLogin).toHaveBeenCalledWith({ username: 'unseen-operator', pin: '1234' });
+      }, FAST_WAIT);
+    });
+
+    it('remembers the length after a successful unlock', async () => {
+      sessionStorage.setItem('current-username', 'baru');
+      mockStaffLogin.mockResolvedValue(undefined);
+      render(<SessionLockScreen onUnlock={mockOnUnlock} />);
+
+      enterPinViaButtons('123456');
+      fireEvent.click(screen.getByTestId('session-lock-confirm'));
+      await waitFor(() => expect(mockOnUnlock).toHaveBeenCalled(), FAST_WAIT);
+
+      // The next lock screen for this operator may submit itself at six.
+      expect(rememberedPinLength('baru')).toBe(6);
+    });
+
+    it('says the session expired instead of pretending a PIN could unlock', async () => {
+      // No username means there is nothing to re-authenticate against. The pad
+      // must still submit at the minimum so the notice can appear -- waiting for
+      // a remembered length would leave the screen silent forever.
+      sessionStorage.removeItem('current-username');
+      render(<SessionLockScreen onUnlock={mockOnUnlock} />);
+
+      enterPinViaButtons('1234');
+      await waitFor(() => {
+        expect(screen.getByText('Sesi telah berakhir')).toBeInTheDocument();
+      }, FAST_WAIT);
+      expect(mockStaffLogin).not.toHaveBeenCalled();
     });
   });
 });

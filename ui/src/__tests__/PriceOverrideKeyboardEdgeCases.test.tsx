@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { withFluent } from '@/i18n/test-utils';
+import { seedFourDigitPin } from './test-utils/pinSeeds';
 import salesFtl from '@/locales/sales.ftl?raw';
 import type { PriceOverrideModalProps } from '@/features/sales/PriceOverrideModal';
 
@@ -69,6 +70,10 @@ async function advanceToPinStep(username = 'manager') {
 // ── Tests ─────────────────────────────────────────────────────────
 
 describe('PriceOverrideModal — keyboard and edge cases', () => {
+
+  // This device already knows the manager's PIN is 4 digits, which is what lets the
+  // pad auto-submit here. The guessing rule has its own test elsewhere.
+  beforeEach(() => { seedFourDigitPin('manager'); });
   beforeEach(() => {
     vi.clearAllMocks();
     mockStaffLogin.mockResolvedValue({ session: { user_id: 'user-99' } });
