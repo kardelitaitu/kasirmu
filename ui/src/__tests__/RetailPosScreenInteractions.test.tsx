@@ -608,7 +608,7 @@ describe('RetailPosScreen — interactions', () => {
       subtotal: { minor_units: 3500, currency: 'IDR' },
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    const diskonBtn = await screen.findByRole('button', { name: /^diskon$/i });
+    const diskonBtn = await screen.findByRole('button', { name: /^discount$/i });
     await userEvent.click(diskonBtn);
     await waitFor(() => expect(screen.getByRole('heading', { name: /Discount/i })).toBeInTheDocument());
   });
@@ -623,7 +623,7 @@ describe('RetailPosScreen — interactions', () => {
       setDiscount,
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    const diskonBtn = await screen.findByRole('button', { name: /^diskon$/i });
+    const diskonBtn = await screen.findByRole('button', { name: /^discount$/i });
     await userEvent.click(diskonBtn);
     // Use getByRole to avoid ambiguity with the dialog's aria-label="Discount"
     const discountInput = screen.getByRole('spinbutton', { name: /discount/i });
@@ -657,7 +657,7 @@ describe('RetailPosScreen — interactions', () => {
       setDiscount,
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    const diskonBtn = await screen.findByRole('button', { name: /^diskon$/i });
+    const diskonBtn = await screen.findByRole('button', { name: /^discount$/i });
     await userEvent.click(diskonBtn);
     return screen.getByRole('spinbutton', { name: /discount/i });
   }
@@ -778,7 +778,7 @@ describe('RetailPosScreen — interactions', () => {
       setDiscount,
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    const diskonBtn = await screen.findByRole('button', { name: /^diskon$/i });
+    const diskonBtn = await screen.findByRole('button', { name: /^discount$/i });
     await userEvent.click(diskonBtn);
     await userEvent.click(screen.getByRole('button', { name: /^Rp$/i }));
     const rpInput = screen.getByRole('spinbutton', { name: /discount \(rp\)/i });
@@ -804,7 +804,7 @@ describe('RetailPosScreen — interactions', () => {
       setDiscount,
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    await userEvent.click(await screen.findByRole('button', { name: /^diskon$/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /^discount$/i }));
     await userEvent.click(screen.getByRole('button', { name: /^Rp$/i }));
     await userEvent.type(screen.getByRole('spinbutton', { name: /discount \(rp\)/i }), typed);
     await userEvent.click(screen.getByRole('button', { name: /apply/i }));

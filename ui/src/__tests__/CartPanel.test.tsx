@@ -448,7 +448,7 @@ describe('CartPanel (smoke)', () => {
     // workspace gains it, and the badge now carries the count.
     const retail = renderPanel({ lines: [makeLine('Espresso')], openBills: [{ id: 'b' } as never] });
     expect(retail.panel.querySelector('.pos-cart-course-bar')).toBeNull();
-    expect(within(retail.panel).getByRole('button', { name: 'Stok' })).toBeTruthy();
+    expect(within(retail.panel).getByRole('button', { name: 'Stock' })).toBeTruthy();
     expect(
       within(retail.panel).getByRole('button', { name: 'View open bills' }).querySelector('.pos-cart-held-count')?.textContent,
     ).toBe('1');

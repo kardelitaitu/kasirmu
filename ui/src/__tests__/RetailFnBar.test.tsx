@@ -105,12 +105,12 @@ describe('RetailFnBar', () => {
     
     expect(buttonTexts).toContain('Pay'); // F1 - sale-pay-button
     expect(buttonTexts).toContain('Void'); // F2 - retail-fn-void
-    expect(buttonTexts).toContain('Diskon'); // F3 - retail-fn-diskon (Indonesian term in EN locale)
+    expect(buttonTexts).toContain('Discount'); // F3 - retail-fn-diskon
     expect(buttonTexts).toContain('Resume'); // F4 - heldCartId present
-    expect(buttonTexts).toContain('Cari'); // F5 - retail-fn-cari
+    expect(buttonTexts).toContain('Search'); // F5 - retail-fn-cari
     expect(buttonTexts).toContain('History'); // F6 - retail-fn-history
-    expect(buttonTexts).toContain('Pelanggan'); // F7 - retail-fn-pelanggan
-    expect(buttonTexts).toContain('Stok'); // F8 - retail-fn-stok
+    expect(buttonTexts).toContain('Customer'); // F7 - retail-fn-pelanggan
+    expect(buttonTexts).toContain('Stock'); // F8 - retail-fn-stok
     expect(buttonTexts).toContain('Close Shift'); // F9 - activeShift=true
     expect(buttonTexts).toContain('Options'); // F10 - retail-fn-options
     expect(buttonTexts).toContain('Quick Return'); // F11 - retail-fn-quick-return
@@ -237,7 +237,7 @@ describe('RetailFnBar', () => {
     const mockInput = { current: { focus: vi.fn() } } as unknown as React.RefObject<HTMLInputElement>;
     await renderWithFluent(<RetailFnBar {...defaultProps} skuInputRef={mockInput} />);
 
-    await screen.getByText('Cari').click();
+    await screen.getByText('Search').click();
     expect(mockInput.current?.focus).toHaveBeenCalledTimes(1);
   });
 
