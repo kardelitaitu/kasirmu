@@ -241,6 +241,52 @@ pub fn get_updates_dir(cache_root: &Path) -> PathBuf {
     cache_root.join("updates")
 }
 
+/// Filename prefix the APK downloader gives every file it writes.
+const APK_FILE_PREFIX: &str = "kasirmu-";
+
+/// Whether `name` is an APK download this module wrote, finished or partial.
+fn is_downloaded_apk(name: &str) -> bool {
+    name.starts_with(APK_FILE_PREFIX) && (name.ends_with(".apk") || name.ends_with(".apk.part"))
+}
+
+/// Delete every downloaded APK except the one a download is about to use.
+///
+/// The renderer names each download after the version and ABI it carries
+/// (`kasirmu-<version>-<abi>.apk`), so every release lands in the cache under a
+/// NEW name and nothing ever removed the previous one: an arm64 APK is ~27 MB
+/// and a universal one is ~105 MB, left in app-private storage for the life of
+/// the install. Android reclaims app cache only under storage pressure, which
+/// on a till with a full local vault is exactly when it must not be disturbed.
+///
+/// Only names this module wrote are eligible — the prefix is checked, so an
+/// operator's own file in the cache directory is never taken. Deletion is best
+/// effort for the same reason the backup pruner's is: a stale APK that will not
+/// delete is not a reason to fail a download the operator asked for.
+async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(updates_dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path == keep || path == keep_part {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_downloaded_apk(name) {
+            continue;
+        }
+        if let Err(error) = tokio::fs::remove_file(&path).await {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "could not delete a superseded update download"
+            );
+        }
+    }
+}
+
 /// Turn a fetched manifest into the answer the renderer acts on.
 ///
 /// Pure, and separated from the command on purpose: the command's job is the
@@ -437,6 +483,9 @@ pub async fn start_apk_download(
             }
             let digest = hex::encode(hasher.finalize());
             if read_ok && digest.eq_ignore_ascii_case(&expected_sha256) {
+                // A verified copy is already here, so nothing below will run;
+                // this exit path still owns the cache-bound rule.
+                prune_other_apks(&updates_dir, &target_path, &part_path).await;
                 return Ok(target_path.to_string_lossy().to_string());
             }
         }
@@ -601,6 +650,15 @@ pub async fn start_apk_download(
     tokio::fs::rename(&part_path, &target_path)
         .await
         .map_err(|e| AppError::Internal(format!("Rename part to target: {e}")))?;
+
+    // ONLY on success, and only now. The renderer names each download after the
+    // version and ABI it carries (`kasirmu-<version>-<abi>.apk`), so every
+    // release lands in the cache under a new name and nothing removed the
+    // previous one: ~27 MB per arm64 APK, ~105 MB universal, kept for the life
+    // of the install. Pruning BEFORE the transfer is the tempting placement and
+    // it is wrong — a download that then fails on a flaky link would have taken
+    // the known-good APK with it, leaving the operator nothing to sideload.
+    prune_other_apks(&updates_dir, &target_path, &part_path).await;
 
     Ok(target_path.to_string_lossy().to_string())
 }

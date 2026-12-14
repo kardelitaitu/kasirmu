@@ -101,6 +101,20 @@ that operators must know how to rotate safely (audit finding **L-4**).
     fail later at the checksum, and keeps `404`/`5xx`/`403` as genuine failures
     rather than retrying them forever.
 
+    **A tablet keeps one downloaded APK, not one per release.** The renderer
+    names each download after the version and ABI it carries
+    (`kasirmu-<version>-<abi>.apk`), so every release landed in the app cache
+    under a new name and nothing removed the one before it — roughly 27 MB per
+    arm64 APK and 105 MB for a universal build, held for the life of the
+    install. Android reclaims app cache only under storage pressure, which on a
+    till with a full local database is exactly the moment it must not. The
+    download now deletes this module's superseded APKs once the new one is
+    renamed into place. Deliberately on success only: a download that then
+    fails has to leave the APK the operator already holds, because that file is
+    the only thing they could sideload by hand. Pruning only ever touches names
+    with this module's `kasirmu-` prefix, and never the `.part` file the current
+    attempt is resuming.
+
     The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate

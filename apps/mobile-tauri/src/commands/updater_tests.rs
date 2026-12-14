@@ -131,6 +131,96 @@ fn server_and_transport_errors_are_not_silently_restarted() {
     }
 }
 
+/// Removing the pruner's CALL left every test green — the recurring
+/// "enforced but never invoked" shape this crate has been caught by before
+/// (see `the_install_path_actually_prunes_the_backup_directory`). The body is
+/// pinned here: the call must exist, and it must sit on the SUCCESS paths only.
+#[test]
+fn the_download_path_actually_prunes_the_update_cache() {
+    let source = include_str!("updater.rs");
+    let code_lines: Vec<&str> = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+
+    let calls = code_lines
+        .iter()
+        .filter(|line| line.contains("prune_other_apks(&updates_dir"))
+        .count();
+    assert!(
+        calls >= 2,
+        "start_apk_download no longer prunes the update cache on both success paths (found {calls}), so the cache grows by one full APK per release"
+    );
+
+    // The failure paths return before the rename, so no call may precede the
+    // first `if target_path.exists()` branch — pruning there would delete the
+    // known-good APK before its replacement has even been downloaded.
+    let first_branch = code_lines
+        .iter()
+        .position(|line| line.contains("if target_path.exists()"))
+        .expect("the early-return branch disappeared");
+    let first_call = code_lines
+        .iter()
+        .position(|line| line.contains("prune_other_apks(&updates_dir"))
+        .expect("no pruner call");
+    assert!(
+        first_call > first_branch,
+        "the pruner runs before the cache is consulted, so a failed download would delete the APK the operator could still sideload"
+    );
+}
+#[tokio::test]
+async fn a_new_download_retires_the_previous_apks_and_nothing_else() {
+    // The renderer names each download after the version it carries, so every
+    // release arrives under a NEW name and the cache grew by one full APK per
+    // update, forever.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let current = dir.path().join("kasirmu-0.0.42-android-arm64-v8a.apk");
+    std::fs::write(&current, b"the download in flight").expect("seed the current apk");
+    std::fs::write(
+        dir.path().join("kasirmu-0.0.41-android-arm64-v8a.apk"),
+        b"an older release",
+    )
+    .expect("seed an old apk");
+    std::fs::write(
+        dir.path().join("kasirmu-0.0.40-android-universal.apk.part"),
+        b"an abandoned partial",
+    )
+    .expect("seed a partial");
+    // Not written by this module: an operator file and a foreign download.
+    std::fs::write(dir.path().join("notes.txt"), b"keep me").expect("seed a note");
+    std::fs::write(dir.path().join("other-app.apk"), b"keep me too").expect("seed a foreign apk");
+
+    prune_other_apks(dir.path(), &current, &dir.path().join("unused.part")).await;
+
+    let names = snapshot_names(dir.path());
+    assert_eq!(
+        names,
+        vec![
+            "kasirmu-0.0.42-android-arm64-v8a.apk".to_string(),
+            "notes.txt".to_string(),
+            "other-app.apk".to_string(),
+        ],
+        "only this module's superseded downloads may be deleted"
+    );
+}
+
+#[tokio::test]
+async fn the_download_in_flight_survives_its_own_prune() {
+    // The partial file of THIS attempt is the one path a keep-only-the-target
+    // pruner would delete, and it is the one thing a resume needs.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("kasirmu-0.0.42-android-arm64-v8a.apk");
+    let part = dir.path().join("kasirmu-0.0.42-android-arm64-v8a.apk.part");
+    std::fs::write(&part, b"half a download").expect("seed the partial");
+
+    prune_other_apks(dir.path(), &target, &part).await;
+
+    assert!(
+        part.exists(),
+        "a prune must not delete the download it is keeping for"
+    );
+}
+
 #[test]
 fn test_detect_device_abi_is_valid() {
     let abi = detect_device_abi();
