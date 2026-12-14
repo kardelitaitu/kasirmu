@@ -223,6 +223,33 @@ export default function RetailCartPanel({
                   <div className="retail-cart-line-info">
                     <div className="retail-cart-line-name">
                       {line.name ?? line.sku}
+                    </div>
+                    {/* ── Meta row: price, course chip, modifier badge ──
+                        The chip used to sit inside the name row and wrapped long
+                        product names onto a second line; it lives below the name
+                        now (the restaurant cart's row-2 arrangement). */}
+                    <div className="retail-cart-line-meta">
+                      <div className="retail-cart-line-price">
+                        <span className="retail-cart-line-unit">{formatMoney(line.unit_price)}</span>
+                        {line.qty > 1 && (
+                          <span className="retail-cart-line-subtotal">
+                            {formatMoney({ minor_units: line.unit_price.minor_units * line.qty, currency: line.unit_price.currency })}
+                          </span>
+                        )}
+                        {isManager && (
+                          <button
+                            type="button"
+                            className="retail-cart-line-override"
+                            onClick={() => {
+                              lineActions.onSetOverrideTarget({ id: line.id as LineId, name: line.name ?? line.sku, unit_price: line.unit_price });
+                              onEnsureCart(line.unit_price.currency);
+                            }}
+                            aria-label={requiredLocalized(l10n, 'retail-override-aria', { name: line.name ?? line.sku })}
+                          >
+                            <Localized id="retail-override-btn"><span>Override</span></Localized>
+                          </button>
+                        )}
+                      </div>
                       {/* ── Course chip ──────────── */}
                       {showCourseSelector && (
                         <span className="retail-cart-course-chip-group">
@@ -286,27 +313,6 @@ export default function RetailCartPanel({
                         aria-label={requiredLocalized(l10n, 'retail-serial-aria', { name: line.name ?? line.sku })}
                       />
                     )}
-                    <div className="retail-cart-line-price">
-                      <span className="retail-cart-line-unit">{formatMoney(line.unit_price)}</span>
-                      {line.qty > 1 && (
-                        <span className="retail-cart-line-subtotal">
-                          {formatMoney({ minor_units: line.unit_price.minor_units * line.qty, currency: line.unit_price.currency })}
-                        </span>
-                      )}
-                      {isManager && (
-                        <button
-                          type="button"
-                          className="retail-cart-line-override"
-                          onClick={() => {
-                            lineActions.onSetOverrideTarget({ id: line.id as LineId, name: line.name ?? line.sku, unit_price: line.unit_price });
-                            onEnsureCart(line.unit_price.currency);
-                          }}
-                          aria-label={requiredLocalized(l10n, 'retail-override-aria', { name: line.name ?? line.sku })}
-                        >
-                          <Localized id="retail-override-btn"><span>Override</span></Localized>
-                        </button>
-                      )}
-                    </div>
                   </div>
                   <div className="retail-cart-line-side">
                     <span className="retail-cart-line-qty">

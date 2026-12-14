@@ -1044,13 +1044,26 @@
 }
 
 .retail-cart-line-name {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
   color: var(--color-fg);
+  line-height: var(--leading-tight);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* Second row under the name: price + Override link, then the course chip and
+   the modifier count badge. Keeps the name row free of chips so long product
+   names wrap cleanly instead of pushing a chip onto its own line. */
+.retail-cart-line-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-1_5);
+  min-width: 0;
 }
 
 .retail-cart-line-price {
