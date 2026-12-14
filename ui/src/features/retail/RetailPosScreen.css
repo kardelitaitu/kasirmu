@@ -625,6 +625,15 @@
   transition: background-color var(--duration-150) var(--ease-out);
 }
 
+/* A sortable header's hit area is the whole cell, not just the text line.
+   Measured before: the button was 119x9px inside a 39px-tall <th> (its own
+   padding was 0), so a click on the header outside the label did nothing and
+   the row had no touch target on desktop. Move the cell padding into the
+   button and give it the 44px touch floor. */
+.retail-product-table th.retail-col-sortable {
+  padding: 0;
+}
+
 .retail-col-sortable:hover {
   background: var(--color-bg-hover);
   color: var(--color-fg);
@@ -636,17 +645,24 @@
   justify-content: flex-start;
   gap: var(--space-1);
   width: 100%;
+  min-height: var(--touch-target-min);
+  box-sizing: border-box;
   /* Sortable headers are now real <button>s — reset the UA button chrome.
      reset.css centres every button (justify-content: center), which put the
      "Product Name" label in the middle of a 600px lane while the values
      under it are left-aligned. Headers follow their column. */
-  padding: 0;
+  padding: var(--space-2) var(--space-3);
   border: none;
   background: none;
   font: inherit;
   color: inherit;
   text-align: inherit;
   cursor: pointer;
+}
+
+.retail-th-content:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
 }
 
 .retail-sort-icon {
