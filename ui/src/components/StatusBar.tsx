@@ -7,7 +7,7 @@ import { toneForBinaryHealth, toneForHealth, type ConnectionHealth, type StatusT
 import { useSyncConnection } from '@/hooks/useSyncConnection';
 import { usePaymentConnection } from '@/hooks/usePaymentConnection';
 import { useDevicesConnection } from '@/hooks/useDevicesConnection';
-import { useVersionStatus } from '@/hooks/useVersionStatus';
+import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
 import type { VersionStatusInfo } from '@/hooks/useVersionStatus';
 import './StatusBar.css';
 
@@ -226,7 +226,21 @@ export default function StatusBar({ bare = false }: { bare?: boolean }) {
         ? requiredLocalized(l10n, 'statusbar-version-update-msg')
         : requiredLocalized(l10n, 'statusbar-version-latest-msg');
 
-  const notify = (msg: string) => addToast({ type: 'info', message: msg });
+  /**
+   * Re-run the update check now.
+   *
+   * The pill used to repeat its own tooltip — an announcement that nothing was
+   * happening. Worse, the shared probe caches its settled answer for the whole
+   * session, so a failed check (offline, endpoint down) stuck permanently with no
+   * way for an operator to ask again short of restarting the app.
+   */
+  const recheckVersion = () => {
+    addToast({
+      type: 'info',
+      message: requiredLocalized(l10n, 'statusbar-version-checking-again'),
+    });
+    resetVersionStatus();
+  };
 
   return (
     <div className={`statusbar${bare ? ' statusbar--bare' : ''}`} role="group" aria-label={requiredLocalized(l10n, 'statusbar-group-aria')}>
@@ -258,7 +272,18 @@ export default function StatusBar({ bare = false }: { bare?: boolean }) {
         tooltip={devicesTooltip}
         onClick={() => handleRetry(devicesLabel, devices.state, devicesTooltip, devices.retryNow)}
       />
-      <StatusItem kind="download" tone={versionTone} label={versionLabel} tooltip={versionTooltip} onClick={() => notify(versionTooltip)} align="right" />
+      <StatusItem
+        kind="download"
+        tone={versionTone}
+        label={versionLabel}
+        tooltip={
+          version.state === 'checking'
+            ? versionTooltip
+            : `${versionTooltip} · ${requiredLocalized(l10n, 'statusbar-version-check-again-hint')}`
+        }
+        onClick={recheckVersion}
+        align="right"
+      />
     </div>
   );
 }

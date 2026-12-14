@@ -162,6 +162,48 @@ describe('useVersionStatus', () => {
     expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(2);
   });
 
+  it('re-probes a MOUNTED consumer when an explicit reset is requested', async () => {
+    // The bug this pins: resetVersionStatus only replaced module state. A mounted
+    // consumer watched a store that was never NOTIFIED, so it kept rendering the
+    // old answer; and no probe was restarted, because ensureProbe runs from
+    // subscribe(), which does not fire again. A "check again" control wired to
+    // this function was therefore a no-op that looked like it worked.
+    vi.mocked(getVersion).mockResolvedValue('0.0.39');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('latest'));
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+
+    // The endpoint comes back with an update: the second probe must see it
+    // WITHOUT the component remounting.
+    vi.mocked(updaterCheck).mockResolvedValue({
+      version: '0.0.40',
+    } as Awaited<ReturnType<typeof updaterCheck>>);
+
+    act(() => resetVersionStatus());
+
+    await waitFor(() => expect(result.current.state).toBe('update'));
+    expect(result.current.availableVersion).toBe('0.0.40');
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not probe when nothing is listening', async () => {
+    // resetVersionStatus is called by tests, and could be called by tooling with
+    // no UI mounted. Spending a request that no consumer can display is waste.
+    vi.mocked(getVersion).mockResolvedValue('0.0.39');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const first = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(first.result.current.state).toBe('latest'));
+    first.unmount();
+
+    act(() => resetVersionStatus());
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+  });
+
   it('exposes the update handle so a second consumer can install it', async () => {
     vi.mocked(getVersion).mockResolvedValue('0.0.36');
     const update = { version: '0.0.37' } as Awaited<ReturnType<typeof updaterCheck>>;

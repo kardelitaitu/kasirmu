@@ -137,17 +137,29 @@ function getSnapshot(): VersionStatusInfo {
 }
 
 /**
- * Drop the shared probe so the next consumer runs a fresh one.
+ * Drop the shared answer and probe again — the "check again" entry point.
  *
  * Test seam: a module is a singleton within a test file, so without this the
  * first case's probe would be shared by every later case (including a probe
- * that never settles). Also the entry point a deliberate "check again"
- * affordance would use.
+ * that never settles).
+ *
+ * It USED to only reset the module state, which made it useless as an
+ * affordance: `useSyncExternalStore` re-reads `getSnapshot` on notification,
+ * and nothing was notified, so a mounted consumer kept rendering the stale
+ * answer. Nor did it restart the probe — `ensureProbe` runs from `subscribe`,
+ * which does not fire again for an already-mounted consumer. Clicking "check
+ * again" therefore did nothing at all, silently. An update check that fails
+ * (offline, endpoint down) also sticks for the whole session for the same
+ * reason: the settled answer is cached and never revisited.
  */
 export function resetVersionStatus(): void {
   generation += 1;
   inFlight = null;
-  snapshot = INITIAL;
+  emit(INITIAL);
+  // Only start a probe when something is watching. With no listeners the next
+  // mount's subscribe() starts one anyway, so probing here would spend a
+  // request nobody can see.
+  if (listeners.size > 0) ensureProbe();
 }
 
 /**

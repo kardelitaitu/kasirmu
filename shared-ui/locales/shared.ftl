@@ -422,6 +422,11 @@ statusbar-latency-msg = { $name } · { $ms }ms
 statusbar-degraded-msg = { $name } · Degraded — { $cause }
 statusbar-version-latest-msg = Version up to date
 statusbar-version-update-msg = Update available
+# Clicking the version pill re-runs the update check; this is what it announces.
+statusbar-version-checking-again = Checking for updates…
+# Appended to the version tooltip so the click affordance is discoverable — an
+# icon that silently re-runs a network check is a secret.
+statusbar-version-check-again-hint = Click to check again
 # Service-health contracts (saas-3): payment + device-connectivity pills
 statusbar-payment-label = Payment
 statusbar-devices-label = Devices

@@ -76,6 +76,8 @@ statusbar-latency-msg = { $name } · { $ms }ms
 statusbar-degraded-msg = { $name } · Terganggu — { $cause }
 statusbar-version-latest-msg = Versi terbaru
 statusbar-version-update-msg = Pembaruan tersedia
+statusbar-version-checking-again = Memeriksa pembaruan…
+statusbar-version-check-again-hint = Klik untuk memeriksa lagi
 # Kontrak kesehatan layanan (saas-3): pill pembayaran + konektivitas perangkat
 statusbar-payment-label = Pembayaran
 statusbar-devices-label = Perangkat

@@ -103,7 +103,17 @@ describe('StatusBar (activation screen unified status area)', () => {
   it('shows up-to-date tooltip for version (green)', async () => {
     renderBar();
     await waitFor(() => {
-      expect(screen.getByText('Version up to date')).toBeInTheDocument();
+      // The tooltip ends with the click affordance, so the assertion is a prefix:
+      // clicking this pill re-runs the check, and a control whose effect is
+      // invisible needs to say so somewhere the operator will look.
+      expect(screen.getByText(/^Version up to date/)).toBeInTheDocument();
+    });
+  });
+
+  it('offers a check-again hint on the version tooltip', async () => {
+    renderBar();
+    await waitFor(() => {
+      expect(screen.getByText(/Click to check again/)).toBeInTheDocument();
     });
   });
 
@@ -112,7 +122,7 @@ describe('StatusBar (activation screen unified status area)', () => {
 
     renderBar();
     await waitFor(() => {
-      expect(screen.getByText('Update available')).toBeInTheDocument();
+      expect(screen.getByText(/^Update available/)).toBeInTheDocument();
     });
   });
 
@@ -121,7 +131,7 @@ describe('StatusBar (activation screen unified status area)', () => {
     // its tooltip must anchor to the icon's right edge (bubble extends left).
     renderBar();
     await waitFor(() => {
-      expect(screen.getByText('Version up to date')).toBeInTheDocument();
+      expect(screen.getByText(/^Version up to date/)).toBeInTheDocument();
     });
 
     const tooltip = document.querySelector<HTMLElement>('.tooltip-content--align-right');
