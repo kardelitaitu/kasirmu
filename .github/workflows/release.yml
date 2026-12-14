@@ -119,6 +119,7 @@ jobs:
               target/release/bundle/appimage/*.AppImage
               target/release/bundle/appimage/*.sig
               target/release/bundle/deb/*.deb
+              target/release/bundle/deb/*.deb.sig
           - target: desktop-windows
             os: windows-latest
             tauri: true
@@ -535,6 +536,20 @@ jobs:
           echo "Signatures found: linux=$LINUX_SIG windows=$WIN_SIG macos=$MAC_SIG"
 
           if [ -n "$LINUX_SIG" ]; then emit linux-x86_64 "$LINUX_SIG"; fi
+          # The .deb this matrix also builds is a self-contained payload, and
+          # `tauri-cli` signs it alongside the AppImage (`sign_updaters` covers
+          # PackageType::Deb), so it gets its own key. Not a convenience: the
+          # plugin selects its key from the bundle the RUNNING binary was built
+          # into (binary patching writes __TAURI_BUNDLE_TYPE_VAR_DEB into a .deb
+          # install), so a client that came from the .deb asks for
+          # `{os}-{arch}-deb` FIRST and only falls back to `{os}-{arch}`.
+          # Without this key that client lands on the AppImage entry and its
+          # install fails the format check (`install_deb` requires
+          # `infer::archive::is_deb`), which the operator sees as a generic
+          # install failure. Emitting the key is the difference between a .deb
+          # install updating and never updating again.
+          LINUX_DEB_SIG=$(find artifacts -type f -name '*.deb.sig' | head -1)
+          if [ -n "$LINUX_DEB_SIG" ]; then emit linux-x86_64-deb "$LINUX_DEB_SIG"; fi
           if [ -n "$WIN_SIG" ]; then emit windows-x86_64 "$WIN_SIG"; fi
           # ONE universal macOS payload answers BOTH architectures: the updater
           # plugin picks its key from the COMPILED slice (cfg!(target_arch)), and
@@ -558,10 +573,11 @@ jobs:
         run: |
           set -euo pipefail
           LINUX_PAYLOAD=$(find artifacts -type f -name '*.AppImage' | head -1)
+          LINUX_DEB_PAYLOAD=$(find artifacts -type f -name '*.deb' | head -1)
           WIN_PAYLOAD=$(find artifacts -type f -name '*.exe' | head -1)
           MAC_PAYLOAD=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)
           MAC_PAYLOAD="${MAC_PAYLOAD%.sig}"
-          for pair in "$LINUX_PAYLOAD|linux-x86_64" "$WIN_PAYLOAD|windows-x86_64" "$MAC_PAYLOAD|darwin-aarch64" "$MAC_PAYLOAD|darwin-x86_64"; do
+          for pair in "$LINUX_PAYLOAD|linux-x86_64" "$LINUX_DEB_PAYLOAD|linux-x86_64-deb" "$WIN_PAYLOAD|windows-x86_64" "$MAC_PAYLOAD|darwin-aarch64" "$MAC_PAYLOAD|darwin-x86_64"; do
             PAYLOAD="${pair%%|*}"; KEY="${pair##*|}"
             [ -n "$PAYLOAD" ] || continue
             node scripts/verify-updater-signature.mjs latest.json "$KEY" "$PAYLOAD"

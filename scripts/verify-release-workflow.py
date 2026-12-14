@@ -228,6 +228,40 @@ def validate(text: str, root=None) -> list[str]:
                 f"them (matrix produces {sorted(matrix_ext)}) -- every release "
                 f"would fail")
 
+    # ── Every bundle a client can be INSTALLED FROM needs its own key ──
+    #
+    # The updater picks its manifest key from the bundle the RUNNING binary was
+    # built into -- tauri-bundler patches __TAURI_BUNDLE_TYPE into the
+    # executable, and BundleType::Deb/Deb/Rpm map to Installer::Deb/Rpm whose
+    # `name()` is "deb"/"rpm". get_urls then tries `{os}-{arch}-{installer}`
+    # FIRST and only falls back to `{os}-{arch}`. So a matrix that builds a
+    # .deb produces clients that ask for `linux-x86_64-deb`, and a manifest that
+    # only carries the AppImage key hands them the AppImage payload, which
+    # install_deb rejects on its is_deb format check. That is a permanent
+    # no-self-update state for every .deb install, reported to the operator as a
+    # generic install failure -- so the key's presence is graded here rather
+    # than left to whoever next edits the emit block.
+    #
+    # Only the instalments that DIFFER from the default key are required: the
+    # plugin's second attempt is `{os}-{arch}`, which the base entries cover.
+    INSTALLER_SUFFIX_BUNDLES = {"deb": "deb", "rpm": "rpm"}
+    for entry in (jobs.get("release-build", {})
+                  .get("strategy", {}).get("matrix", {}).get("include", []) or []):
+        built = {b.strip().lower() for b in str(entry.get("bundles", "")).split(",")}
+        for bundle, installer in INSTALLER_SUFFIX_BUNDLES.items():
+            if bundle not in built:
+                continue
+            key_pat = re.compile(
+                r"\bemit\s+[\"']?linux-[a-z0-9_]+-" + installer + r"\b")
+            if not key_pat.search(text):
+                problems.append(
+                    f"the {entry.get('target', '?')} matrix target builds a "
+                    f".{bundle}, so its clients ask the updater for the "
+                    f"linux-<arch>-{installer} manifest key first -- but "
+                    f"release.yml never emits that key, so every .{bundle} "
+                    f"install falls back to the AppImage/other payload and can "
+                    f"never self-update")
+
     # ── Signing must stay fatal, and must happen where the build happens ──
     #
     # Two separate facts, graded separately, because they now live in two places:
@@ -355,6 +389,13 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("stop failing on an unattached manifest payload",
      '            grep -qx "$name" /tmp/attached.txt || { echo "::error::latest.json points at $name but no such asset is attached \u2014 every client on that platform would get a 404"; exit 1; }',
      '            grep -qx "$name" /tmp/attached.txt || echo "::warning::latest.json names $name which is not attached"'),
+    # The .deb/.rpm clients select their manifest key from the bundle they were
+    # installed from, so dropping this emit is invisible to every other gate --
+    # the release still succeeds, the AppImage still updates, and only .deb
+    # users are silently stranded.
+    ("strand the .deb clients",
+     '          if [ -n "$LINUX_DEB_SIG" ]; then emit linux-x86_64-deb "$LINUX_DEB_SIG"; fi',
+     '          # .deb clients fall back to the AppImage entry'),
     ("grant write token repo-wide",
      "permissions:\n  contents: read\n\ndefaults:",
      "permissions:\n  contents: write\n  id-token: write\n\ndefaults:"),
