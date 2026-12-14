@@ -2149,76 +2149,117 @@ body:has(.retail-fn-bar) {
   display: flex;
   flex-direction: column;
 }
-.retail-held-carts-modal h3 {
-  font-size: var(--text-base);
-  color: var(--color-pos-modal-heading);
-}
 .retail-held-carts-empty {
   text-align: center;
-  color: var(--color-fg-tertiary);
+  color: var(--color-pos-modal-label);
   font-size: var(--text-sm);
-  padding: var(--space-5) 0;
+  padding: var(--space-6) 0;
 }
 .retail-held-carts-list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-1_5);
 }
 .retail-held-cart-row {
   display: flex;
   align-items: center;
-  background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-hover);
+  background: var(--color-pos-modal-input-bg);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-lg);
+  transition:
+    border-color var(--duration-150) var(--ease-out),
+    background-color var(--duration-150) var(--ease-out);
+}
+.retail-held-cart-row:hover {
+  border-color: var(--color-border-hover);
 }
 .retail-held-cart-info {
   flex: 1;
-  padding: var(--space-2) var(--space-2_5);
+  min-width: 0;
+  padding: var(--space-2_5) var(--space-3);
   cursor: pointer;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: var(--space-0_5);
+  text-align: left;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
 }
 .retail-held-cart-info:hover {
-  background: var(--color-primary-pos-light);
+  background: var(--color-pos-modal-btn-hover-bg);
+}
+.retail-held-cart-info:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
 }
 .retail-held-cart-label {
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
-  color: var(--color-fg);
+  color: var(--color-pos-modal-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .retail-held-cart-meta {
   font-size: var(--text-xs);
-  color: var(--color-fg-secondary);
+  color: var(--color-pos-modal-label);
 }
 .retail-held-cart-delete {
-  padding: var(--space-2) var(--space-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  min-width: var(--space-10);
+  padding: 0 var(--space-3);
   font-size: var(--text-md);
   font-weight: var(--font-weight-bold);
   border: none;
+  border-left: 1px solid var(--color-pos-modal-input-border);
   background: transparent;
   color: var(--color-danger);
   cursor: pointer;
   line-height: 1;
+  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+  transition: background-color var(--duration-150) var(--ease-out);
 }
 .retail-held-cart-delete:hover {
   background: var(--color-danger-bg);
 }
+.retail-held-cart-delete:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
 .retail-held-carts-actions {
   display: flex;
   justify-content: flex-end;
-  margin-top: var(--space-3);
+  margin-top: var(--space-4);
 }
 .retail-held-carts-actions button {
-  padding: var(--space-2) var(--space-6);
+  min-height: var(--space-10);
+  padding: var(--space-2) var(--space-5);
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
+  border: 1px solid var(--color-pos-modal-btn-border);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  text-transform: uppercase;
-  background: var(--color-border-hover);
-  color: var(--color-fg-primary);
+  background: var(--color-pos-modal-btn-bg);
+  color: var(--color-pos-modal-btn-fg);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
+}
+.retail-held-carts-actions button:hover {
+  background: var(--color-pos-modal-btn-hover-bg);
+  color: var(--color-pos-modal-btn-hover-fg);
+}
+.retail-held-carts-actions button:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* ── Discount modal ────────────────────────────────────────── */
@@ -3665,23 +3706,37 @@ body:has(.retail-fn-bar) {
  * and nothing here changes font-size or alignment on any total. */
 .retail-customer-search-input {
   width: 100%;
-  padding: var(--space-2);
-  border: 1px solid var(--color-pos-modal-border);
+  padding: var(--space-2_5) var(--space-3);
+  border: 1px solid var(--color-pos-modal-input-border);
   border-radius: var(--radius-md);
-  background: var(--color-pos-modal-bg);
-  color: var(--color-pos-modal-fg);
+  background: var(--color-pos-modal-input-bg);
+  color: var(--color-pos-modal-input-fg);
   font-family: inherit;
   font-size: var(--text-sm);
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-3);
+  transition:
+    border-color var(--duration-150) var(--ease-out),
+    box-shadow var(--duration-150) var(--ease-out);
+}
+
+.retail-customer-search-input:focus-visible {
+  outline: none;
+  border-color: var(--color-border-focus);
+  box-shadow: inset 0 0 0 1px var(--color-accent-subtle);
 }
 
 .retail-customer-search-input::placeholder {
-  color: var(--color-fg-secondary);
+  color: var(--color-pos-modal-label);
 }
 
 .retail-customer-search-list {
   max-height: 18rem;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 calc(var(--space-1) * -1);
+  padding: 0 var(--space-1);
 }
 
 .retail-customer-search-loading,
@@ -3696,19 +3751,32 @@ body:has(.retail-fn-bar) {
   display: block;
   width: 100%;
   text-align: left;
-  padding: var(--space-2);
-  border: none;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-pos-modal-fg);
   font-family: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
+  transition:
+    background-color var(--duration-100) var(--ease-out),
+    border-color var(--duration-100) var(--ease-out);
+}
+
+.retail-customer-search-item:hover {
+  background: var(--color-pos-modal-btn-hover-bg);
+}
+
+.retail-customer-search-item:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* Written after its base so the modifier wins on equal specificity. */
 .retail-customer-search-item--selected {
-  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-pos-modal-bg));
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent);
 }
 
 .retail-customer-search-item-name {
@@ -3720,33 +3788,43 @@ body:has(.retail-fn-bar) {
 
 .retail-customer-search-item-detail {
   display: block;
+  margin-top: var(--space-0_5);
   font-size: var(--text-xs);
-  color: var(--color-fg-secondary);
+  color: var(--color-pos-modal-label);
 }
 
 .retail-customer-modal-actions {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
-  margin-top: var(--space-3);
+  margin-top: var(--space-4);
 }
 
 .retail-customer-clear-btn,
 .retail-customer-close-btn {
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--color-pos-modal-border);
+  min-height: var(--space-9);
+  padding: var(--space-1_5) var(--space-4);
+  border: 1px solid var(--color-pos-modal-btn-border);
   border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-pos-modal-fg);
+  background: var(--color-pos-modal-btn-bg);
+  color: var(--color-pos-modal-btn-fg);
   font-family: inherit;
   font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
+  transition: background-color var(--duration-150) var(--ease-out);
+}
+
+.retail-customer-clear-btn:hover,
+.retail-customer-close-btn:hover {
+  background: var(--color-pos-modal-btn-hover-bg);
+  color: var(--color-pos-modal-btn-hover-fg);
 }
 
 /* Focus ring copied from .retail-tile:focus-visible (:3271-3274). */
 .retail-customer-clear-btn:focus-visible,
 .retail-customer-close-btn:focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
 }
 
