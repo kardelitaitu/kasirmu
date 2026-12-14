@@ -244,17 +244,6 @@
   background: var(--color-success);
 }
 
-/* Collapse the workspace button to icon-only when the container narrows. */
-@container (max-width: 880px) {
-  .retail-header-nav-label {
-    display: none;
-  }
-  .retail-header-nav-btn {
-    padding: 0;
-    width: var(--space-11);
-  }
-}
-
 /* ── Resize handle (drags the cart width) ──────────────────── */
 
 .retail-resize-handle {
@@ -599,6 +588,18 @@
 .retail-product-table {
   width: 100%;
   border-collapse: collapse;
+  /* Fixed lanes at EVERY width, not only inside the 880px tier. With auto
+     layout the name lane's nowrap content sets the table's min-content width,
+     so a long product name pushed the table past the pane and the trailing
+     action buttons were clipped: measured at 960x800 (pane 605px because the
+     cart takes 340) the table was 624px wide and the edit button sat at
+     x585-613, 8px under the cart edge; at 1024 the pane is 669px and the
+     table already fits, so only that narrow band broke. The declared lanes
+     (sku 140, stock 100, price 140, action 90) keep their widths and the name
+     lane takes the remainder -- measured at 1440 it is 615px either way, so
+     wide layouts are unchanged. The name lane then clips with the ellipsis on
+     .retail-product-btn > span instead of stretching the table. */
+  table-layout: fixed;
   font-size: var(--text-sm);
   line-height: 1;
 }
@@ -726,6 +727,10 @@
   color: var(--color-fg-primary);
   line-height: var(--leading-tight);
   text-align: left !important;
+  /* Required by the table's fixed layout: a fixed-layout cell does not clip
+     its content by default, so without this the nowrap name would paint over
+     the stock lane instead of ellipsizing at its own edge. */
+  overflow: hidden;
 }
 
 .retail-col-name .retail-product-btn {
@@ -1498,6 +1503,32 @@
 
   .retail-fn-sep {
     margin: 0 var(--space-0_5);
+  }
+}
+
+/* The SKU lane folds above the 880px tier as well: the container is the page,
+   but the cart takes 340px of it, so the table pane is page - 355px. Measured
+   at 960x800 the pane is 605px; with the SKU lane kept the name lane is only
+   135px (the longest product name truncates at "AMD Ryzen 7 7…"), while the
+   narrower 880px page already gets 195px after SKU folds -- widening the window
+   from 880 to 960 SHRANK the name lane. Hiding SKU up to the page width where
+   the name lane would match 880's 195px (page - 825 >= 195 -> 1020px) keeps the
+   name lane monotonic across the ladder. 1024px, the next common width, keeps
+   the SKU lane and gets a 199px name lane. */
+@container (max-width: 1020px) {
+  .retail-col-sku {
+    display: none;
+  }
+}
+
+/* Collapse the workspace button to icon-only when the container narrows. */
+@container (max-width: 880px) {
+  .retail-header-nav-label {
+    display: none;
+  }
+  .retail-header-nav-btn {
+    padding: 0;
+    width: var(--space-11);
   }
 }
 
@@ -3336,24 +3367,11 @@ body:has(.memo-stack) #retail-subview-main {
    is the same measurement inside the shell and stays correct outside it.
    Desktop landscape (a content slot >= 880px) renders exactly as before. */
 @container (max-width: 880px) {
-  .retail-col-sku {
-    display: none;
-  }
-
-  /* A fixed layout makes the table divide the pane's width across the
-     declared lanes instead of letting the name lane's min-content push the
-     action buttons out of the row (measured at 768px: price clipped, add/edit
-     buttons past the pane edge). The name lane is the one with no declared
-     width, so it gets clipped to what is left rather than painting over the
-     price beside it. */
-  .retail-product-table {
-    table-layout: fixed;
-  }
-
-  .retail-col-name {
-    overflow: hidden;
-  }
-
+  /* The fixed table layout and the name-lane clip now live on the base rules
+     (the 960px window needed the same treatment: its pane is 605px while the
+     page container is 960px, above this tier). This tier keeps only what is
+     NEW at 880px: the grid becomes a horizontal scroller for column sets the
+     lane widths cannot fit. */
   .retail-grid {
     overflow-x: auto;
   }
