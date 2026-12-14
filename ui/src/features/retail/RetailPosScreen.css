@@ -96,31 +96,36 @@
    same flat toolbar, a real page-sized title and a neutral back chip. */
 .retail-header--minimal {
   padding: var(--space-2) var(--space-4);
+  background: var(--color-bg-surface);
 }
 
 .retail-header--minimal .retail-header-name {
   font-size: var(--text-lg);
 }
 
+/* Leading icon-only back control — the Restaurant POS sub-view header pattern
+   (RestaurantSettingsScreens.css .restaurant-settings-back-btn). */
 .retail-header .retail-header-back {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1_5);
-  height: var(--space-10);
-  padding: 0 var(--space-3);
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-medium);
-  font-family: var(--font-sans);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-surface);
-  color: var(--color-fg-secondary);
+  justify-content: center;
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
+  padding: 0;
+  border: none;
   border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-fg-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
 }
 
 .retail-header .retail-header-back:hover {
   background: var(--color-bg-hover);
   color: var(--color-fg);
-  border-color: var(--color-border-hover);
 }
 
 .retail-header .retail-header-back:focus-visible {
@@ -1859,41 +1864,6 @@ body:has(.retail-fn-bar) {
   border: 1px solid var(--color-danger);
   border-radius: var(--radius-md);
   color: var(--color-danger);
-}
-
-/* ── Sub-view back button ────────────────────────────────── */
-
-.retail-options-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: var(--touch-target-min);
-  padding: var(--space-1) var(--space-3);
-  font-size: var(--text-xs);
-  font-weight: var(--font-weight-semibold);
-  font-family: inherit;
-  border: 1px solid var(--color-pos-modal-btn-border);
-  background: var(--color-pos-modal-btn-bg);
-  color: var(--color-pos-modal-btn-fg);
-  cursor: pointer;
-  border-radius: var(--radius-md);
-  transition: background-color var(--duration-150) var(--ease-out);
-}
-
-.retail-options-tab:hover {
-  background: var(--color-pos-modal-btn-hover-bg);
-  color: var(--color-pos-modal-btn-hover-fg);
-}
-
-.retail-options-tab--danger {
-  border-color: var(--color-danger);
-  color: var(--color-danger);
-  background: var(--color-danger-bg);
-}
-
-.retail-options-tab--danger:hover {
-  background: var(--color-danger);
-  color: var(--color-danger-fg);
 }
 
 /* ── Page navigation ──────────────────────────────────────── */

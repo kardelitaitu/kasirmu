@@ -208,7 +208,11 @@ describe('RetailHeader', () => {
 
       const backBtn = screen.getByLabelText('Back');
       expect(backBtn).toBeInTheDocument();
-      expect(backBtn).toHaveTextContent('← Back');
+      // Icon-only control (matches the Restaurant POS sub-view back button): the
+      // accessible name comes from aria-label, the arrow is a decorative SVG.
+      expect(backBtn).toHaveAccessibleName('Back');
+      expect(backBtn.querySelector('svg')).not.toBeNull();
+      expect(backBtn).toHaveTextContent('');
     });
 
     it('calls onBack when back button clicked', async () => {
@@ -260,12 +264,13 @@ describe('RetailHeader', () => {
       expect(skipLink).toHaveAttribute('href', '#main-content');
     });
 
-    it('shows back button text in Indonesian', async () => {
+    it('names the back button in Indonesian', async () => {
       const onBack = vi.fn();
       await renderWithFluentId(<RetailHeader variant="minimal" title="View" onBack={onBack} />);
 
       const backBtn = screen.getByLabelText('Kembali');
-      expect(backBtn).toHaveTextContent('← Kembali');
+      expect(backBtn).toHaveAccessibleName('Kembali');
+      expect(backBtn.querySelector('svg')).not.toBeNull();
     });
   });
 });

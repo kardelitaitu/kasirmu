@@ -65,23 +65,37 @@ export default function RetailHeader({
           </a>
         )}
         <header className="retail-header retail-header--minimal">
-          <div className="retail-header-store">
-            {/* The page title. This sub-view IS the whole screen, and the title was
-                a <span> -- so a screen reader arriving here had no heading root at
-                all. Same element and class, now a heading. */}
-            <h1 className="retail-header-name">{title}</h1>
+          <div className="retail-header-left">
+            {onBack && (
+              <button
+                type="button"
+                className="retail-header-back"
+                onClick={onBack}
+                aria-label={requiredLocalized(l10n, 'back')}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  width="18"
+                  height="18"
+                  aria-hidden="true"
+                >
+                  <path d="m12 19-7-7 7-7" />
+                  <path d="M19 12H5" />
+                </svg>
+              </button>
+            )}
+            <div className="retail-header-store">
+              {/* The page title. This sub-view IS the whole screen, and the title was
+                  a <span> -- so a screen reader arriving here had no heading root at
+                  all. Same element and class, now a heading. */}
+              <h1 className="retail-header-name">{title}</h1>
+            </div>
           </div>
-          {onBack && (
-            <button
-              type="button"
-              className="retail-options-tab retail-options-tab--danger retail-header-back"
-              onClick={onBack}
-              aria-label={requiredLocalized(l10n, 'back')}
-            >
-              <span aria-hidden="true">&larr; </span>
-              {l10n.getString('back')}
-            </button>
-          )}
         </header>
       </>
     );
