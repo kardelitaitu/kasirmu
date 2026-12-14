@@ -1053,6 +1053,58 @@ async fn settings_editor() -> (crate::testing::TestBridge, String) {
     (bridge, token)
 }
 
+/// The desktop pre-update backup IS the restore surface's generation 0.
+///
+/// UPDR-01's draft, and the module doc above `queue_pre_update_restore_candidate`,
+/// both describe the updater's safety net as decorative: it backs up, records the
+/// path in `updater.last_backup_path`, and "nothing reads that setting". The
+/// SETTING is genuinely unread, but the BACKUP is not unreachable — `create_backup`
+/// writes `default_backup_path` (`<db>.backup.db`), which is exactly
+/// `backup_generation_path(db, 0)`, and `list_restore_candidates` enumerates
+/// generation 0 alongside the rotated ones. So after a desktop update the operator
+/// CAN reach the pre-update snapshot through Data Management -> Restore -> the
+/// current generation.
+///
+/// What the draft got right is narrower than "decorative": the SETTING is dead
+/// (nothing reads `updater.last_backup_path`) and the RECOVERY IS NOT AUTOMATIC
+/// (no boot request is queued, so nothing is restored unless an operator asks).
+/// Those are the two real gaps, and this case must not be read as clearing them.
+///
+/// This case exists to keep that true. Two independent derivations of the same
+/// path could drift apart (`set_extension("backup.db")` here, the generation
+/// builder there), and the drift would be invisible: the list would simply stop
+/// containing the newest backup, which reads as "the update did not back up".
+#[tokio::test]
+async fn the_pre_update_backup_is_reachable_as_restore_generation_zero() {
+    use crate::testing::TestBridge;
+    let scratch = RestoreScratch::new("pre-update-reachable");
+    let live = scratch.live();
+    scratch.write_db(&live, "Kopi Senja");
+
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    let backup = create_backup(&ctx, &live)
+        .await
+        .expect("the takeover backup must succeed");
+    assert_eq!(
+        std::path::Path::new(&backup.path),
+        scratch.generation0(),
+        "create_backup must write the same path list_restore_candidates calls generation 0"
+    );
+
+    let listed = list_restore_candidates(&live).await.unwrap();
+    let newest = listed
+        .candidates
+        .iter()
+        .find(|c| c.generation == 0)
+        .expect("the pre-update backup must appear in the restore list");
+    assert!(
+        newest.restorable,
+        "the pre-update backup must be restorable, not merely listed: {}",
+        newest.reason
+    );
+}
+
 /// C8 / S6: the pre-update backup becomes a restore the boot path can consume.
 ///
 /// Review 14.1 called the updater's safety net decorative: it takes a backup and
