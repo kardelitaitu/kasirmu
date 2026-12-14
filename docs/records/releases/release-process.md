@@ -85,18 +85,23 @@ that operators must know how to rotate safely (audit finding **L-4**).
    appears on launch or install. (The `license-server.exe` artifact itself is
    gitignored; the committed `.syso` guarantees any Windows `go build`
    carries the manifest.)
-4. **Signed updater manifest** — the workflow generates `latest.json` and
-   `beta.json` (Ed25519 signatures over the raw installer bytes, using the
-   `UPDATER_PRIVATE_KEY` secret) and verifies them against the pubkey in
-   `tauri.conf.json::plugins.updater.pubkey` **before** publishing. The
-   release workflow also runs `scripts/check-updater-compat.mjs`, an
-   end-to-end compatibility check that signs a dummy installer with
-   `generate-latest-json.mjs` and feeds the result through a Rust harness
-   pinned to the exact `minisign-verify` version the real Tauri client
-   resolves (`tauri-plugin-updater` 2.10.1 → `minisign-verify 0.2.5`),
-   proving the emitted signatures are accepted by the real client
-   verifier. The release is created as a draft and only published after
-   the asset inventory check passes.
+4. **Signed updater artifacts + manifest** — `bundle.createUpdaterArtifacts`
+   is enabled, so the BUILD produces the updater payload for each platform and
+   signs it with the key wrapped from the `UPDATER_PRIVATE_KEY` seed. The
+   payload is what the client installs, not the installer: `kasir.mu.app.tar.gz`
+   on macOS (one universal archive answering both `darwin-aarch64` and
+   `darwin-x86_64`) and the `.AppImage` on Linux. `release-publish` then
+   assembles `latest.json` and `beta.json` from those `.sig` files, refusing
+   any signature whose trusted comment names a different file or version, and
+   verifies each against `tauri.conf.json::plugins.updater.pubkey` **before**
+   publishing. The release workflow also runs
+   `scripts/check-updater-compat.mjs`, an end-to-end compatibility check that
+   feeds signatures through a Rust harness pinned to the exact
+   `minisign-verify` version the real Tauri client resolves
+   (`tauri-plugin-updater` 2.10.1 → `minisign-verify 0.2.5`), proving the
+   emitted signatures are accepted by the real client verifier. The release is
+   created as a draft and only published after the asset inventory check
+   passes.
 5. **Mobile** — the Android/iOS workflows (tag-triggered) upload their
    APK/AAB/IPA directly into the same GitHub Release via `gh release upload`.
 6. **Announce** — publish the release notes (mirroring the new

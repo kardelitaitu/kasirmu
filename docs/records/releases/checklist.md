@@ -127,8 +127,9 @@
 
 - [ ] Release contains `latest.json` + `beta.json` (matching `tauri.conf.json` updater endpoints)
 - [ ] `node scripts/generate-latest-json.mjs --self-test` and `node scripts/verify-updater-signature.mjs --self-test` pass
-- [ ] `node scripts/verify-updater-signature.mjs latest.json <platform> <installer>` verifies for every shipped platform
-- [ ] `UPDATER_PRIVATE_KEY` secret derives to the pubkey embedded in `tauri.conf.json` (the workflow fails otherwise)
+- [ ] `node scripts/verify-updater-signature.mjs latest.json <platform> <payload>` verifies for every shipped platform — the **payload**, i.e. `kasir.mu.app.tar.gz` on macOS (not the `.dmg`) and the `.AppImage` on Linux
+- [ ] The macOS updater payload `kasir.mu.app.tar.gz` is attached to the release (both `darwin-*` keys point at it; without the file every Mac's update URL 404s)
+- [ ] `UPDATER_PRIVATE_KEY` secret derives to the pubkey embedded in `tauri.conf.json` — the build signs with it and fails when it is missing (the workflow fails otherwise)
 - [ ] Release contains `SHA256SUMS.txt` and provenance attestations for the exact installers
 
 ## Smoke Test

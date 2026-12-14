@@ -77,7 +77,7 @@ required secret is missing.
 
 | Secret | Required | Format | Used by |
 |---|---|---|---|
-| `UPDATER_PRIVATE_KEY` | ✅ | Ed25519 **seed** — 64 hex chars, or base64 of the 32-byte seed | `release-publish` manifest signing (`generate-latest-json.mjs`) |
+| `UPDATER_PRIVATE_KEY` | ✅ | Ed25519 **seed** — 64 hex chars, or base64 of the 32-byte seed | `release-build`: wrapped into the Tauri signing key (`updater-key-from-seed.py`) so `cargo tauri build` signs the updater payload |
 | `UPDATER_CERT` | optional | base64-encoded PFX (Authenticode) | Windows `signtool.exe` installer signing |
 | `UPDATER_CERT_PASSWORD` | optional | PFX password | documented in the workflow header; **not currently consumed** by the import step |
 | `SIGNPATH_API_TOKEN` | optional* | SignPath API token (submitter) | Windows installer code-signing via **SignPath** (free public trust for OSS) |
@@ -91,21 +91,47 @@ When neither is set, Windows installers ship **unsigned** (SmartScreen
 **`UPDATER_PRIVATE_KEY` is the one secret a release cannot go without.**
 It must be the raw Ed25519 **seed** whose public half equals the pubkey
 embedded in `apps/desktop-tauri/tauri.conf.json::plugins.updater.pubkey`.
-The workflow runs `--verify-pubkey` and aborts with `PUBKEY MISMATCH` if they
-disagree. Before the first release, confirm you hold the seed for the
-**current committed pubkey**; if you don't, follow the rotation procedure in
-`release-process.md` (§ Updater pubkey rotation) to install a keypair you
-control and commit the new pubkey **first**.
+Before the first release, confirm you hold the seed for the **current committed
+pubkey**; if you don't, follow the rotation procedure in `release-process.md`
+(§ Updater pubkey rotation) to install a keypair you control and commit the new
+pubkey **first**.
 
-Local preflight of the key before tagging (fails fast on mismatch):
+**Which job holds it, and why it changed.** The key is consumed by
+`release-build`, not `release-publish`. `bundle.createUpdaterArtifacts` is on,
+so `cargo tauri build` produces the updater payload AND signs it during the
+build; without the key the bundler hard-fails rather than shipping an unsigned
+payload. The build step wraps the seed into the rsign secret-key box Tauri
+expects (`scripts/updater-key-from-seed.py`) and exports it as
+`TAURI_SIGNING_PRIVATE_KEY` for that job only. `release-publish` then consumes
+the resulting `.sig` files and never sees the key.
+
+The signature that matters is the one over the file the CLIENT installs — the
+`.app.tar.gz` on macOS and the `.AppImage` on Linux, never the `.dmg`/`.deb`.
+That is why the manifest's macOS entry points at the packaged app rather than
+the disk image.
+
+Local preflight of the key before tagging (fails fast on mismatch — this is the
+same wrap-then-sign-then-verify chain the workflow runs):
 
 ```bash
 SEED="<64-hex or base64 seed>"
 PUBKEY=$(node -e "const c=require('./apps/desktop-tauri/tauri.conf.json');process.stdout.write(c.plugins.updater.pubkey)")
-echo "dummy" > /tmp/dummy-installer.bin
-# The version argument is arbitrary here — this step only exercises the keypair.
-UPDATER_PRIVATE_KEY="$SEED" node scripts/generate-latest-json.mjs 0.0.0-preflight preflight linux-x86_64 /tmp/dummy-installer.bin --verify-pubkey "$PUBKEY"
+UPDATER_PRIVATE_KEY="$SEED" python3 scripts/updater-key-from-seed.py \
+  --pubkey-file kasirmu-updater.key.pub --out /tmp/tauri-updater.key
+echo "dummy" > /tmp/payload.bin
+TAURI_SIGNING_PRIVATE_KEY="$(cat /tmp/tauri-updater.key)" \
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
+  cargo tauri signer sign --app-version 0.0.42 /tmp/payload.bin
+# A signature for a DIFFERENT key would still be well-formed; --verify-pubkey is
+# what proves the seed matches the committed pubkey.
+node -e '
+const c=require("./apps/desktop-tauri/tauri.conf.json");
+require("fs").writeFileSync("/tmp/pub.b64", c.plugins.updater.pubkey);'
 ```
+
+Then check the printed keyid against the committed pubkey's
+`untrusted comment` line — they must match, and so must `version:0.0.42` in the
+signature's trusted comment.
 
 **`UPDATER_CERT` (optional):** base64-encoded Windows code-signing PFX.
 Without it the workflow logs `::warning:: … installers will be UNSIGNED` and
@@ -287,16 +313,21 @@ between draft creation and publish. For the first release, use one of these:
    gh release download v"$V" -D /tmp/relcheck
    cd /tmp/relcheck
    sha256sum -c SHA256SUMS.txt
-   # verify every platform's installer against the signed manifest
+   # verify every platform's payload against the signed manifest
    # (run from the repo root so the scripts/ helper paths resolve):
    VERIFY="$PWD/scripts/verify-updater-signature.mjs"  # run from repo root
    cd /tmp/relcheck
    node "$VERIFY" latest.json linux-x86_64   kasir.mu_*.AppImage
    node "$VERIFY" latest.json windows-x86_64 kasir.mu_*.exe
-   node "$VERIFY" latest.json darwin-aarch64 kasir.mu_*.dmg
+   # macOS: the UPDATE payload is the packaged app, NOT the .dmg. Verify both
+   # architecture keys against it — one universal archive serves both.
+   node "$VERIFY" latest.json darwin-aarch64 kasir.mu.app.tar.gz
+   node "$VERIFY" latest.json darwin-x86_64  kasir.mu.app.tar.gz
    ```
    Confirm the full asset set: `latest.json`, `beta.json`, `SHA256SUMS.txt`,
-   AppImage/deb, exe/msi, dmg. **`android.yml` does run on a `v*` tag** and uploads its APK
+   AppImage/deb, exe/msi, dmg, **and the macOS updater payload
+   (`kasir.mu.app.tar.gz`)** — without that last file every Mac's update URL
+   404s, so it is a required asset, not a by-product. **`android.yml` does run on a `v*` tag** and uploads its APK
    as a WORKFLOW ARTIFACT (not to the GitHub Release); `ios.yml` is retired, so an
    IPA appears here only if you build it by hand and
    attach them with `gh release upload --clobber`.
