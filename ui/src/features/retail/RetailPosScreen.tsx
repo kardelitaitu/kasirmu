@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties } from 'react';
 import { usePosState } from '@/features/sales/usePosState';
 import { useBarcodeScanner } from '@/features/sales/useBarcodeScanner';
 import { useAuth } from '@/contexts/AuthContext';
@@ -2041,7 +2041,11 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         </button>
       </div>
     )}
-    <div className="retail-pos" data-theme={theme}>
+    <div
+      className="retail-pos"
+      data-theme={theme}
+      style={{ '--retail-cart-width': `${retailCartWidth}px` } as CSSProperties}
+    >
       {/* ── F2-3: cart-tax watcher — the key-bump remount below is the
            banner retry; the banner itself renders in RetailCartPanel ── */}
       <CartTaxWatcher

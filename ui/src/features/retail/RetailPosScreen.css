@@ -2034,17 +2034,21 @@ body:has(.retail-fn-bar) {
 
 .retail-reminder-popup {
   position: fixed;
-  bottom: var(--space-6);
-  right: var(--space-6);
+  /* Sits above the SKU bar and function bar, and to the left of the cart:
+     anchored to the viewport corner it covered the cart's Pay button and the
+     F-key strip, which is where the cashier needs to tap. The cart width is
+     published by RetailPosScreen as --retail-cart-width (340px fallback). */
+  bottom: calc(var(--space-11) + var(--space-10) + var(--space-6));
+  right: calc(var(--retail-cart-width, 340px) + var(--space-5));
   z-index: 900;
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  min-width: 16rem;
+  min-width: 15rem;
   max-width: 20rem;
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  padding: var(--space-2);
   background: var(--color-bg-popover);
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   animation: retail-reminder-slide-in var(--duration-300) var(--ease-out);
@@ -2056,7 +2060,7 @@ body:has(.retail-fn-bar) {
   gap: var(--space-2);
   font-size: var(--text-sm);
   color: var(--color-fg);
-  line-height: 1.4;
+  line-height: var(--leading-tight);
 }
 
 .retail-reminder-row svg {
@@ -2084,9 +2088,16 @@ body:has(.retail-fn-bar) {
   font-family: inherit;
   text-align: left;
   width: 100%;
-  border-radius: var(--radius-sm);
-  padding: var(--space-1) var(--space-2);
+  min-height: var(--space-8);
+  border-radius: var(--radius-md);
+  padding: var(--space-1_5) var(--space-2);
   transition: background var(--duration-150) var(--ease-out);
+}
+
+/* The dismiss control floats in the top-right corner; reserve its column on
+   the first row only so the other rows keep the full width. */
+.retail-reminder-popup > .retail-reminder-row:first-of-type {
+  padding-right: var(--space-8);
 }
 
 .retail-reminder-row:hover {
@@ -2109,24 +2120,24 @@ body:has(.retail-fn-bar) {
 
 .retail-reminder-dismiss {
   position: absolute;
-  top: var(--space-1);
-  right: var(--space-1);
+  top: var(--space-1_5);
+  right: var(--space-1_5);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: var(--space-11);
-  min-height: var(--space-11);
+  width: var(--space-8);
+  height: var(--space-8);
   padding: 0;
   background: none;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   color: var(--color-fg-tertiary);
   cursor: pointer;
   transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out);
 }
 
 .retail-reminder-dismiss:hover {
-  background: var(--color-bg-surface);
+  background: var(--color-bg-hover);
   color: var(--color-fg);
 }
 
