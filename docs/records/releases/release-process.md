@@ -89,6 +89,18 @@ that operators must know how to rotate safely (audit finding **L-4**).
     `backupPath` when `VACUUM INTO` refused because the destination already
     existed, instead of reporting no recovery point about a file on disk.
 
+    **A refused range no longer wedges the tablet's download.** The APK download
+    resumes from a `.part` file, and it used to treat everything but `200`/`206`
+    as a hard failure while keeping that partial file. A `416 Range Not
+    Satisfiable` — the partial is already at least as long as the server's copy,
+    because an earlier attempt overshot or the APK was re-uploaded shorter —
+    therefore failed identically on every retry, and the only way out was
+    clearing the app's storage. `range_response_plan` now answers that status
+    with "discard the partial and restart from zero". The same function refuses
+    a `206` to an unranged request, whose body is a fragment that would only
+    fail later at the checksum, and keeps `404`/`5xx`/`403` as genuine failures
+    rather than retrying them forever.
+
     The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate

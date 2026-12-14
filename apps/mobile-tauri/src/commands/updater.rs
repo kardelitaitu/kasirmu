@@ -342,6 +342,52 @@ pub async fn check_app_update(
     ))
 }
 
+/// What an in-flight download should do with a response, given whether it asked
+/// the server to continue a partial file.
+#[derive(Debug, PartialEq, Eq)]
+enum RangePlan {
+    /// Abort: the response cannot be turned into a usable file.
+    Fail {
+        /// The status that caused the refusal.
+        status: reqwest::StatusCode,
+    },
+    /// Write the body as a fresh file from byte zero.
+    RestartFromZero,
+    /// Append the body to the existing partial file.
+    Resume,
+}
+
+/// Decide what to do with `status` for a download that asked for `attempted_offset`.
+///
+/// A 416 is the case that used to brick the updater: when the partial file is
+/// already at least as long as the server's copy — a truncated previous
+/// download that overshot, or a file re-uploaded shorter — the server answers
+/// `416 Range Not Satisfiable`, which is neither a success nor a 206, so the
+/// old code returned an error and KEPT the partial file. Every retry then asked
+/// for the same unsatisfiable range and failed the same way, with no way out
+/// short of clearing the app's storage. The partial file is worthless in that
+/// state, so it is discarded and the download restarts from zero.
+///
+/// A 206 with no range requested is a misbehaving server: its body is a
+/// fragment, so writing it as the whole APK would produce a file that only
+/// fails later at the checksum. Refuse it by name instead.
+fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> RangePlan {
+    if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        return if attempted_offset > 0 {
+            RangePlan::Resume
+        } else {
+            RangePlan::Fail { status }
+        };
+    }
+    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && attempted_offset > 0 {
+        return RangePlan::RestartFromZero;
+    }
+    if status.is_success() {
+        return RangePlan::RestartFromZero;
+    }
+    RangePlan::Fail { status }
+}
+
 /// Download APK streaming with resume and SHA-256 verification.
 #[command]
 pub async fn start_apk_download(
@@ -416,15 +462,29 @@ pub async fn start_apk_download(
         .await
         .map_err(|e| AppError::Internal(format!("Download request failed: {e}")))?;
 
-    let status = response.status();
-    let is_resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
-
-    if !status.is_success() && !is_resumed {
-        return Err(AppError::Internal(format!(
-            "Server returned HTTP {} on download",
-            status
-        )));
-    }
+    let is_resumed = match range_response_plan(response.status(), initial_offset) {
+        RangePlan::Resume => true,
+        RangePlan::RestartFromZero => {
+            if initial_offset > 0 {
+                // Either the server ignored the range or refused it as
+                // unsatisfiable. Both mean the bytes already on disk cannot be
+                // the right prefix, so the partial file is dropped rather than
+                // left to wedge every future attempt.
+                tracing::warn!(
+                    attempted_offset = initial_offset,
+                    status = %response.status(),
+                    "discarding a partial download the server would not continue"
+                );
+                let _ = tokio::fs::remove_file(&part_path).await;
+            }
+            false
+        }
+        RangePlan::Fail { status } => {
+            return Err(AppError::Internal(format!(
+                "Server returned HTTP {status} on download"
+            )));
+        }
+    };
 
     let mut file = if is_resumed {
         tokio::fs::OpenOptions::new()
@@ -434,6 +494,9 @@ pub async fn start_apk_download(
             .await
             .map_err(|e| AppError::Internal(format!("Open part file: {e}")))?
     } else {
+        // Both non-resume arms start the file over, and the byte counter with
+        // it: a leftover offset would report progress above 100% and a
+        // negative remaining time for a download that has not begun.
         initial_offset = 0;
         tokio::fs::OpenOptions::new()
             .create(true)

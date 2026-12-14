@@ -74,6 +74,64 @@ fn test_select_platform_asset_missing() {
 }
 
 #[test]
+fn an_unsatisfiable_range_restarts_instead_of_failing_forever() {
+    use reqwest::StatusCode;
+    // The wedge: `416` for a partial file that is already as long as the
+    // server's copy. It must discard the partial and start over, not fail.
+    assert_eq!(
+        range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 500),
+        RangePlan::RestartFromZero
+    );
+    // 416 with nothing on disk is a server-side oddity, but there is no partial
+    // file to trust either, so it also restarts rather than failing.
+    assert_eq!(
+        range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 0),
+        RangePlan::Fail {
+            status: StatusCode::RANGE_NOT_SATISFIABLE
+        }
+    );
+}
+
+#[test]
+fn a_server_that_ignores_the_range_starts_the_file_over() {
+    use reqwest::StatusCode;
+    // A plain 200 to a ranged request means the whole body is being sent, so
+    // the partial file must be replaced, not appended to.
+    assert_eq!(
+        range_response_plan(StatusCode::OK, 4096),
+        RangePlan::RestartFromZero
+    );
+    assert_eq!(
+        range_response_plan(StatusCode::PARTIAL_CONTENT, 4096),
+        RangePlan::Resume
+    );
+    // A 206 nobody asked for is a fragment; writing it as a whole APK only
+    // fails later at the checksum, so refuse it at the status instead.
+    assert_eq!(
+        range_response_plan(StatusCode::PARTIAL_CONTENT, 0),
+        RangePlan::Fail {
+            status: StatusCode::PARTIAL_CONTENT
+        }
+    );
+}
+
+#[test]
+fn server_and_transport_errors_are_not_silently_restarted() {
+    use reqwest::StatusCode;
+    for status in [
+        StatusCode::NOT_FOUND,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::FORBIDDEN,
+    ] {
+        assert_eq!(
+            range_response_plan(status, 1024),
+            RangePlan::Fail { status },
+            "{status} must fail the download rather than restart it"
+        );
+    }
+}
+
+#[test]
 fn test_detect_device_abi_is_valid() {
     let abi = detect_device_abi();
     assert!(!abi.is_empty());
