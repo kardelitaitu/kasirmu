@@ -334,6 +334,19 @@ between draft creation and publish. For the first release, use one of these:
    node "$VERIFY" latest.json darwin-aarch64 kasir.mu.app.tar.gz
    node "$VERIFY" latest.json darwin-x86_64  kasir.mu.app.tar.gz
    ```
+   The publish job enforces the same thing before it flips the draft, so this
+   list should never be where a gap is first noticed:
+
+   - every installer-suffix key the matrix BUILT must be present in
+     `latest.json`, and its `.<kind>.sig` must exist in the build artifacts;
+   - every URL in `latest.json` must name a file that is actually attached to
+     the release.
+
+   If either check fails the job exits non-zero and the draft stays a draft.
+   That is deliberate: publishing a manifest with a missing key does not break
+   the release, it silently strands one class of client - the failure mode
+   `linux-x86_64-deb` and `windows-x86_64-msi` exist to remove.
+
    Confirm the full asset set: `latest.json`, `beta.json`, `SHA256SUMS.txt`,
    AppImage/deb, exe/msi, dmg, **and the macOS updater payload
    (`kasir.mu.app.tar.gz`)** — without that last file every Mac's update URL
