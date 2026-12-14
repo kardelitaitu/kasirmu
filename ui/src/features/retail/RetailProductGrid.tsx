@@ -375,10 +375,11 @@ interface ProductTileCellExtraProps {
   catHue: (catId: string | null) => number;
   columnCount: number;
   onAddProduct: (p: ProductDto) => void;
+  outOfStockLabel: string;
 }
 
 const ProductTileCell = function ProductTileCell({
-  columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct,
+  columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel,
 }: CellComponentProps<ProductTileCellExtraProps>) {
   const idx = rowIndex * columnCount + columnIndex;
   if (idx >= products.length) return null;
@@ -391,7 +392,7 @@ const ProductTileCell = function ProductTileCell({
         className={`retail-tile${isOutOfStock ? ' retail-tile--disabled' : ''}`}
         onClick={() => { if (!isOutOfStock) onAddProduct(product); }}
         disabled={isOutOfStock}
-        aria-label={`${product.name} ${formatMoney(product.price)}${isOutOfStock ? ' (out of stock)' : ''}`}
+        aria-label={`${product.name} ${formatMoney(product.price)}${isOutOfStock ? ` (${outOfStockLabel})` : ''}`}
       >
         <ProductThumb hash={product.image_hash ?? null} name={product.name} hue={catHue(product.category)} size={TILE_WIDTH - 16} className="retail-tile-thumb" />
         <span className="retail-tile-name">{product.name}</span>
@@ -665,6 +666,7 @@ export default function RetailProductGrid({
                 catHue,
                 columnCount: gridColCount,
                 onAddProduct: actions.onAddProduct,
+                outOfStockLabel: requiredLocalized(l10n, 'retail-product-out-of-stock'),
               }}
               columnCount={gridColCount}
               columnWidth={gridCellWidth}

@@ -209,7 +209,7 @@ export default function RetailCartPanel({
               <path d="M9 10V8a3 3 0 0 1 6 0v2" />
             </svg>
             <span className="retail-cart-empty-title">{l10n.getString('pos-cart-empty')}</span>
-            <span className="retail-cart-empty-subtitle">{l10n.getString('pos-cart-empty-subtitle')}</span>
+            <span className="retail-cart-empty-subtitle">{l10n.getString('retail-cart-empty-subtitle')}</span>
           </div>
         ) : (
           <>

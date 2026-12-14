@@ -245,6 +245,7 @@ describe('RetailCartPanel — pay button and empty state', () => {
   it('renders the empty state without a pay button when the cart has no lines', () => {
     render(<RetailCartPanel {...makeProps({ lines: [], lineCount: 0 })} />);
     expect(screen.getByText('pos-cart-empty')).toBeInTheDocument();
+    expect(screen.getByText('retail-cart-empty-subtitle')).toBeInTheDocument();
     expect(screen.queryByTestId('pay-btn')).toBeNull();
   });
 

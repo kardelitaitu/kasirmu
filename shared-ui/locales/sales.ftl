@@ -16,6 +16,7 @@ pos-cart-deduction-badge-aria = Deducting from { $name }
 pos-cart-unbound-error = Cart has no deduction location — cannot add items
 pos-cart-empty = Cart is empty
 pos-cart-empty-subtitle = Tap a menu item to start the order
+retail-cart-empty-subtitle = Tap a product to start the sale
 pos-cart-remove = Remove
 pos-cart-pay = Charge
 

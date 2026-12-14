@@ -22,6 +22,7 @@ shortfall-confirm-btn = Konfirmasi &amp; Lanjutkan
 payment-shortfall-cancelled = Penjualan dibatalkan karena stok tidak mencukupi.
 
 pos-cart-empty = Keranjang kosong
+retail-cart-empty-subtitle = Ketuk produk untuk memulai penjualan
 pos-tax = Pajak
 pos-hold = Tahan
 pos-cart-remove = Hapus
