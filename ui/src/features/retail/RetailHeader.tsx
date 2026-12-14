@@ -19,6 +19,12 @@ interface RetailHeaderProps {
   timeStr?: string;
   shiftDuration?: string | null;
   onWorkspacePicker?: () => void;
+  /** Whether the left sidebar panel is open (drives the toggle's aria-expanded state). */
+  sidebarOpen?: boolean;
+  /** Toggles the left sidebar. When absent, no sidebar toggle button is rendered. */
+  onToggleSidebar?: () => void;
+  /** Ref to the toggle button so the sidebar can restore focus on close. */
+  sidebarToggleRef?: React.RefObject<HTMLButtonElement>;
 
   // ── Minimal-variant props ────────────
   /** Title displayed in place of the store name when variant is 'minimal'. */
@@ -41,6 +47,9 @@ export default function RetailHeader({
   timeStr,
   shiftDuration,
   onWorkspacePicker,
+  sidebarOpen = false,
+  onToggleSidebar,
+  sidebarToggleRef,
   title,
   onBack,
   skipTarget,
@@ -79,7 +88,25 @@ export default function RetailHeader({
 
   return (
     <header className="retail-header">
-      <div className="retail-header-store">
+      <div className="retail-header-left">
+        {onToggleSidebar && (
+          <button
+            type="button"
+            className={`retail-sidebar-toggle${sidebarOpen ? ' retail-sidebar-toggle--active' : ''}`}
+            ref={sidebarToggleRef}
+            onClick={onToggleSidebar}
+            aria-label={l10n.getString('restaurant-sidebar-toggle-aria')}
+            title={l10n.getString('restaurant-sidebar-toggle-aria')}
+            aria-expanded={sidebarOpen}
+            aria-controls="retail-sidebar-panel"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="20" height="20" aria-hidden="true">
+              <rect width="18" height="18" x="3" y="3" rx="4" />
+              <line x1="9" y1="3" x2="9" y2="21" />
+            </svg>
+          </button>
+        )}
+        <div className="retail-header-store">
         {storeSettings?.logo && (
           <img
             src={`data:image/png;base64,${storeSettings.logo}`}
@@ -106,6 +133,7 @@ export default function RetailHeader({
             </div>
           )}
         </div>
+      </div>
       </div>
       <div className="retail-header-right">
         {shiftLoading ? (

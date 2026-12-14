@@ -565,6 +565,7 @@ const SCREENS: ScreenEntry[] = [
       'retail/RetailProductContextMenu.tsx',
       'retail/RetailProductGrid.tsx',
       'retail/RetailReminderPopup.tsx',
+      'retail/RetailSidebar.tsx',
       'retail/RetailSubViews.tsx',
       'retail/AddCategoryModal.tsx',
       'retail/AddProductModal.tsx',

@@ -353,9 +353,17 @@
 /* ── Main area: product grid (left) + cart (right) ────────── */
 
 .retail-main {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
+}
+
+/* The sidebar docks over the product panel and pushes the grid right while
+   the cart stays put — the same contract as .restaurant-menu--sidebar-open. */
+.retail-main--sidebar-open .retail-products {
+  padding-left: calc(18rem + var(--space-2) + var(--space-4));
+  transition: padding-left var(--duration-300) var(--ease-out);
 }
 
 /* The page's own query container (ADR-0001 T2 / Slice 5), measured on the box
@@ -3517,4 +3525,255 @@
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
   cursor: pointer;
+}
+
+
+/* ── Left sidebar (mirrors the Restaurant POS sidebar) ──────────── */
+
+.retail-header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.retail-sidebar-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-11);
+  height: var(--space-11);
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  color: var(--color-fg-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out), border-color var(--duration-150) var(--ease-out);
+}
+
+.retail-sidebar-toggle:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+}
+
+.retail-sidebar-toggle:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+.retail-sidebar-toggle--active {
+  background: var(--color-bg-hover);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.retail-sidebar {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  bottom: var(--space-2);
+  width: 18rem;
+  height: calc(100% - var(--space-4));
+  max-height: calc(100% - var(--space-4));
+  box-sizing: border-box;
+  opacity: 1;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-lg);
+  z-index: var(--z-dropdown);
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-3);
+  overflow-y: auto;
+  gap: var(--space-1);
+  background: var(--color-bg-elevated);
+}
+
+.retail-sidebar-profile {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2_5) var(--space-3);
+  background: var(--color-bg-hover);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xl);
+  min-width: 0;
+}
+
+.retail-sidebar-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--space-12);
+  height: var(--space-12);
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.retail-sidebar-identity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.retail-sidebar-name {
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.retail-sidebar-role {
+  font-size: var(--text-sm);
+  color: var(--color-fg-tertiary);
+  text-transform: capitalize;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.retail-sidebar-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--touch-target-min);
+  padding: var(--space-2_5) var(--space-3);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-fg-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-100) var(--ease-out), color var(--duration-100) var(--ease-out);
+}
+
+.retail-sidebar-item:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+}
+
+.retail-sidebar-item:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
+
+.retail-sidebar-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--space-8);
+  height: var(--space-8);
+  background: transparent;
+  border: none;
+  color: var(--color-fg-secondary);
+  transition: color var(--duration-100) var(--ease-out);
+}
+
+.retail-sidebar-item:hover .retail-sidebar-tile {
+  color: var(--color-fg);
+}
+
+.retail-sidebar-divider {
+  height: 1px;
+  background: var(--color-border-subtle);
+  margin: var(--space-1_5) var(--space-1);
+}
+
+.retail-sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  margin-top: auto;
+  padding: var(--space-2) var(--space-3) 0;
+}
+
+.retail-sidebar-version {
+  font-size: var(--text-xs);
+  color: var(--color-fg-tertiary);
+  letter-spacing: var(--tracking-wide);
+}
+
+.retail-sidebar-copyright {
+  font-size: var(--text-xs);
+  color: var(--color-fg-tertiary);
+  opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .retail-sidebar {
+    animation: retail-sidebar-slide-in var(--duration-300) cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .retail-sidebar--exiting {
+    animation: retail-sidebar-slide-out var(--duration-300) cubic-bezier(0.16, 1, 0.3, 1) both;
+    pointer-events: none;
+  }
+
+  @keyframes retail-sidebar-slide-in {
+    from { opacity: 0; transform: translateX(calc(-100% - 16px)); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  @keyframes retail-sidebar-slide-out {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(calc(-100% - 16px)); }
+  }
+
+  .retail-sidebar-toggle--active svg {
+    animation: retail-sidebar-icon-rotate var(--duration-300) cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes retail-sidebar-icon-rotate {
+    from { transform: scale(0.9) rotate(-15deg); }
+    to { transform: scale(1) rotate(0); }
+  }
+}
+
+
+/* ── Header / cart helpers kept as explicit hooks ─────────────────
+   The header and cart were restyled to the Restaurant POS UX; these
+   modifiers are still emitted by RetailHeader.tsx and RetailCartPanel.tsx
+   and must resolve to a rule (screenExtraction). They carry no extra
+   decoration — the surrounding rules do the work — but the classes stay
+   real so a future style can target them. */
+.retail-header-branch,
+.retail-header-address {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.retail-header-cashier-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.retail-header-date,
+.retail-header-duration {
+  white-space: nowrap;
+}
+
+.retail-shift-badge--idle {
+  color: var(--color-fg-tertiary);
+}
+
+.retail-cart-action-btn--discount,
+.retail-cart-action-btn--hold {
+  color: var(--color-fg-secondary);
 }

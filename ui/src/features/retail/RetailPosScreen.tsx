@@ -21,7 +21,7 @@ import { useInvalidSession } from '@/hooks/useInvalidSession';
 import { useFeatures, FEATURES } from '@/hooks/useFeatures';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { lookupProductBySkuScoped, lookupByBarcodeScoped, createProductScoped, createCategoryScoped, updateProductScoped, adjustStockScoped, recordProductSearchScoped, type ProductDto, type CategoryDto } from '@/api/products';
-import { hasGrantedPermission } from '@/registries/page-registry';
+import { hasGrantedPermission, getPage, isPageAccessible } from '@/registries/page-registry';
 import { openProductImagesOnTablet, openProductImagesScoped } from '@/api/browser';
 import { isTabletShell } from '@/utils/shellKind';
 import { loadCatalog, invalidateCatalog } from '@/utils/catalog-cache';
@@ -39,6 +39,7 @@ import { useSound } from '@/components/useSound';
 import { useOptionalTheme } from '@/app/ThemeProvider';
 import RetailFnBar from './RetailFnBar';
 import RetailHeader from './RetailHeader';
+import { RetailSidebar, type RetailSidebarActions, type RetailSidebarProfile } from './RetailSidebar';
 import RetailCartPanel from './RetailCartPanel';
 import { RETAIL_CART_WIDTH_MIN, RETAIL_CART_WIDTH_DEFAULT, RETAIL_CART_WIDTH_MAX_CAP, clampRetailCartWidth } from './RetailCartPanel.constants';
 import RetailProductGrid, { type SortField, type SortOrder } from './RetailProductGrid';
@@ -457,6 +458,11 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
 
   // ── Keyboard shortcut overlay ────────────────────────────────────
   const [showShortcuts, setShowShortcuts] = useState(false);
+
+  // ── Left sidebar panel (mirrors the Restaurant POS sidebar) ──────
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarButtonRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLDivElement>(null);
 
   // ── Barcode scan flash ───────────────────────────────────────────
   const [scanFlash, setScanFlash] = useState(false);
@@ -1798,6 +1804,30 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     }
   }, [onNavigate, setActiveWorkspace]);
 
+  // ── Sidebar actions (same operations as the function bar) ────────
+  const retailProfile: RetailSidebarProfile | undefined = session
+    ? { displayName: session.display_name, roleName: session.role_name }
+    : undefined;
+
+  const retailSidebarActions: RetailSidebarActions = {
+    shiftLoading,
+    hasActiveShift: activeShift !== null,
+    onOpenShift: () => { setSidebarOpen(false); setShowOpenShift(true); },
+    onCloseShift: () => { setSidebarOpen(false); setShowCloseShift(true); },
+    onOpenHistory: () => { setSidebarOpen(false); goToSubView(setShowSalesHistory); },
+    onOpenCustomers: () => { setSidebarOpen(false); setShowCustomerSearch(true); },
+    onOpenStock: () => { setSidebarOpen(false); goToSubView(setShowStockInquiry); },
+    showTables: isEnabled(FEATURES.TABLE_MANAGEMENT),
+    onOpenTables: () => { setSidebarOpen(false); goToSubView(setShowTables); },
+    showKitchenDisplay:
+      isEnabled(FEATURES.KITCHEN_DISPLAY) &&
+      isPageAccessible(getPage('kds'), session?.role_name ?? '', session?.permissions),
+    onOpenKitchenDisplay: () => { setSidebarOpen(false); onNavigate?.('kds'); },
+    onOpenOptions: () => { setSidebarOpen(false); handleOpenSettings(); },
+    onOpenShortcuts: () => { setSidebarOpen(false); setShowShortcuts(true); },
+    onRequestExit: goToWorkspacePicker,
+  };
+
   // ── Keyboard shortcuts ────────────────────────────────────────
 
   // KEY-04: shared modal-ownership check (modal-guard.ts) so AppShell and the
@@ -1807,11 +1837,11 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     []);
 
   const isAnyOverlayOpen = useCallback(() =>
-    showCustomerSearch || showHeldCartsList || showQuickReturn ||
+    sidebarOpen || showCustomerSearch || showHeldCartsList || showQuickReturn ||
     showDiscount || showQtyPicker || showShortcuts || showCreditList || showClearConfirm ||
     showOpenShift || (showCloseShift && !closedShiftSummary) || !!closedShiftSummary ||
     !!editingProduct || isAddCategoryOpen || isAddProductOpen || !!deleteHeldTarget,
-  [showCustomerSearch, showHeldCartsList, showQuickReturn, showDiscount, showQtyPicker,
+  [sidebarOpen, showCustomerSearch, showHeldCartsList, showQuickReturn, showDiscount, showQtyPicker,
     showShortcuts, showCreditList, showClearConfirm, showOpenShift, showCloseShift,
     closedShiftSummary, editingProduct, isAddCategoryOpen, isAddProductOpen, deleteHeldTarget]);
 
@@ -1863,6 +1893,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         if (showCustomerSearch) { setShowCustomerSearch(false); return; }
         if (showHeldCartsList) { setShowHeldCartsList(false); return; }
         if (showShortcuts) { setShowShortcuts(false); return; }
+        if (sidebarOpen) { setSidebarOpen(false); return; }
         return;
       }
 
@@ -1917,7 +1948,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
   // handleOpenSettings deliberately excluded — F10 removed (handled by AppShell).
-  }, [isAnyModalOpen, isAnyOverlayOpen, saleViewVisible, showPayment, total, showOpenShift, showCloseShift, showDiscount, showQtyPicker, showShortcuts, showCustomerSearch, showClearConfirm, showCreditList, showSalesHistory, showStockInquiry, showTables, showHeldCartsList, showQuickReturn, closedShiftSummary, editingProduct, isAddCategoryOpen, isAddProductOpen, handlePay, lines.length, handleRequestClear, handleHold, handleResume, showHeldCartList, heldCartId, activeShift, session, addToast, onNavigate, goToSubView,
+  }, [isAnyModalOpen, isAnyOverlayOpen, saleViewVisible, showPayment, total, showOpenShift, showCloseShift, showDiscount, showQtyPicker, showShortcuts, sidebarOpen, showCustomerSearch, showClearConfirm, showCreditList, showSalesHistory, showStockInquiry, showTables, showHeldCartsList, showQuickReturn, closedShiftSummary, editingProduct, isAddCategoryOpen, isAddProductOpen, handlePay, lines.length, handleRequestClear, handleHold, handleResume, showHeldCartList, heldCartId, activeShift, session, addToast, onNavigate, goToSubView,
     // Esc is the manifest's `close` action (see its block above). Each of these
     // state SETTERS is read by that branch, so they belong here — the flags are
     // already listed, and a setter omitted from a deps array is the stale-closure
@@ -2036,11 +2067,22 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         timeStr={timeStr}
         shiftDuration={shiftDuration}
         onWorkspacePicker={goToWorkspacePicker}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        sidebarToggleRef={sidebarButtonRef}
       />
 
-
       {/* ── Main area ───────────────────────── */}
-      <div id="retail-main" className="retail-main" ref={retailPosRef}>
+      <div id="retail-main" className={`retail-main${sidebarOpen ? ' retail-main--sidebar-open' : ''}`} ref={retailPosRef}>
+        {/* Left sidebar panel — mirrors the Restaurant POS sidebar */}
+        <RetailSidebar
+          open={sidebarOpen}
+          onOpenChange={setSidebarOpen}
+          sidebarRef={sidebarRef}
+          triggerRef={sidebarButtonRef}
+          profile={retailProfile}
+          actions={retailSidebarActions}
+        />
         {/* Screen-reader announcement (visually hidden) */}
         <div ref={announceRef} className="retail-sr-only" data-testid="retail-sr-announce" role="status" aria-live="polite" aria-atomic="true" />
         {/* Left: product grid */}
