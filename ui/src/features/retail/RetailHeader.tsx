@@ -87,28 +87,44 @@ export default function RetailHeader({
             className="retail-header-logo"
           />
         )}
-        <div>
+        <div className="retail-header-store-text">
           {/* The page title, for the same reason as the minimal variant above. The
               retail POS is a full-screen workspace with no other heading, and the
               store name is what names the page. */}
           <h1 className="retail-header-name">{storeSettings?.name || l10n.getString('retail-store-name-fallback')}</h1>
-          {storeSettings?.branch && <span className="retail-header-branch"> &middot; {storeSettings.branch}</span>}
-          <span className="retail-header-address">{storeSettings?.address || ''}</span>
+          {(storeSettings?.branch || storeSettings?.address) && (
+            <div className="retail-header-meta">
+              {storeSettings.branch && (
+                <span className="retail-header-branch">{storeSettings.branch}</span>
+              )}
+              {storeSettings.branch && storeSettings.address && (
+                <span className="retail-header-meta-sep" aria-hidden="true">&middot;</span>
+              )}
+              {storeSettings.address && (
+                <span className="retail-header-address">{storeSettings.address}</span>
+              )}
+            </div>
+          )}
         </div>
       </div>
       <div className="retail-header-right">
         {shiftLoading ? (
-          <span className="retail-shift-badge">{l10n.getString('loading')}</span>
+          <span className="retail-shift-badge retail-shift-badge--idle">{l10n.getString('loading')}</span>
         ) : shiftLoadFailed ? (
           <span className="retail-shift-badge retail-shift-badge--idle">
+            <span className="retail-shift-dot" aria-hidden="true" />
             {l10n.getString('retail-shift-unknown')}
           </span>
         ) : activeShift ? (
-          <span className="retail-shift-badge">
+          <span className="retail-shift-badge retail-shift-badge--active">
+            <span className="retail-shift-dot" aria-hidden="true" />
             {l10n.getString('retail-shift-label')} &middot; {formatMoney({ minor_units: activeShift.totalSalesMinor, currency: storeSettings?.currency ?? 'IDR' })}
           </span>
         ) : (
-          <span className="retail-shift-badge retail-shift-badge--idle">{l10n.getString('retail-no-shift')}</span>
+          <span className="retail-shift-badge retail-shift-badge--idle">
+            <span className="retail-shift-dot" aria-hidden="true" />
+            {l10n.getString('retail-no-shift')}
+          </span>
         )}
         {onWorkspacePicker && (
           <button
@@ -118,26 +134,30 @@ export default function RetailHeader({
             title={requiredLocalized(l10n, 'retail-header-workspaces-title')}
             aria-label={requiredLocalized(l10n, 'retail-header-workspaces-aria')}
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-              <rect x="2" y="3" width="22" height="14" rx="2" ry="2" />
-              <line x1="8" y1="21" x2="16" y2="21" />
-              <line x1="12" y1="17" x2="12" y2="21" />
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+              <rect x="14" y="14" width="7" height="7" rx="1.5" />
             </svg>
+            <span className="retail-header-nav-label">{l10n.getString('retail-header-workspaces-title')}</span>
           </button>
         )}
         {displayName && (
           <div className="retail-header-cashier">
-            <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14" aria-hidden="true">
-              <path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-7 8a7 7 0 1114 0H3z" />
-            </svg>
-            <span>{displayName}</span>
+            <span className="retail-header-avatar" aria-hidden="true">
+              {displayName.trim().charAt(0).toUpperCase()}
+            </span>
+            <span className="retail-header-cashier-name">{displayName}</span>
           </div>
         )}
-        {dateStr && (
+        {(dateStr || timeStr) && (
           <span className="retail-header-clock">
-            <span className="retail-header-date">{dateStr}</span>
-            {timeStr && <span>{timeStr}</span>}
-            {shiftDuration && <span className="retail-header-duration">{shiftDuration}</span>}
+            {timeStr && <span className="retail-header-time">{timeStr}</span>}
+            <span className="retail-header-clock-meta">
+              {dateStr && <span className="retail-header-date">{dateStr}</span>}
+              {shiftDuration && <span className="retail-header-duration">{shiftDuration}</span>}
+            </span>
           </span>
         )}
       </div>

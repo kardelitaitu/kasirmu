@@ -3307,7 +3307,9 @@ const LINE_HEIGHT_LITERAL_BASELINE: Array<[string, string, number]> = [
   // (retail-product-name and retail-product-price had zero references anywhere in
   // ui/src). The remaining two sites are live, so this is a paid-down deletion and
   // not a value that vanished.
-  ["1.2", "ui/src/features/retail/RetailPosScreen.css", 2],
+  // 2 -> 1 on 2026-12-15: .retail-header-clock now uses var(--leading-tight)
+  // instead of its hardcoded 1.2 line-height (header refresh).
+  ["1.2", "ui/src/features/retail/RetailPosScreen.css", 1],
   ["1.3", "ui/src/features/retail/RetailPosScreen.css", 1],
   ["1.4", "ui/src/features/retail/RetailPosScreen.css", 2],
   ["1.8", "ui/src/features/retail/RetailPosScreen.css", 1],
