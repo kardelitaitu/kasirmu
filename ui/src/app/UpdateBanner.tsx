@@ -68,7 +68,6 @@ export default function UpdateBanner() {
 
   // ── State ─────────────────────────────────────────────────────
   const [dismissed, setDismissed] = useState(false);
-  const [versionBlocked, setVersionBlocked] = useState(false);
 
   // ── Rollback recovery state ───────────────────────────────────
   const [previousVersion, setPreviousVersion] = useState<string | null>(null);
@@ -146,26 +145,23 @@ export default function UpdateBanner() {
 
   // ── Version compatibility check ───────────────────────────────
   //
-  // ⚠️ This used to set the flag and NEVER clear it. `versionBlocked` is a
-  // one-way latch in the same family as the F4 recovery bug found in round 9, and
-  // here it is worse because the flag's own render branch (:242) sits BEFORE the
-  // `updateAvailable` check (:276) and returns early. So once a single probe
-  // reported an update whose `min_version` was above the running build, the
-  // "Update not available" banner replaced the update banner for the REST OF THE
-  // SESSION — even after the probe reported a different (compatible) release, and
-  // even after the user installed one. There was no way back and no test.
+  // ⚠️ This was a `useState` flag set by an effect, and it has been wrong in BOTH
+  // directions. First it latched: once any probe reported an update below the
+  // floor, the "Update not available" banner replaced the update banner for the
+  // rest of the session — no way back, no test. Then it was derived but still
+  // COMMITTED a render late, and the flag's own branch returns early, so for one
+  // frame the blocked banner stood in front of an update that was no longer
+  // blocked. On a tablet cancelling the OS installer returns to this WebView and
+  // the probe can flip inside that same frame; a latch, or a value one render
+  // stale, is exactly wrong at that moment.
   //
-  // The flag is now DERIVED on every pass of the effect: set when the current
-  // update is genuinely blocked, cleared when it is not. That makes it a function
-  // of the inputs rather than a latch that only ever moves one way.
-  useEffect(() => {
-    const blocked =
-      updateAvailable &&
-      !!minVersion &&
-      !!currentVersion &&
-      compareVersions(currentVersion, minVersion) < 0;
-    setVersionBlocked(blocked);
-  }, [updateAvailable, minVersion, currentVersion]);
+  // So it is not state at all. Derived during render, it cannot lag the inputs it
+  // is computed from, and `install` below reads the SAME value the render used.
+  const versionBlocked =
+    updateAvailable &&
+    !!minVersion &&
+    !!currentVersion &&
+    compareVersions(currentVersion, minVersion) < 0;
 
   // ── Install handler ───────────────────────────────────────────
   // The install flow (backup, rollback marker, download progress, re-entry guard)
