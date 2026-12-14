@@ -1435,8 +1435,8 @@ step "comment script names" "node scripts/check-comment-script-names.mjs" node s
 # makes the wiring honest. Both modes grade a TRIAGE claim over the repo-wide production
 # population: `--callers` names multi-write fns whose call sites open no transaction, and
 # `--chains` names roots that reach no transaction anywhere. Neither is a defect verdict
-# on its own -- the census header says as much at check-write-transactions.py:122-130
-# ("the shape is therefore a TRIAGE POINTER, not a verdict"), and a matrix that failed on
+# on its own -- the census header says as much at check-write-transactions.py:130-132
+# ("The shape is therefore a TRIAGE POINTER, not a verdict"), and a matrix that failed on
 # them would make 10 correct caller-held helpers and 13 unresolved chain roots into
 # 23 reasons to bypass the run. So they PRINT their lists on every full run and a human
 # reads them; the door verdict above is still the only thing whose exit code blocks.
