@@ -39,8 +39,8 @@
 > will not run §5's post-publish verification at all.
 >
 > The live workflows in this repo are `dev-ci.yml` (`pull_request` → `main` +
-> `workflow_dispatch`) and `release.yml` (`v*` tags, desktop only). AGENTS.md keeps the
-> canonical list.
+> `workflow_dispatch`), `release.yml` (`v*` tags, desktop only) and `android.yml`
+> (`v*` tags + `workflow_dispatch`). AGENTS.md keeps the canonical list.
 >
 > History of this banner, because it is the lesson: the audit stamp above last checked
 > this file on **2026-08-31**, when all three release workflows were live, so it was
@@ -48,19 +48,20 @@
 > the page to say nothing runs. `3b10ea3a2` restored `release.yml` **later the same day**,
 > and nothing re-audited the correction. Two infrastructure changes, one document, and
 > the second one moved the page back into error while leaving a confident warning on it.
-> Read §1's Android/iOS secret tables as **the design to restore**, not the current
-> state — but §3–§5 describe the desktop path accurately and can be followed today.
+> Read §1's Android secret table as **current** (android.yml is live); read the
+> iOS table as **the design to restore** — no iOS workflow runs. §3–§5 describe
+> the desktop path accurately and can be followed today.
 
-Pushing a `v*` tag today triggers **one** workflow, `release.yml`, keyed by concurrency
-`release-<tag>` (no cancel-in-progress). The `release-android-<tag>` and
-`release-ios-<tag>` groups are still declared in the retired files and match nothing
-live:
+Pushing a `v*` tag today triggers **two** workflows: `release.yml` (keyed by
+concurrency `release-<tag>`, no cancel-in-progress) and `android.yml`. The
+`release-ios-<tag>` group is still declared in the retired iOS file and matches
+nothing live:
 
 | Stage | Workflow · job | What it does |
 |---|---|---|
 | Gate | `release.yml` · `release-validate` | Tag ↔ version parity (`check-release-version.mjs`) + updater client compat check (`check-updater-compat.mjs`) |
-| Build | `release.yml` · `release-build` | Matrix: Linux AppImage+deb, Windows NSIS+MSI, macOS DMG, Docker cloud + license images; per-artifact existence gate; blocking Trivy scans |
-| Publish | `release.yml` · `release-publish` | Toolchain self-tests → signed `latest.json` + `beta.json` → signature verification → `SHA256SUMS.txt` → **draft release** → inventory gate → **auto-publish** → provenance attestation |
+| Build | `release.yml` · `release-build` | Matrix: Linux AppImage+deb, Windows NSIS+MSI, macOS universal app+DMG; per-artifact existence gate. No Docker images or Trivy scans — those were dropped with the docker matrix targets |
+| Publish | `release.yml` · `release-publish` | Toolchain self-tests → signed `latest.json` + `beta.json` → signature verification → `SHA256SUMS.txt` → inventory gate → **draft release** → provenance attestation → asset verification → **auto-publish** |
 | Mobile | `android.yml` ✅ **LIVE** / ~~`ios.yml`~~ **retired** | Android compiles the APK and uploads `kasirmu-tablet-aarch64` (UNSIGNED when no keystore secret is set). iOS runs nothing — build the IPA by hand per `ops/packaging/mobile/README.md` and attach both with `gh release upload --clobber` (poll up to 60 min for the release to exist) |
 
 `release-publish` is gated by `environment: release` (see §2).
@@ -384,7 +385,7 @@ between draft creation and publish. For the first release, use one of these:
 ### Option B — environment gate only
 
 Configure §2 reviewers. The publish job pauses **before** it runs; review the
-Actions run (artifacts tab, Trivy SARIFs, test logs), then **Approve**. The
+Actions run (artifacts tab, test logs), then **Approve**. The
 job then creates the draft and publishes back-to-back. You review before any
 signing or publication, but you never see the draft itself.
 
@@ -407,8 +408,9 @@ signing or publication, but you never see the draft itself.
       returns the manifest, and its `sha256` matches the attached APK (`sha256sum`).
       Every tablet's "check for updates" reads exactly this URL, so a 404 or a digest
       that does not match is a dead update path that no build failure announces.
-- [ ] Trivy scans green; SHA-256 checksums verified; provenance attestations
-      present (`attest-build-provenance` runs on every asset class).
+- [ ] SHA-256 checksums verified; provenance attestations present
+      (`attest-build-provenance` covers the installers, the macOS updater payload,
+      both manifests, `SHA256SUMS.txt` and the install scripts).
 - [ ] One smoke install per platform on a test terminal (see `checklist.md`).
 - [ ] Rollback path confirmed (previous version's installers + manifest are
       still attached to their own tags; `release-process.md` § Rollback).

@@ -19,8 +19,8 @@
 > | `git tag -a vX.Y.Z` + push | runs `release.yml`: `release-validate` → `release-build` → `release-publish` |
 > | Desktop installers built + attached | ✅ Linux (AppImage/deb), Windows (NSIS/MSI), macOS (dmg) |
 > | `latest.json` / `beta.json` | ✅ generated, signed, verified against the committed pubkey |
-> | SHA-256 + provenance attestation | ✅ over every released asset |
-> | **Mobile APK/AAB + IPA** | 🔴 **still `.bak`** — must be produced by hand |
+> | SHA-256 + provenance attestation | ✅ installers, macOS updater payload, manifests, checksum file and install scripts |
+> | **Mobile APK + `latest-android.json`** | ✅ `android.yml` on `v*` tags; **iOS IPA** 🔴 no live workflow — build and attach by hand |
 > | **Container images at release time** | 🔴 dropped from this workflow; backend images are built by Northflank on deploy |
 >
 > **Two things to check before trusting a release:**
@@ -130,7 +130,7 @@
 - [ ] `node scripts/verify-updater-signature.mjs latest.json <platform> <payload>` verifies for every shipped platform — the **payload**, i.e. `kasir.mu.app.tar.gz` on macOS (not the `.dmg`), the `.AppImage` for `linux-x86_64`, the `.deb` for `linux-x86_64-deb`, the `.msi` for `windows-x86_64-msi`, and the `.exe` for `windows-x86_64`
 - [ ] The macOS updater payload `kasir.mu.app.tar.gz` is attached to the release (both `darwin-*` keys point at it; without the file every Mac's update URL 404s)
 - [ ] `UPDATER_PRIVATE_KEY` secret derives to the pubkey embedded in `tauri.conf.json` — the build signs with it and fails when it is missing (the workflow fails otherwise)
-- [ ] Release contains `SHA256SUMS.txt` and provenance attestations for the exact installers
+- [ ] Release contains `SHA256SUMS.txt` and provenance attestations covering the exact installers, the macOS updater payload, both manifests, `SHA256SUMS.txt` itself and the install scripts
 
 ## Smoke Test
 
@@ -163,9 +163,8 @@
       A stale "CI does not check this" claim is not a safe default: it teaches the releaser
       that the version lock is unpoliced, when a mismatched tag now fails the pipeline.
 - [ ] GitHub Release created (draft → published only after asset inventory passes)
-- [ ] Docker image pushed to GHCR
-- [ ] Desktop installers built + attached (AppImage/deb, NSIS/MSI, DMG)
-- [ ] Mobile APK/AAB + IPA attached to the same release (via their tag workflows)
+- [ ] Desktop installers built + attached (AppImage/deb, NSIS/MSI, DMG, macOS updater payload)
+- [ ] Mobile APK + `latest-android.json` attached by `android.yml`; iOS IPA attached by hand (no live iOS workflow)
 - [ ] Rollback verified: previous version installer reinstalls cleanly on a test terminal (see `release-process.md`)
 - [ ] Release announced to team/channel
 
