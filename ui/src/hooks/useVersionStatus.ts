@@ -150,11 +150,39 @@ function ensureProbe(): void {
   inFlight = run;
 }
 
+/**
+ * Ask again after the machine regains connectivity, but ONLY when the last
+ * answer was `unknown`.
+ *
+ * A settled answer is cached for the session on purpose — see `ensureProbe`.
+ * That is correct for `latest` and `update`: neither can change inside one
+ * running process. It is wrong for `unknown`, whose overwhelmingly common cause
+ * is the machine starting before the network did. Without this, a till that
+ * boots offline wears "Update status unknown" until someone opens Settings and
+ * taps Check again, which is a support call for a condition that fixes itself.
+ *
+ * `resetVersionStatus` is the entry point because it already does the whole
+ * job: bump the generation so a late answer from the failed probe is dropped,
+ * notify mounted consumers, and start a probe when anyone is watching.
+ */
+function onOnline(): void {
+  if (snapshot.state === 'unknown') resetVersionStatus();
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
+  // Tied to having a consumer, not to module load: this is the same lifetime
+  // rule `ensureProbe` follows, and it keeps the listener out of processes
+  // where nothing ever asks for an update status.
+  if (listeners.size === 1 && typeof window !== 'undefined') {
+    window.addEventListener('online', onOnline);
+  }
   ensureProbe();
   return () => {
     listeners.delete(listener);
+    if (listeners.size === 0 && typeof window !== 'undefined') {
+      window.removeEventListener('online', onOnline);
+    }
   };
 }
 

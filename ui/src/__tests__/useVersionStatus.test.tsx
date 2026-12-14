@@ -210,6 +210,53 @@ describe('useVersionStatus', () => {
     expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
   });
 
+
+  it('retries a failed check when the network comes back, without a manual tap', async () => {
+    // A settled answer is cached for the whole session: `ensureProbe` returns
+    // early unless the state is still 'checking', and only `resetVersionStatus`
+    // clears it. That is right for a "latest"/"update" answer, which cannot go
+    // stale within one session — but WRONG for 'unknown', whose usual cause is
+    // the machine coming up before the network did. A till boots, the check
+    // fails, and the status pill reads "Update status unknown" for the rest of
+    // the day unless the operator happens to open Settings and press Check
+    // again. Coming back online is exactly the moment to ask once more.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    vi.mocked(updaterCheck).mockRejectedValueOnce(new Error('offline'));
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('unknown'));
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(() => expect(result.current.state).toBe('latest'));
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not re-probe on a network return when the answer is already settled', async () => {
+    // The retry is for the UNKNOWN state only. A 'latest' answer is a fact for
+    // this session, and re-checking it on every connectivity blip would spend
+    // the plugin's per-endpoint requests to learn what is already known.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('latest'));
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    // Let any re-probe that the mutation would start actually reach `check()`.
+    // A bare synchronous assertion here passes even when the code re-probes,
+    // because the probe is async -- the assertion has to outlive the mistake it
+    // is looking for.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+  });
+
   it('exposes the update handle so a second consumer can install it', async () => {
     vi.mocked(getVersion).mockResolvedValue('0.0.36');
     const update = { version: '0.0.37' } as Awaited<ReturnType<typeof updaterCheck>>;
