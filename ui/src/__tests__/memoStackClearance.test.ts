@@ -316,11 +316,15 @@ describe('Memo stack clearance — the token chain', () => {
     ).toBe(true);
   });
 
-  it('the retail POS function bar clears the stack (its own chain link)', () => {
+  it('the retail POS function bar and SKU bar clear the stack (its own chain link)', () => {
     // The retail POS is a fullscreen branch (no .app-layout ancestor), so the
     // fixed stack kept the :root --space-6 gutter and painted over the bottom
     // function bar. Measured at 1440x900: fn bar y 860.5-900, stack y 742-879
     // — the F1-F7 shortcut chips sat 18.5px under the lowest memo bubble.
+    // The SKU bar sits directly above the fn bar and is bottom chrome too:
+    // with only the fn bar cleared, two live memos landed on y 704-841 and
+    // covered the SKU input (y 814-849). Its height is the 44px control
+    // (--touch-target-min) + 2 * --space-2 padding + the 1px top border.
     const css = readSheet(SHEETS.retail);
     const bodyRule = blocksOf(css, 'body:has\\(\\.retail-fn-bar\\)');
     expect(
@@ -328,8 +332,8 @@ describe('Memo stack clearance — the token chain', () => {
       'RetailPosScreen.css must declare --memo-bottom-inset on body:has(.retail-fn-bar) — the fullscreen retail POS has no shell ancestor, so the fixed stack falls back to the :root gutter and covers the function bar',
     ).toBeGreaterThan(0);
     expect(
-      bodyRule.some((b) => /--memo-bottom-inset:\s*calc\(\s*var\(--space-11\)\s*\+\s*var\(--space-6\)\s*\)/.test(b)),
-      'RetailPosScreen.css body:has(.retail-fn-bar) --memo-bottom-inset must be calc(var(--space-11) + var(--space-6)) — the function bar min-height is --space-11, plus the same gutter the other scopes use',
+      bodyRule.some((b) => /--memo-bottom-inset:\s*calc\(\s*var\(--space-11\)\s*\+\s*var\(--touch-target-min\)\s*\+\s*2\s*\*\s*var\(--space-2\)\s*\+\s*1px\s*\+\s*var\(--space-6\)\s*\)/.test(b)),
+      'RetailPosScreen.css body:has(.retail-fn-bar) --memo-bottom-inset must be calc(var(--space-11) + var(--touch-target-min) + 2 * var(--space-2) + 1px + var(--space-6)) — the function bar (--space-11) plus the SKU bar above it (44px control + vertical padding + 1px border) plus the shared gutter',
     ).toBe(true);
   });
 

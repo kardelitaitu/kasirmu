@@ -1526,9 +1526,16 @@
    .memo-stack falls back to its :root --space-6 gutter and painted over the
    function bar (measured 1440x900: fn bar y 860.5-900, stack y 742-879 — the
    left F1-F7 chips were covered 18.5px deep). Clear the bar's own height
-   (--space-11) plus the same gutter, mirroring the settings-footer override. */
+   (--space-11) plus the same gutter, mirroring the settings-footer override.
+   The SKU bar sits directly above the function bar and is also bottom chrome:
+   with only the fn bar cleared, two live memos landed on y 704-841 and painted
+   over the SKU input (y 814-849), hiding the typed barcode. Its height is the
+   touch-min control (44px) + the bar's vertical padding (2 * --space-2) + the
+   1px top border, so the inset adds that whole bar too. */
 body:has(.retail-fn-bar) {
-  --memo-bottom-inset: calc(var(--space-11) + var(--space-6));
+  --memo-bottom-inset: calc(
+    var(--space-11) + var(--touch-target-min) + 2 * var(--space-2) + 1px + var(--space-6)
+  );
 }
 
 /* ── Empty states ──────────────────────────────────────────── */
