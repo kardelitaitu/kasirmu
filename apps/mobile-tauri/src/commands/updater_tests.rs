@@ -1121,3 +1121,106 @@ fn the_download_command_uses_the_bounded_client() {
         "a client built without a timeout leaves the download unbounded"
     );
 }
+
+// ── Download name + install path containment ────────────────────────
+//
+// start_apk_download used to filter the renderer-supplied name to
+// [A-Za-z0-9._-] and join it to the updates directory. Dot and dash survive
+// that filter, so a name of '..' resolved to the cache directory itself, and
+// a name without the 'kasirmu-' prefix created a file the cache-bound rule
+// (prune_other_apks) would never retire. prepare_and_launch_update then
+// accepted ANY existing path the renderer named: it checked exists() and
+// nothing else, under a permission the renderer already holds.
+
+#[test]
+fn a_renderer_supplied_apk_name_must_be_a_clean_download_name() {
+    assert_eq!(
+        safe_apk_file_name("kasirmu-0.0.42-android-arm64-v8a.apk").expect("a real download name"),
+        "kasirmu-0.0.42-android-arm64-v8a.apk"
+    );
+
+    let nul_name = format!("kasirmu-0.0.42.apk{}", char::from(0));
+    for rejected in [
+        "..",
+        ".",
+        "../kasirmu-0.0.42.apk",
+        "sub/kasirmu-0.0.42.apk",
+        "other-app.apk",
+        "kasirmu-0.0.42.apk.part",
+        nul_name.as_str(),
+    ] {
+        let error = safe_apk_file_name(rejected)
+            .expect_err("only a finished download name under the updater prefix may be written");
+        assert!(
+            error.to_string().contains("Refusing APK file name"),
+            "the refusal must name the file concern, got: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_finished_download_inside_the_updates_dir_is_installable() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let updates = root.path().join("updates");
+    std::fs::create_dir_all(&updates).expect("create updates dir");
+
+    let managed = updates.join("kasirmu-0.0.42-android-arm64-v8a.apk");
+    std::fs::write(&managed, b"apk bytes").expect("seed the download");
+    assert!(
+        is_managed_apk_path(&managed, &updates).await,
+        "the download this module wrote must remain installable"
+    );
+
+    let outside = root.path().join("kasirmu-0.0.42-android-arm64-v8a.apk");
+    std::fs::write(&outside, b"a different file").expect("seed an outside file");
+    assert!(
+        !is_managed_apk_path(&outside, &updates).await,
+        "a path outside the updates directory must be refused"
+    );
+
+    let foreign = updates.join("other-app.apk");
+    std::fs::write(&foreign, b"foreign apk").expect("seed a foreign apk");
+    assert!(
+        !is_managed_apk_path(&foreign, &updates).await,
+        "a file without the updater prefix must be refused even inside the directory"
+    );
+
+    let partial = updates.join("kasirmu-0.0.42-android-arm64-v8a.apk.part");
+    std::fs::write(&partial, b"partial").expect("seed a partial");
+    assert!(
+        !is_managed_apk_path(&partial, &updates).await,
+        "a partial download is not installable"
+    );
+
+    #[cfg(unix)]
+    {
+        let link = updates.join("kasirmu-0.0.42-linked.apk");
+        std::os::unix::fs::symlink(&outside, &link).expect("create a symlink");
+        assert!(
+            !is_managed_apk_path(&link, &updates).await,
+            "a symlink whose target escapes the updates directory must be refused"
+        );
+    }
+}
+
+/// The helpers above are only useful if the commands actually call them. The
+/// command bodies need a live AppHandle, session and database, so pin the
+/// call sites the same way the pruning and timeout guards are pinned.
+#[test]
+fn both_updater_commands_enforce_the_download_directory() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter()
+            .any(|line| line.contains("safe_apk_file_name(&file_name)?")),
+        "start_apk_download no longer validates the renderer-supplied APK name"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("is_managed_apk_path(&path, &updates_dir)")),
+        "prepare_and_launch_update no longer confines apk_path to the updates directory"
+    );
+}

@@ -276,6 +276,55 @@ fn is_downloaded_apk(name: &str) -> bool {
     name.starts_with(APK_FILE_PREFIX) && (name.ends_with(".apk") || name.ends_with(".apk.part"))
 }
 
+/// Resolve a renderer-supplied download file name to a name this module owns.
+///
+/// The renderer names every download `kasirmu-<version>-<abi>.apk`, and the
+/// pruner only recognises that prefix. Filtering the characters was not enough:
+/// `.` and `..` survive the filter (dot is allowed for the extension), so a
+/// name of `..` resolved `updates_dir.join("..")` to the cache directory
+/// itself, and a name without the prefix would create a file the cache-bound
+/// rule would never retire. Refuse anything that is not already a clean
+/// download name rather than silently rewriting it to something else.
+fn safe_apk_file_name(file_name: &str) -> Result<String, AppError> {
+    let sanitized: String = file_name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    if sanitized != file_name || !sanitized.ends_with(".apk") || !is_downloaded_apk(&sanitized) {
+        return Err(AppError::Invalid(format!(
+            "Refusing APK file name outside the updater's downloads: {file_name}"
+        )));
+    }
+    Ok(sanitized)
+}
+
+/// Whether `path` is a finished APK this module downloaded into `updates_dir`.
+///
+/// `prepare_and_launch_update` used to accept ANY existing path handed to it by
+/// the renderer. It requires SETTINGS_EDIT and the renderer only ever passes
+/// the result of `start_apk_download`, but the command itself did not verify
+/// that, so any session holding the permission could name an arbitrary file,
+/// take a vault snapshot and report it as ready to install. Canonicalise both
+/// sides first: on Android the cache directory is reachable through more than
+/// one path (`/data/user/0/...` and `/data/data/...`), so a lexical prefix
+/// check would reject the real file on some devices. The file must also sit
+/// directly in the updates directory under a finished download name.
+async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
+    let (Ok(real_path), Ok(real_dir)) = (
+        tokio::fs::canonicalize(path).await,
+        tokio::fs::canonicalize(updates_dir).await,
+    ) else {
+        return false;
+    };
+    if real_path.parent() != Some(real_dir.as_path()) {
+        return false;
+    }
+    let Some(name) = real_path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    name.starts_with(APK_FILE_PREFIX) && name.ends_with(".apk")
+}
+
 /// Delete every downloaded APK except the one a download is about to use.
 ///
 /// The renderer names each download after the version and ABI it carries
@@ -510,10 +559,7 @@ pub async fn start_apk_download(
         .await
         .map_err(|e| AppError::Internal(format!("Create updates dir: {e}")))?;
 
-    let safe_file_name = file_name
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
-        .collect::<String>();
+    let safe_file_name = safe_apk_file_name(&file_name)?;
     let part_path = updates_dir.join(format!("{safe_file_name}.part"));
     let target_path = updates_dir.join(&safe_file_name);
 
@@ -922,6 +968,13 @@ pub async fn prepare_and_launch_update(
         .path()
         .app_cache_dir()
         .map_err(|e| AppError::Internal(format!("Resolve cache dir: {e}")))?;
+
+    let updates_dir = get_updates_dir(&cache_dir);
+    if !is_managed_apk_path(&path, &updates_dir).await {
+        return Err(AppError::Invalid(format!(
+            "Refusing to install an APK outside the updater's downloads: {apk_path}"
+        )));
+    }
 
     let backup_dir = cache_dir.join("backups");
     let _ = tokio::fs::create_dir_all(&backup_dir).await;

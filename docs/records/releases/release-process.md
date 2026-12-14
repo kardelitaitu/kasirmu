@@ -119,6 +119,19 @@ that operators must know how to rotate safely (audit finding **L-4**).
     with this module's `kasirmu-` prefix, and never the `.part` file the current
     attempt is resuming.
 
+    **The download name and the install path are confined to the updates
+    directory.** `start_apk_download` filtered the renderer-supplied name to
+    `[A-Za-z0-9._-]`, which left `.` and `..` intact: a name of `..` resolved to
+    the cache directory itself, and a name without the `kasirmu-` prefix wrote a
+    file the cache-bound rule would never retire. It now refuses any name that
+    is not already a clean finished download name. `prepare_and_launch_update`
+    accepted any existing path the renderer handed it and checked nothing else —
+    it takes SETTINGS_EDIT and only the updater passes a path, but the command
+    itself did not verify that. It now canonicalises both paths and requires the
+    file to sit directly in `updates/` under a finished `kasirmu-*.apk` name, so
+    a file outside the downloads directory, a foreign APK, a `.part` partial or a
+    symlink pointing out of the directory is refused.
+
     **A download that stops mid-body now fails instead of hanging forever.** The
     manifest check has always had a ten-second ceiling, but the download client
     was built with `reqwest::Client::new()` and so had no timeout of any kind. A
