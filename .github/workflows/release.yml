@@ -687,8 +687,11 @@ jobs:
             release-assets/*
 
       # RELEASE-06: provenance attestation for the exact released artifacts.
-      # Covers every published asset class (AppImage/deb installers, NSIS/MSI,
-      # DMG, and both updater manifests) plus the four install scripts.
+      # Covers every published asset class: the AppImage/deb, NSIS/MSI and DMG
+      # installers, the macOS updater payload (*.app.tar.gz) the manifest's
+      # darwin URLs point at, both updater manifests, SHA256SUMS.txt and the
+      # four install scripts. Leaving any of these out ships a file that can be
+      # swapped without breaking provenance for the rest.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -698,8 +701,10 @@ jobs:
             release-assets/*.exe
             release-assets/*.msi
             release-assets/*.dmg
+            release-assets/*.app.tar.gz
             release-assets/latest.json
             release-assets/beta.json
+            release-assets/SHA256SUMS.txt
             release-assets/install.ps1
             release-assets/uninstall.ps1
             release-assets/install.sh

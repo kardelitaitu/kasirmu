@@ -98,7 +98,12 @@ WF = ROOT / ".github" / "workflows" / "release.yml"
 #: payload), so the exemption is narrow: only an archive whose name ends in
 #: `/bundle/macos/` -- the macOS bundler's own output directory, which no docker
 #: target ever wrote to.
-_UPDATER_ARCHIVE_RE = re.compile(r"[^\s'\"]*/bundle/macos/[^\s'\"]*\.app\.tar\.gz")
+# The same archive is named again in the attestation step as the STAGED copy
+# under release-assets/ (`release-assets/*.app.tar.gz`). That is not a docker
+# residue either, so the exemption covers the two exact spellings.
+_UPDATER_ARCHIVE_RE = re.compile(
+    r"[^\s'\"]*/bundle/macos/[^\s'\"]*\.app\.tar\.gz"
+    r"|release-assets/\*\.app\.tar\.gz")
 
 
 def strip_updater_archive(line: str) -> str:
@@ -385,6 +390,31 @@ def validate(text: str, root=None) -> list[str]:
             "the latest.json/asset cross-check no longer fails on a missing "
             "asset -- it must exit non-zero, not warn")
 
+    # ── Attestation must cover every published asset class ─────────────
+    #
+    # The publish job creates a provenance attestation for the release
+    # artifacts. But `subject-path` is a hand-maintained glob list, so a newly
+    # added artifact (the macOS updater payload `*.app.tar.gz`) is easy to
+    # leave out while the comment claims every asset is covered. A missing
+    # subject ships an unattested file, so the attestation step is graded
+    # whenever it exists: the macOS payload and SHA256SUMS.txt must both be in
+    # subject-path.
+    attest_paths = []
+    for step in (jobs.get("release-publish", {}).get("steps") or []):
+        uses = str(step.get("uses", ""))
+        if "attest-build-provenance" not in uses:
+            continue
+        blob = (step.get("with") or {}).get("subject-path") or ""
+        attest_paths.append(str(blob))
+    if attest_paths:
+        for label, needed in (("macOS updater payload", "release-assets/*.app.tar.gz"),
+                              ("SHA256SUMS.txt", "release-assets/SHA256SUMS.txt")):
+            if not any(needed in paths for paths in attest_paths):
+                problems.append(
+                    f"the attestation step omits the {label} ({needed}) from "
+                    "subject-path -- provenance would not cover every "
+                    "published asset class")
+
     # ── Ordering and privilege ────────────────────────────────────────
     if jobs.get("release-publish", {}).get("needs") != "release-build":
         problems.append("release-publish does not need release-build")
@@ -461,6 +491,15 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("trust an emit that never fired",
      '            if [ -n "$(find artifacts -type f -name "*.$bundle" | head -1)" ]; then',
      '            if false; then'),
+    # The attestation step lists subjects by hand. Dropping a class (the macOS
+    # updater payload or the checksum file) still produces a valid attestation
+    # -- for the files it did include -- so nothing else notices the omission.
+    ("attest without the macOS updater payload",
+     "            release-assets/*.app.tar.gz\n            release-assets/latest.json",
+     "            release-assets/latest.json"),
+    ("attest without the checksum file",
+     "            release-assets/SHA256SUMS.txt\n            release-assets/install.ps1",
+     "            release-assets/install.ps1"),
     ("grant write token repo-wide",
      "permissions:\n  contents: read\n\ndefaults:",
      "permissions:\n  contents: write\n  id-token: write\n\ndefaults:"),
