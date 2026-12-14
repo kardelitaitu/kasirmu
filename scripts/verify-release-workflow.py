@@ -273,6 +273,46 @@ def validate(text: str, root=None) -> list[str]:
                     f"release.yml never emits that key, so such an install falls "
                     f"back to the other payload and {consequence}")
 
+    # ── An emitted key must prove it FIRED, not just that the line exists ──
+    #
+    # Every installer-suffix emit is wrapped in `[ -n "$..._SIG" ]`, so a build
+    # whose bundler stopped signing one package type publishes a manifest that
+    # simply omits that client's key -- silently. The rule above grades the
+    # STATEMENT and is satisfied by a line that can never run. What catches the
+    # real failure is the run-time comparison of the artifacts that were built
+    # against the keys that were emitted; require that comparison to exist and
+    # to fail hard, since a warning leaves the manifest short of the key anyway.
+    builds_suffix_bundle = any(
+        bundle in {b.strip().lower()
+                   for b in str(entry.get("bundles", "")).split(",")}
+        for entry in (jobs.get("release-build", {})
+                      .get("strategy", {}).get("matrix", {}).get("include", []) or [])
+        for bundle in INSTALLER_SUFFIX_BUNDLES)
+    guard_start = text.find('for pair in "deb:linux-x86_64-deb"')
+    guard_end = text.find("done", guard_start) if guard_start >= 0 else -1
+    runtime_guard = (text[guard_start:guard_end + 4]
+                     if guard_start >= 0 and guard_end >= 0 else None)
+    if runtime_guard is None and builds_suffix_bundle:
+        problems.append(
+            "release.yml emits the installer-suffix manifest keys behind "
+            "non-empty checks, so a signature that never arrived is skipped "
+            "instead of failing the release -- and latest.json then has no key "
+            "for those clients, which is the whole bug the keys exist to "
+            "prevent. Nothing compares the built artifacts against the emitted "
+            "keys")
+    elif runtime_guard is not None and "exit 1" not in runtime_guard:
+        problems.append(
+            "the artifacts-versus-emitted-keys check in release.yml does not "
+            "exit 1, so a missing signature only warns and the manifest "
+            "publishes without that client's key")
+    elif runtime_guard is not None and not re.search(
+            r'\n\s*if \[ -n "\$\(find artifacts -type f -name "\*\.\$bundle"',
+            runtime_guard):
+        problems.append(
+            "the artifacts-versus-emitted-keys check in release.yml no longer "
+            "gates on a .$bundle actually being in artifacts/, so every "
+            "iteration is skipped and the emits stay unverified")
+
     # ── Signing must stay fatal, and must happen where the build happens ──
     #
     # Two separate facts, graded separately, because they now live in two places:
@@ -413,6 +453,14 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("hand .msi installs the NSIS installer",
      '          if [ -n "$WIN_MSI_SIG" ]; then emit windows-x86_64-msi "$WIN_MSI_SIG"; fi',
      '          # .msi clients fall back to the NSIS entry'),
+    # The static rule above proves the EMIT STATEMENT exists; it cannot see
+    # whether the emit FIRED, because each one is guarded by a non-empty check.
+    # This mutation removes the runtime guard that compares the built artifacts
+    # against the emitted keys, which is the only thing that catches a bundler
+    # that silently stopped signing a package type.
+    ("trust an emit that never fired",
+     '            if [ -n "$(find artifacts -type f -name "*.$bundle" | head -1)" ]; then',
+     '            if false; then'),
     ("grant write token repo-wide",
      "permissions:\n  contents: read\n\ndefaults:",
      "permissions:\n  contents: write\n  id-token: write\n\ndefaults:"),

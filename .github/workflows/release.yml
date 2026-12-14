@@ -569,6 +569,31 @@ jobs:
           fi
 
           [ -f latest.json ] || { echo "::error::no platforms signed — no installer artifacts"; exit 1; }
+
+          # An installer suffix whose signature never arrived is the failure
+          # the static gate in scripts/verify-release-workflow.py cannot see:
+          # that gate proves the emit STATEMENT exists, not that it fired. The
+          # .deb and .msi emits are guarded by `[ -n "$..._SIG" ]`, so a build
+          # that silently stopped signing them would publish a manifest with no
+          # key for those clients and every one of them would fall back to the
+          # wrong-format payload -- exactly the bug the keys exist to prevent.
+          # Derive the answer from the ARTIFACTS, which is what actually shipped:
+          # if a .deb was built, its own signature must be present and its
+          # manifest key must have been emitted.
+          for pair in "deb:linux-x86_64-deb" "rpm:linux-x86_64-rpm" "msi:windows-x86_64-msi"; do
+            bundle="${pair%%:*}"; key="${pair##*:}"
+            if [ -n "$(find artifacts -type f -name "*.$bundle" | head -1)" ]; then
+              [ -n "$(find artifacts -type f -name "*.$bundle.sig" | head -1)" ] || {
+                echo "::error::artifacts contain a .$bundle but no .$bundle.sig -- the bundler signed it under a different name, or createUpdaterArtifacts stopped covering this package type"
+                exit 1
+              }
+              grep -q "\"$key\"" latest.json || {
+                echo "::error::the release built a .$bundle but latest.json has no $key entry -- those clients would be handed the wrong-format payload and could never self-update"
+                exit 1
+              }
+            fi
+          done
+
           cp latest.json beta.json
           echo "Generated latest.json:"
           cat latest.json
