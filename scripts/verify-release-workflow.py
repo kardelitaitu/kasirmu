@@ -677,7 +677,20 @@ def _shell_ladder_body() -> int:
         "      - run: |\n"
         "          for ext in AppImage exe; do\n"
         "            echo \"$ext\"\n"
-        "          done\n")
+        "          done\n"
+        # GOOD must be sound on EVERY other family, not just the inventory one.
+        # It was missing the latest.json/asset cross-check, so rung 1's fixture
+        # earned two findings -- its own 'zst' demand AND this absent gate -- and
+        # the rung's "exactly ONE finding" assertion then failed on a CORRECT
+        # run. That is what left the self-test red at HEAD after 579adfd98 added
+        # the rule: a fixture that is unsound elsewhere cannot isolate one fact.
+        "      - run: |\n"
+        "          cat > /tmp/manifest-payloads.txt <<'FX'\n"
+        "          fx-asset.bin\n"
+        "          FX\n"
+        "          while IFS= read -r name; do\n"
+        "            grep -qx \"$name\" /tmp/attached.txt || { echo \"no such asset is attached: $name\"; exit 1; }\n"
+        "          done < /tmp/manifest-payloads.txt\n")
 
     with tempfile.TemporaryDirectory(dir=fixture_root(),
                                      ignore_cleanup_errors=True) as td:
@@ -788,8 +801,13 @@ def _shell_ladder_body() -> int:
         # must do is exit 0 with every inline case passing and no traceback.
         # Requiring the ladder line here would fail a correct run.
         rc, said = grade(one, ("--self-test",))
+        # The count is DERIVED from MUTATIONS, so a literal here goes stale the
+        # moment one is added -- which is exactly what made this rung fail after
+        # 579adfd98 added the ninth. Grade the property (every mutation caught),
+        # not a number that has to be edited in two places.
+        _caught = "self-test: all %d mutations caught" % len(MUTATIONS)
         if (rc != 0
-                or "self-test: all 8 mutations caught" not in said
+                or _caught not in said
                 or "FAIL" in said
                 or "Traceback" in said
                 or "LADDER OK" in said):
