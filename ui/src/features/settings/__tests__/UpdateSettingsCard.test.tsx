@@ -331,6 +331,58 @@ describe('UpdateSettingsCard', () => {
     expect(screen.queryByText(/settings-updater-installer-unavailable/)).not.toBeInTheDocument();
   });
 
+  it('offers the install again after cancelling in the OS installer', async () => {
+    // Opening the installer backgrounds the activity; cancelling there returns to
+    // the SAME WebView with the same React state. 'installer_open' with no way back
+    // would be a latch with no control on screen at all.
+    const user = userEvent.setup();
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => true,
+      launchPackageInstaller: vi.fn().mockReturnValue(true),
+    };
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        return Promise.resolve({
+          ready: true,
+          backupPath: '/cache/backups/backup.db',
+          apkPath: '/cache/updates/app.apk',
+          previousVersion: '0.0.41',
+        });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-download-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-install-btn'));
+    await waitFor(() => {
+      expect(screen.getByText(/The Android installer is open/)).toBeInTheDocument();
+    });
+
+    // The operator cancels in the OS installer and the activity becomes visible again.
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/The Android installer is open/)).not.toBeInTheDocument();
+  });
+
   it('treats a missing bridge method as a failed handoff', async () => {
     // This card only mounts on the tablet shell, and that shell always injects
     // `__kasirmuNative`. So an absent method is not "nothing to do" -- the install

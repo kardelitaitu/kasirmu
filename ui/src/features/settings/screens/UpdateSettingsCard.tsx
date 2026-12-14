@@ -90,6 +90,25 @@ export function UpdateSettingsCard() {
     };
   }, []);
 
+  // Return from the OS installer when the operator cancels it.
+  //
+  // Opening the installer puts this activity in the background; cancelling there
+  // brings the SAME WebView back with the same React state. Without this effect
+  // the card would sit on "The Android installer is open" forever, with no
+  // control at all -- a latch, and the APK is still on disk so there IS a next
+  // step worth offering. Only `installer_open` is rewound: every other step
+  // either owns its own exit path or is terminal by design.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setStep((current) => (current === 'installer_open' ? 'ready' : current));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
+
   // Check if native bridge is available and if unknown apps install permission is granted
   const canRequestInstall = useCallback((): boolean => {
     if (typeof window === 'undefined' || !window.__kasirmuNative?.canRequestPackageInstalls) {
@@ -240,14 +259,14 @@ export function UpdateSettingsCard() {
           setErrorMessage(l10n.getString('settings-updater-installer-unavailable'));
           return;
         }
-        // Opened. This card is now DONE: the OS installer is in front of the
-        // operator and this WebView is behind it. Leaving the step on 'installing'
-        // kept the spinner and the sentence "Creating pre-update database
-        // backup..." on screen for as long as the operator took in the installer --
-        // a backup that had already finished, and a progress claim about work this
-        // card is not doing. The card is remounted from scratch when the shell
-        // reattaches after the install, so this state needs no exit path; it must
-        // simply not lie.
+        // Opened. Leaving the step on 'installing' kept the spinner and the
+        // sentence "Creating pre-update database backup..." on screen for as long
+        // as the operator took in the installer -- a backup that had already
+        // finished, and a progress claim about work this card is not doing.
+        //
+        // 'installer_open' is not a terminal state: cancelling in the OS installer
+        // returns to this same WebView, and the visibilitychange effect above
+        // rewinds it to 'ready' so the install can be retried.
         setStep('installer_open');
       }
     } catch (err: unknown) {
