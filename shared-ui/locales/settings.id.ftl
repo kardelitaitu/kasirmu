@@ -544,6 +544,7 @@ data-mgmt-restore-pending-desc = Pemulihan telah diminta dan akan dijalankan saa
 data-mgmt-restore-pending-requested = Diminta
 data-mgmt-restore-pending-unreadable = Permintaan yang tertunda tidak dapat dibaca
 data-mgmt-restore-cli-hint = Anda juga dapat memulihkan dari baris perintah: jalankan perintah restore CLI kasir.mu saat aplikasi tertutup.
+data-mgmt-restore-tablet-unavailable = Memulihkan cadangan tidak tersedia di tablet. Buka basis data toko ini dari pemasangan kasir.mu di desktop untuk memulihkannya.
 data-mgmt-toast-restore-success = Pemulihan diminta. Akan dijalankan saat kasir.mu dijalankan berikutnya.
 data-mgmt-toast-restore-fail = Tidak dapat meminta pemulihan
 data-mgmt-toast-restore-store-mismatch = Nama toko itu tidak cocok dengan cadangan

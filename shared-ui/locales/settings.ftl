@@ -655,6 +655,9 @@ data-mgmt-restore-pending-desc = A restore has been requested and will run the n
 data-mgmt-restore-pending-requested = Requested
 data-mgmt-restore-pending-unreadable = The pending request could not be read
 data-mgmt-restore-cli-hint = You can also restore from the command line: run the kasir.mu CLI restore command while the app is closed.
+# Shown on the TABLET, where the CLI hint above is unusable: kasirmu-cli is not a
+# dependency of apps/mobile-tauri, so the device cannot run a restore command.
+data-mgmt-restore-tablet-unavailable = Restoring a backup is not available on the tablet. Open the store database from a desktop install of kasir.mu to restore one.
 
 # Toast notifications
 data-mgmt-toast-restore-success = Restore requested. It will run the next time kasir.mu starts.
