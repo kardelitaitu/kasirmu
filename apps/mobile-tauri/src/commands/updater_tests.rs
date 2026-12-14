@@ -241,6 +241,131 @@ fn a_failed_pre_update_backup_refuses_the_update() {
     );
 }
 
+// ── Pre-update backup retention ─────────────────────────────────────
+//
+// The updater wrote one VACUUM INTO snapshot per install attempt and nothing
+// ever deleted them, so app-private storage grew unbounded. The card can now
+// be retried after a cancelled OS install (the visibilitychange rewind), which
+// turns every abandoned attempt into another vault-sized file. These cases pin
+// the bound and, more importantly, pin WHICH files it may delete.
+
+/// Write `count` snapshots whose names follow the writer's pattern, one minute
+/// apart so lexical order is unambiguous.
+fn seed_snapshots(dir: &Path, count: usize) {
+    for minute in 0..count {
+        let name = format!("pre_update_0.0.41_20260101_1200{minute:02}.db");
+        std::fs::write(dir.join(name), b"snapshot").expect("seed a snapshot");
+    }
+}
+
+fn snapshot_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read the backup dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn pruning_keeps_the_newest_snapshots_and_deletes_the_rest() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_snapshots(dir.path(), 5);
+
+    prune_pre_update_backups(dir.path(), 3).await;
+
+    let names = snapshot_names(dir.path());
+    // The NEWEST three survive; the oldest two go. A retention that kept the
+    // oldest would delete the recovery point the update just created.
+    assert_eq!(
+        names,
+        vec![
+            "pre_update_0.0.41_20260101_120002.db",
+            "pre_update_0.0.41_20260101_120003.db",
+            "pre_update_0.0.41_20260101_120004.db",
+        ],
+        "the newest snapshots must be the survivors"
+    );
+}
+
+#[tokio::test]
+async fn pruning_leaves_unrelated_files_alone() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_snapshots(dir.path(), 5);
+    std::fs::write(dir.path().join("update.apk"), b"not a backup").expect("seed an apk");
+    std::fs::write(dir.path().join("notes.txt"), b"not a backup either").expect("seed a note");
+
+    prune_pre_update_backups(dir.path(), 1).await;
+
+    let names = snapshot_names(dir.path());
+    assert!(
+        names.contains(&"update.apk".to_string()),
+        "deleted a non-backup file"
+    );
+    assert!(
+        names.contains(&"notes.txt".to_string()),
+        "deleted a non-backup file"
+    );
+    assert_eq!(
+        names
+            .iter()
+            .filter(|n| n.starts_with("pre_update_"))
+            .count(),
+        1,
+        "the bound was not applied to the snapshots: {names:?}"
+    );
+}
+
+#[tokio::test]
+async fn pruning_is_a_no_op_below_the_bound_and_on_a_missing_dir() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_snapshots(dir.path(), 2);
+    prune_pre_update_backups(dir.path(), 3).await;
+    assert_eq!(
+        snapshot_names(dir.path()).len(),
+        2,
+        "deleted below the bound"
+    );
+
+    // A directory that does not exist is not an error: the caller has already
+    // verified the backup, and this must never turn into a failed install.
+    prune_pre_update_backups(&dir.path().join("absent"), 3).await;
+}
+
+/// The pruner must actually RUN after a backup is taken.
+///
+/// The three cases above prove `prune_pre_update_backups` keeps the newest and
+/// touches nothing else; none of them proves the install path calls it. Deleting
+/// the call site left every test green, which is precisely the "enforced but
+/// never invoked" shape this file already documents elsewhere (the manifest
+/// floor, `require_pre_update_backup`). A source pin is the honest instrument
+/// here: the call sits inside a `#[command]` that needs a live `AppHandle`, a
+/// session and a database, so no unit test can reach it.
+#[test]
+fn the_install_path_actually_prunes_the_backup_directory() {
+    let src = include_str!("updater.rs");
+    let code_lines: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+
+    let call = "prune_pre_update_backups(&backup_dir, PRE_UPDATE_BACKUP_RETENTION)";
+    assert!(
+        code_lines.iter().any(|line| line.contains(call)),
+        "prepare_and_launch_update no longer prunes the backup directory, so the cache \
+         grows by one vault-sized snapshot per install attempt"
+    );
+
+    // And the bound it is called with must be a real limit, not something that
+    // keeps one snapshot (which would delete the recovery point the current
+    // install depends on).
+    assert!(
+        PRE_UPDATE_BACKUP_RETENTION >= 2,
+        "retention below 2 keeps no recovery point for the build being replaced"
+    );
+}
+
 // ── Wire-key pins for the OUTBOUND DTOs ────────────────────────────
 //
 // These three structs are serialised straight to the renderer, so their

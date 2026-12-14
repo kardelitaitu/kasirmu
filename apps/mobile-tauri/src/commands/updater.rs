@@ -28,6 +28,20 @@ pub const SETTING_PREVIOUS_VERSION: &str = "updater.previous_version";
 /// Settings key for storing the pre-update backup snapshot path.
 pub const SETTING_LAST_BACKUP_PATH: &str = "updater.last_backup_path";
 
+/// How many pre-update backups a tablet keeps in its cache directory.
+///
+/// The updater writes one VACUUM INTO snapshot per install attempt and nothing
+/// ever removed them, so the directory grew without a bound. That was merely
+/// untidy while an install could only be attempted once per downloaded APK --
+/// and became a real leak once cancelling the OS installer started handing the
+/// card back to the ready step for a retry: every retry is a fresh vault-sized
+/// file in app-private storage.
+///
+/// Three, not one: the newest may belong to an install that is still running,
+/// and the one before it is the recovery point for the build being replaced.
+/// A fourth exists only because something went wrong twice.
+pub const PRE_UPDATE_BACKUP_RETENTION: usize = 3;
+
 // ── Manifest and DTO types ──────────────────────────────────────────
 
 /// Platform asset metadata inside latest-android.json.
@@ -528,6 +542,59 @@ pub async fn start_apk_download(
     Ok(target_path.to_string_lossy().to_string())
 }
 
+/// Delete all but the newest `keep` pre-update backups in `backup_dir`.
+///
+/// Ordering is by FILENAME, not modification time: the writer names each
+/// snapshot `pre_update_<version>_<timestamp>.db` and the timestamp is fixed
+/// width (`%Y%m%d_%H%M%S`), so lexical order is chronological order even across
+/// a clock that steps backwards, and it does not depend on the filesystem
+/// preserving mtime. Anything that does not carry the prefix is left alone --
+/// this may only delete files it wrote.
+///
+/// Best effort by design: the backup this call runs after has already been
+/// verified, and failing an update because an OLD snapshot could not be deleted
+/// would trade a real upgrade for tidiness. Errors are logged, never returned.
+async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
+    let prefix = "pre_update_";
+    let Ok(mut entries) = tokio::fs::read_dir(backup_dir).await else {
+        return;
+    };
+
+    let mut snapshots: Vec<PathBuf> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with(prefix) && name.ends_with(".db") {
+            snapshots.push(path);
+        }
+    }
+
+    if snapshots.len() <= keep {
+        return;
+    }
+    snapshots.sort();
+
+    // Oldest first, and only the surplus: the newest `keep` are the ones that
+    // may still be needed.
+    let surplus = snapshots.len() - keep;
+    for stale in snapshots.into_iter().take(surplus) {
+        if let Err(error) = tokio::fs::remove_file(&stale).await {
+            tracing::warn!(
+                path = %stale.display(),
+                %error,
+                "could not delete a stale pre-update backup"
+            );
+        } else {
+            tracing::info!(
+                path = %stale.display(),
+                "deleted a stale pre-update backup"
+            );
+        }
+    }
+}
+
 /// Whether an update may proceed when its pre-update safety backup could not be
 /// written. `None` means the backup exists; `Some(_)` carries the writer's error.
 ///
@@ -618,6 +685,13 @@ pub async fn prepare_and_launch_update(
             )
             .map_err(|e| AppError::Internal(format!("Save last backup path: {e}")))?;
     }
+
+    // Bound the cache directory. The snapshot just written is now the newest, so
+    // pruning here keeps the recovery point that matters and discards only older
+    // attempts. Deliberately after the two settings writes: those name the backup
+    // this call produced, and a prune that ran first could delete a file the same
+    // call was about to depend on.
+    prune_pre_update_backups(&backup_dir, PRE_UPDATE_BACKUP_RETENTION).await;
 
     Ok(PrepareUpdateResult {
         ready: true,

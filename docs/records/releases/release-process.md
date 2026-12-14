@@ -66,6 +66,17 @@ that operators must know how to rotate safely (audit finding **L-4**).
     this field before 2026-12-14: the generator emitted it, the client parsed it,
     and no code read it, so the warning could never appear.
 
+    **A tablet keeps only the three newest pre-update backups.** Each install
+    attempt takes a `VACUUM INTO` snapshot of the store database into the app
+    cache before it hands off to the Android package installer, and every one of
+    those files used to stay there forever — nothing pruned them. That was
+    already a slow leak and got worse when a cancelled OS install started
+    returning the card to a retryable state: each retry is another vault-sized
+    file in app-private storage. `prepare_and_launch_update` now prunes to
+    `PRE_UPDATE_BACKUP_RETENTION` (3) after it takes its own snapshot, so the
+    recovery point for the build being replaced always survives. Pruning is best
+    effort: a snapshot that cannot be deleted is logged, never a failed update.
+
     The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate
