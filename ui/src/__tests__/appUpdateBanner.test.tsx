@@ -178,10 +178,20 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
     setShellKind('tablet');
     setUpdate({ notes: 'Bug fixes' });
 
-    render(<UpdateBanner />, { wrapper });
+    const { container } = render(<UpdateBanner />, { wrapper });
 
     expect(screen.queryByText(/Update available/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /install/i })).toBeNull();
+
+    // Not just the update branch: the rollback and blocked branches rendered
+    // there too, so the assertion is that the banner contributes nothing.
+    window.localStorage.setItem('updater.previous_version', '0.0.41');
+    mocks.version.currentVersion = '0.0.40';
+    const view = render(<UpdateBanner />, { wrapper });
+    expect(screen.queryByText(/Update may have failed/i)).toBeNull();
+    view.unmount();
+    expect(container.childElementCount).toBe(0);
+    window.localStorage.clear();
   });
 
   it('renders the update banner when an update is available', async () => {

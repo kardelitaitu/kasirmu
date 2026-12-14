@@ -216,6 +216,12 @@ export default function UpdateBanner() {
 
   // ── Render logic ──────────────────────────────────────────────
 
+  // Every hook above has run, so this is a conditional RENDER, not a
+  // conditional hook. The tablet shell does not register the desktop updater
+  // plugin, so no branch below can be driven there — and `useVersionStatus`
+  // cannot tell a missing plugin from an unanswered check.
+  if (isTablet) return null;
+
   // Priority 1: Rollback recovery banner (if a previous update may have failed)
   if (showRollback && previousVersion) {
     return (
@@ -334,12 +340,8 @@ export default function UpdateBanner() {
     );
   }
 
-  // Priority 4: Update available banner (existing + backup improvements)
-  //
-  // `isTablet` is a shape test, NOT a device test: on the tablet this banner has
-  // no updater plugin to drive, so every branch above is unreachable there and
-  // the one below renders nothing.
-  if (isTablet || !updateAvailable || dismissed) {
+  // The update branch below.
+  if (!updateAvailable || dismissed) {
     return null;
   }
 
