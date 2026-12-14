@@ -66,6 +66,7 @@ const FTL = [
   'settings-desktop-updater-checking = Checking for updates…',
   'settings-desktop-updater-up-to-date = This build is the latest release.',
   'settings-desktop-updater-unknown = Could not reach the update server.',
+  'settings-desktop-updater-installed = The update is installed. Close and reopen the app.',
   'settings-desktop-updater-check-again = Check again',
   'settings-desktop-updater-install = Install update',
   'settings-desktop-updater-installing = Installing…',
@@ -186,6 +187,27 @@ describe('DesktopUpdateCard', () => {
 
     await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(1));
     expect(createBackup).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the update is installed when the plugin RESOLVES without exiting', async () => {
+    // macOS/Linux install in place and resolve (only Windows exits the process).
+    // Before this the card snapped back to its normal row -- "latest release"-
+    // style controls with a live install button for a payload already on disk,
+    // and a second install would take a second backup.
+    const user = userEvent.setup();
+    setUpdate();
+    mocks.version.instance = {
+      rawJson: { version: '9.9.9' },
+      downloadAndInstall: vi.fn(() => Promise.resolve()),
+    };
+
+    render(<DesktopUpdateCard />, { wrapper });
+    await user.click(screen.getByTestId('desktop-updater-install-btn'));
+
+    await waitFor(() =>
+      expect(screen.getByText(/The update is installed/)).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('desktop-updater-install-btn')).toBeNull();
   });
 
   it('installs ONCE when the button is double-tapped', async () => {

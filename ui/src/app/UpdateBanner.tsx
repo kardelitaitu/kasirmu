@@ -167,6 +167,7 @@ export default function UpdateBanner() {
   const {
     installing,
     backingUp,
+    installed,
     downloadPercent,
     error: installError,
     install: handleInstall,
@@ -297,7 +298,35 @@ export default function UpdateBanner() {
     );
   }
 
-  // Priority 3: Update available banner (existing + backup improvements)
+  // Priority 3: the update is INSTALLED and the app must be restarted.
+  //
+  // This branch exists because `downloadAndInstall()` only exits the process on
+  // Windows. On macOS and Linux it installs in place and resolves, so without
+  // this the banner fell straight back to Priority 4 -- a green "Update
+  // available" bar for a payload that was already on disk, install button live
+  // again and every tap taking another backup. `dismissed` is deliberately NOT
+  // consulted: closing the message must not make an un-restarted install look
+  // like it never happened.
+  if (installed) {
+    return (
+      <div className="update-banner update-banner--warning" role="status" aria-live="polite">
+        <div className="update-banner-content">
+          <svg className="update-banner-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+            <polyline points="22 4 12 14.01 9 11.01" />
+          </svg>
+          <span className="update-banner-text">
+            <Localized id="update-banner-restart-title"><strong>Update installed:</strong></Localized>{' '}
+            <Localized id="update-banner-restart-desc">
+              <span>Close and reopen the app to start the new version.</span>
+            </Localized>
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  // Priority 4: Update available banner (existing + backup improvements)
   if (!updateAvailable || dismissed) {
     return null;
   }
@@ -340,7 +369,7 @@ export default function UpdateBanner() {
           type="button"
           className="update-banner-btn update-banner-btn--primary"
           onClick={handleInstall}
-          disabled={installing || backingUp || versionBlocked}
+          disabled={installing || backingUp || versionBlocked || installed}
           aria-label={l10n.getString(
             backingUp
               ? 'update-banner-backing-up-aria'

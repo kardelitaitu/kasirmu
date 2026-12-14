@@ -58,6 +58,15 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
   1. Open **Settings** → **About** → Click **Check for Updates**.
   2. When prompted with the update banner, click **Install Update**.
   3. Tauri executes the installer with `basicUi` mode, terminating the app and replacing application binaries in `%PROGRAMFILES%\kasir.mu`.
+
+  **Windows exits the app; macOS and Linux do not.** The plugin's Windows
+  installer calls `std::process::exit(0)` after handing off to NSIS/MSI, but its
+  macOS and Linux installers replace the payload in place and return — the old
+  process keeps running the old code. Both in-app surfaces therefore end on
+  "Update installed: close and reopen the app to start the new version" rather
+  than pretending the update finished. There is no automatic relaunch:
+  `tauri-plugin-process` is not a dependency, and reloading the webview would
+  not start the new binary.
 - **Via Manual Installer:**
   1. Download the verified installer `kasir.mu_<version>_x64-setup.exe`.
   2. Run the installer. NSIS automatically detects existing installations, replaces executable files, and preserves `%APPDATA%\mu.kasir.app` untouched.

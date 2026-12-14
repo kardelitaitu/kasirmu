@@ -81,6 +81,8 @@ const FTL = [
   'update-banner-new-version = new version',
   'update-banner-install = Install',
   'update-banner-installing = Installing…',
+  'update-banner-restart-title = Update installed:',
+  'update-banner-restart-desc = Close and reopen the app to start the new version.',
   'update-banner-install-aria = Install update',
   'update-banner-installing-aria = Installing update',
   'update-banner-backing-up = Backing up',
@@ -296,6 +298,24 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
 
     release?.();
     await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(1));
+  });
+
+  it('says the update is installed when the plugin RESOLVES without exiting', async () => {
+    // macOS and Linux install in place and resolve; only Windows exits. Treating
+    // the bare resolution as nothing special put the bar back to a green 'Update
+    // available' with a live install button for a payload already on disk.
+    const downloadAndInstall = vi.fn(() => Promise.resolve());
+    setUpdate({ downloadAndInstall });
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+
+    await waitFor(() => expect(screen.getByText(/Update installed/i)).toBeInTheDocument());
+    // The install offer is gone: a second install would take another backup and
+    // rewrite the rollback marker for a build that is already replaced.
+    expect(screen.queryByRole('button', { name: /^install/i })).toBeNull();
   });
 
   it('shows download progress while the payload arrives', async () => {

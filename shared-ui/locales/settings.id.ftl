@@ -1246,6 +1246,7 @@ settings-desktop-updater-below-minimum = Rilis ini memerlukan v{ $minimum } atau
 settings-desktop-updater-checking = Memeriksa pembaruan…
 settings-desktop-updater-up-to-date = Versi ini adalah rilis terbaru. Aplikasi juga memeriksa sendiri saat mulai.
 settings-desktop-updater-unknown = Tidak dapat menghubungi server pembaruan. Status pembaruan versi ini tidak diketahui.
+settings-desktop-updater-installed = Pembaruan sudah terpasang. Tutup dan buka kembali aplikasi untuk menjalankan versi baru.
 settings-desktop-updater-check-again = Periksa lagi
 settings-desktop-updater-install = Pasang pembaruan
 settings-desktop-updater-installing = Memasang…

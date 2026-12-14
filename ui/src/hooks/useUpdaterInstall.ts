@@ -3,15 +3,22 @@
 //! Two surfaces offer a desktop update: the banner (`app/UpdateBanner.tsx`) and
 //! Settings → System Diagnostics. They must not each grow their own copy of
 //! this: the flow takes a database backup, writes the rollback marker, then
-//! hands off to `downloadAndInstall`, which downloads, installs AND restarts
-//! the app — so a second, slightly different implementation is a second set of
-//! ways to lose the backup/marker pairing.
+//! hands off to `downloadAndInstall`, which downloads and installs — so a
+//! second, slightly different implementation is a second set of ways to lose
+//! the backup/marker pairing.
 //!
-//! The hook owns the transient states (installing / backing up / download
-//! percent / error) and the re-entry guard. The CALLER owns whether an install
-//! is allowed at all: the compatibility floor and the update handle are inputs,
-//! so the banner keeps deciding them from the manifest and the Settings card
-//! keeps deciding them from the same shared probe.
+//! `downloadAndInstall()` does NOT always restart the app. Windows launches the
+//! NSIS installer and calls `std::process::exit(0)`; macOS and Linux install in
+//! place and RESOLVE, leaving the old process running (== macOS `install_inner`
+//! at tauri-plugin-updater-2.10.1/src/updater.rs:1217-1310, Linux :968-1142,
+//! Windows exit at :865). So 'the promise resolved' means INSTALLED, not 'the
+//! new build is running', and this hook reports exactly that.
+//!
+//! The hook owns the transient states (installing / backing up / installed /
+//! download percent / error) and the re-entry guard. The CALLER owns whether an
+//! install is allowed at all: the compatibility floor and the update handle are
+//! inputs, so the banner keeps deciding them from the manifest and the Settings
+//! card keeps deciding them from the same shared probe.
 
 import { useCallback, useRef, useState } from 'react';
 import type { Update } from '@tauri-apps/plugin-updater';
@@ -27,6 +34,17 @@ import {
 export interface UpdaterInstallState {
   /** Install handed off (or attempting to); the app may restart. */
   installing: boolean;
+  /**
+   * The downloaded update is INSTALLED and the app must be restarted to run it.
+   *
+   * Distinct from `installing`, which only says a transfer/handoff is running.
+   * `downloadAndInstall()` RESOLVES on macOS and Linux — both install in place
+   * and return `Ok(())` without exiting (only Windows calls
+   * `std::process::exit(0)`). Treating the bare resolution as success left those
+   * two platforms showing a green "Update available" banner for a build that was
+   * already replaced on disk, with the install button live again.
+   */
+  installed: boolean;
   /** The pre-update database backup is being written. */
   backingUp: boolean;
   /** Download progress 0–100, or null before the transfer reports a total. */
@@ -68,6 +86,7 @@ export function useUpdaterInstall({
   currentVersion,
 }: UpdaterInstallOptions): UpdaterInstallState {
   const [installing, setInstalling] = useState(false);
+  const [installed, setInstalled] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -82,8 +101,8 @@ export function useUpdaterInstall({
     //    the render that drew the button and the click that lands on it.
     if (blocked) return;
 
-    // 2. Re-entry guard. `downloadAndInstall()` downloads, installs AND
-    //    RESTARTS the app, and it is preceded by a full database backup — so a
+    // 2. Re-entry guard. `downloadAndInstall()` downloads and installs (and on
+    //    Windows exits the process), and it is preceded by a full database backup — so a
     //    replay takes two backups of the same store, writes the backup marker
     //    twice and then races two installers over one download directory. The
     //    state flag is committed on the next render, after the second tap.
@@ -125,6 +144,16 @@ export function useUpdaterInstall({
         if (total <= 0) return;
         setDownloadPercent(Math.min(100, Math.round((received / total) * 100)));
       });
+
+      // 6. The payload is verified and INSTALLED. On Windows the plugin already
+      //    exited the process above (this line is unreachable there); on macOS
+      //    and Linux it returns and the new build is on disk but NOT running.
+      //    Saying so, and offering the restart, is the difference between a
+      //    finished update and a banner that keeps offering one that already
+      //    happened.
+      setInstalling(false);
+      setDownloadPercent(null);
+      setInstalled(true);
     } catch (err) {
       // Installation failed — the surface stays usable for a retry.
       installingRef.current = false;
@@ -135,5 +164,5 @@ export function useUpdaterInstall({
     }
   }, [instance, blocked, currentVersion]);
 
-  return { installing, backingUp, downloadPercent, error, install };
+  return { installing, backingUp, installed, downloadPercent, error, install };
 }

@@ -44,7 +44,7 @@ export function DesktopUpdateCard() {
     !!minVersion && !!currentVersion && compareVersions(currentVersion, minVersion) < 0;
   const blocked = state === 'update' && belowFloor;
 
-  const { installing, backingUp, downloadPercent, error, install } = useUpdaterInstall({
+  const { installing, backingUp, installed, downloadPercent, error, install } = useUpdaterInstall({
     instance,
     blocked,
     currentVersion,
@@ -115,6 +115,23 @@ export function DesktopUpdateCard() {
       </div>
 
       <div className="desktop-update-body">
+        {installed && (
+          // macOS and Linux install in place and return, so the payload is on
+          // disk while the OLD process keeps running. Without this the card
+          // snapped back to "latest release"-style controls for a build that
+          // had already been replaced, and its install button re-offered an
+          // install that would take a second backup. There is no in-app
+          // relaunch: tauri-plugin-process is not a dependency, and reloading
+          // the webview would NOT start the new binary.
+          <div className="desktop-update-banner desktop-update-banner--warning" role="status" aria-live="polite">
+            <p className="desktop-update-banner-text">
+              <Localized id="settings-desktop-updater-installed">
+                The update is installed. Close and reopen the app to start the new version.
+              </Localized>
+            </p>
+          </div>
+        )}
+
         {blocked && (
           // The floor is a REFUSAL here, because unlike the tablet the desktop
           // plugin would happily install a build the manifest says is too old to
@@ -161,7 +178,7 @@ export function DesktopUpdateCard() {
           </div>
         )}
 
-        {state !== 'checking' && !blocked && (
+        {state !== 'checking' && !blocked && !installed && (
           <div className="desktop-update-row">
             {state === 'update' ? (
               <Button

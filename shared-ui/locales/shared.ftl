@@ -147,6 +147,8 @@ update-banner-title = Update available
 update-banner-new-version = New version
 update-banner-install = Install
 update-banner-installing = Installing…
+update-banner-restart-title = Update installed:
+update-banner-restart-desc = Close and reopen the app to start the new version.
 update-banner-install-aria = Download and install update
 update-banner-installing-aria = Installing update…
 # Downloaded share, 0-100. Shown in place of "Installing…" while the payload is

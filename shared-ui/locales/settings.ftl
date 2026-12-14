@@ -1292,6 +1292,7 @@ settings-desktop-updater-below-minimum = This release requires v{ $minimum } or 
 settings-desktop-updater-checking = Checking for updates…
 settings-desktop-updater-up-to-date = This build is the latest release. The app also checks on its own at startup.
 settings-desktop-updater-unknown = Could not reach the update server. The update status of this build is unknown.
+settings-desktop-updater-installed = The update is installed. Close and reopen the app to start the new version.
 settings-desktop-updater-check-again = Check again
 settings-desktop-updater-install = Install update
 settings-desktop-updater-installing = Installing…
