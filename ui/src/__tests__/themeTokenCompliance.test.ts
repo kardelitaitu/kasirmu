@@ -3302,7 +3302,9 @@ const LINE_HEIGHT_LITERAL_BASELINE: Array<[string, string, number]> = [
   ["1", "ui/src/features/reports/DashboardScreen.css", 1],
   ["1", "ui/src/features/reports/MenuEngineeringScreen.css", 1],
   ["1", "ui/src/features/restaurant/RestaurantMenu.css", 3],
-  ["1", "ui/src/features/retail/RetailPosScreen.css", 10],
+  ["1", "ui/src/features/retail/RetailPosScreen.css", 9],
+  // 10 -> 9 on 2026-12-15: .retail-undo-bar-dismiss now uses
+  // var(--leading-tight) instead of its hardcoded 1 line-height (undo bar restyle).
   // 3 -> 2 on 2026-10-07, named step: .retail-product-name carried
   // `line-height: 1.2` and was struck with the rest of the orphaned retail block
   // (retail-product-name and retail-product-price had zero references anywhere in

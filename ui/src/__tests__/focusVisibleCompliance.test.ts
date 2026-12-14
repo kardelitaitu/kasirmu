@@ -515,10 +515,13 @@ describe('Focus-visible compliance', () => {
     // :hover/:focus-visible/:disabled rules for the credit settle button,
     // shortcuts close button and quantity-picker controls. No skip pattern
     // changed; the tree grew by those state rules (skipGroups 1292, under 1330).
+    // 2083 -> 2085 on 2026-12-15: the Store POS undo bar added :focus-visible
+    // rings for its undo and dismiss buttons (two more :focus-visible groups,
+    // which the /:focus-visible/ state waiver counts; skipGroups unchanged).
     expect(
       S.skipSelectors,
-      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2083 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
-    ).toBeLessThanOrEqual(2083);
+      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2085 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules; 2083 -> 2085 for the undo bar focus rings). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
+    ).toBeLessThanOrEqual(2085);
     // (4) MEMBERSHIP, not size: the exact list of selectors excused by the
     // compound/descendant boundary rule. Every count above can hold while this set
     // grows by one name, which is what 402b11660 learned for popup -- a floor on
