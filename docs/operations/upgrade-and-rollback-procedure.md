@@ -21,15 +21,24 @@ node scripts/verify-updater-signature.mjs --self-test
 
 ### 1.2 Release Manifest Verification
 
-For each release asset, the updater client checks the manifest (`latest.json` or `beta.json`):
+For each release asset, the updater client checks the manifest (`latest.json`, or
+`beta.json` — the second configured endpoint, which `release.yml` copies from
+`latest.json` byte-for-byte, so it is a FALLBACK for a client whose first request
+fails rather than a separate channel):
 
 ```bash
-node scripts/verify-updater-signature.mjs <manifest.json> <platform> <installer-path>
+node scripts/verify-updater-signature.mjs <manifest.json> <platform> <payload-path>
 ```
+
+The path must be the payload the CLIENT downloads and installs, which is also the
+file whose `.sig` the manifest was built from — not the plain installer page
+somebody might expect: macOS installs `<productName>.app.tar.gz`, Linux installs
+the `.AppImage`, and Windows installs the `.exe` (or `.msi`) itself
+(`tauri-plugin-updater-2.10.1/src/updater.rs:968-975` and `:920-930`).
 
 Example for Windows x64:
 ```bash
-node scripts/verify-updater-signature.mjs latest.json windows-x86_64 "kasir.mu_<version>_x64-setup.nsis.zip"
+node scripts/verify-updater-signature.mjs latest.json windows-x86_64 "kasir.mu_<version>_x64-setup.exe"
 ```
 
 ---

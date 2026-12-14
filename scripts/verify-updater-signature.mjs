@@ -125,7 +125,7 @@ if (args.includes("--self-test")) {
   const [manifestPath, platform, installerPath] = args;
   if (!manifestPath || !platform || !installerPath) {
     console.error(
-      "Usage: node scripts/verify-updater-signature.mjs <manifest.json> <platform> <installer-path>"
+      "Usage: node scripts/verify-updater-signature.mjs <manifest.json> <platform> <payload-path>"
     );
     process.exit(2);
   }
