@@ -215,8 +215,9 @@ require human approval:
 > `release.yml` is live again as a desktop-only pipeline (`release-validate` →
 > `release-build` → `release-publish`) and `android.yml` was **restored on
 > 2026-09-22** — it compiles the Android APK on a `v*` tag or
-> `workflow_dispatch` and uploads it as the workflow artifact
-> `kasirmu-tablet-aarch64`, not as a release asset.
+> `workflow_dispatch`, uploads it as the workflow artifact
+> `kasirmu-tablet-aarch64`, **and on a `v*` tag also attaches that APK plus
+> `latest-android.json` to the GitHub Release itself.**
 >
 > **This block previously said the opposite**, and the correction matters in
 > both directions. It read "pushing a tag currently triggers no pipeline" and
@@ -350,10 +351,28 @@ between draft creation and publish. For the first release, use one of these:
    Confirm the full asset set: `latest.json`, `beta.json`, `SHA256SUMS.txt`,
    AppImage/deb, exe/msi, dmg, **and the macOS updater payload
    (`kasir.mu.app.tar.gz`)** — without that last file every Mac's update URL
-   404s, so it is a required asset, not a by-product. **`android.yml` does run on a `v*` tag** and uploads its APK
-   as a WORKFLOW ARTIFACT (not to the GitHub Release); `ios.yml` is retired, so an
-   IPA appears here only if you build it by hand and
-   attach them with `gh release upload --clobber`.
+   404s, so it is a required asset, not a by-product.
+
+   **Also confirm `latest-android.json` and the `.apk` are attached.** This
+   block used to say `android.yml` uploads its APK only as the workflow
+   artifact `kasirmu-tablet-aarch64` and "not as a release asset", and that is
+   the half of the sentence that was wrong: on a `v*` tag,`android.yml` writes
+   `latest-android.json`, polls up to 30 minutes for this release to exist, and
+   uploads **both** files to it (`gh release upload --clobber`). The workflow
+   artifact is still produced as well; it is simply not the only destination.
+
+   It matters because `release.yml` cannot see this half. Its publish gate
+   verifies every URL in `latest.json` — the DESKTOP manifest — and nothing in
+   that file names an Android asset, so a tag whose Android job failed (no
+   keystore, a failed APK build, an expired runner) publishes a complete,
+   healthy-looking desktop release with **no `latest-android.json` at all**.
+   Every tablet then polls `releases/latest/download/latest-android.json`, gets
+   a 404, and reports a failed check. This is the recommended place to catch
+   it: the draft is on hold, and two `gh release view` lines decide it.
+
+   `ios.yml` is still retired (`.github/workflows/attic/ios.yml.bak`), so an
+   IPA appears here only if you build it by hand and attach it with
+   `gh release upload --clobber`.
 4. Publish when satisfied, then restore the workflow line:
    ```bash
    gh release edit v"$V" --draft=false
