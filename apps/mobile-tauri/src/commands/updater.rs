@@ -42,6 +42,28 @@ pub const SETTING_LAST_BACKUP_PATH: &str = "updater.last_backup_path";
 /// A fourth exists only because something went wrong twice.
 pub const PRE_UPDATE_BACKUP_RETENTION: usize = 3;
 
+/// How long the APK download may go without receiving a byte before it fails.
+///
+/// The manifest check has always had a 10 s ceiling, but the download client was
+/// built with `Client::new()` and so had NO timeout of any kind. A connection
+/// that completes its handshake and then stops sending -- a dropped Wi-Fi link
+/// that the socket layer has not noticed yet, a proxy that holds the response
+/// open, a server that died mid-body -- left `response.chunk()` pending
+/// forever. The command never returned, so the tablet sat on the downloading
+/// step with a frozen progress bar and no cancel control: the only escape was
+/// to kill the app.
+///
+/// This is a per-read ceiling, NOT a whole-request one: a total timeout would
+/// abort a perfectly healthy 105 MB download on a slow link. Each poll of the
+/// stream gets a fresh budget, and progress is what refreshes it.
+pub const DOWNLOAD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the APK download may spend establishing its TCP connection.
+///
+/// Separate from `read_timeout`, which only starts once a response exists: an
+/// unreachable host can otherwise stall inside `send()`.
+pub const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 // ── Manifest and DTO types ──────────────────────────────────────────
 
 /// Platform asset metadata inside latest-android.json.
@@ -449,6 +471,22 @@ fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> Ra
     RangePlan::Fail { status }
 }
 
+/// Build the HTTP client used for the APK download.
+///
+/// Split out from the command body only so a test can hand it millisecond
+/// budgets and prove the ceiling really fires; production always passes
+/// [`DOWNLOAD_READ_TIMEOUT`] and [`DOWNLOAD_CONNECT_TIMEOUT`].
+fn build_download_client(
+    read_timeout: std::time::Duration,
+    connect_timeout: std::time::Duration,
+) -> Result<reqwest::Client, AppError> {
+    reqwest::Client::builder()
+        .read_timeout(read_timeout)
+        .connect_timeout(connect_timeout)
+        .build()
+        .map_err(|e| AppError::Internal(format!("Download client build: {e}")))
+}
+
 /// Download APK streaming with resume and SHA-256 verification.
 #[command]
 pub async fn start_apk_download(
@@ -507,7 +545,7 @@ pub async fn start_apk_download(
         let _ = tokio::fs::remove_file(&target_path).await;
     }
 
-    let client = reqwest::Client::new();
+    let client = build_download_client(DOWNLOAD_READ_TIMEOUT, DOWNLOAD_CONNECT_TIMEOUT)?;
     let mut initial_offset = 0u64;
 
     if part_path.exists()
@@ -583,11 +621,13 @@ pub async fn start_apk_download(
     let mut last_received_sample = received_bytes;
     let mut last_sample_time = Instant::now();
 
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| AppError::Internal(format!("Error reading download stream: {e}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        // The partial file is deliberately left in place: the next attempt
+        // resumes from it by Range rather than starting 100 MB over.
+        AppError::Internal(format!(
+            "Download stalled or failed after {received_bytes} of {total_bytes} bytes: {e}"
+        ))
+    })? {
         file.write_all(&chunk)
             .await
             .map_err(|e| AppError::Internal(format!("Write chunk error: {e}")))?;

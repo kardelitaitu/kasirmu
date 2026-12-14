@@ -115,6 +115,26 @@ that operators must know how to rotate safely (audit finding **L-4**).
     with this module's `kasirmu-` prefix, and never the `.part` file the current
     attempt is resuming.
 
+    **A download that stops mid-body now fails instead of hanging forever.** The
+    manifest check has always had a ten-second ceiling, but the download client
+    was built with `reqwest::Client::new()` and so had no timeout of any kind. A
+    connection that completed its handshake and then went silent — the socket of
+    a dropped Wi-Fi link that the kernel has not noticed yet, a proxy holding the
+    response open, a server that died partway through the APK — left the stream
+    read pending indefinitely. The command never returned, the tablet sat on the
+    downloading step with a frozen progress bar, and the card offers no cancel
+    control: the only escape was to kill the app. The client is now built with a
+    thirty-second `read_timeout` and a fifteen-second `connect_timeout`.
+
+    Two choices in that fix are deliberate. It is a **per-read** budget, not a
+    whole-request one: a total timeout would abort a healthy 105 MB download on a
+    slow till link, so each poll of the stream gets a fresh thirty seconds and
+    progress is what refreshes it. And the partial file is **kept** when the read
+    budget fires, so the retry resumes by `Range` instead of restarting the whole
+    APK — the failure message names both byte counts (`Download stalled or failed
+    after N of M bytes`) so it is distinguishable from a server that answered
+    with an error.
+
     **A release with no build for this tablet no longer reads as "up to date".**
     The manifest names a newer version, but `decide_update` only sets
     `update_available` when an asset matches the device's own ABI — correctly,

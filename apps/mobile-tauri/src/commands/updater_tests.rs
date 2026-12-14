@@ -1001,3 +1001,123 @@ fn decide_update_does_not_offer_an_older_release() {
     assert!(!result.update_available);
     assert_eq!(result.latest_version, "0.0.41");
 }
+
+// ── Download stall ceiling ─────────────────────────────────────────
+//
+// The download client was built with `Client::new()`, so nothing bounded a
+// stream that stops mid-body: the command never returned and the tablet sat on
+// a frozen progress bar with no cancel control. These tests start a real
+// socket that answers the request line and then goes silent.
+
+/// Serve exactly one connection: read the request line, then send a status
+/// line and headers, and then never write another byte.
+///
+/// Returns the bound port. The connection is held open (moved into the spawned
+/// task) for as long as the test runs, which is what makes the stall
+/// observable rather than a plain connection reset.
+async fn silent_after_headers() -> u16 {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a local listener");
+    let port = listener.local_addr().expect("local addr").port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        // A complete HTTP head with a body that never arrives: the client sees
+        // a live connection and no data, which is exactly the stall.
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n";
+        let _ = socket.write_all(head).await;
+        // Sleep past any read budget the caller installed, then drop.
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_download_that_stops_sending_fails_instead_of_hanging_forever() {
+    let port = silent_after_headers().await;
+    let client = build_download_client(
+        std::time::Duration::from_millis(150),
+        std::time::Duration::from_secs(5),
+    )
+    .expect("build the client");
+
+    let started = std::time::Instant::now();
+    let mut response = client
+        .get(format!("http://127.0.0.1:{port}/kasir.apk"))
+        .send()
+        .await
+        .expect("the head arrives before the stall");
+
+    let mut body = Vec::new();
+    let read = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Some(chunk) = response.chunk().await? {
+            body.extend_from_slice(&chunk);
+        }
+        Ok::<(), reqwest::Error>(())
+    })
+    .await;
+
+    let elapsed = started.elapsed();
+    // The outer timeout is a guard against a hang in the test itself, not the
+    // assertion: the client's own read budget must have fired well before it.
+    let inner = read.expect("the read budget must end the stall, not the test timeout");
+    assert!(
+        inner.is_err(),
+        "a stream that stops mid-body must surface an error, not an endless future"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "the stall must end on the client's own budget; it took {elapsed:?}"
+    );
+    assert!(
+        body.is_empty(),
+        "no body bytes were sent, so none may be reported as received"
+    );
+}
+
+#[tokio::test]
+async fn the_production_download_budget_is_bounded() {
+    // A regression here is silent: nothing fails to compile when the constant
+    // grows past a lunch break. Thirty seconds is the documented ceiling, and
+    // a total timeout must NOT be used instead of a per-read one, because it
+    // would abort a healthy 105 MB download on a slow link.
+    assert_eq!(DOWNLOAD_READ_TIMEOUT, std::time::Duration::from_secs(30));
+    assert_eq!(DOWNLOAD_CONNECT_TIMEOUT, std::time::Duration::from_secs(15));
+}
+
+#[test]
+fn the_download_command_uses_the_bounded_client() {
+    // The client is built in the command body, so a unit test cannot reach the
+    // instance. Pin the call instead: removing the timeouts from
+    // `build_download_client` compiles, and every other test still passes,
+    // which is the "enforced but never invoked" shape.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter().any(|line| line.contains(".read_timeout(")),
+        "the download client must set a read timeout"
+    );
+    assert!(
+        live.iter().any(|line| line.contains(".connect_timeout(")),
+        "the download client must set a connect timeout"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("build_download_client(DOWNLOAD_READ_TIMEOUT")),
+        "start_apk_download must build its client through the bounded helper"
+    );
+    let unbounded = live
+        .iter()
+        .filter(|line| line.trim() == "let client = reqwest::Client::new();")
+        .count();
+    assert_eq!(
+        unbounded, 0,
+        "a client built without a timeout leaves the download unbounded"
+    );
+}
