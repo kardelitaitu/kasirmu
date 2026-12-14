@@ -360,6 +360,28 @@ describe('Memo stack clearance — the token chain', () => {
       ),
       'body:has(.memo-stack) .retail-grid padding-bottom must reserve the memo band (inset + 215px + space-2) minus the SKU + function bar chrome',
     ).toBe(true);
+    // Tile view: react-window's Grid is its own scrollport (role="grid") inside
+    // .retail-grid, so the band must live on that inner element and the outer
+    // box must drop its padding or the inner viewport shrinks (measured
+    // 1440x900: 401px instead of 643px).
+    const tileOuter = blocksOf(css, 'body:has\\(\\.memo-stack\\) \\.retail-grid:has\\(> \\[role="grid"\\]\\)');
+    expect(
+      tileOuter.some((b) => /padding-bottom:\s*0/.test(b)),
+      'body:has(.memo-stack) .retail-grid:has(> [role="grid"]) must drop padding-bottom: 0 — tile view scrolls its inner react-window Grid',
+    ).toBe(true);
+    const tileInner = blocksOf(css, 'body:has\\(\\.memo-stack\\) \\.retail-grid > \\[role="grid"\\]');
+    expect(
+      tileInner.length,
+      'RetailPosScreen.css must reserve the memo band on the tile-view scrollport .retail-grid > [role="grid"]',
+    ).toBeGreaterThan(0);
+    expect(
+      tileInner.some((b) =>
+        /padding-bottom:\s*calc\([^;]*var\(--memo-bottom-inset,\s*var\(--space-6\)\)[^;]*\+\s*215px[^;]*\+\s*var\(--space-2\)[^;]*-\s*var\(--space-11\)[^;]*-\s*var\(--touch-target-min\)[^;]*-\s*2\s*\*\s*var\(--space-2\)[^;]*-\s*2px/.test(
+          b.replace(/\s+/g, ' '),
+        ),
+      ),
+      'body:has(.memo-stack) .retail-grid > [role="grid"] padding-bottom must reserve the memo band minus the SKU + function bar chrome',
+    ).toBe(true);
     const subview = blocksOf(css, 'body:has\\(\\.memo-stack\\) #retail-subview-main');
     expect(
       subview.length,

@@ -1558,6 +1558,22 @@ body:has(.memo-stack) .retail-grid {
   );
 }
 
+/* Tile view: react-window's Grid renders its own scrollport (role="grid",
+   height: 100%, overflow: auto) INSIDE .retail-grid. Padding on the outer box
+   shrinks that scrollport instead of extending its scroll range (measured
+   1440x900: inner viewport 401px instead of 643px), so in tile view the band
+   moves onto the inner scroller and the outer box keeps no bottom padding. */
+body:has(.memo-stack) .retail-grid:has(> [role="grid"]) {
+  padding-bottom: 0;
+}
+
+body:has(.memo-stack) .retail-grid > [role="grid"] {
+  padding-bottom: calc(
+    var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2)
+    - var(--space-11) - var(--touch-target-min) - 2 * var(--space-2) - 2px
+  );
+}
+
 body:has(.memo-stack) #retail-subview-main {
   padding-bottom: calc(var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2));
 }
