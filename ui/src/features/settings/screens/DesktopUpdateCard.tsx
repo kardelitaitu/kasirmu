@@ -1,6 +1,8 @@
-import { useCallback } from 'react';
+import { useCallback, useContext } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { Button } from '@/components/Button';
+import { LocaleContext } from '@/i18n/LocaleContext';
+import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
 import { useUpdaterInstall } from '@/hooks/useUpdaterInstall';
 import { formatDisplayVersion } from '@/build-id';
@@ -48,9 +50,21 @@ export function DesktopUpdateCard() {
     currentVersion,
   });
 
+  // The website is path-prefixed (/en/..., /id/...), so the download link needs
+  // the active locale: a bare origin lands on the Astro root, which 404s.
+  const locale = useContext(LocaleContext)?.locale ?? 'en';
+
   const handleCheckAgain = useCallback(() => {
     resetVersionStatus();
   }, []);
+
+  // The floor's own copy says "Download the current version from the website",
+  // and until this button existed the blocked branch rendered NO control at all
+  // (the `!blocked` guard below hid the whole row, retry included). An
+  // instruction with no affordance is the same dead end the tablet card had.
+  const handleDownloadFromWebsite = useCallback(() => {
+    void openExternalUrl(`${WEBSITE_ORIGIN}/${locale}/download/`);
+  }, [locale]);
 
   const primaryLabel = backingUp
     ? l10n.getString('settings-desktop-updater-backing-up')
@@ -115,6 +129,24 @@ export function DesktopUpdateCard() {
                 Download the current version from the website.
               </Localized>
             </p>
+            <div className="desktop-update-row">
+              <Button
+                variant="primary"
+                onClick={handleDownloadFromWebsite}
+                data-testid="desktop-updater-download-website-btn"
+              >
+                <Localized id="settings-desktop-updater-download-website">
+                  Open the download page
+                </Localized>
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={handleCheckAgain}
+                data-testid="desktop-updater-recheck-btn"
+              >
+                <Localized id="settings-desktop-updater-check-again">Check again</Localized>
+              </Button>
+            </div>
           </div>
         )}
 

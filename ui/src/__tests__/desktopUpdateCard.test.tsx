@@ -51,6 +51,12 @@ vi.mock('@/api/data', () => ({
   createBackup: vi.fn(() => Promise.resolve({ path: '/tmp/backup.db' })),
 }));
 
+const openExternal = vi.hoisted(() => vi.fn((_url: string) => Promise.resolve()));
+vi.mock('@/api/browser', () => ({
+  WEBSITE_ORIGIN: 'https://example.test',
+  openExternalUrl: openExternal,
+}));
+
 const FTL = [
   'settings-desktop-updater-title = Application Updates',
   'settings-desktop-updater-subtitle = Check whether this build is current.',
@@ -66,6 +72,7 @@ const FTL = [
   'settings-desktop-updater-backing-up = Backing up…',
   'settings-desktop-updater-retry = Try again',
   'settings-desktop-updater-error = The update did not install: { $error }',
+  'settings-desktop-updater-download-website = Open the download page',
 ].join('\n');
 
 function wrapper({ children }: { children: React.ReactNode }) {
@@ -117,6 +124,32 @@ describe('DesktopUpdateCard', () => {
     render(<DesktopUpdateCard />, { wrapper });
     expect(readable(screen.getByRole('alert').textContent)).toContain('requires v1.0.0 or newer');
     expect(screen.queryByTestId('desktop-updater-install-btn')).toBeNull();
+  });
+
+  it('sends a blocked build to the website instead of leaving it with no control', async () => {
+    // The blocked copy TELLS the operator to download from the website. Before
+    // this, the branch rendered no button at all: the `!blocked` guard hid the
+    // whole action row, so the one instruction on screen had no affordance.
+    const user = userEvent.setup();
+    setUpdate({ rawJson: { version: '9.9.9', min_version: '1.0.0' } });
+    render(<DesktopUpdateCard />, { wrapper });
+
+    await user.click(screen.getByTestId('desktop-updater-download-website-btn'));
+
+    expect(openExternal.mock.calls[0]?.[0]).toMatch(
+      /^https:\/\/example\.test\/[a-z]{2}\/download\/$/,
+    );
+  });
+
+  it('still lets a blocked build re-check, because the floor can be raised', async () => {
+    const user = userEvent.setup();
+    setUpdate({ rawJson: { version: '9.9.9', min_version: '1.0.0' } });
+    render(<DesktopUpdateCard />, { wrapper });
+
+    await user.click(screen.getByTestId('desktop-updater-recheck-btn'));
+
+    const { resetVersionStatus } = await import('@/hooks/useVersionStatus');
+    expect(resetVersionStatus).toHaveBeenCalledTimes(1);
   });
 
   it('installs above the floor', () => {

@@ -1298,6 +1298,7 @@ settings-desktop-updater-downloading = Downloading… { $percent }%
 settings-desktop-updater-backing-up = Backing up…
 settings-desktop-updater-retry = Try again
 settings-desktop-updater-error = The update did not install: { $error }
+settings-desktop-updater-download-website = Open the download page
 settings-updater-below-minimum-banner = This version is no longer supported. Install the update below to stay current.
 settings-updater-below-minimum-reinstall = This version is no longer supported. Download the latest version from the website and install it over this app.
 settings-updater-download-website-btn = Open the download page
