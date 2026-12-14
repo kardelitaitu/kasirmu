@@ -15,9 +15,9 @@ an ADR in this directory (`docs/decisions/`). Each ADR follows the
 its header. Some ADRs have a companion `*.status.md` file with a fuller
 implementation-status walkthrough.
 
-- Numbered ADRs run **#1–#69** and are the primary record. Re-derive the ceiling rather than
+- Numbered ADRs run **#1–#70** and are the primary record. Re-derive the ceiling rather than
   trusting it: `ls docs/decisions/*adr*.md | sed 's/.*adr\([0-9]*\).*/\1/' | sort -n | tail -1`
-  → `69` (measured 2026-12-08; the pinned figures rotted in turn — 52 when this line was written,
+  → `70` (measured 2026-12-14; the pinned figures rotted in turn — 52 when this line was written,
   61 at the 2026-09-28 reading, 65 at the 2026-10-11 one, 68 at 09:25 on 2026-12-08 — which is
   exactly how a range claim decays: it grows by one per ADR and nothing re-derives it. The last
   entry is the sharpest illustration available: the ceiling was corrected to 68 and ADR-69 landed
@@ -133,6 +133,7 @@ implementation-status walkthrough.
 | 67 | [The core-size ratchet — what it can and cannot measure, and the ruling it needs](./2026-10-24-adr67-core-size-ratchet-measurement.md) | D2 implemented (2026-10-24, `4054871f9`) — the single crate-wide ceiling is now accompanied by a `core::db` budget (67.7% of the measure, immovable) and a modularity budget (32.3%), and **both are graded**; D1 (stop routine raises) and D3 (extract `topology.rs` on its next edit) await a ruling |
 | 68 | [Course Firing Architecture — Cart Pre-Checkout Persistence vs KDS Event Pipeline](./2026-11-10-adr68-course-firing-architecture.md) | Accepted (2026-11-13) — Option 1 adopted and implemented; coursing_status added to CartLine in foundation/cart.rs and synced via set_line_course_scoped |
 | 69 | [The cloud owns the drain — queued terminal sales materialize at push, not in a later sweep](./2026-12-08-adr69-cloud-owns-the-drain.md) | Accepted (2026-12-08) — D1–D5: the cloud materializes the queue inside the push transaction, idempotent on the terminal's sale id, through the same materializer REST uses. Decides ARCH-01's shape; implementation is post-freeze (§6), so the finding stays open |
+| 70 | [PIN length is remembered per device, never asked of the server](./2026-12-14-adr70-pin-length-remembered-per-device.md) | Accepted (2026-12-14) — Option D: the pad auto-submits only at a length this device saw succeed for that username, and an explicit Confirm button covers the unknown case; a rejection clears the hint so a PIN that grew is never trapped |
 | — | [BRIDGE-7 — the hardware commands take a session but name no permission](./2026-10-23-bridge7-hardware-permission-gap.md) | Closed (2026-11-10) — Option B adopted and shipped; `print_kasbon_settlement_slip_scoped` gated on `receivables:view` permission |
 
 ## Research notes

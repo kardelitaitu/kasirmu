@@ -343,7 +343,7 @@ landscape, no visual glitches on different iPad models.
 | 2.3 | Enter valid PIN | Loading spinner → workspace picker | ☐ |
 | 2.4 | Wrong PIN (3 attempts) | An attempts counter, not a sentence: `staff-login-attempts-remaining` = "(N attempt(s) remaining)" (`shared-ui/locales/staff.ftl:151`). There is no "Invalid PIN. 3 attempts remaining." string in any locale | ☐ |
 | 2.5 | Lockout after 3 failed attempts in 60 s | A **timed** lockout that self-expires: `staff-login-lockout` = "Locked out. Try again in {seconds}s" (`staff.ftl:152`), capped at 1 h (`crates/kasirmu-bridge/src/auth.rs:400-407`). No "Contact administrator" string exists anywhere | ☐ |
-| 2.6 | Empty PIN / PIN completion | The PIN **auto-submits on the 4th digit** (`ui/src/features/auth/StaffLoginScreen.tsx:472` — the `pinSubmitted` effect) — there is no submit button and no empty-PIN error, so do NOT expect "Please enter a PIN." | ☐ |
+| 2.6 | Empty PIN / PIN completion | The pad **auto-submits only at a length this device has already seen succeed for that username**, and offers a **Confirm button** otherwise (ADR-70: `docs/decisions/2026-12-14-adr70-pin-length-remembered-per-device.md`). A fresh device does NOT submit at the 4th digit — type the whole PIN and tap Confirm (`data-testid="staff-login-confirm"`); a wrong PIN clears the remembered length, so the retry is Confirmed too. The pad accepts 4–8 digits and digits below 4 issue no request. There is no empty-PIN error, so do NOT expect "Please enter a PIN." | ☐ |
 
 **Pass criteria:** Touch targets ≥ 48px, Apple Pencil works as touch input,
 haptic feedback when enabled.

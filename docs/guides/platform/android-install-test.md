@@ -1,3 +1,11 @@
+<!-- Correction 2026-12-14 (docs-auditor): Phase 2 step 2.6 described the old fixed-4 pad
+     ("auto-submits on the 4th digit", "no submit button"), which is no longer what the app
+     does — the pad auto-submits only at a length this device saw succeed and otherwise shows
+     a Confirm button (ADR-70). The row also carried live line coordinates into
+     StaffLoginScreen.tsx, a file this change rewrote around the pad; they are replaced by the
+     test id an automated run can rely on. Same lesson as the 12-09 note below, from the other
+     direction: a grep for a constant finds the declaration, not the behaviour that replaced it. -->
+
 <!-- Correction 2026-12-09 (docs-auditor): the 2026-12-08 stamp below says it "aligned every
      NDK/JDK occurrence to CI". It aligned every occurrence of the STRINGS "NDK 27.x" and "JDK 17"
      and missed the one place that named neither: the Windows setup block still set
@@ -320,7 +328,7 @@ declared permission alone raises no dialog.
 | 2.3 | Tap Submit/OK | Loading spinner; transitions to workspace picker | ☐ |
 | 2.4 | Wrong PIN (3 attempts) | Invalid-PIN error with an attempts counter — the Fluent string is `staff-login-attempts-remaining` = "(N attempts remaining)" (`shared-ui/locales/staff.ftl:151`); there is no single sentence "Invalid PIN. 3 attempts remaining." | ☐ |
 | 2.5 | Lockout after 3 failed attempts in 60 s | **Timed** lockout: `staff-login-lockout` = "Locked out. Try again in {seconds}s" (`staff.ftl:152`); on the session lock the variant is `session-lock-lockout` = "Wait {seconds}s." (`staff.ftl:178`). It self-expires — no "Contact administrator" string exists anywhere in the locales, so do NOT file a FAIL when the pad re-enables by itself | ☐ |
-| 2.6 | PIN entry completion | The PIN **auto-submits on the 4th digit** (`StaffLoginScreen.tsx:472`, auto-submit on the 4th digit; the guarded setter is `:330`, and `MAX_PIN_LENGTH = 4` is declared at `:39`) — the PIN step has **no submit button and no empty-PIN error**, and digits 1–3 issue no request at all. The only action keys are `Clear` and `Backspace` (`:512` renders the four key slots). `staff-login-pin-min-length` is defined in `staff.ftl`/`staff.id.ftl` but referenced nowhere in the code, so do NOT expect "PIN must be at least 4 digits." — and do not look for a submit control in this step | ☐ |
+| 2.6 | PIN entry completion | The pad **auto-submits only at a length this device has already seen succeed for that username**, and offers a **Confirm button** otherwise — it is NOT a fixed 4 (ADR-70, `docs/decisions/2026-12-14-adr70-pin-length-remembered-per-device.md`). A fresh device therefore does NOT submit at the 4th digit: type the whole PIN and tap Confirm (test id `staff-login-confirm`). After one successful sign-in the same operator submits at their own length with no tap. A wrong PIN clears the remembered length, so the retry is typed whole and Confirmed. Digits below 4 issue no request at all; the pad accepts up to 8. Do not expect a "PIN must be at least 4 digits." sentence — that string does not exist in the locales | ☐ |
 
 **Pass criteria:** Touch targets register correctly (≥ 48px), visual feedback
 works, PIN entry is reliable with no missed taps.
