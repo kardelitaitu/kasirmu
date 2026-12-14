@@ -16,7 +16,7 @@
 //! banner can consume this hook instead of issuing a second probe of its own.
 
 import { useSyncExternalStore } from 'react';
-import { getVersion, isTauriWebview } from '@/api/tauri';
+import { getVersion } from '@/api/tauri';
 import { buildId } from '@/build-id';
 import type { Update } from '@tauri-apps/plugin-updater';
 
@@ -124,9 +124,13 @@ async function probe(gen: number): Promise<void> {
 
   if (gen !== generation) return;
   emit({
-    // `unknown` is NOT a quiet synonym for 'latest'. A browser or E2E run has
-    // no app shell to ask, so it must not borrow the app's green tick.
-    state: isTauriWebview() ? 'latest' : 'unknown',
+    // `unknown` unconditionally. `check()` returns Err only when EVERY
+    // configured endpoint failed (updater.rs:523-525 -- a failed URL falls
+    // through to the next and the last error is raised only after the loop),
+    // so a throw is never a partial answer that a fallback covered. A browser
+    // or E2E run has no shell to ask at all; the app has one and it did not
+    // answer. Neither may borrow the green tick.
+    state: 'unknown',
     currentVersion,
     buildId: buildId(),
     availableVersion: null,
@@ -189,11 +193,10 @@ export function resetVersionStatus(): void {
  *
  * - `checking` — initial state before the probe answers.
  * - `latest` — `check()` returned null: an endpoint answered and named no newer
- *   release. A real webview's rejected `check()` also reports `latest`, because
- *   inside the app the endpoints are fallbacks rather than a whole-service probe.
+ *   release. This is the ONLY path that claims the build is current.
  * - `update` — `check()` returned an Update with a valid version.
- * - `unknown` — the check did not answer and there is no app shell to ask from
- *   (browser, dev preview, E2E). Consumers must not render it as up to date.
+ * - `unknown` — `check()` threw, or there is no updater plugin to call (browser,
+ *   dev preview, E2E). Consumers must not render it as up to date.
  */
 export function useVersionStatus(): VersionStatusInfo {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
