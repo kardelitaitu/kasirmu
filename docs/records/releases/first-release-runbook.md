@@ -106,9 +106,12 @@ expects (`scripts/updater-key-from-seed.py`) and exports it as
 the resulting `.sig` files and never sees the key.
 
 The signature that matters is the one over the file the CLIENT installs — the
-`.app.tar.gz` on macOS and the `.AppImage` on Linux, never the `.dmg`/`.deb`.
-That is why the manifest's macOS entry points at the packaged app rather than
-the disk image.
+`.app.tar.gz` on macOS rather than the `.dmg` (the plugin renames the `.app`
+and cannot install a disk image), the `.AppImage` for a client that installed
+from the AppImage, and the `.deb` / `.msi` for a client installed from those
+packages. Each package type asks the manifest for its own key first
+(`linux-x86_64-deb`, `windows-x86_64-msi`), and that entry signs the package
+itself.
 
 Local preflight of the key before tagging (fails fast on mismatch — this is the
 same wrap-then-sign-then-verify chain the workflow runs):

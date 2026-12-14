@@ -42,8 +42,10 @@ that operators must know how to rotate safely (audit finding **L-4**).
 
     Two caveats that are easy to get wrong:
       * **`UPDATER_PRIVATE_KEY` must be set as a repository secret.** Without it
-        `release-publish` hard-fails rather than shipping an unsigned manifest.
-        That is deliberate, and `scripts/verify-release-workflow.py` guards it.
+        `release-build` hard-fails: the bundler signs the updater payload during
+        `cargo tauri build` and refuses to emit it unsigned. That is deliberate,
+        and `scripts/verify-release-workflow.py` guards it. The manifest step in
+        `release-publish` only consumes the `.sig` files and never sees the key.
       * **Windows installers are UNSIGNED unless `UPDATER_CERT` or SignPath is
         configured**, and the build only emits a warning. Check the release page
         for a real publisher, not just for attached assets.

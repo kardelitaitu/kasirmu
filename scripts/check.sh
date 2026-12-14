@@ -1947,8 +1947,8 @@ step "commit subjects self-test" "$PYTHON scripts/verify-commit-subjects.py --se
 # action pins, referenced paths, docker residue, an inventory gate demanding an
 # artifact no matrix entry builds, and that a missing UPDATER_PRIVATE_KEY still
 # hard-fails rather than publishing an unsigned manifest every client rejects.
-# --self-test mutates eight of those guarantees and requires each to be caught,
-# so a regression cannot silently turn the gate into a no-op.
+# --self-test mutates every one of those guarantees and requires each to be
+# caught, so a regression cannot silently turn the gate into a no-op.
 # Gate: scripts/gates.json -> "release-workflow".
 step "release workflow validation" "$PYTHON scripts/verify-release-workflow.py" "$PYTHON" scripts/verify-release-workflow.py
 step "release workflow self-test" "$PYTHON scripts/verify-release-workflow.py --self-test" "$PYTHON" scripts/verify-release-workflow.py --self-test

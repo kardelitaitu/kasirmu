@@ -1241,7 +1241,7 @@
       "id": "release-workflow",
       "label": "Release workflow validation",
       "status": "required",
-      "_note": "R36-11. release.yml was renamed to release.yml.bak by 23c96330 with an empty commit message and nothing replaced it, so pushing a v* tag produced no installers for a whole release cycle. A workflow that never runs cannot report its own breakage, so this validates statically what needs no tag, key material, or macOS/Windows runner: action pins, referenced paths, docker residue left by the desktop-only restore, an inventory gate demanding an artifact no matrix entry builds, and that a missing UPDATER_PRIVATE_KEY still hard-fails rather than publishing an unsigned manifest every client rejects. Ships with --self-test (8 mutations) so a regression cannot silently turn it into a no-op.",
+      "_note": "R36-11. release.yml was renamed to release.yml.bak by 23c96330 with an empty commit message and nothing replaced it, so pushing a v* tag produced no installers for a whole release cycle. A workflow that never runs cannot report its own breakage, so this validates statically what needs no tag, key material, or macOS/Windows runner: action pins, referenced paths, docker residue left by the desktop-only restore, an inventory gate demanding an artifact no matrix entry builds, and that a missing UPDATER_PRIVATE_KEY still hard-fails rather than publishing an unsigned manifest every client rejects. Ships with --self-test (mutation coverage over those guarantees) so a regression cannot silently turn it into a no-op.",
       "runners": {
         "check.sh": [
           "release workflow validation"

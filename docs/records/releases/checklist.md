@@ -26,10 +26,10 @@
 > **Two things to check before trusting a release:**
 >
 > 1. **`UPDATER_PRIVATE_KEY` must be configured as a repository secret.** Without
->    it `release-publish` hard-fails rather than shipping an unsigned manifest —
->    that is deliberate, and the static gate
->    (`scripts/verify-release-workflow.py`) exists partly to stop anyone making
->    it optional again.
+>    it `release-build` hard-fails: the bundler signs the updater payload during
+>    `cargo tauri build` and will not emit it unsigned. That is deliberate, and
+>    the static gate (`scripts/verify-release-workflow.py`) exists partly to
+>    stop anyone making it optional again. `release-publish` never sees the key.
 > 2. **Windows installers are UNSIGNED unless `UPDATER_CERT` or SignPath is
 >    configured.** The build emits a `::warning::` and a no-op signCommand; it
 >    does not fail. Check the release page for a publisher, not just for assets.
@@ -127,7 +127,7 @@
 
 - [ ] Release contains `latest.json` + `beta.json` (matching `tauri.conf.json` updater endpoints)
 - [ ] `node scripts/generate-latest-json.mjs --self-test` and `node scripts/verify-updater-signature.mjs --self-test` pass
-- [ ] `node scripts/verify-updater-signature.mjs latest.json <platform> <payload>` verifies for every shipped platform — the **payload**, i.e. `kasir.mu.app.tar.gz` on macOS (not the `.dmg`) and the `.AppImage` on Linux
+- [ ] `node scripts/verify-updater-signature.mjs latest.json <platform> <payload>` verifies for every shipped platform — the **payload**, i.e. `kasir.mu.app.tar.gz` on macOS (not the `.dmg`), the `.AppImage` for `linux-x86_64`, the `.deb` for `linux-x86_64-deb`, the `.msi` for `windows-x86_64-msi`, and the `.exe` for `windows-x86_64`
 - [ ] The macOS updater payload `kasir.mu.app.tar.gz` is attached to the release (both `darwin-*` keys point at it; without the file every Mac's update URL 404s)
 - [ ] `UPDATER_PRIVATE_KEY` secret derives to the pubkey embedded in `tauri.conf.json` — the build signs with it and fails when it is missing (the workflow fails otherwise)
 - [ ] Release contains `SHA256SUMS.txt` and provenance attestations for the exact installers

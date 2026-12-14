@@ -37,8 +37,10 @@
 # Secrets required for a FULLY signed release:
 #   UPDATER_PRIVATE_KEY — Ed25519 seed (32 bytes, hex or base64) matching the
 #       `plugins.updater.pubkey` committed in apps/desktop-tauri/tauri.conf.json.
-#       REQUIRED: the manifest step hard-fails without it rather than publishing
-#       an updater manifest nobody's client can verify.
+#       REQUIRED BY THE BUILD: `cargo tauri build` signs the updater payload
+#       during compile and hard-fails without TAURI_SIGNING_PRIVATE_KEY, so
+#       release-build wraps the seed and fails closed when the secret is
+#       missing. The manifest step consumes those .sig files and never sees it.
 #   UPDATER_CERT + UPDATER_CERT_PASSWORD — Windows Authenticode (optional;
 #       unsigned fallback builds with a no-op signCommand and emits a warning).
 #   SIGNPATH_API_TOKEN (secret) + SIGNPATH_ORGANIZATION_ID /
