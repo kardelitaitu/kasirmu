@@ -820,9 +820,10 @@ describe('UpdateSettingsCard', () => {
     // retry; the generic error limb is kept for the cases that are really
     // errors.
     const user = userEvent.setup();
+    const launchSpy = vi.fn().mockReturnValue(false);
     window.__kasirmuNative = {
       canRequestPackageInstalls: () => true,
-      launchPackageInstaller: vi.fn().mockReturnValue(false),
+      launchPackageInstaller: launchSpy,
     };
 
     mockInvoke.mockImplementation((cmd: string) => {
@@ -869,14 +870,21 @@ describe('UpdateSettingsCard', () => {
       ([cmd]) => cmd === 'prepare_and_launch_update',
     ).length;
     await user.click(screen.getByTestId('updater-handoff-retry-btn'));
-    // The retry re-arms the SAME ready step, with the failure sentence gone so
-    // the operator can see the attempt was taken.
-    await waitFor(() =>
-      expect(screen.getByTestId('updater-handoff-retry-btn')).toBeInTheDocument(),
-    );
+
+    // Wait on the SECOND HANDOFF ATTEMPT, not on the retry button.
+    //
+    // The button is already on screen when the click lands, so the previous
+    // `waitFor` for it resolved before React had flushed the retry at all and
+    // the count below was read too early. That made the assertion pass even with
+    // `prepared` missing from `executeInstall`'s dependency list, i.e. with the
+    // exact stale-closure bug this test exists to catch. The handoff spy is the
+    // real sync point: a retry that skips preparation calls it a second time.
+    await waitFor(() => expect(launchSpy).toHaveBeenCalledTimes(2));
 
     const prepareCallsAfter = mockInvoke.mock.calls.filter(
       ([cmd]) => cmd === 'prepare_and_launch_update',
     ).length;
+    // The retry re-arms the SAME ready step, with the failure sentence gone so
+    // the operator can see the attempt was taken.
     expect(prepareCallsAfter).toBe(prepareCallsBefore);
   });

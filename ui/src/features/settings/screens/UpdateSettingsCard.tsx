@@ -114,7 +114,19 @@ export function UpdateSettingsCard() {
    * the handoff; a fresh DOWNLOAD resets this, because a new file needs its own
    * recovery point.
    */
-  const [prepared, setPrepared] = useState(false);
+  /**
+   * Whether this exact APK has already had its pre-update backup taken.
+   *
+   * A REF, not state, and deliberately so. As state it had to appear in
+   * `executeInstall`'s dependency list to be read correctly, which made the
+   * correctness of a backup guard depend on another dependency (the Fluent
+   * `l10n` bundle) happening to change identity on every render — it does
+   * today, so the callback is rebuilt and the stale read never surfaced. That is
+   * a bug waiting for a dependency to become stable. A ref is read at CALL time
+   * and cannot close over an old value, so the guard is correct regardless of
+   * how the callback is memoised.
+   */
+  const preparedRef = useRef(false);
   /**
    * Whether Android will let this app install a package, as of the last time we
    * asked.
@@ -278,7 +290,7 @@ export function UpdateSettingsCard() {
         setDownloadedApkPath(apkPath);
         // A new file has not been prepared: its pre-update backup does not exist
         // yet, so the next install must take one.
-        setPrepared(false);
+        preparedRef.current = false;
         setStep('ready');
       } else {
         setStep('error');
@@ -323,9 +335,11 @@ export function UpdateSettingsCard() {
       if (isTabletShell()) {
         // Only once per downloaded file — see `prepared`. This is what makes the
         // post-handoff retry cheap instead of a second full backup.
-        if (!prepared) {
+        if (!preparedRef.current) {
           await prepareAndLaunchUpdate(sessionToken, downloadedApkPath);
-          setPrepared(true);
+          // Set only AFTER the command RESOLVED: a preparation that threw has
+          // not written a usable backup, so the next attempt must still run it.
+          preparedRef.current = true;
         }
         // The bridge reports whether it actually opened the package installer.
         // Nothing read that answer, so a refusal (no FileProvider match, the
@@ -379,6 +393,9 @@ export function UpdateSettingsCard() {
       // "could not check for updates" described work that had already succeeded.
       setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-install-failed'));
     }
+    // `preparedRef` is deliberately absent: it is a ref, so it is read when the
+    // callback RUNS rather than captured when it is created. That is the whole
+    // point of it being a ref.
   }, [sessionToken, downloadedApkPath, canRequestInstall, openPermissionSettings, l10n]);
 
   // Safety Gate: check offline queue before proceeding with download or install
