@@ -26,6 +26,7 @@ type UpdateStep =
   | 'downloading'
   | 'ready'
   | 'installing'
+  | 'installer_open'
   | 'error';
 
 interface DownloadState {
@@ -229,10 +230,25 @@ export function UpdateSettingsCard() {
         // A missing bridge method (browser, unit tests, desktop shell) is NOT a
         // failure -- there is no installer to open, so nothing is claimed.
         const launched = window.__kasirmuNative?.launchPackageInstaller?.(downloadedApkPath);
-        if (launched === false) {
+        // `!== true` rather than `=== false`: this card only mounts on the tablet
+        // shell, and that shell ALWAYS injects the bridge (MainActivity.kt:145
+        // addJavascriptInterface). So a missing method is not "nothing to do" --
+        // it means the install did not start either, and the operator must be
+        // told rather than left on a spinner.
+        if (launched !== true) {
           setStep('error');
           setErrorMessage(l10n.getString('settings-updater-installer-unavailable'));
+          return;
         }
+        // Opened. This card is now DONE: the OS installer is in front of the
+        // operator and this WebView is behind it. Leaving the step on 'installing'
+        // kept the spinner and the sentence "Creating pre-update database
+        // backup..." on screen for as long as the operator took in the installer --
+        // a backup that had already finished, and a progress claim about work this
+        // card is not doing. The card is remounted from scratch when the shell
+        // reattaches after the install, so this state needs no exit path; it must
+        // simply not lie.
+        setStep('installer_open');
       }
     } catch (err: unknown) {
       setStep('error');
@@ -549,6 +565,20 @@ export function UpdateSettingsCard() {
                 Creating pre-update database backup…
               </Localized>
             </p>
+          </div>
+        )}
+
+        {step === 'installer_open' && (
+          <div className="update-state-box update-state-box--ready" role="status">
+            <div className="update-banner update-banner--ready">
+              <span className="update-banner-icon" aria-hidden="true">📲</span>
+              <p className="update-banner-text">
+                <Localized id="settings-updater-installer-open">
+                  The Android installer is open. Confirm the update there; this screen
+                  will reopen when the new version starts.
+                </Localized>
+              </p>
+            </div>
           </div>
         )}
 

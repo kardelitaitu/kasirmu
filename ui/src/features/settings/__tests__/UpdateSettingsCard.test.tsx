@@ -277,9 +277,64 @@ describe('UpdateSettingsCard', () => {
     expect(screen.queryByTestId('updater-install-btn')).not.toBeInTheDocument();
   });
 
-  it('opens the native installer and stays quiet when the bridge succeeds', async () => {
-    // The companion half: a `true` answer must NOT be reported as a failure, and a
-    // shell with no bridge method at all must not either.
+  it('stops claiming a backup is running once the installer opens', async () => {
+    // The success path ended on 'installing', whose body says "Creating pre-update
+    // database backup...". The backup finished before the handoff, and the installer
+    // can sit in front of the operator for minutes, so the card made a progress claim
+    // about work it had already completed.
+    const user = userEvent.setup();
+    const mockLaunchInstaller = vi.fn().mockReturnValue(true);
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => true,
+      launchPackageInstaller: mockLaunchInstaller,
+    };
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        return Promise.resolve({
+          ready: true,
+          backupPath: '/cache/backups/backup.db',
+          apkPath: '/cache/updates/app.apk',
+          previousVersion: '0.0.41',
+        });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-download-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-install-btn'));
+
+    await waitFor(() => {
+      expect(mockLaunchInstaller).toHaveBeenCalledWith('/cache/updates/app.apk');
+    });
+    // The Fluent mock renders a <Localized> element's CHILDREN when it has no
+    // vars, so these assertions read the English body rather than the key.
+    await waitFor(() => {
+      expect(screen.getByText(/The Android installer is open/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Creating pre-update database backup/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/settings-updater-installer-unavailable/)).not.toBeInTheDocument();
+  });
+
+  it('treats a missing bridge method as a failed handoff', async () => {
+    // This card only mounts on the tablet shell, and that shell always injects
+    // `__kasirmuNative`. So an absent method is not "nothing to do" -- the install
+    // did not start, and a silent spinner would hide that.
     const user = userEvent.setup();
     window.__kasirmuNative = { canRequestPackageInstalls: () => true };
 
@@ -319,7 +374,9 @@ describe('UpdateSettingsCard', () => {
         apkPath: '/cache/updates/app.apk',
       });
     });
-    expect(screen.queryByText(/settings-updater-installer-unavailable/)).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText(/settings-updater-installer-unavailable/)).toBeInTheDocument();
+    });
   });
 
   it('refuses to check for updates on the desktop shell', async () => {
