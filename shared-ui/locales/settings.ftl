@@ -427,6 +427,7 @@ settings-license-tenant-id = Tenant ID
 settings-license-allowed-types = Allowed Workspace Types
 settings-license-allowed-types-all = All
 settings-license-not-activated = No license activated. Activate a license to see details here.
+settings-license-activate = Activate in the web dashboard
 settings-license-server-tier = Server Tier
 settings-license-server-active = Server Active
 settings-license-server-expires = Server Expires

@@ -666,6 +666,7 @@ settings-license-tenant-id = ID Tenant
 settings-license-allowed-types = Tipe Ruang Kerja Diizinkan
 settings-license-allowed-types-all = Semua
 settings-license-not-activated = Tidak ada lisensi yang diaktifkan. Aktifkan lisensi untuk melihat detail di sini.
+settings-license-activate = Aktifkan di dasbor web
 settings-license-server-tier = Tingkat Server
 settings-license-server-active = Server Aktif
 settings-license-server-expires = Server Kedaluwarsa

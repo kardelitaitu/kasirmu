@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import LicenseSettings, { POLL_INTERVAL_MS } from '../LicenseSettings';
+import LicenseSettings from '../LicenseSettings';
+import { POLL_INTERVAL_MS } from '../license-utils';
 import { getLicenseStatus, checkLicenseStatus } from '@/api/license';
 import { setShellKind } from '@/utils/shellKind';
+import type * as BrowserModule from '@/api/browser';
 
 const mockAddToast = vi.fn();
 
@@ -15,6 +17,21 @@ vi.mock('@/components/Toast', () => ({
 vi.mock('@/api/license', () => ({
   getLicenseStatus: vi.fn(),
   checkLicenseStatus: vi.fn(),
+}));
+
+// ── The dashboard hand-off seam ────────────────────────────────
+//
+// The not-activated empty state tells the operator to activate a licence and
+// used to stop there, on a screen that can only READ one. Activation is bound
+// to the merchant ACCOUNT, so the section's only honest action is to open the
+// web dashboard. Pinned below by clicking the button; the URL it builds is
+// pinned in dashboardActivationUrl.test.ts.
+const activationOpened = vi.hoisted(() => ({ locales: [] as string[] }));
+vi.mock('@/api/browser', async (importOriginal) => ({
+  ...(await importOriginal<typeof BrowserModule>()),
+  openDashboardActivation: (locale: string) => {
+    activationOpened.locales.push(locale);
+  },
 }));
 
 const { mockL10n, mockUseLocalization } = vi.hoisted(() => {
@@ -143,6 +160,7 @@ vi.mock('@/components/Button', () => ({
       data-loading={loading ? 'true' : 'false'}
       aria-label={typeof rest['aria-label'] === 'string' ? rest['aria-label'] : undefined}
       aria-busy={loading ? 'true' : undefined}
+      data-testid={typeof rest['data-testid'] === 'string' ? rest['data-testid'] : undefined}
     >
       {loading ? 'Loading…' : children}
     </button>
@@ -308,6 +326,35 @@ describe('LicenseSettings', () => {
         expect(el!.tagName).toBe('DIV');
         expect(el!.querySelector('.settings-license-empty-icon')).toBeInTheDocument();
       });
+    });
+
+    it('offers the web dashboard as the way to act on it', async () => {
+      // The copy is an instruction ("Activate a license…"), and before this
+      // button the screen was a dead end: it can read a licence but never grant
+      // one, because activation is bound to the merchant account.
+      activationOpened.locales = [];
+      vi.mocked(getLicenseStatus).mockResolvedValue({
+        isActive: false,
+        status: 'missing',
+        tier: null,
+        payload: null,
+        message: null,
+      });
+      render(<LicenseSettings />);
+
+      const button = await screen.findByTestId('settings-license-activate');
+      expect(button).toHaveTextContent('Activate in the web dashboard');
+      await userEvent.click(button);
+      // No LocaleProvider here, so the context default (Indonesian, the product
+      // default) is what the helper receives.
+      expect(activationOpened.locales).toEqual(['id']);
+    });
+
+    it('does not offer the action once a licence is present', async () => {
+      vi.mocked(getLicenseStatus).mockResolvedValue(VALID_LICENSE_STATUS);
+      render(<LicenseSettings />);
+      await waitFor(() => { expect(screen.getByText('Pro')).toBeInTheDocument(); });
+      expect(screen.queryByTestId('settings-license-activate')).not.toBeInTheDocument();
     });
   });
 
