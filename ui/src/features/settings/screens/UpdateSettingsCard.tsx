@@ -45,6 +45,27 @@ function formatBytes(bytes?: number | null): string {
 }
 
 /**
+ * Whether Android will let this app install a package, asked of the bridge.
+ *
+ * Defaults to ALLOWED when the bridge (or the whole window) is absent: browser,
+ * unit tests and the desktop shell have no installer to guard, and a permission
+ * prompt for a question that cannot be answered is worse than the optimistic
+ * default. A throwing bridge is treated the same way -- the install attempt
+ * itself still reports a real refusal through `launchPackageInstaller`'s
+ * boolean.
+ */
+function readInstallPermission(): boolean {
+  if (typeof window === 'undefined' || !window.__kasirmuNative?.canRequestPackageInstalls) {
+    return true;
+  }
+  try {
+    return window.__kasirmuNative.canRequestPackageInstalls();
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Settings Card for Android In-App Self-Updater.
  *
  * Provides:
@@ -81,6 +102,24 @@ export function UpdateSettingsCard() {
     totalMb: '0',
   });
   const [downloadedApkPath, setDownloadedApkPath] = useState<string | null>(null);
+  /**
+   * Whether Android will let this app install a package, as of the last time we
+   * asked.
+   *
+   * It used to be read INLINE during render by calling the bridge's
+   * `canRequestPackageInstalls()`. That made the "Grant Install Permission"
+   * branch a LATCH: the card renders "Grant Install Permission", the operator
+   * grants it in Android settings, and returning brings the same WebView back
+   * with the same React state and no reason to re-render -- so the card went on
+   * offering a button for a permission that was already granted, and every tap
+   * only reopened Settings. The OS-installer return had the same shape and was
+   * fixed with the visibilitychange effect below; this control one step earlier
+   * was missed.
+   *
+   * State, not a render-time call, because the answer only changes while we are
+   * in the background and something has to notice.
+   */
+  const [installPermission, setInstallPermission] = useState<boolean>(true);
 
   // Safety gate: pending offline transactions
   const [offlineModalOpen, setOfflineModalOpen] = useState(false);
@@ -102,7 +141,7 @@ export function UpdateSettingsCard() {
     };
   }, []);
 
-  // Return from the OS installer when the operator cancels it.
+  // Return from the OS installer (or from Android settings).
   //
   // Opening the installer puts this activity in the background; cancelling there
   // brings the SAME WebView back with the same React state. Without this effect
@@ -110,28 +149,33 @@ export function UpdateSettingsCard() {
   // control at all -- a latch, and the APK is still on disk so there IS a next
   // step worth offering. Only `installer_open` is rewound: every other step
   // either owns its own exit path or is terminal by design.
+  //
+  // The same return ALSO ends a trip to Android's "install unknown apps" screen,
+  // which is why the permission is re-read here: that answer changes while we are
+  // away, and nothing else would tell this component.
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        setStep((current) => (current === 'installer_open' ? 'ready' : current));
-      }
+      if (document.visibilityState !== 'visible') return;
+      setStep((current) => (current === 'installer_open' ? 'ready' : current));
+      setInstallPermission(readInstallPermission());
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, []);
 
-  // Check if native bridge is available and if unknown apps install permission is granted
-  const canRequestInstall = useCallback((): boolean => {
-    if (typeof window === 'undefined' || !window.__kasirmuNative?.canRequestPackageInstalls) {
-      return true;
-    }
-    try {
-      return window.__kasirmuNative.canRequestPackageInstalls();
-    } catch {
-      return true;
-    }
+  // Seed the permission answer once. `readInstallPermission` defaults to ALLOWED
+  // when there is no bridge (browser, unit tests, desktop shell): there is no
+  // installer to guard there, and showing a permission prompt for a check that
+  // cannot run would be worse than the optimistic answer.
+  useEffect(() => {
+    setInstallPermission(readInstallPermission());
   }, []);
+
+  // Ask the bridge, once per call. Pure and module-level so the effects above
+  // can re-read it without depending on a hook identity; the RENDERED decision
+  // comes from `installPermission` state, never from calling this inline.
+  const canRequestInstall = useCallback((): boolean => readInstallPermission(), []);
 
   const openPermissionSettings = useCallback(() => {
     try {
@@ -247,6 +291,11 @@ export function UpdateSettingsCard() {
     if (!sessionToken || !downloadedApkPath) return;
 
     if (!canRequestInstall()) {
+      // The permission really is missing as of this click, so refresh the state
+      // too: the rendered box must say so even if the visibilitychange never
+      // fires (Android can answer 'no' without leaving the activity, e.g. when a
+      // device policy revokes it).
+      setInstallPermission(false);
       openPermissionSettings();
       return;
     }
@@ -669,7 +718,7 @@ export function UpdateSettingsCard() {
               </p>
             </div>
 
-            {!canRequestInstall() ? (
+            {!installPermission ? (
               <div className="update-permission-box">
                 <p className="update-permission-text">
                   <Localized id="settings-updater-permission-note">

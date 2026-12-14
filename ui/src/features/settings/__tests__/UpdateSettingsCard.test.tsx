@@ -564,6 +564,112 @@ describe('UpdateSettingsCard', () => {
     await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
     expect(openExternal.mock.calls[0]?.[0]).toMatch(/^https:\/\/example\.test\/[a-z]{2}\/download\/$/);
   });
+
+  it('re-reads the install permission when the operator returns from Android settings', async () => {
+    // The card decides between "Grant Install Permission" and "Install Update
+    // Now" by calling `canRequestPackageInstalls()` DURING RENDER. Returning
+    // from the Android settings screen brings the same WebView back with the
+    // same React state, and nothing re-renders on its own -- so the card kept
+    // showing "Grant Install Permission" for a permission the operator had just
+    // granted, and tapping it again only reopened Settings. The same latch the
+    // OS-installer return had, one control over.
+    const user = userEvent.setup();
+    let granted = false;
+    const openSettings = vi.fn();
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => granted,
+      launchPackageInstaller: vi.fn().mockReturnValue(true),
+      openInstallPermissionSettings: openSettings,
+    };
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-download-btn'));
+
+    // Permission is missing, so the card offers the fix rather than the install.
+    await waitFor(() =>
+      expect(screen.getByText('Grant Install Permission')).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('updater-install-btn')).not.toBeInTheDocument();
+
+    // The operator grants it in Android settings and comes back.
+    granted = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await waitFor(() => expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument());
+    expect(screen.queryByText('Grant Install Permission')).not.toBeInTheDocument();
+  });
+
+
+  it('switches to the permission box when a click proves the grant was revoked', async () => {
+    // The rendered box comes from state, and state is only refreshed when the
+    // activity becomes visible again. Android can also revoke the grant WITHOUT
+    // that round trip (a device policy applied while the app stayed foreground),
+    // so the click guard re-asks the bridge and must record what it learns --
+    // otherwise it opens Settings and leaves a dead "Install Update Now" button
+    // behind, which is the very latch this state exists to remove.
+    const user = userEvent.setup();
+    let granted = true;
+    const openSettings = vi.fn();
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => granted,
+      launchPackageInstaller: vi.fn().mockReturnValue(true),
+      openInstallPermissionSettings: openSettings,
+    };
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        return Promise.reject(new Error('must not run without the install permission'));
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-download-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument());
+
+    // Revoked while we were looking at it: no visibility change, just a tap.
+    granted = false;
+    await user.click(screen.getByTestId('updater-install-btn'));
+
+    await waitFor(() => expect(openSettings).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Grant Install Permission')).toBeInTheDocument();
+    expect(screen.queryByTestId('updater-install-btn')).not.toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      'prepare_and_launch_update',
+      expect.anything(),
+    );
+  });
+
   it('treats a missing bridge method as a failed handoff', async () => {
     // This card only mounts on the tablet shell, and that shell always injects
     // `__kasirmuNative`. So an absent method is not "nothing to do" -- the install
