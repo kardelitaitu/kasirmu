@@ -2005,7 +2005,6 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                         {detail.fakturPajak ? (
                           <Button
                             variant="secondary"
-                            size="sm"
                             onClick={handleCreatePengganti}
                             loading={penggantiLoading}
                           >
@@ -2014,7 +2013,6 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                         ) : (
                           <Button
                             variant="secondary"
-                            size="sm"
                             onClick={handleOpenStamp}
                           >
                             Input e-Faktur NSFP
@@ -2045,7 +2043,6 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                       <div className="sales-history-statutory-invoice-actions">
                         <Button
                           variant="secondary"
-                          size="sm"
                           onClick={handleIssueTaxInvoice}
                           loading={issuingInvoice}
                         >
@@ -2115,7 +2112,19 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                         {lineMargins.length > 0 && (
                           (() => {
                             const m = lineMargins.find((lm) => lm.sale_line_id === line.id);
-                            if (!m) return <td>{'\u2014'}</td>;
+                            // The header declares THREE margin columns (Cost, Margin,
+                            // Margin %), so a line without a read must fill all three
+                            // cells. A single em-dash here shifted every following
+                            // column left on that row and made the table ragged.
+                            if (!m) {
+                              return (
+                                <>
+                                  <td>{'\u2014'}</td>
+                                  <td>{'\u2014'}</td>
+                                  <td>{'\u2014'}</td>
+                                </>
+                              );
+                            }
                             const lineCurrency = line.unit_price?.currency ?? detail.total?.currency ?? 'IDR';
                             return (
                               <>
@@ -2126,7 +2135,12 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                             );
                           })()
                         )}
-                        <td>{line.tax_amount ? formatMoney(line.tax_amount) : '\u2014'}</td>
+                        {/* The Tax header only exists when some line carries tax
+                            (see thead above); an unconditional cell painted a
+                            headerless em-dash column into every untaxed sale. */}
+                        {detail.lines.some((l) => l.tax_amount) && (
+                          <td>{line.tax_amount ? formatMoney(line.tax_amount) : '\u2014'}</td>
+                        )}
                       </tr>
                     ))}
 </tbody>

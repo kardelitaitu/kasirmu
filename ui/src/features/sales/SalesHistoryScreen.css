@@ -900,10 +900,35 @@
 }
 
 .sales-history-lines-table th {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   font-size: var(--text-xs);
-  color: var(--color-fg-secondary);
+  color: var(--color-fg-tertiary);
 }
+
+/* The detail modal's Line Items heading was an unstyled default h3: it touched
+   the table and read as body copy. Give it the same weight as its peers
+   ("Previous Refunds") and a gap before the table. */
+.sales-history-modal-body > h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-fg);
+}
+
+/* In the detail table the first two lanes are text (SKU, Name) and every lane
+   from Qty onward is a number. Right-aligning them lines up the digit columns
+   the way the totalling columns already read in the meta block; the refund
+   sub-table is a nested table (not a direct child of the body) and keeps its
+   left alignment. */
+.sales-history-modal-body > .sales-history-lines-table th:nth-child(n+3),
+.sales-history-modal-body > .sales-history-lines-table td:nth-child(n+3) {
+  text-align: right;
+}
+
+.sales-history-modal-body > .sales-history-lines-table td:nth-child(n+3) {
+  font-variant-numeric: tabular-nums;
+}
+
 
 .sales-history-page-info {
   font-size: var(--text-sm);
