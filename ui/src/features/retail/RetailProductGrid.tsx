@@ -366,8 +366,8 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
 
 // ── Image-grid tile constants & cell component ────────────────────────
 
-const TILE_WIDTH = 140;
-const TILE_HEIGHT = 150;
+const TILE_WIDTH = 152;
+const TILE_HEIGHT = 204;
 const TILE_GAP = 12;
 
 interface ProductTileCellExtraProps {
@@ -392,7 +392,6 @@ const ProductTileCell = function ProductTileCell({
         onClick={() => { if (!isOutOfStock) onAddProduct(product); }}
         disabled={isOutOfStock}
         aria-label={`${product.name} ${formatMoney(product.price)}${isOutOfStock ? ' (out of stock)' : ''}`}
-        style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-start', gap: 4, padding: 8, border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm, 4px)', background: 'var(--color-bg)', cursor: isOutOfStock ? 'not-allowed' : 'pointer' }}
       >
         <ProductThumb hash={product.image_hash ?? null} name={product.name} hue={catHue(product.category)} size={TILE_WIDTH - 16} className="retail-tile-thumb" />
         <span className="retail-tile-name">{product.name}</span>
