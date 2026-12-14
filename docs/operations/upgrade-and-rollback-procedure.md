@@ -105,6 +105,14 @@ build is current. Click the pill to ask again once the machine has network. A
 green "Version up to date" is only shown when the update endpoint actually
 answered and named nothing newer.
 
+The app now also re-asks on its own, without a reload: coming back online, or
+returning to the app after it has been in the background for five minutes while
+the answer was still `unknown`. That last trigger is what a till actually does —
+it locks, opens the installer, or loses focus many times a shift — and it is
+deliberately event-driven rather than a timer, so an idle tablet makes no
+requests. A settled answer is still cached for the session: neither "up to
+date" nor "update available" can change while the running build does.
+
 ---
 
 ## 3. Rollback Procedure (Emergency Reversion to v0.0.42)
