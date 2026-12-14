@@ -1285,6 +1285,8 @@ settings-updater-android-only = In-app updates are available for Android only.
 # update path stays open on purpose: stranding the devices furthest behind would
 # be the worst reading, so this warns rather than blocks.
 settings-updater-below-minimum-banner = This version is no longer supported. Install the update below to stay current.
+settings-updater-below-minimum-reinstall = This version is no longer supported. Download the latest version from the website and install it over this app.
+settings-updater-download-website-btn = Open the download page
 
 
 

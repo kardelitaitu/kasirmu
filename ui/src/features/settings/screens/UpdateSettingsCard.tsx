@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useContext } from 'react';
+import { LocaleContext } from '@/i18n/LocaleContext';
+import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { Localized, useLocalization } from '@fluent/react';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { Button } from '@/components/Button';
@@ -54,6 +56,9 @@ function formatBytes(bytes?: number | null): string {
 export function UpdateSettingsCard() {
   const { l10n } = useLocalization();
   const { sessionToken } = useWorkspace();
+  // The website is path-prefixed (/en/…, /id/…), so the download link needs the
+  // active locale: a bare origin lands on the Astro root, which 404s.
+  const locale = useContext(LocaleContext)?.locale ?? 'en';
 
   const [step, setStep] = useState<UpdateStep>('idle');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -305,6 +310,16 @@ export function UpdateSettingsCard() {
     checkSafetyAndProceed(executeDownload);
   }, [checkSafetyAndProceed, executeDownload]);
 
+  // A build below the published floor has NO in-app path forward: the manifest
+  // carries no release this device may install from here (that is what an
+  // 'up_to_date' + belowMinSupported pair MEANS), and sideloading by hand needs
+  // the APK. Sending the operator to the download page is the only action that
+  // moves the situation, and leaving them with a re-check button alone is how a
+  // tablet stays below the floor for months.
+  const handleDownloadFromWebsite = useCallback(() => {
+    void openExternalUrl(`${WEBSITE_ORIGIN}/${locale}/download/`);
+  }, [locale]);
+
   const handleInstallClick = useCallback(() => {
     checkSafetyAndProceed(executeInstall);
   }, [checkSafetyAndProceed, executeInstall]);
@@ -414,16 +429,35 @@ export function UpdateSettingsCard() {
           // No newer release than this build, yet the manifest says this build is
           // under its floor. "Up to date" would be a false reassurance, so say the
           // true thing instead: nothing to download from here, reinstall manually.
+          //
+          // This branch used to reuse the `available` branch's sentence -- "Install
+          // the update below to stay current" -- while pointing at a box with no
+          // update in it at all, only a re-check button. An instruction that names
+          // a control the screen does not have is worse than no instruction: the
+          // operator looks for it, does not find it, and concludes the app is stuck.
+          // So this branch gets its own copy AND the action it actually needs.
           <div className="update-state-box update-state-box--error" role="alert">
             <div className="update-status-icon" aria-hidden="true">⚠️</div>
             <p className="update-status-message">
-              <Localized id="settings-updater-below-minimum-banner">
-                This version is no longer supported. Install the update below to stay current.
+              <Localized id="settings-updater-below-minimum-reinstall">
+                This version is no longer supported. Download the latest version from the
+                website and install it over this app.
               </Localized>
             </p>
-            <Button variant="secondary" onClick={handleCheckUpdate}>
-              <Localized id="settings-updater-check-btn">Check for Updates</Localized>
-            </Button>
+            <div className="update-action-row">
+              <Button
+                variant="primary"
+                onClick={handleDownloadFromWebsite}
+                data-testid="updater-download-website-btn"
+              >
+                <Localized id="settings-updater-download-website-btn">
+                  Open the download page
+                </Localized>
+              </Button>
+              <Button variant="secondary" onClick={handleCheckUpdate}>
+                <Localized id="settings-updater-check-btn">Check for Updates</Localized>
+              </Button>
+            </div>
           </div>
         )}
 

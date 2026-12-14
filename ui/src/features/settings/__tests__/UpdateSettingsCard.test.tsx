@@ -27,6 +27,14 @@ vi.mock('@/utils/shellKind', () => ({
   isTabletShell: vi.fn().mockReturnValue(true),
 }));
 
+// The below-floor branch's only action leaves the app for the download page,
+// so the route is mocked: jsdom has no OS opener and the assertion is the URL.
+const openExternal = vi.hoisted(() => vi.fn((_url: string) => Promise.resolve()));
+vi.mock('@/api/browser', () => ({
+  WEBSITE_ORIGIN: 'https://example.test',
+  openExternalUrl: openExternal,
+}));
+
 vi.mock('@fluent/react', () => ({
   Localized: ({ children, id, vars }: { children: React.ReactNode; id: string; vars?: Record<string, string> }) => {
     if (vars) {
@@ -381,6 +389,42 @@ describe('UpdateSettingsCard', () => {
       expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument();
     });
     expect(screen.queryByText(/The Android installer is open/)).not.toBeInTheDocument();
+  });
+
+  it('sends a below-floor device to the download page instead of pointing at nothing', async () => {
+    // 'up_to_date' + belowMinSupported means there is NO newer release this
+    // device may install from here. The branch used to reuse the 'available'
+    // branch's sentence -- "Install the update below to stay current" -- while
+    // showing only a re-check button: an instruction naming a control the screen
+    // does not have. The action it needs is a hand download.
+    const user = userEvent.setup();
+    openExternal.mockClear();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: false,
+          currentVersion: '0.0.30',
+          latestVersion: '0.0.30',
+          downloadUrl: null,
+          sha256: null,
+          minSupportedVersion: '0.0.40',
+          belowMinSupported: true,
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByText(/no longer supported/)).toBeInTheDocument());
+    expect(screen.queryByText(/up to date/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Install the update below/)).not.toBeInTheDocument();
+
+    const open = screen.getByTestId('updater-download-website-btn');
+    await user.click(open);
+    await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
+    expect(openExternal.mock.calls[0]?.[0]).toMatch(/^https:\/\/example\.test\/[a-z]{2}\/download\/$/);
   });
 
   it('treats a missing bridge method as a failed handoff', async () => {

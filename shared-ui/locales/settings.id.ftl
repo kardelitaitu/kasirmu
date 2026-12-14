@@ -1239,6 +1239,8 @@ settings-updater-offline-ignore-proceed = Tetap Lanjutkan
 settings-updater-cancel = Batal
 settings-updater-android-only = Pembaruan dalam aplikasi hanya tersedia untuk Android.
 settings-updater-below-minimum-banner = Versi ini tidak lagi didukung. Pasang pembaruan di bawah untuk tetap terkini.
+settings-updater-below-minimum-reinstall = Versi ini tidak lagi didukung. Unduh versi terbaru dari situs web dan pasang menimpa aplikasi ini.
+settings-updater-download-website-btn = Buka halaman unduhan
 
 
 
