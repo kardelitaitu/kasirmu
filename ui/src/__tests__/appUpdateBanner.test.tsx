@@ -33,6 +33,7 @@ import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import UpdateBanner from '@/app/UpdateBanner';
 import { setShellKind } from '@/utils/shellKind';
+import { resetUpdaterInstall } from '@/hooks/useUpdaterInstall';
 
 type DownloadEvent =
   | { event: 'Started'; data: { contentLength?: number } }
@@ -158,6 +159,10 @@ beforeEach(() => {
   // The shell enum is module state; a case that leaves it on 'tablet' would make
   // every later case render nothing.
   setShellKind('desktop');
+  // So is the install state: it is shared with the Settings card on purpose,
+  // and a settled `installed` from one case would be the next case's starting
+  // render.
+  resetUpdaterInstall();
   mocks.version.state = 'latest';
   mocks.version.currentVersion = '0.0.41';
   mocks.version.availableVersion = null;
@@ -483,6 +488,47 @@ describe('rollback marker lifecycle', () => {
     );
     // The marker survives: the operator has not resolved anything yet.
     expect(window.localStorage.getItem('updater.previous_version')).toBe('0.0.41');
+  });
+
+  it('shares the install state with the Settings card, so one install is one install', async () => {
+    // The banner and Settings -> System Diagnostics both mount this hook, and
+    // each used to own its own `useState`. Installing from the banner therefore
+    // left the card rendering a live "Install update" button for a payload that
+    // was already downloading -- a second click took a SECOND database backup
+    // and raced a second installer over one download directory. The guard could
+    // not stop it: it guarded one hook instance, and these are two.
+    //
+    // Both surfaces are mounted here, which is exactly the state Settings is in.
+    const desktopCard = await import('@/features/settings/screens/DesktopUpdateCard');
+    let release: (() => void) | undefined;
+    const downloadAndInstall = vi.fn(
+      () =>
+        new Promise<void>((res) => {
+          release = res;
+        }),
+    );
+    setUpdate({ downloadAndInstall });
+
+    const { container } = render(
+      <>
+        <UpdateBanner />
+        <desktopCard.DesktopUpdateCard />
+      </>,
+      { wrapper },
+    );
+
+    // Start the install from the BANNER.
+    await act(async () => {
+      fireEvent.click(container.querySelector('.update-banner-btn--primary') as Element);
+    });
+
+    // The CARD must now show the same install in flight, not a fresh button.
+    await waitFor(() =>
+      expect(screen.getByTestId('desktop-updater-install-btn')).toBeDisabled(),
+    );
+    expect(primaryButtonText()).toMatch(/Backing up|Installing|Downloading/);
+
+    release?.();
   });
 
   it('does not invent a rollback when the install never took', async () => {

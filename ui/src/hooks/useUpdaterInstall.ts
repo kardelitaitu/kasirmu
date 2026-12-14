@@ -1,26 +1,36 @@
 //! `useUpdaterInstall` — the ONE in-app update install flow.
 //!
 //! Two surfaces offer a desktop update: the banner (`app/UpdateBanner.tsx`) and
-//! Settings → System Diagnostics. They must not each grow their own copy of
-//! this: the flow takes a database backup, writes the rollback marker, then
-//! hands off to `downloadAndInstall`, which downloads and installs — so a
-//! second, slightly different implementation is a second set of ways to lose
-//! the backup/marker pairing.
+//! Settings -> System Diagnostics (`settings/screens/DesktopUpdateCard.tsx`).
+//! Both can be mounted at once, and the state below is shared between them for
+//! exactly that reason — see `SHARED STATE`.
+//!
+//! What the flow does: take a database backup, write the rollback marker, then
+//! hand off to `downloadAndInstall`, which downloads and installs.
 //!
 //! `downloadAndInstall()` does NOT always restart the app. Windows launches the
-//! NSIS installer and calls `std::process::exit(0)`; macOS and Linux install in
-//! place and RESOLVE, leaving the old process running (== macOS `install_inner`
+//! NSIS/MSI installer and calls `std::process::exit(0)`; macOS and Linux install
+//! in place and RESOLVE, leaving the old process running (== macOS `install_inner`
 //! at tauri-plugin-updater-2.10.1/src/updater.rs:1217-1310, Linux :968-1142,
 //! Windows exit at :865). So 'the promise resolved' means INSTALLED, not 'the
-//! new build is running', and this hook reports exactly that.
+//! new build is running', and the hook reports exactly that.
 //!
-//! The hook owns the transient states (installing / backing up / installed /
-//! download percent / error) and the re-entry guard. The CALLER owns whether an
-//! install is allowed at all: the compatibility floor and the update handle are
-//! inputs, so the banner keeps deciding them from the manifest and the Settings
-//! card keeps deciding them from the same shared probe.
+//! ## SHARED STATE
+//!
+//! The state lives in a module-level store, not in per-component `useState`,
+//! because two live instances of this hook are two independent truth values for
+//! one install. With per-component state, installing from the banner left the
+//! Settings card showing a live "Install update" button for a payload already
+//! downloading — a second click took a second database backup and raced a
+//! second installer over the same download directory. The re-entry guard could
+//! not help: it guarded one instance. Sharing the store is also what makes the
+//! re-entry guard mean what its name says.
+//!
+//! The CALLER still decides whether an install is allowed at all: the
+//! compatibility floor and the update handle are inputs, so the banner decides
+//! them from the manifest and the Settings card from the same shared probe.
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import type { Update } from '@tauri-apps/plugin-updater';
 import { createBackup } from '@/api/data';
 import { plainErrorMessage } from '@/utils/app-error';
@@ -31,7 +41,7 @@ import {
 } from '@/utils/updater-manifest';
 
 /** What an install attempt is doing right now. */
-export interface UpdaterInstallState {
+export interface UpdaterInstallSnapshot {
   /** Install handed off (or attempting to); the app may restart. */
   installing: boolean;
   /**
@@ -41,8 +51,8 @@ export interface UpdaterInstallState {
    * `downloadAndInstall()` RESOLVES on macOS and Linux — both install in place
    * and return `Ok(())` without exiting (only Windows calls
    * `std::process::exit(0)`). Treating the bare resolution as success left those
-   * two platforms showing a green "Update available" banner for a build that was
-   * already replaced on disk, with the install button live again.
+   * two platforms showing a live "Update available" banner for a build that was
+   * already replaced on disk, with the install button ready again.
    */
   installed: boolean;
   /** The pre-update database backup is being written. */
@@ -51,12 +61,17 @@ export interface UpdaterInstallState {
   downloadPercent: number | null;
   /** Operator-facing failure text, or null. */
   error: string | null;
+}
+
+/** The shared state plus the action, as every consumer receives it. */
+export interface UpdaterInstallState extends UpdaterInstallSnapshot {
   /**
    * Run the install. Never throws; failures land in `error`.
    *
-   * Does nothing when `blocked` is true or no update handle was supplied — the
-   * caller's UI is expected to have disabled the control, and this check exists
-   * so a stale click cannot slip past it.
+   * Does nothing when `blocked` is true, when no update handle was supplied, or
+   * when an attempt is already running — the caller's UI is expected to have
+   * disabled the control, and these checks exist so a stale click cannot slip
+   * past it.
    */
   install: () => Promise<void>;
 }
@@ -71,98 +86,148 @@ export interface UpdaterInstallOptions {
   currentVersion: string;
 }
 
+// ── The shared store ──────────────────────────────────────────────
+
+const INITIAL: UpdaterInstallSnapshot = {
+  installing: false,
+  installed: false,
+  backingUp: false,
+  downloadPercent: null,
+  error: null,
+};
+
+let snapshot: UpdaterInstallSnapshot = INITIAL;
+const listeners = new Set<() => void>();
+/**
+ * Synchronous mirror of `installing`.
+ *
+ * A module variable rather than the snapshot, because two taps land in ONE
+ * tick: both read the pre-render value, so the state flag alone lets the second
+ * click through and starts a second backup + installer.
+ */
+let running = false;
+
+function emit(next: UpdaterInstallSnapshot): void {
+  snapshot = next;
+  for (const listener of listeners) listener();
+}
+
+function patch(changes: Partial<UpdaterInstallSnapshot>): void {
+  emit({ ...snapshot, ...changes });
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getSnapshot(): UpdaterInstallSnapshot {
+  return snapshot;
+}
+
+async function runInstall({
+  instance,
+  blocked,
+  currentVersion,
+}: UpdaterInstallOptions): Promise<void> {
+  if (!instance) return;
+
+  // 1. Version compatibility gate. The caller's control should already be
+  //    disabled; this is the second line, because the flag can change between
+  //    the render that drew the button and the click that lands on it.
+  if (blocked) return;
+
+  // 2. Re-entry guard, shared by every surface. `downloadAndInstall()`
+  //    downloads and installs (and on Windows exits the process), and it is
+  //    preceded by a full database backup — so a replay takes two backups of
+  //    the same store, writes the backup marker twice and then races two
+  //    installers over one download directory.
+  if (running) return;
+  running = true;
+  emit({ ...INITIAL, installing: true, backingUp: true });
+
+  try {
+    // 3. Back up the database before touching the installed build.
+    const backupResult = await createBackup();
+    const currentVer = currentVersion || 'unknown';
+
+    // 4. Store the rollback marker: which build was running, and which backup
+    //    belongs to it. The banner's boot effect clears both once the new
+    //    build is running; nothing else may write them.
+    persistUpdaterSetting(PREVIOUS_VERSION_KEY, currentVer);
+    persistUpdaterSetting(LAST_BACKUP_KEY, backupResult.path);
+
+    patch({ backingUp: false });
+
+    // 5. Install (Tauri downloads + installs + restarts). The callback fires
+    //    for Started / Progress / Finished; only Progress carries a chunk
+    //    length, and the total arrives once at Started.
+    let total = 0;
+    let received = 0;
+    await instance.downloadAndInstall((event) => {
+      if (event.event === 'Started') {
+        total = event.data.contentLength ?? 0;
+        patch({ downloadPercent: total > 0 ? 0 : null });
+        return;
+      }
+      if (event.event !== 'Progress') return;
+      received += event.data.chunkLength;
+      // Without a Content-Length there is no percentage to show, and a made-up
+      // one (spinner-as-0%, or bytes-only) is worse than none.
+      if (total <= 0) return;
+      patch({ downloadPercent: Math.min(100, Math.round((received / total) * 100)) });
+    });
+
+    // 6. The payload is verified and INSTALLED. On Windows the plugin already
+    //    exited the process above (this line is unreachable there); on macOS
+    //    and Linux it returns and the new build is on disk but NOT running.
+    //    Saying so is the difference between a finished update and a banner
+    //    that keeps offering one that already happened.
+    running = false;
+    patch({ installing: false, downloadPercent: null, installed: true });
+  } catch (err) {
+    // Installation failed — the surface stays usable for a retry.
+    running = false;
+    patch({
+      installing: false,
+      backingUp: false,
+      downloadPercent: null,
+      error: plainErrorMessage(err, 'Update failed'),
+    });
+  }
+}
+
+/**
+ * Drop the shared install state.
+ *
+ * Test seam: the store is a module singleton, so without this the first case's
+ * settled `installed` would be every later case's starting state. Production
+ * runs one install per process and the process restarts after it, so nothing
+ * else needs to clear it.
+ */
+export function resetUpdaterInstall(): void {
+  running = false;
+  emit({ ...INITIAL });
+}
+
 /**
  * The shared install flow.
  *
  * Ordering is load-bearing: the backup is taken BEFORE `downloadAndInstall`
- * (a failed backup must abort while the old build still runs), both markers are
- * written before the handoff (after it, the app may already be restarting), and
- * the re-entry guard is a ref rather than state because two taps in one tick
- * both see the pre-render value.
+ * (a failed backup must abort while the old build still runs) and both markers
+ * are written before the handoff (after it, the app may already be restarting).
  */
 export function useUpdaterInstall({
   instance,
   blocked,
   currentVersion,
 }: UpdaterInstallOptions): UpdaterInstallState {
-  const [installing, setInstalling] = useState(false);
-  const [installed, setInstalled] = useState(false);
-  const [backingUp, setBackingUp] = useState(false);
-  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  /** Synchronous mirror of `installing` — see the re-entry guard below. */
-  const installingRef = useRef(false);
-
-  const install = useCallback(async () => {
-    if (!instance) return;
-
-    // 1. Version compatibility gate. The caller's control should already be
-    //    disabled; this is the second line, because the flag can change between
-    //    the render that drew the button and the click that lands on it.
-    if (blocked) return;
-
-    // 2. Re-entry guard. `downloadAndInstall()` downloads and installs (and on
-    //    Windows exits the process), and it is preceded by a full database backup — so a
-    //    replay takes two backups of the same store, writes the backup marker
-    //    twice and then races two installers over one download directory. The
-    //    state flag is committed on the next render, after the second tap.
-    if (installingRef.current) return;
-    installingRef.current = true;
-    setInstalling(true);
-    setBackingUp(true);
-    setError(null);
-    setDownloadPercent(null);
-
-    try {
-      // 3. Back up the database before touching the installed build.
-      const backupResult = await createBackup();
-      const currentVer = currentVersion || 'unknown';
-
-      // 4. Store the rollback marker: which build was running, and which backup
-      //    belongs to it. The banner's boot effect clears both once the new
-      //    build is running; nothing else may write them.
-      persistUpdaterSetting(PREVIOUS_VERSION_KEY, currentVer);
-      persistUpdaterSetting(LAST_BACKUP_KEY, backupResult.path);
-
-      setBackingUp(false);
-
-      // 5. Install (Tauri downloads + installs + restarts). The callback fires
-      //    for Started / Progress / Finished; only Progress carries a chunk
-      //    length, and the total arrives once at Started.
-      let total = 0;
-      let received = 0;
-      await instance.downloadAndInstall((event) => {
-        if (event.event === 'Started') {
-          total = event.data.contentLength ?? 0;
-          setDownloadPercent(total > 0 ? 0 : null);
-          return;
-        }
-        if (event.event !== 'Progress') return;
-        received += event.data.chunkLength;
-        // Without a Content-Length there is no percentage to show, and a made-up
-        // one (spinner-as-0%, or bytes-only) is worse than none.
-        if (total <= 0) return;
-        setDownloadPercent(Math.min(100, Math.round((received / total) * 100)));
-      });
-
-      // 6. The payload is verified and INSTALLED. On Windows the plugin already
-      //    exited the process above (this line is unreachable there); on macOS
-      //    and Linux it returns and the new build is on disk but NOT running.
-      //    Saying so, and offering the restart, is the difference between a
-      //    finished update and a banner that keeps offering one that already
-      //    happened.
-      setInstalling(false);
-      setDownloadPercent(null);
-      setInstalled(true);
-    } catch (err) {
-      // Installation failed — the surface stays usable for a retry.
-      installingRef.current = false;
-      setInstalling(false);
-      setBackingUp(false);
-      setDownloadPercent(null);
-      setError(plainErrorMessage(err, 'Update failed'));
-    }
-  }, [instance, blocked, currentVersion]);
-
-  return { installing, backingUp, installed, downloadPercent, error, install };
+  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const install = useCallback(
+    () => runInstall({ instance, blocked, currentVersion }),
+    [instance, blocked, currentVersion],
+  );
+  return { ...state, install };
 }

@@ -21,6 +21,7 @@ import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import { DesktopUpdateCard } from '@/features/settings/screens/DesktopUpdateCard';
+import { resetUpdaterInstall } from '@/hooks/useUpdaterInstall';
 
 const mocks = vi.hoisted(() => ({
   version: {
@@ -100,6 +101,10 @@ function setUpdate(options: { rawJson?: Record<string, unknown>; version?: strin
 describe('DesktopUpdateCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The install state is a module singleton (shared by every surface), so
+    // a settled `installed` from one case would be the next case's starting
+    // render — and its install button would be gone.
+    resetUpdaterInstall();
     mocks.version.state = 'latest';
     mocks.version.currentVersion = '0.0.41';
     mocks.version.availableVersion = null;
