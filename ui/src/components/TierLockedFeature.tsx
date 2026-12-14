@@ -1,6 +1,6 @@
 import { useContext, type ReactNode } from 'react';
 import { useLocalization } from '@fluent/react';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { openUpgradePricing, type UpgradeTarget } from '@/utils/upgrade';
 import { Button } from '@/components/Button';
 import './TierLockedFeature.css';

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useContext } from 'react';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { Localized, useLocalization } from '@fluent/react';
 import { useVersionStatus } from '@/hooks/useVersionStatus';
 import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';

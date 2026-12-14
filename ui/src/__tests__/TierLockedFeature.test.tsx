@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent, screen } from '@testing-library/react';
 import { Localized } from '@fluent/react';
 import TierLockedFeature from '@/components/TierLockedFeature';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 
 /* ── Fluent mock ─────────────────────────────────────────────────── */
 

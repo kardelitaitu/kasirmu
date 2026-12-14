@@ -38,7 +38,7 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useWorkspaceNav } from '@/hooks/useWorkspaceNav';
 import { useAuth } from '@/contexts/AuthContext';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { openUpgradePricing as openUpgradePricingPage } from '@/utils/upgrade';
 import { Card } from '@/components/Card';

@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef, useContext } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { openUpgradePricing as openUpgradePricingPage } from '@/utils/upgrade';
 import {
   listSales,

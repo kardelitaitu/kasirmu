@@ -11,7 +11,7 @@ import { useCallback, useContext } from 'react';
 import { Localized } from '@fluent/react';
 import { Button } from '@/components/Button';
 import { useSubscription } from '@/contexts/SubscriptionContext';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import {
   getAddonsForTier,
   tenantHasAddon,

@@ -1,6 +1,6 @@
 import { useState, useMemo, useCallback, useEffect, useRef, useContext } from 'react';
 import { useToast } from '@/components/Toast';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { useWorkspaceScope } from '@/contexts/WorkspaceContext';
 import { requiredLocalized } from '@/components';

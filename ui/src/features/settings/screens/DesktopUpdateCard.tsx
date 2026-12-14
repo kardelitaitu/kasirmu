@@ -1,7 +1,7 @@
 import { useCallback, useContext } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { Button } from '@/components/Button';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
 import { useUpdaterInstall } from '@/hooks/useUpdaterInstall';
