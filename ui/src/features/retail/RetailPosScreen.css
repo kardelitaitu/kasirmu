@@ -427,6 +427,18 @@
 .retail-main--sidebar-open .retail-products {
   padding-left: calc(18rem + var(--space-2) + var(--space-4));
   transition: padding-left var(--duration-300) var(--ease-out);
+  /* While the sidebar is open the pane's content box is narrower than the
+     page by the sidebar gutter (18rem + space-2 + space-4). At a 1024px
+     window that left 397px for the grid, but the narrow tiers below query
+     .retail-pos (1024px, above 880) so the table kept its SKU + stock +
+     price + action lanes and overflowed to 624px — price and action sat
+     hidden behind the cart, reachable only by horizontal scroll. Making the
+     pushed pane its own query container lets the same 880/640 tiers measure
+     the box the table actually has to fit: the leading SKU lane folds, the
+     table goes table-layout: fixed and the name lane ellipsizes. Scoped to
+     the open state so the closed layout keeps measuring .retail-pos exactly
+     as before. */
+  container-type: inline-size;
 }
 
 /* The page's own query container (ADR-0001 T2 / Slice 5), measured on the box
