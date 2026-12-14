@@ -228,6 +228,100 @@ describe('UpdateSettingsCard', () => {
     });
   });
 
+  it('says the installer did not open when the native bridge refuses', async () => {
+    // The bridge's `launchPackageInstaller` returns a boolean and nothing read it.
+    // A refusal left the card on "Install Update Now" with no message, and the
+    // operator's next tap took a SECOND pre-update backup.
+    const user = userEvent.setup();
+    const mockLaunchInstaller = vi.fn().mockReturnValue(false);
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => true,
+      launchPackageInstaller: mockLaunchInstaller,
+    };
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        return Promise.resolve({
+          ready: true,
+          backupPath: '/cache/backups/backup.db',
+          apkPath: '/cache/updates/app.apk',
+          previousVersion: '0.0.41',
+        });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-download-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-install-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/settings-updater-installer-unavailable/)).toBeInTheDocument();
+    });
+    // The refusal must not be silent: the install button is gone and the error
+    // state offers the retry instead.
+    expect(screen.queryByTestId('updater-install-btn')).not.toBeInTheDocument();
+  });
+
+  it('opens the native installer and stays quiet when the bridge succeeds', async () => {
+    // The companion half: a `true` answer must NOT be reported as a failure, and a
+    // shell with no bridge method at all must not either.
+    const user = userEvent.setup();
+    window.__kasirmuNative = { canRequestPackageInstalls: () => true };
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        return Promise.resolve({
+          ready: true,
+          backupPath: '/cache/backups/backup.db',
+          apkPath: '/cache/updates/app.apk',
+          previousVersion: '0.0.41',
+        });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-download-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-install-btn'));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('prepare_and_launch_update', {
+        sessionToken: 'mock-session-token',
+        apkPath: '/cache/updates/app.apk',
+      });
+    });
+    expect(screen.queryByText(/settings-updater-installer-unavailable/)).not.toBeInTheDocument();
+  });
+
   it('refuses to check for updates on the desktop shell', async () => {
     vi.mocked(isTabletShell).mockReturnValue(false);
     const user = userEvent.setup();

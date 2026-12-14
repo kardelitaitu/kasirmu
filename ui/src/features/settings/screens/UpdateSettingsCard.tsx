@@ -218,8 +218,20 @@ export function UpdateSettingsCard() {
     try {
       if (isTabletShell()) {
         await prepareAndLaunchUpdate(sessionToken, downloadedApkPath);
-        if (window.__kasirmuNative?.launchPackageInstaller) {
-          window.__kasirmuNative.launchPackageInstaller(downloadedApkPath);
+        // The bridge reports whether it actually opened the package installer.
+        // Nothing read that answer, so a refusal (no FileProvider match, the
+        // activity gone, a policy blocking the intent) left the card sitting on
+        // "Install Update Now" with no message -- and the operator's natural next
+        // move, tap again, took a SECOND pre-update backup and rewrote the marker.
+        // The backup is already written by the time we get here, so this is a
+        // report, not a refusal: the install did not start, and the card says so.
+        //
+        // A missing bridge method (browser, unit tests, desktop shell) is NOT a
+        // failure -- there is no installer to open, so nothing is claimed.
+        const launched = window.__kasirmuNative?.launchPackageInstaller?.(downloadedApkPath);
+        if (launched === false) {
+          setStep('error');
+          setErrorMessage(l10n.getString('settings-updater-installer-unavailable'));
         }
       }
     } catch (err: unknown) {
@@ -492,7 +504,13 @@ export function UpdateSettingsCard() {
             <div className="update-banner update-banner--ready">
               <span className="update-banner-icon" aria-hidden="true">📦</span>
               <p className="update-banner-text">
-                Ready to install update (v{updateInfo?.latestVersion || '0.0.41'}).
+                <Localized
+                  id="settings-updater-ready-banner"
+                  vars={{ version: updateInfo?.latestVersion || currentVersion }}
+                >
+                  {/* FTL fallback only: the live value arrives through `vars`. */}
+                  Ready to install update (v{updateInfo?.latestVersion || currentVersion}).
+                </Localized>
               </p>
             </div>
 
