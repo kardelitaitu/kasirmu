@@ -3295,7 +3295,8 @@ const LINE_HEIGHT_LITERAL_BASELINE: Array<[string, string, number]> = [
   ["1.4", "ui/src/features/marketplace/AddonsMarketplace.css", 1],
   ["1.6", "ui/src/features/memo/MemosScreen.css", 1],
   ["1", "ui/src/features/products/BundleManagementScreen.css", 1],
-  ["1", "ui/src/features/products/ProductLookupScreen.css", 1],
+  // Removed 2026-12-15: .product-card-price now uses var(--leading-tight);
+  // the sheet has no literal line-height left (stock-inquiry card restyle).
   ["1", "ui/src/features/promotions/PromotionManagementScreen.css", 1],
   ["1", "ui/src/features/reports/CustomReportScreen.css", 1],
   ["1", "ui/src/features/reports/DashboardScreen.css", 1],

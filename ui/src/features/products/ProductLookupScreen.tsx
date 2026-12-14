@@ -477,7 +477,7 @@ interface ProductCardProps {
 /* ── Virtualized grid sizing ──────────────────────────────────── */
 
 const CARD_WIDTH = 220; // 13.75rem
-const CARD_HEIGHT = 180; // estimated card height, px
+const CARD_HEIGHT = 144; // compact card: header + price + sku + rack + footer
 const CARD_GAP = 16;     // var(--space-4), px
 
 /** react-window grid cell for the product grid. Must be defined outside the main component. */
