@@ -74,6 +74,9 @@ const listeners = new Set<() => void>();
 function emit(next: VersionStatusInfo): void {
   snapshot = next;
   for (const listener of listeners) listener();
+  // Follows the state, so the retry exists exactly while there is a failed
+  // question standing -- see `syncUnknownRetry`.
+  syncUnknownRetry();
 }
 
 async function probe(gen: number): Promise<void> {
@@ -166,7 +169,85 @@ function ensureProbe(): void {
  * notify mounted consumers, and start a probe when anyone is watching.
  */
 function onOnline(): void {
-  if (snapshot.state === 'unknown') resetVersionStatus();
+  // Not gated on staleness: a link that just came back is the single best
+  // reason to ask again immediately, however long the answer has stood.
+  if (snapshot.state === 'unknown') {
+    unknownSince = null;
+    resetVersionStatus();
+  }
+}
+
+/**
+ * How long an `unknown` answer stands before it is asked again.
+ *
+ * A till stays up for days. The 'online' listener covers the one failure this
+ * module was written for — a machine that started before its network did — but
+ * it is not the only cause of `unknown`: an endpoint that was down when the
+ * app mounted, a rate-limited GitHub API, a captive portal that came up before
+ * the link did. None of those fire an 'online' event afterwards, so the status
+ * bar wore "Update status unknown" until a human tapped Check again. Five
+ * minutes is short enough that a shop opening its doors sees a fresh answer,
+ * and long enough that a device which is genuinely offline makes twelve
+ * requests an hour rather than one every few seconds. `check()` is a single
+ * conditional GET.
+ */
+export const UNKNOWN_RETRY_MS = 5 * 60 * 1000;
+
+/**
+ * Re-probe only while the standing answer is a FAILED QUESTION, and only once it
+ * has gone stale.
+ *
+ * A settled `latest` or `update` is deliberately cached for the process (see
+ * `ensureProbe`): neither can change while this build runs. `unknown` is the
+ * one state that describes a question nobody answered, so it is the one worth
+ * repeating.
+ */
+function retryUnknownIfStale(): void {
+  if (snapshot.state !== 'unknown' || unknownSince === null) return;
+  if (Date.now() - unknownSince < UNKNOWN_RETRY_MS) return;
+  resetVersionStatus();
+}
+
+/**
+ * When the standing `unknown` answer was first observed, or null when there is
+ * none to retry.
+ *
+ * A TIMESTAMP plus an EVENT, never a timer.
+ *
+ * The obvious implementation is `setTimeout(retry, 5 min)`, and it was written
+ * that way first. It is wrong twice over: a five-minute timer armed in a module
+ * singleton is a pending timer in every suite that shares this module, and
+ * `runOnlyPendingTimersAsync()` flushes it — which fired an extra update probe
+ * inside an unrelated provisioning test and broke its pairing assertion. It is
+ * also a poll, so an idle till would spend requests even while nobody is
+ * looking at the status bar.
+ *
+ * What the situation actually calls for is "ask again when the operator comes
+ * back to the app". A till's WebView goes hidden every time the cash drawer
+ * opens another activity, the screen locks, or the OS installer runs, and
+ * `visibilitychange` fires when it returns. That is the moment somebody can see
+ * the pill, which is the only moment its staleness matters.
+ */
+let unknownSince: number | null = null;
+
+/**
+ * Note when the answer became `unknown`, and forget it once it is not.
+ *
+ * Called from `emit`, so it follows the state rather than a mount.
+ */
+function syncUnknownRetry(): void {
+  if (snapshot.state !== 'unknown' || listeners.size === 0) {
+    unknownSince = null;
+    return;
+  }
+  if (unknownSince === null) unknownSince = Date.now();
+}
+
+/** Ask again if the visible app is still wearing a stale `unknown` answer. */
+function onVisibilityChange(): void {
+  // Only on the way IN: the hidden transition is when work must stop, not start.
+  if (document.visibilityState !== 'visible') return;
+  retryUnknownIfStale();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -176,12 +257,23 @@ function subscribe(listener: () => void): () => void {
   // where nothing ever asks for an update status.
   if (listeners.size === 1 && typeof window !== 'undefined') {
     window.addEventListener('online', onOnline);
+    // The operator returning to the app is the moment a stale answer becomes
+    // visible, and the only trigger that needs no timer. See `unknownSince`.
+    document.addEventListener('visibilitychange', onVisibilityChange);
   }
   ensureProbe();
+  // A consumer may be attaching AFTER the answer was already settled -- a
+  // banner mounting later in the session. `emit` is what normally notes the
+  // timestamp, and nothing new was emitted here.
+  syncUnknownRetry();
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0 && typeof window !== 'undefined') {
       window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      // Nobody is watching, so there is nothing to refresh. The next mount
+      // re-probes from `subscribe` anyway.
+      unknownSince = null;
     }
   };
 }
@@ -209,6 +301,10 @@ function getSnapshot(): VersionStatusInfo {
 export function resetVersionStatus(): void {
   generation += 1;
   inFlight = null;
+  // Cleared BEFORE the emit: `emit` re-notes the timestamp only if the new
+  // state is unknown, and a reset is by definition a fresh question rather than
+  // a stale one.
+  unknownSince = null;
   emit(INITIAL);
   // Only start a probe when something is watching. With no listeners the next
   // mount's subscribe() starts one anyway, so probing here would spend a

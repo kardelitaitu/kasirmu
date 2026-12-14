@@ -257,6 +257,68 @@ describe('useVersionStatus', () => {
     expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
   });
 
+  it('asks again when the operator returns to a stale unknown answer', async () => {
+    // A till stays up for days and never reloads. The 'online' listener only
+    // covers a device that booted before its network; an endpoint that was down
+    // at mount or a rate-limited API never fires it, so the status bar wore
+    // "Update status unknown" for the rest of the shift.
+    //
+    // The trigger is the operator coming BACK to the app — not a timer. A timer
+    // armed here leaked into unrelated suites that flush pending timers, and it
+    // polled a device whose pill nobody was looking at.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-14T10:00:00Z'));
+      vi.mocked(getVersion).mockResolvedValue('0.0.42');
+      vi.mocked(updaterCheck).mockRejectedValueOnce(new Error('endpoint down'));
+      vi.mocked(updaterCheck).mockResolvedValue(null);
+
+      const { result } = renderHook(() => useVersionStatus());
+      await vi.waitFor(() => expect(result.current.state).toBe('unknown'));
+      expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+
+      // Still inside the stale window: returning to the app must NOT re-ask.
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+
+      // Past it: the next return asks again.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);
+      });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      await vi.waitFor(() => expect(result.current.state).toBe('latest'));
+      expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a settled answer alone when the operator returns', async () => {
+    // The retry is for a FAILED question, not a poll. Re-checking a settled
+    // 'latest' on every return would spend the plugin's per-endpoint requests
+    // all shift to relearn what this build already knows.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('latest'));
+
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    // The assertion has to outlive the mistake it looks for: the probe is async,
+    // so a bare synchronous check passes even when the code re-probes.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+  });
+
   it('exposes the update handle so a second consumer can install it', async () => {
     vi.mocked(getVersion).mockResolvedValue('0.0.36');
     const update = { version: '0.0.37' } as Awaited<ReturnType<typeof updaterCheck>>;
