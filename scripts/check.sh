@@ -1617,6 +1617,12 @@ step "tz invariance self-test" "$PYTHON scripts/check-tz-invariance.py --self-te
 # else invokes its self-test.
 if command -v node &>/dev/null; then
     step "updater manifest generator" "node scripts/generate-latest-json.mjs --self-test" node scripts/generate-latest-json.mjs --self-test
+    # The Android side is a SEPARATE manifest with a separate contract: no
+    # minisign signature, ABI keys instead of os-arch triples, and a digest the
+    # client recomputes after the download. Its self-test reads the Rust struct
+    # that parses it, so the two cannot drift apart silently -- which is what
+    # happened to this file: it was specified in a plan and produced by nothing.
+    step "android updater manifest generator" "node scripts/generate-android-manifest.mjs --self-test" node scripts/generate-android-manifest.mjs --self-test
 else
     echo -e "${YELLOW}⚠ release toolchain checks skipped (node not found)${NC}"
 fi

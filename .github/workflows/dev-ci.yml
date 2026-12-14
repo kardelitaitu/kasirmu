@@ -203,7 +203,7 @@ jobs:
           # rotate or typo that key and every client auto-update rejects the
           # signature, which is precisely what check-updater-compat.mjs detects.
           grep -qE \
-            '^scripts/(check-release-version|check-updater-compat|generate-latest-json|verify-updater-signature)\.mjs$|^scripts/updater-compat-check/|^apps/desktop-tauri/tauri\.conf\.json$|^apps/desktop-tauri/Cargo\.toml$|^\.github/workflows/release\.yml$|^docs/(records/)?releases/' \
+            '^scripts/(check-release-version|check-updater-compat|generate-latest-json|generate-android-manifest|verify-updater-signature)\.mjs$|^scripts/updater-compat-check/|^apps/desktop-tauri/tauri\.conf\.json$|^apps/desktop-tauri/Cargo\.toml$|^apps/mobile-tauri/src/commands/updater(_tests)?\.rs$|^\.github/workflows/(release|android)\.yml$|^docs/(records/)?releases/' \
             "$files_file" \
             && echo "release=true" >> "$GITHUB_OUTPUT" || echo "release=false" >> "$GITHUB_OUTPUT"
 
@@ -2197,6 +2197,12 @@ jobs:
         run: node scripts/verify-updater-signature.mjs --self-test
       - name: Generate latest JSON self-test
         run: node scripts/generate-latest-json.mjs --self-test
+      # The Android manifest is the sibling this job was missing: latest-android.json
+      # was specified in a plan, read by a 539-line client, and produced by nothing,
+      # so every tablet's "check for updates" 404'd. Same route as the desktop
+      # generator because both are release-toolchain files.
+      - name: Generate Android manifest self-test
+        run: node scripts/generate-android-manifest.mjs --self-test
       - name: Updater client compatibility check
         env:
           RUSTC_WRAPPER: ""

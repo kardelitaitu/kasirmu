@@ -1220,6 +1220,24 @@
       }
     },
     {
+      "id": "android-updater-manifest",
+      "label": "Android updater manifest generator",
+      "status": "required",
+      "_note": "Added 2026-12-14. latest-android.json was specified in docs/plans/_done/done-todo-android-updater.md section 4, consumed by apps/mobile-tauri/src/commands/updater.rs:22-23 (DEFAULT_MANIFEST_URL) and parsed by AndroidUpdateManifest at :46-63, and produced by NOTHING: a repo-wide search found the plan, the client, its tests, and no generator. So check_app_update fetched /releases/latest/download/latest-android.json and got a 404 on every device, while the 509-line update path behind it -- ABI selection, resumable Range download, SHA-256 verification, fail-closed VACUUM INTO pre-update backup -- was complete and unreachable. This is the same defect shape R36-11 named for release.yml: a capability nothing exercises reads as shipped. scripts/generate-android-manifest.mjs closes it, and its --self-test is the gate: it re-reads updater.rs and fails when the emitted JSON carries a key AndroidUpdateManifest does not declare, when the struct gains a required field the generator omits, or when an ABI key here is not one detect_device_abi() can return. That last one is the failure that looks like success -- a manifest keyed android-arm64 instead of android-arm64-v8a parses cleanly and reads as no-update-available on every device. Two further assertions are load-bearing: the digest/size are read from the APK bytes (checked against the known SHA-256 of 'abc', an independent value rather than a self-consistent one), and the ABI is derived from the APK's own lib/<abi>/ entries so an arm64-only binary cannot be published under the armeabi-v7a key -- a checksum cannot catch that, because it is correct for the wrong file. Deliberately NOT a row in release-readiness: this proves the PRODUCER, while that job proves the desktop signing chain, and neither the Rust harness nor a cold cargo build is needed here.",
+      "runners": {
+        "check.sh": [
+          "android updater manifest generator"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "release-readiness",
+        "steps": [
+          "Generate Android manifest self-test"
+        ]
+      }
+    },
+    {
       "id": "release-workflow",
       "label": "Release workflow validation",
       "status": "required",
