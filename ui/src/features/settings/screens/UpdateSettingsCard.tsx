@@ -66,6 +66,13 @@ export function UpdateSettingsCard() {
   // probe's own `currentVersion` still wins when it has answered.
   const { currentVersion, buildId } = useVersionStatus();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  // WHICH leg failed. The error banner used to offer one action — "Check for
+  // Updates" — whatever had gone wrong, so a failed DOWNLOAD sent the operator
+  // back through the manifest check (and, if the manifest had not changed,
+  // straight back to the same download button) with no way to re-run the
+  // transfer that actually failed. The install leg has the same shape: the APK
+  // is already verified on disk, so re-checking is a detour.
+  const [failedStep, setFailedStep] = useState<'check' | 'download' | 'install'>('check');
   const [downloadProgress, setDownloadProgress] = useState<DownloadState>({
     percentage: 0,
     speedMb: '0.0',
@@ -157,6 +164,7 @@ export function UpdateSettingsCard() {
       }
     } catch (err: unknown) {
       setStep('error');
+      setFailedStep('check');
       // ERR-05: never render the raw updater error — a plugin/IO failure message
       // is developer-facing text and this card shows it directly to the user.
       setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-check-failed'));
@@ -222,9 +230,15 @@ export function UpdateSettingsCard() {
         unlistenRef.current = null;
       }
       setStep('error');
+      setFailedStep('download');
       // ERR-05: never render the raw updater error — a plugin/IO failure message
       // is developer-facing text and this card shows it directly to the user.
-      setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-check-failed'));
+      //
+      // The fallback copy names the DOWNLOAD. It used to be the check's sentence
+      // ("Could not check for updates"), which told an operator whose transfer
+      // had failed that the app could not reach the server — a different problem
+      // with a different remedy, and one this leg never attempted.
+      setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-download-failed'));
     }
   }, [sessionToken, updateInfo, l10n]);
 
@@ -276,9 +290,14 @@ export function UpdateSettingsCard() {
       }
     } catch (err: unknown) {
       setStep('error');
+      setFailedStep('install');
       // ERR-05: never render the raw updater error — a plugin/IO failure message
       // is developer-facing text and this card shows it directly to the user.
-      setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-check-failed'));
+      //
+      // The install leg's own sentence, for the same reason as the download: by
+      // the time it can fail, the manifest was read and the APK verified, so
+      // "could not check for updates" described work that had already succeeded.
+      setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-install-failed'));
     }
   }, [sessionToken, downloadedApkPath, canRequestInstall, openPermissionSettings, l10n]);
 
@@ -323,6 +342,42 @@ export function UpdateSettingsCard() {
   const handleInstallClick = useCallback(() => {
     checkSafetyAndProceed(executeInstall);
   }, [checkSafetyAndProceed, executeInstall]);
+
+  /**
+   * Retry the leg that failed, not always the manifest check.
+   *
+   * Every failed leg used to land on the same button wired to `handleCheckUpdate`,
+   * so a broken transfer was answered by re-reading the manifest — and, because
+   * the manifest had usually not changed, by the same download button and the
+   * same failure. A failed INSTALL was worse: the verified APK was already on
+   * disk (`downloadedApkPath`), and the retry threw that away to start over from
+   * the check. The two legs that write go through the same safety gate their
+   * original buttons use, so a retry cannot skip the unsynced-transaction guard.
+   */
+  const handleRetry = useCallback(() => {
+    if (failedStep === 'download' && downloadedApkPath) {
+      // The transfer finished after all: nothing left to download, so the
+      // useful action is the install that follows it.
+      checkSafetyAndProceed(executeInstall);
+      return;
+    }
+    if (failedStep === 'download') {
+      checkSafetyAndProceed(executeDownload);
+      return;
+    }
+    if (failedStep === 'install' && downloadedApkPath) {
+      checkSafetyAndProceed(executeInstall);
+      return;
+    }
+    handleCheckUpdate();
+  }, [
+    failedStep,
+    downloadedApkPath,
+    checkSafetyAndProceed,
+    executeDownload,
+    executeInstall,
+    handleCheckUpdate,
+  ]);
 
   const handleSyncOffline = useCallback(async () => {
     if (!sessionToken) return;
@@ -678,8 +733,16 @@ export function UpdateSettingsCard() {
                 Update error: {errorMessage}
               </Localized>
             </p>
-            <Button variant="secondary" onClick={handleCheckUpdate}>
-              <Localized id="settings-updater-check-btn">Try Again</Localized>
+            {/* The child text is the FALLBACK only: <Localized> replaces it with
+                the message, so "Try Again" here was dead copy and the button
+                read "Check for Updates" whatever had failed. A message of its
+                own, and one that matches what the button does. */}
+            <Button
+              variant="secondary"
+              onClick={handleRetry}
+              data-testid="updater-retry-btn"
+            >
+              <Localized id="settings-updater-retry-btn">Try Again</Localized>
             </Button>
           </div>
         )}

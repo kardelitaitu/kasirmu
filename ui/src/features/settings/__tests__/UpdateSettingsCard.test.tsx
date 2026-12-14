@@ -136,6 +136,107 @@ describe('UpdateSettingsCard', () => {
     });
   });
 
+  // A failed DOWNLOAD is not a failed check. Both used to share the check's
+  // sentence, so an operator whose transfer broke was told the app could not
+  // reach the server -- a different problem, with a different remedy.
+  it('names the download as the failure and retries the transfer, not the check', async () => {
+    const user = userEvent.setup();
+    let downloadAttempts = 0;
+    let checkAttempts = 0;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        checkAttempts += 1;
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          releaseNotes: 'Performance improvements',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+          fileSizeBytes: 52428800,
+          abiMatched: 'arm64-v8a',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') {
+        downloadAttempts += 1;
+        return downloadAttempts === 1
+          ? Promise.reject(new Error('network reset'))
+          : Promise.resolve('/cache/updates/kasirmu-0.0.42-arm64-v8a.apk');
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+
+    // The failure copy names the leg that failed.
+    expect(await screen.findByText(/settings-updater-download-failed/)).toBeInTheDocument();
+    expect(screen.queryByText(/settings-updater-check-failed/)).not.toBeInTheDocument();
+
+    // Retry re-runs the DOWNLOAD. A check-only retry would leave downloadAttempts
+    // at 1 and land the operator back on the same button.
+    await user.click(screen.getByTestId('updater-retry-btn'));
+    await waitFor(() => expect(downloadAttempts).toBe(2));
+    expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument();
+    // One check for the whole flow. Re-reading the manifest here is a network
+    // round trip the operator did not ask for, and it is what made the retry
+    // useless: an unchanged manifest leads straight back to the same button.
+    expect(checkAttempts).toBe(1);
+  });
+
+  // The same shape on the install leg: by the time it fails, the manifest was read
+  // and the APK verified, so "could not check for updates" described work that had
+  // already succeeded -- and the retry discarded the verified APK to start over.
+  it('names the install as the failure and retries the install with the APK in hand', async () => {
+    const user = userEvent.setup();
+    let prepareAttempts = 0;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          releaseNotes: 'Performance improvements',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+          fileSizeBytes: 52428800,
+          abiMatched: 'arm64-v8a',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') {
+        return Promise.resolve('/cache/updates/kasirmu-0.0.42-arm64-v8a.apk');
+      }
+      if (cmd === 'prepare_and_launch_update') {
+        prepareAttempts += 1;
+        return prepareAttempts === 1
+          ? Promise.reject(new Error('backup failed'))
+          : Promise.resolve({
+              ready: true,
+              backupPath: '/cache/backups/pre_update_0.0.41_20260101_120000.db',
+              apkPath: '/cache/updates/kasirmu-0.0.42-arm64-v8a.apk',
+              previousVersion: '0.0.41',
+            });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+    await user.click(await screen.findByTestId('updater-install-btn'));
+
+    expect(await screen.findByText(/settings-updater-install-failed/)).toBeInTheDocument();
+    expect(screen.queryByText(/settings-updater-check-failed/)).not.toBeInTheDocument();
+
+    // Retry re-runs the install. The download is NOT repeated: the APK on disk
+    // was verified, and re-downloading it would be the detour this fixes.
+    await user.click(screen.getByTestId('updater-retry-btn'));
+    await waitFor(() => expect(prepareAttempts).toBe(2));
+  });
+
   it('warns about unsynced offline transactions before downloading', async () => {
     const user = userEvent.setup();
     mockInvoke.mockImplementation((cmd: string) => {
