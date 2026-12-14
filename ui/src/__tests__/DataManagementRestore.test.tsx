@@ -183,14 +183,21 @@ describe('restore tab — listing', () => {
     expect(screen.getByText(/Unknown/)).toBeInTheDocument();
   });
 
-  it('shows the CLI fallback on the tablet shell instead of a doomed invoke', async () => {
+  it('points a tablet at a desktop install, never at a CLI Android cannot run', async () => {
     vi.mocked(isTabletShell).mockReturnValue(true);
     await openRestoreTab();
 
     // The three commands are desktop-registered only, so firing them on the
     // tablet would raise a misleading error toast on every mount.
-    expect(await screen.findByText(/from the command line/i)).toBeInTheDocument();
     expect(mockListRestoreCandidates).not.toHaveBeenCalled();
+    // The CLI hint is TRUE on a desktop (kasirmu-cli ships `oz restore`) and
+    // FALSE here: kasirmu-cli is not a dependency of apps/mobile-tauri, so the
+    // tablet cannot run the tool the old copy named. This case previously
+    // asserted that dead end as if it were the fix.
+    expect(
+      await screen.findByText(/not available on the tablet/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/from the command line/i)).not.toBeInTheDocument();
   });
 });
 
