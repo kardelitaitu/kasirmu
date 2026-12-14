@@ -123,6 +123,12 @@ export function buildMinisignPubkey(raw, keyid) {
 
 // Sign file bytes and return the base64 `signature` field for a manifest.
 // Format matches `tauri signer sign` output byte-for-byte (prehashed mode).
+//
+// `options.version` appends `\tversion:<v>` to the trusted comment, which is
+// what tauri-cli's bundler does for every updater payload it signs (it passes
+// `settings.version_string()` to sign_file). The manifest generator REFUSES a
+// signature whose bound version disagrees with the version being published, so
+// a synthetic signature standing in for a real one must carry it too.
 export function buildMinisignSignature(seed, fileBytes, filename, keyid) {
   const priv = privateKeyFromSeed(seed);
   // Main signature over BLAKE2b-512 of the file (prehashed mode).
@@ -187,28 +193,58 @@ function verifyBytes(pubkeyRaw, bytes, signature) {
   return verify(null, bytes, key, signature);
 }
 
-// Verify an installer against a manifest `signature` using the raw pubkey.
+// Verify an installer against a manifest `signature`.
 // Mirrors minisign_verify::PublicKey::verify(data, &sig, allow_legacy=true).
-export function verifyMinisignSignature(pubkeyRaw, fileBytes, signatureB64) {
+//
+// `key` is either a parsed minisign key — `{ raw, keyid }`, which is what
+// parsePublicKey() returns and what every live caller has — or a bare 32-byte
+// Buffer for convenience.
+//
+// ⚠️ THE KEYID IS NOT A SLICE OF THE RAW KEY. It is an independent 8-byte
+// field inside the minisign.pub blob, and reading it out of the raw key instead
+// makes every REAL signature fail verification while a synthetic test that
+// derives its keyid the same way still passes. That exact bug shipped here once:
+// the committed pubkey's box keyid is 4E88178F7DBEF821 while raw[0..8] is
+// 764D910DC3472B50, so verification rejected every genuine signature. Callers
+// that hold a minisign.pub blob must pass parsePublicKey()'s result, not
+// `.raw`; the raw-only form below keeps the old signature working but is only
+// correct for keys whose keyid genuinely IS the raw prefix.
+export function verifyMinisignSignature(key, fileBytes, signatureB64) {
   const sig = decodeMinisignSignature(signatureB64);
+  const { raw, keyid } = normalizePublicKey(key);
   // keyid must match the pubkey's embedded keyid.
-  if (!sig.keyid.equals(parsePublicKeyFromRaw(pubkeyRaw).keyid)) {
+  if (!sig.keyid.equals(keyid)) {
     return false;
   }
   const message = sig.isPrehashed
     ? createHash("blake2b512").update(fileBytes).digest()
     : fileBytes;
-  if (!verifyBytes(pubkeyRaw, message, sig.sig64)) {
+  if (!verifyBytes(raw, message, sig.sig64)) {
     return false;
   }
   // Global signature over sig64 || trusted-comment content.
   const globalMsg = Buffer.concat([sig.sig64, Buffer.from(sig.trustedContent, "utf8")]);
-  return verifyBytes(pubkeyRaw, globalMsg, sig.globalSig);
+  return verifyBytes(raw, globalMsg, sig.globalSig);
 }
 
-function parsePublicKeyFromRaw(pubkeyRaw) {
-  // keyid for a raw key defaults to its first 8 bytes (self-consistent).
-  return { raw: pubkeyRaw, keyid: pubkeyRaw.subarray(0, 8) };
+function normalizePublicKey(key) {
+  if (Buffer.isBuffer(key) || ArrayBuffer.isView(key)) {
+    const raw = Buffer.from(key);
+    if (raw.length !== 32) {
+      throw new Error(`Raw Ed25519 public key must be 32 bytes, got ${raw.length}`);
+    }
+    return { raw, keyid: raw.subarray(0, 8) };
+  }
+  if (key && typeof key === "object" && Buffer.isBuffer(key.raw)) {
+    if (key.raw.length !== 32) {
+      throw new Error(`Raw Ed25519 public key must be 32 bytes, got ${key.raw.length}`);
+    }
+    if (!Buffer.isBuffer(key.keyid) || key.keyid.length !== 8) {
+      throw new Error("Parsed public key must carry an 8-byte keyid");
+    }
+    return { raw: key.raw, keyid: key.keyid };
+  }
+  throw new Error("Expected a parsed minisign public key ({raw, keyid}) or a raw 32-byte key");
 }
 
 // ── Shared self-test primitives ─────────────────────────────────────────
