@@ -169,11 +169,15 @@ that operators must know how to rotate safely (audit finding **L-4**).
    signs it with the key wrapped from the `UPDATER_PRIVATE_KEY` seed. The
    payload is what the client installs, not the installer: `kasir.mu.app.tar.gz`
    on macOS (one universal archive answering both `darwin-aarch64` and
-   `darwin-x86_64`), the `.AppImage`, and — under its own key — the `.deb`.
-   The .deb is not redundant: the plugin reads the bundle type patched into the
-   running binary and asks for `linux-x86_64-deb` **before** falling back to
-   `linux-x86_64`, then refuses a non-deb payload, so a .deb install with no
-   `-deb` entry can never self-update. `release-publish` then
+   `darwin-x86_64`), and — under their own keys — the `.deb` and the `.msi`.
+   Those two are not redundant: the plugin reads the bundle type patched into
+   the running binary and asks for `linux-x86_64-deb` / `windows-x86_64-msi`
+   **before** falling back to the plain key, so an install from either package
+   form needs its own entry. Without it the .deb is handed the AppImage (which
+   `install_deb` refuses on its format check, stranding that install) and the
+   .msi is handed the NSIS .exe (which the plugin accepts, so it launches an
+   installer of the wrong packaging kind over an MSI-owned installation).
+   `release-publish` then
    assembles `latest.json` and `beta.json` from those `.sig` files, refusing
    any signature whose trusted comment names a different file or version, and
    verifies each against `tauri.conf.json::plugins.updater.pubkey` **before**

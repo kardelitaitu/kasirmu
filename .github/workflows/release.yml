@@ -129,6 +129,7 @@ jobs:
               target/release/bundle/nsis/*.exe
               target/release/bundle/nsis/*.sig
               target/release/bundle/msi/*.msi
+              target/release/bundle/msi/*.msi.sig
           # macOS builds a UNIVERSAL app (x86_64 + arm64 in one binary) and ships
           # the updater payload, so ONE artifact installs on both architectures.
           # The updater plugin derives its manifest key from the COMPILED slice
@@ -550,7 +551,15 @@ jobs:
           # install updating and never updating again.
           LINUX_DEB_SIG=$(find artifacts -type f -name '*.deb.sig' | head -1)
           if [ -n "$LINUX_DEB_SIG" ]; then emit linux-x86_64-deb "$LINUX_DEB_SIG"; fi
+          WIN_MSI_SIG=$(find artifacts -type f -name '*.msi.sig' | head -1)
           if [ -n "$WIN_SIG" ]; then emit windows-x86_64 "$WIN_SIG"; fi
+          # Same reasoning as the .deb above, and a worse failure without it: an
+          # .msi install asks for `windows-x86_64-msi` first, and the fallback
+          # entry hands it the NSIS .exe, which `extract_exe` happily accepts and
+          # runs as an installer of a DIFFERENT packaging kind over an MSI-owned
+          # installation. The signature on that .exe is genuine, so nothing
+          # rejects it -- the operator just ends up with two competing installs.
+          if [ -n "$WIN_MSI_SIG" ]; then emit windows-x86_64-msi "$WIN_MSI_SIG"; fi
           # ONE universal macOS payload answers BOTH architectures: the updater
           # plugin picks its key from the COMPILED slice (cfg!(target_arch)), and
           # a universal binary resolves through whichever slice is running.
@@ -575,9 +584,10 @@ jobs:
           LINUX_PAYLOAD=$(find artifacts -type f -name '*.AppImage' | head -1)
           LINUX_DEB_PAYLOAD=$(find artifacts -type f -name '*.deb' | head -1)
           WIN_PAYLOAD=$(find artifacts -type f -name '*.exe' | head -1)
+          WIN_MSI_PAYLOAD=$(find artifacts -type f -name '*.msi' | head -1)
           MAC_PAYLOAD=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)
           MAC_PAYLOAD="${MAC_PAYLOAD%.sig}"
-          for pair in "$LINUX_PAYLOAD|linux-x86_64" "$LINUX_DEB_PAYLOAD|linux-x86_64-deb" "$WIN_PAYLOAD|windows-x86_64" "$MAC_PAYLOAD|darwin-aarch64" "$MAC_PAYLOAD|darwin-x86_64"; do
+          for pair in "$LINUX_PAYLOAD|linux-x86_64" "$LINUX_DEB_PAYLOAD|linux-x86_64-deb" "$WIN_PAYLOAD|windows-x86_64" "$WIN_MSI_PAYLOAD|windows-x86_64-msi" "$MAC_PAYLOAD|darwin-aarch64" "$MAC_PAYLOAD|darwin-x86_64"; do
             PAYLOAD="${pair%%|*}"; KEY="${pair##*|}"
             [ -n "$PAYLOAD" ] || continue
             node scripts/verify-updater-signature.mjs latest.json "$KEY" "$PAYLOAD"

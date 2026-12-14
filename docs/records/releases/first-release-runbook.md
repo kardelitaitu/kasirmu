@@ -323,6 +323,11 @@ between draft creation and publish. For the first release, use one of these:
    # the binary) and refuses the AppImage payload on its format check. If this
    # entry is missing, .deb installs can never self-update.
    node "$VERIFY" latest.json linux-x86_64-deb kasir.mu_*.deb
+   # The .msi is a separate key too. Without it an .msi install is handed the
+   # NSIS .exe, which the plugin accepts and launches as an installer of the
+   # WRONG packaging kind over an MSI-owned installation -- its signature is
+   # genuine, so nothing rejects it.
+   node "$VERIFY" latest.json windows-x86_64-msi kasir.mu_*.msi
    node "$VERIFY" latest.json windows-x86_64   kasir.mu_*.exe
    # macOS: the UPDATE payload is the packaged app, NOT the .dmg. Verify both
    # architecture keys against it — one universal archive serves both.

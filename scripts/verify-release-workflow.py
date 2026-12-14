@@ -244,23 +244,34 @@ def validate(text: str, root=None) -> list[str]:
     #
     # Only the instalments that DIFFER from the default key are required: the
     # plugin's second attempt is `{os}-{arch}`, which the base entries cover.
-    INSTALLER_SUFFIX_BUNDLES = {"deb": "deb", "rpm": "rpm"}
+    # bundle -> (platform prefix, why the fallback payload cannot be installed)
+    # The three kinds whose fallback entry is a payload of the WRONG FORMAT.
+    # AppImage and NSIS are deliberately absent: their fallback IS their own
+    # payload (`linux-x86_64` / `windows-x86_64`), so the fallback installs
+    # correctly and no extra key is owed.
+    INSTALLER_SUFFIX_BUNDLES = {
+        "deb": ("linux", "install_deb rejects it on infer::archive::is_deb and "
+                         "the .deb install never updates"),
+        "rpm": ("linux", "install_rpm rejects it on infer::archive::is_rpm and "
+                         "the .rpm install never updates"),
+        "msi": ("windows", "extract_exe accepts it, so msiexec never runs and an "
+                           "NSIS installer is launched over an MSI-owned install"),
+    }
     for entry in (jobs.get("release-build", {})
                   .get("strategy", {}).get("matrix", {}).get("include", []) or []):
         built = {b.strip().lower() for b in str(entry.get("bundles", "")).split(",")}
-        for bundle, installer in INSTALLER_SUFFIX_BUNDLES.items():
+        for bundle, (prefix, consequence) in INSTALLER_SUFFIX_BUNDLES.items():
             if bundle not in built:
                 continue
             key_pat = re.compile(
-                r"\bemit\s+[\"']?linux-[a-z0-9_]+-" + installer + r"\b")
+                r"\bemit\s+[\"']?" + prefix + r"-[a-z0-9_]+-" + bundle + r"\b")
             if not key_pat.search(text):
                 problems.append(
                     f"the {entry.get('target', '?')} matrix target builds a "
                     f".{bundle}, so its clients ask the updater for the "
-                    f"linux-<arch>-{installer} manifest key first -- but "
-                    f"release.yml never emits that key, so every .{bundle} "
-                    f"install falls back to the AppImage/other payload and can "
-                    f"never self-update")
+                    f"{prefix}-<arch>-{bundle} manifest key first -- but "
+                    f"release.yml never emits that key, so such an install falls "
+                    f"back to the other payload and {consequence}")
 
     # ── Signing must stay fatal, and must happen where the build happens ──
     #
@@ -396,6 +407,12 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("strand the .deb clients",
      '          if [ -n "$LINUX_DEB_SIG" ]; then emit linux-x86_64-deb "$LINUX_DEB_SIG"; fi',
      '          # .deb clients fall back to the AppImage entry'),
+    # The .msi case is the one where a MISSING key is worse than a failed
+    # install: the fallback .exe passes extract_exe and launches an NSIS
+    # installer over an MSI-owned installation, and its signature is genuine.
+    ("hand .msi installs the NSIS installer",
+     '          if [ -n "$WIN_MSI_SIG" ]; then emit windows-x86_64-msi "$WIN_MSI_SIG"; fi',
+     '          # .msi clients fall back to the NSIS entry'),
     ("grant write token repo-wide",
      "permissions:\n  contents: read\n\ndefaults:",
      "permissions:\n  contents: write\n  id-token: write\n\ndefaults:"),
