@@ -317,8 +317,13 @@ between draft creation and publish. For the first release, use one of these:
    # (run from the repo root so the scripts/ helper paths resolve):
    VERIFY="$PWD/scripts/verify-updater-signature.mjs"  # run from repo root
    cd /tmp/relcheck
-   node "$VERIFY" latest.json linux-x86_64   kasir.mu_*.AppImage
-   node "$VERIFY" latest.json windows-x86_64 kasir.mu_*.exe
+   node "$VERIFY" latest.json linux-x86_64     kasir.mu_*.AppImage
+   # The .deb is a separate key, not a duplicate: a client installed from the
+   # .deb resolves `linux-x86_64-deb` FIRST (the bundle type is patched into
+   # the binary) and refuses the AppImage payload on its format check. If this
+   # entry is missing, .deb installs can never self-update.
+   node "$VERIFY" latest.json linux-x86_64-deb kasir.mu_*.deb
+   node "$VERIFY" latest.json windows-x86_64   kasir.mu_*.exe
    # macOS: the UPDATE payload is the packaged app, NOT the .dmg. Verify both
    # architecture keys against it — one universal archive serves both.
    node "$VERIFY" latest.json darwin-aarch64 kasir.mu.app.tar.gz
