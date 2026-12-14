@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, lazy, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef, useContext, lazy, type ReactNode } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { requiredLocalized } from '@/components';
 import { useAuth } from '@/contexts/AuthContext';
@@ -34,6 +34,8 @@ import SessionLockScreen from '@/features/auth/SessionLockScreen';
 import RevokedScreen from '@/features/auth/RevokedScreen';
 import MemoBanner from '@/features/memo/MemoBanner';
 import { Badge, type BadgeVariant } from '@/components/Badge';
+import { LocaleContext } from '@/i18n/locale-context';
+import { openDashboardActivation } from '@/api/browser';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 
 // ── PERF-01: workspace/flow screens load on demand ────────────────
@@ -936,6 +938,11 @@ function BootStatusBadges({
   usersUnknown: boolean;
 }) {
   const { l10n } = useLocalization();
+  // The context's own default IS the product default (Indonesian) — there is no
+  // "no locale" state to paper over here, so no fallback expression. The
+  // undefined-safe fallback lives in dashboardActivationUrl, where a caller can
+  // genuinely have no locale yet (test helpers and early boot both can).
+  const locale = useContext(LocaleContext).locale;
   const badges: { key: string; text: string; variant: BadgeVariant }[] = [];
   if (licenseState === 'unknown') {
     badges.push({ key: 'license-unknown', text: requiredLocalized(l10n, 'settings-license-load-failed'), variant: 'warning' });
@@ -950,13 +957,51 @@ function BootStatusBadges({
     badges.push({ key: 'users-unknown', text: requiredLocalized(l10n, 'staff-error-load'), variant: 'warning' });
   }
   if (badges.length === 0) return null;
+
+  // An inactive licence is the ONE verdict on this row the operator can act on,
+  // and the sentence they see ("No license found. Please activate.") used to be
+  // the end of the story: a plain <span> naming an action with no way to take
+  // it — and Settings cannot activate either, because activation needs the
+  // merchant's ACCOUNT, which this device is the thing being activated against.
+  // So the badge becomes a button that opens the web dashboard. It stays a
+  // `<Badge>` so the row keeps its shape and the data-testid the boot-gate
+  // tests pin is unchanged. `unknown` deliberately does NOT get this
+  // treatment: the licence was never asked, so there is nothing to activate.
+  const activateLabel = requiredLocalized(l10n, 'boot-license-activate');
+  const activateAria = requiredLocalized(l10n, 'boot-license-activate-aria');
+
   return (
     <div className="boot-status-badges" data-testid="boot-status-badges" role="status">
-      {badges.map((b) => (
-        <Badge key={b.key} variant={b.variant} size="sm" data-testid={`boot-badge-${b.key}`}>
-          {b.text}
-        </Badge>
-      ))}
+      {badges.map((b) =>
+        b.key === 'license-inactive' ? (
+          <Badge
+            key={b.key}
+            variant={b.variant}
+            size="sm"
+            data-testid={`boot-badge-${b.key}`}
+            className="boot-badge--action"
+            role="button"
+            tabIndex={0}
+            title={activateAria}
+            onClick={() => openDashboardActivation(locale)}
+            onKeyDown={(e) => {
+              // A <span role="button"> gets no free keyboard activation, and
+              // this row is reachable before login — so Enter and Space both
+              // have to be wired, matching a real button.
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openDashboardActivation(locale);
+              }
+            }}
+          >
+            {b.text} — {activateLabel}
+          </Badge>
+        ) : (
+          <Badge key={b.key} variant={b.variant} size="sm" data-testid={`boot-badge-${b.key}`}>
+            {b.text}
+          </Badge>
+        ),
+      )}
     </div>
   );
 }

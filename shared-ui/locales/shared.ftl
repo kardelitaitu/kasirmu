@@ -386,6 +386,21 @@ workspace-home-error-desc = Could not load your workspaces. Check your connectio
 # deliberately still admits a provisioned install (appShellBootGate.test.tsx rule 2),
 # so this states the CAUSE of the locked tool cards rather than blocking the screen.
 workspace-home-licence-unavailable = This terminal has no active licence. Tools below stay locked until it is activated.
+# The action beside that notice. It opens the WEB dashboard in the browser, not
+# an in-app form, because activating a licence needs the merchant's account —
+# this terminal is the thing being activated, so it cannot host the flow.
+workspace-home-licence-activate = Activate in the web dashboard
+workspace-home-licence-activate-aria = Open the web dashboard in your browser to activate this terminal's licence
+# Same sentence, for the boot badge at the top of the shell (AppShell.tsx
+# BootStatusBadges). Kept separate from the notice above because the badge is a
+# one-line status pill and this has to read as a call to action on its own.
+# Suffix on the boot badge, whose text is the backend's own sentence
+# ("No license found. Please activate."). It only has to name WHERE — the
+# sentence already says what to do — and it is worded identically to the two
+# other activation hand-offs (workspace notice, Settings) on purpose, so the
+# same action never reads as two different things.
+boot-license-activate = Activate in the web dashboard
+boot-license-activate-aria = Open the web dashboard in your browser to activate this terminal's licence
 # Shown when create_session is rejected: the workspace is listed, but no session
 # token could be minted for it, so token-taking commands cannot run. The toast's
 # Show detail carries the backend reason (clock rollback, denied workspace type,

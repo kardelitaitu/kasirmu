@@ -432,6 +432,16 @@ workspace-home-error-desc = Tidak dapat memuat ruang kerja. Periksa koneksi Anda
 # sengaja tetap mengizinkan instalasi yang sudah diprovisikan, jadi pesan ini menyatakan
 # PENYEBAB kartu alat yang terkunci, bukan memblokir layar.
 workspace-home-licence-unavailable = Terminal ini tidak memiliki lisensi aktif. Alat di bawah tetap terkunci sampai diaktifkan.
+# Aksi di samping pemberitahuan itu. Membuka dasbor WEB di peramban, bukan formulir
+# di dalam aplikasi, karena mengaktifkan lisensi memerlukan akun pedagang —
+# terminal inilah yang diaktifkan, jadi ia tidak dapat menjadi tempat alurnya.
+workspace-home-licence-activate = Aktifkan di dasbor web
+workspace-home-licence-activate-aria = Buka dasbor web di peramban untuk mengaktifkan lisensi terminal ini
+# Kalimat yang sama untuk lencana boot di bagian atas shell (AppShell.tsx
+# BootStatusBadges). Dipisah dari pemberitahuan di atas karena lencana adalah pil
+# status satu baris yang harus terbaca sebagai ajakan bertindak dengan sendirinya.
+boot-license-activate = Aktifkan di dasbor web
+boot-license-activate-aria = Buka dasbor web di peramban untuk mengaktifkan lisensi terminal ini
 # DITAMPILKAN saat create_session ditolak: ruang kerja terdaftar, tetapi token sesi
 # tidak dapat dibuat, jadi perintah yang memerlukan token tidak dapat berjalan.
 workspace-session-token-error = Tidak dapat memulai sesi untuk ruang kerja ini. Periksa detail dan coba lagi.

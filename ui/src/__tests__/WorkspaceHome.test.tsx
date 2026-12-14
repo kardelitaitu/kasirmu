@@ -13,6 +13,7 @@ import { useSubscription, useAdminGate } from '@/contexts/SubscriptionContext';
 import { makeSubscriptionCaps } from '@/__tests__/test-utils/mocks/subscriptionCaps';
 import { setShellKind } from '@/utils/shellKind';
 import { registerStaffFeature } from '@/features/staff/register';
+import type * as BrowserModule from '@/api/browser';
 
 // WorkspaceHome renders a heavy multi-section screen driven by async
 // context mocks; under parallel CI load a full render can exceed the
@@ -58,6 +59,21 @@ const defaultWorkspaceOverrides = {
 
 vi.mock('@/contexts/WorkspaceContext', () => ({
   useWorkspace: () => ({ ...defaultWorkspaceOverrides, ...mockWorkspaceValue() }),
+}));
+
+// ── The dashboard hand-off seam ─────────────────────────────────
+//
+// The licence notice states a cause with no way forward (see the notice suite
+// below). Its action button calls `openDashboardActivation`, which is a named
+// import, so this replaces exactly what the click resolves to. The URL it
+// builds is pinned in dashboardActivationUrl.test.ts; what is pinned HERE is
+// that the button is reachable and passes the live locale through.
+const activationOpened = vi.hoisted(() => ({ locales: [] as string[] }));
+vi.mock('@/api/browser', async (importOriginal) => ({
+  ...(await importOriginal<typeof BrowserModule>()),
+  openDashboardActivation: (locale: string) => {
+    activationOpened.locales.push(locale);
+  },
 }));
 
 
@@ -911,6 +927,55 @@ describe('WorkspaceHome', () => {
         ).toBeInTheDocument();
         cleanup();
       }
+    });
+
+    it('the notice offers a way to act on what it just said', async () => {
+      // The sentence names the cause; without a control it is also the end of
+      // the road, because activation needs the merchant ACCOUNT and this
+      // terminal is the thing being activated. The button carries that hand-off.
+      activationOpened.locales = [];
+      mockSubscription('free', 'expired');
+      await renderHomeWithTools();
+
+      const button = screen.getByTestId('workspace-licence-activate');
+      expect(button.tagName).toBe('BUTTON');
+      // An <a href> would navigate the WebView away from the app shell; the
+      // sanctioned route out is the opener plugin, behind this click.
+      expect(button).not.toHaveAttribute('href');
+      expect(button).toHaveTextContent('Activate in the web dashboard');
+      expect(button).toHaveAttribute(
+        'aria-label',
+        "Open the web dashboard in your browser to activate this terminal's licence",
+      );
+
+      fireEvent.click(button);
+      // No LocaleProvider is mounted by renderWithFluent, so the context default
+      // (the product default, Indonesian) is what the helper receives.
+      expect(activationOpened.locales).toEqual(['id']);
+    });
+
+    it('offers the action for every locking state, not just the first', async () => {
+      // The notice's condition is the COMPLEMENT of `validityOpen`, so four
+      // states reach it. A button wired to only one of them would leave the
+      // others stating a cause with no way out — the exact defect being fixed.
+      for (const state of ['unavailable', 'expired', 'canceled', 'paused'] as const) {
+        activationOpened.locales = [];
+        mockSubscription('free', state);
+        await renderHomeWithTools();
+        const button = screen.getByTestId('workspace-licence-activate');
+        fireEvent.click(button);
+        expect(
+          activationOpened.locales,
+          `state=${state} locks every tool and must offer the activation hand-off`,
+        ).toEqual(['id']);
+        cleanup();
+      }
+    });
+
+    it('does not offer the action when the subscription is usable', async () => {
+      mockSubscription('free', 'active');
+      await renderHomeWithTools();
+      expect(screen.queryByTestId('workspace-licence-activate')).not.toBeInTheDocument();
     });
 
     it('shows no licence notice while the subscription is usable', async () => {
