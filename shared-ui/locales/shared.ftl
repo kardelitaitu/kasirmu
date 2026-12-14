@@ -423,6 +423,9 @@ statusbar-latency-msg = { $name } · { $ms }ms
 # $cause is the server's own subsystem label (e.g. "database"), passed through.
 statusbar-degraded-msg = { $name } · Degraded — { $cause }
 statusbar-version-latest-msg = Version up to date
+# The update check did not answer (offline, every endpoint failed, or no endpoint
+# configured). Deliberately NOT "up to date": that is a claim the check never made.
+statusbar-version-unknown-msg = Update status unknown - the check did not answer
 statusbar-version-update-msg = Update available
 # Clicking the version pill re-runs the update check; this is what it announces.
 statusbar-version-checking-again = Checking for updates…

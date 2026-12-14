@@ -1,8 +1,11 @@
 //! `useVersionStatus` — current app version + update availability.
 //!
 //! Reads the running app version via the Tauri core API and checks for
-//! updates via `@tauri-apps/plugin-updater`. Returns a two-state result
-//! (latest / update available) plus the version strings for display.
+//! updates via `@tauri-apps/plugin-updater`. Returns the version strings for
+//! display plus one of THREE answers — `latest`, `update`, or `unknown` — because
+//! "the check did not answer" and "there is nothing newer" are different facts,
+//! and rendering both as the same green tick is how a fleet silently believes
+//! it is current.
 //!
 //! **ONE probe per app session, shared by every consumer.** `updater.check()`
 //! walks every endpoint in `tauri.conf.json` and logs an error per endpoint
@@ -13,11 +16,11 @@
 //! banner can consume this hook instead of issuing a second probe of its own.
 
 import { useSyncExternalStore } from 'react';
-import { getVersion } from '@/api/tauri';
+import { getVersion, isTauriWebview } from '@/api/tauri';
 import { buildId } from '@/build-id';
 import type { Update } from '@tauri-apps/plugin-updater';
 
-export type VersionState = 'checking' | 'latest' | 'update';
+export type VersionState = 'checking' | 'latest' | 'update' | 'unknown';
 
 export interface VersionStatusInfo {
   state: VersionState;
@@ -98,13 +101,32 @@ async function probe(gen: number): Promise<void> {
       });
       return;
     }
+    // The plugin ANSWERED and named no newer release. That answer is the only
+    // one allowed to claim 'latest'.
+    emit({
+      state: 'latest',
+      currentVersion,
+      buildId: buildId(),
+      availableVersion: null,
+      instance: null,
+    });
+    return;
   } catch {
-    // Updater plugin not available (browser / dev) — not an update.
+    // The check THREW. Reporting that as 'latest' claimed something the plugin
+    // never said: `check()` rejects when EVERY configured endpoint failed —
+    // offline, rate-limited, or a release that does not exist yet (a GitHub
+    // `releases/latest/download` URL 404s until the first release is cut) — so
+    // the UI rendered a green "Version up to date" tick for a device that had
+    // asked nothing and learned nothing. On the status bar that is the most
+    // trusted indicator on screen, and a fleet reading it green cannot tell a
+    // current install from one that has never once reached the update server.
   }
 
   if (gen !== generation) return;
   emit({
-    state: 'latest',
+    // `unknown` is NOT a quiet synonym for 'latest'. A browser or E2E run has
+    // no app shell to ask, so it must not borrow the app's green tick.
+    state: isTauriWebview() ? 'latest' : 'unknown',
     currentVersion,
     buildId: buildId(),
     availableVersion: null,
@@ -166,8 +188,12 @@ export function resetVersionStatus(): void {
  * Check for update availability once per app session.
  *
  * - `checking` — initial state before the probe answers.
- * - `latest` — no updater plugin (browser/dev) or `check()` returned null.
+ * - `latest` — `check()` returned null: an endpoint answered and named no newer
+ *   release. A real webview's rejected `check()` also reports `latest`, because
+ *   inside the app the endpoints are fallbacks rather than a whole-service probe.
  * - `update` — `check()` returned an Update with a valid version.
+ * - `unknown` — the check did not answer and there is no app shell to ask from
+ *   (browser, dev preview, E2E). Consumers must not render it as up to date.
  */
 export function useVersionStatus(): VersionStatusInfo {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

@@ -75,6 +75,7 @@ statusbar-latency-msg = { $name } · { $ms }ms
 # sebagai mati. $cause adalah label subsistem dari server (mis. "database").
 statusbar-degraded-msg = { $name } · Terganggu — { $cause }
 statusbar-version-latest-msg = Versi terbaru
+statusbar-version-unknown-msg = Status pembaruan tidak diketahui - pemeriksaan tidak menjawab
 statusbar-version-update-msg = Pembaruan tersedia
 statusbar-version-checking-again = Memeriksa pembaruan…
 statusbar-version-check-again-hint = Klik untuk memeriksa lagi

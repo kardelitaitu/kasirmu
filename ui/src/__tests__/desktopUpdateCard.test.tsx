@@ -24,7 +24,7 @@ import { DesktopUpdateCard } from '@/features/settings/screens/DesktopUpdateCard
 
 const mocks = vi.hoisted(() => ({
   version: {
-    state: 'latest' as 'checking' | 'latest' | 'update',
+    state: 'latest' as 'checking' | 'latest' | 'update' | 'unknown',
     currentVersion: '0.0.41',
     buildId: 'test-build',
     availableVersion: null as string | null,
@@ -65,6 +65,7 @@ const FTL = [
   'settings-desktop-updater-below-minimum = This release requires v{ $minimum } or newer.',
   'settings-desktop-updater-checking = Checking for updates…',
   'settings-desktop-updater-up-to-date = This build is the latest release.',
+  'settings-desktop-updater-unknown = Could not reach the update server.',
   'settings-desktop-updater-check-again = Check again',
   'settings-desktop-updater-install = Install update',
   'settings-desktop-updater-installing = Installing…',
@@ -102,6 +103,19 @@ describe('DesktopUpdateCard', () => {
     mocks.version.currentVersion = '0.0.41';
     mocks.version.availableVersion = null;
     mocks.version.instance = null;
+  });
+
+  it('refuses to call an unanswered check up to date', () => {
+    // 'latest' is the plugin's ANSWER (check() returned null). A check that
+    // never answered is a different fact, and this card used to merge the two:
+    // a build with a 404ing endpoint read 'This build is the latest release.'
+    mocks.version.state = 'unknown';
+    render(<DesktopUpdateCard />, { wrapper });
+
+    expect(screen.getByText(/Could not reach the update server/)).toBeInTheDocument();
+    expect(screen.queryByText(/latest release/)).toBeNull();
+    // Still actionable: the operator's next move is to ask again.
+    expect(screen.getByTestId('desktop-updater-recheck-btn')).toBeInTheDocument();
   });
 
   it('reports the latest state without offering an install', () => {

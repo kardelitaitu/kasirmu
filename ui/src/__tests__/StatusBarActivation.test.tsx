@@ -117,6 +117,22 @@ describe('StatusBar (activation screen unified status area)', () => {
     });
   });
 
+  it('reports an unanswered check as unknown, not as up to date', async () => {
+    // The muted bug this pins: check() rejecting (offline, every endpoint failed,
+    // or an endpoint that does not exist yet) used to render the SAME green tick
+    // and the same 'Version up to date' sentence as a device that really was
+    // current. The indicator that is trusted most is the one that must not guess.
+    mockUpdaterCheck.mockRejectedValue(new Error('all endpoints failed'));
+
+    renderBar();
+    await waitFor(() => {
+      expect(screen.getByText(/^Update status unknown/)).toBeInTheDocument();
+    });
+    // Not green: a yellow dot says 'look at this', which is the honest reading.
+    expect(screen.getByLabelText('Version').className).toContain('statusbar-tone--warn');
+    expect(screen.queryByText(/^Version up to date/)).toBeNull();
+  });
+
   it('shows version-update tooltip (yellow) when update is available', async () => {
     mockUpdaterCheck.mockResolvedValue({ version: '0.0.35', downloadAndInstall: vi.fn() });
 

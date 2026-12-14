@@ -216,15 +216,31 @@ export default function StatusBar({ bare = false }: { bare?: boolean }) {
       ? connectionTooltip(devices, devicesLabel)
       : requiredLocalized(l10n, 'statusbar-devices-count-msg', { name: devicesLabel, count: String(devices.devices) });
 
-  // ── Version item (2 states: latest / update) ───────────────────
+  // ── Version item (checking / update / latest / unknown) ─────────
+  //
+  // `unknown` is its own arm on purpose. It used to be folded into 'latest',
+  // so a build whose update check never answered — every endpoint failed, or
+  // there was no update endpoint at all — showed the same green tick and the
+  // same "Version up to date" sentence as a device that really was current.
+  // The tone is `warn`: not red (nothing is known to be broken, and red would
+  // send an operator hunting an outage) but not green either, because a green
+  // dot here is read as a fact about the install.
   const versionTone: StatusTone =
-    version.state === 'checking' ? 'checking' : version.state === 'update' ? 'warn' : 'good';
+    version.state === 'checking'
+      ? 'checking'
+      : version.state === 'unknown'
+        ? 'warn'
+        : version.state === 'update'
+          ? 'warn'
+          : 'good';
   const versionTooltip =
     version.state === 'checking'
       ? requiredLocalized(l10n, 'statusbar-checking-msg', { name: versionLabel })
-      : version.state === 'update'
-        ? requiredLocalized(l10n, 'statusbar-version-update-msg')
-        : requiredLocalized(l10n, 'statusbar-version-latest-msg');
+      : version.state === 'unknown'
+        ? requiredLocalized(l10n, 'statusbar-version-unknown-msg')
+        : version.state === 'update'
+          ? requiredLocalized(l10n, 'statusbar-version-update-msg')
+          : requiredLocalized(l10n, 'statusbar-version-latest-msg');
 
   /**
    * Re-run the update check now.

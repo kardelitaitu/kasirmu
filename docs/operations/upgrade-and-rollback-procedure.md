@@ -75,6 +75,14 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
 3. Verify that the previous sales ledger, product catalog, and audit log hash continuity are intact:
    - `Store::verify_audit_chain` returns `is_valid: true`.
 
+The version indicator has a fourth reading an operator will meet here: **update
+status unknown** (a warning-toned pill, not the green up-to-date one). It means
+the check did not answer — offline, every configured endpoint failed, or the
+release URL does not exist yet — NOT that the upgrade failed and NOT that the
+build is current. Click the pill to ask again once the machine has network. A
+green "Version up to date" is only shown when the update endpoint actually
+answered and named nothing newer.
+
 ---
 
 ## 3. Rollback Procedure (Emergency Reversion to v0.0.42)

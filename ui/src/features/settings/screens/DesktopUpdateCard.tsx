@@ -172,6 +172,15 @@ export function DesktopUpdateCard() {
               >
                 {primaryLabel}
               </Button>
+            ) : state === 'unknown' ? (
+              // The check never answered. Saying "latest release" here is the
+              // one claim this card cannot support: it is exactly what a build
+              // whose endpoint 404s or whose machine is offline would read.
+              <span className="desktop-update-hint desktop-update-hint--warn">
+                <Localized id="settings-desktop-updater-unknown">
+                  Could not reach the update server. The update status of this build is unknown.
+                </Localized>
+              </span>
             ) : (
               <span className="desktop-update-hint">
                 <Localized id="settings-desktop-updater-up-to-date">

@@ -1245,6 +1245,7 @@ settings-desktop-updater-available-version = Tersedia: v{ $version }
 settings-desktop-updater-below-minimum = Rilis ini memerlukan v{ $minimum } atau lebih baru, sehingga tidak dapat dipasang dari versi ini. Unduh versi terbaru dari situs web dan pasang.
 settings-desktop-updater-checking = Memeriksa pembaruan…
 settings-desktop-updater-up-to-date = Versi ini adalah rilis terbaru. Aplikasi juga memeriksa sendiri saat mulai.
+settings-desktop-updater-unknown = Tidak dapat menghubungi server pembaruan. Status pembaruan versi ini tidak diketahui.
 settings-desktop-updater-check-again = Periksa lagi
 settings-desktop-updater-install = Pasang pembaruan
 settings-desktop-updater-installing = Memasang…

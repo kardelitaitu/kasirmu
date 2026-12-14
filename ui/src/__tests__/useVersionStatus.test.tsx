@@ -17,6 +17,9 @@ import { check as updaterCheck } from '@tauri-apps/plugin-updater';
 
 vi.mock('@/api/tauri', () => ({
   getVersion: vi.fn(),
+  // jsdom is not a Tauri webview: the runtime detector is the hook's ONLY way
+  // to tell "the app asked and got no answer" from "there is no app to ask".
+  isTauriWebview: () => false,
 }));
 
 vi.mock('@tauri-apps/plugin-updater', () => ({
@@ -59,14 +62,20 @@ describe('useVersionStatus', () => {
     expect(result.current.availableVersion).toBeNull();
   });
 
-  it('reports latest when the updater plugin is unavailable (throws)', async () => {
+  it('does not claim latest when the check threw outside a Tauri webview', async () => {
+    // This case used to assert 'latest' for a THROWN check, which is what the
+    // hook really did: an offline device, a rate-limited endpoint, or a release
+    // URL that does not exist yet (GitHub 404s releases/latest/download until
+    // the first release is cut) rendered a green 'Version up to date' tick.
+    // 'latest' now means the plugin ANSWERED; a non-webview has nothing to answer.
     vi.mocked(getVersion).mockResolvedValue('0.0.37');
     vi.mocked(updaterCheck).mockRejectedValue(new Error('plugin missing'));
 
     const { result } = renderHook(() => useVersionStatus());
-    await waitFor(() => expect(result.current.state).toBe('latest'));
+    await waitFor(() => expect(result.current.state).toBe('unknown'));
 
     expect(result.current.currentVersion).toBe('0.0.37');
+    expect(result.current.availableVersion).toBeNull();
   });
 
   it('reports update with the available version when an update exists', async () => {

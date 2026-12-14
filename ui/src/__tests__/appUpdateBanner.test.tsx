@@ -40,7 +40,7 @@ type DownloadEvent =
 
 const mocks = vi.hoisted(() => ({
   version: {
-    state: 'latest' as 'checking' | 'latest' | 'update',
+    state: 'latest' as 'checking' | 'latest' | 'update' | 'unknown',
     currentVersion: '0.0.41',
     availableVersion: null as string | null,
     instance: null as {

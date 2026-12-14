@@ -76,6 +76,13 @@
   color: var(--color-fg-muted);
 }
 
+/* An unanswered check, or a build that did not answer at all. Not an error -- the
+   card never learned that one broke -- so it wears the warning tone rather than
+   the danger one, but it must not read as ordinary muted help text either. */
+.desktop-update-hint--warn {
+  color: var(--color-warning);
+}
+
 .desktop-update-spinner {
   width: 16px;
   height: 16px;
