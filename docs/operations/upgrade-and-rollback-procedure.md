@@ -55,7 +55,11 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
 
 ### Step 2: Executing the Binary Upgrade
 - **Via In-App Updater:**
-  1. Open **Settings** → **About** → Click **Check for Updates**.
+  1. Open **Settings** → **System Diagnostics**. The updates card is at the top
+     of that page; click **Install update**. (There is no **About** screen —
+     `AboutSection` was removed as dead code, and this document kept sending
+     operators to it. The banner is the other route: it offers the same
+     install without opening Settings at all.)
   2. When prompted with the update banner, click **Install Update**.
   3. Tauri executes the installer with `basicUi` mode, terminating the app and replacing application binaries in `%PROGRAMFILES%\kasir.mu`.
 
