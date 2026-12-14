@@ -11,7 +11,11 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
-import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
+import {
+  CHECK_TIMEOUT_MS,
+  useVersionStatus,
+  resetVersionStatus,
+} from '@/hooks/useVersionStatus';
 import { getVersion } from '@/api/tauri';
 import { check as updaterCheck } from '@tauri-apps/plugin-updater';
 
@@ -317,6 +321,28 @@ describe('useVersionStatus', () => {
     // so a bare synchronous check passes even when the code re-probes.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the check so a stalled connection cannot hang the probe', async () => {
+    // The plugin's own default is NO timeout: `check()` builds its reqwest client
+    // with `timeout: None` and reqwest's connect/read/total timeouts all default
+    // to None. A socket that connects and then goes silent therefore left this
+    // promise pending forever, and the state at 'checking' — which `ensureProbe`
+    // treats as "a probe is already running", and which the Settings card renders
+    // as a spinner inside a branch whose action row is gated on
+    // `state !== 'checking'`. No control, no retry, restart the app.
+    vi.mocked(getVersion).mockResolvedValue('0.0.39');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    renderHook(() => useVersionStatus());
+    await waitFor(() => expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1));
+
+    expect(vi.mocked(updaterCheck).mock.calls[0]?.[0]).toEqual({
+      timeout: CHECK_TIMEOUT_MS,
+    });
+    // A budget the operator can wait out, not a whole-shop timeout.
+    expect(CHECK_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(CHECK_TIMEOUT_MS).toBeLessThanOrEqual(60_000);
   });
 
   it('exposes the update handle so a second consumer can install it', async () => {

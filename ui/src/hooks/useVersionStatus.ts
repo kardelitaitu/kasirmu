@@ -63,6 +63,32 @@ const INITIAL: VersionStatusInfo = {
 
 let snapshot: VersionStatusInfo = INITIAL;
 let inFlight: Promise<void> | null = null;
+
+/**
+ * How long the update check may take before it is treated as unanswered.
+ *
+ * This is a PER-REQUEST budget, not a budget for the whole check: the plugin
+ * maps it to `ClientBuilder::timeout` (`commands.rs`), and `check()` walks the
+ * endpoints in `tauri.conf.json` in sequence, one request each. So the worst
+ * case is this times the number of endpoints — which is the right shape,
+ * because a second endpoint deserves its own chance rather than inheriting what
+ * the first one spent.
+ *
+ * It exists because the plugin's own default is NO TIMEOUT AT ALL: `check()`
+ * builds its client with `timeout: None` (updater.rs:553) over a reqwest
+ * builder whose `connect_timeout`, `read_timeout` and `timeout` all default
+ * to `None`. A socket that connects and then goes silent therefore leaves the
+ * promise pending forever — and the probe has no other waiter. `state` stays
+ * `checking`, `ensureProbe` refuses to start a second attempt, and the
+ * Settings card renders its spinner with no control at all, because its action
+ * row is gated on `state !== 'checking'`. The only escape was restarting the
+ * app.
+ *
+ * Fifteen seconds is longer than a healthy GitHub conditional GET by an order
+ * of magnitude, and short enough that an operator watching the card sees the
+ * honest `unknown` answer instead of a spinner that never resolves.
+ */
+export const CHECK_TIMEOUT_MS = 15_000;
 /**
  * Bumped by `resetVersionStatus`. A probe captures its generation and drops
  * its result if the store was reset while it was in flight, so a late
@@ -92,7 +118,11 @@ async function probe(gen: number): Promise<void> {
 
   try {
     const updater = await import('@tauri-apps/plugin-updater');
-    const update = await updater.check();
+    // The timeout is passed here, not left to the plugin, whose default is no
+    // timeout at all — see CHECK_TIMEOUT_MS. It bounds the whole check, so a
+    // hung connection lands in the `catch` below as `unknown` rather than
+    // leaving the card spinning forever.
+    const update = await updater.check({ timeout: CHECK_TIMEOUT_MS });
     if (gen !== generation) return;
     if (update) {
       emit({
