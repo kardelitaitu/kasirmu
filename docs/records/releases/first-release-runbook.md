@@ -352,10 +352,16 @@ signing or publication, but you never see the draft itself.
 - [ ] Desktop updater endpoint resolves: `latest.json` (and `beta.json`) are
       attached and their signatures verify against the committed pubkey
       (§4 commands).
-- [ ] Mobile APK/AAB + IPA attached to the same release — **no CI check will ever
-      show green here**: `ios.yml` is retired and `android.yml` uploads an artifact rather
-      than a release asset. Verify by build
-      provenance, not by workflow run.
+- [ ] Mobile APK + `latest-android.json` attached to the same release. On a `v*`
+      tag `android.yml` now uploads both to the release `release.yml` creates, so there
+      IS a workflow run to read — it fails loudly if the release never appears or if
+      the build produced more than one APK. **iOS has no equivalent**: `ios.yml` is
+      retired at `attic/ios.yml.bak`, and an IPA still has to be attached by hand.
+- [ ] The Android updater endpoint resolves: `curl -fsSL
+      https://github.com/kardelitaitu/kasirmu/releases/latest/download/latest-android.json`
+      returns the manifest, and its `sha256` matches the attached APK (`sha256sum`).
+      Every tablet's "check for updates" reads exactly this URL, so a 404 or a digest
+      that does not match is a dead update path that no build failure announces.
 - [ ] Trivy scans green; SHA-256 checksums verified; provenance attestations
       present (`attest-build-provenance` runs on every asset class).
 - [ ] One smoke install per platform on a test terminal (see `checklist.md`).

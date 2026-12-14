@@ -396,6 +396,14 @@ What that job does, which is also the manual recipe:
 4. Decode keystore from `${{ secrets.ANDROID_KEYSTORE_BASE64 }}`
 5. `cargo tauri android build --apk --target aarch64`
 6. Upload APK as an artifact
+7. **On a `v*` tag only**: `node scripts/generate-android-manifest.mjs` writes
+   `latest-android.json` from that APK, and both files are attached to the GitHub
+   Release `release.yml` creates (polling up to 30 min for it, then
+   `gh release upload --clobber`). The manifest is what the in-app updater polls at
+   `releases/latest/download/latest-android.json`; the APK alone attaches fine but
+   leaves every tablet unable to see the update. The generator derives the ABI from
+   the APK's own `lib/<abi>/` entries, so it refuses to publish an arm64-only binary
+   under the v7a key.
 
 Trigger note (corrected 09-09-26; **corrected again 2026-09-16**): what the 09-09-26
 fix got right is its last clause — a feature-branch push runs nothing until a

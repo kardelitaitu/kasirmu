@@ -48,8 +48,13 @@ that operators must know how to rotate safely (audit finding **L-4**).
         configured**, and the build only emits a warning. Check the release page
         for a real publisher, not just for attached assets.
 
-    **Mobile is still not automated** — `android.yml` and `ios.yml` remain `.bak`,
-    so APK/AAB and IPA still need the manual route below. The release-time Docker
+    **Mobile is half automated.** `android.yml` is live (a `v*` tag or
+    `workflow_dispatch`): it builds the APK, generates `latest-android.json`, and
+    attaches both to the release `release.yml` creates. `ios.yml` is still retired
+    at `attic/ios.yml.bak`, so an IPA needs the manual route below. The Android
+    manifest is what the in-app updater polls, so a release that skips the attach
+    step does not fail anything — it just leaves every tablet on its current
+    version. The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate
     demanding a `.tar` that no job produces would fail every release.
@@ -102,8 +107,10 @@ that operators must know how to rotate safely (audit finding **L-4**).
    emitted signatures are accepted by the real client verifier. The release is
    created as a draft and only published after the asset inventory check
    passes.
-5. **Mobile** — the Android/iOS workflows (tag-triggered) upload their
-   APK/AAB/IPA directly into the same GitHub Release via `gh release upload`.
+5. **Mobile** — `android.yml` (tag-triggered) uploads the APK and
+   `latest-android.json` into the same GitHub Release via `gh release upload`,
+   polling up to 30 minutes for `release.yml` to create it. iOS has no workflow:
+   `ios.yml` is retired and an IPA is attached by hand.
 6. **Announce** — publish the release notes (mirroring the new
    `CHANGELOG.md` section).
 

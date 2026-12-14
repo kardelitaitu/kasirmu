@@ -341,13 +341,21 @@ argued for. Verified at HEAD:
 |---|---|
 | `launch_apk_installer` (IPC) | `prepare_and_launch_update` (folds the backup step in) |
 | `AndroidUpdaterPlugin.kt` / `AndroidUpdaterHelper.kt` | no such file; the installer bridge lives in the existing `MainActivity.kt` (`launchPackageInstaller` at :333, called from `UpdateSettingsCard.tsx:219`) |
-| `latest-android.json` + its resolver | **no such manifest or generator exists anywhere in the tree** |
+| `latest-android.json` + its resolver | `scripts/generate-android-manifest.mjs`, wired into `.github/workflows/android.yml` on 2026-12-14 |
 | `UpdaterSettingsCard.tsx` | `UpdateSettingsCard.tsx` |
 
-**One genuine gap, recorded not assumed:** the plan's release-manifest contract (`latest-android.json`, §4)
-is NOT implemented — no such file and no script emits one, so the end-to-end "check for updates" path cannot
-yet resolve a real release. The in-app half (ABI selection, resumable download, SHA-256 verification, backup,
-installer handoff) is present. This is the plan's own Phase 3.1, and it is the one step that remains open.
+**The one genuine gap is now CLOSED (2026-12-14).** The plan's release-manifest contract (`latest-android.json`, §4)
+was not implemented for as long as this file recorded it: no such file, and no script emitted one, so
+`check_app_update` fetched `/releases/latest/download/latest-android.json` and got a 404 on every device —
+the in-app half (ABI selection, resumable download, SHA-256 verification, backup, installer handoff) was
+complete and unreachable. `scripts/generate-android-manifest.mjs` now emits it, and `.github/workflows/android.yml`
+attaches it, with the APK, to the release `release.yml` creates on a `v*` tag. Rather than restate §4, the
+generator DERIVES its contract from the code that consumes it: `--self-test` re-reads `AndroidUpdateManifest`
+and `detect_device_abi()` in `apps/mobile-tauri/src/commands/updater.rs` and fails when the emitted JSON carries a
+key the struct does not declare, when the struct gains a required field, or when an ABI key is not one the client
+can ask for. It also derives the ABI from the APK's own `lib/<abi>/` entries, so an arm64-only binary cannot be
+published under the `armeabi-v7a` key — a mismatch no checksum can catch, because the digest is correct for the
+wrong file.
 
 **NOT re-measured:** any on-device download/install/integrity behaviour (no tablet attached), and the
 acceptance command's live pass state (this checkout cannot link Rust); the command registration and UI wiring
