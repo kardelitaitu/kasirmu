@@ -2098,6 +2098,53 @@ def chain_terminals(
     return out
 
 
+
+IPC_HANDLER_HEAD = re.compile(r"generate_handler!\s*\[")
+IPC_HANDLER_ENTRY = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*$")
+
+
+def ipc_command_names(root: Path, from_disk: Path | None, reader) -> set[str]:
+    """Every command name a Tauri `generate_handler![...]` list registers.
+
+    A root terminal is a frame the Rust census cannot see a caller for, and one
+    whole class of those is not a gap at all: a `#[tauri::command]` is called by
+    the WebView over IPC, so it has no Rust call site by construction. Measured
+    2026-12-14, the chain walk reported
+    '`prepare_and_launch_update` reaches `prepare_and_launch_update`
+    (apps/mobile-tauri/src/commands/updater.rs:463) with no transaction anywhere
+    on the chain' - which reads as self-recursion and is really a registered
+    command (apps/mobile-tauri/src/app_builder.rs:550). The walk cannot follow
+    IPC, so it must say so rather than let the reader assume a caller is missing.
+
+    The scan is textual on purpose: the lists are macro arguments, not items a
+    parser for fn definitions can see, and each entry is the last path segment
+    of `commands::<module>::<name>`.
+    """
+    names: set[str] = set()
+    files = production_rs(root, from_disk)
+    # Explicit load, not a bare read(): Reader.read answers "" for a file it
+    # never cached, so a caller that read before loading would see every list as
+    # empty and report zero IPC commands - the same silent-zero shape the
+    # --derive-notes pass shipped once (every row claimed "no production call
+    # site") and that the population floor exists to refuse.
+    reader.load(files)
+    for rel in files:
+        code = mask_comments(reader.read(rel))
+        for m in IPC_HANDLER_HEAD.finditer(code):
+            close = code.find('])', m.end())
+            body = code[m.end() : close if close >= 0 else len(code)]
+            # ONE identifier per entry, and it is the LAST segment. Taking every
+            # identifier in the list instead would put the module names into the
+            # set (commands::audit::list_audit_log_scoped contributes 'commands'
+            # and 'audit'), and a root frame that happens to be called `audit`
+            # would then be described as IPC surface it is not. Each entry is a
+            # path, so the name a handler is registered under is its tail.
+            for entry in body.split(','):
+                tail = IPC_HANDLER_ENTRY.search(entry)
+                if tail:
+                    names.add(tail.group(1))
+    return names
+
 def chain_census(
     root: Path, from_disk: Path | None, names: list[str], reader
 ) -> dict[str, Any]:
@@ -2157,12 +2204,20 @@ def chain_census(
         terminals += chain_terminals(
             name, sites_of, name, defs_of=defs_of, defs_files=holders
         )
+    # Mark the roots that are IPC surface, so the report can tell a WebView-only
+    # caller from a frame nothing has wired. This does NOT subtract them from the
+    # counts: a command with no Rust caller still has no transaction evidence, and
+    # refusing it silently would be the kind of narrowing the population floor
+    # exists to catch. The flag only changes how the row is WORDED.
+    ipc = ipc_command_names(root, from_disk, reader)
+    for t in terminals:
+        if t["terminal"] == "root" and t["frame"] in ipc:
+            t["ipc"] = "1"
     return {
         "terminals": terminals,
         "unprotected": [t for t in terminals if t["terminal"] == "no-tx"],
         "roots": [t for t in terminals if t["terminal"] == "root"],
         "unfinished": [t for t in terminals if t["terminal"] in ("cycle", "depth")],
-        "ambiguous": [t for t in terminals if t["terminal"] == "ambiguous"],
         "ambiguous": [t for t in terminals if t["terminal"] == "ambiguous"],
         "counts": {
             kind: sum(1 for t in terminals if t["terminal"] == kind)
@@ -2291,6 +2346,36 @@ def census_exit_code(
         return 1
     return 0
 
+
+def chain_stale(
+    chains: dict[str, Any], baseline: dict[str, Any]
+) -> list[dict[str, str]]:
+    """Baselined chain roots the walk no longer reaches.
+
+    chain_violation's docstring says "Terminals that disappear are reported and
+    never refused", and until now NOTHING reported them: the set difference was
+    never computed, so a chain_roots row outlived the shape it described with no
+    signal at all. Measured 2026-12-14 while grading the cfg(test) exclusion: the
+    baseline named
+    (set_audit_rate_limit_for_test, reset_audit_rate_limit_for_test) and the walk
+    no longer produced it, because
+    crates/kasirmu-core/src/db/audit.rs:383/:392 are now recognised as test code
+    (both are #[cfg(test)] fns taking a &Connection, so the population filter
+    drops them at the root). A stale row is exactly as much a claim about the
+    tree as a new door is, and the doors half already refuses to let one sit
+    silently - this is the missing half of the same argument.
+
+    Reported, never refused, and that asymmetry is deliberate: the door baseline
+    records debt that must not grow, while a chain root records a shape someone
+    explained. A tree that closed the shape is an improvement, so it must not
+    fail the run - but it must be visible, or the list rots into folklore.
+    """
+    live = {(t['fn'], t['frame']) for t in chains['roots']}
+    return [
+        row
+        for row in baseline.get("chain_roots", [])
+        if (row.get("fn", ""), row.get("frame", "")) not in live
+    ]
 
 def chain_violation(chains: dict[str, Any], baseline: dict[str, Any]) -> str:
     """The one-sentence verdict, or the empty string when every chain holds.
@@ -2529,6 +2614,7 @@ def main(argv: list[str] | None = None) -> int:
             print("  NOT JUDGING (--report-only): the door verdict still decides the exit code")
     unprotected = caller_violation(callers) if callers is not None else ""
     chain_refusal = chain_violation(chains, baseline) if chains is not None else ""
+    chain_stale_rows = chain_stale(chains, baseline) if chains is not None else []
     if new:
         print(f"write-transactions: {len(new)} new door(s):", file=sys.stderr)
         for d in new:
@@ -2538,6 +2624,13 @@ def main(argv: list[str] | None = None) -> int:
             )
     if stale:
         print(f"write-transactions: {len(stale)} stale baseline entry(ies): {', '.join(sorted(stale))}", file=sys.stderr)
+    if chain_stale_rows:
+        named = sorted(f"{r.get('fn', '')} -> {r.get('frame', '')}" for r in chain_stale_rows)
+        print(
+            f"write-transactions: {len(chain_stale_rows)} stale chain_roots row(s) - the walk no longer reaches them: "
+            + ", ".join(named),
+            file=sys.stderr,
+        )
     if unprotected:
         print(f"write-transactions: {unprotected}", file=sys.stderr)
         for s in callers["unprotected"]:
@@ -2547,10 +2640,30 @@ def main(argv: list[str] | None = None) -> int:
             )
     if chain_refusal:
         print(f"write-transactions: {chain_refusal}", file=sys.stderr)
-        for t in chains["unprotected"] + chains["roots"]:
+        # A no-tx terminal and a root terminal are DIFFERENT findings and used to
+        # print the same sentence, which made the second one read like a
+        # self-referential gap: 'prepare_and_launch_update reaches
+        # prepare_and_launch_update (commands/updater.rs:463) with no transaction
+        # anywhere on the chain' is a frame with NO RUST CALLER (it is a Tauri
+        # command the WebView invokes), not a frame whose caller forgot a
+        # transaction. A reader who believes the old sentence greps a name that is
+        # called from nowhere on purpose.
+        for t in chains["unprotected"]:
             where = f"{t['file']}:{t['line']}" if t["file"] else "no call site"
             print(
                 f"  {t['fn']} reaches {t['frame']} ({where}) with no transaction anywhere on the chain",
+                file=sys.stderr,
+            )
+        for t in chains["roots"]:
+            where = f"{t['file']}:{t['line']}" if t["file"] else "no call site"
+            how = (
+                "registered as a Tauri IPC command, so the WebView is its only caller"
+                if t.get("ipc")
+                else "test-only callers, or nothing wired to it yet"
+            )
+            print(
+                f"  {t['fn']} dead-ends at {t['frame']} ({where}) - a frame with no "
+                f"production call site: {how}",
                 file=sys.stderr,
             )
     return census_exit_code(
@@ -4497,6 +4610,54 @@ fn update_rate_scoped(db: &rusqlite::Connection) -> rusqlite::Result<()> {
             ({"tx": 1, "no-tx": 0, "root": 0, "cycle": 0, "depth": 0, "ambiguous": 0}, 0),
         )
 
+        # The IPC flag is MEASURED off the handler list, so a fixture that
+        # registers the callee must mark its root terminal. Without this
+        # direction the flag is only ever exercised against the real tree, where
+        # the verdict happens not to change - a mutant that never sets it stays
+        # green (measured: 'never flag any root' survived the first four
+        # directions).
+        ipc_root_callee = """
+fn make_api_key() {
+    let _ = db.execute("INSERT INTO t (a) VALUES (?1)", [1]);
+    let _ = db.execute("INSERT INTO t2 (b) VALUES (?2)", [2]);
+    let _ = db.execute("INSERT INTO t3 (c) VALUES (?3)", [3]);
+}
+"""
+        ipc_root_list = ("            commands::updater::make_api_key,\n")
+        payload23, rc23, _err23 = chains_of(
+            ipc_root_callee,
+            {
+                "apps/mobile-tauri/src/app_builder.rs": (
+                    "        .invoke_handler(tauri::generate_handler![\n"
+                    + ipc_root_list
+                    + "        ])\n"
+                ),
+            },
+        )
+        want(
+            "a root registered as an IPC command is flagged as one",
+            [t.get("ipc", "") for t in payload23["chains"]["roots"]],
+            ["1"],
+        )
+        # The inverse, and the one that keeps the flag honest: the SAME callee in
+        # a tree with no handler list registering it must come back unflagged,
+        # or every root would read as IPC surface.
+        payload24, _rc24, _err24 = chains_of(
+            ipc_root_callee,
+            {
+                "apps/mobile-tauri/src/app_builder.rs": (
+                    "        .invoke_handler(tauri::generate_handler![\n"
+                    + "            commands::updater::something_else,\n"
+                    + "        ])\n"
+                ),
+            },
+        )
+        want(
+            "a root the handler list does not register stays unflagged",
+            [t.get("ipc", "") for t in payload24["chains"]["roots"]],
+            [""],
+        )
+
         # --- a #[test] frame is not a caller (round 66) ----------------------
         # The rest widening first measured 42 unprotected call sites and the
         # production answer was always 8: 34 of them were #[test] fns in two
@@ -4654,6 +4815,82 @@ fn apply_it(db: &rusqlite::Connection) {
             "report-only never excuses both at once",
             census_exit_code(door_problems=True, verdict_problems=True, report_only=True),
             1,
+        )
+
+        # --- an IPC command is a root by construction (round 70) -----------
+        # A #[tauri::command] has NO Rust caller: the WebView invokes it over
+        # IPC. The walk reported
+        #   prepare_and_launch_update reaches prepare_and_launch_update
+        #   (apps/mobile-tauri/src/commands/updater.rs:463) with no transaction
+        #   anywhere on the chain
+        # which reads as self-recursion. The fix is a WORDING fix plus a
+        # measured flag, and these directions pin both halves: the flag exists
+        # where a handler list registers the name, and it does not exist merely
+        # because a module path appears in the list.
+        def ipc_fixture(list_body: str):
+            """Run ipc_command_names over a fixture shell crate; return the set."""
+            with tempfile.TemporaryDirectory() as tc:
+                froot = Path(tc)
+                shell = froot / 'apps' / 'desktop-tauri' / 'src'
+                shell.mkdir(parents=True)
+                (shell / 'app_builder.rs').write_text("        .invoke_handler(tauri::generate_handler![" + list_body + "])\n", encoding='utf-8')
+                return ipc_command_names(froot, froot, Reader(froot, froot))
+
+        want(
+            'a registered IPC command is named by its entry tail',
+            ipc_fixture('commands::updater::prepare_and_launch_update, commands::audit::list_audit_log_scoped,') >= {'prepare_and_launch_update', 'list_audit_log_scoped'},
+            True,
+        )
+        want(
+            'a module path in the handler list is not itself a command name',
+            sorted(ipc_fixture('commands::updater::prepare_and_launch_update,') & {'commands', 'updater'}),
+            [],
+        )
+        want(
+            'an empty handler list registers nothing',
+            sorted(ipc_fixture('')),
+            [],
+        )
+        # The inverse: the flag must come from the LIST, not from the file the
+        # command is defined in. A crate with no generate_handler! anywhere must
+        # report no command names, or every root in a fixture tree would be
+        # excused as IPC surface.
+        with tempfile.TemporaryDirectory() as tc:
+            bare = Path(tc)
+            (bare / 'apps' / 'desktop-tauri' / 'src').mkdir(parents=True)
+            (bare / 'apps' / 'desktop-tauri' / 'src' / 'commands.rs').write_text('pub fn nothing() {}\n', encoding='utf-8')
+            want(
+                'without a generate_handler! list nothing is an IPC command',
+                sorted(ipc_command_names(bare, bare, Reader(bare, bare))),
+                [],
+            )
+
+        # chain_stale: a baselined root the walk no longer reaches is REPORTED,
+        # never refused. chain_violation's docstring always claimed this and
+        # nothing implemented it - the set difference was never computed, so a
+        # row outlived the shape it described. Measured 2026-12-14: the cfg(test)
+        # exclusion dropped audit.rs:383/:392 out of the population and the
+        # baseline kept naming the root.
+        want(
+            'a baselined root the walk still reaches is not stale',
+            chain_stale(
+                {'roots': [{'fn': 'a', 'frame': 'b'}]},
+                {'chain_roots': [{'fn': 'a', 'frame': 'b'}]},
+            ),
+            [],
+        )
+        want(
+            'a baselined root the walk no longer reaches is named stale',
+            [r['frame'] for r in chain_stale(
+                {'roots': [{'fn': 'a', 'frame': 'b'}]},
+                {'chain_roots': [{'fn': 'a', 'frame': 'b'}, {'fn': 'gone', 'frame': 'vanished'}]},
+            )],
+            ['vanished'],
+        )
+        want(
+            'a baseline with no chain_roots rows has nothing stale',
+            chain_stale({'roots': [{'fn': 'a', 'frame': 'b'}]}, {}),
+            [],
         )
 
     if cases:

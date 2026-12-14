@@ -579,9 +579,9 @@
       "note": "accepted dead end, measured by the round-56 chain walk over HEAD on 2026-12-13. The chain reaches products_stock_query.rs:230 create_product_if_absent_in_tx, a caller-owned-tx wrapper with ZERO production call sites: scripts/verify-quota-coverage.sh:121 already records it as a public Store create door nothing has wired a caller to yet, so nothing ungated runs today and whoever wires it up must gate first. The walk stops here because a frame with no caller is a fact the gate cannot see past, not proof of a gap."
     },
     {
-      "fn": "set_audit_rate_limit_for_test",
-      "frame": "reset_audit_rate_limit_for_test",
-      "note": "accepted dead end, measured by the round-56 chain walk over HEAD on 2026-12-13. Its only callers are test code (population() drops _tests.rs and tests/ by construction), so the production census cannot see the frame that opens the connection. This is a test helper by name and by shape, not a production path, and the day it gains a production caller the root disappears and the walk follows the chain instead."
+      "fn": "prepare_and_launch_update",
+      "frame": "prepare_and_launch_update",
+      "note": "accepted dead end, measured 2026-12-14 while the chain walk was given an IPC flag. The frame is a #[tauri::command] (apps/mobile-tauri/src/commands/updater.rs:463, registered at apps/mobile-tauri/src/app_builder.rs:550): its caller is the WebView over IPC, so it has no Rust call site by construction and the walk cannot see one. The atomicity question this baseline normally settles is answered elsewhere and in the same file: the two settings stamps it runs (:513 SETTING_PREVIOUS_VERSION, :521 SETTING_LAST_BACKUP_PATH) are baselined doors in their own right, each accepted because the enclosing fn already fail-closes on the VACUUM INTO backup before either runs. This row records the IPC surface so a future reader does not read the dead end as a caller that forgot a transaction."
     }
   ]
 }
