@@ -11,8 +11,8 @@
  *
  * Numeric per segment and tolerant of a missing tail: `"1.2"` equals `"1.2.0"`.
  * Anything non-numeric becomes 0, which is why callers must not hand this a
- * version they have not looked at — see `minVersionFromManifest`, which only
- * forwards strings that survived a non-empty check.
+ * version they have not looked at — see `knownVersion`, which every caller that
+ * compares the RUNNING version must go through first.
  */
 export function compareVersions(a: string, b: string): number {
   const pa = a.split('.').map(Number);
@@ -24,6 +24,54 @@ export function compareVersions(a: string, b: string): number {
     if (na < nb) return -1;
   }
   return 0;
+}
+
+/**
+ * The running version, or null when the build could not report one.
+ *
+ * `useVersionStatus` falls back to the string `'0.0.0'` when `getVersion()`
+ * rejects, and that fallback is load-bearing state, not a version: it is what the
+ * probe renders while it has no answer (and `build-id.ts` renders the build
+ * stamp instead of it). So any decision that compares the running version
+ * against a NUMBER has to read the version through this helper first, or it is
+ * comparing a floor with a value nobody measured.
+ *
+ * Returns null for the sentinel, for the empty string, and for anything that is
+ * not dotted-numeric — `compareVersions` maps a non-numeric segment to 0, which
+ * would silently make `'unknown'` look like version 0.
+ *
+ * Reading `'0.0.0'` as "no answer" costs nothing real: the version is locked at a
+ * released number, so no build ships as 0.0.0 bearing a floor above it.
+ */
+export function knownVersion(version: string | null | undefined): string | null {
+  const trimmed = version?.trim();
+  if (!trimmed) return null;
+  if (trimmed === '0.0.0') return null;
+  if (!/^\d+(\.\d+)*$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * True only when the running build is PROVABLY below the manifest's floor.
+ *
+ * Both halves must be known: a floor with no readable running version is not
+ * evidence of anything, and announcing "too old to update" is a claim about a
+ * version that was never read. Every caller used to test
+ * `!!minVersion && !!currentVersion && compareVersions(...) < 0`, and
+ * `!!currentVersion` is TRUE for the `'0.0.0'` sentinel — so a desktop whose
+ * `getVersion` failed while the update check succeeded rendered the full-screen
+ * "Update not available" banner (and the Settings refusal box) and hid the
+ * in-app install, while the rollback path three lines away already skipped the
+ * very same sentinel.
+ */
+export function isBelowManifestFloor(
+  currentVersion: string | null | undefined,
+  minVersion: string | null | undefined,
+): boolean {
+  const current = knownVersion(currentVersion);
+  const floor = knownVersion(minVersion);
+  if (!current || !floor) return false;
+  return compareVersions(current, floor) < 0;
 }
 
 /**

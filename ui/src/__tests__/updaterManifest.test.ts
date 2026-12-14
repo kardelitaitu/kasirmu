@@ -14,6 +14,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   compareVersions,
+  isBelowManifestFloor,
+  knownVersion,
   minVersionFromManifest,
 } from '@/utils/updater-manifest';
 
@@ -67,5 +69,58 @@ describe('minVersionFromManifest', () => {
     // not be read as one, because the generator never puts it there.
     const rawJson = { version: '9.9.9', notes: 'min_version: 9.9.9' };
     expect(minVersionFromManifest(rawJson)).toBeNull();
+  });
+});
+describe('knownVersion', () => {
+  it("treats the probe's 0.0.0 fallback as no answer", () => {
+    // `useVersionStatus` substitutes this string when getVersion() rejects. It is
+    // a real published version elsewhere, but here it means "never read".
+    expect(knownVersion('0.0.0')).toBeNull();
+    expect(knownVersion('')).toBeNull();
+    expect(knownVersion('   ')).toBeNull();
+    expect(knownVersion(null)).toBeNull();
+    expect(knownVersion(undefined)).toBeNull();
+  });
+
+  it('refuses a non-numeric string instead of parsing it as zero', () => {
+    // compareVersions maps a non-numeric segment to 0, so 'unknown' would compare
+    // as 0.0.0 — below every floor — if this gate did not reject it first.
+    expect(knownVersion('unknown')).toBeNull();
+    expect(knownVersion('v0.0.41')).toBeNull();
+    expect(knownVersion('0.0.41-beta.1')).toBeNull();
+  });
+
+  it('passes a real dotted version through', () => {
+    expect(knownVersion('0.0.41')).toBe('0.0.41');
+    expect(knownVersion(' 0.0.41 ')).toBe('0.0.41');
+    expect(knownVersion('1')).toBe('1');
+  });
+});
+
+describe('isBelowManifestFloor', () => {
+  it('blocks a build that is provably below the floor', () => {
+    expect(isBelowManifestFloor('0.0.39', '0.0.40')).toBe(true);
+  });
+
+  it('allows a build at or above the floor', () => {
+    expect(isBelowManifestFloor('0.0.40', '0.0.40')).toBe(false);
+    expect(isBelowManifestFloor('0.0.41', '0.0.40')).toBe(false);
+  });
+
+  it('never blocks on a version the build could not report', () => {
+    // THE DEFECT THIS REPLACES: the inline check was
+    // `!!minVersion && !!currentVersion && compareVersions(...) < 0`, and
+    // `!!'0.0.0'` is true — so an unread version fell through to the comparison
+    // and reported the build as below a floor that was never compared against it.
+    // That rendered the full-screen "Update not available" banner and hid the
+    // install button.
+    expect(isBelowManifestFloor('0.0.0', '0.0.40')).toBe(false);
+    expect(isBelowManifestFloor('', '0.0.40')).toBe(false);
+    expect(isBelowManifestFloor('unknown', '0.0.40')).toBe(false);
+  });
+
+  it('does not block a manifest that announces no floor', () => {
+    expect(isBelowManifestFloor('0.0.41', null)).toBe(false);
+    expect(isBelowManifestFloor('0.0.41', '')).toBe(false);
   });
 });

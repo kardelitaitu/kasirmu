@@ -172,6 +172,19 @@ describe('DesktopUpdateCard', () => {
     expect(resetVersionStatus).toHaveBeenCalledTimes(1);
   });
 
+  it('does not refuse an install on a version it could not read', () => {
+    // Same sentinel as the banner: '0.0.0' is what the probe reports before
+    // getVersion() answers, and `!!'0.0.0'` is true — so the refusal box appeared
+    // for a floor that was never compared against a measured version, and the
+    // install button vanished with it.
+    mocks.version.currentVersion = '0.0.0';
+    setUpdate({ rawJson: { version: '9.9.9', min_version: '1.0.0' } });
+    render(<DesktopUpdateCard />, { wrapper });
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('desktop-updater-install-btn')).toBeInTheDocument();
+  });
+
   it('installs above the floor', () => {
     setUpdate({ rawJson: { version: '9.9.9', min_version: '0.0.1' } });
     render(<DesktopUpdateCard />, { wrapper });

@@ -6,7 +6,7 @@ import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
 import { useUpdaterInstall } from '@/hooks/useUpdaterInstall';
 import { formatDisplayVersion } from '@/build-id';
-import { minVersionFromManifest, compareVersions } from '@/utils/updater-manifest';
+import { isBelowManifestFloor, minVersionFromManifest } from '@/utils/updater-manifest';
 import './DesktopUpdateCard.css';
 
 /**
@@ -39,10 +39,16 @@ export function DesktopUpdateCard() {
   // The compatibility floor is a MANIFEST field (read from Update.rawJson), and
   // the LOWEST announced value wins — see minVersionFromManifest. A build below
   // it must not install from here, which is the same rule the banner applies.
+  //
+  // ⚠️ Both halves are read through `isBelowManifestFloor` because `currentVersion`
+  // is the string `'0.0.0'` until `getVersion()` answers — and that sentinel is a
+  // NON-EMPTY string, so the inline `!!currentVersion` this replaced accepted it.
+  // A desktop whose version read failed while the update check succeeded
+  // therefore showed the refusal box below instead of the install button, and
+  // told the operator to download a build from the website for a floor nobody
+  // could confirm applied.
   const minVersion = minVersionFromManifest(instance?.rawJson);
-  const belowFloor =
-    !!minVersion && !!currentVersion && compareVersions(currentVersion, minVersion) < 0;
-  const blocked = state === 'update' && belowFloor;
+  const blocked = state === 'update' && isBelowManifestFloor(currentVersion, minVersion);
 
   const { installing, backingUp, installed, downloadPercent, error, install } = useUpdaterInstall({
     instance,

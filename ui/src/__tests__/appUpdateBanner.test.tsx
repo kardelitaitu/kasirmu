@@ -265,6 +265,20 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
     await waitFor(() => expect(screen.getByText(/Update not available/i)).toBeInTheDocument());
   });
 
+  it('does not block a build whose version could not be read', async () => {
+    // `currentVersion` is the string '0.0.0' until getVersion() answers, and the
+    // inline `!!currentVersion` guard was TRUE for it — so a failed version read
+    // compared as 0.0.0 against any floor, took over the screen with the
+    // blocked banner, and hid the install the user could have completed.
+    mocks.version.currentVersion = '0.0.0';
+    setUpdate({ rawJson: manifestWithMinVersion('1.0.0') });
+    render(<UpdateBanner />, { wrapper });
+
+    await waitFor(() => expect(screen.getByText(/Update available/i)).toBeInTheDocument());
+    expect(screen.queryByText(/Update not available/i)).toBeNull();
+    expect(screen.getByRole('button', { name: /install|update now|download/i })).toBeInTheDocument();
+  });
+
   it('dismisses the version-blocked banner when Dismiss is clicked', async () => {
     // The Priority-2 (version-blocked) branch returns BEFORE the `dismissed` check,
     // and did not consult it at all -- so this button set state that nothing read.

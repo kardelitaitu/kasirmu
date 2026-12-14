@@ -10,6 +10,7 @@ import {
   PREVIOUS_VERSION_KEY,
   clearUpdaterSetting,
   compareVersions,
+  isBelowManifestFloor,
   minVersionFromManifest,
 } from '@/utils/updater-manifest';
 import { useUpdaterInstall } from '@/hooks/useUpdaterInstall';
@@ -176,11 +177,17 @@ export default function UpdateBanner() {
   //
   // So it is not state at all. Derived during render, it cannot lag the inputs it
   // is computed from, and `install` below reads the SAME value the render used.
-  const versionBlocked =
-    updateAvailable &&
-    !!minVersion &&
-    !!currentVersion &&
-    compareVersions(currentVersion, minVersion) < 0;
+  //
+  // ⚠️ The comparison goes through `isBelowManifestFloor` for a reason that is
+  // not stylistic: `currentVersion` is the string `'0.0.0'` until `getVersion()`
+  // answers, and `!!currentVersion` is TRUE for it. Tested inline, a desktop
+  // whose version read failed while the update check succeeded landed on
+  // `compareVersions('0.0.0', minVersion) < 0` — so the FULL-SCREEN "Update not
+  // available" banner took over, offering only "Download from the website", and
+  // hid the in-app install the user could actually have completed. The rollback
+  // effect above already skips that same sentinel; a floor is not evidence
+  // unless the version under it was read.
+  const versionBlocked = updateAvailable && isBelowManifestFloor(currentVersion, minVersion);
 
   // ── Install handler ───────────────────────────────────────────
   // The install flow (backup, rollback marker, download progress, re-entry guard)
