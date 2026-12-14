@@ -167,9 +167,9 @@ update-banner-version-blocked-action = Download from the website
 update-banner-version-blocked-aria = Open the download page in your browser
 update-banner-version-blocked-desc = Your version { $current } is below the minimum { $minimum } required. Please reinstall from the website.
 update-banner-rollback-title = Update may have failed
-update-banner-rollback-desc = Previous version { $version } available for download. Click to restore.
-update-banner-rollback = Restore Previous Version
-update-banner-rollback-aria = Download previous version from GitHub
+update-banner-rollback-desc = This app is running version { $version }, which is older than the version it just updated from. Open the download page to install the previous version over it.
+update-banner-rollback = Get the previous version
+update-banner-rollback-aria = Open the GitHub releases page in your browser
 
 # Storage Health
 storage-low-banner-title = Low Storage Space

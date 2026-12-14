@@ -186,9 +186,9 @@ update-banner-version-blocked-action = Unduh dari situs web
 update-banner-version-blocked-aria = Buka halaman unduhan di peramban Anda
 update-banner-version-blocked-desc = Versi Anda { $current } di bawah minimum { $minimum } yang diperlukan. Silakan instal ulang dari situs web.
 update-banner-rollback-title = Pembaruan mungkin gagal
-update-banner-rollback-desc = Versi sebelumnya { $version } tersedia untuk diunduh. Klik untuk memulihkan.
-update-banner-rollback = Pulihkan Versi Sebelumnya
-update-banner-rollback-aria = Unduh versi sebelumnya dari GitHub
+update-banner-rollback-desc = Aplikasi ini menjalankan versi { $version }, lebih lama daripada versi yang baru saja diperbarui. Buka halaman unduhan untuk memasang versi sebelumnya menimpa versi ini.
+update-banner-rollback = Dapatkan versi sebelumnya
+update-banner-rollback-aria = Buka halaman rilis GitHub di peramban Anda
 
 # Storage Health
 storage-low-banner-title = Ruang Penyimpanan Rendah

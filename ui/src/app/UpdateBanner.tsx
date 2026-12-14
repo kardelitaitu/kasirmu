@@ -20,6 +20,17 @@ import './UpdateBanner.css';
 /** Minimum supported version for compatibility checks. */
 const DEFAULT_MIN_VERSION = '0.0.1';
 
+/**
+ * The releases index — where a previous version can actually be found.
+ *
+ * Deliberately the index rather than `releases/tag/v<version>`: the version in
+ * the rollback marker is the build that was running, not a tag anything
+ * published, and a tag URL built from it 404s. Measured 2026-12-14 against the
+ * live repository (v0.0.41 and v0.0.42 both 404; v0.0.5 is the only published
+ * release).
+ */
+const RELEASES_URL = 'https://github.com/kardelitaitu/kasirmu/releases';
+
 // ── Update source ──────────────────────────────────────────────────
 //
 // Availability comes from `useVersionStatus` — the ONE shared updater probe
@@ -183,16 +194,21 @@ export default function UpdateBanner() {
 
   // ── Rollback handler ──────────────────────────────────────────
   const handleRollback = useCallback(() => {
-    // Open the GitHub releases page so the user can download the previous version.
+    // Open the releases INDEX, not `releases/tag/v<previousVersion>`.
+    //
+    // The tag page is a 404 for every version this product has ever shipped:
+    // measured 2026-12-14, v0.0.41 -> 404 and v0.0.42 -> 404, and the repository's
+    // only published release is v0.0.5. `previousVersion` is whatever build was
+    // running before the install, which is a version number, not a published tag,
+    // so building a tag URL from it produced a dead link exactly when the
+    // operator was already dealing with a failed update. The index always
+    // resolves and lists whatever was actually published.
+    //
     // Routed through `openExternalUrl` rather than `window.open` — see the note
     // there. `openUrl` hands the URL to the OS browser, which also focuses it,
     // so the old `win.focus()` dance has nothing left to do.
-    if (previousVersion) {
-      void openExternalUrl(
-        `https://github.com/kardelitaitu/kasirmu/releases/tag/v${previousVersion}`,
-      );
-    }
-  }, [previousVersion]);
+    void openExternalUrl(RELEASES_URL);
+  }, []);
 
   // ── Handle the blocked build's only useful action ────────────
   //
@@ -230,8 +246,11 @@ export default function UpdateBanner() {
           </svg>
           <span className="update-banner-text">
             <Localized id="update-banner-rollback-title"><strong>Update may have failed:</strong></Localized>{' '}
+            {/* The FTL message carries the version; the child is the fallback
+                only, and states what the button does (opens a page) rather than
+                claiming an in-place restore this banner cannot perform. */}
             <Localized id="update-banner-rollback-desc" vars={{ version: previousVersion }}>
-              <span>Previous version {previousVersion} available for download.</span>
+              <span>This app is running version {previousVersion}, which is older than the version it just updated from.</span>
             </Localized>
           </span>
         </div>

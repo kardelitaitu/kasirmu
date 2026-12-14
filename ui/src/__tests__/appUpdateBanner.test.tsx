@@ -99,9 +99,9 @@ const FTL = [
   'update-banner-version-blocked-action = Download from the website',
   'update-banner-version-blocked-aria = Open the download page in your browser',
   'update-banner-rollback-title = Update may have failed:',
-  'update-banner-rollback-desc = Previous version { $version } available.',
-  'update-banner-rollback = Download',
-  'update-banner-rollback-aria = Download previous version',
+  'update-banner-rollback-desc = This app is running version { $version }, older than the build it updated from.',
+  'update-banner-rollback = Get the previous version',
+  'update-banner-rollback-aria = Open the GitHub releases page in your browser',
 ].join('\n');
 
 function wrapper({ children }: { children: React.ReactNode }) {
@@ -488,6 +488,34 @@ describe('rollback marker lifecycle', () => {
     );
     // The marker survives: the operator has not resolved anything yet.
     expect(window.localStorage.getItem('updater.previous_version')).toBe('0.0.41');
+  });
+
+  // The rollback action did not do what it said, and its link did not resolve.
+  // Measured 2026-12-14 against the live repository: releases/tag/v0.0.41 and
+  // releases/tag/v0.0.42 both 404 (v0.0.5 is the only published release), while
+  // the releases index answers 200. Nothing asserted either fact, so a dead link
+  // under a "Restore Previous Version" button shipped.
+  it('sends the rollback to the releases index, which resolves, and promises no in-place restore', async () => {
+    window.localStorage.setItem('updater.previous_version', '0.0.41');
+    mocks.version.currentVersion = '0.0.40';
+    openExternal.mockClear();
+
+    render(<UpdateBanner />, { wrapper });
+
+    const button = await screen.findByRole('button', { name: /github releases page/i });
+    expect(button).toHaveTextContent(/get the previous version/i);
+
+    // The copy must not claim a restore this banner cannot perform: it opens a
+    // page in the OS browser, and the operator does the rest.
+    expect(screen.queryByText(/click to restore/i)).toBeNull();
+
+    fireEvent.click(button);
+    await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
+    // The index, never a tag URL: a tag for the build that was running usually
+    // was never published, so a tag link 404s exactly when it is needed.
+    expect(openExternal.mock.calls[0]?.[0]).toBe(
+      'https://github.com/kardelitaitu/kasirmu/releases',
+    );
   });
 
   it('shares the install state with the Settings card, so one install is one install', async () => {
