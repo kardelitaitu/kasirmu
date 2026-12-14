@@ -190,6 +190,10 @@ const KNOWN_NOISE_SELECTORS = [
   // requires; the list is not a mute, it records that the selector was given the
   // overlay rather than an exemption.
   '.diagnostic-export-card',
+  // Desktop updater card (settings). A --shadow-sm pane like the diagnostic
+  // export card above; registered with its ::after rule in three places in
+  // theme/components.css, not exempted.
+  '.desktop-update-card',
   // Restaurant menu size control — a 48px square button with --shadow-xs. It became
   // visible to this check on 2026-10-07 because RestaurantMenu.css had an unclosed
   // @media at :740: every rule after it was nested inside a

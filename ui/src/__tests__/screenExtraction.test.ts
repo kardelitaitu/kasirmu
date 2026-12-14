@@ -2505,17 +2505,22 @@ const SCREENS: ScreenEntry[] = [
     // line it still renders), so no scaffold name is left dead by this entry.
     name: 'SystemDiagnosticsScreen',
     tsx: 'settings/screens/SystemDiagnosticsScreen.tsx',
-    // The updater card's sheet added 2026-10-07: SystemDiagnosticsScreen.tsx :17
-    // imports and :42 mounts <UpdateSettingsCard />, which brings a stylesheet of
-    // its own. Nothing cited that sheet, and a new one may not join
-    // BASELINE_UNCITED, so the cite is the fix — the updater card is styled by
-    // the screen that renders it, not by the scaffold sheet beside it. The mount
-    // is shell-gated (isTabletShell()): the card is Android-only, so desktop never
-    // renders it, but the walker still reads the cite from this file.
+    // The updater cards' sheets. UpdateSettingsCard.css joined 2026-10-07: the
+    // screen imports and mounts <UpdateSettingsCard />, which brings a stylesheet
+    // of its own; nothing cited that sheet, and a new one may not join
+    // BASELINE_UNCITED, so the cite is the fix — the card is styled by the screen
+    // that renders it, not by the scaffold sheet beside it. DesktopUpdateCard.css
+    // joined 2026-12-14 with the desktop card: the two are the two arms of ONE
+    // isTabletShell() gate, so both are reachable from this screen and the walker
+    // reads both cites from this file.
     css: [
       'settings/screens/screens-placeholder.css',
       'settings/screens/UpdateSettingsCard.css',
       'settings/screens/DiagnosticExportCard.css',
+      // The DESKTOP updater card's sheet. The screen mounts it in the other
+      // branch of the same shell gate, and a new sheet may not join
+      // BASELINE_UNCITED, so the cite belongs here with its siblings.
+      'settings/screens/DesktopUpdateCard.css',
     ],
     // The card's markup, so its own sheet's rules are reachable from the entry
     // that cites it — the dead-class walk reads markup, never the cited sheet's
@@ -2523,6 +2528,7 @@ const SCREENS: ScreenEntry[] = [
     additionalTsx: [
       'settings/screens/UpdateSettingsCard.tsx',
       'settings/screens/DiagnosticExportCard.tsx',
+      'settings/screens/DesktopUpdateCard.tsx',
     ],
     externalClasses: [
       'settings-diagnostics-list',

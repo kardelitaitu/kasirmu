@@ -400,6 +400,10 @@
    surface that already shipped. Its two feedback banners take --shadow-* only
    through colour tokens, not elevation, so they are not surfaces. */
 .diagnostic-export-card::after,
+/* Desktop updater card (Settings -> System Diagnostics). A --shadow-sm pane
+   like the diagnostic export card beside it, so it takes the same
+   overlay in all three lists rather than an exemption. */
+.desktop-update-card::after,
 /* Split-bill modal (the pre-bill / table-transfer feature). A --shadow-* dialog
    surface, so it takes the overlay like .modal-panel above rather than a
    small-control exemption. */
@@ -665,6 +669,7 @@
   /* Parity with the dither block: the diagnostic export card is an elevated
      --shadow-sm surface, so it opts out of the overlay in both modes too. */
   .diagnostic-export-card::after,
+  .desktop-update-card::after,
 /* Split-bill modal (the pre-bill / table-transfer feature). A --shadow-* dialog
    surface, so it takes the overlay like .modal-panel above rather than a
    small-control exemption. */
@@ -865,6 +870,7 @@
   /* Parity with the dither block: the diagnostic export card is an elevated
      --shadow-sm surface, so it opts out of the overlay in both modes too. */
   .diagnostic-export-card::after,
+  .desktop-update-card::after,
 /* Split-bill modal (the pre-bill / table-transfer feature). A --shadow-* dialog
    surface, so it takes the overlay like .modal-panel above rather than a
    small-control exemption. */

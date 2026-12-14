@@ -1284,6 +1284,20 @@ settings-updater-android-only = In-app updates are available for Android only.
 # Shown when the release manifest states a floor ABOVE the running build. The
 # update path stays open on purpose: stranding the devices furthest behind would
 # be the worst reading, so this warns rather than blocks.
+settings-desktop-updater-title = Application Updates
+settings-desktop-updater-subtitle = Check whether this build is current and install a newer release in place. A database backup is taken before anything is replaced.
+settings-desktop-updater-current-version = Current version: v{ $version }
+settings-desktop-updater-available-version = Available: v{ $version }
+settings-desktop-updater-below-minimum = This release requires v{ $minimum } or newer, so it cannot be installed from this build. Download the current version from the website and install it.
+settings-desktop-updater-checking = Checking for updates…
+settings-desktop-updater-up-to-date = This build is the latest release. The app also checks on its own at startup.
+settings-desktop-updater-check-again = Check again
+settings-desktop-updater-install = Install update
+settings-desktop-updater-installing = Installing…
+settings-desktop-updater-downloading = Downloading… { $percent }%
+settings-desktop-updater-backing-up = Backing up…
+settings-desktop-updater-retry = Try again
+settings-desktop-updater-error = The update did not install: { $error }
 settings-updater-below-minimum-banner = This version is no longer supported. Install the update below to stay current.
 settings-updater-below-minimum-reinstall = This version is no longer supported. Download the latest version from the website and install it over this app.
 settings-updater-download-website-btn = Open the download page

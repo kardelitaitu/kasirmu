@@ -1,0 +1,171 @@
+import { useCallback } from 'react';
+import { Localized, useLocalization } from '@fluent/react';
+import { Button } from '@/components/Button';
+import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
+import { useUpdaterInstall } from '@/hooks/useUpdaterInstall';
+import { formatDisplayVersion } from '@/build-id';
+import { minVersionFromManifest, compareVersions } from '@/utils/updater-manifest';
+import './DesktopUpdateCard.css';
+
+/**
+ * Desktop in-app updater card — Settings → System Diagnostics, one platform of
+ * the same updater feature.
+ *
+ * WHY IT EXISTS: the desktop shell had an update BANNER and no updater SURFACE
+ * in Settings. `SystemDiagnosticsScreen` mounted `UpdateSettingsCard` behind
+ * `isTabletShell()`, and that card is Android-only by design (it calls the three
+ * tablet commands: manifest check, resumable APK download, package-installer
+ * handoff). So on Windows, macOS and Linux the diagnostics page offered nothing
+ * about updates at all, and the only way to ask "is my build current, and what
+ * is it?" was to dismiss or wait for a banner.
+ *
+ * WHAT IT DELIBERATELY DOES NOT DO: it does not probe for updates. Availability,
+ * the running version and the update handle all come from `useVersionStatus`,
+ * the ONE shared probe (module-level caching, so the banner and the status-bar
+ * pill already share it). A second `updater.check()` here would multiply the
+ * plugin's per-endpoint error logging and could disagree with the banner about
+ * whether an update exists.
+ *
+ * The install flow is `useUpdaterInstall` — the same hook the banner uses, so
+ * the pre-update backup, the rollback marker and the re-entry guard cannot drift
+ * between the two surfaces.
+ */
+export function DesktopUpdateCard() {
+  const { l10n } = useLocalization();
+  const { state, currentVersion, buildId, availableVersion, instance } = useVersionStatus();
+
+  // The compatibility floor is a MANIFEST field (read from Update.rawJson), and
+  // the LOWEST announced value wins — see minVersionFromManifest. A build below
+  // it must not install from here, which is the same rule the banner applies.
+  const minVersion = minVersionFromManifest(instance?.rawJson);
+  const belowFloor =
+    !!minVersion && !!currentVersion && compareVersions(currentVersion, minVersion) < 0;
+  const blocked = state === 'update' && belowFloor;
+
+  const { installing, backingUp, downloadPercent, error, install } = useUpdaterInstall({
+    instance,
+    blocked,
+    currentVersion,
+  });
+
+  const handleCheckAgain = useCallback(() => {
+    resetVersionStatus();
+  }, []);
+
+  const primaryLabel = backingUp
+    ? l10n.getString('settings-desktop-updater-backing-up')
+    : installing && downloadPercent !== null
+      ? l10n.getString('settings-desktop-updater-downloading', {
+          percent: String(downloadPercent),
+        })
+      : installing
+        ? l10n.getString('settings-desktop-updater-installing')
+        : error
+          ? l10n.getString('settings-desktop-updater-retry')
+          : l10n.getString('settings-desktop-updater-install');
+
+  return (
+    <div className="desktop-update-card" data-testid="desktop-update-card">
+      <div className="desktop-update-header">
+        <div>
+          <h2 className="desktop-update-title">
+            <Localized id="settings-desktop-updater-title">Application Updates</Localized>
+          </h2>
+          <p className="desktop-update-subtitle">
+            <Localized id="settings-desktop-updater-subtitle">
+              Check whether this build is current and install a newer release in place. A
+              database backup is taken before anything is replaced.
+            </Localized>
+          </p>
+        </div>
+        <div className="desktop-update-versions">
+          <span className="desktop-update-badge">
+            <Localized
+              id="settings-desktop-updater-current-version"
+              vars={{ version: formatDisplayVersion(currentVersion, currentVersion, buildId) }}
+            >
+              Current version
+            </Localized>
+          </span>
+          {availableVersion && (
+            <span className="desktop-update-badge desktop-update-badge--available">
+              <Localized
+                id="settings-desktop-updater-available-version"
+                vars={{ version: availableVersion }}
+              >
+                Available version
+              </Localized>
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="desktop-update-body">
+        {blocked && (
+          // The floor is a REFUSAL here, because unlike the tablet the desktop
+          // plugin would happily install a build the manifest says is too old to
+          // run against current data. Say why rather than offering a dead button.
+          <div className="desktop-update-banner desktop-update-banner--warning" role="alert">
+            <p className="desktop-update-banner-text">
+              <Localized
+                id="settings-desktop-updater-below-minimum"
+                vars={{ minimum: minVersion ?? '' }}
+              >
+                This release cannot be installed from this build.
+                Download the current version from the website.
+              </Localized>
+            </p>
+          </div>
+        )}
+
+        {state === 'checking' && (
+          <div className="desktop-update-row">
+            <div className="desktop-update-spinner" aria-hidden="true" />
+            <span className="desktop-update-hint">
+              <Localized id="settings-desktop-updater-checking">
+                Checking for updates…
+              </Localized>
+            </span>
+          </div>
+        )}
+
+        {state !== 'checking' && !blocked && (
+          <div className="desktop-update-row">
+            {state === 'update' ? (
+              <Button
+                variant="primary"
+                onClick={install}
+                disabled={installing || backingUp}
+                data-testid="desktop-updater-install-btn"
+              >
+                {primaryLabel}
+              </Button>
+            ) : (
+              <span className="desktop-update-hint">
+                <Localized id="settings-desktop-updater-up-to-date">
+                  This build is the latest release. The app also checks on its own at startup.
+                </Localized>
+              </span>
+            )}
+            <Button
+              variant="secondary"
+              onClick={handleCheckAgain}
+              disabled={installing || backingUp}
+              data-testid="desktop-updater-recheck-btn"
+            >
+              <Localized id="settings-desktop-updater-check-again">Check again</Localized>
+            </Button>
+          </div>
+        )}
+
+        {error && (
+          <p className="desktop-update-error" role="alert">
+            <Localized id="settings-desktop-updater-error" vars={{ error }}>
+              The update did not install.
+            </Localized>
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

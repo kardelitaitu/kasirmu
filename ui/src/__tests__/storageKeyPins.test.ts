@@ -138,8 +138,11 @@ const EXPECTED_KEYS: Record<string, string> = {
 
   // Updater internals -- not user configuration, but persisted, so pinned: a stale
   // previous_version makes the update banner offer an upgrade that already happened.
-  'updater.last_backup_path': 'app/UpdateBanner.tsx',
-  'updater.previous_version': 'app/UpdateBanner.tsx',
+  // Both keys moved to utils/updater-manifest.ts on 2026-12-14 with the desktop
+  // updater card: the banner and the install hook now share one owner, so the pin
+  // names that module rather than the component that used to declare them.
+  'updater.last_backup_path': 'utils/updater-manifest.ts',
+  'updater.previous_version': 'utils/updater-manifest.ts',
 
   // Dev mock -- browser-only fixtures, never shipped data. Pinned anyway so the
   // completeness check has no exceptions to reason about. These moved from the

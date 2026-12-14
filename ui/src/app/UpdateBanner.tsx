@@ -1,120 +1,23 @@
-import { useState, useEffect, useCallback, useRef, useContext } from 'react';
+import { useState, useEffect, useCallback, useContext } from 'react';
 import { LocaleContext } from '@/i18n/LocaleContext';
 import { Localized, useLocalization } from '@fluent/react';
 import { useVersionStatus } from '@/hooks/useVersionStatus';
-import { createBackup } from '@/api/data';
 import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { getSetting } from '@/api/settings';
-import { plainErrorMessage } from '@/utils/app-error';
+import {
+  LAST_BACKUP_KEY,
+  PREVIOUS_VERSION_KEY,
+  clearUpdaterSetting,
+  compareVersions,
+  minVersionFromManifest,
+} from '@/utils/updater-manifest';
+import { useUpdaterInstall } from '@/hooks/useUpdaterInstall';
 import './UpdateBanner.css';
 
 // ── Constants ─────────────────────────────────────────────────────
 
-/** Settings key for storing the previous app version before an update. */
-const PREVIOUS_VERSION_KEY = 'updater.previous_version';
-
-/** Settings key to check if a backup was created before the last update. */
-const LAST_BACKUP_KEY = 'updater.last_backup_path';
-
 /** Minimum supported version for compatibility checks. */
 const DEFAULT_MIN_VERSION = '0.0.1';
-
-// ── Helpers ────────────────────────────────────────────────────────
-
-/** Compare two semver strings. Returns -1, 0, or 1. */
-function compareVersions(a: string, b: string): number {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    const na = pa[i] || 0;
-    const nb = pb[i] || 0;
-    if (na > nb) return 1;
-    if (na < nb) return -1;
-  }
-  return 0;
-}
-
-/**
- * The lowest `min_version` the manifest announces, or null when it announces none.
- *
- * Read from `Update.rawJson` — the manifest VERBATIM, as the plugin parsed it.
- *
- * This used to `JSON.parse` the release BODY and look for `min_version` there.
- * That never matched: `body` is `notes` (the release notes text, "Release v0.0.42"),
- * while the generator emits `min_version` as a TOP-LEVEL field of the manifest —
- * so the compatibility gate was dead code that could not fire for any real
- * release, and an old build was never told to reinstall.
- *
- * The per-platform form is honoured too, and the LOWEST value across platforms
- * wins rather than "the one for my platform": the JS `Update` exposes no
- * `target`, so the banner cannot tell which `platforms[...]` entry the plugin
- * selected (`get_urls` picks `{os}-{arch}-{installer}`, then `{os}-{arch}`).
- * Taking the floor is the same rule `scripts/generate-latest-json.mjs` applies
- * when it merges fragments, and it errs toward refusing an incompatible install
- * rather than allowing one.
- */
-function minVersionFromManifest(rawJson: Record<string, unknown> | undefined): string | null {
-  if (!rawJson) return null;
-
-  const candidates: string[] = [];
-  const top = rawJson['min_version'];
-  if (typeof top === 'string' && top.trim()) candidates.push(top.trim());
-
-  const platforms = rawJson['platforms'];
-  if (platforms && typeof platforms === 'object') {
-    for (const entry of Object.values(platforms as Record<string, unknown>)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const value = (entry as Record<string, unknown>)['min_version'];
-      if (typeof value === 'string' && value.trim()) candidates.push(value.trim());
-    }
-  }
-
-  if (candidates.length === 0) return null;
-  return candidates.reduce((lowest, candidate) =>
-    compareVersions(candidate, lowest) < 0 ? candidate : lowest,
-  );
-}
-
-/**
- * Persist an updater setting through localStorage (F-007 / T11b).
- * The scoped settings command requires a session token which isn't
- * available in this context (the banner renders before login in some routes).
- * LocalStorage reliably survives app restarts and update binaries.
- */
-function persistUpdaterSetting(key: string, value: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(key, value);
-    }
-  } catch {
-    // Non-critical — backup already done; settings persistence is best-effort.
-  }
-}
-
-/**
- * Drop an updater setting once it no longer describes reality.
- *
- * localStorage is the only store this banner writes (see
- * `persistUpdaterSetting`), so removing the key is enough here.
- *
- * The read side also falls back to `getSetting`, which is how a tablet-written
- * row would be seen — but the tablet shell mounts `TabletAppShell`, not this
- * banner, so those rows are not read through this path either. They are written
- * by `prepare_and_launch_update` (`apps/mobile-tauri/src/commands/updater.rs:512-527`)
- * and read by nothing at all, which is the write-only half of UPDR-01 in
- * `docs/records/findings/audit-open-findings.md`. Fixing that needs the
- * boot-success discriminator UPDR-01 asks the owner for, not a delete here.
- */
-function clearUpdaterSetting(key: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(key);
-    }
-  } catch {
-    // Leaving a stale marker is the bug this fixes; failing to clear silently is
-    // still better than throwing inside a boot effect.
-  }
-}
 
 // ── Update source ──────────────────────────────────────────────────
 //
@@ -157,22 +60,7 @@ export default function UpdateBanner() {
 
   // ── State ─────────────────────────────────────────────────────
   const [dismissed, setDismissed] = useState(false);
-  const [installing, setInstalling] = useState(false);
-  /** Synchronous mirror of `installing` — see the re-entry guard in `handleInstall`. */
-  const installingRef = useRef(false);
-  const [backingUp, setBackingUp] = useState(false);
-  const [installError, setInstallError] = useState<string | null>(null);
   const [versionBlocked, setVersionBlocked] = useState(false);
-  /**
-   * Download progress, 0–100, or null before the download reports anything.
-   *
-   * A desktop update is a 30–100 MB download over a shop's connection. The banner
-   * used to go straight from "Installing…" to the app vanishing, so a slow link was
-   * indistinguishable from a hang and the natural reaction — tap again — re-entered
-   * the handler. Progress makes waiting legible; the re-entry guard below is what
-   * makes it safe.
-   */
-  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
 
   // ── Rollback recovery state ───────────────────────────────────
   const [previousVersion, setPreviousVersion] = useState<string | null>(null);
@@ -272,62 +160,21 @@ export default function UpdateBanner() {
   }, [updateAvailable, minVersion, currentVersion]);
 
   // ── Install handler ───────────────────────────────────────────
-  const handleInstall = useCallback(async () => {
-    if (!updateInstance) return;
-
-    // 1. Version compatibility gate
-    if (versionBlocked) return;
-
-    // 2. Re-entry guard. updateInstance.downloadAndInstall() downloads, installs AND
-    // RESTARTS the app, and it is preceded by a full database backup -- so a replay takes
-    // two backups of the same store, writes LAST_BACKUP_KEY twice (the second path wins,
-    // which is fine) and then races two installers over one download directory. The two
-    // state flags are committed on the next render, after the second tap.
-    if (installingRef.current) return;
-    installingRef.current = true;
-    setInstalling(true);
-    setBackingUp(true);
-    setInstallError(null);
-    setDownloadPercent(null);
-
-    try {
-      // 2. Auto-backup the database before updating
-      const backupResult = await createBackup();
-      const currentVer = currentVersion || 'unknown';
-
-      // 3. Store current version for rollback recovery
-      await persistUpdaterSetting(PREVIOUS_VERSION_KEY, currentVer);
-      await persistUpdaterSetting(LAST_BACKUP_KEY, backupResult.path);
-
-      setBackingUp(false);
-
-      // 4. Install the update (Tauri handles download + install + restart).
-      //    The callback fires for Started / Progress / Finished; only Progress
-      //    carries a chunk length, and the total arrives once at Started.
-      let total = 0;
-      let received = 0;
-      await updateInstance.downloadAndInstall((event) => {
-        if (event.event === 'Started') {
-          total = event.data.contentLength ?? 0;
-          setDownloadPercent(total > 0 ? 0 : null);
-          return;
-        }
-        if (event.event !== 'Progress') return;
-        received += event.data.chunkLength;
-        // Without a Content-Length there is no percentage to show, and a made-up
-        // one (spinner-as-0%, or bytes-only) is worse than none.
-        if (total <= 0) return;
-        setDownloadPercent(Math.min(100, Math.round((received / total) * 100)));
-      });
-    } catch (err) {
-      // Installation failed — banner stays visible and usable for a retry.
-      installingRef.current = false;
-      setInstalling(false);
-      setBackingUp(false);
-      setDownloadPercent(null);
-      setInstallError(plainErrorMessage(err, 'Update failed'));
-    }
-  }, [updateInstance, versionBlocked, currentVersion]);
+  // The install flow (backup, rollback marker, download progress, re-entry guard)
+  // lives in useUpdaterInstall: Settings -> System Diagnostics offers the same
+  // update, and a second implementation would be a second set of ways to lose
+  // the backup/marker pairing.
+  const {
+    installing,
+    backingUp,
+    downloadPercent,
+    error: installError,
+    install: handleInstall,
+  } = useUpdaterInstall({
+    instance: updateInstance,
+    blocked: versionBlocked,
+    currentVersion,
+  });
 
   // ── Rollback handler ──────────────────────────────────────────
   const handleRollback = useCallback(() => {

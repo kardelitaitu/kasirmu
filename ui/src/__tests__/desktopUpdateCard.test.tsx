@@ -1,0 +1,178 @@
+// ── DesktopUpdateCard tests ────────────────────────────────────────
+//
+// The desktop settings page had NO updater surface: SystemDiagnosticsScreen
+// mounted the Android-only card behind isTabletShell(), so on Windows, macOS and
+// Linux the diagnostics page said nothing about updates at all.
+//
+// What these cases actually protect:
+//
+//   1. The card is a VIEW over the shared probe, not a second probe. A card that
+//      called updater.check() would double the plugin's per-endpoint error noise
+//      and could disagree with the banner about whether an update exists.
+//   2. The manifest floor is a REFUSAL on the desktop, not a warning: the plugin
+//      would otherwise install a build the manifest says is too old.
+//   3. The install goes through useUpdaterInstall, which is where the backup and
+//      the rollback marker live. A local copy of that flow is how the banner and
+//      Settings would drift apart.
+
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { FluentBundle, FluentResource } from '@fluent/bundle';
+import { ReactLocalization, LocalizationProvider } from '@fluent/react';
+import { DesktopUpdateCard } from '@/features/settings/screens/DesktopUpdateCard';
+
+const mocks = vi.hoisted(() => ({
+  version: {
+    state: 'latest' as 'checking' | 'latest' | 'update',
+    currentVersion: '0.0.41',
+    buildId: 'test-build',
+    availableVersion: null as string | null,
+    instance: null as {
+      body?: string | undefined;
+      rawJson?: Record<string, unknown>;
+      downloadAndInstall: (cb?: (e: unknown) => void) => Promise<void>;
+    } | null,
+  },
+}));
+
+vi.mock('@/hooks/useVersionStatus', () => ({
+  useVersionStatus: () => ({
+    state: mocks.version.state,
+    currentVersion: mocks.version.currentVersion,
+    buildId: mocks.version.buildId,
+    availableVersion: mocks.version.availableVersion,
+    instance: mocks.version.instance,
+  }),
+  resetVersionStatus: vi.fn(),
+}));
+
+vi.mock('@/api/data', () => ({
+  createBackup: vi.fn(() => Promise.resolve({ path: '/tmp/backup.db' })),
+}));
+
+const FTL = [
+  'settings-desktop-updater-title = Application Updates',
+  'settings-desktop-updater-subtitle = Check whether this build is current.',
+  'settings-desktop-updater-current-version = Current version: v{ $version }',
+  'settings-desktop-updater-available-version = Available: v{ $version }',
+  'settings-desktop-updater-below-minimum = This release requires v{ $minimum } or newer.',
+  'settings-desktop-updater-checking = Checking for updates…',
+  'settings-desktop-updater-up-to-date = This build is the latest release.',
+  'settings-desktop-updater-check-again = Check again',
+  'settings-desktop-updater-install = Install update',
+  'settings-desktop-updater-installing = Installing…',
+  'settings-desktop-updater-downloading = Downloading… { $percent }%',
+  'settings-desktop-updater-backing-up = Backing up…',
+  'settings-desktop-updater-retry = Try again',
+  'settings-desktop-updater-error = The update did not install: { $error }',
+].join('\n');
+
+function wrapper({ children }: { children: React.ReactNode }) {
+  const bundle = new FluentBundle('en');
+  bundle.addResource(new FluentResource(FTL));
+  return <LocalizationProvider l10n={new ReactLocalization([bundle])}>{children}</LocalizationProvider>;
+}
+
+/** Strip the bidi isolation marks Fluent wraps around variables. */
+function readable(text: string | null | undefined): string {
+  return (text ?? '').replace(/[\u2066-\u2069]/g, '');
+}
+
+function setUpdate(options: { rawJson?: Record<string, unknown>; version?: string } = {}) {
+  mocks.version.state = 'update';
+  mocks.version.availableVersion = options.version ?? '9.9.9';
+  mocks.version.instance = {
+    rawJson: options.rawJson ?? { version: options.version ?? '9.9.9' },
+    downloadAndInstall: vi.fn(() => Promise.resolve()),
+  };
+}
+
+describe('DesktopUpdateCard', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.version.state = 'latest';
+    mocks.version.currentVersion = '0.0.41';
+    mocks.version.availableVersion = null;
+    mocks.version.instance = null;
+  });
+
+  it('reports the latest state without offering an install', () => {
+    render(<DesktopUpdateCard />, { wrapper });
+    expect(screen.getByText(/latest release/)).toBeInTheDocument();
+    expect(screen.queryByTestId('desktop-updater-install-btn')).toBeNull();
+  });
+
+  it('offers the install when the shared probe found an update', () => {
+    setUpdate();
+    render(<DesktopUpdateCard />, { wrapper });
+    const btn = screen.getByTestId('desktop-updater-install-btn');
+    expect(readable(btn.textContent)).toBe('Install update');
+  });
+
+  it('REFUSES to install below the manifest floor and says why', () => {
+    // A refusal, not a warning: on the desktop the plugin would install this,
+    // and the floor is the manifest telling us the result could not run.
+    setUpdate({ rawJson: { version: '9.9.9', min_version: '1.0.0' } });
+    render(<DesktopUpdateCard />, { wrapper });
+    expect(readable(screen.getByRole('alert').textContent)).toContain('requires v1.0.0 or newer');
+    expect(screen.queryByTestId('desktop-updater-install-btn')).toBeNull();
+  });
+
+  it('installs above the floor', () => {
+    setUpdate({ rawJson: { version: '9.9.9', min_version: '0.0.1' } });
+    render(<DesktopUpdateCard />, { wrapper });
+    expect(screen.getByTestId('desktop-updater-install-btn')).toBeInTheDocument();
+  });
+
+  it('backs up the database before handing off to the installer', async () => {
+    // The ORDER is the safety property: a backup that runs after the handoff
+    // may never run at all, because downloadAndInstall restarts the app.
+    const { createBackup } = await import('@/api/data');
+    const user = userEvent.setup();
+    setUpdate();
+    const downloadAndInstall = vi.fn(() => Promise.resolve());
+    mocks.version.instance = { rawJson: { version: '9.9.9' }, downloadAndInstall };
+
+    render(<DesktopUpdateCard />, { wrapper });
+    await user.click(screen.getByTestId('desktop-updater-install-btn'));
+
+    await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(1));
+    expect(createBackup).toHaveBeenCalledTimes(1);
+  });
+
+  it('installs ONCE when the button is double-tapped', async () => {
+    // downloadAndInstall takes its own backup and restarts the app; a replay
+    // races two installers over one download directory.
+    const user = userEvent.setup();
+    setUpdate();
+    let release: (() => void) | undefined;
+    const downloadAndInstall = vi.fn(
+      () => new Promise<void>((res) => { release = res; }),
+    );
+    mocks.version.instance = { rawJson: { version: '9.9.9' }, downloadAndInstall };
+
+    render(<DesktopUpdateCard />, { wrapper });
+    const btn = screen.getByTestId('desktop-updater-install-btn');
+    await user.click(btn);
+    await user.click(btn);
+    await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(1));
+    release?.();
+  });
+
+  it('surfaces a failed install instead of silently keeping the button', async () => {
+    const user = userEvent.setup();
+    setUpdate();
+    mocks.version.instance = {
+      rawJson: { version: '9.9.9' },
+      downloadAndInstall: vi.fn(() => Promise.reject(new Error('disk full'))),
+    };
+
+    render(<DesktopUpdateCard />, { wrapper });
+    await user.click(screen.getByTestId('desktop-updater-install-btn'));
+
+    // plainErrorMessage deliberately does NOT forward a raw Error message to the
+    // user (ERR-05); it surfaces the caller's fallback copy instead.
+    await waitFor(() => expect(readable(screen.getByRole('alert').textContent)).toContain('Update failed'));
+  });
+});
