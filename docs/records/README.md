@@ -77,6 +77,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 68 | pos | [ADR-68: Course Firing Architecture — Cart Pre-Checkout Persistence vs KDS Event Pipeline](../decisions/2026-11-10-adr68-course-firing-architecture.md) | ACCEPTED — Option 1 (Cart-Level State Persistence) |
 | 69 | cloud | [ADR-69: The cloud owns the drain — queued terminal sales materialize at push, not in a later sweep](../decisions/2026-12-08-adr69-cloud-owns-the-drain.md) | ACCEPTED — Option A (materialize inside the push transaction) |
 | 70 | auth | [ADR-70: PIN length is remembered per device, never asked of the server](../decisions/2026-12-14-adr70-pin-length-remembered-per-device.md) | ACCEPTED — Option D (remember the last verified length per username on this device) |
+| 71 | core | [ADR-71: The merchant's location is the install's primary, and the shell's placeholder defers to it](../decisions/2026-12-14-adr71-merchant-location-is-primary.md) | ACCEPTED — provisioning demotes the untouched install placeholder and promotes the location it creates |
 
 ### Research Notes
 
