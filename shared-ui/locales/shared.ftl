@@ -149,12 +149,17 @@ update-banner-install = Install
 update-banner-installing = Installing…
 update-banner-install-aria = Download and install update
 update-banner-installing-aria = Installing update…
+# Downloaded share, 0-100. Shown in place of "Installing…" while the payload is
+# arriving, so a 100 MB download over a shop connection reads as progress rather
+# than a hang.
+update-banner-downloading = Downloading… { $percent }%
+update-banner-retry = Retry update
+update-banner-retry-aria = Retry downloading and installing the update
 update-banner-dismiss-aria = Dismiss update notification
 update-banner-dismiss = Dismiss
 dismiss = Dismiss
 update-banner-backing-up = Backing up…
 update-banner-backing-up-aria = Backing up database before update
-update-banner-backup-error = Backup failed
 update-banner-version-blocked-title = Update not available
 update-banner-version-blocked-desc = Your version { $current } is below the minimum { $minimum } required. Please reinstall from the website.
 update-banner-rollback-title = Update may have failed
