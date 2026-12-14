@@ -511,10 +511,14 @@ describe('Focus-visible compliance', () => {
       S.skipGroups,
       `rule-groups swallowed by a skip pattern: ${S.skipGroups}, ceiling 1330 (baseline 1270 on 2026-10-21, raised from 1282 when the five load-error banners and their :hover/:active states landed). Compare against the CSS growth rate before widening: a breach that OUTPACES the tree means a waiver pattern got wider; one that tracks it means the door is the same width and the tree grew.`,
     ).toBeLessThanOrEqual(1330);
+    // RE-BASELINED 2026-12-15: 2080 -> 2083. Store POS modal restyle added
+    // :hover/:focus-visible/:disabled rules for the credit settle button,
+    // shortcuts close button and quantity-picker controls. No skip pattern
+    // changed; the tree grew by those state rules (skipGroups 1292, under 1330).
     expect(
       S.skipSelectors,
-      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2080 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
-    ).toBeLessThanOrEqual(2080);
+      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2083 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
+    ).toBeLessThanOrEqual(2083);
     // (4) MEMBERSHIP, not size: the exact list of selectors excused by the
     // compound/descendant boundary rule. Every count above can hold while this set
     // grows by one name, which is what 402b11660 learned for popup -- a floor on

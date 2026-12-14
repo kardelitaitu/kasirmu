@@ -1621,7 +1621,13 @@ body:has(.retail-fn-bar) {
   }
 }
 
-.retail-shift-modal {
+.retail-shift-modal,
+.retail-clear-modal {
+  width: 22rem;
+  padding: var(--space-6);
+}
+
+.retail-shortcuts-modal {
   width: 22rem;
   padding: var(--space-6);
 }
@@ -2610,29 +2616,36 @@ body:has(.retail-fn-bar) {
 
 /* Base overlay/modal styles inherited from combined block. */
 .retail-qty-modal {
-  min-width: 17.5rem;
+  min-width: 18rem;
+  padding: var(--space-6);
   text-align: center;
 }
 
 .retail-qty-heading {
   margin: 0 0 var(--space-1);
   font-size: var(--text-md);
-  color: var(--color-fg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pos-modal-heading);
 }
 
 .retail-qty-price {
   font-size: var(--text-base);
-  font-weight: var(--font-weight-bold);
-  color: var(--color-success-pos);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-accent);
+  font-variant-numeric: tabular-nums;
   margin-bottom: var(--space-4);
 }
 
 .retail-qty-controls {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   margin-bottom: var(--space-3);
+  padding: var(--space-1);
+  background: var(--color-pos-modal-input-bg);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-full);
 }
 
 .retail-qty-btn {
@@ -2642,30 +2655,44 @@ body:has(.retail-fn-bar) {
   align-items: center;
   justify-content: center;
   font-size: var(--text-lg);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-bg-pos);
-  color: var(--color-fg-primary);
+  font-weight: var(--font-weight-semibold);
+  border: none;
+  background: transparent;
+  color: var(--color-fg-secondary);
   cursor: pointer;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-full);
   font-family: inherit;
+  transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out);
 }
 
 .retail-qty-btn:hover {
-  background: var(--color-border-hover);
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+}
+
+.retail-qty-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-qty-input {
   width: 4rem;
   text-align: center;
   font-size: var(--text-xl);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
   padding: var(--space-1);
-  border: 2px solid var(--color-primary-pos);
-  background: var(--color-bg-elevated);
+  border: none;
+  background: transparent;
   color: var(--color-fg);
   font-family: inherit;
+  font-variant-numeric: tabular-nums;
   -moz-appearance: textfield;
+}
+
+.retail-qty-input:focus-visible {
+  outline: none;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--color-border-focus);
 }
 
 .retail-qty-input::-webkit-inner-spin-button,
@@ -2678,6 +2705,7 @@ body:has(.retail-fn-bar) {
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
   color: var(--color-fg-secondary);
+  font-variant-numeric: tabular-nums;
   margin-bottom: var(--space-3);
 }
 
@@ -2686,9 +2714,9 @@ body:has(.retail-fn-bar) {
 .retail-qty-numpad {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: var(--space-1);
-  margin-bottom: var(--space-3);
-  max-width: 12.5rem;
+  gap: var(--space-1_5);
+  margin-bottom: var(--space-4);
+  max-width: 13.5rem;
   margin-left: auto;
   margin-right: auto;
 }
@@ -2698,21 +2726,28 @@ body:has(.retail-fn-bar) {
   min-width: var(--touch-target-comfortable);
   padding: var(--space-2) 0;
   font-size: var(--text-md);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-bg-elevated);
+  font-weight: var(--font-weight-semibold);
+  border: 1px solid var(--color-pos-modal-input-border);
+  background: var(--color-pos-modal-input-bg);
   color: var(--color-fg);
   cursor: pointer;
   font-family: inherit;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
+  transition: background var(--duration-150) var(--ease-out), border-color var(--duration-150) var(--ease-out);
 }
 
 .retail-qty-num-btn:hover {
-  background: var(--color-bg-surface);
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-hover);
 }
 
 .retail-qty-num-btn:active {
-  background: var(--color-border-hover);
+  transform: scale(0.97);
+}
+
+.retail-qty-num-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-qty-actions {
@@ -2722,32 +2757,40 @@ body:has(.retail-fn-bar) {
 
 .retail-qty-actions button {
   flex: 1;
-  padding: var(--space-2_5) 0;
-  font-size: var(--text-base);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-fg-tertiary);
+  min-height: var(--space-10);
+  padding: var(--space-2) 0;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  border: 1px solid var(--color-pos-modal-btn-border);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  text-transform: uppercase;
   font-family: inherit;
+  transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out);
 }
 
 .retail-qty-cancel {
-  background: var(--color-border-hover);
-  color: var(--color-fg-primary);
+  background: var(--color-pos-modal-btn-bg);
+  color: var(--color-pos-modal-btn-fg);
 }
 
 .retail-qty-cancel:hover {
-  background: var(--color-border-hover);
+  background: var(--color-bg-hover);
 }
 
 .retail-qty-confirm {
-  background: var(--color-primary-pos);
-  color: var(--color-pos-on-primary);
-  border-color: var(--color-primary-pos-dark);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  border-color: var(--color-accent);
 }
 
 .retail-qty-confirm:hover {
-  background: var(--color-primary-pos-dark);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.retail-qty-actions button:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* ── Skip-to-content link ──────────────────────────────────── */
@@ -2782,48 +2825,58 @@ body:has(.retail-fn-bar) {
 
 .retail-shortcuts-heading {
   margin: 0 0 var(--space-4);
-  font-size: var(--text-md);
-  color: var(--color-fg-primary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pos-modal-heading);
 }
 
 .retail-shortcuts-grid {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: var(--space-1_5) var(--space-4);
+  align-items: center;
   font-size: var(--text-sm);
-  margin-bottom: var(--space-4);
+  line-height: var(--leading-snug);
+  color: var(--color-fg-secondary);
+  margin-bottom: var(--space-5);
 }
 
 .retail-shortcuts-key {
   font-family: var(--font-mono);
-  font-weight: var(--font-weight-bold);
-  background: var(--color-bg-pos);
-  padding: var(--space-0_5) var(--space-1_5);
+  font-weight: var(--font-weight-semibold);
+  background: var(--color-bg-surface);
+  padding: var(--space-0_5) var(--space-2);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-subtle);
   text-align: center;
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   white-space: nowrap;
-  color: var(--color-fg-primary);
+  color: var(--color-fg);
 }
 
 .retail-shortcuts-close {
   width: 100%;
+  min-height: var(--space-10);
   padding: var(--space-2) 0;
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-primary-pos);
-  color: var(--color-pos-on-primary);
+  font-weight: var(--font-weight-semibold);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
   cursor: pointer;
-  text-transform: uppercase;
   font-family: inherit;
+  transition: background var(--duration-150) var(--ease-out);
 }
 
 .retail-shortcuts-close:hover {
-  background: var(--color-primary-pos-dark);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.retail-shortcuts-close:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* ── Scan flash overlay ─────────────────────────────────────── */
@@ -3239,13 +3292,15 @@ body:has(.retail-fn-bar) {
 .retail-credit-modal {
   max-height: 70vh;
   overflow-y: auto;
-  width: 30rem;
+  width: 32rem;
+  padding: var(--space-6);
 }
 
 /* Credit list: empty state */
 .retail-credit-empty {
-  padding: var(--space-4);
+  padding: var(--space-6) var(--space-4);
   text-align: center;
+  font-size: var(--text-sm);
   color: var(--color-fg-tertiary);
 }
 
@@ -3256,36 +3311,68 @@ body:has(.retail-fn-bar) {
   border-collapse: collapse;
 }
 
-.retail-credit-table th,
-.retail-credit-table td {
-  padding: var(--space-1);
+.retail-credit-table th {
+  padding: var(--space-2) var(--space-2_5);
+  font-size: var(--text-2xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-fg-tertiary);
+  border-bottom: 1px solid var(--color-border);
 }
 
-.retail-credit-table thead tr { border-bottom: 1px solid var(--color-border); }
-.retail-credit-table tbody tr { border-bottom: 1px solid var(--color-border-hover); }
+.retail-credit-table td {
+  padding: var(--space-2_5) var(--space-2_5);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.retail-credit-table tbody tr:last-child td { border-bottom: none; }
+.retail-credit-table tbody tr:hover { background: var(--color-bg-hover); }
 
 .retail-credit-th--left { text-align: left; }
 .retail-credit-th--right { text-align: right; }
 .retail-credit-th--center { text-align: center; }
-.retail-credit-td--right { text-align: right; }
+.retail-credit-td--right { text-align: right; font-variant-numeric: tabular-nums; }
 .retail-credit-td--center {
   text-align: center;
   font-size: var(--text-xs);
+  color: var(--color-fg-secondary);
 }
 
 /* Credit list: settle button */
 .retail-credit-settle-btn {
-  padding: var(--space-1) var(--space-2);
+  min-height: var(--space-8);
+  padding: var(--space-1_5) var(--space-3);
   font-size: var(--text-xs);
-  background: var(--color-success-pos);
+  font-weight: var(--font-weight-semibold);
+  font-family: inherit;
+  border-radius: var(--radius-md);
+  background: var(--color-accent);
   color: var(--color-accent-fg);
-  border: none;
+  border: 1px solid var(--color-accent);
   cursor: pointer;
+  transition: background var(--duration-150) var(--ease-out);
+}
+
+.retail-credit-settle-btn:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.retail-credit-settle-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.retail-credit-settle-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* Confirm-dialog body message (clear cart / delete held cart) */
 .retail-modal-message {
   font-size: var(--text-sm);
+  line-height: var(--leading-snug);
   margin: 0 0 var(--space-4);
   color: var(--color-fg-tertiary);
 }
