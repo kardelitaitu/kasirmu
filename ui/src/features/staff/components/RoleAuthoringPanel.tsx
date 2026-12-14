@@ -201,7 +201,7 @@ export interface RoleAuthoringPanelHandle {
 
 function RoleAuthoringPanel({ active, handleRef, onRolesChanged }: RoleAuthoringPanelProps) {
   const { l10n } = useLocalization();
-  const { sessionToken } = useWorkspace();
+  const { sessionToken, sessionError } = useWorkspace();
   const { addToast } = useToast();
 
   const [roles, setRoles] = useState<RoleDto[]>([]);
@@ -224,7 +224,21 @@ function RoleAuthoringPanel({ active, handleRef, onRolesChanged }: RoleAuthoring
   const [holdersErrors, setHoldersErrors] = useState<Record<string, string>>({});
 
   const refresh = useCallback(async () => {
-    if (!sessionToken) return;
+    // A null token must not leave this panel on its skeleton forever.
+    //
+    // It used to return before `setLoading(true)` and therefore before the
+    // `finally` that clears it, so `loading` stayed true and the panel rendered
+    // one <Skeleton> for the HAPPY path's entire absence. Measured 2026-12-14: an
+    // install whose boot resolved to a location with no workspaces never minted a
+    // session token at all, and the operator's report was "add role is not
+    // working" — a button that opened a panel which never painted and a Save that
+    // silently no-opped. Saying why is the difference between a defect report and
+    // a bug that takes a day to find.
+    if (!sessionToken) {
+      setError(sessionError ?? l10n.getString('workspace-session-token-error'));
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -244,7 +258,7 @@ function RoleAuthoringPanel({ active, handleRef, onRolesChanged }: RoleAuthoring
     } finally {
       setLoading(false);
     }
-  }, [sessionToken, l10n]);
+  }, [sessionToken, sessionError, l10n]);
 
   useEffect(() => {
     void refresh();
@@ -365,7 +379,13 @@ function RoleAuthoringPanel({ active, handleRef, onRolesChanged }: RoleAuthoring
     // `editingId === ''` is the create sentinel, so a truthiness test here
     // silently no-ops the New-role path — the editor opens, Save looks
     // pressed, and nothing is sent. Only `null` means "not editing".
-    if (!sessionToken || editingId === null) return;
+    if (editingId === null) return;
+    if (!sessionToken) {
+      // Same reason as `refresh`: a silent return here made Save look pressed and
+      // sent nothing, which is indistinguishable from a broken button.
+      setError(sessionError ?? l10n.getString('workspace-session-token-error'));
+      return;
+    }
     if (savePendingRef.current) return;
     savePendingRef.current = true;
     setSaving(true);

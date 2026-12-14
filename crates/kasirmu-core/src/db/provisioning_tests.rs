@@ -1061,3 +1061,97 @@ fn location_kind_round_trips_and_rejects_unknown_values() {
     );
     assert!(LocationKind::parse("").is_err());
 }
+/// A pre-existing PRIMARY location must not demote the location provisioning creates.
+///
+/// This is the defect measured on a real install on 2026-12-14, and its damage is not
+/// cosmetic: the merchant's location was written with `is_primary = 0` because
+/// `has_primary` asked "does ANY primary row exist?" and the desktop shell seeds one
+/// (`apps/desktop-tauri/src/state.rs` `seed_primary_store`, row `'default'` /
+/// `'Main Store'`, `is_primary = 1`) BEFORE the wizard runs. So:
+///
+/// 1. `locations` ended with two rows — the scaffold `'default'` primary and the merchant's
+///    location demoted to secondary;
+/// 2. the merchant's `workspace_instances` all point at the merchant location, which now
+///    has no instances under the primary id;
+/// 3. `resolve_boot_store` falls back to `get_primary_location()` when the device has no
+///    binding (the normal state after provisioning — `terminals` is empty) and therefore
+///    returns the SCAFFOLD id;
+/// 4. `list_workspaces` for that id returns zero rows, so `WorkspaceContext` never finds an
+///    admin instance and `create_session` is never called — the whole session token stays
+///    null for the life of the app;
+/// 5. inside Staff Management the Role panel then sits on its loading skeleton forever and
+///    Save is a silent no-op, which the operator reports as "add role is not working".
+///
+/// The invariant that prevents all of it is the schema's own: exactly one primary row
+/// (`idx_locations_primary`, a partial UNIQUE on `is_primary = 1`). Provisioning's location
+/// IS the install's primary whenever the only other candidate is the placeholder, so this
+/// asserts the promotion rather than a second primary.
+#[test]
+fn provisioning_promotes_its_location_over_a_pre_existing_placeholder_primary() {
+    let conn = fresh();
+    // The state the desktop shell leaves behind before the merchant has provisioned:
+    // a placeholder primary row, exactly as `seed_primary_store` writes it.
+    conn.execute_batch(
+        "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary)
+         VALUES ('default', 'Main Store', '', '', 'USD', 'UTC', 1);",
+    )
+    .unwrap();
+    assert_eq!(primary_ids(&conn), vec!["default".to_string()]);
+
+    let out = provision_device(&conn, &args_for("dev-primary-01")).unwrap();
+    assert!(out.created);
+
+    // Exactly one primary, and it is the location the merchant described. A second primary
+    // is impossible (partial UNIQUE); leaving the placeholder primary is the defect.
+    assert_eq!(
+        primary_ids(&conn),
+        vec![out.location_id.clone()],
+        "provisioning must leave the MERCHANT's location as the install's primary, not the \
+         shell's placeholder row"
+    );
+    assert_eq!(
+        store(&conn)
+            .get_primary_location()
+            .unwrap()
+            .map(|p| p.id)
+            .as_deref(),
+        Some(out.location_id.as_str()),
+        "the boot fallback reads this row, so it must name the location that has workspaces"
+    );
+}
+
+/// Every primary location id, so a test can assert the set rather than "one exists".
+///
+/// The partial UNIQUE on `is_primary = 1` makes more than one impossible; this exists to
+/// catch zero as well as two, which an `EXISTS`-style read cannot do.
+fn primary_ids(conn: &Connection) -> Vec<String> {
+    conn.prepare("SELECT id FROM locations WHERE is_primary = 1 ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// Provisioning a SECOND terminal must NOT steal primary from the first merchant location.
+///
+/// The promotion above is scoped to the placeholder: two terminals of one merchant share a
+/// primary, and promoting the second would either fail the partial UNIQUE or silently move
+/// the install's boot target. Pinned beside the first test because the fix for one is the
+/// defect of the other.
+#[test]
+fn provisioning_a_second_terminal_does_not_steal_primary_from_the_first() {
+    let conn = fresh();
+    let first = provision_device(&conn, &args_for("dev-primary-02")).unwrap();
+
+    let mut second_args = args_for("dev-primary-03");
+    second_args.owner_username = "second-owner".to_owned();
+    let second = provision_device(&conn, &second_args).unwrap();
+
+    assert_ne!(first.location_id, second.location_id);
+    assert_eq!(
+        primary_ids(&conn),
+        vec![first.location_id.clone()],
+        "the first merchant location keeps primary; the second shares it"
+    );
+}

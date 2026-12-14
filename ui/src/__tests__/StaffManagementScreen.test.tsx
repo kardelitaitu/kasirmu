@@ -81,7 +81,13 @@ const SAMPLE_PROFILE = {
   is_complete: true,
 };
 
-const { invokeMock, setActiveWorkspaceMock, sessionPermissions, mockActiveInstance } = vi.hoisted(() => ({
+const {
+  invokeMock,
+  setActiveWorkspaceMock,
+  sessionPermissions,
+  mockActiveInstance,
+  workspaceSession,
+} = vi.hoisted(() => ({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   invokeMock: vi.fn() as any,
   /** The back control's destination setter, from the mocked WorkspaceContext. */
@@ -95,6 +101,13 @@ const { invokeMock, setActiveWorkspaceMock, sessionPermissions, mockActiveInstan
   sessionPermissions: ['operator:impersonate', 'staff:manage_roles'] as string[],
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   mockActiveInstance: { store_name: 'Main Store', name: 'Admin' } as any,
+  /**
+   * The session token the mocked WorkspaceContext hands out, and the provider's
+   * explanation for a failed mint. Mutable so one case can render the state a real
+   * install reached on 2026-12-14: boot resolved to a location with no workspaces,
+   * create_session never ran, and the token was null for the whole app session.
+   */
+  workspaceSession: { token: 'session-1' as string | null, error: null as string | null },
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -131,7 +144,8 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
   // without it a click on the only route off this page throws instead of
   // navigating.
   useWorkspace: () => ({
-    sessionToken: 'session-1',
+    sessionToken: workspaceSession.token,
+    sessionError: workspaceSession.error,
     setActiveWorkspace: setActiveWorkspaceMock,
     activeInstance: mockActiveInstance,
   }),
@@ -143,6 +157,8 @@ beforeEach(() => {
   resetUnmatchedInvokes();
   sessionPermissions.length = 0;
   sessionPermissions.push('operator:impersonate', 'staff:manage_roles');
+  workspaceSession.token = 'session-1';
+  workspaceSession.error = null;
   // The tab is reflected in the route hash, so a case that switched tabs
   // would otherwise leave the next render mounting on the Roles tab.
   window.location.hash = '';
@@ -229,6 +245,26 @@ describe('StaffManagementScreen', () => {
     expect(screen.getByTestId('staff-mgmt-header')).toBeInTheDocument();
     expect(screen.getByTestId('staff-management-icon')).toBeInTheDocument();
     expect(screen.getByTestId('staff-management-title')).toHaveTextContent('Staff Management');
+  });
+
+  it('explains a missing session token instead of rendering an empty successful list', async () => {
+    // MEASURED 2026-12-14 on a real install: boot resolved to the shell's placeholder
+    // location, which owned no workspace_instances, so `create_session` was never
+    // called and the token stayed null for the life of the app. `load()` returned on
+    // that null and the screen painted an empty staff list as if the merchant had no
+    // staff — no alert, nothing in the log. Dump-and-retry looked identical to a
+    // working screen. The token is deliberately withheld here so the message is the
+    // only thing that can explain the emptiness.
+    workspaceSession.token = null;
+    workspaceSession.error = null;
+    renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'Could not start the session for this workspace. Check the details and try again.'
+    );
+    expect(
+      invokeMock.mock.calls.filter((call: unknown[]) => call[0] === 'list_staff_scoped')
+    ).toHaveLength(0);
   });
 
   it('calls goToWorkspacePicker and clears hash when back button is clicked', async () => {

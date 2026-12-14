@@ -84,7 +84,7 @@ export default function StaffManagementScreen() {
   // owner toward Premium before they hit the hard limit.
   const { caps } = useSubscription();
   const atProStaffCap = caps?.tier === 'pro' && (caps.staffCount ?? 0) >= 16;
-  const { sessionToken } = useWorkspace();
+  const { sessionToken, sessionError } = useWorkspace();
   const { goToWorkspacePicker } = useWorkspaceNav();
 
   // ── Exit animation orchestration for smooth page transitions ────
@@ -190,6 +190,15 @@ export default function StaffManagementScreen() {
     setLoadError(null);
     try {
       if (!sessionToken) {
+        // Say why the list is empty rather than reporting a successful load of
+        // nothing. A null token means create_session never ran (boot resolved to a
+        // location with no workspaces, or the attempt was refused), and letting it
+        // fall through painted an empty staff list with no explanation — measured
+        // 2026-12-14 alongside "add role is not working".
+        setLoadError(sessionError ?? l10n.getString('workspace-session-token-error'));
+        setStaff([]);
+        setRoles([]);
+        setLoadedAt(null);
         return;
       }
       const [staffData, rolesData] = await Promise.all([
@@ -232,7 +241,7 @@ export default function StaffManagementScreen() {
     } finally {
       setLoading(false);
     }
-  }, [sessionToken, l10n]);
+  }, [sessionToken, sessionError, l10n]);
 
   useEffect(() => { load(); }, [load]);
 
