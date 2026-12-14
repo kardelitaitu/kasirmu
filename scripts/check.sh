@@ -1287,6 +1287,16 @@ step "testid self-test" "node scripts/check-testid.mjs --self-test" node scripts
 step "release version self-test" "node scripts/check-release-version.mjs --self-test" node scripts/check-release-version.mjs --self-test
 step "updater compat self-test" "node scripts/check-updater-compat.mjs --self-test" node scripts/check-updater-compat.mjs --self-test
 step "updater signature self-test" "node scripts/verify-updater-signature.mjs --self-test" node scripts/verify-updater-signature.mjs --self-test
+# RELEASE-04, the script release.yml needs to build the signing key at all. It was
+# invoked by TWO release.yml steps ("Build Tauri updater signing key from the seed",
+# "Self-test updater toolchain") and recorded NOWHERE local, which check-gate-runners
+# reports as an unrecorded CI invocation: a checker CI runs that no gates.json row
+# names and check.sh never runs is invisible to every gate-iterating checker. Its
+# two neighbours in that release.yml self-test step (generate-latest-json.mjs,
+# verify-updater-signature.mjs) were both already reachable; this one was the gap.
+# The self-test needs no secret -- it builds a box, decrypts it back and checks the
+# seed parsers, all on the committed pubkey -- so it runs locally on every matrix.
+step "updater key from seed self-test" "$PYTHON scripts/updater-key-from-seed.py --self-test" "$PYTHON" scripts/updater-key-from-seed.py --self-test
 
 # ── Entry-point guard ────────────────────────────────────────────────────────
 # 7c485f41c folded six hand-maintained copies of the "run only when invoked

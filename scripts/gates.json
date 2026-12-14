@@ -1772,6 +1772,7 @@
           "runner claims self-test",
           "testid self-test",
           "updater compat self-test",
+          "updater key from seed self-test",
           "quota coverage self-test",
           "selftest sweep self-test"
         ]
