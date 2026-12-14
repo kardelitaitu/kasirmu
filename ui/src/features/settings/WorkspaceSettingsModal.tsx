@@ -21,6 +21,7 @@ import {
   onNestedDepthChange,
 } from './nestedModalDepth';
 import type { WorkspaceType } from './workspaceType';
+import './SettingsPage.css';
 import styles from './WorkspaceSettingsModal.module.css';
 
 // ── Types ──────────────────────────────────────────────────────────

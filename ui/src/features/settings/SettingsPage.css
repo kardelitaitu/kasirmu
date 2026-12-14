@@ -737,6 +737,18 @@ body:has(.settings-footer) {
   gap: var(--space-1);
 }
 
+/* A bare control directly inside a horizontal field (the receipt-footer
+   textarea and the printer inputs) fills the value column like a wrapped
+   one does; without this it collapses to its intrinsic width. */
+.settings-field--horizontal > .settings-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-field--horizontal > textarea.settings-input {
+  resize: vertical;
+}
+
 .settings-label {
   font-size: var(--text-base);
   font-weight: var(--font-weight-medium);
