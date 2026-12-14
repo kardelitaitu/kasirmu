@@ -99,8 +99,12 @@ describe('RetailSubViews', () => {
         })
       );
 
-      // Check that SalesHistoryScreen is rendered
+      // Check that SalesHistoryScreen is rendered — with hideTitle so the
+      // sub-view header is the only page heading (no "History" + "Sales History" stack)
       expect(screen.getByTestId('sales-history-screen')).toBeInTheDocument();
+      expect(vi.mocked(SalesHistoryScreen).mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ hideTitle: true }),
+      );
     });
 
     it('renders in Indonesian locale', async () => {
@@ -138,8 +142,12 @@ describe('RetailSubViews', () => {
         })
       );
 
-      // Check that TableManagementScreen is rendered
+      // Check that TableManagementScreen is rendered — hideTitle keeps the
+      // sub-view header the only "Table Management" heading
       expect(screen.getByTestId('table-management-screen')).toBeInTheDocument();
+      expect(vi.mocked(TableManagementScreen).mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ hideTitle: true }),
+      );
     });
   });
 

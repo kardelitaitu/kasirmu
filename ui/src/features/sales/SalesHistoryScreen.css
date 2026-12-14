@@ -57,6 +57,13 @@
   gap: var(--space-3);
 }
 
+.sales-history-header--toolbar {
+  /* Hosted in a sub-view whose header bar already carries the page title:
+     the row becomes a compact right-aligned toolbar (count + Export) instead
+     of a title row with an orphaned count pill on the left. */
+  justify-content: flex-end;
+}
+
 .sales-history-header-left {
   display: flex;
   align-items: center;

@@ -25,7 +25,7 @@ export function SalesHistoryView({ theme, onBack }: SalesHistoryViewProps) {
         skipTarget="retail-subview-main"
       />
       <div id="retail-subview-main">
-        <SalesHistoryScreen />
+        <SalesHistoryScreen hideTitle />
       </div>
     </div>
   );
@@ -50,7 +50,7 @@ export function TableManagementView({ theme, onBack }: TableManagementViewProps)
         skipTarget="retail-subview-main"
       />
       <div id="retail-subview-main">
-        <TableManagementScreen />
+        <TableManagementScreen hideTitle />
       </div>
     </div>
   );

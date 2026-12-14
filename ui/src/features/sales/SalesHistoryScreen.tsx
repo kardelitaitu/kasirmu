@@ -246,9 +246,11 @@ function SalesHistoryCapTeaser({ onUpgrade }: { onUpgrade: () => void }) {
 export interface SalesHistoryScreenProps {
   /** Optional back button callback when hosted as an embedded sub-screen. */
   onBack?: () => void;
+  /** Hide the screen's own <h1> when the host (e.g. the Store POS sub-view) already renders the page title in its header bar. */
+  hideTitle?: boolean;
 }
 
-export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps = {}) {
+export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistoryScreenProps = {}) {
   const { l10n } = useLocalization();
   const { addToast } = useToast();
   // C1.2 upgrade link needs the active locale for the pricing URL; tests
@@ -1094,7 +1096,7 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
           {pullState === 'loading' && <span className="sales-history-refresh-spinner" />}
         </div>
       )}
-      <div className="sales-history-header">
+      <div className={`sales-history-header${hideTitle ? ' sales-history-header--toolbar' : ''}`}>
         <div className="sales-history-header-left">
           {onBack && (
             <button
@@ -1110,9 +1112,11 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
               </svg>
             </button>
           )}
-          <Localized id="sales-history-title">
-            <h1 className="sales-history-title">Sales History</h1>
-          </Localized>
+          {!hideTitle && (
+            <Localized id="sales-history-title">
+              <h1 className="sales-history-title">Sales History</h1>
+            </Localized>
+          )}
           {!loading && (
             <span className="sales-history-count">
               <Localized id="sales-history-count" vars={{ count: filteredSales.length }}>
