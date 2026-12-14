@@ -1401,6 +1401,15 @@
   color: var(--color-fg-secondary);
 }
 
+/* The retail POS is a fullscreen branch with no shell ancestor, so the fixed
+   .memo-stack falls back to its :root --space-6 gutter and painted over the
+   function bar (measured 1440x900: fn bar y 860.5-900, stack y 742-879 — the
+   left F1-F7 chips were covered 18.5px deep). Clear the bar's own height
+   (--space-11) plus the same gutter, mirroring the settings-footer override. */
+body:has(.retail-fn-bar) {
+  --memo-bottom-inset: calc(var(--space-11) + var(--space-6));
+}
+
 /* ── Empty states ──────────────────────────────────────────── */
 
 .retail-grid-empty,

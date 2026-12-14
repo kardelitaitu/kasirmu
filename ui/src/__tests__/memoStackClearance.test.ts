@@ -84,6 +84,7 @@ const SHEETS = {
     __dirname,
     '../features/restaurant/components/RestaurantCartSheet.css',
   ),
+  retail: resolve(__dirname, '../features/retail/RetailPosScreen.css'),
 } as const;
 
 function readSheet(path: string): string {
@@ -315,7 +316,24 @@ describe('Memo stack clearance — the token chain', () => {
     ).toBe(true);
   });
 
-  it('no other sheet declares the token — exactly one default, five scoped overrides, one consumer', () => {
+  it('the retail POS function bar clears the stack (its own chain link)', () => {
+    // The retail POS is a fullscreen branch (no .app-layout ancestor), so the
+    // fixed stack kept the :root --space-6 gutter and painted over the bottom
+    // function bar. Measured at 1440x900: fn bar y 860.5-900, stack y 742-879
+    // — the F1-F7 shortcut chips sat 18.5px under the lowest memo bubble.
+    const css = readSheet(SHEETS.retail);
+    const bodyRule = blocksOf(css, 'body:has\\(\\.retail-fn-bar\\)');
+    expect(
+      bodyRule.length,
+      'RetailPosScreen.css must declare --memo-bottom-inset on body:has(.retail-fn-bar) — the fullscreen retail POS has no shell ancestor, so the fixed stack falls back to the :root gutter and covers the function bar',
+    ).toBeGreaterThan(0);
+    expect(
+      bodyRule.some((b) => /--memo-bottom-inset:\s*calc\(\s*var\(--space-11\)\s*\+\s*var\(--space-6\)\s*\)/.test(b)),
+      'RetailPosScreen.css body:has(.retail-fn-bar) --memo-bottom-inset must be calc(var(--space-11) + var(--space-6)) — the function bar min-height is --space-11, plus the same gutter the other scopes use',
+    ).toBe(true);
+  });
+
+  it('no other sheet declares the token — exactly one default, six scoped overrides, one consumer', () => {
     // Scopes: :root default (tokens), .tablet-shell (tablet),
     // .app-layout (desktop), body:has(.settings-footer) (settings),
     // body:has(.restaurant-floating-cart-bar) (restaurant portrait bar),
@@ -343,7 +361,7 @@ describe('Memo stack clearance — the token chain', () => {
     }
     expect(
       foreign,
-      'only tokens.css, tablet.css, AppLayout.css, SettingsPage.css, RestaurantFloatingCartBar.css, RestaurantCartSheet.css and MemoBanner.css may touch --memo-bottom-inset; these files declare it outside the chain',
+      'only tokens.css, tablet.css, AppLayout.css, SettingsPage.css, RestaurantFloatingCartBar.css, RestaurantCartSheet.css, RetailPosScreen.css and MemoBanner.css may touch --memo-bottom-inset; these files declare it outside the chain',
     ).toEqual([]);
   });
 });
