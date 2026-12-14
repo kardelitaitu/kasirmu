@@ -21,6 +21,22 @@ export interface UpdateCheckResult {
   sha256?: string | null;
   fileSizeBytes?: number | null;
   abiMatched?: string | null;
+  /**
+   * Minimum version this release still supports, echoed from the manifest.
+   *
+   * The tablet card must not treat this as decoration: a build below it needs a
+   * reinstall, and the field was parsed on both sides while nothing read it.
+   */
+  minSupportedVersion?: string | null;
+  /**
+   * The running build is BELOW `minSupportedVersion`.
+   *
+   * Computed in Rust (`decide_update`) rather than here, so the tablet, the
+   * dev-mock and any future shell cannot disagree about what the floor means.
+   * Note it does NOT suppress `downloadUrl` — the devices furthest behind are
+   * the ones that most need the download.
+   */
+  belowMinSupported: boolean;
 }
 
 /** Payload emitted on update-download-progress Tauri event. */

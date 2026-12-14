@@ -246,4 +246,72 @@ describe('UpdateSettingsCard', () => {
       expect.anything(),
     );
   });
+  it('warns that the build is unsupported when the manifest floor is above it', async () => {
+    // `min_supported_version` was parsed on both sides and read by neither, so a
+    // tablet below the release floor was told the same thing as one that was
+    // merely out of date. The warning must still OFFER the install: the devices
+    // furthest behind are the ones the floor exists for.
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.30',
+          latestVersion: '0.0.42',
+          releaseNotes: 'Fixes',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'a'.repeat(64),
+          fileSizeBytes: 1024,
+          abiMatched: 'android-arm64-v8a',
+          minSupportedVersion: '0.0.40',
+          belowMinSupported: true,
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/no longer supported/)).toBeInTheDocument();
+    });
+    // The ordinary availability banner is still there, and so is the download.
+    expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument();
+  });
+
+  it('does not claim a below-floor build is up to date', async () => {
+    // The nasty case: no NEWER release than the running build, but the manifest
+    // says this build is no longer supported. Rendering the green 'up to date'
+    // tick here would be a compliance claim that is simply false.
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: false,
+          currentVersion: '0.0.30',
+          latestVersion: '0.0.30',
+          releaseNotes: null,
+          downloadUrl: null,
+          sha256: null,
+          fileSizeBytes: null,
+          abiMatched: null,
+          minSupportedVersion: '0.0.40',
+          belowMinSupported: true,
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/no longer supported/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/up to date/i)).not.toBeInTheDocument();
+  });
+
 });

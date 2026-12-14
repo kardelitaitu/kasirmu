@@ -70,6 +70,8 @@ const UPDATE_CHECK: UpdateCheckResult = {
   sha256: null,
   fileSizeBytes: null,
   abiMatched: null,
+  minSupportedVersion: null,
+  belowMinSupported: false,
 };
 const PREPARE: PrepareUpdateResult = {
   ready: true,

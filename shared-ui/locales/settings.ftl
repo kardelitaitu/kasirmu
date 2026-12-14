@@ -1278,6 +1278,10 @@ settings-updater-offline-sync-now = Sync Now
 settings-updater-offline-ignore-proceed = Proceed Anyway
 settings-updater-cancel = Cancel
 settings-updater-android-only = In-app updates are available for Android only.
+# Shown when the release manifest states a floor ABOVE the running build. The
+# update path stays open on purpose: stranding the devices furthest behind would
+# be the worst reading, so this warns rather than blocks.
+settings-updater-below-minimum-banner = This version is no longer supported. Install the update below to stay current.
 
 
 

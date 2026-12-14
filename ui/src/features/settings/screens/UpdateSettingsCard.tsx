@@ -363,7 +363,24 @@ export function UpdateSettingsCard() {
           </div>
         )}
 
-        {step === 'up_to_date' && (
+        {step === 'up_to_date' && updateInfo?.belowMinSupported && (
+          // No newer release than this build, yet the manifest says this build is
+          // under its floor. "Up to date" would be a false reassurance, so say the
+          // true thing instead: nothing to download from here, reinstall manually.
+          <div className="update-state-box update-state-box--error" role="alert">
+            <div className="update-status-icon" aria-hidden="true">⚠️</div>
+            <p className="update-status-message">
+              <Localized id="settings-updater-below-minimum-banner">
+                This version is no longer supported. Install the update below to stay current.
+              </Localized>
+            </p>
+            <Button variant="secondary" onClick={handleCheckUpdate}>
+              <Localized id="settings-updater-check-btn">Check for Updates</Localized>
+            </Button>
+          </div>
+        )}
+
+        {step === 'up_to_date' && !updateInfo?.belowMinSupported && (
           <div className="update-state-box update-state-box--ok">
             <div className="update-status-icon" aria-hidden="true">✓</div>
             <p className="update-status-message">
@@ -379,6 +396,20 @@ export function UpdateSettingsCard() {
 
         {step === 'available' && updateInfo && (
           <div className="update-state-box update-state-box--available">
+            {updateInfo.belowMinSupported && (
+              // The manifest's floor. Warning, NOT a block: `decide_update` keeps
+              // the download URL on purpose, because a tablet this far behind is
+              // the one that most needs the update, and refusing it here would
+              // strand exactly the devices the floor was written for.
+              <div className="update-banner update-banner--warning" role="alert">
+                <span className="update-banner-icon" aria-hidden="true">⚠️</span>
+                <p className="update-banner-text">
+                  <Localized id="settings-updater-below-minimum-banner">
+                    This version is no longer supported. Install the update below to stay current.
+                  </Localized>
+                </p>
+              </div>
+            )}
             <div className="update-banner">
               <span className="update-banner-icon" aria-hidden="true">🚀</span>
               <p className="update-banner-text">

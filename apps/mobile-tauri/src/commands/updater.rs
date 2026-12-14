@@ -95,6 +95,18 @@ pub struct UpdateCheckResult {
     pub sha256: Option<String>,
     /// Matched platform key (e.g. "android-arm64-v8a").
     pub abi_matched: Option<String>,
+    /// Minimum version the release still supports, echoed from the manifest.
+    pub min_supported_version: Option<String>,
+    /// True when the running build is BELOW `min_supported_version`.
+    ///
+    /// This is the manifest's force-upgrade signal, and it was dead: the
+    /// generator emitted the field, `mergeManifest` kept the lowest value across
+    /// fragments, and this struct parsed it into `min_supported_version` — and
+    /// then nothing read it. A tablet below the floor was told "up to date" like
+    /// any other, so a release that genuinely needed a reinstall could not say so.
+    /// It is computed here rather than in the renderer so the two shells (and the
+    /// dev-mock) cannot disagree about it.
+    pub below_min_supported: bool,
 }
 
 /// Download progress payload emitted via `update-download-progress`.
@@ -168,23 +180,106 @@ pub fn select_platform_asset(
     None
 }
 
+/// Parse a version string into its numeric components.
+///
+/// One parser for both rules below, so "is there an update" and "is this build
+/// still supported" cannot disagree about what `0.0.42` means.
+fn parse_version(v: &str) -> Vec<u32> {
+    v.trim_start_matches('v')
+        .split('.')
+        .filter_map(|part| part.parse::<u32>().ok())
+        .collect()
+}
+
 /// Compare two semver version strings (e.g. "0.0.41" and "0.0.42").
 /// Returns true if remote is strictly newer than current.
 pub fn is_version_newer(current: &str, remote: &str) -> bool {
-    let parse = |v: &str| -> Vec<u32> {
-        v.trim_start_matches('v')
-            .split('.')
-            .filter_map(|part| part.parse::<u32>().ok())
-            .collect()
+    parse_version(remote) > parse_version(current)
+}
+
+/// Whether `current` is older than `minimum`.
+///
+/// Fail-OPEN on a version it cannot parse: `parse_version` yields an empty Vec
+/// for anything non-numeric, and an empty Vec compares below every real one. A
+/// manifest that ships a typo in `min_supported_version` must not lock every
+/// tablet in the field out of the update flow — the operator can still install.
+/// Returns false when the manifest states no minimum at all.
+pub fn is_below_min_supported(current: &str, minimum: Option<&str>) -> bool {
+    let Some(minimum) = minimum else {
+        return false;
     };
-    let cur = parse(current);
-    let rem = parse(remote);
-    rem > cur
+    if minimum.trim().is_empty() {
+        return false;
+    }
+    let floor = parse_version(minimum);
+    if floor.is_empty() {
+        return false;
+    }
+    let running = parse_version(current);
+    if running.is_empty() {
+        return false;
+    }
+    running < floor
 }
 
 /// Resolve updates cache directory: `$APPCACHE/updates/`.
 pub fn get_updates_dir(cache_root: &Path) -> PathBuf {
     cache_root.join("updates")
+}
+
+/// Turn a fetched manifest into the answer the renderer acts on.
+///
+/// Pure, and separated from the command on purpose: the command's job is the
+/// network and the session check, and every rule below is a decision a test has
+/// to be able to reach. It also made one real defect impossible to repeat — the
+/// command used to compute `below_min_supported` and nothing pinned that it did,
+/// so replacing the call with `false` restored the original bug (the manifest
+/// floor silently ignored) and the suite stayed green.
+///
+/// Three independent signals, deliberately not collapsed:
+///
+/// - `update_available`: a strictly newer release exists AND an asset matches
+///   this device's ABI. Without an asset there is nothing to install, so saying
+///   "update available" would offer a button that cannot work.
+/// - `below_min_supported`: this build is under the manifest's floor. It does
+///   NOT suppress `download_url` — the devices furthest behind are the ones that
+///   most need the download, and stranding them would be the worst reading.
+/// - `latest_version` is echoed even when nothing is available, because the
+///   card's "Available Version" badge is informational.
+pub fn decide_update(
+    manifest: AndroidUpdateManifest,
+    current_version: &str,
+    device_abi: &str,
+) -> UpdateCheckResult {
+    let newer = is_version_newer(current_version, &manifest.version);
+    let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
+
+    let (abi_matched, download_url, file_size_bytes, sha256) = match selected_asset {
+        Some((platform, asset)) => (
+            Some(platform),
+            Some(asset.url),
+            Some(asset.size_bytes),
+            Some(asset.sha256),
+        ),
+        None => (None, None, None, None),
+    };
+
+    let below_min_supported =
+        is_below_min_supported(current_version, manifest.min_supported_version.as_deref());
+
+    UpdateCheckResult {
+        update_available: newer && download_url.is_some(),
+        current_version: current_version.to_string(),
+        latest_version: manifest.version,
+        release_date: manifest.release_date,
+        release_notes: manifest.notes,
+        download_url,
+        file_size_bytes,
+        sha256,
+        abi_matched,
+        min_supported_version: manifest.min_supported_version,
+        below_min_supported,
+    }
 }
 
 // ── Tauri Commands ──────────────────────────────────────────────────
@@ -226,32 +321,11 @@ pub async fn check_app_update(
         .await
         .map_err(|e| AppError::Internal(format!("Invalid update manifest JSON: {e}")))?;
 
-    let current_version = env!("CARGO_PKG_VERSION");
-    let newer = is_version_newer(current_version, &manifest.version);
-    let device_abi = detect_device_abi();
-    let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
-
-    let (abi_matched, download_url, file_size_bytes, sha256) = match selected_asset {
-        Some((platform, asset)) => (
-            Some(platform),
-            Some(asset.url),
-            Some(asset.size_bytes),
-            Some(asset.sha256),
-        ),
-        None => (None, None, None, None),
-    };
-
-    Ok(UpdateCheckResult {
-        update_available: newer && download_url.is_some(),
-        current_version: current_version.to_string(),
-        latest_version: manifest.version,
-        release_date: manifest.release_date,
-        release_notes: manifest.notes,
-        download_url,
-        file_size_bytes,
-        sha256,
-        abi_matched,
-    })
+    Ok(decide_update(
+        manifest,
+        env!("CARGO_PKG_VERSION"),
+        detect_device_abi(),
+    ))
 }
 
 /// Download APK streaming with resume and SHA-256 verification.

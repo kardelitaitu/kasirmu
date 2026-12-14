@@ -279,6 +279,8 @@ fn test_update_check_result_wire_keys_are_camel_case() {
         file_size_bytes: Some(1024),
         sha256: Some("abc".to_string()),
         abi_matched: Some("android-arm64-v8a".to_string()),
+        min_supported_version: Some("0.0.40".to_string()),
+        below_min_supported: false,
     };
     let wire = serde_json::to_value(&result).unwrap();
 
@@ -295,6 +297,8 @@ fn test_update_check_result_wire_keys_are_camel_case() {
     assert_eq!(wire["fileSizeBytes"], serde_json::json!(1024));
     assert_eq!(wire["abiMatched"], serde_json::json!("android-arm64-v8a"));
     assert_eq!(wire["releaseNotes"], serde_json::json!("Fixes"));
+    assert_eq!(wire["minSupportedVersion"], serde_json::json!("0.0.40"));
+    assert_eq!(wire["belowMinSupported"], serde_json::json!(false));
 
     // And the snake_case spelling must be GONE, or the pin passes for the wrong
     // reason the day someone carries both.
@@ -374,4 +378,176 @@ fn test_manifest_still_parses_snake_case_keys() {
     assert_eq!(manifest.version, "0.0.42");
     assert_eq!(manifest.min_supported_version.as_deref(), Some("0.0.1"));
     assert_eq!(manifest.platforms["android-arm64-v8a"].size_bytes, 1024);
+}
+
+// ── The manifest floor is ENFORCED, not just parsed ──────────────────
+//
+// `min_supported_version` was parsed into the struct and then read by nothing,
+// so the field the generator emits, merges and normalises had no effect on a
+// device. These pin the rule itself, including the direction it fails.
+
+#[test]
+fn below_min_supported_is_true_only_under_the_floor() {
+    assert!(is_below_min_supported("0.0.39", Some("0.0.40")));
+    assert!(is_below_min_supported("0.0.39", Some("v0.0.40")));
+    assert!(is_below_min_supported("0.0.9", Some("0.0.10")));
+    assert!(is_below_min_supported("0.9.0", Some("1.0.0")));
+    // Equal is NOT below: the floor is inclusive, so the release that states it
+    // can still be installed by the build that meets it.
+    assert!(!is_below_min_supported("0.0.40", Some("0.0.40")));
+    assert!(!is_below_min_supported("0.0.41", Some("0.0.40")));
+    assert!(!is_below_min_supported("1.0.0", Some("0.0.40")));
+}
+
+#[test]
+fn a_manifest_with_no_floor_blocks_nobody() {
+    assert!(!is_below_min_supported("0.0.1", None));
+    assert!(!is_below_min_supported("0.0.1", Some("")));
+    assert!(!is_below_min_supported("0.0.1", Some("   ")));
+}
+
+#[test]
+fn an_unparseable_floor_fails_open() {
+    // A typo in a published manifest must not lock the whole fleet out of the
+    // update flow. Empty/unparseable on either side means "cannot compare", and
+    // the only safe answer there is to let the ordinary update path run.
+    assert!(!is_below_min_supported("0.0.39", Some("not-a-version")));
+    assert!(!is_below_min_supported("0.0.39", Some("v")));
+    assert!(!is_below_min_supported("dev-build", Some("0.0.40")));
+}
+
+#[test]
+fn a_below_floor_device_still_gets_the_download() {
+    // The two signals are independent on purpose: "an update exists" decides
+    // whether there is something to install, and "below the floor" decides how
+    // loudly to say it. Gating the URL on the floor would strand exactly the
+    // devices that most need the update.
+    let manifest: AndroidUpdateManifest = serde_json::from_str(
+        r#"{
+            "version": "0.0.42",
+            "min_supported_version": "0.0.40",
+            "platforms": {
+                "android-arm64-v8a": {
+                    "url": "https://example.com/app.apk",
+                    "sha256": "abc",
+                    "size_bytes": 1024
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let (_, asset) = select_platform_asset(&manifest.platforms, "android-arm64-v8a").unwrap();
+    assert_eq!(asset.url, "https://example.com/app.apk");
+
+    // 0.0.39 is below the 0.0.40 floor and also below the release itself.
+    assert!(is_version_newer("0.0.39", &manifest.version));
+    assert!(is_below_min_supported(
+        "0.0.39",
+        manifest.min_supported_version.as_deref()
+    ));
+}
+
+// ── decide_update: the command's whole decision, reachable from a test ───
+//
+// The four cases below exist because a mutation proved the weaker version of
+// this suite was blind: replacing the command's floor computation with `false`
+// -- exactly the pre-fix behaviour -- left every test green. The helper tests
+// pinned `is_below_min_supported` and nothing pinned that the command CALLED it.
+
+fn manifest_at(version: &str, min: Option<&str>, url: Option<&str>) -> AndroidUpdateManifest {
+    let mut platforms = HashMap::new();
+    if let Some(url) = url {
+        platforms.insert(
+            "android-arm64-v8a".to_string(),
+            AndroidPlatformAsset {
+                url: url.to_string(),
+                sha256: "a".repeat(64),
+                size_bytes: 1024,
+            },
+        );
+    }
+    AndroidUpdateManifest {
+        version: version.to_string(),
+        version_code: None,
+        release_date: None,
+        min_supported_version: min.map(str::to_string),
+        notes: None,
+        platforms,
+    }
+}
+
+#[test]
+fn decide_update_reports_a_below_floor_device() {
+    let result = decide_update(
+        manifest_at("0.0.42", Some("0.0.40"), Some("https://example.com/a.apk")),
+        "0.0.39",
+        "android-arm64-v8a",
+    );
+    assert!(result.update_available);
+    assert!(result.below_min_supported, "the floor was not enforced");
+    assert_eq!(result.min_supported_version.as_deref(), Some("0.0.40"));
+    // And the download must still be offered: see the doc comment on decide_update.
+    assert_eq!(
+        result.download_url.as_deref(),
+        Some("https://example.com/a.apk")
+    );
+}
+
+#[test]
+fn decide_update_leaves_a_supported_device_alone() {
+    let result = decide_update(
+        manifest_at("0.0.42", Some("0.0.40"), Some("https://example.com/a.apk")),
+        "0.0.40",
+        "android-arm64-v8a",
+    );
+    assert!(result.update_available);
+    assert!(!result.below_min_supported);
+}
+
+#[test]
+fn decide_update_without_an_asset_offers_nothing_to_install() {
+    // The device ABI has no entry and there is no universal fallback. Reporting
+    // update_available here would render a button with no URL behind it.
+    let result = decide_update(
+        manifest_at("0.0.42", None, None),
+        "0.0.39",
+        "android-armeabi-v7a",
+    );
+    assert!(!result.update_available);
+    assert!(result.download_url.is_none());
+    assert!(result.abi_matched.is_none());
+    // Nothing to install is not the same as unsupported, and must not be
+    // reported as a forced reinstall.
+    assert!(!result.below_min_supported);
+}
+
+#[test]
+fn decide_update_falls_back_to_the_universal_asset() {
+    let mut manifest = manifest_at("0.0.42", None, None);
+    manifest.platforms.insert(
+        "android-universal".to_string(),
+        AndroidPlatformAsset {
+            url: "https://example.com/universal.apk".to_string(),
+            sha256: "b".repeat(64),
+            size_bytes: 2048,
+        },
+    );
+    let result = decide_update(manifest, "0.0.41", "android-armeabi-v7a");
+    assert!(result.update_available);
+    assert_eq!(result.abi_matched.as_deref(), Some("android-universal"));
+    assert_eq!(result.file_size_bytes, Some(2048));
+}
+
+#[test]
+fn decide_update_does_not_offer_an_older_release() {
+    // A manifest that names an older version than the build must not invite a
+    // downgrade, even though an asset matching the ABI exists.
+    let result = decide_update(
+        manifest_at("0.0.41", None, Some("https://example.com/a.apk")),
+        "0.0.42",
+        "android-arm64-v8a",
+    );
+    assert!(!result.update_available);
+    assert_eq!(result.latest_version, "0.0.41");
 }

@@ -1004,6 +1004,11 @@ export const systemHandlers: Record<string, MockHandler> = {
     // interpolates this into the downloaded filename, and the Rust contract
     // test asserts the value comes from that fixed set.
     abiMatched: 'android-arm64-v8a',
+    minSupportedVersion: null,
+    // Always false here: the mock reports its own version as both current and
+    // latest, so a floor it invents would print a forced-update banner over a
+    // tablet that is by construction current.
+    belowMinSupported: false,
   }),
 
   'start_apk_download': (_args) => '/mock/cache/updates/kasirmu-mock.apk',
