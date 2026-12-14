@@ -524,21 +524,23 @@ export default function RetailProductGrid({
 
       {/* ── Search bar ────────────────────── */}
       <div className="retail-search-bar">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-          <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-        </svg>
-        <input
-          className="retail-search-input"
-          type="text"
-          value={searchQuery}
-          onChange={(e) => actions.onSetSearchQuery(e.target.value)}
-          placeholder={l10n.getString('retail-search-placeholder')}
-        />
-        {searchQuery && (
-          <button type="button" className="retail-search-clear" onClick={() => actions.onSetSearchQuery('')} aria-label={l10n.getString('retail-search-clear-aria')}>
-            &times;
-          </button>
-        )}
+        <div className="retail-search-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input
+            className="retail-search-input"
+            type="text"
+            value={searchQuery}
+            onChange={(e) => actions.onSetSearchQuery(e.target.value)}
+            placeholder={l10n.getString('retail-search-placeholder')}
+          />
+          {searchQuery && (
+            <button type="button" className="retail-search-clear" onClick={() => actions.onSetSearchQuery('')} aria-label={l10n.getString('retail-search-clear-aria')}>
+              &times;
+            </button>
+          )}
+        </div>
         {/* ADR #37 D5: popularity is a sortable option — click sorts desc (most
             popular first), repeat click flips to ascending. */}
         <button
