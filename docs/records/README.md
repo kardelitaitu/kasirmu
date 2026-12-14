@@ -78,6 +78,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 69 | cloud | [ADR-69: The cloud owns the drain — queued terminal sales materialize at push, not in a later sweep](../decisions/2026-12-08-adr69-cloud-owns-the-drain.md) | ACCEPTED — Option A (materialize inside the push transaction) |
 | 70 | auth | [ADR-70: PIN length is remembered per device, never asked of the server](../decisions/2026-12-14-adr70-pin-length-remembered-per-device.md) | ACCEPTED — Option D (remember the last verified length per username on this device) |
 | 71 | core | [ADR-71: The merchant's location is the install's primary, and the shell's placeholder defers to it](../decisions/2026-12-14-adr71-merchant-location-is-primary.md) | ACCEPTED — provisioning demotes the untouched install placeholder and promotes the location it creates |
+| 72 | ui | [ADR-72: A licence verdict names where to act, and the shell opens it in the browser](../decisions/2026-12-15-adr72-licence-verdict-opens-the-dashboard.md) | ACCEPTED — the inactive-licence badge, the workspace notice and the Settings empty state all hand off to the merchant web dashboard |
 
 ### Research Notes
 

@@ -15,11 +15,11 @@ an ADR in this directory (`docs/decisions/`). Each ADR follows the
 its header. Some ADRs have a companion `*.status.md` file with a fuller
 implementation-status walkthrough.
 
-- Numbered ADRs run **#1–#71** and are the primary record. Re-derive the ceiling rather than
+- Numbered ADRs run **#1–#72** and are the primary record. Re-derive the ceiling rather than
   trusting it: `ls docs/decisions/*adr*.md | sed 's/.*adr\([0-9]*\).*/\1/' | sort -n | tail -1`
-  → `71` (measured 2026-12-14; the pinned figures rotted in turn — 52 when this line was written,
+  → `72` (measured 2026-12-15; the pinned figures rotted in turn — 52 when this line was written,
   61 at the 2026-09-28 reading, 65 at the 2026-10-11 one, 68 at 09:25 on 2026-12-08, 70 at 16:52 on
-  2026-12-14 — which is
+  2026-12-14, 71 at 00:0x on 2026-12-15 — which is
   exactly how a range claim decays: it grows by one per ADR and nothing re-derives it. The last
   entry is the sharpest illustration available: the ceiling was corrected to 68 and ADR-69 landed
   **fourteen hours later** in `26c0fd550`, which added the #69 row to the table below and left this
@@ -136,6 +136,7 @@ implementation-status walkthrough.
 | 69 | [The cloud owns the drain — queued terminal sales materialize at push, not in a later sweep](./2026-12-08-adr69-cloud-owns-the-drain.md) | Accepted (2026-12-08) — D1–D5: the cloud materializes the queue inside the push transaction, idempotent on the terminal's sale id, through the same materializer REST uses. Decides ARCH-01's shape; implementation is post-freeze (§6), so the finding stays open |
 | 70 | [PIN length is remembered per device, never asked of the server](./2026-12-14-adr70-pin-length-remembered-per-device.md) | Accepted (2026-12-14) — Option D: the pad auto-submits only at a length this device saw succeed for that username, and an explicit Confirm button covers the unknown case; a rejection clears the hint so a PIN that grew is never trapped |
 | 71 | [The merchant's location is the install's primary, and the shell's placeholder defers to it](./2026-12-14-adr71-merchant-location-is-primary.md) | Accepted (2026-12-14) — provisioning demotes the untouched install placeholder and promotes the location it creates; a new migration repairs installs already provisioned, and a missing session token is now stated instead of rendered as an empty list |
+| 72 | [A licence verdict names where to act, and the shell opens it in the browser](./2026-12-15-adr72-licence-verdict-opens-the-dashboard.md) | Accepted (2026-12-15) — the boot badge, the workspace notice and the Settings empty state all hand off to `{origin}/{locale}/login?next=/{locale}/account`; the `unknown` verdict stays inert, and the badge keeps its pill shape with a role, a tab stop and both activation keys |
 | — | [BRIDGE-7 — the hardware commands take a session but name no permission](./2026-10-23-bridge7-hardware-permission-gap.md) | Closed (2026-11-10) — Option B adopted and shipped; `print_kasbon_settlement_slip_scoped` gated on `receivables:view` permission |
 
 ## Research notes
