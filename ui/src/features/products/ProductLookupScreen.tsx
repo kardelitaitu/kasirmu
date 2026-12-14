@@ -552,20 +552,23 @@ function ProductCard({ product, onAdd, added }: ProductCardProps) {
           disabled={!product.inStock}
 
         >
-          {/* Row: name + category badge */}
+          {/* Row: name (full width) — the category badge sits on the SKU row
+              so a long product name is not truncated to make room for it. */}
           {isPriceRecent(product) && <span className="product-card-price-volatility" title="Price changed recently" />}
           <div className="product-card-header">
             <h3 className="product-card-name" title={product.name}>
               {product.name}
             </h3>
-            <span className="product-card-category">{product.category}</span>
           </div>
 
           {/* Price */}
           <span className="product-card-price">{formatMoney(product.price)}</span>
 
-          {/* SKU */}
-          <span className="product-card-sku">{product.sku}</span>
+          {/* SKU + category badge */}
+          <div className="product-card-meta">
+            <span className="product-card-sku">{product.sku}</span>
+            <span className="product-card-category">{product.category}</span>
+          </div>
 
           {/* Rack position (ADR #36 D6): staff find the item without asking a manager */}
           {product.rackLocation && (
