@@ -2225,81 +2225,103 @@ body:has(.retail-fn-bar) {
 
 /* Base overlay/modal styles inherited from combined block. */
 .retail-discount-modal {
-  min-width: 17.5rem;
+  min-width: 20rem;
 }
-.retail-discount-modal h3 {
-  font-size: var(--text-base);
-  color: var(--color-pos-modal-heading);
+
+/* Segmented pill (% / RP) in the shared modal family's control language. */
+.retail-discount-tabs {
+  display: inline-flex;
+  gap: var(--space-0_5);
+  padding: var(--space-0_5);
+  margin-bottom: var(--space-4);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-pos-modal-input-bg);
+}
+
+.retail-discount-tab {
+  flex: 1;
+  min-width: 5rem;
+  min-height: var(--space-8);
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  font-family: var(--font-sans);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-pos-modal-label);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
+}
+
+.retail-discount-tab:hover {
+  color: var(--color-pos-modal-fg);
+}
+
+.retail-discount-tab:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+.retail-discount-tab--active {
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-weight: var(--font-weight-semibold);
 }
 
 .retail-discount-modal label {
   display: block;
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-semibold);
-  margin-bottom: var(--space-1);
-  color: var(--color-fg-secondary);
-}
-
-.retail-discount-modal input {
-  width: 100%;
-  padding: var(--space-1_5) var(--space-2);
-  font-size: var(--text-sm);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-bg-elevated);
-  box-sizing: border-box;
-  border-radius: var(--radius-md);
-  transition:
-    border-color var(--duration-150) var(--ease-out),
-    box-shadow var(--duration-150) var(--ease-out);
-}
-
-.retail-discount-modal input:focus-visible {
-  border-color: var(--color-primary-pos);
-  box-shadow: 0 0 0 3px var(--color-primary-pos); /* P1-5 fallback */
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary-pos) 20%, transparent);
-}
-
-.retail-discount-tabs {
-  display: flex;
-  margin-bottom: var(--space-3);
-  border: 1px solid var(--color-border-strong);
-}
-.retail-discount-tab {
-  flex: 1;
-  padding: var(--space-1_5) 0;
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: none;
-  cursor: pointer;
-  text-transform: uppercase;
-  background: var(--color-border-hover);
-  color: var(--color-fg-secondary);
-}
-.retail-discount-tab--active {
-  background: var(--color-primary-pos);
-  color: var(--color-pos-on-primary);
+  font-weight: var(--font-weight-medium);
+  margin-bottom: var(--space-1_5);
+  color: var(--color-pos-modal-label);
 }
 
 .retail-discount-actions {
   display: flex;
   gap: var(--space-2);
-  margin-top: var(--space-3);
+  margin-top: var(--space-5);
 }
 
 .retail-discount-actions button {
   flex: 1;
-  padding: var(--space-2) 0;
+  min-height: var(--space-10);
+  padding: var(--space-2) var(--space-4);
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
+  border: 1px solid var(--color-pos-modal-btn-border);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  text-transform: uppercase;
-  background: var(--color-border-hover);
-  color: var(--color-fg-primary);
+  background: var(--color-pos-modal-btn-bg);
+  color: var(--color-pos-modal-btn-fg);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
 }
 
 .retail-discount-actions button:hover {
-  background: var(--color-border-hover);
+  background: var(--color-pos-modal-btn-hover-bg);
+  color: var(--color-pos-modal-btn-hover-fg);
+}
+
+.retail-discount-actions button:last-child {
+  background: var(--color-success-pos);
+  border-color: var(--color-success-pos);
+  color: var(--color-pos-on-primary);
+}
+
+.retail-discount-actions button:last-child:hover {
+  background: var(--color-success-pos-darker);
+  border-color: var(--color-success-pos-darker);
+}
+
+.retail-discount-actions button:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 
