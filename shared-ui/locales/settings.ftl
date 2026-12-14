@@ -1275,6 +1275,7 @@ settings-updater-install-btn = Install Update Now
 settings-updater-ready-banner = Ready to install update (v{ $version }).
 settings-updater-installer-open = The Android installer is open. Confirm the update there; this screen will reopen when the new version starts.
 settings-updater-installer-unavailable = The Android package installer did not open. Install the downloaded update from your file manager, or check that this app may install unknown apps.
+settings-updater-installer-retry = Try the installer again
 settings-updater-permission-btn = Grant Install Permission
 settings-updater-permission-note = Android requires permission to install packages from this app.
 settings-updater-progress = Downloading: { $percent }% ({ $speed } MB/s)

@@ -805,3 +805,78 @@ describe('UpdateSettingsCard', () => {
   });
 
 });
+  it('offers the next step that has a chance when the installer never opened', async () => {
+    // By the time `launchPackageInstaller` is asked, `prepare_and_launch_update`
+    // has already written the pre-update backup AND the two rollback-marker
+    // settings rows -- all of which this card's generic retry re-does, because
+    // the retry runs `executeInstall` again. So "Try Again" on this specific
+    // failure takes a second vault-sized snapshot for zero progress: the thing
+    // that failed is the HANDOFF, and re-preparing cannot fix it.
+    //
+    // The sentence the operator gets should therefore name what actually went
+    // wrong -- the backup is already safe, the install did not start -- and the
+    // recovery offered must be one that can succeed. The APK is verified on
+    // disk, so going back to 'ready' (a fresh handoff attempt) is the useful
+    // retry; the generic error limb is kept for the cases that are really
+    // errors.
+    const user = userEvent.setup();
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => true,
+      launchPackageInstaller: vi.fn().mockReturnValue(false),
+    };
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        return Promise.resolve({
+          ready: true,
+          backupPath: '/cache/backups/backup.db',
+          apkPath: '/cache/updates/app.apk',
+          previousVersion: '0.0.41',
+        });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-download-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-install-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/settings-updater-installer-unavailable/)).toBeInTheDocument();
+    });
+    expect(mockInvoke).toHaveBeenCalledWith('prepare_and_launch_update', expect.anything());
+
+    // Retry. The handoff is what failed, so the retry must NOT re-run
+    // `prepare_and_launch_update`: that command VACUUMs a fresh vault-sized
+    // snapshot and rewrites both marker rows before it hands off, and doing it
+    // again for a failure that happened AFTER the backup produced nothing but a
+    // second copy of the database and a doubled install time.
+    const prepareCallsBefore = mockInvoke.mock.calls.filter(
+      ([cmd]) => cmd === 'prepare_and_launch_update',
+    ).length;
+    await user.click(screen.getByTestId('updater-handoff-retry-btn'));
+    // The retry re-arms the SAME ready step, with the failure sentence gone so
+    // the operator can see the attempt was taken.
+    await waitFor(() =>
+      expect(screen.getByTestId('updater-handoff-retry-btn')).toBeInTheDocument(),
+    );
+
+    const prepareCallsAfter = mockInvoke.mock.calls.filter(
+      ([cmd]) => cmd === 'prepare_and_launch_update',
+    ).length;
+    expect(prepareCallsAfter).toBe(prepareCallsBefore);
+  });

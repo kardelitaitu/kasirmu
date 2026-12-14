@@ -103,6 +103,19 @@ export function UpdateSettingsCard() {
   });
   const [downloadedApkPath, setDownloadedApkPath] = useState<string | null>(null);
   /**
+   * Whether `prepare_and_launch_update` has already run for the APK in hand.
+   *
+   * That command does the expensive, one-shot work — a `VACUUM INTO` snapshot of
+   * the whole vault plus two settings rows — BEFORE it hands the file to Android.
+   * If the HANDOFF is what fails (the package installer refuses to open), asking
+   * it again re-does the backup and rewrites the markers for no progress at all,
+   * and on a till with a large database that is a visible pause and a doubled
+   * install time for a failure it cannot fix. The retry therefore re-runs only
+   * the handoff; a fresh DOWNLOAD resets this, because a new file needs its own
+   * recovery point.
+   */
+  const [prepared, setPrepared] = useState(false);
+  /**
    * Whether Android will let this app install a package, as of the last time we
    * asked.
    *
@@ -263,6 +276,9 @@ export function UpdateSettingsCard() {
         }
 
         setDownloadedApkPath(apkPath);
+        // A new file has not been prepared: its pre-update backup does not exist
+        // yet, so the next install must take one.
+        setPrepared(false);
         setStep('ready');
       } else {
         setStep('error');
@@ -305,7 +321,12 @@ export function UpdateSettingsCard() {
 
     try {
       if (isTabletShell()) {
-        await prepareAndLaunchUpdate(sessionToken, downloadedApkPath);
+        // Only once per downloaded file — see `prepared`. This is what makes the
+        // post-handoff retry cheap instead of a second full backup.
+        if (!prepared) {
+          await prepareAndLaunchUpdate(sessionToken, downloadedApkPath);
+          setPrepared(true);
+        }
         // The bridge reports whether it actually opened the package installer.
         // Nothing read that answer, so a refusal (no FileProvider match, the
         // activity gone, a policy blocking the intent) left the card sitting on
@@ -323,8 +344,18 @@ export function UpdateSettingsCard() {
         // it means the install did not start either, and the operator must be
         // told rather than left on a spinner.
         if (launched !== true) {
-          setStep('error');
+          // Back to 'ready', NOT to 'error'.
+          //
+          // The generic error limb's only button is the leg-specific retry, and
+          // for the install leg that runs `executeInstall` again. With the backup
+          // already taken this is exactly the wasted second snapshot `prepared`
+          // exists to avoid, so this failure gets its own limb with its own
+          // sentence and an explicit "Try the installer again" action.
+          //
+          // The APK is verified and on disk, and the recovery point is already
+          // written: nothing is left to prepare, only to hand off.
           setErrorMessage(l10n.getString('settings-updater-installer-unavailable'));
+          setStep('ready');
           return;
         }
         // Opened. Leaving the step on 'installing' kept the spinner and the
@@ -718,6 +749,25 @@ export function UpdateSettingsCard() {
               </p>
             </div>
 
+            {errorMessage && (
+              // A refused HANDOFF, not a failed install: the backup and markers
+              // are already written, so the only thing to retry is opening the
+              // package installer. Retrying through the generic error limb would
+              // re-run the preparation step for no progress.
+              <div className="update-state-box update-state-box--error" role="alert">
+                <p className="update-error-text">{errorMessage}</p>
+                <Button
+                  variant="primary"
+                  onClick={handleInstallClick}
+                  data-testid="updater-handoff-retry-btn"
+                >
+                  <Localized id="settings-updater-installer-retry">
+                    Try the installer again
+                  </Localized>
+                </Button>
+              </div>
+            )}
+
             {!installPermission ? (
               <div className="update-permission-box">
                 <p className="update-permission-text">
@@ -731,7 +781,10 @@ export function UpdateSettingsCard() {
                   </Localized>
                 </Button>
               </div>
-            ) : (
+            ) : errorMessage ? null : (
+              // `errorMessage` here means a refused HANDOFF, and the box above
+              // already offers the identical action with copy that names it.
+              // Two buttons for one call is how an operator taps the wrong one.
               <Button
                 variant="primary"
                 onClick={handleInstallClick}

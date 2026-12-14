@@ -1230,6 +1230,7 @@ settings-updater-install-btn = Pasang Pembaruan Sekarang
 settings-updater-ready-banner = Siap memasang pembaruan (v{ $version }).
 settings-updater-installer-open = Pemasar Android sudah terbuka. Konfirmasi pembaruan di sana; layar ini akan terbuka lagi saat versi baru berjalan.
 settings-updater-installer-unavailable = Pemasar paket Android tidak terbuka. Pasang pembaruan yang sudah diunduh lewat pengelola berkas, atau pastikan aplikasi ini diizinkan memasang aplikasi tak dikenal.
+settings-updater-installer-retry = Coba pemasang lagi
 settings-updater-permission-btn = Izinkan Pemasangan Paket
 settings-updater-permission-note = Android memerlukan izin untuk memasang paket dari aplikasi ini.
 settings-updater-progress = Mengunduh: { $percent }% ({ $speed } MB/s)
