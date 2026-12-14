@@ -2350,11 +2350,11 @@ fn ingestible_keys_cover_the_ui_egress_call_sites() {
         ),
         (
             "updater.previous_version",
-            "ui/src/frontend/shell/UpdateBanner.tsx:13",
+            "ui/src/utils/updater-manifest.ts:74",
         ),
         (
             "updater.last_backup_path",
-            "ui/src/frontend/shell/UpdateBanner.tsx:16",
+            "ui/src/utils/updater-manifest.ts:77",
         ),
         (
             "inventory.low_stock_threshold",
@@ -2378,11 +2378,11 @@ fn ingestible_keys_cover_the_ui_egress_call_sites() {
         ),
         (
             "kds.auto_acknowledge",
-            "ui/src/features/settings/workspace-cards/WorkspaceKdsSettings.tsx (kds block)",
+            "ui/src/features/settings/workspace-cards/WorkspaceKdsSettings.tsx:188",
         ),
         (
             "kds.density",
-            "ui/src/features/settings/workspace-cards/WorkspaceKdsSettings.tsx (kds block)",
+            "ui/src/features/settings/workspace-cards/WorkspaceKdsSettings.tsx:196",
         ),
         (
             "restaurant.course_firing",
@@ -2394,6 +2394,32 @@ fn ingestible_keys_cover_the_ui_egress_call_sites() {
         assert!(
             IngestPolicy::RemoteSync.admits(key),
             "{key} ({site}) is a name the UI puts on the wire today; refusing it at ingest silently stops it replicating"
+        );
+        // The site string above is the only record of WHERE the name is written,
+        // so it has to be true: both updater entries once pointed at
+        // `ui/src/frontend/shell/UpdateBanner.tsx`, a file that has not existed
+        // since the banner moved to `ui/src/app/`, and two kds entries named the
+        // right FILE with a prose tail instead of a line. Nothing read the
+        // strings, so the list decayed silently and a future reader chasing a key
+        // was sent to a path that 404s. Resolve the FILE half — the line number
+        // will keep drifting, existence will not.
+        //
+        // Walk up until the directory that CONTAINS `ui/` is found. Not "while a
+        // Cargo.toml exists": this crate lives two levels below the root
+        // (`platform/sync`), the middle level has no manifest, and stopping there
+        // resolved every path against `platform/` — a check that can only fail.
+        let mut repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        while !repo_root.join("ui").is_dir() {
+            match repo_root.parent() {
+                Some(parent) => repo_root = parent,
+                None => break,
+            }
+        }
+        let path = site.split(':').next().unwrap_or(site);
+        assert!(
+            repo_root.join(path).exists(),
+            "the call site recorded for {key} does not exist: {site} (resolved against {}).              Update the path to wherever the UI actually writes this key.",
+            repo_root.display()
         );
     }
 }
