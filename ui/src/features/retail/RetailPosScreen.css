@@ -298,6 +298,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  flex-shrink: 0;
   padding: var(--space-1_5) var(--space-4);
   background: var(--color-primary-pos-light);
   border-bottom: 1px solid var(--color-border);
@@ -448,11 +449,24 @@
 
 /* ── Left panel: product grid ──────────────────────────────── */
 
+/* Left column: the status strips (low-stock filter indicator, load-error
+   banner) stack above the product pane. Without this wrapper they were direct
+   children of the flex-row .retail-main, so a strip rendered as a tall column
+   ~171px wide and squeezed the product pane beside it. */
+.retail-products-column {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
 .retail-products {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   background: var(--color-bg-surface);
   border-right: 1px solid var(--color-border);
 }
@@ -2036,6 +2050,7 @@ body:has(.memo-stack) #retail-subview-main {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  flex-shrink: 0;
   padding: var(--space-1_5) var(--space-3);
   background: var(--color-danger-bg);
   border-bottom: 1px solid var(--color-danger);

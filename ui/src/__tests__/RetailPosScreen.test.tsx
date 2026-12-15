@@ -607,6 +607,29 @@ describe('RetailPosScreen — rendering', () => {
     await waitFor(() => expect(screen.queryByText(/filtered/i)).not.toBeInTheDocument());
   });
 
+  it('stacks the low-stock filter strip above the product pane in the left column', async () => {
+    // Regression: the strip used to be a direct child of the flex-row .retail-main,
+    // where it rendered as a tall ~171px column that squeezed the product pane
+    // (measured at 1440x900: indicator w171 h811, products pushed to x171 w915).
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await showAllProducts();
+    await userEvent.keyboard('{Control>}l{/Control}');
+    await waitFor(() => expect(screen.getByText(/filtered/i)).toBeInTheDocument());
+
+    const indicator = document.querySelector('.retail-filter-indicator')!;
+    const column = document.querySelector('.retail-products-column')!;
+    const products = document.querySelector('.retail-products')!;
+    const main = document.getElementById('retail-main')!;
+
+    expect(column).not.toBeNull();
+    expect(column.parentElement).toBe(main);
+    expect(column.contains(indicator)).toBe(true);
+    expect(column.contains(products)).toBe(true);
+    // The strip and the product pane are siblings inside the column, not siblings of the cart.
+    expect(indicator.parentElement).toBe(column);
+    expect(main.children).not.toContain(indicator);
+  });
+
   it('Ctrl+K opens the credit reminders list', async () => {
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
     await waitFor(() => expect(screen.getByText('F1')).toBeInTheDocument());

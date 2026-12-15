@@ -2162,7 +2162,8 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         />
         {/* Screen-reader announcement (visually hidden) */}
         <div ref={announceRef} className="retail-sr-only" data-testid="retail-sr-announce" role="status" aria-live="polite" aria-atomic="true" />
-        {/* Left: product grid */}
+        {/* Left: product grid (with its status strips stacked above it) */}
+        <div className="retail-products-column">
         {filterLowStock && (
           <div className="retail-filter-indicator" role="status" aria-label={requiredLocalized(l10n, 'retail-filter-indicator-aria')}>
             <svg viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true">
@@ -2245,6 +2246,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
           catHue={catHue}
           skuInputRef={skuInputRef}
         />
+        </div>
 
         {/* ── Resize handle ────────────────── */}
         <RetailCartPanel
