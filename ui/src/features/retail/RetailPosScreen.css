@@ -3110,8 +3110,8 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--space-8);
-  height: var(--space-8);
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
   background: transparent;
   border: none;
   font-size: var(--text-xl);
@@ -3164,7 +3164,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-edit-input {
   width: 100%;
-  min-height: var(--space-10);
+  min-height: var(--touch-target-min);
   padding: var(--space-2_5) var(--space-3);
   font-size: var(--text-base);
   font-family: inherit;
@@ -4199,6 +4199,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
  * and nothing here changes font-size or alignment on any total. */
 .retail-customer-search-input {
   width: 100%;
+  min-height: var(--touch-target-min);
   padding: var(--space-2_5) var(--space-3);
   border: 1px solid var(--color-pos-modal-input-border);
   border-radius: var(--radius-md);
