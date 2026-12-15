@@ -1294,7 +1294,7 @@ settings-updater-android-only = In-app updates are available for Android only.
 # be the worst reading, so this warns rather than blocks.
 settings-desktop-updater-title = Application Updates
 settings-desktop-updater-subtitle = Check whether this build is current and install a newer release in place. A database backup is taken before anything is replaced.
-settings-desktop-updater-current-version = Current version: v{ $version }
+settings-desktop-updater-current-version = Current version: { $version }
 settings-desktop-updater-available-version = Available: v{ $version }
 settings-desktop-updater-below-minimum = This release requires v{ $minimum } or newer, so it cannot be installed from this build. Download the current version from the website and install it.
 settings-desktop-updater-checking = Checking for updates…

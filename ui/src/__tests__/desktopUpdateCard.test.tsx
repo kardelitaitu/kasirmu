@@ -61,7 +61,7 @@ vi.mock('@/api/browser', () => ({
 const FTL = [
   'settings-desktop-updater-title = Application Updates',
   'settings-desktop-updater-subtitle = Check whether this build is current.',
-  'settings-desktop-updater-current-version = Current version: v{ $version }',
+  'settings-desktop-updater-current-version = Current version: { $version }',
   'settings-desktop-updater-available-version = Available: v{ $version }',
   'settings-desktop-updater-below-minimum = This release requires v{ $minimum } or newer.',
   'settings-desktop-updater-checking = Checking for updates…',
@@ -128,6 +128,18 @@ describe('DesktopUpdateCard', () => {
     render(<DesktopUpdateCard />, { wrapper });
     expect(screen.getByText(/latest release/)).toBeInTheDocument();
     expect(screen.queryByTestId('desktop-updater-install-btn')).toBeNull();
+  });
+
+  it('renders the current version once, with the build stamp, and not a doubled v prefix', () => {
+    // formatDisplayVersion returns 'v0.0.41 · test-build', so the FTL message must
+    // not carry its own 'v' before the variable. It did: the badge read
+    // 'Current version: vv0.0.41 · test-build'. The available-version key still
+    // owns its 'v' because availableVersion is a bare '9.9.9' -- different input,
+    // different message, so this pins the current-version line alone.
+    render(<DesktopUpdateCard />, { wrapper });
+    const card = screen.getByTestId('desktop-update-card');
+    expect(readable(card.textContent)).toContain('Current version: v0.0.41 · test-build');
+    expect(readable(card.textContent)).not.toMatch(/vv\d/);
   });
 
   it('offers the install when the shared probe found an update', () => {
