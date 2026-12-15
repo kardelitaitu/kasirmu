@@ -2,10 +2,10 @@
 //!
 //! Reads the running app version via the Tauri core API and checks for
 //! updates via `@tauri-apps/plugin-updater`. Returns the version strings for
-//! display plus one of THREE answers — `latest`, `update`, or `unknown` — because
-//! "the check did not answer" and "there is nothing newer" are different facts,
-//! and rendering both as the same green tick is how a fleet silently believes
-//! it is current.
+//! display plus the settled answers `latest`, `update`, or `unknown` (with
+//! `checking` while the probe runs) — because "the check did not answer" and
+//! "there is nothing newer" are different facts, and rendering both as the same
+//! green tick is how a fleet silently believes it is current.
 //!
 //! **ONE probe per app session, shared by every consumer.** `updater.check()`
 //! walks every endpoint in `tauri.conf.json` and logs an error per endpoint
@@ -119,7 +119,7 @@ async function probe(gen: number): Promise<void> {
   try {
     const updater = await import('@tauri-apps/plugin-updater');
     // The timeout is passed here, not left to the plugin, whose default is no
-    // timeout at all — see CHECK_TIMEOUT_MS. It bounds the whole check, so a
+    // timeout at all — see CHECK_TIMEOUT_MS. It is a per-request budget, so a
     // hung connection lands in the `catch` below as `unknown` rather than
     // leaving the card spinning forever.
     const update = await updater.check({ timeout: CHECK_TIMEOUT_MS });
