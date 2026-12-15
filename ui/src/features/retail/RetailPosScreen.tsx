@@ -2139,11 +2139,9 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         shiftLoading={shiftLoading}
         shiftLoadFailed={shiftLoadFailed}
         activeShift={activeShift}
-        displayName={session?.display_name ?? ''}
         dateStr={dateStr}
         timeStr={timeStr}
         shiftDuration={shiftDuration}
-        onWorkspacePicker={goToWorkspacePicker}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         sidebarToggleRef={sidebarButtonRef}

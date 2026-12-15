@@ -126,32 +126,18 @@ describe('RetailHeader', () => {
       expect(screen.getByText('Loading…')).toBeInTheDocument();
     });
 
-    it('renders workspace picker button with aria-label', async () => {
-      const onWorkspacePicker = vi.fn();
-      await renderWithFluent(<RetailHeader storeSettings={defaultStoreSettings} onWorkspacePicker={onWorkspacePicker} />);
-
-      const btn = screen.getByLabelText('Back to workspaces');
-      expect(btn).toBeInTheDocument();
-    });
-
-    it('calls onWorkspacePicker when workspace button clicked', async () => {
-      const onWorkspacePicker = vi.fn();
-      await renderWithFluent(<RetailHeader storeSettings={defaultStoreSettings} onWorkspacePicker={onWorkspacePicker} />);
-
-      await screen.getByLabelText('Back to workspaces').click();
-      expect(onWorkspacePicker).toHaveBeenCalledTimes(1);
-    });
-
-    it('shows cashier name when displayName provided', async () => {
-      await renderWithFluent(<RetailHeader storeSettings={defaultStoreSettings} displayName="John Doe" />);
-
-      expect(screen.getByText('John Doe')).toBeInTheDocument();
-    });
-
-    it('hides cashier when displayName not provided', async () => {
+    it('does not render a workspace picker button', async () => {
       await renderWithFluent(<RetailHeader storeSettings={defaultStoreSettings} />);
 
-      expect(screen.queryByText('John Doe')).not.toBeInTheDocument();
+      expect(document.querySelector('.retail-header-nav-btn')).toBeNull();
+      expect(screen.queryByLabelText('Back to workspaces')).not.toBeInTheDocument();
+    });
+
+    it('does not render the cashier avatar or name', async () => {
+      await renderWithFluent(<RetailHeader storeSettings={defaultStoreSettings} />);
+
+      expect(document.querySelector('.retail-header-cashier')).toBeNull();
+      expect(document.querySelector('.retail-header-avatar')).toBeNull();
     });
 
     it('shows date and time when provided', async () => {
@@ -247,14 +233,6 @@ describe('RetailHeader', () => {
       await renderWithFluentId(<RetailHeader storeSettings={defaultStoreSettings} activeShift={null} />);
 
       expect(screen.getByText('Tidak ada shift')).toBeInTheDocument();
-    });
-
-    it('shows workspace picker aria-label in Indonesian', async () => {
-      const onWorkspacePicker = vi.fn();
-      await renderWithFluentId(<RetailHeader storeSettings={defaultStoreSettings} onWorkspacePicker={onWorkspacePicker} />);
-
-      const btn = screen.getByLabelText('Kembali ke ruang kerja');
-      expect(btn).toBeInTheDocument();
     });
 
     it('shows skip-to-main link in Indonesian', async () => {

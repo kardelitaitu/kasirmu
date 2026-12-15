@@ -14,11 +14,9 @@ interface RetailHeaderProps {
   /** The active-shift read THREW — distinct from "read fine, no shift open". */
   shiftLoadFailed?: boolean;
   activeShift?: ShiftDto | null;
-  displayName?: string;
   dateStr?: string;
   timeStr?: string;
   shiftDuration?: string | null;
-  onWorkspacePicker?: () => void;
   /** Whether the left sidebar panel is open (drives the toggle's aria-expanded state). */
   sidebarOpen?: boolean;
   /** Toggles the left sidebar. When absent, no sidebar toggle button is rendered. */
@@ -42,11 +40,9 @@ export default function RetailHeader({
   shiftLoading,
   shiftLoadFailed,
   activeShift,
-  displayName,
   dateStr,
   timeStr,
   shiftDuration,
-  onWorkspacePicker,
   sidebarOpen = false,
   onToggleSidebar,
   sidebarToggleRef,
@@ -168,31 +164,6 @@ export default function RetailHeader({
             <span className="retail-shift-dot" aria-hidden="true" />
             {l10n.getString('retail-no-shift')}
           </span>
-        )}
-        {onWorkspacePicker && (
-          <button
-            type="button"
-            className="retail-header-nav-btn"
-            onClick={onWorkspacePicker}
-            title={requiredLocalized(l10n, 'retail-header-workspaces-title')}
-            aria-label={requiredLocalized(l10n, 'retail-header-workspaces-aria')}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-              <rect x="3" y="3" width="7" height="7" rx="1.5" />
-              <rect x="14" y="3" width="7" height="7" rx="1.5" />
-              <rect x="3" y="14" width="7" height="7" rx="1.5" />
-              <rect x="14" y="14" width="7" height="7" rx="1.5" />
-            </svg>
-            <span className="retail-header-nav-label">{l10n.getString('retail-header-workspaces-title')}</span>
-          </button>
-        )}
-        {displayName && (
-          <div className="retail-header-cashier">
-            <span className="retail-header-avatar" aria-hidden="true">
-              {displayName.trim().charAt(0).toUpperCase()}
-            </span>
-            <span className="retail-header-cashier-name">{displayName}</span>
-          </div>
         )}
         {(dateStr || timeStr) && (
           <span className="retail-header-clock">
