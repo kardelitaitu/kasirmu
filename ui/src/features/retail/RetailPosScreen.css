@@ -471,6 +471,30 @@
   border-right: 1px solid var(--color-border);
 }
 
+/* Wrapper that carries the right-edge scroll affordance — the Restaurant POS
+   .restaurant-categories-area recipe. The strip can scroll horizontally but
+   its overflow is invisible until you try; the gradient hints that more
+   categories sit off-screen. */
+.retail-categories-area {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+  position: relative;
+}
+
+.retail-categories-area::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 1px;
+  width: var(--space-8);
+  background: linear-gradient(to right, transparent, var(--color-bg));
+  pointer-events: none;
+  z-index: 2;
+}
+
 .retail-categories {
   display: flex;
   gap: var(--space-2);

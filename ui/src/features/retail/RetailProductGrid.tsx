@@ -482,47 +482,49 @@ export default function RetailProductGrid({
 
   return (
     <div className="retail-products">
-      <div
-        className="retail-categories"
-        onWheel={(e) => {
-          // Map both trackpad horizontal (deltaX) and wheel vertical (deltaY)
-          // scroll to horizontal scrolling, and stop the page from scrolling
-          // vertically underneath the category bar.
-          const delta = e.deltaX || e.deltaY;
-          if (delta) {
-            e.currentTarget.scrollLeft += delta;
-            if (e.cancelable) e.preventDefault();
-          }
-        }}
-      >
-        <button
-          className={`retail-cat-btn${!activeCategory ? ' retail-cat-btn--active' : ''}`}
-          onClick={() => actions.onSetActiveCategory(null)}
+      <div className="retail-categories-area">
+        <div
+          className="retail-categories"
+          onWheel={(e) => {
+            // Map both trackpad horizontal (deltaX) and wheel vertical (deltaY)
+            // scroll to horizontal scrolling, and stop the page from scrolling
+            // vertically underneath the category bar.
+            const delta = e.deltaX || e.deltaY;
+            if (delta) {
+              e.currentTarget.scrollLeft += delta;
+              if (e.cancelable) e.preventDefault();
+            }
+          }}
         >
-          {allLabel}
-        </button>
-        {categories.map((cat) => (
           <button
-            key={cat.id}
-            className={`retail-cat-btn${activeCategory === cat.id ? ' retail-cat-btn--active' : ''}`}
-            onClick={() => actions.onSetActiveCategory(cat.id)}
-            aria-label={catLabels.get(cat.id) ?? cat.name}
-            aria-pressed={activeCategory === cat.id}
+            className={`retail-cat-btn${!activeCategory ? ' retail-cat-btn--active' : ''}`}
+            onClick={() => actions.onSetActiveCategory(null)}
           >
-            {catLabels.get(cat.id) ?? cat.name}
+            {allLabel}
           </button>
-        ))}
-        <Localized id="retail-add-category-btn">
-          <button
-            type="button"
-            className="retail-cat-btn retail-cat-btn--add"
-            onClick={actions.onAddCategory}
-            title={requiredLocalized(l10n, 'retail-add-category-btn-title')}
-            aria-label={requiredLocalized(l10n, 'retail-add-category-btn-aria')}
-          >
-            + Category
-          </button>
-        </Localized>
+          {categories.map((cat) => (
+            <button
+              key={cat.id}
+              className={`retail-cat-btn${activeCategory === cat.id ? ' retail-cat-btn--active' : ''}`}
+              onClick={() => actions.onSetActiveCategory(cat.id)}
+              aria-label={catLabels.get(cat.id) ?? cat.name}
+              aria-pressed={activeCategory === cat.id}
+            >
+              {catLabels.get(cat.id) ?? cat.name}
+            </button>
+          ))}
+          <Localized id="retail-add-category-btn">
+            <button
+              type="button"
+              className="retail-cat-btn retail-cat-btn--add"
+              onClick={actions.onAddCategory}
+              title={requiredLocalized(l10n, 'retail-add-category-btn-title')}
+              aria-label={requiredLocalized(l10n, 'retail-add-category-btn-aria')}
+            >
+              + Category
+            </button>
+          </Localized>
+        </div>
       </div>
 
       {/* ── Search bar ────────────────────── */}
