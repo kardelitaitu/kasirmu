@@ -31,9 +31,10 @@
 #
 # WHAT THIS SCRIPT DOES NOT DO
 #
-#   It does not sign with a Developer ID, and it does not notarize. Both need
-#   credentials this repo has never held (no APPLE_* secret is referenced by
-#   .github/workflows/release.yml). An ad-hoc/linker-signed .app is produced,
+#   It does not sign with a Developer ID, and it does not notarize, UNLESS the
+#   caller exports APPLE_* credentials as described below. (CI's release.yml
+#   now wires those secrets through its "Configure macOS code signing" step;
+#   with none set it still produces the same ad-hoc build.) An ad-hoc/linker-signed .app is produced,
 #   which macOS quarantines on download: the user must right-click -> Open, or
 #   run `xattr -dr com.apple.quarantine`. To sign for real, export
 #   APPLE_SIGNING_IDENTITY (plus APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD

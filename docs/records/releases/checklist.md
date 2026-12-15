@@ -117,8 +117,13 @@
     version parity, Applications symlink, exec arch, and signing posture. The raw command
     fails at the last step on any host that has not granted Automation access to Finder
     (`AppleEvent timed out (-1712)`), after spending the full compile.
-    The build is ad-hoc signed and not notarized: see the script header for what a real
-    Developer ID + `APPLE_*` credential set would add.
+    Locally the build is ad-hoc signed and not notarized unless you export a Developer ID
+    (`APPLE_SIGNING_IDENTITY`; notarization additionally needs either the
+    `APPLE_API_KEY`/`APPLE_API_ISSUER`/`APPLE_API_KEY_PATH` trio or
+    `APPLE_ID`/`APPLE_PASSWORD`/`APPLE_TEAM_ID`). CI now consumes the same variables
+    through repository secrets — see the "Desktop (`release.yml`)" table in
+    `first-release-runbook.md` — and fails closed if signing is configured without
+    notarization credentials.
 - [ ] Desktop binary size < 80 MB
 - [ ] UI bundle builds: `cd ui && npm run build`
 - [ ] UI bundle size < 5 MB

@@ -50,6 +50,14 @@
 #   SIGNPATH_PROJECT_SLUG / SIGNPATH_SIGNING_POLICY_SLUG (variables) — free
 #       public-trust Windows signing via SignPath (optional; see the SignPath
 #       steps in release-build). No-op until the token is configured.
+#   APPLE_SIGNING_IDENTITY + APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD —
+#       macOS Developer ID Application signing (optional; all three together).
+#       Without them the .app is ad-hoc signed and Gatekeeper blocks a
+#       quarantined download. Adding either of them requires notarization
+#       credentials too (the "Configure macOS code signing" step fails closed):
+#       APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_CONTENT (App Store
+#       Connect API key: key id, issuer uuid, .p8 content), or APPLE_ID +
+#       APPLE_PASSWORD + APPLE_TEAM_ID (app-specific password).
 
 name: Release
 
@@ -179,16 +187,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: mozilla/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@fa23953489c080190314742a9b907f8e97c6767c # v2
-        with:
-          tool: cargo-nextest
-      # Release-time safety net: run the workspace test suite on the release
-      # commit before shipping (matches the original workflow's behavior).
-      - name: Run tests (desktop targets)
-        if: matrix.tauri
-        run: cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --profile ci
-
+      # System deps BEFORE tests. The v0.0.42 release run failed on Linux at
+      # `libudev-sys`'s build script ("Package 'libudev' was not found") because
+      # this step used to sit below "Run tests". Keep the deps above the test net.
       - name: Install system deps (Linux)
         if: runner.os == 'Linux' && matrix.tauri
         run: |
@@ -202,6 +203,25 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install librsvg pkg-config 2>/dev/null || true
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@fa23953489c080190314742a9b907f8e97c6767c # v2
+        with:
+          tool: cargo-nextest
+      # Release-time safety net: run the workspace test suite on the release
+      # commit before shipping (matches the original workflow's behavior).
+      #
+      # NOT --all-features. These runners declare no Postgres service, but
+      # --all-features enables every crate's `pg-tests` feature, and those arms
+      # PANIC instead of skipping when OZ_TEST_PG_URL is unreachable (see
+      # crates/kasirmu-api/src/pg_tests.rs). The v0.0.42 release run failed at
+      # exactly that on all three desktop targets. The PG suite has its own
+      # gated job in dev-ci.yml (cargo-nextest, with a postgres:17-alpine
+      # service and OZ_TEST_PG_URL), so the release safety net runs the default
+      # feature set and leaves the PG gate to dev-ci.
+      - name: Run tests (desktop targets)
+        if: matrix.tauri
+        run: cargo nextest run --workspace --exclude kasirmu-app --exclude kasirmu-mobile --profile ci
 
       - name: Install Tauri CLI (pinned)
         if: matrix.tauri
@@ -245,6 +265,97 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" >> "$GITHUB_ENV"
           rm -f "$KEY_FILE"
+
+      # macOS code signing + notarization (Developer ID). ALL inputs are OPTIONAL
+      # and the step no-ops with a warning when none are configured, so an
+      # unconfigured repo still builds the same ad-hoc DMG as before. The secrets
+      # are read HERE and exported to later steps through GITHUB_ENV, not set as
+      # step env on the build: Tauri's bundler tests `var_os("APPLE_CERTIFICATE")`,
+      # which is Some("") for an empty GitHub Actions secret, and would then try
+      # to import an empty certificate and fail the build. Partial configuration
+      # fails closed: signing with no notarization credentials would ship a
+      # signed-but-ticketless app that Gatekeeper still refuses.
+      - name: Configure macOS code signing
+        if: matrix.target == 'desktop-macos'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "::warning::No Apple signing secrets (APPLE_SIGNING_IDENTITY / APPLE_CERTIFICATE) — the macOS app will be ad-hoc signed and Gatekeeper will block a quarantined download"
+            exit 0
+          fi
+          if [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "::error::APPLE_SIGNING_IDENTITY and APPLE_CERTIFICATE must be set together for a Developer ID build"
+            exit 1
+          fi
+          # Export into GITHUB_ENV with a delimiter: the p12 base64 can be large
+          # and must never appear in a log line.
+          {
+            echo "APPLE_SIGNING_IDENTITY<<__APPLE_EOF__"
+            printf '%s\n' "$APPLE_SIGNING_IDENTITY"
+            echo "__APPLE_EOF__"
+            echo "APPLE_CERTIFICATE<<__APPLE_EOF__"
+            printf '%s\n' "$APPLE_CERTIFICATE"
+            echo "__APPLE_EOF__"
+            echo "APPLE_CERTIFICATE_PASSWORD<<__APPLE_EOF__"
+            printf '%s\n' "${APPLE_CERTIFICATE_PASSWORD:-}"
+            echo "__APPLE_EOF__"
+          } >> "$GITHUB_ENV"
+          # Notarization credentials: an App Store Connect API key
+          # (APPLE_API_KEY + APPLE_API_ISSUER + the .p8 content in
+          # APPLE_API_KEY_CONTENT, raw PEM or base64) or the Apple ID
+          # app-specific-password trio (APPLE_ID + APPLE_PASSWORD +
+          # APPLE_TEAM_ID). Configure exactly one route: Tauri's own preference
+          # is the Apple ID trio first, then the API key.
+          if [ -n "${APPLE_API_KEY:-}" ] || [ -n "${APPLE_API_ISSUER:-}" ] || [ -n "${APPLE_API_KEY_CONTENT:-}" ]; then
+            if [ -z "${APPLE_API_KEY:-}" ] || [ -z "${APPLE_API_ISSUER:-}" ] || [ -z "${APPLE_API_KEY_CONTENT:-}" ]; then
+              echo "::error::APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_CONTENT must all be set"
+              exit 1
+            fi
+            echo "::add-mask::$APPLE_API_KEY"
+            KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+            if printf '%s' "$APPLE_API_KEY_CONTENT" | grep -q -- '-----BEGIN'; then
+              printf '%s\n' "$APPLE_API_KEY_CONTENT" > "$KEY_PATH"
+            else
+              printf '%s' "$APPLE_API_KEY_CONTENT" | base64 -d > "$KEY_PATH"
+            fi
+            chmod 600 "$KEY_PATH"
+            {
+              echo "APPLE_API_KEY=$APPLE_API_KEY"
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+              echo "APPLE_API_KEY_PATH=$KEY_PATH"
+            } >> "$GITHUB_ENV"
+          elif [ -n "${APPLE_ID:-}" ] || [ -n "${APPLE_PASSWORD:-}" ] || [ -n "${APPLE_TEAM_ID:-}" ]; then
+            if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+              echo "::error::APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID must all be set"
+              exit 1
+            fi
+            {
+              echo "APPLE_ID<<__APPLE_EOF__"
+              printf '%s\n' "$APPLE_ID"
+              echo "__APPLE_EOF__"
+              echo "APPLE_PASSWORD<<__APPLE_EOF__"
+              printf '%s\n' "$APPLE_PASSWORD"
+              echo "__APPLE_EOF__"
+              echo "APPLE_TEAM_ID<<__APPLE_EOF__"
+              printf '%s\n' "$APPLE_TEAM_ID"
+              echo "__APPLE_EOF__"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::error::macOS signing is configured but no notarization credentials were given — set APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_CONTENT, or APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID"
+            exit 1
+          fi
+          echo "macOS code signing + notarization configured"
 
       # RELEASE-01: real Tauri bundles (installers), not raw binaries.
       - name: Build desktop installers (Linux/macOS)

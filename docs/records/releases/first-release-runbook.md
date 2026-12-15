@@ -83,6 +83,20 @@ required secret is missing.
 | `UPDATER_CERT_PASSWORD` | optional | PFX password | documented in the workflow header; **not currently consumed** by the import step |
 | `SIGNPATH_API_TOKEN` | optional* | SignPath API token (submitter) | Windows installer code-signing via **SignPath** (free public trust for OSS) |
 | `SIGNPATH_ORGANIZATION_ID` / `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` | optional* | repo **variables** (not secrets) | identify the SignPath org / project / signing policy |
+| `APPLE_SIGNING_IDENTITY` | optional | Developer ID Application identity, e.g. `Developer ID Application: NAME (TEAMID)` | `release-build`: macOS codesign; must be set together with `APPLE_CERTIFICATE` |
+| `APPLE_CERTIFICATE` | optional | base64 of the Developer ID Application `.p12` | `release-build`: imported into a temporary keychain by tauri-macos-sign |
+| `APPLE_CERTIFICATE_PASSWORD` | optional | `.p12` password | `release-build`: unlocks `APPLE_CERTIFICATE` |
+| `APPLE_API_KEY` + `APPLE_API_ISSUER` + `APPLE_API_KEY_CONTENT` | optional | App Store Connect API key id, issuer UUID, `.p8` content (raw PEM or base64) | `release-build`: notarization (preferred route) |
+| `APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID` | optional | Apple ID, app-specific password, team id | `release-build`: notarization (alternative route) |
+
+**macOS signing is optional and degrades to ad-hoc.** With none of the `APPLE_*`
+secrets set, `release-build` builds the same ad-hoc DMG as before (Gatekeeper blocks a
+quarantined download). If you set either `APPLE_SIGNING_IDENTITY` or
+`APPLE_CERTIFICATE`, the step requires the pair **and** one complete notarization
+route and fails closed otherwise. The workflow exports the values through
+`GITHUB_ENV` only for the build steps, and writes the `.p8` to
+`$RUNNER_TEMP`; the `.p12` never touches the log (delimiter form, never `echo`
+interpolation).
 
 \* Both `UPDATER_CERT` and the SignPath route are **optional but recommended** —
 see § End-user install experience below for what each one does (or doesn't) fix.

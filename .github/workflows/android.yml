@@ -110,6 +110,16 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          # The action's default is `tools platform-tools`, and `sdkmanager tools`
+          # now exits 1 with "Failed to find package 'tools'" (measured on the
+          # v0.0.42 tag run 49419946752 with cmdline-tools 16.0; the legacy
+          # `tools` package is no longer published). platform-tools (adb) is the
+          # only one this build needs, so install that alone.
+          packages: 'platform-tools'
+          # Licenses are agreed to (default true) without dumping their full
+          # text into the log; accepting them is what succeeded in that run.
+          log-accepted-android-sdk-licenses: false
 
       # ── NDK, installed explicitly ───────────────────────────────
       # ADDED. The retired file never installed the NDK, and its own header blamed
@@ -317,7 +327,12 @@ jobs:
           gh release view "$TAG" --json assets --jq '.assets[].name'
 
       - name: sccache stats
+        # Advisory only, and it must not turn an earlier real failure into a
+        # second one: when an early step fails, the sccache-action step below is
+        # skipped, so `sccache` is not on PATH and this step dies with
+        # "command not found" (exit 127) on top of the actual failure.
         if: always()
+        continue-on-error: true
         run: sccache --show-stats
 
 # The release attach above IS the retired file's final step, restored with one

@@ -415,6 +415,100 @@ def validate(text: str, root=None) -> list[str]:
                     "subject-path -- provenance would not cover every "
                     "published asset class")
 
+    # ── The release test net must be runnable on a bare runner ────────
+    #
+    # v0.0.42's tag run failed every desktop leg here. Two independent mistakes
+    # had shipped: (a) "Run tests (desktop targets)" passed --all-features, which
+    # enables every crate's pg-tests feature, and those arms PANIC when
+    # OZ_TEST_PG_URL is unreachable -- release runners declare no Postgres
+    # service (the PG suite is dev-ci.yml's cargo-nextest job, which does);
+    # (b) the Linux system-deps step sat BELOW the test step, so the first
+    # compile of libudev-sys died on a missing libudev.pc. Both are graded here
+    # because neither is visible until a tag is cut.
+    build_steps = list((jobs.get("release-build", {}).get("steps") or []))
+    step_names = [str(s.get("name", "")) for s in build_steps]
+    if "Run tests (desktop targets)" not in step_names:
+        problems.append(
+            "release-build no longer carries the 'Run tests (desktop targets)' "
+            "safety net -- the release commit would ship untested")
+    else:
+        test_step = build_steps[step_names.index("Run tests (desktop targets)")]
+        run_text = str(test_step.get("run", ""))
+        if "--all-features" in run_text:
+            problems.append(
+                "the release test step passes --all-features: that enables "
+                "pg-tests on runners with no Postgres service, where the PG "
+                "arms panic instead of skipping (the dev-ci cargo-nextest job "
+                "owns that suite)")
+        for must_exclude in ("--exclude kasirmu-app", "--exclude kasirmu-mobile"):
+            if must_exclude not in run_text:
+                problems.append(
+                    f"the release test step lost '{must_exclude}' -- the shell "
+                    "crates are not part of the release test net")
+        linux_dep = [i for i, n in enumerate(step_names)
+                     if n == "Install system deps (Linux)"]
+        if not linux_dep:
+            problems.append(
+                "release-build no longer installs the Linux system deps -- the "
+                "release test step would fail on libudev.pc")
+        elif linux_dep[0] > step_names.index("Run tests (desktop targets)"):
+            problems.append(
+                "the Linux system-deps step sits AFTER the release test step -- "
+                "the test compile would fail on a missing libudev.pc before the "
+                "deps are installed")
+        elif "Linux" not in str(build_steps[linux_dep[0]].get("if", "")):
+            problems.append(
+                "the Linux system-deps step is no longer gated on Linux -- other "
+                "runners would try apt-get")
+
+    # ── macOS signing: optional, fail-closed, secrets out of step env ──
+    #
+    # Tauri's keychain() checks var_os("APPLE_CERTIFICATE"), which is Some("")
+    # for an empty Actions secret -- an empty secret in the build step's env
+    # would make the bundler try to import an empty certificate and fail. The
+    # secrets therefore live in a configure step that no-ops (exit 0) when none
+    # are set, fails closed when signing is configured without notarization
+    # credentials, and exports through GITHUB_ENV.
+    signing_steps = [s for s in build_steps
+                     if str(s.get("name", "")) == "Configure macOS code signing"]
+    if not signing_steps:
+        problems.append(
+            "release-build lost the 'Configure macOS code signing' step -- the "
+            "Apple secrets would either be unused or reach the build raw")
+    else:
+        sign_step = signing_steps[0]
+        if "desktop-macos" not in str(sign_step.get("if", "")):
+            problems.append(
+                "the macOS signing step is no longer gated on the desktop-macos "
+                "target")
+        sign_run = str(sign_step.get("run", ""))
+        if "GITHUB_ENV" not in sign_run:
+            problems.append(
+                "the macOS signing step does not export through GITHUB_ENV")
+        if 'if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then' not in sign_run:
+            problems.append(
+                "the macOS signing step lost its 'no Apple secrets' branch")
+        no_secret_guard = re.search(
+            r'if \[ -z "\$\{APPLE_CERTIFICATE:-\}" \] && \[ -z "\$\{APPLE_SIGNING_IDENTITY:-\}" \]; then(.*?)exit 0',
+            sign_run, re.S)
+        if not no_secret_guard:
+            problems.append(
+                "the unconfigured macOS path must exit 0 -- otherwise every "
+                "release without Apple secrets fails at the signing step")
+        if sign_run.count("exit 1") < 2:
+            problems.append(
+                "the macOS signing step must fail closed (exit 1) on partial "
+                "signing or notarization credentials")
+        build_lm = [s for s in build_steps
+                    if str(s.get("name", "")) == "Build desktop installers (Linux/macOS)"]
+        if build_lm:
+            env = build_lm[0].get("env") or {}
+            if any(str(k).startswith("APPLE_") for k in env):
+                problems.append(
+                    "the macOS build step carries APPLE_* in its step env -- an "
+                    "empty secret is Some(\"\") to tauri's var_os and would "
+                    "import an empty certificate; export via GITHUB_ENV instead")
+
     # ── Ordering and privilege ────────────────────────────────────────
     if jobs.get("release-publish", {}).get("needs") != "release-build":
         problems.append("release-publish does not need release-build")
@@ -438,6 +532,27 @@ def validate(text: str, root=None) -> list[str]:
 # Without this, a regression in `validate` would silently turn the gate into a
 # no-op -- the exact failure mode that let 16 fictional gates sit marked
 # `required` in gates.json for a release cycle.
+# Shared release-build steps the fixtures must carry since the v0.0.42 tag run:
+# the Linux deps precede the test net, the test net runs without --all-features,
+# and the optional macOS signing configure step is present and gated.
+_FIXTURE_RELEASE_FLOW = (
+    "      - name: Install system deps (Linux)\n"
+    "        if: runner.os == 'Linux'\n"
+    "        run: echo apt-get\n"
+    "      - name: Run tests (desktop targets)\n"
+    "        run: cargo nextest run --workspace --exclude kasirmu-app --exclude kasirmu-mobile --profile ci\n"
+    "      - name: Configure macOS code signing\n"
+    "        if: matrix.target == 'desktop-macos'\n"
+    "        run: |\n"
+    "          if [ -z \"${APPLE_CERTIFICATE:-}\" ] && [ -z \"${APPLE_SIGNING_IDENTITY:-}\" ]; then\n"
+    "            exit 0\n"
+    "          fi\n"
+    "          echo X >> \"$GITHUB_ENV\"\n"
+    "          exit 1\n"
+    "          exit 1\n"
+)
+
+
 MUTATIONS: list[tuple[str, str, str]] = [
     ("demand an artifact nothing builds",
      "          for ext in AppImage exe dmg; do",
@@ -503,6 +618,23 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("grant write token repo-wide",
      "permissions:\n  contents: read\n\ndefaults:",
      "permissions:\n  contents: write\n  id-token: write\n\ndefaults:"),
+    # The v0.0.42 tag run failed every desktop leg at the release test net.
+    # These mutations prove the rules added for that failure bite.
+    ("re-enable --all-features in the release test net",
+     "run: cargo nextest run --workspace --exclude kasirmu-app --exclude kasirmu-mobile --profile ci",
+     "run: cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --profile ci"),
+    ("let the release test net stop excluding a shell crate",
+     "run: cargo nextest run --workspace --exclude kasirmu-app --exclude kasirmu-mobile --profile ci",
+     "run: cargo nextest run --workspace --exclude kasirmu-app --profile ci"),
+    ("ungate the Linux system deps from Linux",
+     "        if: runner.os == 'Linux' && matrix.tauri\n        run: |\n          sudo apt-get update\n",
+     "        run: |\n          sudo apt-get update\n"),
+    ("ungate the macOS signing step from the macOS target",
+     "      - name: Configure macOS code signing\n        if: matrix.target == 'desktop-macos'\n",
+     "      - name: Configure macOS code signing\n"),
+    ("hand the Apple secrets to the build step raw",
+     "        env:\n          # macOS builds a universal binary",
+     "        env:\n          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}\n          # macOS builds a universal binary"),
 ]
 
 
@@ -623,6 +755,7 @@ def self_test(*, _ladder_owner=None) -> int:
         "            exit 1\n"
         "          fi\n"
         "          node scripts/fixture-only-tool.mjs\n"
+        + _FIXTURE_RELEASE_FLOW +
         "  release-publish:\n"
         "    needs: release-build\n"
         "    runs-on: ubuntu-latest\n"
@@ -811,6 +944,7 @@ def _shell_ladder_body() -> int:
         "          if [ -z \"$UPDATER_PRIVATE_KEY\" ]; then\n"
         "            exit 1\n"
         "          fi\n"
+        + _FIXTURE_RELEASE_FLOW +
         "  release-publish:\n"
         "    needs: release-build\n"
         "    runs-on: ubuntu-latest\n"

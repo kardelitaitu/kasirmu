@@ -36,7 +36,8 @@ that operators must know how to rotate safely (audit finding **L-4**).
     `release-publish`: the version gate, then **real Tauri installers**
     (`cargo tauri build`) — AppImage + deb (Linux), NSIS + MSI (Windows,
     code-signed when `UPDATER_CERT` or the SignPath route is configured), and DMG
-    (macOS) — then signed `latest.json`/`beta.json`, SHA-256 checksums, provenance
+    (macOS, Developer ID signed + notarized when the `APPLE_*` secrets are set,
+    otherwise ad-hoc) — then signed `latest.json`/`beta.json`, SHA-256 checksums, provenance
     attestation covering the installers, the macOS updater payload, both manifests,
     `SHA256SUMS.txt` and the install scripts, and a draft release published only
     after the asset inventory gate
