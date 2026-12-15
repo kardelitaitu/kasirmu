@@ -373,7 +373,11 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
 // ── Image-grid tile constants & cell component ────────────────────────
 
 const TILE_WIDTH = 152;
-const TILE_HEIGHT = 204;
+// 204 held a 136px thumb, a two-line name and a one-line price. The add
+// badge now shares a footer row with the price (24.5px instead of the 13px
+// price line), and at 204 the second name line was clipped to 20.5px of its
+// 26.25px line box (measured 2026-12-15). 216 gives the row its height back.
+const TILE_HEIGHT = 216;
 const TILE_GAP = 12;
 
 interface ProductTileCellExtraProps {
