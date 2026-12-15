@@ -461,6 +461,57 @@ describe('Memo stack clearance — the token chain', () => {
   });
 });
 
+describe('Retail reminder popup clearance', () => {
+  // The reminder popup is fixed (z 900) with clickable rows, so without a band
+  // on the product scroller it paints over the right-hand end of the product
+  // rows and intercepts their add/edit buttons. Measured 1440x900 with one
+  // low-stock reminder: popup x 873-1083 y 762-806 over rows ending y 802;
+  // scroll end (scrollTop 1113) still left the last visible row under it.
+  // 1024x768: popup x 457-667 y 630-674 over the row at y 612-671.
+  const POPUP_PADDING =
+    /padding-bottom:\s*calc\(\s*var\(--space-10\)\s*\+\s*var\(--space-6\)\s*\+\s*3\s*\*\s*var\(--space-8\)\s*\+\s*2\s*\*\s*var\(--space-1\)\s*-\s*var\(--touch-target-min\)\s*\+\s*var\(--space-2\)\s*\)/;
+
+  it('reserves the popup band on the retail grid only when the memo stack is absent', () => {
+    const css = readSheet(SHEETS.retail);
+    const grid = blocksOf(
+      css,
+      'body:has\\(\\.retail-reminder-popup\\):not\\(:has\\(\\.memo-stack\\)\\) \\.retail-grid',
+    );
+    expect(
+      grid.length,
+      'RetailPosScreen.css must declare body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid — the fixed popup intercepts clicks on the last product rows at scroll end',
+    ).toBeGreaterThan(0);
+    expect(
+      grid.some((b) => POPUP_PADDING.test(b.replace(/\s+/g, ' '))),
+      'the popup grid band must be calc(space-10 + space-6 + 3 * space-8 + 2 * space-1 - touch-target-min + space-2): popup bottom offset + worst-case 3-row height, minus fn bar and SKU bar chrome, plus a gutter',
+    ).toBe(true);
+  });
+
+  it('moves the popup band onto the tile scrollport so the inner viewport keeps its height', () => {
+    const css = readSheet(SHEETS.retail);
+    const outer = blocksOf(
+      css,
+      'body:has\\(\\.retail-reminder-popup\\):not\\(:has\\(\\.memo-stack\\)\\) \\.retail-grid:has\\(> \\[role="grid"\\]\\)',
+    );
+    expect(
+      outer.some((b) => /padding-bottom:\s*0/.test(b)),
+      'body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid:has(> [role="grid"]) must drop padding-bottom: 0',
+    ).toBe(true);
+    const inner = blocksOf(
+      css,
+      'body:has\\(\\.retail-reminder-popup\\):not\\(:has\\(\\.memo-stack\\)\\) \\.retail-grid > \\[role="grid"\\]',
+    );
+    expect(
+      inner.length,
+      'RetailPosScreen.css must reserve the popup band on the tile-view scrollport .retail-grid > [role="grid"]',
+    ).toBeGreaterThan(0);
+    expect(
+      inner.some((b) => POPUP_PADDING.test(b.replace(/\s+/g, ' '))),
+      'the tile inner scrollport must carry the same popup band calc as the table scroller',
+    ).toBe(true);
+  });
+});
+
 describe('Memo stack exit-row inertness', () => {
   it('.memo-stack is click-through, and only the two live controls re-enable pointer-events', () => {
     const css = readSheet(SHEETS.memo);

@@ -1643,6 +1643,42 @@ body:has(.memo-stack) #retail-subview-main {
   padding-bottom: calc(var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2));
 }
 
+/* The reminder popup is fixed (z 900) and its rows are buttons, so it sits on
+   top of the right-hand end of the product rows and eats their clicks: measured
+   1440x900 with one low-stock reminder, popup x 873-1083 y 762-806 over rows
+   ending y 802; at 1024x768 x 457-667 y 630-674 over row 612-671. With the
+   memo stack absent the grid had no bottom padding, so at scroll end the last
+   row stayed under the popup. Reserve the popup's own band on the scroller, the
+   same contract as the memo band above. Popup bottom = space-11 + space-10 +
+   space-6; worst case three rows (low stock, credit, held carts) = 3 * space-8
+   + 2 * space-1 gaps + 2 * space-2 padding + 2px border. Subtracting the fn bar
+   (space-11 + 1px border) and the SKU bar (touch-min + 2 * space-2 + 1px
+   border) leaves space-10 + space-6 + 3 * space-8 + 2 * space-1 - touch-min.
+   The final + space-2 is the same gutter the memo band keeps: without it the
+   last row and a 3-row popup land 0px apart (measured 1440x900).
+   Scoped to when the memo stack is absent: the memo band (242px) is larger, and
+   an equal-specificity override after it would shrink the clearance while a
+   memo is also live. */
+body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid {
+  padding-bottom: calc(
+    var(--space-10) + var(--space-6) + 3 * var(--space-8) + 2 * var(--space-1)
+    - var(--touch-target-min) + var(--space-2)
+  );
+}
+
+/* Tile view: the inner react-window Grid is the scrollport, so the band moves
+   onto it and the outer box drops its padding (see the memo tile rules above). */
+body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid:has(> [role="grid"]) {
+  padding-bottom: 0;
+}
+
+body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="grid"] {
+  padding-bottom: calc(
+    var(--space-10) + var(--space-6) + 3 * var(--space-8) + 2 * var(--space-1)
+    - var(--touch-target-min) + var(--space-2)
+  );
+}
+
 /* ── Empty states ──────────────────────────────────────────── */
 
 .retail-grid-empty,
