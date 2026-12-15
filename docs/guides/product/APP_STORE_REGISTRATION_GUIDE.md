@@ -27,7 +27,11 @@ From your workspace root, run Tauri's Windows bundler:
 cd apps/desktop-tauri
 cargo tauri build --bundles msi,nsis
 ```
-- **Output Artifacts**: `apps/desktop-tauri/target/release/bundle/msi/kasir.mu_<version>_x64_en-US.msi` and `.exe` (NSIS). (The bundle takes its name from `productName` in `apps/desktop-tauri/tauri.conf.json` — `kasir.mu`, not the retired `oz-pos` — and `<version>` from the workspace lock: `"version"` is `0.0.42` at `apps/desktop-tauri/tauri.conf.json:4`. Re-derived 2026-10-11 this line said `oz-pos_0.0.25`; re-derived 2026-12-08 to templatise `<version>` so the artifact name tracks the lock rather than a stale literal.)
+`bundle.createUpdaterArtifacts` is true in `tauri.conf.json`, so this build signs
+updater payloads and fails without `TAURI_SIGNING_PRIVATE_KEY` (wrap the seed
+with `scripts/updater-key-from-seed.py`). For a local unsigned build pass
+`--config '{"bundle":{"createUpdaterArtifacts":false}}'`.
+- **Output Artifacts** (apps/desktop-tauri is a workspace member, so cargo writes to the repo-root `target/`): `target/release/bundle/msi/kasir.mu_<version>_x64_en-US.msi` and `.exe` (NSIS). (The bundle takes its name from `productName` in `apps/desktop-tauri/tauri.conf.json` — `kasir.mu`, not the retired `oz-pos` — and `<version>` from the workspace lock: `"version"` is `0.0.42` at `apps/desktop-tauri/tauri.conf.json:4`. Re-derived 2026-10-11 this line said `oz-pos_0.0.25`; re-derived 2026-12-08 to templatise `<version>` so the artifact name tracks the lock rather than a stale literal.)
 
 ### Step 3: Create App Submission on Partner Center
 1. Log into Partner Center → **Apps and Services** → **Windows & Xbox**.

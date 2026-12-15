@@ -161,12 +161,20 @@ cd apps/desktop-tauri
 cargo tauri build
 ```
 
-Expected output location:
+Expected output location (from the repository root; apps/desktop-tauri is a
+workspace member, so cargo writes to the REPO-ROOT `target/`):
 ```
 target/release/kasirmu-app                          # Portable binary
 target/release/bundle/deb/*.deb                   # Debian/Ubuntu installer
 target/release/bundle/appimage/*.AppImage           # Portable AppImage
 ```
+
+> ⚠️ `bundle.createUpdaterArtifacts` is true in `tauri.conf.json`: the build
+> signs updater payloads during `cargo tauri build` and fails without
+> `TAURI_SIGNING_PRIVATE_KEY`. Wrap the seed with
+> `scripts/updater-key-from-seed.py`, or pass
+> `--config '{"bundle":{"createUpdaterArtifacts":false}}'` for a local
+> unsigned build.
 
 ### Option B — Build Portable Binary Only
 

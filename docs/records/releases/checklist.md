@@ -109,8 +109,8 @@
       text here said `oz-pos-cloud:latest`, a pre-rebrand tag no script in the tree produces.)
 - [ ] Docker image size < 100 MB
 - [ ] Desktop **installers** build (raw `cargo build --release` is not a release artifact):
-  - Linux: `cargo tauri build --bundles appimage,deb`
-  - Windows: `cargo tauri build --bundles nsis,msi` (code-signed when `UPDATER_CERT` is set)
+  - Linux: `cargo tauri build --bundles appimage,deb` (needs `TAURI_SIGNING_PRIVATE_KEY`; wrap the seed with `scripts/updater-key-from-seed.py`)
+  - Windows: `cargo tauri build --bundles nsis,msi` (code-signed when `UPDATER_CERT` is set; also needs `TAURI_SIGNING_PRIVATE_KEY`)
   - macOS: `bash scripts/build-dmg-macos.sh` — wraps `cargo tauri build --bundles dmg`
     with `CI=true` (the bundler's own non-interactive path, which makes create-dmg skip
     its Finder AppleScript) and then verifies the DMG: hdiutil checksum, mount, bundle id,

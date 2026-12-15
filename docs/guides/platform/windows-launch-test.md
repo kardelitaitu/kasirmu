@@ -123,10 +123,12 @@ The script runs three phases:
 2. **Rust build:** `cargo build --release --target x86_64-pc-windows-msvc`
 3. **Tauri build:** `cargo tauri build` → produces installer + portable EXE
 
-Expected output location:
+Expected output location: the desktop crate is a workspace member, so cargo
+writes to the REPO-ROOT `target/` directory, not an app-local one:
 ```
-apps\desktop-tauri\target\release\kasirmu-app.exe        # Portable EXE
-apps\desktop-tauri\target\release\bundle\nsis\kasir.mu_0.0.X_x64-setup.exe   # Installer
+target\release\kasirmu-app.exe                          # Portable EXE
+target\release\bundle\nsis\kasir.mu_0.0.X_x64-setup.exe   # Installer
+target\release\bundle\msi\kasir.mu_0.0.X_x64_en-US.msi      # MSI
 ```
 
 ### Option B — Manual Build
@@ -139,6 +141,11 @@ npm run build
 cd ..
 
 # Step 2: Build Tauri app (builds Rust + bundles installer)
+# `bundle.createUpdaterArtifacts` is true in tauri.conf.json, so an
+# installer build signs updater payloads during the build and fails
+# without TAURI_SIGNING_PRIVATE_KEY. Set it (wrap the seed with
+# scripts/updater-key-from-seed.py) or disable signing for a local build:
+#   cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
 cd apps\desktop-tauri
 cargo tauri build
 cd ..\..
