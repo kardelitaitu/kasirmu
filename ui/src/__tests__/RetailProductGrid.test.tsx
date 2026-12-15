@@ -238,7 +238,9 @@ describe('RetailProductGrid', () => {
     it('shows popularity sort button', async () => {
       await renderWithFluent(<RetailProductGrid {...makeProps()} />);
 
-      expect(screen.getByText('🔥 Popularity')).toBeInTheDocument();
+      const popularity = screen.getByRole('button', { name: 'Popularity' });
+      expect(popularity).toBeInTheDocument();
+      expect(popularity.querySelector('svg')).toBeInTheDocument();
     });
 
     it('calls onSetSearchQuery when input changes', async () => {
