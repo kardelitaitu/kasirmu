@@ -619,8 +619,14 @@
   padding: 0;
 }
 
+/* The sortable header is sticky and paints over scrolled product rows, so its
+   hover tint must stay opaque: --color-bg-hover is a translucent rgba wash,
+   and using it alone let the Price cell underneath bleed through the header
+   (measured: "Rp 1.350.000" collided with the "Price" label on hover). Layer
+   the translucent token over the opaque page background instead. */
 .retail-col-sortable:hover {
-  background: var(--color-bg-hover);
+  background-color: var(--color-bg);
+  background-image: linear-gradient(var(--color-bg-hover), var(--color-bg-hover));
   color: var(--color-fg);
 }
 
