@@ -592,6 +592,35 @@ describe('RetailProductGrid', () => {
     });
   });
 
+  describe('Tile grid view', () => {
+    it('labels an out-of-stock tile with a visible badge and the same state in its aria-label', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: {
+          viewMode: 'grid',
+          filteredProducts: [makeProduct({ in_stock: false, stock_qty: 0, name: 'Sold Out Widget' })],
+        },
+      })} />);
+
+      // The badge is decorative for AT; the button's accessible name carries the state.
+      const tile = await screen.findByRole('button', { name: /Sold Out Widget.*Out of stock/ });
+      expect(tile).toBeDisabled();
+      const badge = tile.querySelector('.retail-tile-out-badge');
+      expect(badge?.textContent).toBe('Out of stock');
+      expect(badge).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    it('shows the name and the rupiah price on an in-stock tile', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: { viewMode: 'grid', filteredProducts: [makeProduct()] },
+      })} />);
+
+      const tile = await screen.findByRole('button', { name: /Test Product/ });
+      expect(tile.querySelector('.retail-tile-name')?.textContent).toBe('Test Product');
+      expect(tile.querySelector('.retail-tile-price')?.textContent).toMatch(/Rp.*10\.000/);
+      expect(tile.querySelector('.retail-tile-out-badge')).toBeNull();
+    });
+  });
+
   describe('Indonesian locale', () => {
     it('renders search placeholder in Indonesian', async () => {
       await renderWithFluentId(<RetailProductGrid {...makeProps()} />);

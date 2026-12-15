@@ -395,6 +395,9 @@ const ProductTileCell = function ProductTileCell({
         aria-label={`${product.name} ${formatMoney(product.price)}${isOutOfStock ? ` (${outOfStockLabel})` : ''}`}
       >
         <ProductThumb hash={product.image_hash ?? null} name={product.name} hue={catHue(product.category)} size={TILE_WIDTH - 16} className="retail-tile-thumb" />
+        {isOutOfStock && (
+          <span className="retail-tile-out-badge" aria-hidden="true">{outOfStockLabel}</span>
+        )}
         <span className="retail-tile-name">{product.name}</span>
         <span className="retail-tile-price">{formatMoney(product.price)}</span>
       </button>
