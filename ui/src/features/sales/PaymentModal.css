@@ -424,6 +424,16 @@
   font-weight: var(--font-weight-semibold);
 }
 
+/* The Other row is a div holding a radio (pointer-events none, absolutely
+   positioned) and this field, so the field IS the row's only in-flow box. Let
+   it own the full 44px tap height instead of sitting as a 16px sliver inside a
+   padded row: tapping the field both selects the method (row onPointerDown)
+   and focuses it for typing. The row drops its padding so it still matches the
+   neighbouring 44px tender labels (46px with the 2px border). */
+.payment-method-label--other {
+  padding: 0;
+}
+
 .payment-other-input {
   border: none;
   background: transparent;
@@ -433,9 +443,9 @@
   text-align: center;
   width: 100%;
   height: auto;
-  min-height: 0;
+  min-height: var(--touch-target-min);
   min-width: 0;
-  padding: 0;
+  padding: 0 var(--space-2);
   outline: none;
   cursor: pointer;
   box-sizing: border-box;
@@ -673,6 +683,7 @@ input.payment-other-input:focus-visible {
 }
 
 .payment-tendered-input {
+  min-height: var(--touch-target-min);
   padding: var(--space-2_5) var(--space-3);
   font-size: var(--text-lg);
   font-weight: var(--font-weight-semibold);
