@@ -529,64 +529,84 @@ async fn pruning_is_a_no_op_below_the_bound_and_on_a_missing_dir() {
     prune_pre_update_backups(&dir.path().join("absent"), 3).await;
 }
 
-/// The reduction is what must pick the NEWEST, and it must be proven on a
-/// list whose order cannot save a first-match-wins bug: the newest entry is
-/// deliberately placed in the middle, and the surrounding names would win a
-/// plain `>`-less scan. Directory iteration order is unspecified, so the
-/// walking version of this test stayed green when the comparison was
-/// replaced by `newest.is_none()` — it only ever proved entry order.
+/// A second preparation inside one clock second collides with the snapshot the
+/// first attempt wrote, because the writer's stamp has one-second resolution.
+/// `VACUUM INTO` refuses an existing destination, so the reuse path accepts only
+/// a file that still opens read-only, passes `PRAGMA integrity_check` and carries
+/// a schema. A zero-byte or garbage file must never be reported as a recovery
+/// point just because it sits at the colliding name.
 #[test]
-fn newest_snapshot_name_picks_the_greatest_eligible_name_in_any_order() {
-    let names = [
-        "pre_update_0.0.41_20251231_235959.db",
-        "update.apk",
-        "pre_update_0.0.42_20260101_120000.db",
-        "pre_update_0.0.41_stray.txt",
-        "pre_update_0.0.41_20260101_120001.db",
-        "pre_update_0.0.41_20250601_000000.db",
-    ];
-    assert_eq!(
-        newest_pre_update_snapshot_name(&names).as_deref(),
-        // Lexically SMALLER than `pre_update_0.0.42_20260101_120000.db`, which
-        // carries an older stamp. The only reason the 0.0.42 line may lose is
-        // the stamp, so a name comparison cannot satisfy this assertion.
-        Some("pre_update_0.0.41_20260101_120001.db"),
-        "must reduce to the latest STAMP regardless of version or list order"
+fn an_existing_snapshot_is_reused_only_when_it_still_validates() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let candidate = dir.path().join("pre_update_0.0.42_20260101_120000.db");
+    assert!(
+        !existing_snapshot_is_reusable(&candidate),
+        "a missing file is not reusable"
     );
 
-    // A list of only ineligible names is no snapshot at all, not an error.
-    let none = [
-        "update.apk",
-        "pre_update_0.0.41_stray.txt",
-        "pre_update_.db.bak",
-    ];
-    assert_eq!(newest_pre_update_snapshot_name(&none), None);
+    std::fs::write(&candidate, b"").expect("seed an empty file");
+    assert!(
+        !existing_snapshot_is_reusable(&candidate),
+        "a zero-byte file is not a recovery point"
+    );
+
+    std::fs::write(&candidate, b"not a sqlite database").expect("seed garbage");
+    assert!(
+        !existing_snapshot_is_reusable(&candidate),
+        "a truncated write must not be reported as a backup"
+    );
+
+    // A real migrated snapshot: the path VACUUM INTO just wrote in another call.
+    std::fs::remove_file(&candidate).expect("clear the garbage");
+    let mut conn = rusqlite::Connection::open(&candidate).expect("create snapshot");
+    kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
+    drop(conn);
+    assert!(
+        existing_snapshot_is_reusable(&candidate),
+        "a verified migrated snapshot must be reusable for the retry"
+    );
+
+    // The decision the command actually makes: a written backup is reported as
+    // written; a colliding destination is reported only when it validates; a
+    // failed write with no reusable file is refused.
+    let target_str = candidate.to_string_lossy().to_string();
+    assert_eq!(
+        backup_path_for_attempt(Some(target_str.clone()), &candidate, None)
+            .expect("a written backup proceeds"),
+        Some(target_str.clone()),
+        "a freshly written snapshot is the reported recovery point"
+    );
+    assert_eq!(
+        backup_path_for_attempt(None, &candidate, Some("output file already exists"))
+            .expect("a validated colliding snapshot is reusable"),
+        Some(target_str.clone()),
+        "the validated snapshot from an earlier attempt is reported"
+    );
+    let garbage = dir.path().join("pre_update_0.0.42_20260101_120001.db");
+    std::fs::write(&garbage, b"not a sqlite database").expect("seed garbage");
+    let refused = backup_path_for_attempt(None, &garbage, Some("output file already exists"))
+        .expect_err("an invalid colliding file must fail closed");
+    assert!(
+        refused.to_string().contains("safety backup"),
+        "must name the failed safety backup, got: {refused}"
+    );
 }
 
-#[tokio::test]
-async fn newest_snapshot_ignores_other_files_and_reports_none_when_absent() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    // Nothing yet: a missing recovery point, not a panic and not a non-backup.
-    assert!(newest_pre_update_snapshot(dir.path()).await.is_none());
-
-    seed_snapshots(dir.path(), 2);
-    std::fs::write(dir.path().join("update.apk"), b"not a backup").expect("seed an apk");
-    std::fs::write(
-        dir.path().join("pre_update_0.0.41_stray.txt"),
-        b"wrong suffix",
-    )
-    .expect("seed a lookalike");
-
-    let newest = newest_pre_update_snapshot(dir.path())
-        .await
-        .expect("a snapshot exists")
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
-    assert_eq!(
-        newest, "pre_update_0.0.41_20260101_120001.db",
-        "must report the NEWEST real snapshot, not an apk or a lookalike name"
+/// The decision is only used if prepare_and_launch_update actually calls it,
+/// and the reused path must be the only non-written success. The command needs
+/// a live AppHandle/session/database, so pin the call site.
+#[test]
+fn the_install_path_routes_the_backup_decision_through_the_validated_helper() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter().any(|line| line.contains(
+            "backup_path_for_attempt(written, &backup_target, backup_error.as_deref())?"
+        )),
+        "prepare_and_launch_update no longer routes through the validated backup decision"
     );
 }
 

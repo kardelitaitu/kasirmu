@@ -765,13 +765,61 @@ pub async fn start_apk_download(
 }
 
 /// Filename prefix the pre-update writer uses, and the only prefix the pruner
-/// may delete. Also the shape `lookup_pre_update_backup` re-derives when the
-/// settings row that named the backup is gone, so the two cannot drift.
+/// may delete. `parse_pre_update_snapshot` strips this same constant to order
+/// snapshots, so the writer and the pruner cannot drift.
 const PRE_UPDATE_BACKUP_PREFIX: &str = "pre_update_";
 
 /// Whether `name` is a pre-update snapshot this module wrote.
 fn is_pre_update_snapshot(name: &str) -> bool {
     name.starts_with(PRE_UPDATE_BACKUP_PREFIX) && name.ends_with(".db")
+}
+
+/// Whether an existing file at `candidate` can serve as this attempt's
+/// pre-update snapshot.
+///
+/// `VACUUM INTO` refuses to overwrite an existing destination, so a second
+/// preparation inside the same second lands on the file the first attempt just
+/// wrote. Reuse it only when it still opens read-only, passes
+/// `PRAGMA integrity_check` and carries a schema through
+/// `kasirmu_core::db::validate_candidate`: an empty or truncated file left by an
+/// interrupted write must never be reported as a recovery point.
+fn existing_snapshot_is_reusable(candidate: &Path) -> bool {
+    if !candidate.is_file() {
+        return false;
+    }
+    let report = kasirmu_core::db::validate_candidate(candidate);
+    // `is_restorable` alone would accept a zero-byte file: SQLite opens it as
+    // an empty database and `PRAGMA integrity_check` answers ok. A snapshot of
+    // the store always carries `schema_migrations`, so require a schema id too.
+    report.verdict.is_restorable() && report.candidate_schema.is_some()
+}
+
+/// Which backup path an attempt may report after `VACUUM INTO`.
+///
+/// `written` is `Some` only when the snapshot was created by this call.
+/// When it is `None`, an existing file at `backup_target` is reused only if
+/// `existing_snapshot_is_reusable` accepts it; every other failure goes
+/// through `require_pre_update_backup`, which fails closed.
+fn backup_path_for_attempt(
+    written: Option<String>,
+    backup_target: &Path,
+    backup_error: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    if let Some(path) = written {
+        return Ok(Some(path));
+    }
+    if existing_snapshot_is_reusable(backup_target) {
+        tracing::info!(
+            path = %backup_target.display(),
+            "reusing the existing pre-update snapshot for this attempt"
+        );
+        return Ok(Some(backup_target.to_string_lossy().to_string()));
+    }
+    if let Some(error) = backup_error {
+        tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
+    }
+    require_pre_update_backup(backup_error)?;
+    Ok(None)
 }
 
 /// Delete all but the newest `keep` pre-update backups in `backup_dir`.
@@ -862,33 +910,6 @@ fn require_pre_update_backup(backup_error: Option<&str>) -> Result<(), AppError>
     }
 }
 
-/// The newest pre-update snapshot in `backup_dir`, if any.
-///
-/// Used when the backup is known to be on disk but the settings row that named
-/// it is missing or stale — settings can be cleared (a profile reset, a restore
-/// of an older settings table) while the snapshot itself survives, and reporting
-/// `backupPath: null` in that case told the renderer there was no recovery point
-/// when there demonstrably was one. Ordering rules are
-/// [`parse_pre_update_snapshot`]'s, not the filesystem's.
-async fn newest_pre_update_snapshot(backup_dir: &Path) -> Option<PathBuf> {
-    let names = pre_update_snapshot_names(backup_dir).await;
-    newest_pre_update_snapshot_name(&names).map(|name| backup_dir.join(name))
-}
-
-/// Every file name in `backup_dir`, or nothing when it cannot be read.
-async fn pre_update_snapshot_names(backup_dir: &Path) -> Vec<String> {
-    let Ok(mut entries) = tokio::fs::read_dir(backup_dir).await else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        if let Some(name) = entry.file_name().to_str() {
-            names.push(name.to_string());
-        }
-    }
-    names
-}
-
 /// A pre-update snapshot, as the pruner and the lookup see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreUpdateSnapshot {
@@ -927,23 +948,6 @@ fn parse_pre_update_snapshot(name: &str) -> Option<PreUpdateSnapshot> {
         name: name.to_string(),
         written_at,
     })
-}
-
-/// The newest parseable snapshot name in `names`.
-///
-/// Split out from the directory walk so the reduction can be tested without
-/// depending on the order the filesystem happens to hand entries back: that
-/// order is not promised by any POSIX or Windows guarantee, so a test leaning
-/// on it proves nothing — a first-match-wins bug passes whenever the newest
-/// entry happens to come back first. Proven by `newest_snapshot_name_picks_
-/// the_latest_stamp_in_any_order`, which puts a lexically GREATER but older
-/// name after the one that must win.
-fn newest_pre_update_snapshot_name<S: AsRef<str>>(names: &[S]) -> Option<String> {
-    names
-        .iter()
-        .filter_map(|name| parse_pre_update_snapshot(name.as_ref()))
-        .max_by(|left, right| left.written_at.cmp(&right.written_at))
-        .map(|snapshot| snapshot.name)
 }
 
 /// Create safety SQLite backup snapshot before installing update.
@@ -991,12 +995,15 @@ pub async fn prepare_and_launch_update(
 
     let backup_result = db_guard.execute("VACUUM INTO ?1", rusqlite::params![backup_str]);
 
+    // `VACUUM INTO` refuses a destination that already exists. Two preparations
+    // inside the same clock second share a file name, so a retry after an
+    // interrupted handoff used to fail closed even though the first attempt's
+    // snapshot was sitting on disk. Reuse an existing file only when it still
+    // validates as a restorable snapshot; every other failure stays fail-closed.
     let backup_error = backup_result.as_ref().err().map(ToString::to_string);
-    if let Err(e) = &backup_result {
-        tracing::warn!("VACUUM INTO pre-update backup warning: {e}");
-    }
-    require_pre_update_backup(backup_error.as_deref())?;
-    let backup_path_opt = backup_result.ok().map(|_| backup_str.clone());
+    let written = backup_result.ok().map(|_| backup_str.clone());
+    let backup_path_opt =
+        backup_path_for_attempt(written, &backup_target, backup_error.as_deref())?;
 
     // Save previous version and backup path in settings. Both writes are fail-closed,
     // and deliberately so: `require_pre_update_backup` above refuses an update whose
@@ -1022,20 +1029,6 @@ pub async fn prepare_and_launch_update(
     }
     drop(db_guard);
 
-    // What the renderer is told, which is not always what this call wrote. When
-    // `VACUUM INTO` refuses because the destination already exists, the snapshot
-    // from an earlier attempt is still on disk and still a valid recovery point —
-    // and this code used to answer `backupPath: null` for it, i.e. "installed
-    // with no backup" about a file sitting in the cache directory. Resolve the
-    // path independently of the writer's success rather than trusting the
-    // writer's result alone.
-    let reported_backup_path = match backup_path_opt {
-        Some(path) => Some(path),
-        None => newest_pre_update_snapshot(&backup_dir)
-            .await
-            .map(|path| path.to_string_lossy().to_string()),
-    };
-
     // Bound the cache directory. The snapshot just written is now the newest, so
     // pruning here keeps the recovery point that matters and discards only older
     // attempts. Deliberately after the two settings writes: those name the backup
@@ -1046,7 +1039,7 @@ pub async fn prepare_and_launch_update(
     Ok(PrepareUpdateResult {
         ready: true,
         apk_path,
-        backup_path: reported_backup_path,
+        backup_path: backup_path_opt,
         previous_version: current_version,
     })
 }

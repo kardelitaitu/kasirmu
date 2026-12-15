@@ -89,9 +89,12 @@ that operators must know how to rotate safely (audit finding **L-4**).
     mtime loses to the stamp because a copy, a restore or a stepped clock can
     move it, while the stamp is the writer's own record. A name whose stamp
     does not parse is not a snapshot this code wrote, so it is never deleted.
-    `prepare_and_launch_update` also reports the newest surviving snapshot as
-    `backupPath` when `VACUUM INTO` refused because the destination already
-    existed, instead of reporting no recovery point about a file on disk.
+    A second preparation inside the same clock second collides with the snapshot the
+    first attempt wrote, and `VACUUM INTO` refuses an existing destination. That
+    collision is reused as `backupPath` ONLY when the file still opens read-only,
+    passes `PRAGMA integrity_check` and carries a schema through
+    `validate_candidate`; a zero-byte, truncated or garbage file at the same name
+    is refused like any other failed backup rather than reported as a recovery point.
 
     **A refused range no longer wedges the tablet's download.** The APK download
     resumes from a `.part` file, and it used to treat everything but `200`/`206`
