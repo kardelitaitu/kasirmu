@@ -100,6 +100,21 @@ body:has(#retail-sidebar-panel) .memo-stack {
   display: none;
 }
 
+/* A modal dialog owns the screen while it is open. The Store POS overlays live
+   inside .retail-pos, and .retail-pos carries container-type: inline-size (which
+   establishes a stacking context) under .workspace-fullscreen's enter animation:
+   its fixed, z-index 1000 dialog is therefore trapped in the page's stacking
+   context while this fixed stack (z --z-overlay 300) is a sibling of the
+   workspace wrapper under #root and paints ABOVE the dialog. Measured 960x720
+   with ?memos=3: the Keyboard Shortcuts' Close button (x 348-612, y 535-579)
+   returned .memo-banner-title at x 361/388/414, and the modal body was covered
+   by the bubbles. The active modal must win, so the stack yields while any
+   aria-modal dialog is mounted (keyed on the ARIA attribute all dialogs already
+   carry, so this sheet claims no screen's class name). */
+body:has([aria-modal="true"]) .memo-stack {
+  display: none;
+}
+
 /* Row wrapper: a pure height animator. Collapsed until mounted,
    collapsing when exiting; the bubble inside owns every visible
    transform. --memo-delay staggers a BATCH of simultaneous spawns (set

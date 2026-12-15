@@ -428,6 +428,29 @@ describe('Memo stack clearance — the token chain', () => {
     ).toBe(true);
   });
 
+  it('a modal dialog hides the memo stack while it is open (the dialog owns the screen)', () => {
+    // ADDED after measuring 960x720 with ?memos=3 in the Store POS: the
+    // fixed stack (z --z-overlay 300) is a sibling of .workspace-fullscreen
+    // under #root, while the retail dialogs are position:fixed z-index 1000
+    // INSIDE .retail-pos — and .retail-pos's container-type: inline-size
+    // (plus the workspace enter animation) traps those dialogs in a lower
+    // stacking context. The shortcut modal's Close button (x 348-612
+    // y 535-579) hit-tested to .memo-banner-title at x 361/388/414, so the
+    // bubbles sat above the dialog. A mounted aria-modal dialog is the active
+    // surface, so the stack yields to it — keyed on the ARIA attribute every
+    // dialog already carries, not on any screen class.
+    const css = readSheet(SHEETS.memo);
+    const rule = blocksOf(css, 'body:has\\(\\[aria-modal="true"\\]\\) \\.memo-stack');
+    expect(
+      rule.length,
+      'MemoBanner.css must hide .memo-stack while an aria-modal dialog is open — the stack otherwise paints above modal dialogs',
+    ).toBeGreaterThan(0);
+    expect(
+      rule.some((b) => /display:\s*none/.test(b)),
+      'body:has([aria-modal="true"]) .memo-stack must declare display: none',
+    ).toBe(true);
+  });
+
   it('no other sheet declares the token — exactly one default, six scoped overrides, one consumer', () => {
     // Scopes: :root default (tokens), .tablet-shell (tablet),
     // .app-layout (desktop), body:has(.settings-footer) (settings),
