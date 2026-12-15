@@ -34,7 +34,7 @@ import type { CartTaxCacheState } from '@/hooks/useCartTax';
 import type { CartLineTaxInput } from '@/api/tax';
 import { CartTaxWatcher, createIdleTaxState } from '@/features/pos/components/CartTaxWatcher';
 import { recordMark } from '@/utils/perf-metrics';
-import { defaultTenderPresets, DEFAULT_LOW_STOCK_THRESHOLD, parseMoneyInput, type CartId, type CartLine, type CourseId, type LineId, type ModifierSelection, type Money, type Product, type Sku } from '@/types/domain';
+import { defaultTenderPresets, DEFAULT_LOW_STOCK_THRESHOLD, getProductModifierGroups, parseMoneyInput, type CartId, type CartLine, type CourseId, type LineId, type ModifierSelection, type Money, type Product, type Sku } from '@/types/domain';
 import { useSound } from '@/components/useSound';
 import { useOptionalTheme } from '@/app/ThemeProvider';
 import RetailFnBar from './RetailFnBar';
@@ -62,6 +62,10 @@ function toProduct(p: ProductDto): Product {
     createdAt: p.created_at,
     priceUpdatedAt: p.price_updated_at,
     productType: p.product_type as Product['productType'],
+    // Modifier groups live in the product's notes as JSON (same contract as
+    // the restaurant menu editor -> getProductModifierGroups). Dropping notes
+    // here made the retail cart's Modifiers button open an empty dialog.
+    notes: p.notes ?? null,
   };
 }
 
@@ -138,7 +142,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   const {
     lines, total, subtotal, discountPercent, discountLabel, discountAmount,
     tipAmount, serviceChargeAmount,
-    addProduct, removeLine, updateQty, changeQty, updateLinePrice, assignCourse, setDiscount, resetCart,
+    addProduct, removeLine, updateQty, changeQty, updateLinePrice, updateLineModifiers, assignCourse, setDiscount, resetCart,
   } = usePosState();
 
   const lineCount = lines.reduce((a, l) => a + l.qty, 0);
@@ -951,11 +955,6 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     changeQty(line.id, 1);
   }, [products, changeQty, addToast, l10n]);
 
-  /** Open the modifier editor for a cart line. */
-  const handleEditModifiers = useCallback((line: CartLine) => {
-    setModifierLine(line);
-  }, []);
-
   // ── SKU / Barcode input ──────────────────────────────────────
 
   const productsRef = useRef(products);
@@ -1366,6 +1365,11 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
 
   // ── Modifier modal state ──────────────────────────────────────
   const [modifierLine, setModifierLine] = useState<CartLine | null>(null);
+  const [modifierProduct, setModifierProduct] = useState<Product | null>(null);
+  const modifierGroups = useMemo(
+    () => (modifierProduct ? getProductModifierGroups(modifierProduct) : []),
+    [modifierProduct],
+  );
 
   // Moved below [selectedCustomer, setSelectedCustomer] so it can reset
   // discount and customer on cart clear (was previously defined before
@@ -1378,8 +1382,62 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     setSerialNumbers({});
     setSelectedCustomer(null);
     setModifierLine(null);
+    setModifierProduct(null);
     setShowClearConfirm(false);
-  }, [resetCart, setDiscount, setSelectedCustomer, setModifierLine]);
+  }, [resetCart, setDiscount, setSelectedCustomer]);
+
+  /**
+   * Open the modifier editor for a cart line. A product with no configured
+   * modifier groups gets an info toast instead of an empty modal (the
+   * restaurant POS's handleEditModifiers does the same).
+   */
+  const handleEditModifiers = useCallback(async (line: CartLine) => {
+    const dto = products.find((p) => p.sku === line.sku);
+    let prod: Product | null = dto ? toProduct(dto) : null;
+    if (!prod && sessionToken) {
+      try {
+        const found = await lookupProductBySkuScoped(sessionToken, line.sku);
+        if (found) prod = { ...toProduct(found), category: found.category ?? 'Uncategorized' };
+      } catch { /* fall through to the not-found toast */ }
+    }
+    if (!prod) {
+      addToast({ message: requiredLocalized(l10n, 'pos-toast-product-not-found'), type: 'error' });
+      return;
+    }
+    if (getProductModifierGroups(prod).length === 0) {
+      addToast({ message: requiredLocalized(l10n, 'pos-toast-no-modifiers'), type: 'info' });
+      return;
+    }
+    setModifierProduct(prod);
+    setModifierLine(line);
+  }, [products, sessionToken, addToast, l10n]);
+
+  const handleConfirmModifiers = useCallback(
+    (selections: ModifierSelection[], totalPriceMinor: number) => {
+      if (!modifierLine) return;
+      const applied = updateLineModifiers(
+        modifierLine.id,
+        selections,
+        { minor_units: totalPriceMinor, currency: modifierLine.unit_price.currency },
+      );
+      if (!applied) {
+        // Leave the modal open so the operator can correct, and say why.
+        addToast({
+          message: requiredLocalized(l10n, 'pos-toast-line-price-currency-mismatch'),
+          type: 'error',
+        });
+        return;
+      }
+      setModifierLine(null);
+      setModifierProduct(null);
+    },
+    [modifierLine, updateLineModifiers, addToast, l10n],
+  );
+
+  const closeModifierModal = useCallback(() => {
+    setModifierLine(null);
+    setModifierProduct(null);
+  }, []);
 
   const ensureCart = useCallback(async (currency: string): Promise<CartId | null> => {
     if (cartId) return cartId;
@@ -2387,32 +2445,20 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       />
 
       {/* ── Item modifier modal ──────────── */}
-      {/*
-       * NOT WIRED, and deliberately left inert rather than half-wired.
-       *
-       * `groups={[]}` means the modal has nothing to select, so Confirm has
-       * nothing to return -- and onConfirm discards both arguments anyway.
-       * The retail Modifiers button in RetailCartPanel.tsx:305-315 therefore
-       * opens a dialog that cannot change the cart.
-       *
-       * The data is missing end to end, which is why this cannot be fixed
-       * here: `ProductDto` has no modifier field, `toProduct` (:49-61) cannot
-       * carry one, and crates/kasirmu-bridge/src/products.rs returns none.
-       * RetailMenu is the working reference -- RestaurantMenu.tsx:642 feeds
-       * real groups from `getProductModifierGroups` and :263 applies the
-       * returned price AND selections to the cart line.
-       *
-       * Wiring the button to an always-empty dialog is worse than the stub:
-       * it looks finished. Leave it inert until the backend read exists.
-       */}
+      {/* Same contract as the restaurant POS: groups come from
+          `getProductModifierGroups` (product.notes JSON produced by the menu
+          editor, or product.modifierGroups), initial selections from the cart
+          line, and confirm writes the returned selections + price back through
+          `updateLineModifiers`. */}
       <ItemModifierModal
         open={!!modifierLine}
-        productName={modifierLine?.name ?? modifierLine?.sku ?? ''}
-        basePriceMinor={modifierLine?.unit_price.minor_units ?? 0}
-        currency={modifierLine?.unit_price.currency ?? 'IDR'}
-        groups={[]}
-        onConfirm={() => setModifierLine(null)}
-        onClose={() => setModifierLine(null)}
+        productName={modifierProduct?.name ?? modifierLine?.name ?? modifierLine?.sku ?? ''}
+        basePriceMinor={modifierProduct?.price.minor_units ?? modifierLine?.unit_price.minor_units ?? 0}
+        currency={modifierProduct?.price.currency ?? modifierLine?.unit_price.currency ?? 'IDR'}
+        groups={modifierGroups}
+        initialSelections={modifierLine?.modifiers}
+        onConfirm={handleConfirmModifiers}
+        onClose={closeModifierModal}
       />
     </div>
   </>

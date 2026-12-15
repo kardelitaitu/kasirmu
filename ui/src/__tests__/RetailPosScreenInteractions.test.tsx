@@ -1873,4 +1873,118 @@ describe('RetailPosScreen — interactions', () => {
     vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValue([]);
     vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(null);
   });
+
+  // ── Cart line modifiers ─────────────────────────────────────────
+  //
+  // The cart's Modifiers button used to open ItemModifierModal with
+  // `groups={[]}` ("No options available") and discard the confirmed
+  // selections, because the retail toProduct() dropped ProductDto.notes —
+  // where the menu editor serializes modifier groups as JSON — on the way
+  // in. These cases pin the contract: groups are parsed from notes, the
+  // dialog shows real options, and Confirm writes the selections and the
+  // resulting price back to the line through updateLineModifiers.
+  describe('cart line modifiers', () => {
+    const modifierNotes = JSON.stringify([
+      {
+        id: 'grp-topping',
+        name: 'Topping',
+        minSelections: 0,
+        maxSelections: 2,
+        sortOrder: 0,
+        modifiers: [
+          { id: 'mod-cheese', name: 'Extra Cheese', priceMinor: 500, sortOrder: 0, isDefault: false },
+          { id: 'mod-egg', name: 'Fried Egg', priceMinor: 1000, sortOrder: 1, isDefault: false },
+        ],
+      },
+    ]);
+
+    async function renderWithNotes(
+      notes: string | null,
+      updateLineModifiers: ReturnType<typeof vi.fn>,
+    ) {
+      const productsApi = await import('@/api/products');
+      vi.mocked(productsApi.listProductsScoped).mockResolvedValue(
+        retailProducts.map((p) => (p.sku === 'SKU-001' ? { ...p, notes } : p)),
+      );
+      const posState = await import('@/features/sales/usePosState');
+      vi.mocked(posState.usePosState).mockReturnValue(createUsePosStateMock({
+        lines: [{
+          id: 'line-1' as LineId,
+          sku: 'SKU-001' as Sku,
+          name: 'Indomie Goreng',
+          category: 'cat-food',
+          qty: 1,
+          unit_price: { minor_units: 3500, currency: 'IDR' },
+        }],
+        subtotal: { minor_units: 3500, currency: 'IDR' },
+        total: { minor_units: 3500, currency: 'IDR' },
+        updateLineModifiers,
+      }));
+      await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+      await waitFor(() =>
+        expect(screen.getAllByText('Indomie Goreng').length).toBeGreaterThanOrEqual(1),
+      );
+      await waitFor(() =>
+        expect(document.querySelector('.retail-cart-modifier-btn')).not.toBeNull(),
+      );
+    }
+
+    it('shows the note-configured groups and writes choices back to the line', async () => {
+      const updateLineModifiers = vi.fn(() => true);
+      await renderWithNotes(modifierNotes, updateLineModifiers);
+
+      await userEvent.click(document.querySelector('.retail-cart-modifier-btn')!);
+      const dialog = await screen.findByRole('dialog', { name: /Customise Indomie Goreng/ });
+      expect(dialog.textContent).toMatch(/Topping/);
+      expect(dialog.textContent).toMatch(/Extra Cheese/);
+
+      await userEvent.click(screen.getByTestId('modifier-mod-cheese'));
+      await userEvent.click(screen.getByRole('button', { name: /Add to Cart/i }));
+
+      expect(updateLineModifiers).toHaveBeenCalledTimes(1);
+      expect(updateLineModifiers).toHaveBeenCalledWith(
+        'line-1',
+        [expect.objectContaining({
+          groupId: 'grp-topping',
+          groupName: 'Topping',
+          modifierId: 'mod-cheese',
+          modifierName: 'Extra Cheese',
+          priceMinor: 500,
+        })],
+        { minor_units: 4000, currency: 'IDR' },
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: /Customise Indomie Goreng/ })).toBeNull(),
+      );
+    });
+
+    it('toasts instead of opening an empty dialog when the product has no modifier groups', async () => {
+      const updateLineModifiers = vi.fn(() => true);
+      await renderWithNotes(null, updateLineModifiers);
+
+      await userEvent.click(document.querySelector('.retail-cart-modifier-btn')!);
+      await waitFor(() => {
+        expect(screen.getByRole('alert').textContent)
+          .toMatch(/No modifiers are configured for this item/);
+      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(updateLineModifiers).not.toHaveBeenCalled();
+    });
+
+    it('keeps the dialog open when the line price write is refused', async () => {
+      const updateLineModifiers = vi.fn(() => false);
+      await renderWithNotes(modifierNotes, updateLineModifiers);
+
+      await userEvent.click(document.querySelector('.retail-cart-modifier-btn')!);
+      await screen.findByRole('dialog', { name: /Customise Indomie Goreng/ });
+      await userEvent.click(screen.getByTestId('modifier-mod-cheese'));
+      await userEvent.click(screen.getByRole('button', { name: /Add to Cart/i }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert').textContent)
+          .toMatch(/Cannot change this item's price while the cart holds another currency/);
+      });
+      expect(screen.getByRole('dialog', { name: /Customise Indomie Goreng/ })).toBeInTheDocument();
+    });
+  });
 });
