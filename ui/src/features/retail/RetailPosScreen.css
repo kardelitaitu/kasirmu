@@ -3870,9 +3870,135 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 /* The dim belongs to the contents, not the button: opacity on the button
-   would also fade the out-of-stock badge that explains the dim. */
-.retail-tile--disabled > :not(.retail-tile-out-badge) {
+   would also fade the out-of-stock badge that explains the dim. It also
+   must not fade the add badge (now inside the footer), which stays a
+   legible muted "minus" instead of a ghost of a control. */
+.retail-tile--disabled .retail-tile-thumb,
+.retail-tile--disabled .retail-tile-name,
+.retail-tile--disabled .retail-tile-price {
   opacity: 0.55;
+}
+
+/* Add badge — mirrors the Restaurant POS card's pinned circular action
+   badge. Always visible on an in-stock tile (not hover-only): a tablet has
+   no hover, and the badge is what tells a cashier the whole tile is a tap
+   target. The badge is decorative (aria-hidden) because the tile button
+   already carries the product name + price as its accessible name. */
+/* The badge sits in the tile footer beside the price, not absolutely over
+   it: an absolute badge overlapped the second line of long product names
+   (measured 2026-12-15). In flow it never covers the name, and the price
+   centres in the space left of it. */
+.retail-tile-footer {
+  margin-top: auto;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+}
+
+.retail-tile-add-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.retail-tile-add-badge {
+  display: block;
+  flex-shrink: 0;
+  width: var(--space-7);
+  height: var(--space-7);
+  transition:
+    transform var(--duration-150) var(--ease-out),
+    width var(--duration-200) cubic-bezier(0.16, 1, 0.3, 1),
+    height var(--duration-200) cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.retail-tile-add-badge circle {
+  fill: var(--color-bg-hover);
+  transition: fill var(--duration-150) var(--ease-out);
+}
+
+.retail-tile-add-badge path {
+  fill: none;
+  stroke: var(--color-fg-secondary);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke var(--duration-150) var(--ease-out);
+}
+
+.retail-tile:hover:not(.retail-tile--disabled) .retail-tile-add-badge,
+.retail-tile:focus-visible:not(.retail-tile--disabled) .retail-tile-add-badge {
+  transform: scale(1.12);
+}
+
+.retail-tile:hover:not(.retail-tile--disabled) .retail-tile-add-badge circle,
+.retail-tile:focus-visible:not(.retail-tile--disabled) .retail-tile-add-badge circle {
+  fill: var(--color-accent);
+}
+
+.retail-tile:hover:not(.retail-tile--disabled) .retail-tile-add-badge path,
+.retail-tile:focus-visible:not(.retail-tile--disabled) .retail-tile-add-badge path {
+  stroke: var(--color-accent-fg);
+}
+
+.retail-tile:active:not(.retail-tile--disabled) .retail-tile-add-badge {
+  transform: scale(0.92);
+}
+
+.retail-tile:active:not(.retail-tile--disabled) .retail-tile-add-badge circle {
+  fill: var(--color-accent);
+}
+
+.retail-tile:active:not(.retail-tile--disabled) .retail-tile-add-badge path {
+  stroke: var(--color-accent-fg);
+}
+
+/* Added confirmation (400ms) — the tapped tile's badge turns green.
+   The :hover/:active partners below repeat the state at equal-or-higher
+   specificity because the pointer is usually STILL over the tile right
+   after a click: the plain `--added` selectors would lose to the hover
+   rules above and a mouse user would never see the check. */
+.retail-tile--added,
+.retail-tile--added:hover:not(.retail-tile--disabled),
+.retail-tile--added:active:not(.retail-tile--disabled) {
+  border-color: var(--color-success);
+}
+
+.retail-tile--added .retail-tile-add-badge circle,
+.retail-tile--added:hover:not(.retail-tile--disabled) .retail-tile-add-badge circle,
+.retail-tile--added:active:not(.retail-tile--disabled) .retail-tile-add-badge circle {
+  fill: var(--color-success);
+}
+
+.retail-tile--added .retail-tile-add-badge path,
+.retail-tile--added:hover:not(.retail-tile--disabled) .retail-tile-add-badge path,
+.retail-tile--added:active:not(.retail-tile--disabled) .retail-tile-add-badge path {
+  stroke: var(--color-accent-fg);
+}
+
+.retail-tile-add-icon--disabled .retail-tile-add-badge circle {
+  fill: var(--color-bg-hover);
+}
+
+.retail-tile-add-icon--disabled .retail-tile-add-badge path {
+  stroke: var(--color-fg-tertiary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .retail-tile--added .retail-tile-add-badge {
+    animation: retail-add-badge-pop 300ms var(--ease-out);
+  }
+
+  @keyframes retail-add-badge-pop {
+    0%   { transform: scale(0.6); }
+    60%  { transform: scale(1.15); }
+    100% { transform: scale(1); }
+  }
 }
 
 .retail-tile-thumb {
@@ -3951,7 +4077,6 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
    So it moves unchanged rather than being removed or re-sized. If the owner decides a
    price must not carry its own size, the declaration to delete is the next line. */
 .retail-tile-price {
-  margin-top: auto;
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
   color: var(--color-accent);

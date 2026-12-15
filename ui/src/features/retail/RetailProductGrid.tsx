@@ -382,20 +382,23 @@ interface ProductTileCellExtraProps {
   columnCount: number;
   onAddProduct: (p: ProductDto) => void;
   outOfStockLabel: string;
+  /** SKU whose tile is in its 400ms "added" confirmation flash. */
+  addedSku: string | null;
 }
 
 const ProductTileCell = function ProductTileCell({
-  columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel,
+  columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel, addedSku,
 }: CellComponentProps<ProductTileCellExtraProps>) {
   const idx = rowIndex * columnCount + columnIndex;
   if (idx >= products.length) return null;
   const product = products[idx]!;
   const isOutOfStock = !product.in_stock || (product.stock_qty != null && product.stock_qty <= 0);
+  const isAdded = product.sku === addedSku;
   return (
     <div style={{ ...style, padding: TILE_GAP / 2 }}>
       <button
         type="button"
-        className={`retail-tile${isOutOfStock ? ' retail-tile--disabled' : ''}`}
+        className={`retail-tile${isOutOfStock ? ' retail-tile--disabled' : ''}${isAdded ? ' retail-tile--added' : ''}`}
         onClick={() => { if (!isOutOfStock) onAddProduct(product); }}
         disabled={isOutOfStock}
         aria-label={`${product.name} ${formatMoney(product.price)}${isOutOfStock ? ` (${outOfStockLabel})` : ''}`}
@@ -405,7 +408,22 @@ const ProductTileCell = function ProductTileCell({
           <span className="retail-tile-out-badge" aria-hidden="true">{outOfStockLabel}</span>
         )}
         <span className="retail-tile-name">{product.name}</span>
-        <span className="retail-tile-price">{formatMoney(product.price)}</span>
+        <span className="retail-tile-footer">
+          <span className="retail-tile-price">{formatMoney(product.price)}</span>
+          <span
+            className={`retail-tile-add-icon${isOutOfStock ? ' retail-tile-add-icon--disabled' : ''}`}
+            aria-hidden="true"
+          >
+            <svg viewBox="0 0 24 24" className="retail-tile-add-badge" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              {isOutOfStock
+                ? <path d="M8 12h8" />
+                : isAdded
+                  ? <path d="M8.5 12.5l2.5 2.5 4.5-5" />
+                  : <path d="M12 8v8M8 12h8" />}
+            </svg>
+          </span>
+        </span>
       </button>
     </div>
   );
@@ -424,6 +442,24 @@ export default function RetailProductGrid({
 }: RetailProductGridProps) {
   const { l10n } = useLocalization();
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
+  // Tile add confirmation: mirrors the Restaurant POS card flash — the
+  // tapped tile shows a green check badge for 400ms so a busy cashier gets
+  // a visible receipt for the tap even when the cart is out of view.
+  const [addedSku, setAddedSku] = useState<string | null>(null);
+  const addedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
+  }, []);
+  const { onAddProduct } = actions;
+  const handleTileAdd = useCallback((p: ProductDto) => {
+    onAddProduct(p);
+    setAddedSku(p.sku);
+    if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
+    addedTimerRef.current = setTimeout(() => {
+      setAddedSku(null);
+      addedTimerRef.current = null;
+    }, 400);
+  }, [onAddProduct]);
 
   // ── Image-grid container measurement (react-window v2 responsive cols) ──
   const [gridWidth, setGridWidth] = useState(0);
@@ -679,8 +715,9 @@ export default function RetailProductGrid({
                 products: filteredProducts,
                 catHue,
                 columnCount: gridColCount,
-                onAddProduct: actions.onAddProduct,
+                onAddProduct: handleTileAdd,
                 outOfStockLabel: requiredLocalized(l10n, 'retail-product-out-of-stock'),
+                addedSku,
               }}
               columnCount={gridColCount}
               columnWidth={gridCellWidth}

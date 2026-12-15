@@ -621,6 +621,70 @@ describe('RetailProductGrid', () => {
       expect(tile.querySelector('.retail-tile-price')?.textContent).toMatch(/Rp.*10\.000/);
       expect(tile.querySelector('.retail-tile-out-badge')).toBeNull();
     });
+
+    it('draws an add badge on an in-stock tile and a muted minus on an out-of-stock tile', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: {
+          viewMode: 'grid',
+          filteredProducts: [
+            makeProduct({ name: 'Available Widget' }),
+            makeProduct({ sku: 'SKU-002' as Sku, name: 'Sold Out Widget', in_stock: false, stock_qty: 0 }),
+          ],
+        },
+      })} />);
+
+      const inStock = await screen.findByRole('button', { name: /Available Widget/ });
+      expect(inStock.querySelector('.retail-tile-add-icon')?.getAttribute('aria-hidden')).toBe('true');
+      expect(inStock.querySelector('.retail-tile-add-badge circle')).not.toBeNull();
+      expect(inStock.querySelector('.retail-tile-add-badge path')?.getAttribute('d')).toBe('M12 8v8M8 12h8');
+      expect(inStock.classList.contains('retail-tile--added')).toBe(false);
+
+      const outOfStock = await screen.findByRole('button', { name: /Sold Out Widget.*Out of stock/ });
+      expect(outOfStock.querySelector('.retail-tile-add-icon--disabled')).not.toBeNull();
+      expect(outOfStock.querySelector('.retail-tile-add-badge path')?.getAttribute('d')).toBe('M8 12h8');
+    });
+
+    it('flashes the tapped tile green with a check for 400ms after adding', async () => {
+      const onAddProduct = vi.fn();
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: { viewMode: 'grid', filteredProducts: [makeProduct()] },
+        actions: { onAddProduct },
+      })} />);
+
+      const tile = await screen.findByRole('button', { name: /Test Product/ });
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(tile);
+        expect(onAddProduct).toHaveBeenCalledTimes(1);
+        expect(tile.classList.contains('retail-tile--added')).toBe(true);
+        expect(tile.querySelector('.retail-tile-add-badge path')?.getAttribute('d')).toBe('M8.5 12.5l2.5 2.5 4.5-5');
+
+        act(() => { vi.advanceTimersByTime(399); });
+        expect(tile.classList.contains('retail-tile--added')).toBe(true);
+
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(tile.classList.contains('retail-tile--added')).toBe(false);
+        expect(tile.querySelector('.retail-tile-add-badge path')?.getAttribute('d')).toBe('M12 8v8M8 12h8');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not add or flash an out-of-stock tile when clicked', async () => {
+      const onAddProduct = vi.fn();
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: {
+          viewMode: 'grid',
+          filteredProducts: [makeProduct({ in_stock: false, stock_qty: 0 })],
+        },
+        actions: { onAddProduct },
+      })} />);
+
+      const tile = await screen.findByRole('button', { name: /Test Product.*Out of stock/ });
+      fireEvent.click(tile);
+      expect(onAddProduct).not.toHaveBeenCalled();
+      expect(tile.classList.contains('retail-tile--added')).toBe(false);
+    });
   });
 
   describe('Indonesian locale', () => {
