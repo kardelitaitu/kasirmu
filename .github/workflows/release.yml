@@ -21,7 +21,10 @@
 #       images. `*.tar` is therefore gone from the checksum, inventory and
 #       attestation lists too — an inventory gate that requires an artifact no
 #       job produces fails every release.
-#     * Mobile (android.yml.bak / ios.yml.bak). Never part of this file.
+#     * Mobile. Never part of this file: Android ships from its own live
+#       workflow (.github/workflows/android.yml, tag v* + workflow_dispatch) and
+#       attaches latest-android.json + the APK; iOS has no live workflow
+#       (ios.yml.bak is retired) and an IPA is still attached by hand.
 #     * SignPath and UPDATER_CERT remain OPTIONAL and degrade loudly, as before.
 #
 #   UNVERIFIED BY AUTHORSHIP: the build/sign/publish path cannot be exercised
