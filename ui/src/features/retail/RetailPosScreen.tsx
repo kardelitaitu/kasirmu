@@ -142,7 +142,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   const {
     lines, total, subtotal, discountPercent, discountLabel, discountAmount,
     tipAmount, serviceChargeAmount,
-    addProduct, removeLine, updateQty, changeQty, updateLinePrice, updateLineModifiers, assignCourse, setDiscount, resetCart,
+    addProduct, removeLine, updateQty, changeQty, updateLinePrice, updateLineModifiers, setDiscount, resetCart,
   } = usePosState();
 
   const lineCount = lines.reduce((a, l) => a + l.qty, 0);
@@ -587,6 +587,21 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     });
     return m;
   }, [categories]); // l10n via ref
+
+  // The category strip is scoped to this workspace: the store catalog also holds
+  // restaurant categories (Food, Hot Drinks, ...) that the retail grid cannot
+  // sell, and showing them as empty tabs was a dev-mock leak that also happens in
+  // production whenever a store runs both a shop and a kitchen. Keep a category
+  // when it has NO products (so operators still see a freshly created empty tab)
+  // or when at least one sellable retail/service product files under it.
+  const retailCategories = useMemo(() => {
+    return categories.filter((c) => {
+      const inCat = products.filter((p) =>
+        p.category === c.name || p.category === c.id || p.category?.toLowerCase() === c.name.toLowerCase());
+      if (inCat.length === 0) return true;
+      return inCat.some((p) => p.product_type === 'retail' || p.product_type === 'service');
+    });
+  }, [categories, products]);
 
   const lowStockCount = useMemo(
     () => products.filter((p) => {
@@ -2188,7 +2203,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
           data={{
             productsLoading,
             categoriesLoading,
-            categories,
+            categories: retailCategories,
             activeCategory,
             searchQuery,
             filteredProducts,
@@ -2266,14 +2281,12 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
           onResizeWidth={setRetailCartWidth}
           onStartResize={startResize}
           cartSwipe={cartSwipe as Record<string, unknown>}
-          showCourseSelector={true}
           lineActions={{
             onRemoveLine: handleRemoveLine,
             onIncreaseQty: handleIncreaseQty,
             onUpdateQty: updateQty,
             onSerialChange: handleSerialChange,
             onSetOverrideTarget: setOverrideTarget,
-            onAssignCourse: (lineId, courseId) => { assignCourse(lineId, courseId); },
             onEditModifiers: handleEditModifiers,
           }}
           panelActions={{

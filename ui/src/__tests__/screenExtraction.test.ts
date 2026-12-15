@@ -581,7 +581,6 @@ const SCREENS: ScreenEntry[] = [
     // The composed families. The 29 bases plus the retail-stock-${level literals
     // (RetailProductGrid.tsx:303) are covered here; each key matches one family.
     dynamicClassPrefixes: [
-      'retail-cart-course-',
       'retail-clear-',
       'retail-col-toggle-',
       'retail-credit-',

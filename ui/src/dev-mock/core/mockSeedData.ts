@@ -134,6 +134,11 @@ export const MOCK_CATEGORIES = [
   { id: 'cat-mb', name: 'Motherboards', colour: '#f39c12', icon: 'mb-1' },
   { id: 'cat-psu', name: 'Power Supply', colour: '#1abc9c', icon: 'psu-1' },
   { id: 'cat-cooling', name: 'Cooling & Cases', colour: '#34495e', icon: 'cool-1' },
+  // ── Retail expansion: names must match the product fixture strings exactly ──
+  { id: 'cat-monitors', name: 'Monitors & Displays', colour: '#0ea5e9', icon: 'dots-1' },
+  { id: 'cat-peripherals', name: 'Peripherals', colour: '#8b5cf6', icon: 'dots-2' },
+  { id: 'cat-laptops', name: 'Laptops', colour: '#10b981', icon: 'dots-3' },
+  { id: 'cat-accessories', name: 'Accessories & Cables', colour: '#f59e0b', icon: 'dots-2' },
   // ── Restaurant menu ────────────────────────────────────────────
   { id: 'cat-food', name: 'Food', colour: '#f97316', icon: 'food' },
   { id: 'cat-snack', name: 'Snack', colour: '#f59e0b', icon: 'snack' },

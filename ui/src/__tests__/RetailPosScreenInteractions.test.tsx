@@ -14,7 +14,7 @@ import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import { createUsePosStateMock } from '@/__tests__/test-utils/mocks/usePosState';
 import { mockedBarcode } from '@/__tests__/test-utils/mocks/barcodeScanner';
-import { retailProducts } from '@/__tests__/test-utils/mocks/retailPos';
+import { retailProducts, retailCategories } from '@/__tests__/test-utils/mocks/retailPos';
 import salesFtl from '@/locales/sales.ftl?raw';
 import productsFtl from '@/locales/products.ftl?raw';
 import tablesFtl from '@/locales/tables.ftl?raw';
@@ -1986,5 +1986,35 @@ describe('RetailPosScreen — interactions', () => {
       });
       expect(screen.getByRole('dialog', { name: /Customise Indomie Goreng/ })).toBeInTheDocument();
     });
+  });
+
+  // ── Category strip scoping ──────────────────────────────────────
+  // The store catalog holds both the shop's goods and a kitchen's menu.
+  // A category that only holds restaurant items (Food, Hot Drinks, ...)
+  // is not sellable here. Showing it as an empty tab was the dev-mock leak
+  // that put "Food" next to "Processors (CPU)" in the Store POS strip.
+  it('hides restaurant-only categories from the retail category strip', async () => {
+    const productsApi = vi.mocked(await import('@/api/products'));
+    productsApi.listProductsScoped.mockResolvedValue([
+      ...retailProducts,
+      {
+        sku: 'LATTE', name: 'Caffè Latte', category: 'Food',
+        price: { minor_units: 45000, currency: 'IDR' }, barcode: null, in_stock: true,
+        stock_qty: 20, tax_rate_ids: [], created_at: '', price_updated_at: '',
+        product_type: 'restaurant',
+      },
+    ]);
+    productsApi.listCategoriesScoped.mockResolvedValue([
+      ...retailCategories.map((c) => ({ ...c, icon: 'dots-1' })),
+      { id: 'cat-rest', name: 'Food', colour: '#f97316', icon: 'food' },
+      { id: 'cat-empty', name: 'Empty Tab', colour: '#10b981', icon: 'dots-1' },
+    ]);
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    expect(screen.queryByText('Food')).not.toBeInTheDocument();
+    // A category with no products at all stays visible — operators need a tab
+    // for a freshly created category before they have filed anything under it.
+    expect(screen.getByText('Empty Tab')).toBeInTheDocument();
   });
 });

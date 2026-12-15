@@ -39,12 +39,10 @@ function makeProps(overrides: Partial<RetailCartPanelProps> = {}): RetailCartPan
     onUpdateQty: vi.fn(),
     onSerialChange: vi.fn(),
     onSetOverrideTarget: vi.fn(),
-    onAssignCourse: vi.fn(),
     onEditModifiers: vi.fn(),
   };
   return {
     lines: [makeLine()],
-    showCourseSelector: true,
     lineCount: 2,
     selectedCustomer: null,
     totals: {
@@ -203,39 +201,33 @@ describe('RetailCartPanel — quantity controls', () => {
   });
 });
 
-// ── Course dropdown (restaurant coursing) ───────────────────────
+// ── No restaurant coursing in the retail cart ───────────────────
 
-describe('RetailCartPanel — course dropdown', () => {
-  it('opens the dropdown from the course chip and assigns a course on option click', () => {
-    const onAssignCourse = vi.fn();
+describe('RetailCartPanel — no course selector', () => {
+  it('never renders a course chip or course listbox, even on a line carrying a legacy courseId', () => {
     render(
       <RetailCartPanel
-        {...makeProps({ lineActions: { ...makeProps().lineActions, onAssignCourse } })}
+        {...makeProps({ lines: [makeLine({ courseId: 'main' as CourseId })] })}
       />,
     );
 
-    fireEvent.click(screen.getByLabelText('retail-cart-course-aria'));
-    expect(screen.getByRole('listbox')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('option', { name: /main course/i }));
-    expect(onAssignCourse).toHaveBeenCalledWith('line-1', 'main');
-    // Dropdown closes after a selection.
+    expect(screen.queryByLabelText('retail-cart-course-aria')).toBeNull();
     expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.queryByText(/Course/i)).toBeNull();
   });
 
-  it('offers "None" to clear an assigned course', () => {
-    const onAssignCourse = vi.fn();
+  it('still renders the modifiers button so line modifiers stay editable', () => {
+    const onEditModifiers = vi.fn();
     render(
       <RetailCartPanel
-        {...makeProps({
-          lines: [makeLine({ courseId: 'beverage' as CourseId })],
-          lineActions: { ...makeProps().lineActions, onAssignCourse },
-        })}
+        {...makeProps({ lineActions: { ...makeProps().lineActions, onEditModifiers } })}
       />,
     );
-    fireEvent.click(screen.getByLabelText('retail-cart-course-aria'));
-    fireEvent.click(screen.getByRole('option', { name: /none/i }));
-    expect(onAssignCourse).toHaveBeenCalledWith('line-1', '');
+
+    const btn = screen.getByLabelText(/retail-cart-modifier-aria/);
+    expect(btn).toBeInTheDocument();
+    fireEvent.click(btn);
+    expect(onEditModifiers).toHaveBeenCalled();
   });
 });
 

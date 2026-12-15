@@ -218,7 +218,6 @@ const KNOWN_NOISE_SELECTORS = [
   '.kds-device-status-dropdown',
   '.kds-enrollment-modal',
   '.exit-survey-modal',
-  '.retail-cart-course-dropdown',
   '.pos-hold-modal',
   '.pos-held-list-modal',
   '.pos-close-shift-modal',

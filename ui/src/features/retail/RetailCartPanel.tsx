@@ -1,8 +1,7 @@
-import { useState, useRef, useEffect, type CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 import { requiredLocalized } from '@/components';
 import { useLocalization, Localized } from '@fluent/react';
 import { formatMoney, type Money, type LineId, type Sku, type CourseId, type ModifierSelection } from '@/types/domain';
-import { COURSES, courseLabel, courseEmoji } from '@/types/domain';
 import type { CartLine } from '@/types/domain';
 import type { CustomerDto } from '@/api/customers';
 import { clampRetailCartWidth } from './RetailCartPanel.constants';
@@ -56,8 +55,6 @@ export interface CartLineActions {
   onUpdateQty: (lineId: LineId, qty: number) => void;
   onSerialChange: (lineId: string, serial: string) => void;
   onSetOverrideTarget: (target: { id: LineId; name: string; unit_price: Money } | null) => void;
-  /** Assign a course to a cart line (restaurant coursing). */
-  onAssignCourse: (lineId: LineId, courseId: CourseId) => void;
   /** Open modifier editor for a cart line. */
   onEditModifiers: (line: CartLine) => void;
 }
@@ -74,8 +71,6 @@ export interface CartPanelActions {
 export interface RetailCartPanelProps {
   // Cart data
   lines: CartLine[];
-  /** Whether to show course chips (restaurant mode or product has category mapping). */
-  showCourseSelector?: boolean;
   lineCount: number;
   selectedCustomer: CustomerDto | null;
   totals: CartTotalsData;
@@ -147,26 +142,8 @@ export default function RetailCartPanel({
   onEnsureCart,
   taxSeverity,
   onRetryTaxEstimate,
-  showCourseSelector = false,
 }: RetailCartPanelProps) {
   const { l10n } = useLocalization();
-
-  // ── Course dropdown state ────────────────────────────────────
-  const [courseDropdownLine, setCourseDropdownLine] = useState<LineId | null>(null);
-  const courseDropdownGroupRef = useRef<HTMLSpanElement>(null);
-
-  // Close course dropdown when clicking outside
-  useEffect(() => {
-    if (!courseDropdownLine) return;
-    const handler = (e: MouseEvent) => {
-      if (courseDropdownGroupRef.current && !courseDropdownGroupRef.current.contains(e.target as Node)) {
-        setCourseDropdownLine(null);
-      }
-    };
-    // Use mousedown so it fires before the toggle button's onClick on re-click
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [courseDropdownLine]);
 
   return (
     <>
@@ -217,7 +194,7 @@ export default function RetailCartPanel({
               {lines.map((line) => (
                 <div
                   key={line.id}
-                  className={`retail-cart-line${courseDropdownLine === line.id ? ' retail-cart-line--menu-open' : ''}`}
+                  className="retail-cart-line"
                   data-testid="retail-cart-line-item"
                 >
                   <div className="retail-cart-line-info">
@@ -226,32 +203,27 @@ export default function RetailCartPanel({
                         {line.name ?? line.sku}
                       </div>
                       {/* ── Edit modifiers (compact sliders button) ── */}
-                      {showCourseSelector && (
-                        <button
-                          type="button"
-                          className="retail-cart-modifier-btn"
-                          onClick={() => lineActions.onEditModifiers(line)}
-                          aria-label={requiredLocalized(l10n, 'retail-cart-modifier-aria', { name: line.name ?? line.sku })}
-                          title={l10n.getString('retail-cart-modifier-btn')}
-                        >
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="13" height="13" aria-hidden="true">
-                            <line x1="4" y1="21" x2="4" y2="14" />
-                            <line x1="4" y1="10" x2="4" y2="3" />
-                            <line x1="12" y1="21" x2="12" y2="12" />
-                            <line x1="12" y1="8" x2="12" y2="3" />
-                            <line x1="20" y1="21" x2="20" y2="16" />
-                            <line x1="20" y1="12" x2="20" y2="3" />
-                            <line x1="1" y1="14" x2="7" y2="14" />
-                            <line x1="9" y1="8" x2="15" y2="8" />
-                            <line x1="17" y1="16" x2="23" y2="16" />
-                          </svg>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="retail-cart-modifier-btn"
+                        onClick={() => lineActions.onEditModifiers(line)}
+                        aria-label={requiredLocalized(l10n, 'retail-cart-modifier-aria', { name: line.name ?? line.sku })}
+                        title={l10n.getString('retail-cart-modifier-btn')}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="13" height="13" aria-hidden="true">
+                          <line x1="4" y1="21" x2="4" y2="14" />
+                          <line x1="4" y1="10" x2="4" y2="3" />
+                          <line x1="12" y1="21" x2="12" y2="12" />
+                          <line x1="12" y1="8" x2="12" y2="3" />
+                          <line x1="20" y1="21" x2="20" y2="16" />
+                          <line x1="20" y1="12" x2="20" y2="3" />
+                          <line x1="1" y1="14" x2="7" y2="14" />
+                          <line x1="9" y1="8" x2="15" y2="8" />
+                          <line x1="17" y1="16" x2="23" y2="16" />
+                        </svg>
+                      </button>
                     </div>
-                    {/* ── Meta row: price, course chip, modifier badge ──
-                        The chip used to sit inside the name row and wrapped long
-                        product names onto a second line; it lives below the name
-                        now (the restaurant cart's row-2 arrangement). */}
+                    {/* ── Meta row: price and modifier badge ── */}
                     <div className="retail-cart-line-meta">
                       <div className="retail-cart-line-price">
                         <span className="retail-cart-line-unit">{formatMoney(line.unit_price)}</span>
@@ -274,46 +246,6 @@ export default function RetailCartPanel({
                           </button>
                         )}
                       </div>
-                      {/* ── Course chip ──────────── */}
-                      {showCourseSelector && (
-                        <span className="retail-cart-course-chip-group">
-                          <button
-                            type="button"
-                            className={`retail-cart-course-chip${line.courseId ? ' retail-cart-course-chip--set' : ''}`}
-                            onClick={(e) => { e.stopPropagation(); setCourseDropdownLine(courseDropdownLine === line.id ? null : line.id); }}
-                            aria-label={requiredLocalized(l10n, 'retail-cart-course-aria', { name: line.name ?? line.sku })}
-                            title={line.courseId ? `${courseEmoji(line.courseId)} ${courseLabel(line.courseId)}` : 'Set course'}
-                          >
-                            {line.courseId ? `${courseEmoji(line.courseId)} ${courseLabel(line.courseId)}` : '🍽️ Course'}
-                          </button>
-                          {/* ── Course dropdown ──── */}
-                          {courseDropdownLine === line.id && (
-                            <span className="retail-cart-course-dropdown" role="listbox" aria-label={l10n.getString('select-course-aria')} ref={courseDropdownGroupRef}>
-                              <button
-                                type="button"
-                                className={`retail-cart-course-option${!line.courseId ? ' retail-cart-course-option--active' : ''}`}
-                                onClick={() => { lineActions.onAssignCourse(line.id as LineId, ''); setCourseDropdownLine(null); }}
-                                role="option"
-                                aria-selected={!line.courseId}
-                              >
-                                {requiredLocalized(l10n, 'retail-course-none')}
-                              </button>
-                              {COURSES.map((c) => (
-                                <button
-                                  key={c.id}
-                                  type="button"
-                                  className={`retail-cart-course-option${line.courseId === c.id ? ' retail-cart-course-option--active' : ''}`}
-                                  onClick={() => { lineActions.onAssignCourse(line.id as LineId, c.id); setCourseDropdownLine(null); }}
-                                  role="option"
-                                  aria-selected={line.courseId === c.id}
-                                >
-                                  {c.emoji} {c.label}
-                                </button>
-                              ))}
-                            </span>
-                          )}
-                        </span>
-                      )}
                       {/* ── Modifier badge ──────── */}
                       {line.modifiers && line.modifiers.length > 0 && (
                         <span className="retail-cart-modifier-badge">
