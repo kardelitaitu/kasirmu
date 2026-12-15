@@ -345,7 +345,7 @@
   gap: var(--space-2);
   flex: 1 1 auto;
   min-width: 0;
-  min-height: var(--space-10);
+  min-height: var(--space-11);
   padding: 0 var(--space-2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -371,7 +371,7 @@
   font-size: var(--text-sm);
   font-family: var(--font-sans);
   color: var(--color-fg);
-  padding: var(--space-2) 0;
+  padding: var(--space-2_5) 0;
 }
 
 .retail-search-input::placeholder {
@@ -574,7 +574,7 @@
 .retail-add-product-btn {
   margin-left: 0;
   padding: 0 var(--space-4);
-  height: var(--space-10);
+  height: var(--space-11);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
   font-family: var(--font-sans);
@@ -952,7 +952,7 @@
   border: 1px solid var(--color-border);
   background: var(--color-bg-input);
   color: var(--color-fg);
-  min-height: var(--space-10);
+  min-height: var(--touch-target-min);
   border-radius: var(--radius-lg);
   transition:
     border-color var(--duration-150) var(--ease-out),
@@ -3608,7 +3608,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
-  height: var(--space-10);
+  height: var(--space-11);
   padding: 0 var(--space-3);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-medium);
@@ -3647,7 +3647,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
-  height: var(--space-10);
+  height: var(--space-11);
   padding: 0 var(--space-3);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-medium);
@@ -3827,7 +3827,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
-  height: var(--space-10);
+  height: var(--space-11);
   padding: 0 var(--space-3);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-medium);
