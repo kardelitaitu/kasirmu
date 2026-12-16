@@ -491,16 +491,6 @@
       "note": "Single INSERT OR IGNORE INTO tenant_subscription at boot - the default-tenant reconcile, guarded by a has_default check and an && let Ok(written) chain at the call site :355. Idempotent by the OR IGNORE, so a retry is the repair. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status"
     },
-    "apps/mobile-tauri/src/commands/updater.rs:513:.execute": {
-      "fn": "fn prepare_and_launch_update",
-      "note": "SETTING_PREVIOUS_VERSION stamp after the fail-closed VACUUM INTO at :503. Autocommit is accepted, but the discarded error that WAS here (the old `let _ =` spelling) was repaired by 34d0f943a on 2026-12-13: a stamp that cannot be written now refuses the update instead of leaving a backup no rollback can find. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
-      "sql": "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime"
-    },
-    "apps/mobile-tauri/src/commands/updater.rs:521:.execute": {
-      "fn": "fn prepare_and_launch_update",
-      "note": "SETTING_LAST_BACKUP_PATH stamp, same repair and same reason as :513 - fail-closed by 34d0f943a. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
-      "sql": "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime"
-    },
     "crates/kasirmu-api/src/pg/exchange_rates.rs:200:.execute": {
       "fn": "fn create_exchange_rate_pg",
       "note": "PG single INSERT INTO exchange_rates. One statement, one implicit transaction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
@@ -581,7 +571,7 @@
     {
       "fn": "prepare_and_launch_update",
       "frame": "prepare_and_launch_update",
-      "note": "accepted dead end, measured 2026-12-14 while the chain walk was given an IPC flag. The frame is a #[tauri::command] (apps/mobile-tauri/src/commands/updater.rs:463, registered at apps/mobile-tauri/src/app_builder.rs:550): its caller is the WebView over IPC, so it has no Rust call site by construction and the walk cannot see one. The atomicity question this baseline normally settles is answered elsewhere and in the same file: the two settings stamps it runs (:513 SETTING_PREVIOUS_VERSION, :521 SETTING_LAST_BACKUP_PATH) are baselined doors in their own right, each accepted because the enclosing fn already fail-closes on the VACUUM INTO backup before either runs. This row records the IPC surface so a future reader does not read the dead end as a caller that forgot a transaction."
+      "note": "accepted dead end, measured 2026-12-14 while the chain walk was given an IPC flag. The frame is a #[tauri::command] (apps/mobile-tauri/src/commands/updater.rs:990, registered at apps/mobile-tauri/src/app_builder.rs:550): its caller is the WebView over IPC, so it has no Rust call site by construction and the walk cannot see one. The atomicity question this baseline normally settles is answered in the same file: the two settings stamps live in save_pre_update_markers (apps/mobile-tauri/src/commands/updater.rs:963), which wraps both in one unchecked_transaction (e72de5a4b, 2026-12-16) after the enclosing fn fail-closes on the VACUUM INTO backup. This row records the IPC surface so a future reader does not read the dead end as a caller that forgot a transaction."
     }
   ]
 }
