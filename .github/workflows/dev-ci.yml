@@ -1211,6 +1211,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # PyYAML for the two workflow validators in this job (release workflow
+      # validation, workflow syntax); without it both exit 2 before parsing.
+      - name: Install PyYAML (workflow validators)
+        run: python3 -m pip install pyyaml==6.0.3
+
       # Gate: scripts/gates.json -> "page-headings". axe cannot grade this under
       # jsdom: page-has-heading-one aborts with error-occurred on every page in
       # every suite, so a screen with no <h1> shipped green FOUR times (WorkspaceHome,
