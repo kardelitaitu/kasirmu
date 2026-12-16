@@ -18,6 +18,7 @@ const UI_SRC = resolve(__dirname, '..');
 const HISTORY = readFileSync(resolve(UI_SRC, 'features/sales/SalesHistoryScreen.css'), 'utf-8');
 const LOOKUP = readFileSync(resolve(UI_SRC, 'features/products/ProductLookupScreen.css'), 'utf-8');
 const RETAIL = readFileSync(resolve(UI_SRC, 'features/retail/RetailPosScreen.css'), 'utf-8');
+const REFUND = readFileSync(resolve(UI_SRC, 'features/sales/RefundModal.css'), 'utf-8');
 
 /** The first rule block (brace-matched) for a selector, whitespace-collapsed. */
 function ruleBody(sheet: string, selector: string): string {
@@ -60,6 +61,59 @@ describe('Sales History sub-view controls sit on the 44px touch floor', () => {
     const body = ruleBody(HISTORY, selector);
     expect(body, selector + ' lost its 44px floor — see round 33 (0bb6628dd sibling)').toMatch(
       /(min-height|height|width):\s*var\(--touch-target-min\)/,
+    );
+  });
+});
+
+// Round 51: the Sales History detail modal's action row (Close, Refund, Reprint,
+// e-Faktur) and the Refund dialog's own controls were still shared .btn--md /
+// space-11 sizes under a fine pointer — 28px buttons, 34px inputs, 39px close —
+// while the history toolbar around them already sat on the 44px floor.
+describe('Sales History detail modal actions sit on the 44px touch floor', () => {
+  it('floors every shared .btn inside the history modal', () => {
+    expect(HISTORY).toMatch(/\.sales-history-modal \.btn\s*\{[^}]*min-height:\s*var\(--touch-target-min\)/);
+  });
+
+  it('floors the e-Faktur stamp fields', () => {
+    const stamp = ruleBody(HISTORY, '.sales-history-stamp-select,\n.sales-history-stamp-input');
+    expect(stamp).toMatch(/min-height:\s*var\(--touch-target-min\)/);
+  });
+
+  it('pins the action row to the scroll port bottom so the 44px buttons stay in view', () => {
+    const actions = ruleBody(HISTORY, '.sales-history-modal-actions');
+    expect(actions).toMatch(/position:\s*sticky/);
+    expect(actions).toMatch(/bottom:\s*0/);
+    expect(actions).toMatch(/background:\s*var\(--color-bg-elevated\)/);
+  });
+});
+
+describe('Refund dialog controls sit on the 44px touch floor', () => {
+  it.each([
+    ['.refund-close', /min-height:\s*var\(--touch-target-min\)/],
+    ['.refund-line-label', /min-height:\s*var\(--touch-target-min\)/],
+    ['.refund-qty-btn', /height:\s*var\(--touch-target-min\)/],
+    ['.refund-input', /min-height:\s*var\(--touch-target-min\)/],
+  ])('%s declares a touch-target floor', (selector, floor) => {
+    expect(ruleBody(REFUND, selector)).toMatch(floor);
+  });
+
+  it('floors the Cancel / Process Refund and Done buttons', () => {
+    expect(REFUND).toMatch(/\.refund-actions \.btn,\s*\.refund-done \.btn\s*\{[^}]*min-height:\s*var\(--touch-target-min\)/);
+  });
+
+  it('pins the refund actions to the scroll port bottom so the commit stays in view', () => {
+    const actions = ruleBody(REFUND, '.refund-actions');
+    expect(actions).toMatch(/position:\s*sticky/);
+    expect(actions).toMatch(/bottom:\s*0/);
+    expect(actions).toMatch(/background:\s*var\(--color-pos-modal-bg\)/);
+  });
+
+  it('mixes the danger text toward the foreground so it clears AA in light theme', () => {
+    expect(ruleBody(REFUND, '.refund-total-amount')).toContain(
+      'color-mix(in srgb, var(--color-danger) 65%, var(--color-fg))',
+    );
+    expect(ruleBody(REFUND, '.refund-error')).toContain(
+      'color-mix(in srgb, var(--color-danger) 65%, var(--color-fg))',
     );
   });
 });

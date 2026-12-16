@@ -19,7 +19,10 @@
   background: var(--color-pos-modal-bg);
   border: 1px solid var(--color-pos-modal-border);
   border-radius: var(--radius-xl);
-  padding: var(--space-6);
+  /* Bottom padding lives on .refund-actions now: that row sticks flush to the
+     scroll port's bottom with no gap and no overlap at scroll end (measured
+     960x600: bar 473-539, total row bottom 459). */
+  padding: var(--space-6) var(--space-6) 0;
   width: 35rem;
   max-width: 90vw;
   max-height: 80vh;
@@ -44,8 +47,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: var(--space-11);
-  min-height: var(--space-11);
+  min-width: var(--touch-target-min);
+  min-height: var(--touch-target-min);
   background: none;
   border: none;
   font-size: var(--text-2xl);
@@ -94,6 +97,7 @@
   align-items: center;
   gap: var(--space-2);
   flex: 1;
+  min-height: var(--touch-target-min);
   cursor: pointer;
 }
 
@@ -114,8 +118,8 @@
 }
 
 .refund-qty-btn {
-  width: var(--space-11);
-  height: var(--space-11);
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-bg-elevated);
@@ -158,6 +162,7 @@
 }
 
 .refund-input {
+  min-height: var(--touch-target-min);
   padding: var(--space-2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -165,7 +170,7 @@
 }
 
 .refund-error {
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   font-size: var(--text-sm);
   margin-bottom: var(--space-2);
   padding: var(--space-2);
@@ -187,16 +192,38 @@
   font-size: var(--text-md);
 }
 
+/* --color-danger as text is 3.6:1 on the white light-theme dialog at this
+   17.5px bold size (below the 4.5 normal-text floor that starts at 18.66px
+   bold); mixing 35% toward --color-fg clears AA in both themes. */
 .refund-total-amount {
   font-size: var(--text-xl);
   font-weight: 700;
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
 }
 
 .refund-actions {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
+  /* Sticky footer: at 960x600 the refund dialog is 480px tall and its content
+     558px, so Cancel / Process Refund sat at y554-598 — below the fold.
+     Pinning the row to the scroll port's bottom keeps the money-moving commit
+     in view without scrolling; the negative margins cancel the modal padding. */
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: var(--space-3) calc(-1 * var(--space-6)) 0;
+  padding: var(--space-3) var(--space-6);
+  background: var(--color-pos-modal-bg);
+  border-top: 1px solid var(--color-pos-modal-border);
+}
+
+/* Cancel / Process Refund (and the Done button on the result state) are shared
+   .btn--md: 28px on a 14px root. Floor them to the same 44px the qty steppers
+   and the close button declare — refunds move money on the tablet. */
+.refund-actions .btn,
+.refund-done .btn {
+  min-height: var(--touch-target-min);
 }
 
 .refund-done {
@@ -213,7 +240,7 @@
 .refund-done-amount {
   font-size: var(--text-2xl);
   font-weight: 700;
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   margin: 0 0 var(--space-6);
 }
 

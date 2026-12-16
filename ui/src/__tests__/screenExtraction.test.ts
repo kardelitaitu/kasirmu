@@ -1340,6 +1340,12 @@ const SCREENS: ScreenEntry[] = [
     // empty <th>, which axe reports as empty-table-header. Cited as a parent
     // sheet, not muted, the same way SessionLockScreen does above.
     parentCss: ['../theme/components.css'],
+    // `btn` (added 2026-12-17): the detail modal's actions are <Button>
+    // elements, so the sheet's new `.sales-history-modal .btn` descendant
+    // rule matches live elements even though the TSX never spells the class
+    // out (Button.tsx prepends it). Same shape as TableManagementScreen's
+    // `.tables-detail-actions .btn` cite above.
+    externalClasses: ['btn'],
   },
   {
     name: 'VoidOrdersScreen',
@@ -1357,6 +1363,10 @@ const SCREENS: ScreenEntry[] = [
     name: 'RefundModal',
     tsx: 'sales/RefundModal.tsx',
     css: ['sales/RefundModal.css'],
+    // `btn` (added 2026-12-17): Cancel / Process Refund and Done are <Button>
+    // elements, so the sheet's `.refund-actions .btn, .refund-done .btn`
+    // floor rules match live elements the static walk cannot see.
+    externalClasses: ['btn'],
   },
   {
     name: 'PriceOverrideModal',
