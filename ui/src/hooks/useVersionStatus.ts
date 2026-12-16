@@ -106,6 +106,28 @@ function emit(next: VersionStatusInfo): void {
   syncUnknownRetry();
 }
 
+/**
+ * Release a Tauri updater handle the shared store is about to drop.
+ *
+ * `updater.check()` adds an `Update` object to the webview's resource table and
+ * hands JS a `Resource` whose only release path is `.close()` — there is no
+ * finalizer (@tauri-apps/api core.js Resource has a WeakMap rid, not a
+ * FinalizationRegistry), so a handle that is overwritten stays in Rust memory
+ * for the life of the webview. `resetVersionStatus` is reachable from the
+ * status pill, the Settings card and the unknown-retry path, so an operator
+ * pressing "check again" on an available release minted one handle per press.
+ *
+ * Best effort on purpose: the handle is already unreachable from the store, and
+ * a close that rejects must not break the reset or the probe that follows.
+ * Test doubles and older plugin versions may not carry `close`.
+ */
+function releaseUpdateHandle(instance: Update | null): void {
+  if (!instance || typeof instance.close !== 'function') return;
+  void Promise.resolve()
+    .then(() => instance.close())
+    .catch(() => {});
+}
+
 async function probe(gen: number): Promise<void> {
   // Version first, and a failed read is a fallback rather than a reason to
   // skip the update check — the two are independent facts, so one throwing
@@ -145,7 +167,12 @@ async function probe(gen: number): Promise<void> {
     // hung connection lands in the `catch` below as `unknown` rather than
     // leaving the card spinning forever.
     const update = await updater.check({ timeout: CHECK_TIMEOUT_MS });
-    if (gen !== generation) return;
+    if (gen !== generation) {
+      // The store was reset while this probe was in flight, so its answer is
+      // dropped. The Update resource the check minted is still ours to release.
+      releaseUpdateHandle(update);
+      return;
+    }
     if (update) {
       emit({
         state: 'update',
@@ -357,7 +384,10 @@ export function resetVersionStatus(): void {
   // state is unknown, and a reset is by definition a fresh question rather than
   // a stale one.
   unknownSince = null;
+  const replaced = snapshot.instance;
   emit(INITIAL);
+  // The old handle is no longer in the store, so nothing can install it.
+  releaseUpdateHandle(replaced);
   // Only start a probe when something is watching. With no listeners the next
   // mount's subscribe() starts one anyway, so probing here would spend a
   // request nobody can see.

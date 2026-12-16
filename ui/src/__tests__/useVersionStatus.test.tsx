@@ -379,4 +379,55 @@ describe('useVersionStatus', () => {
     expect(result.current.instance).toBeNull();
     expect(vi.mocked(updaterCheck)).not.toHaveBeenCalled();
   });
+
+  it('closes the updater resource it is about to drop on reset', async () => {
+    // `updater.check()` adds an Update to the webview resource table, and
+    // `Resource` has no finalizer: the rid is only released by `.close()`.
+    // Overwriting the shared snapshot therefore has to close the handle, or
+    // every "Check again" on an available release leaks one Rust resource.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    const close = vi.fn(() => Promise.resolve());
+    vi.mocked(updaterCheck).mockResolvedValue({
+      version: '0.0.43',
+      close,
+    } as unknown as Awaited<ReturnType<typeof updaterCheck>>);
+
+    const first = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(first.result.current.state).toBe('update'));
+
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+    act(() => resetVersionStatus());
+
+    await waitFor(() => expect(first.result.current.state).toBe('latest'));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  });
+
+  it('closes a superseded handle even when the reset happens mid-probe', async () => {
+    // A probe that resolves AFTER a reset has its answer dropped. The Update
+    // resource it minted is still real, so it must be released too; nothing
+    // else holds a reference to close it.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    const close = vi.fn(() => Promise.resolve());
+    let resolveCheck: ((value: unknown) => void) | undefined;
+    vi.mocked(updaterCheck).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCheck = resolve as unknown as (value: unknown) => void;
+        }) as Promise<never>,
+    );
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1));
+
+    // Reset while check() is still pending, so the answer arrives stale.
+    act(() => resetVersionStatus());
+    await act(async () => {
+      resolveCheck?.({ version: '0.0.43', close });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(result.current.state).not.toBe('update');
+  });
 });
