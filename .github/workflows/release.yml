@@ -505,13 +505,35 @@ jobs:
       # (create org + project + signing policy, install the GitHub App or mint
       # an API token) then set the secrets/vars below. The steps are gated on
       # SIGNPATH_API_TOKEN and are a NO-OP (upload unsigned) until configured.
+      # SignPath's artifact configuration names its files at the ZIP root
+      # (`<pe-file path="*.exe">`, `<msi-file path="*.msi">` in
+      # signpath-onboarding.md), and `*` does not cross a directory separator.
+      # Uploading matrix.upload_path directly would give the artifact the four
+      # globs' least common ancestor as root, so its entries would be
+      # `nsis/....exe` and `msi/....msi` and the configuration would match
+      # nothing. Stage just the installers flat, and leave the .sig files behind
+      # -- they are signatures over the UNSIGNED bytes and are regenerated after
+      # SignPath anyway, so sending them would put stale files in the output.
+      - name: Stage unsigned installers for SignPath
+        if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf signpath-candidate && mkdir -p signpath-candidate
+          find target/release/bundle -type f \( -name '*.exe' -o -name '*.msi' \) -exec cp {} signpath-candidate/ \;
+          [ -n "$(ls -A signpath-candidate)" ] || { echo "::error::no unsigned .exe/.msi to submit to SignPath"; exit 1; }
+
       - name: Upload unsigned installers (SignPath candidate)
-        if: matrix.target == 'desktop-windows'
+        # Only needed when SignPath will be asked to sign. Without the token
+        # this artifact is a duplicate of the fallback upload below, and the
+        # publish job would download both copies -- find would then be free to
+        # pick the unsigned installer (or its stale .sig) for the release.
+        if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
         id: upload-unsigned
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: windows-unsigned
-          path: ${{ matrix.upload_path }}
+          path: signpath-candidate/
           if-no-files-found: error
           retention-days: 1
 
@@ -533,6 +555,31 @@ jobs:
           github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: signed-installers
+
+      # SignPath re-writes the Authenticode bytes of the .exe and .msi, which
+      # invalidates the updater .sig tauri produced over the UNSIGNED payload:
+      # the minisign signature covers the file's bytes, and Authenticode adds
+      # the signature to the PE/MSI container. Without this re-signing step the
+      # signed installer and its updater signature disagree, so the publish
+      # verification rejects the release (or, worse, an upload races the two
+      # artifacts and ships the unsigned file with a signature for other bytes).
+      - name: Re-sign updater payloads after SignPath
+        if: matrix.target == 'desktop-windows' && steps.signpath.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          shopt -s nullglob
+          # Any .sig that survived SignPath's ZIP is the one tauri made for the
+          # UNSIGNED bytes; drop them before signing so find cannot pick a stale
+          # file that happens to sort first.
+          find signed-installers -type f -name '*.sig' -delete
+          mapfile -t installers < <(find signed-installers -type f \( -name '*.exe' -o -name '*.msi' \) | sort)
+          [ "${#installers[@]}" -gt 0 ] || { echo "::error::SignPath produced no signed .exe/.msi to re-sign"; exit 1; }
+          for installer in "${installers[@]}"; do
+            cargo tauri signer sign --app-version "$VERSION" "$installer"
+            [ -f "$installer.sig" ] || { echo "::error::updater signature missing for $installer"; exit 1; }
+          done
 
       - name: Upload signed installers
         if: matrix.target == 'desktop-windows' && steps.signpath.outcome == 'success'
@@ -588,6 +635,11 @@ jobs:
       - name: Download all build artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
+          # Only the per-platform artifact names published by release-build.
+          # windows-unsigned is the SignPath candidate and carries the UNSIGNED
+          # installer plus the now-stale .sig for it; downloading it alongside
+          # desktop-windows would let find pick either copy by directory order.
+          pattern: desktop-*
           path: artifacts/
 
       # RELEASE-04: assemble latest.json (+ beta.json) from the signatures the

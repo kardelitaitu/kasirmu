@@ -509,6 +509,95 @@ def validate(text: str, root=None) -> list[str]:
                     "empty secret is Some(\"\") to tauri's var_os and would "
                     "import an empty certificate; export via GITHUB_ENV instead")
 
+    # ── Windows SignPath re-signs the installer, so the updater .sig must be
+    #    produced AFTER it ────────────────────────────────────────────────
+    #
+    # tauri-cli signs the updater payload from the UNSIGNED NSIS .exe / MSI
+    # during the build. SignPath then Authenticode-signs that same file, which
+    # rewrites its bytes (the certificate is embedded in the PE/MSI container),
+    # so the minisign signature produced before SignPath no longer verifies
+    # against the signed installer. Left alone, the release either fails the
+    # publish signature check or ships the signed installer with a stale .sig.
+    # The workflow must re-sign the signed installers with tauri's own signer
+    # (carrying --app-version, as the build's signing does) before uploading
+    # them. This rule grades that ordering because it cannot be exercised
+    # without a real SignPath token and Windows runner.
+    signpath_idx = next(
+        (i for i, s in enumerate(build_steps)
+         if str(s.get("name", "")).startswith("Sign installers with SignPath")),
+        None)
+    if signpath_idx is not None:
+        later = build_steps[signpath_idx + 1:]
+        resign_steps = [s for s in later
+                        if "cargo tauri signer sign" in str(s.get("run", ""))]
+        if not resign_steps:
+            problems.append(
+                "release.yml has no step that re-signs the updater payload after "
+                "SignPath: SignPath rewrites the .exe/.msi bytes, so the minisign "
+                ".sig tauri produced over the unsigned payload no longer verifies")
+        else:
+            resign = resign_steps[0]
+            if "steps.signpath.outcome == 'success'" not in str(resign.get("if", "")):
+                problems.append(
+                    "the post-SignPath re-sign step is not gated on "
+                    "steps.signpath.outcome == 'success' -- it would run without "
+                    "signed installers or skip when SignPath actually signed")
+            resign_run = str(resign.get("run", ""))
+            if "--app-version" not in resign_run:
+                problems.append(
+                    "the post-SignPath re-sign step does not pass --app-version: "
+                    "the rebuilt signature would lose the version binding the "
+                    "build's original signature carried")
+            upload_signed = next(
+                (i for i, s in enumerate(build_steps)
+                 if str(s.get("name", "")) == "Upload signed installers"),
+                None)
+            if upload_signed is not None and build_steps.index(resign) > upload_signed:
+                problems.append(
+                    "the post-SignPath re-sign step runs AFTER the signed "
+                    "installers are uploaded -- the published .sig would still "
+                    "describe the pre-SignPath bytes")
+
+    # ── The SignPath candidate must not reach the publish job ────────
+    #
+    # The unsigned candidate artifact is uploaded with name windows-unsigned
+    # and contains the unsigned installers plus the .sig files tauri produced
+    # for them. The publish job downloads every artifact when no pattern is
+    # given, so find could pick the unsigned installer (or its stale .sig)
+    # instead of the signed desktop-windows artifact. A pattern restricted to
+    # the per-target artifacts (desktop-*) keeps the candidate out.
+    windows_unsigned_uploads = [
+        s for s in build_steps
+        if str((s.get("with") or {}).get("name", "")) == "windows-unsigned"]
+    for step in windows_unsigned_uploads:
+        candidate_path = str((step.get("with") or {}).get("path", ""))
+        if "matrix.upload_path" in candidate_path:
+            problems.append(
+                "the SignPath candidate artifact uploads matrix.upload_path "
+                "directly: with four wildcard paths the artifact root is their "
+                "least common ancestor, so entries nest under nsis/ and msi/ "
+                "and the documented '*.exe'/'*.msi' artifact configuration "
+                "matches nothing; stage the installers flat instead")
+    if windows_unsigned_uploads:
+        publish_downloads = [
+            s for s in (jobs.get("release-publish", {}).get("steps") or [])
+            if "download-artifact" in str(s.get("uses", ""))]
+        for step in publish_downloads:
+            w = step.get("with") or {}
+            pattern = str(w.get("pattern", ""))
+            if not pattern:
+                problems.append(
+                    "release-publish downloads every artifact, including the "
+                    "unsigned SignPath candidate windows-unsigned -- find could "
+                    "pick its stale .sig or unsigned installer instead of the "
+                    "signed desktop-windows artifact")
+            elif "desktop-" not in pattern:
+                problems.append(
+                    "release-publish's artifact download pattern does not "
+                    "restrict to the desktop-* target artifacts, so the "
+                    "unsigned windows-unsigned candidate can still be picked "
+                    "up by find")
+
     # ── Ordering and privilege ────────────────────────────────────────
     if jobs.get("release-publish", {}).get("needs") != "release-build":
         problems.append("release-publish does not need release-build")
@@ -635,6 +724,21 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("hand the Apple secrets to the build step raw",
      "        env:\n          # macOS builds a universal binary",
      "        env:\n          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}\n          # macOS builds a universal binary"),
+    # SignPath authenticode-signs the .exe/.msi AFTER tauri has produced the
+    # updater .sig over the unsigned bytes. Without the post-SignPath re-sign
+    # step the published signature does not verify against the signed installer.
+    ("publish a stale updater signature after SignPath",
+     '          cargo tauri signer sign --app-version "$VERSION" "$installer"',
+     '          :'),
+    ("re-sign without the app-version binding",
+     '          cargo tauri signer sign --app-version "$VERSION" "$installer"',
+     '          cargo tauri signer sign "$installer"'),
+    ("let the unsigned SignPath candidate reach publish",
+     "          pattern: desktop-*\n          path: artifacts/",
+     "          path: artifacts/"),
+    ("submit a nested ZIP the SignPath configuration cannot match",
+     "          name: windows-unsigned\n          path: signpath-candidate/",
+     "          name: windows-unsigned\n          path: ${{ matrix.upload_path }}"),
 ]
 
 
