@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, fireEvent, act } from '@testing-library/react';
+import { screen, fireEvent, act, within } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluent, withFluentLocale } from '@/i18n/test-utils';
 import { ToastProvider } from '@/components/Toast';
@@ -595,6 +595,25 @@ describe('RetailProductGrid', () => {
   });
 
   describe('Tile grid view', () => {
+    it('exposes each tile as a gridcell inside its row', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: {
+          viewMode: 'grid',
+          filteredProducts: [
+            makeProduct({ name: 'First Widget' }),
+            makeProduct({ sku: 'SKU-002' as Sku, name: 'Second Widget' }),
+          ],
+        },
+      })} />);
+
+      const grid = await screen.findByRole('grid');
+      const cells = within(grid).getAllByRole('gridcell');
+      expect(cells.length).toBe(2);
+      expect(cells[0]).toHaveAttribute('aria-colindex', '1');
+      expect(cells[1]).toHaveAttribute('aria-colindex', '2');
+      expect(cells[0]?.querySelector('.retail-tile')).not.toBeNull();
+    });
+
     it('labels an out-of-stock tile with a visible badge and the same state in its aria-label', async () => {
       await renderWithFluent(<RetailProductGrid {...makeProps({
         data: {

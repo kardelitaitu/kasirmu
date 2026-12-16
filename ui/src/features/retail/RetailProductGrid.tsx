@@ -391,7 +391,7 @@ interface ProductTileCellExtraProps {
 }
 
 const ProductTileCell = function ProductTileCell({
-  columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel, addedSku,
+  ariaAttributes, columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel, addedSku,
 }: CellComponentProps<ProductTileCellExtraProps>) {
   const idx = rowIndex * columnCount + columnIndex;
   if (idx >= products.length) return null;
@@ -399,7 +399,10 @@ const ProductTileCell = function ProductTileCell({
   const isOutOfStock = !product.in_stock || (product.stock_qty != null && product.stock_qty <= 0);
   const isAdded = product.sku === addedSku;
   return (
-    <div style={{ ...style, padding: TILE_GAP / 2 }}>
+    // react-window hands each cell its grid role and aria-colindex
+    // (ariaAttributes); without them the role=row wrapper has no gridcell
+    // children and axe rejects the grid with aria-required-children.
+    <div {...ariaAttributes} style={{ ...style, padding: TILE_GAP / 2 }}>
       <button
         type="button"
         className={`retail-tile${isOutOfStock ? ' retail-tile--disabled' : ''}${isAdded ? ' retail-tile--added' : ''}`}

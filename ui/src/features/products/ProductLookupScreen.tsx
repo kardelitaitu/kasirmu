@@ -493,6 +493,7 @@ interface ProductGridCellExtraProps {
    haven't changed, and memo's return type (ReactNode) conflicts with
    Grid's expected (ReactElement | null). */
 const ProductGridCell = function ProductGridCell({
+  ariaAttributes,
   columnIndex,
   rowIndex,
   style,
@@ -505,7 +506,10 @@ const ProductGridCell = function ProductGridCell({
   if (idx >= products.length) return null;
   const product = products[idx]!;
   return (
-    <div style={{ ...style, padding: CARD_GAP / 2, display: 'flex' }}>
+    // react-window hands each cell its grid role and aria-colindex
+    // (ariaAttributes); without them the role=row wrapper has no gridcell
+    // children and axe rejects the grid with aria-required-children.
+    <div {...ariaAttributes} style={{ ...style, padding: CARD_GAP / 2, display: 'flex' }}>
       <ProductCard
         product={product}
         onAdd={onAdd}
