@@ -308,3 +308,19 @@ describe('Store POS low-stock filter strip can be cleared without the keyboard',
   });
 });
 
+// Round 61: the quantity picker's −/+ buttons measured 23.6x31.5 (rem-based
+// space-9 shrinks with the zoom clamp), and a legacy '.retail-qty-modal input'
+// width:100% rule outranked .retail-qty-input and squeezed them to 31px wide.
+describe('Store POS quantity picker steppers sit on the 44px touch floor', () => {
+  it('floors the − / + steppers on both axes', () => {
+    const body = ruleBody(RETAIL, '.retail-qty-btn');
+    expect(body).toMatch(/width:\s*var\(--touch-target-min\)/);
+    expect(body).toMatch(/height:\s*var\(--touch-target-min\)/);
+  });
+
+  it('floors the numeric field so the stepper row stays 44px tall', () => {
+    const body = ruleBody(RETAIL, '.retail-qty-input');
+    expect(body).toMatch(/min-height:\s*var\(--touch-target-min\)/);
+  });
+});
+

@@ -380,7 +380,9 @@ export default function RetailModals(props: RetailModalsProps) {
                     <th className="retail-credit-th--left">{l10n.getString('retail-credit-col-customer')}</th>
                     <th className="retail-credit-th--right">{l10n.getString('retail-credit-col-amount')}</th>
                     <th className="retail-credit-th--center">{l10n.getString('retail-credit-col-date')}</th>
-                    <th className="retail-credit-th--left"></th>
+                    <th className="retail-credit-th--left">
+                      <span className="sr-only">{l10n.getString('actions-aria')}</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>{credit.sales.map((c) => (
@@ -617,7 +619,9 @@ export default function RetailModals(props: RetailModalsProps) {
             <div className="retail-qty-price">{formatMoney(qtyPicker.product.price)}</div>
             <div className="retail-qty-controls">
               <button
+                type="button"
                 className="retail-qty-btn"
+                aria-label={requiredLocalized(l10n, 'retail-qty-decrement-aria')}
                 onClick={() => qtyPicker.onInputChange(String(Math.max(1, (parseInt(qtyPicker.input, 10) || 1) - 1)))}
               >
                 &minus;
@@ -627,11 +631,14 @@ export default function RetailModals(props: RetailModalsProps) {
                 type="number"
                 min={1}
                 value={qtyPicker.input}
+                aria-label={requiredLocalized(l10n, 'retail-qty-input-aria')}
                 onChange={(e) => qtyPicker.onInputChange(e.target.value)}
                 onFocus={(e) => e.target.select()}
               />
               <button
+                type="button"
                 className="retail-qty-btn"
+                aria-label={requiredLocalized(l10n, 'retail-qty-increment-aria')}
                 onClick={() => qtyPicker.onInputChange(String((parseInt(qtyPicker.input, 10) || 1) + 1))}
               >
                 +

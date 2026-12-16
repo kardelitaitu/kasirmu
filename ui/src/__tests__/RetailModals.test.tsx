@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, fireEvent } from '@testing-library/react';
+import { screen, fireEvent, within } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluent, withFluentLocale } from '@/i18n/test-utils';
 import { ToastProvider } from '@/components/Toast';
@@ -402,3 +402,62 @@ describe('RetailModals — Held Carts modal accessible names', () => {
     expect(onDelete).toHaveBeenCalledWith('h1');
   });
 });
+describe('RetailModals — Quantity picker accessible names', () => {
+  it('labels the quantity spinbutton and its − / + steppers', async () => {
+    const props = {
+      ...defaultProps,
+      qtyPicker: {
+        ...defaultProps.qtyPicker,
+        exit: makeExitAnim({ shouldRender: true }),
+        product: { name: 'Indomie Goreng', price: { minor_units: 3500, currency: 'IDR' } },
+        input: '1',
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    expect(screen.getByRole('spinbutton', { name: 'Quantity' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Decrease quantity' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Increase quantity' })).toBeInTheDocument();
+  });
+
+  it('uses the Indonesian labels in the id locale', async () => {
+    const props = {
+      ...defaultProps,
+      qtyPicker: {
+        ...defaultProps.qtyPicker,
+        exit: makeExitAnim({ shouldRender: true }),
+        product: { name: 'Indomie Goreng', price: { minor_units: 3500, currency: 'IDR' } },
+        input: '1',
+      },
+    };
+    await renderWithFluentId(<RetailModals {...props} />);
+
+    expect(screen.getByRole('spinbutton', { name: 'Jumlah' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Kurangi jumlah' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Tambah jumlah' })).toBeInTheDocument();
+  });
+});
+
+describe('RetailModals — Credit reminders table header', () => {
+  it('gives the action column a screen-reader header instead of an empty th', async () => {
+    const props = {
+      ...defaultProps,
+      credit: {
+        ...defaultProps.credit,
+        exit: makeExitAnim({ shouldRender: true }),
+        sales: [{
+          saleId: 'sale-1', customerName: 'John Doe', totalMinor: 125000,
+          currency: 'IDR', createdAt: '2026-12-17T00:00:00Z', settledAt: null, cashierName: 'Owner',
+        }],
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByRole('columnheader')).toHaveLength(4);
+    const actions = within(table).getByRole('columnheader', { name: 'Actions' });
+    expect(actions.querySelector('.sr-only')?.textContent).toBe('Actions');
+    expect(actions).not.toHaveAttribute('aria-label');
+  });
+});
+

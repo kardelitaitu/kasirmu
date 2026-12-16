@@ -1981,8 +1981,10 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-shift-modal input,
 .retail-shift-modal textarea,
-.retail-discount-modal input,
-.retail-qty-modal input {
+.retail-discount-modal input {
+  /* Round 61: the qty picker's number field has its own .retail-qty-input
+     rules (56px wide, borderless, centred). This generic width:100% rule used
+     to win on specificity and squeezed the − / + steppers down to 31px. */
   width: 100%;
   min-height: var(--touch-target-min);
   padding: var(--space-2_5) var(--space-3);
@@ -2007,8 +2009,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-shift-modal input:focus-visible,
 .retail-shift-modal textarea:focus-visible,
-.retail-discount-modal input:focus-visible,
-.retail-qty-modal input:focus-visible {
+.retail-discount-modal input:focus-visible {
   outline: none;
   border-color: var(--color-border-focus);
   box-shadow: inset 0 0 0 1px var(--color-accent-subtle);
@@ -2895,8 +2896,10 @@ body:has([aria-modal="true"]) .retail-reminder-popup {
 }
 
 .retail-qty-btn {
-  width: var(--space-9);
-  height: var(--space-9);
+  /* Round 61: the −/+ steppers measured 23.6x31.5 at 1440 (rem-based space-9
+     shrinks with the zoom clamp) — put them on the literal 44px floor. */
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2923,6 +2926,7 @@ body:has([aria-modal="true"]) .retail-reminder-popup {
 
 .retail-qty-input {
   width: 4rem;
+  min-height: var(--touch-target-min);
   text-align: center;
   font-size: var(--text-xl);
   font-weight: var(--font-weight-semibold);
