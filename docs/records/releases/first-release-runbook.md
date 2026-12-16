@@ -128,28 +128,33 @@ packages. Each package type asks the manifest for its own key first
 (`linux-x86_64-deb`, `windows-x86_64-msi`), and that entry signs the package
 itself.
 
-Local preflight of the key before tagging (fails fast on mismatch — this is the
-same wrap-then-sign-then-verify chain the workflow runs):
+Local preflight of the key before tagging. The wrapper now refuses a mismatched
+seed up front, and the sign-and-verify probe proves the whole chain end to end:
 
 ```bash
 SEED="<64-hex or base64 seed>"
 PUBKEY=$(node -e "const c=require('./apps/desktop-tauri/tauri.conf.json');process.stdout.write(c.plugins.updater.pubkey)")
+# Exits 1 when the seed does not derive the committed pubkey (or when
+# kasirmu-updater.key.pub differs from tauri.conf.json); writes no key file.
 UPDATER_PRIVATE_KEY="$SEED" python3 scripts/updater-key-from-seed.py \
   --pubkey-file kasirmu-updater.key.pub --out /tmp/tauri-updater.key
 echo "dummy" > /tmp/payload.bin
 TAURI_SIGNING_PRIVATE_KEY="$(cat /tmp/tauri-updater.key)" \
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
   cargo tauri signer sign --app-version 0.0.42 /tmp/payload.bin
-# A signature for a DIFFERENT key would still be well-formed; --verify-pubkey is
-# what proves the seed matches the committed pubkey.
-node -e '
-const c=require("./apps/desktop-tauri/tauri.conf.json");
-require("fs").writeFileSync("/tmp/pub.b64", c.plugins.updater.pubkey);'
+# A signature for a DIFFERENT key is still well-formed and carries the same
+# keyid (the box is built around the committed pubkey); --verify-pubkey is what
+# proves the seed actually matches the committed key.
+node scripts/generate-latest-json.mjs 0.0.42 "preflight" linux-x86_64 \
+  /tmp/payload.bin.sig /tmp/payload.bin --verify-pubkey "$PUBKEY" > /dev/null
 ```
 
-Then check the printed keyid against the committed pubkey's
-`untrusted comment` line — they must match, and so must `version:0.0.42` in the
-signature's trusted comment.
+`--verify-pubkey` must print `Pubkey check PASSED`. Do **not** use the printed
+keyid as the check: the box always carries the committed key's keyid, so a
+mismatched seed signs with the same keyid and only fails verification. The
+workflow's "Build Tauri updater signing key from the seed" step runs the same
+wrapper, so a mismatched secret fails in `release-build` before any platform
+builds its installers.
 
 **`UPDATER_CERT` (optional):** base64-encoded Windows code-signing PFX.
 Without it the workflow logs `::warning:: … installers will be UNSIGNED` and
