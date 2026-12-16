@@ -234,6 +234,13 @@ describe('RetailCartPanel — no course selector', () => {
 // ── Pay button + empty state ────────────────────────────────────
 
 describe('RetailCartPanel — pay button and empty state', () => {
+  it('keeps the cart header out of the banner landmark (the POS owns the one <header>)', () => {
+    const { container } = render(<RetailCartPanel {...makeProps()} />);
+    const header = container.querySelector('.retail-cart-header');
+    expect(header?.tagName).toBe('DIV');
+    expect(container.querySelector('header')).toBeNull();
+  });
+
   it('renders the empty state without a pay button when the cart has no lines', () => {
     render(<RetailCartPanel {...makeProps({ lines: [], lineCount: 0 })} />);
     expect(screen.getByText('pos-cart-empty')).toBeInTheDocument();

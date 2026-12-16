@@ -172,12 +172,14 @@ export default function RetailCartPanel({
 
       {/* Right: cart — rounded elevated card, the same shell as the restaurant cart */}
       <div className="retail-cart" style={{ width: retailCartWidth } as CSSProperties} {...cartSwipe}>
-        <header className="retail-cart-header">
+        {/* A plain div, not <header>: the POS already owns the page banner,
+            and a second <header> becomes a duplicate banner landmark. */}
+        <div className="retail-cart-header">
           <h2 className="retail-cart-title">
             {l10n.getString('cart-title')}
             <span className="retail-cart-count">{lineCount}</span>
           </h2>
-        </header>
+        </div>
         {lines.length === 0 ? (
           <div className="retail-cart-empty">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
