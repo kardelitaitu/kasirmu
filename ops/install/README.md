@@ -46,7 +46,11 @@ the platform supports it (`.deb`/`/opt` on Linux, MSI on Windows).
    HTTPS. Mismatch aborts before anything executes.
 3. **Delegate** — native installer runs silently (`/S` NSIS, `msiexec /qn`,
    AppImage install, `dpkg -i`, DMG → `/Applications`). No re-implemented
-   installer logic.
+   installer logic. On Linux the `.deb` registers under the package name
+   tauri-bundler derives from `productName` via kebab-case — `kasir-mu`, not
+   `kasir.mu` — so `install.sh --system` queries the name the downloaded
+   `.deb` actually declares (`dpkg-deb -f … Package`) and `uninstall.sh`
+   removes `kasir-mu`, keeping `kasir.mu` as a legacy alias.
 
 Architecture mapping: `x86_64`/`AMD64` → `linux-x86_64` /
 `windows-x86_64`, `arm64`/`aarch64` → `windows-aarch64` / `linux-aarch64` /
