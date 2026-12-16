@@ -2134,13 +2134,14 @@ async fn scoped_settings_reads_reach_their_bodies_for_an_owner() {
     );
 }
 
-// ── T11: the updater's pre-login settings write cannot land ──────────────
+// ── T11: a hard-coded updater actor cannot write settings ─────────────────
 //
-// `ui/src/frontend/shell/UpdateBanner.tsx:211` calls
-// `setSetting(key, value, 'system_updater')`. `system_updater` occurs exactly
-// once in this repository — at that call site: `git grep -rn system_updater --
-// crates apps ui/src` returns the one line. There is no such user row, no seed,
-// no migration, no constant.
+// HISTORICAL: `system_updater` used to be the actor UpdateBanner passed to the
+// unscoped setSetting in a pre-login settings write; that production call site is
+// gone (updater settings now live in localStorage via updater-manifest.ts and the
+// tablet writes through its scaffolded commands). The test keeps the actor as a
+// standing guard: a hard-coded actor that names no user must not be able to write
+// settings. `system_updater` occurs in this file only.
 //
 // And the command is not decorative about its `user_id`.
 // `kasirmu_bridge::settings::set_setting` runs
@@ -2149,16 +2150,6 @@ async fn scoped_settings_reads_reach_their_bodies_for_an_owner() {
 // `Store::require_permission` → `assignment_for_user(user_id)?`
 // (`crates/kasirmu-core/src/db/staff.rs:220`) — so an id that resolves to no user is
 // an error before `run_set_setting` is ever called.
-//
-// So what this case pins is not "the gate works" but "the feature does not". The
-// banner's own comment at `:204-207` says the unscoped command is used
-// *deliberately*, because the scoped variant needs a session token that does not
-// exist pre-login, and the surrounding `try { … } catch { }` at `:212-214`
-// discards whatever comes back with the note that persistence is "best-effort".
-// Every updater preference the banner writes is therefore refused by a permission
-// check against an identity nobody seeded, silently, on both shells — and no
-// existing test could tell, because the renderer never looks at the result and
-// the UI-side contract test asserts the payload, not the outcome.
 //
 // The read-back goes through `get_setting`, the same layer the write targets, so
 // this does not encode any assumption about table or column names.
