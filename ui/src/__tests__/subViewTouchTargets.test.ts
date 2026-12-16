@@ -140,3 +140,25 @@ describe('Store POS touch (coarse) overrides reach the popup and the override li
   });
 });
 
+// Round 42: at the 960x600 minimum window the Add/Edit Product form is 673px
+// tall in a 504px scroll pane, so its Cancel / Save action row (y 693-737) sat
+// below the fold until the form was scrolled. The action bar now sticks to the
+// bottom of the scroll port, with the form's bottom padding moved onto the bar
+// so the last field still clears it at scroll end (measured: 190px max scroll,
+// last field bottom 474 vs bar top 495 at 960x600).
+describe('Store POS product dialogs keep their action bar in view', () => {
+  it('sticks the modal action bar to the bottom of the scrolling form', () => {
+    const actions = ruleBody(RETAIL, '.retail-edit-modal-actions');
+    expect(actions).toMatch(/position:\s*sticky/);
+    expect(actions).toMatch(/bottom:\s*0/);
+    expect(actions).toMatch(/background:\s*var\(--color-pos-modal-bg\)/);
+  });
+
+  it('moves the form bottom padding onto the sticky bar so the last field clears it', () => {
+    const form = ruleBody(RETAIL, '.retail-edit-modal-form');
+    expect(form).toMatch(/padding:\s*var\(--space-4\) var\(--space-5\) 0/);
+    const actions = ruleBody(RETAIL, '.retail-edit-modal-actions');
+    expect(actions).toContain('var(--space-3) var(--space-5) var(--space-5)');
+  });
+});
+
