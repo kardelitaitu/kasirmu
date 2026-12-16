@@ -1752,11 +1752,13 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 .retail-grid-empty,
 .retail-cart-empty {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--space-3);
-  height: 100%;
+  /* Round 63: the undo bar can sit below the empty state when the last cart
+     line is removed; flex sizing keeps both inside the rounded cart card. */
   color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   font-size: var(--text-sm);
   font-style: italic;
@@ -2742,6 +2744,12 @@ body:has([aria-modal="true"]) .retail-reminder-popup {
   }
 }
 
+.retail-cart-empty + .retail-undo-bar {
+  /* Round 63: when the last line is removed the bar sits below the empty
+     state — keep a gutter so it does not touch the cart card's rounded edge. */
+  margin-bottom: var(--space-2);
+}
+
 .retail-undo-bar-label {
   flex: 1;
   min-width: 0;
@@ -2775,8 +2783,8 @@ body:has([aria-modal="true"]) .retail-reminder-popup {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--space-7);
-  height: var(--space-7);
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
   flex-shrink: 0;
   background: transparent;
   border: none;

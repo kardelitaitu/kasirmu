@@ -335,3 +335,19 @@ describe('Store POS serial-capture field sits on the 44px touch floor', () => {
   });
 });
 
+// Round 63: removing the last cart line swaps in the empty state; the undo
+// bar has to survive that swap, and its dismiss control must match the 44px
+// floor of the other dialog dismiss buttons.
+describe('Store POS undo bar keeps its affordances over the empty cart', () => {
+  it('floors the dismiss control on both axes', () => {
+    const body = ruleBody(RETAIL, '.retail-undo-bar-dismiss');
+    expect(body).toMatch(/width:\s*var\(--touch-target-min\)/);
+    expect(body).toMatch(/height:\s*var\(--touch-target-min\)/);
+  });
+
+  it('leaves a bottom gutter when the bar follows the empty state', () => {
+    const body = ruleBody(RETAIL, '.retail-cart-empty + .retail-undo-bar');
+    expect(body).toMatch(/margin-bottom:\s*var\(--space-2\)/);
+  });
+});
+

@@ -148,6 +148,28 @@ describe('RetailCartPanel — remove → undo', () => {
     render(<RetailCartPanel {...makeProps()} />);
     expect(screen.queryByRole('status')).toBeNull();
   });
+
+  it('keeps the undo bar visible when the removed line was the last one in the cart', () => {
+    const onUndoRemove = vi.fn();
+    const undoStack: RetailCartPanelProps['undoStack'] = [
+      { sku: 'SKU-001' as Sku, name: 'Nasi Goreng', category: 'food', unit_price: money(25000), qty: 2 },
+    ];
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          lines: [],
+          lineCount: 0,
+          undoStack,
+          undoBarExit: { shouldRender: true, exiting: false, requestClose: vi.fn() },
+          onUndoRemove,
+        })}
+      />,
+    );
+    expect(screen.getByText('pos-cart-empty')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('pos-cart-undo'));
+    expect(onUndoRemove).toHaveBeenCalledTimes(1);
+  });
 });
 
 // ── Quantity controls ───────────────────────────────────────────
