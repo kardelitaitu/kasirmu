@@ -686,7 +686,9 @@
   --color-toast-bg:            #ffffff;
   --color-toast-border:        #d1d5db;
   --color-toast-fg:            #111827;
-  --color-toast-fg-muted:      #6b7280;
+  /* #6b7280 on the 10% variant tints (success #e8f6ed etc.) measured 4.29:1,
+     under the 4.5 normal-text floor; #4b5563 measures 6.7:1 on the tints. */
+  --color-toast-fg-muted:      #4b5563;
   --color-toast-hover-bg:      rgba(0, 0, 0, 0.04);
   --color-toast-shadow:        0 10px 24px rgba(0, 0, 0, 0.10), 0 2px 6px rgba(0, 0, 0, 0.06);
   --color-toast-accent-success: #16a34a;
