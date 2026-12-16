@@ -817,6 +817,66 @@ describe('UpdateSettingsCard', () => {
     expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument();
   });
 
+  it('offers only the permission box when the grant is revoked after a refused handoff', async () => {
+    // Two independent primary buttons on the ready step is how an operator taps
+    // the wrong one: a refused handoff leaves errorMessage set, and a revoked
+    // grant sets installPermission false. With both facts true the card used to
+    // render "Try the installer again" (which would only reopen Settings through
+    // executeInstall's permission guard) next to "Grant Install Permission".
+    // Permission is the prerequisite, so it is the only action offered.
+    const user = userEvent.setup();
+    let granted = true;
+    const openSettings = vi.fn();
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => granted,
+      launchPackageInstaller: vi.fn().mockReturnValue(false),
+      openInstallPermissionSettings: openSettings,
+    };
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        return Promise.resolve({
+          ready: true,
+          backupPath: '/cache/backups/backup.db',
+          apkPath: '/cache/updates/app.apk',
+          previousVersion: '0.0.41',
+        });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-download-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-install-btn'));
+    await waitFor(() =>
+      expect(screen.getByTestId('updater-handoff-retry-btn')).toBeInTheDocument(),
+    );
+
+    // The operator comes back from the system UI with the grant revoked.
+    granted = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await waitFor(() =>
+      expect(screen.getByText('Grant Install Permission')).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('updater-handoff-retry-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('updater-install-btn')).not.toBeInTheDocument();
+  });
+
   it('does not claim a below-floor build is up to date', async () => {
     // The nasty case: no NEWER release than the running build, but the manifest
     // says this build is no longer supported. Rendering the green 'up to date'

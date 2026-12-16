@@ -786,7 +786,12 @@ export function UpdateSettingsCard() {
               </p>
             </div>
 
-            {errorMessage && (
+            {errorMessage && installPermission && (
+              // Only while permission is actually held. If the operator revoked
+              // it (or the retry above bounced through the permission guard),
+              // the permission box below is the one action that can move the
+              // install forward; offering both was two primary buttons for
+              // different things, and the retry would only reopen Settings.
               // A refused HANDOFF, not a failed install: the backup and markers
               // are already written, so the only thing to retry is opening the
               // package installer. Retrying through the generic error limb would
