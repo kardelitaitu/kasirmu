@@ -51,14 +51,15 @@ const RELEASES_URL = 'https://github.com/kardelitaitu/kasirmu/releases';
  * 3. **Rollback recovery** — Detects failed updates on next boot
  * 4. **Key rotation ready** — Public key embedded, private key never in git
  *
- * It also has TWO endpoints configured (`latest.json` then `beta.json`), and it
- * is worth being precise about what that buys, because the comment here used to
- * call it "staged rollout (beta → stable)". It is not: `release.yml` copies
- * `latest.json` to `beta.json` on every release (`:548`, and both are attached
- * at `:585`), so the two serve IDENTICAL bytes. The endpoints are tried in
- * order, so the second is a FALLBACK for a client whose first request fails —
- * not a channel that can lag the first. A genuine staged rollout would need the
- * two files to carry different versions, and nothing produces that today.
+ * It also has TWO endpoints configured (`beta.json` then `latest.json`, in that
+ * order in `tauri.conf.json`), and it is worth being precise about what that
+ * buys, because the comment here used to call it "staged rollout (beta →
+ * stable)". It is not: `release.yml` copies `latest.json` to `beta.json` on
+ * every release (`:713`, and both are attached at `:752`), so the two serve
+ * IDENTICAL bytes. The endpoints are tried in order, so the second
+ * (`latest.json`) is a FALLBACK for a client whose first request fails — not a
+ * channel that can lag the first. A genuine staged rollout would need the two
+ * files to carry different versions, and nothing produces that today.
  */
 export default function UpdateBanner() {
   const { l10n } = useLocalization();

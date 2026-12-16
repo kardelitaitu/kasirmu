@@ -9,7 +9,7 @@
 // verify against the committed pubkey.
 //
 // Usage:
-//   node scripts/verify-updater-signature.mjs <manifest.json> <platform> <installer-path>
+//   node scripts/verify-updater-signature.mjs <manifest.json> <platform> <payload-path>
 //   node scripts/verify-updater-signature.mjs --self-test
 //
 // Exit codes:

@@ -22,10 +22,10 @@ node scripts/verify-updater-signature.mjs --self-test
 
 ### 1.2 Release Manifest Verification
 
-For each release asset, the updater client checks the manifest (`latest.json`, or
-`beta.json` — the second configured endpoint, which `release.yml` copies from
-`latest.json` byte-for-byte, so it is a FALLBACK for a client whose first request
-fails rather than a separate channel):
+For each release asset, the updater client checks the manifest (`beta.json` first,
+then `latest.json` — both configured in `tauri.conf.json`, and `release.yml` copies
+`latest.json` to `beta.json` byte-for-byte, so the second is a FALLBACK for a client
+whose first request fails rather than a separate channel):
 
 ```bash
 node scripts/verify-updater-signature.mjs <manifest.json> <platform> <payload-path>
