@@ -24,8 +24,9 @@ use crate::state::AppState;
 ///
 /// This is NOT a data-loss fix. `process_refund` was registered in neither
 /// shell (`grep -rn refunds::process_refund apps/*/src/lib.rs` returns the two
-/// `process_refund_scoped` lines only: tablet `apps/mobile-tauri/src/lib.rs:1265`,
-/// desktop `apps/desktop-tauri/src/lib.rs:1716`), and nothing sends this struct a payload at all
+/// `process_refund_scoped` lines only, registered in `app_builder.rs` on both
+/// shells: tablet `apps/mobile-tauri/src/app_builder.rs:270`,
+/// desktop `apps/desktop-tauri/src/app_builder.rs:336`), and nothing sends this struct a payload at all
 /// (`grep -rn process_refund ui/src/api` returns one hit, `sales.ts:657`, and
 /// it invokes the scoped command; the unscoped name exists only as a dev-mock
 /// handler and in `dev-mock-envelope-shapes.test.ts:63`, whose own comment

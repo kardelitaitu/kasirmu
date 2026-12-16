@@ -865,7 +865,7 @@ async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
     if snapshots.len() <= keep {
         return;
     }
-    snapshots.sort_by(|left, right| left.written_at.cmp(&right.written_at));
+    snapshots.sort_by_key(|left| left.written_at);
 
     // Oldest first, and only the surplus: the newest `keep` are the ones that
     // may still be needed.
@@ -890,9 +890,9 @@ async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
 /// Whether an update may proceed when its pre-update safety backup could not be
 /// written. `None` means the backup exists; `Some(_)` carries the writer's error.
 ///
-/// Fail closed, for the same reason the desktop shell does: `create_backup` rejects and
-/// `handleInstall` in `ui/src/app/UpdateBanner.tsx:153` leaves the banner up instead of
-/// installing, and this command takes the tablet's ONLY pre-update backup — the one whose
+/// Fail closed, for the same reason the desktop shell does: `createBackup()` in
+/// `ui/src/hooks/useUpdaterInstall.ts:153` rejects and the banner stays up with the error
+/// instead of installing, and this command takes the tablet's ONLY pre-update backup — the one whose
 /// only recovery route is by hand (UPDR-01). A tablet update that installs with no
 /// recovery point is the state UPDR-01 in `docs/records/findings/audit-open-findings.md`
 /// exists to describe, and a logcat warning is not a refusal anyone can act on.

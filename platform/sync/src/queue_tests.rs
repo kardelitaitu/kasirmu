@@ -2396,9 +2396,9 @@ fn ingestible_keys_cover_the_ui_egress_call_sites() {
             "{key} ({site}) is a name the UI puts on the wire today; refusing it at ingest silently stops it replicating"
         );
         // The site string above is the only record of WHERE the name is written,
-        // so it has to be true: both updater entries once pointed at
-        // `ui/src/frontend/shell/UpdateBanner.tsx`, a file that has not existed
-        // since the banner moved to `ui/src/app/`, and two kds entries named the
+        // so it has to be true: both updater entries once pointed at the
+        // update banner's old location under the view layer, a file that has not
+        // existed since the banner moved to the app shell, and two kds entries named the
         // right FILE with a prose tail instead of a line. Nothing read the
         // strings, so the list decayed silently and a future reader chasing a key
         // was sent to a path that 404s. Resolve the FILE half — the line number

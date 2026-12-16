@@ -276,7 +276,7 @@ impl<'a> SalesRepository<'a> {
     /// The write is a compare-and-set: the stored status is read, the `UPDATE`
     /// carries `AND status = ?observed`, and a zero-row match is a conflict
     /// instead of a blind overwrite. The unconditional `UPDATE … WHERE id = ?`
-    /// this replaces threw away [`Namespace::execute`]'s rows-affected count
+    /// this replaces threw away `Namespace::execute`'s rows-affected count
     /// entirely, so a write that landed on no row answered `Ok(())` — the residue
     /// the core twin repairs at `crates/kasirmu-core/src/db/sales_crud.rs:649-668`,
     /// where it made the conflict branch unreachable for the one race it existed

@@ -654,10 +654,12 @@ fn the_install_path_actually_prunes_the_backup_directory() {
     // And the bound it is called with must be a real limit, not something that
     // keeps one snapshot (which would delete the recovery point the current
     // install depends on).
-    assert!(
-        PRE_UPDATE_BACKUP_RETENTION >= 2,
-        "retention below 2 keeps no recovery point for the build being replaced"
-    );
+    const {
+        assert!(
+            PRE_UPDATE_BACKUP_RETENTION >= 2,
+            "retention below 2 keeps no recovery point for the build being replaced"
+        );
+    }
 }
 
 // ── Wire-key pins for the OUTBOUND DTOs ────────────────────────────
