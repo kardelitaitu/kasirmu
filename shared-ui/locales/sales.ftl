@@ -1048,6 +1048,7 @@ retail-course-none = None
 retail-edit-btn-aria = Edit product { $name }
 
 # ── Add Category / Add Product Modals ──
+retail-categories-aria = Product categories
 retail-add-category-btn = + Category
 retail-add-category-btn-aria = Add new category
 retail-add-category-btn-title = Add new category

@@ -140,8 +140,10 @@ function ToggleThemeWrapper({ children }: { children: ReactNode }) {
 // ── Helper to click "All Categories" button ──────────────────────
 
 async function showAllProducts() {
-  const allBtn = await screen.findByRole('button', { name: /^all categories$/i });
-  if (allBtn) await userEvent.click(allBtn);
+  // The category strip is the ARIA tab pattern (restaurant POS parity), so
+  // "All Categories" is a tab, not a button.
+  const allTab = await screen.findByRole('tab', { name: /^all categories$/i });
+  if (allTab) await userEvent.click(allTab);
 }
 
 // ── Tests ─────────────────────────────────────────────────────────

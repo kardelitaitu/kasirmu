@@ -213,6 +213,45 @@ describe('RetailProductGrid', () => {
       await screen.getByText('Test Category').click();
       expect(actions.onSetActiveCategory).toHaveBeenCalledWith('cat-1');
     });
+
+    it('exposes the category strip as a tablist and keeps + Category outside it', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps()} />);
+
+      const tablist = screen.getByRole('tablist', { name: 'Product categories' });
+      const tabs = within(tablist).getAllByRole('tab');
+      expect(tabs.map((t) => t.textContent)).toEqual(['All', 'Test Category']);
+      expect(within(tablist).queryByText('+ Category')).toBeNull();
+    });
+
+    it('marks the active category selected and roves the tab stop', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({ data: { activeCategory: 'cat-1' } })} />);
+
+      const allTab = screen.getByRole('tab', { name: 'All' });
+      const activeTab = screen.getByRole('tab', { name: 'Test Category' });
+      expect(allTab).toHaveAttribute('aria-selected', 'false');
+      expect(allTab).toHaveAttribute('tabindex', '-1');
+      expect(activeTab).toHaveAttribute('aria-selected', 'true');
+      expect(activeTab).toHaveAttribute('tabindex', '0');
+    });
+
+    it('moves focus between tabs with arrows and Home/End', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps()} />);
+
+      const tablist = screen.getByRole('tablist', { name: 'Product categories' });
+      const allTab = screen.getByRole('tab', { name: 'All' });
+      const catTab = screen.getByRole('tab', { name: 'Test Category' });
+      allTab.focus();
+      fireEvent.keyDown(tablist, { key: 'ArrowRight' });
+      expect(catTab).toHaveFocus();
+      fireEvent.keyDown(tablist, { key: 'End' });
+      expect(catTab).toHaveFocus();
+      fireEvent.keyDown(tablist, { key: 'ArrowRight' });
+      expect(allTab).toHaveFocus();
+      fireEvent.keyDown(tablist, { key: 'ArrowLeft' });
+      expect(catTab).toHaveFocus();
+      fireEvent.keyDown(tablist, { key: 'Home' });
+      expect(allTab).toHaveFocus();
+    });
   });
 
   describe('Search bar', () => {

@@ -457,6 +457,27 @@ export default function RetailProductGrid({
   useEffect(() => () => {
     if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
   }, []);
+  // ARIA tab pattern (restaurant POS parity): arrows move focus between the
+  // category tabs (wrapping), Home/End jump to the ends. Activation stays on
+  // click/Enter/Space — arrows only move focus, so a keyboard user can survey
+  // categories without refiltering on every key.
+  const handleCategoryKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    const tabs = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]'),
+    );
+    if (tabs.length === 0) return;
+    const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === 'Home'
+      ? 0
+      : e.key === 'End'
+        ? tabs.length - 1
+        : e.key === 'ArrowRight'
+          ? (current + 1 + tabs.length) % tabs.length
+          : (current - 1 + tabs.length) % tabs.length;
+    e.preventDefault();
+    tabs[next]?.focus();
+  }, []);
   const { onAddProduct } = actions;
   const handleTileAdd = useCallback((p: ProductDto) => {
     onAddProduct(p);
@@ -545,23 +566,40 @@ export default function RetailProductGrid({
             }
           }}
         >
-          <button
-            className={`retail-cat-btn${!activeCategory ? ' retail-cat-btn--active' : ''}`}
-            onClick={() => actions.onSetActiveCategory(null)}
+          <div
+            className="retail-categories-tabs"
+            role="tablist"
+            aria-label={requiredLocalized(l10n, 'retail-categories-aria')}
+            onKeyDown={handleCategoryKeyDown}
+            tabIndex={-1}
           >
-            {allLabel}
-          </button>
-          {categories.map((cat) => (
             <button
-              key={cat.id}
-              className={`retail-cat-btn${activeCategory === cat.id ? ' retail-cat-btn--active' : ''}`}
-              onClick={() => actions.onSetActiveCategory(cat.id)}
-              aria-label={catLabels.get(cat.id) ?? cat.name}
-              aria-pressed={activeCategory === cat.id}
+              type="button"
+              role="tab"
+              aria-selected={activeCategory === null}
+              tabIndex={activeCategory === null || !categories.some((c) => c.id === activeCategory) ? 0 : -1}
+              className={`retail-cat-btn${!activeCategory ? ' retail-cat-btn--active' : ''}`}
+              onClick={() => actions.onSetActiveCategory(null)}
             >
-              {catLabels.get(cat.id) ?? cat.name}
+              {allLabel}
             </button>
-          ))}
+            {categories.map((cat) => {
+              const isActive = activeCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  tabIndex={isActive ? 0 : -1}
+                  className={`retail-cat-btn${isActive ? ' retail-cat-btn--active' : ''}`}
+                  onClick={() => actions.onSetActiveCategory(cat.id)}
+                >
+                  {catLabels.get(cat.id) ?? cat.name}
+                </button>
+              );
+            })}
+          </div>
           <Localized id="retail-add-category-btn">
             <button
               type="button"

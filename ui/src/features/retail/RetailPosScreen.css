@@ -456,6 +456,16 @@
   scrollbar-width: thin;
 }
 
+/* The tab strip inside the scroller: ARIA tablist wrapping the category pills
+   while the "+ Category" action stays outside the tablist (a plain button is
+   not a tab and must not take a tab stop inside the roving tabindex). */
+.retail-categories-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
 .retail-categories::-webkit-scrollbar {
   height: 4px;
 }

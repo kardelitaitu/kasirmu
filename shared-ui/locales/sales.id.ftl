@@ -951,6 +951,7 @@ retail-course-none = Tidak ada
 retail-edit-btn-aria = Edit produk { $name }
 
 # ── Add Category / Add Product Modals ──
+retail-categories-aria = Kategori produk
 retail-add-category-btn = + Kategori
 retail-add-category-btn-aria = Tambah kategori baru
 retail-add-category-btn-title = Tambah kategori baru
