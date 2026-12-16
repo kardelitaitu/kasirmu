@@ -16,9 +16,13 @@ same way — this version reads the variable as inline base64, never as a filena
 This script builds that box from the seed, so the repository keeps ONE secret
 (the seed) instead of two. Because the box is built around the **committed**
 public key, the seed and the published `plugins.updater.pubkey` must belong to
-the same keypair; the caller proves that by signing a probe and verifying it
-(see `.github/workflows/release.yml`, step "Prove the signing key matches the
-committed updater pubkey"), so this script never has to reimplement Ed25519.
+the same keypair — and a mismatched seed still produces a structurally valid
+box whose signatures carry the committed keyid but fail minisign verification.
+So this script derives the Ed25519 public key from the seed (RFC 8032, pure
+stdlib) and refuses to write a key unless the derived key equals the pubkey
+file AND the pubkey file equals `tauri.conf.json::plugins.updater.pubkey`.
+Comparing the printed keyid does NOT discriminate: the box always carries the
+committed key's keyid.
 
 Box format (rsign / minisign, 158 bytes, all of it XORed with an scrypt stream
 after the salt and limits):
@@ -173,6 +177,89 @@ def parse_minisign_pubkey(value):
     raise KeyError_(f"unsupported public key encoding ({len(inner)} bytes)")
 
 
+# ── Ed25519 public-key derivation (RFC 8032 section 5.1.5, pure stdlib) ──
+# The rsign box stores `seed || pubkey`, with the pubkey bytes copied from the
+# committed pubkey file, not derived from the seed. Nothing in tauri-cli or
+# minisign checks that the two form one keypair during signing, so without the
+# check below a wrong seed builds successfully on every platform and only fails
+# at publish, when --verify-pubkey rejects the first signature.
+
+_P = 2**255 - 19
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_I = pow(2, (_P - 1) // 4, _P)
+_BY = 4 * pow(5, _P - 2, _P) % _P
+
+
+def _x_recover(y):
+    xx = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
+    x = pow(xx, (_P + 3) // 8, _P)
+    if (x * x - xx) % _P != 0:
+        x = (x * _I) % _P
+    if x % 2 != 0:
+        x = _P - x
+    return x
+
+
+_B = (_x_recover(_BY), _BY)
+
+
+def _edwards_add(p, q):
+    x1, y1 = p
+    x2, y2 = q
+    dxy = _D * x1 * x2 * y1 * y2 % _P
+    x3 = (x1 * y2 + x2 * y1) * pow(1 + dxy, _P - 2, _P) % _P
+    y3 = (y1 * y2 + x1 * x2) * pow(1 - dxy, _P - 2, _P) % _P
+    return x3, y3
+
+
+def _scalar_mult(p, e):
+    q = (0, 1)
+    while e:
+        if e & 1:
+            q = _edwards_add(q, p)
+        p = _edwards_add(p, p)
+        e >>= 1
+    return q
+
+
+def derive_public_key(seed):
+    """Derive the raw 32-byte Ed25519 public key from a 32-byte seed."""
+    if len(seed) != 32:
+        raise KeyError_("seed must be 32 bytes")
+    h = bytearray(hashlib.sha512(seed).digest())
+    h[0] &= 248
+    h[31] &= 127
+    h[31] |= 64
+    a = int.from_bytes(h[:32], "little")
+    x, y = _scalar_mult(_B, a)
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
+def ensure_seed_matches_pubkey(seed, pubkey):
+    """Raise KeyError_ unless `seed` derives the raw 32-byte `pubkey`."""
+    derived = derive_public_key(seed)
+    if derived != pubkey:
+        raise KeyError_(
+            "the UPDATER_PRIVATE_KEY seed derives a different public key "
+            f"({derived.hex()}) than the committed updater pubkey ({pubkey.hex()}) — "
+            "the seed and the committed pubkey are not one keypair; refusing to "
+            "build a signing key that could never produce a verifiable signature"
+        )
+    return derived
+
+
+def load_committed_pubkey(path):
+    """Return the raw 32-byte pubkey from tauri.conf.json's minisign key box."""
+    with open(path, "r", encoding="utf-8") as f:
+        conf = json.load(f)
+    try:
+        b64 = conf["plugins"]["updater"]["pubkey"]
+    except (KeyError, TypeError):
+        raise KeyError_(f"{path} has no plugins.updater.pubkey")
+    _keyid, raw = parse_minisign_pubkey(b64)
+    return raw
+
+
 def build_box(seed, pubkey, keyid, password=b"", opslimit=None, memlimit=None, salt=None):
     """Build the base64 outer text-box that TAURI_SIGNING_PRIVATE_KEY expects."""
     if len(seed) != 32:
@@ -289,7 +376,34 @@ def self_test():
             continue
         raise KeyError_(f"self-test: {bad!r} unexpectedly parsed as a seed")
 
-    print("self-test OK: box build/decrypt round-trip, password mask, seed parsing")
+    # RFC 8032 section 7.1 test vectors (TEST 1, TEST 2, TEST 3) — independently
+    # published values, not derived by a copy of the code under test.
+    vectors = [
+        ("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+         "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+        ("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+         "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+        ("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+         "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"),
+    ]
+    for seed_hex, expected_hex in vectors:
+        assert derive_public_key(bytes.fromhex(seed_hex)).hex() == expected_hex, (
+            f"RFC 8032 derivation mismatch for seed {seed_hex[:8]}..."
+        )
+    # A wrong seed must be refused against the committed-shaped pubkey, not
+    # accepted because the box still carries the committed keyid.
+    other_seed = bytes([0x24] * 32)
+    assert derive_public_key(other_seed) != derive_public_key(seed)
+    try:
+        ensure_seed_matches_pubkey(other_seed, derive_public_key(seed))
+    except KeyError_:
+        pass
+    else:
+        raise KeyError_("self-test: a mismatched seed was accepted")
+    assert ensure_seed_matches_pubkey(seed, derive_public_key(seed)) == derive_public_key(seed)
+
+    print("self-test OK: box build/decrypt round-trip, password mask, seed parsing, "
+          "RFC 8032 seed→pubkey derivation and mismatch refusal")
     return 0
 
 
@@ -299,6 +413,8 @@ def main():
     )
     ap.add_argument("--pubkey-file", default=PUBKEY_DEFAULT,
                     help=f"minisign public key box (default: {PUBKEY_DEFAULT})")
+    ap.add_argument("--tauri-conf", default=TAURI_CONF,
+                    help=f"tauri.conf.json carrying plugins.updater.pubkey (default: {TAURI_CONF})")
     ap.add_argument("--out", help="write the key here instead of stdout")
     ap.add_argument("--password", default="",
                     help="box password; must equal TAURI_SIGNING_PRIVATE_KEY_PASSWORD (default: empty)")
@@ -326,6 +442,35 @@ def main():
         return 2
     try:
         keyid, pubkey = load_pubkey(args.pubkey_file)
+    except KeyError_ as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    # The pubkey file is what the box embeds; it must be the same key the
+    # clients embed in tauri.conf.json, or the release signs with one key and
+    # advertises another.
+    if not os.path.exists(args.tauri_conf):
+        print(f"error: tauri.conf.json not found: {args.tauri_conf}", file=sys.stderr)
+        return 2
+    try:
+        committed = load_committed_pubkey(args.tauri_conf)
+    except KeyError_ as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if pubkey != committed:
+        print(
+            "error: pubkey file does not match the committed "
+            f"plugins.updater.pubkey in {args.tauri_conf}; refusing to build a key "
+            "around a different public key",
+            file=sys.stderr,
+        )
+        return 1
+
+    # Proven locally, before any platform compiles: the seed must derive this
+    # public key. tauri-cli does not check this during signing; without it a
+    # wrong seed builds and only fails at publish (--verify-pubkey).
+    try:
+        ensure_seed_matches_pubkey(seed, pubkey)
     except KeyError_ as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
