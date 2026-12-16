@@ -118,6 +118,16 @@ describe('ProductLookupScreen', () => {
     expect(cells[0]?.querySelector('.product-card')).not.toBeNull();
   });
 
+  it('names each product card with an h2 so the heading order does not skip a level', async () => {
+    // Measured on the Store POS Stock Inquiry at 1440x900: host h1 -> product
+    // h3 skipped level 2 and axe flagged heading-order.
+    await renderWithFluent(<ToastProvider><ProductLookupScreen /></ToastProvider>, productsFtl);
+    await waitForProducts();
+    const names = screen.getAllByRole('heading', { level: 2 });
+    expect(names.length).toBeGreaterThan(0);
+    expect(names[0]).toHaveClass('product-card-name');
+  });
+
   it('filters products by search query (name)', async () => {
     await renderWithFluent(<ToastProvider><ProductLookupScreen /></ToastProvider>, productsFtl);
     await waitForProducts();

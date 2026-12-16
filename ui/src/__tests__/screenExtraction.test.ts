@@ -1335,6 +1335,11 @@ const SCREENS: ScreenEntry[] = [
     name: 'SalesHistoryScreen',
     tsx: 'sales/SalesHistoryScreen.tsx',
     css: ['sales/SalesHistoryScreen.css'],
+    // The Actions column header labels itself with the global visually-hidden
+    // utility (.sr-only in theme/components.css) instead of an aria-label on an
+    // empty <th>, which axe reports as empty-table-header. Cited as a parent
+    // sheet, not muted, the same way SessionLockScreen does above.
+    parentCss: ['../theme/components.css'],
   },
   {
     name: 'VoidOrdersScreen',

@@ -1504,9 +1504,14 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                 <Localized id="sales-history-col-cashier">
                   <th><span>Cashier</span></th>
                 </Localized>
-                <Localized id="sales-history-actions-aria" attrs={{ 'aria-label': true }}>
-                  <th aria-label={l10n.getString('actions-aria')}> </th>
-                </Localized>
+                {/* The header cell must contain text a screen reader can see:
+                    aria-label on an otherwise-empty <th> is reported by axe as
+                    empty-table-header (measured live on the Store POS History
+                    view, 1440x900). A visually hidden span labels the column
+                    without opening a visible Actions column. */}
+                <th>
+                  <span className="sr-only">{l10n.getString('actions-aria')}</span>
+                </th>
               </tr>
             </thead>
             <tbody>{paginatedSales.map((s) => (
