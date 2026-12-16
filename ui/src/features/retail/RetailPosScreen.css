@@ -1256,7 +1256,7 @@
   color: var(--color-fg-secondary);
 }
 
-/* Caution strip on the tax-estimate row (RetailCartPanel.tsx:358). It is ALSO a
+/* Caution strip on the tax-estimate row (RetailCartPanel.tsx:360). It is ALSO a
    .retail-total-row (:881-886, this sheet), which already supplies display,
    justify-content, font-size and padding - so only the colour pair is added
    here, background + foreground from one family, the pattern copied from
@@ -2069,7 +2069,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   flex: 1;
 }
 
-/* Retry inside the caution banner (RetailCartPanel.tsx:388) does the same job as
+/* Retry inside the caution banner (RetailCartPanel.tsx:362) does the same job as
    .retail-load-error-retry - re-run a failed computation from a status strip - so it
    takes that rule whole: 11 declarations from :1491-1503, both :hover declarations
    from :1505-1507, both :focus-visible declarations from :1509-1512. Ten of the

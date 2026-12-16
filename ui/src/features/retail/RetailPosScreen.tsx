@@ -203,7 +203,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         // re-fetch only happens on the next explicit cart mutation.
         for (const sku of missing) pendingTrackFetchRef.current.delete(sku);
       });
-    // sessionToken is read at :184. Without it, a cart mutation after a cashier hot-swap re-ran
+    // sessionToken is read at :189 by the batch call below. Without it, a cart mutation after a cashier hot-swap re-ran
     // this effect against the destroyed token, hit the catch above, and left trackSerialMap
     // undefined for those SKUs -- which per the comment just above keeps the serial-capture UI
     // hidden. Serial-tracked products would silently stop capturing serial numbers mid-shift,
