@@ -19,6 +19,7 @@ import { Localized } from '@/components/Localized';
 import { useLocalization } from '@fluent/react';
 import { animDuration } from '@/utils/animation';
 import { useVersionStatus } from '@/hooks/useVersionStatus';
+import { formatDisplayVersion } from '@/build-id';
 
 /** The signed-in cashier, as the sidebar header shows them. */
 export interface RetailSidebarProfile {
@@ -188,7 +189,7 @@ export function RetailSidebar({
   profile,
 }: RetailSidebarProps) {
   const { l10n } = useLocalization();
-  const { currentVersion } = useVersionStatus();
+  const { currentVersion, buildId } = useVersionStatus();
   const sidebarWasOpenRef = useRef(false);
   const sidebarOpenedWithKeyboardRef = useRef(false);
 
@@ -440,7 +441,7 @@ export function RetailSidebar({
         <Localized id="restaurant-exit-terminal"><span>Exit Terminal</span></Localized>
       </button>
       <footer className="retail-sidebar-footer">
-        <span className="retail-sidebar-version">v{currentVersion}</span>
+        <span className="retail-sidebar-version">{formatDisplayVersion(currentVersion, null, buildId)}</span>
         <Localized id="restaurant-sidebar-copyright">
           <span className="retail-sidebar-copyright">
             &copy; 2026 kasir.mu. All rights reserved.

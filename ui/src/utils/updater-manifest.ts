@@ -31,8 +31,8 @@ export function compareVersions(a: string, b: string): number {
  *
  * `useVersionStatus` falls back to the string `'0.0.0'` when `getVersion()`
  * rejects, and that fallback is load-bearing state, not a version: it is what the
- * probe renders while it has no answer (and `build-id.ts` renders the build
- * stamp instead of it). So any decision that compares the running version
+ * probe renders while it has no answer (and `formatDisplayVersion` in
+ * `build-id.ts` renders the build stamp instead of it). So any decision that compares the running version
  * against a NUMBER has to read the version through this helper first, or it is
  * comparing a floor with a value nobody measured.
  *

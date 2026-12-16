@@ -2145,10 +2145,14 @@ describe('StaffManagementScreen feedback and route entry', () => {
     expect(screen.getByTestId('staff-footer-refresh-btn')).toBeInTheDocument();
     // Live version + build stamp, not the hardcoded 'v0.0.41' this asserted
     // before 2026-10-04. The stamp is what distinguishes one build from
-    // another within a single release.
-    expect(screen.getByTestId('staff-footer-version')).toHaveTextContent(
-      /^v\d+\.\d+\.\d+( · [0-9a-f]{7}(\+dirty)?)?$/,
+    // another within a single release. Outside Tauri getVersion() rejects,
+    // so the probe's 0.0.0 sentinel is omitted and only the stamp renders;
+    // a build that answers prints 'v<version> · <stamp>'.
+    const versionEl = screen.getByTestId('staff-footer-version');
+    expect(versionEl).toHaveTextContent(
+      /^(v\d+\.\d+\.\d+ · )?[0-9a-f]{7}(\+dirty)?$/,
     );
+    expect(versionEl).not.toHaveTextContent('v0.0.0');
 
     fireEvent.click(screen.getByTestId('staff-footer-refresh-btn'));
     await waitFor(() => {
