@@ -538,7 +538,7 @@
 .retail-cat-btn--add:hover {
   background: var(--color-accent-subtle);
   border-color: var(--color-accent);
-  color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
 }
 
 .retail-add-product-btn {
@@ -796,7 +796,7 @@
   align-items: center;
   justify-content: center;
   background: var(--color-accent-subtle);
-  color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   cursor: pointer;
@@ -3597,7 +3597,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-sort-popularity-btn--active {
-  color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
   border-color: var(--color-accent);
   background: var(--color-accent-subtle);
 }
@@ -3816,7 +3816,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-view-toggle-btn--active {
-  color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
   border-color: var(--color-accent);
   background: var(--color-accent-subtle);
 }
@@ -4271,6 +4271,16 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 .retail-customer-search-item--selected {
   background: var(--color-accent-subtle);
   border-color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
+}
+
+/* The name and detail rows carry their own colour on the base item; restate
+   them on the selected fill so the text stays paired with --color-accent-subtle
+   instead of the modal foreground (light-on-light once the brand palette makes
+   the subtle fill opaque). */
+.retail-customer-search-item--selected .retail-customer-search-item-name,
+.retail-customer-search-item--selected .retail-customer-search-item-detail {
+  color: var(--color-accent-subtle-fg);
 }
 
 .retail-customer-search-item-name {

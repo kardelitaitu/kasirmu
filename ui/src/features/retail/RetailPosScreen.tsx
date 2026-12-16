@@ -36,7 +36,6 @@ import { CartTaxWatcher, createIdleTaxState } from '@/features/pos/components/Ca
 import { recordMark } from '@/utils/perf-metrics';
 import { defaultTenderPresets, DEFAULT_LOW_STOCK_THRESHOLD, getProductModifierGroups, parseMoneyInput, type CartId, type CartLine, type CourseId, type LineId, type ModifierSelection, type Money, type Product, type Sku } from '@/types/domain';
 import { useSound } from '@/components/useSound';
-import { useOptionalTheme } from '@/app/ThemeProvider';
 import RetailFnBar from './RetailFnBar';
 import RetailHeader from './RetailHeader';
 import { RetailSidebar, type RetailSidebarActions, type RetailSidebarProfile } from './RetailSidebar';
@@ -255,17 +254,13 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   }, [quickReturnBarcode, addToast, l10n, playError, sessionToken]);
 
 
-  // P0-1 (retail theming audit, archived by d0fe74814 — the doc is gone): replace the
-  // shadow useState that read a per-component localStorage key and matched
-  // the OS dark-mode preference on mount but never updated afterwards.
-  // useOptionalTheme()?.theme returns Theme | undefined — Theme when
-  // AppProviders' ThemeProvider wraps, undefined for unwrapped renders
-  // (React strips undefined from JSX attributes; CSS falls back to :root
-  // via cascade).
-  // Implicitly also closes the P0-3 storage-key shadow, the P2-6 dead
-  // setter, and the P2-7 missing-useTheme import by deleting the
-  // shadow state entirely.
-  const theme = useOptionalTheme()?.theme;
+  // Theme comes from ThemeProvider on <html data-theme>, never from a local
+  // attribute or a shadow useState. A local theme attribute on the retail root
+  // re-declared the static token block at that node, which OUTRANKED the
+  // inline --color-accent-fg that applyThemeContrasts() / applyAccentPalette()
+  // write on <html> (measured 2026-12-16: --color-accent-fg stayed #1C2B45 on
+  // #147EFB = 3.65:1 while the html value was #ffffff; a custom brand colour
+  // was likewise ignored). The root now inherits the global tokens.
 
 
   // ── Cart panel resize state ───────────────────────────────────────
@@ -2074,7 +2069,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   if (showSalesHistory) {
     return (
       <LocalizedErrorBoundary onReset={() => setShowSalesHistory(false)}>
-        <SalesHistoryView theme={theme} onBack={() => setShowSalesHistory(false)} />
+        <SalesHistoryView onBack={() => setShowSalesHistory(false)} />
       </LocalizedErrorBoundary>
     );
   }
@@ -2083,7 +2078,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   if (showTables) {
     return (
       <LocalizedErrorBoundary onReset={() => setShowTables(false)}>
-        <TableManagementView theme={theme} onBack={() => setShowTables(false)} />
+        <TableManagementView onBack={() => setShowTables(false)} />
       </LocalizedErrorBoundary>
     );
   }
@@ -2092,7 +2087,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   if (showStockInquiry) {
     return (
       <LocalizedErrorBoundary onReset={() => setShowStockInquiry(false)}>
-        <StockInquiryView theme={theme} onBack={() => setShowStockInquiry(false)} onAddProduct={handleAdd} />
+        <StockInquiryView onBack={() => setShowStockInquiry(false)} onAddProduct={handleAdd} />
       </LocalizedErrorBoundary>
     );
   }
@@ -2116,7 +2111,6 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     )}
     <div
       className="retail-pos"
-      data-theme={theme}
       style={{ '--retail-cart-width': `${retailCartWidth}px` } as CSSProperties}
     >
       {/* ── F2-3: cart-tax watcher — the key-bump remount below is the

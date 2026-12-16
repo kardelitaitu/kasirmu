@@ -754,7 +754,7 @@ describe('RetailPosScreen — rendering', () => {
     vi.mocked(productsApi.listProductsScoped).mockResolvedValue(retailProducts);
   });
 
-  it('syncs the retail-pos root data-theme with the global theme provider', async () => {
+  it('inherits the theme from the global provider instead of re-declaring it on the retail root', async () => {
     await renderWithProviders(
       <ToggleThemeWrapper><RetailPosScreen /></ToggleThemeWrapper>,
       salesFtl, productsFtl, tablesFtl, catFtl,
@@ -763,19 +763,17 @@ describe('RetailPosScreen — rendering', () => {
     const retailRoot = document.querySelector('.retail-pos') as HTMLElement;
     expect(retailRoot).toBeInTheDocument();
 
-    const globalTheme = () => document.documentElement.getAttribute('data-theme') ?? 'default';
-
-    // Default theme: global <html> has no data-theme, component carries 'default'.
-    expect(retailRoot.getAttribute('data-theme')).toBe(globalTheme());
+    // The theme lives on <html>; a data-theme on the retail root would
+    // re-declare the static token block and outrank the inline contrast
+    // and brand-colour overrides that ThemeProvider writes on <html>.
+    expect(retailRoot).not.toHaveAttribute('data-theme');
 
     await userEvent.click(screen.getByRole('button', { name: 'Dark' }));
     await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('dark'));
-    expect(retailRoot.getAttribute('data-theme')).toBe('dark');
-    expect(retailRoot.getAttribute('data-theme')).toBe(globalTheme());
+    expect(retailRoot).not.toHaveAttribute('data-theme');
 
     await userEvent.click(screen.getByRole('button', { name: 'Light' }));
     await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('light'));
-    expect(retailRoot.getAttribute('data-theme')).toBe('light');
-    expect(retailRoot.getAttribute('data-theme')).toBe(globalTheme());
+    expect(retailRoot).not.toHaveAttribute('data-theme');
   });
 });

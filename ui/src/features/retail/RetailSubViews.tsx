@@ -9,15 +9,14 @@ import type { ProductDto } from '@/api/products';
 // ── Sales History sub-view ──────────────────────────────────────────
 
 interface SalesHistoryViewProps {
-  theme: string | undefined;
   onBack: () => void;
 }
 
 /** Sales History full-screen sub-view — reuses RetailHeader in minimal variant. */
-export function SalesHistoryView({ theme, onBack }: SalesHistoryViewProps) {
+export function SalesHistoryView({ onBack }: SalesHistoryViewProps) {
   const { l10n } = useLocalization();
   return (
-    <div className="retail-pos" data-theme={theme}>
+    <div className="retail-pos">
       <RetailHeader
         variant="minimal"
         title={requiredLocalized(l10n, 'retail-fn-history')}
@@ -34,15 +33,14 @@ export function SalesHistoryView({ theme, onBack }: SalesHistoryViewProps) {
 // ── Table Management sub-view ──────────────────────────────────────
 
 interface TableManagementViewProps {
-  theme: string | undefined;
   onBack: () => void;
 }
 
 /** Table Management full-screen sub-view — reuses RetailHeader in minimal variant. */
-export function TableManagementView({ theme, onBack }: TableManagementViewProps) {
+export function TableManagementView({ onBack }: TableManagementViewProps) {
   const { l10n } = useLocalization();
   return (
-    <div className="retail-pos" data-theme={theme}>
+    <div className="retail-pos">
       <RetailHeader
         variant="minimal"
         title={requiredLocalized(l10n, 'tables-title')}
@@ -59,16 +57,15 @@ export function TableManagementView({ theme, onBack }: TableManagementViewProps)
 // ── Stock Inquiry sub-view ─────────────────────────────────────────
 
 interface StockInquiryViewProps {
-  theme: string | undefined;
   onBack: () => void;
   onAddProduct: (p: ProductDto) => void;
 }
 
 /** Stock Inquiry full-screen sub-view — reuses RetailHeader in minimal variant. */
-export function StockInquiryView({ theme, onBack, onAddProduct }: StockInquiryViewProps) {
+export function StockInquiryView({ onBack, onAddProduct }: StockInquiryViewProps) {
   const { l10n } = useLocalization();
   return (
-    <div className="retail-pos" data-theme={theme}>
+    <div className="retail-pos">
       <RetailHeader
         variant="minimal"
         title={requiredLocalized(l10n, 'retail-fn-stok')}
