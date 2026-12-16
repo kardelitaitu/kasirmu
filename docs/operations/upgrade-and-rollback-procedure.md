@@ -189,4 +189,4 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
    - Sync daemon reconnects to the sync relay server (`/api/sync/status`).
    - Audit hash chain verifies with zero broken links.
 
-> last audited 08-12-26 by docs-auditor
+> last audited 16-12-26 by docs-auditor
