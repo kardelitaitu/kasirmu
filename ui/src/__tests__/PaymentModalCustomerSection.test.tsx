@@ -340,7 +340,11 @@ describe('PaymentModal customer section + search overlay (characterization)', ()
     // is why the button-scoped count and the empty state are pinned separately.
     expect(qsa('.payment-customer-search-item')).toHaveLength(3);
     expect(qs('.payment-customer-search-empty'), 'No customers found during load').toBeNull();
-    expect(overlay()!.getAttribute('role')).toBe('dialog');
+    // The overlay is a click-outside backdrop (role=presentation); only the
+    // panel is the dialog (a second role=dialog on the overlay tripped axe
+    // aria-dialog-name).
+    expect(overlay()!.getAttribute('role')).toBe('presentation');
+    expect(panel()!.getAttribute('role')).toBe('dialog');
     expect(searchInput()!.value).toBe('');
 
     await act(async () => { release(PEOPLE); });
