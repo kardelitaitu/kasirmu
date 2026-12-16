@@ -52,6 +52,11 @@ the platform supports it (`.deb`/`/opt` on Linux, MSI on Windows).
    `.deb` actually declares (`dpkg-deb -f … Package`) and `uninstall.sh`
    removes `kasir-mu`, keeping `kasir.mu` as a legacy alias.
 
+The `--channel beta` / `-Channel beta` flag reads `beta.json` instead of
+`latest.json`. `release.yml` copies `latest.json` to `beta.json`, so the two
+serve the same bytes today: `beta.json` is the in-app updater's first endpoint
+and a fallback URL, not a preview channel with its own builds.
+
 Architecture mapping: `x86_64`/`AMD64` → `linux-x86_64` /
 `windows-x86_64`, `arm64`/`aarch64` → `windows-aarch64` / `linux-aarch64` /
 `darwin-aarch64`. Builds that aren't published yet fail with a clear

@@ -26,7 +26,7 @@ Options:
 
 | Flag            | Meaning                                                        |
 | --------------- | -------------------------------------------------------------- |
-| `-Channel beta` | Install the beta channel (`beta.json` manifest)                |
+| `-Channel beta` | Read the `beta.json` endpoint instead of `latest.json` (same bytes today — a fallback URL, not a preview channel) |
 | `-Version x.y.z`| Pin a specific release (e.g. `-Version 0.0.28`)                |
 | `-System`       | Per-machine install to Program Files via the MSI (UAC prompt)  |
 | `-DryRun`       | Download + verify everything, but do not run the installer     |
