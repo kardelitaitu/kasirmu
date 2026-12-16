@@ -59,6 +59,7 @@ const { mockL10n, mockUseLocalization } = vi.hoisted(() => {
         'settings-license-allowed-types-all': 'All',
         'settings-license-not-activated':
           'No license activated. Activate a license to see details here.',
+        'settings-license-activate': 'Activate in the web dashboard',
         'settings-license-server-status': 'Server Status',
         'settings-license-live-online': 'Live',
         'settings-license-live-offline': 'Offline',
