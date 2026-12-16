@@ -3,7 +3,7 @@ title: Installation
 description: Install kasir.mu on Windows, macOS, or Linux.
 category: gettingStarted
 order: 3
-updated: "2026-12-08"
+updated: "2026-12-17"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · First audit stamp on this page. THE TABLE, CHECKED AGAINST A CONTRADICTION THAT LOOKS REAL AND IS NOT: `.github/workflows/release.yml` builds AND publishes macOS and Linux installers — the matrix includes desktop-linux (AppImage+deb), desktop-windows (NSIS+MSI) and desktop-macos (dmg) at :108-141, the publish job copies all three into release-assets, and an inventory gate HARD-FAILS if any of `.AppImage`, `.exe`, `.dmg` is absent (`for ext in AppImage exe dmg`). So the "Coming soon" row for macOS and Linux is not a claim that no installer is built, and the page is not wrong: the repo's own product stance is the same one this table states — README.md:329 ("Windows 10/11 ... is the only working production-ready build"; "Linux builds are in active development"), README.md:41 ("Supported platforms: Windows 10/11 (Production-ready); Android tablet APK & Linux (In active development)"), and docs/plans/_active/todo-beta-testing-january-2027.md:17 ("The Windows desktop engine is already production-ready"). Preview installers exist; supported platforms are narrower. Left exactly as written, and this stamp records why, because a future auditor who greps for `.dmg` in the release workflow will otherwise 'fix' a correct table. · VERIFIED: the download route and the GitHub-releases pointer both resolve; the Windows installer name `kasir.mu_<version>_x64-setup.exe` matches the NSIS bundle the workflow produces; "Settings → System Diagnostics → Check for Updates" matches the shipped nav (SettingsNavTree.tsx:195 'System Diagnostics' + AboutSection.tsx:138 'Check for Updates'); the update path is signature-verified (tauri.conf.json updater pubkey non-empty, release.yml verifies every manifest signature); the "no rollback button — reinstall from the releases page" wording matches the shipped single-direction updater; WebView2 and the 4 GB / 1 GB recommendations are consistent. · NOT re-measured: an actual install on Windows/macOS/Linux, and the installer silent-upgrade path. · Footer is an internal marker, stripped from the built site. -->
@@ -47,17 +47,19 @@ starts on first launch; you can upgrade any time from Settings → License & Sub
 
 kasir.mu checks for updates once per app session at startup, and shows an
 **update banner** when a newer release exists. The banner is where you install from,
-and it takes a database backup before it does (`ui/src/app/UpdateBanner.tsx:62`).
+and it takes a database backup before it does (`ui/src/hooks/useUpdaterInstall.ts:178`).
 Updates are signature-verified and installed through the platform installer, so
 nothing is applied without your confirmation. There is no rollback button — a
 previous version can be reinstalled manually from the releases page.
 
-> **The manual check lives in the tablet app.** Settings → System Diagnostics →
-> Check for Updates is gated on
-> `isTabletShell` (`ui/src/features/settings/screens/SystemDiagnosticsScreen.tsx:41`),
-> and the command behind it is `check_app_update`
-> (`apps/mobile-tauri/src/lib.rs:1508`). The Windows desktop app has no such button:
-> the startup check and its banner are the whole surface.
+You can also check by hand from **Settings → System Diagnostics**. The desktop
+card shows the running version, a **Check again** button and **Install update**
+(the banner offers the same install without opening Settings), and the desktop
+status bar's version pill re-runs the check when clicked. On the Android tablet
+the same page hosts the APK updater — **Check for Updates**, a resumable download
+and a handoff to Android's package installer — and the desktop version pill is
+not shown there (the tablet shell has no desktop updater plugin).
+
 
 ## Next steps
 
@@ -95,8 +97,33 @@ before installing (`:62`). The section now separates the two.
 button; WebView2 ships with Windows 10/11; the setup wizard and "the free plan starts on first launch"
 still match `setup-wizard` and `activation`.
 
-**Code drift flagged, not patched.** The desktop shell has no manual update check at all — no command
+**Code drift flagged, not patched (historical).** The desktop shell has no manual update check at all — no command
 and no button. That is a defensible design choice, but it means the only way a desktop user forces a
-check is to restart the app; this audit records that and adds no UI.
+check is to restart the app; this audit records that and adds no UI. That reading was true on 2026-12-08
+and was overtaken on 2026-12-14 by `025cb484f` (DesktopUpdateCard, mounted on the desktop diagnostics
+page at `ui/src/features/settings/screens/SystemDiagnosticsScreen.tsx:48`).
 
-> last audited 08-12-26 by docs-auditor
+### Re-verified 2026-12-17 — the desktop shell now HAS a manual update check
+
+`DesktopUpdateCard` (`ui/src/features/settings/screens/DesktopUpdateCard.tsx`) is mounted on the
+desktop shell by the same line that mounts the tablet card
+(`ui/src/features/settings/screens/SystemDiagnosticsScreen.tsx:48`). It shows the running version
+from the shared `useVersionStatus` probe, offers **Install update** while an update is available,
+and **Check again** in every settled state; **Check again** calls `resetVersionStatus()`
+(`ui/src/features/settings/screens/DesktopUpdateCard.tsx:63-65`, defined at
+`ui/src/hooks/useVersionStatus.ts:353`), so a desktop user no longer has to restart the app to
+force a check. The status bar's version pill also re-runs that probe
+(`ui/src/components/StatusBar.tsx:260-266`).
+
+**Why the page changed.** The previous version of this page said the manual check lived only in
+the tablet app and that "the Windows desktop app has no such button: the startup check and its
+banner are the whole surface". That stopped being true when the desktop card landed. The section
+above now describes both shells in one paragraph.
+
+**What did NOT change.** The tablet shell does not register the desktop updater plugin and the
+status bar hides the version pill there (`ui/src/components/StatusBar.tsx:140,298`);
+`UpdateBanner` returns null on that shell (`ui/src/app/UpdateBanner.tsx:251`). The tablet's
+manual surface remains the APK card with its `check_app_update` command
+(`apps/mobile-tauri/src/app_builder.rs:548`). The Android-only wording is kept for that card.
+
+> last audited 17-12-26 by docs-auditor
