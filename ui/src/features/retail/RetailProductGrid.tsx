@@ -169,7 +169,7 @@ export const RETAIL_COLUMN_ORDER: readonly RetailColumn[] = [
 // objects come from the memoized pagedProducts slice) so cards skip
 // re-renders when cart/totals change (P4).
 
-const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, handleAdd, handleEdit, handleOpenQtyPicker, scaleEnabled, onSetWeighTarget, onRowContextMenu, visibleColumns, outOfStockLabel, addToCartTitle, addToCartAria, editProductTitle, editProductAria, weighProductAria }: {
+const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, handleAdd, handleEdit, handleOpenQtyPicker, scaleEnabled, onSetWeighTarget, onRowContextMenu, visibleColumns, outOfStockLabel, addToCartTitle, addToCartAria, editProductTitle, editProductAria, weighProductAria, isAdded }: {
   product: ProductDto;
   catHue: (catId: string | null) => number;
   formatMoney: (m: Money) => string;
@@ -186,6 +186,8 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
   editProductTitle: string;
   editProductAria: string;
   weighProductAria: string;
+  /** True for the 400ms after this row's product was added — mirrors the tile flash. */
+  isAdded: boolean;
 }) {
   const isOutOfStock = !product.in_stock || (product.stock_qty != null && product.stock_qty <= 0);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -254,7 +256,7 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
 
   return (
     <tr
-      className={`retail-product-row${isOutOfStock ? ' retail-product-row--out-of-stock' : ''}`}
+      className={`retail-product-row${isOutOfStock ? ' retail-product-row--out-of-stock' : ''}${isAdded ? ' retail-product-row--added' : ''}`}
       onContextMenu={openContextMenu}
       onKeyDown={handleRowKeyDown}
     >
@@ -318,7 +320,7 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
         <div className="retail-col-action-group">
           <button
             type="button"
-            className="retail-table-add-btn"
+            className={`retail-table-add-btn${isAdded ? ' retail-table-add-btn--added' : ''}`}
             disabled={isOutOfStock}
             onClick={() => {
               if (!isOutOfStock) handleAdd(product);
@@ -326,11 +328,17 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
             title={addToCartTitle}
             aria-label={addToCartAria}
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-              <circle cx="9" cy="21" r="1" />
-              <circle cx="20" cy="21" r="1" />
-              <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
-            </svg>
+            {isAdded ? (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+                <path d="M5 13l4 4L19 7" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+                <circle cx="9" cy="21" r="1" />
+                <circle cx="20" cy="21" r="1" />
+                <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
+              </svg>
+            )}
           </button>
           <button
             type="button"
@@ -820,7 +828,8 @@ export default function RetailProductGrid({
                   product={p}
                   catHue={catHue}
                   formatMoney={formatMoney}
-                  handleAdd={actions.onAddProduct}
+                  handleAdd={handleTileAdd}
+                  isAdded={p.sku === addedSku}
                   handleEdit={actions.onEditProduct}
                   handleOpenQtyPicker={actions.onOpenQtyPicker}
                   scaleEnabled={isScaleEnabled}

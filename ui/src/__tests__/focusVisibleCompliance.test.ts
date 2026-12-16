@@ -550,10 +550,16 @@ describe('Focus-visible compliance', () => {
     // overflow-aware — .retail-categories-area--overflow::after is one more
     // pseudo-element selector, counted by the ::after state waiver. No skip
     // pattern changed.
+    // 2124 -> 2126 on 2026-12-17: the Store POS table view got the tile view's
+    // 400ms add flash — .retail-product-row--added and .retail-table-add-btn--
+    // added plus its :hover partner are state rules without :focus-visible, two
+    // more counted selectors. 2126 -> 2128 for the row's own :hover partner so
+    // the green row tint survives the pointer resting on the clicked button.
+    // No skip pattern changed.
     expect(
       S.skipSelectors,
-      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2124 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules; 2083 -> 2085 for the undo bar focus rings; 2085 -> 2087 for the course chip focus rings; 2087 -> 2089 for the cart customer strip remove button; 2089 -> 2090 for the cart line modifier icon button; 2090 -> 2092 for the columns menu and row context menu focus rings; 2092 -> 2101 for the tile add badge and its 400ms added flash; 2101 -> 2122 for the seven noise-dither surfaces wired into the three ::after lists; 2122 -> 2123 for the Sales History Export CSV hover fill; 2123 -> 2124 for the overflow-aware Store POS category fade). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
-    ).toBeLessThanOrEqual(2124);
+      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2126 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules; 2083 -> 2085 for the undo bar focus rings; 2085 -> 2087 for the course chip focus rings; 2087 -> 2089 for the cart customer strip remove button; 2089 -> 2090 for the cart line modifier icon button; 2090 -> 2092 for the columns menu and row context menu focus rings; 2092 -> 2101 for the tile add badge and its 400ms added flash; 2101 -> 2122 for the seven noise-dither surfaces wired into the three ::after lists; 2122 -> 2123 for the Sales History Export CSV hover fill; 2123 -> 2124 for the overflow-aware Store POS category fade; 2124 -> 2126 for the table-row add flash; 2126 -> 2128 for its hover partner). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
+    ).toBeLessThanOrEqual(2128);
     // (4) MEMBERSHIP, not size: the exact list of selectors excused by the
     // compound/descendant boundary rule. Every count above can hold while this set
     // grows by one name, which is what 402b11660 learned for popup -- a floor on

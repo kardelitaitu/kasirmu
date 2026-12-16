@@ -894,6 +894,23 @@
   opacity: 0.4;
   cursor: default;
 }
+
+/* Table-row add confirmation (400ms) — the tile badge's green flash, given to
+   the row's add button and row so a cashier scanning the table gets the same
+   receipt for the tap as tile view does. The :hover partner repeats the state
+   because the pointer is usually STILL over the button after a click, and the
+   plain --added rule would lose to .retail-table-add-btn:hover above. */
+.retail-product-row--added,
+.retail-product-row--added:hover {
+  background: var(--color-success-bg);
+}
+
+.retail-table-add-btn--added,
+.retail-table-add-btn--added:hover:not(:disabled) {
+  background: var(--color-success);
+  color: var(--color-success-fg);
+  border-color: var(--color-success);
+}
 .retail-product-btn--out-of-stock:hover {
   background: var(--color-bg-elevated);
   border-color: var(--color-border-subtle);

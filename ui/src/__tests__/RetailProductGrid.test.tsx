@@ -453,6 +453,43 @@ describe('RetailProductGrid', () => {
       expect(addBtn).toBeDisabled();
     });
 
+    it('flashes the added row and its cart button green for 400ms after adding', async () => {
+      const onAddProduct = vi.fn();
+      await renderWithFluent(<RetailProductGrid {...makeProps({ actions: { onAddProduct } })} />);
+
+      const addBtn = screen.getByTitle('Add to Cart');
+      const row = addBtn.closest('tr')!;
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(addBtn);
+        expect(onAddProduct).toHaveBeenCalledTimes(1);
+        expect(row.classList.contains('retail-product-row--added')).toBe(true);
+        expect(addBtn.classList.contains('retail-table-add-btn--added')).toBe(true);
+
+        act(() => { vi.advanceTimersByTime(399); });
+        expect(row.classList.contains('retail-product-row--added')).toBe(true);
+
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(row.classList.contains('retail-product-row--added')).toBe(false);
+        expect(addBtn.classList.contains('retail-table-add-btn--added')).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not flash an out-of-stock row when its disabled add button is clicked', async () => {
+      const onAddProduct = vi.fn();
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: { pagedProducts: [makeProduct({ in_stock: false, stock_qty: 0 })] },
+        actions: { onAddProduct },
+      })} />);
+
+      const addBtn = screen.getByTitle('Add to Cart');
+      fireEvent.click(addBtn);
+      expect(onAddProduct).not.toHaveBeenCalled();
+      expect(addBtn.closest('tr')!.classList.contains('retail-product-row--added')).toBe(false);
+    });
+
     // ── A press that ends AWAY from the button must not add ─────────────
     //
     // `handlePointerUp` (:220) adds the product with NO check that the press started
