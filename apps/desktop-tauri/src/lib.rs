@@ -6,7 +6,7 @@ next: none | perf: N/A
 */
 //! Tauri v2 application entry point.
 //!
-//! Wires the [`AppState`] (DB connection, driver registry, config) into the
+//! Wires the [`state::AppState`] (DB connection, driver registry, config) into the
 //! Tauri builder, registers all `#[tauri::command]` handlers, and starts the
 //! runtime. Mobile builds use the same code via `#[cfg_attr(mobile,
 //! tauri::mobile_entry_point)]`.
