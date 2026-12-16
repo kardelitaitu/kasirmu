@@ -17,6 +17,7 @@ import { resolve } from 'node:path';
 const UI_SRC = resolve(__dirname, '..');
 const HISTORY = readFileSync(resolve(UI_SRC, 'features/sales/SalesHistoryScreen.css'), 'utf-8');
 const LOOKUP = readFileSync(resolve(UI_SRC, 'features/products/ProductLookupScreen.css'), 'utf-8');
+const RETAIL = readFileSync(resolve(UI_SRC, 'features/retail/RetailPosScreen.css'), 'utf-8');
 
 /** The first rule block (brace-matched) for a selector, whitespace-collapsed. */
 function ruleBody(sheet: string, selector: string): string {
@@ -71,3 +72,35 @@ describe('Stock Inquiry sub-view controls sit on the 44px touch floor', () => {
     );
   });
 });
+
+// Round 36: the Store POS cart action row (Discount / Hold / Clear) and the
+// shortcuts modal Close were the last retail-owned controls measured under the
+// 44px floor (32px), while the Restaurant POS keeps its counterpart at 49px.
+// The action row now declares the token, and the shortcuts help modal grew its
+// keycaps from 7.875px to the 10.5px caption size with a viewport-bounded list.
+describe('Store POS cart action row sits on the 44px touch floor', () => {
+  it.each(['.retail-cart-action-btn', '.retail-cart-action-btn--pay'])('%s declares a touch-target floor', (selector) => {
+    const body = ruleBody(RETAIL, selector);
+    expect(body, selector + ' lost its 44px floor — see round 36').toMatch(
+      /(min-height|height):\s*var\(--touch-target-min\)/,
+    );
+  });
+});
+
+describe('Store POS shortcuts help modal fits a short window', () => {
+  it('scrolls the shortcut list inside the dialog', () => {
+    const grid = ruleBody(RETAIL, '.retail-shortcuts-grid');
+    expect(grid).toMatch(/max-height:/);
+    expect(grid).toMatch(/overflow-y:\s*auto/);
+  });
+  it('keeps the Close button on the touch floor', () => {
+    const close = ruleBody(RETAIL, '.retail-shortcuts-close');
+    expect(close).toMatch(/min-height:\s*var\(--touch-target-min\)/);
+  });
+  it('keycaps use the xs size and a 24px-tall chip instead of text-2xs', () => {
+    const key = ruleBody(RETAIL, '.retail-shortcuts-key');
+    expect(key).toMatch(/font-size:\s*var\(--text-xs\)/);
+    expect(key).toContain('min-height: var(--space-6)');
+  });
+});
+

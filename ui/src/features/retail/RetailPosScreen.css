@@ -1368,6 +1368,7 @@
 
 .retail-cart-action-btn {
   flex: 1;
+  min-height: var(--touch-target-min);
   padding: var(--space-2) 0;
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
@@ -1402,6 +1403,7 @@
 .retail-cart-action-btn--pay {
   flex: none;
   width: 100%;
+  min-height: var(--touch-target-min);
   padding: var(--space-3) 0;
   font-size: var(--text-base);
   font-weight: var(--font-weight-semibold);
@@ -2973,25 +2975,40 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 .retail-shortcuts-grid {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: var(--space-1_5) var(--space-4);
+  gap: var(--space-1) var(--space-4);
   align-items: center;
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
   color: var(--color-fg-secondary);
   margin-bottom: var(--space-5);
+  /* 16 rows at the larger keycap height overflow a 600px-tall window; the
+     list scrolls inside the dialog so the Close button stays reachable. */
+  max-height: min(29rem, calc(100vh - 14rem));
+  overflow-y: auto;
 }
 
 .retail-shortcuts-key {
-  font-family: var(--font-mono);
-  font-weight: var(--font-weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-11);
+  min-height: var(--space-6);
+  padding: 0 var(--space-1_5);
+  box-sizing: border-box;
   background: var(--color-bg-surface);
-  padding: var(--space-0_5) var(--space-2);
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-border-subtle);
   text-align: center;
-  font-size: var(--text-2xs);
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--text-xs);
   white-space: nowrap;
   color: var(--color-fg);
+}
+
+.retail-shortcuts-label {
+  min-width: 0;
+  line-height: var(--leading-snug);
 }
 
 .retail-shortcuts-close {

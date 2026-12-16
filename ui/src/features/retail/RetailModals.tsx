@@ -743,7 +743,7 @@ export default function RetailModals(props: RetailModalsProps) {
               {RETAIL_HELP_SHORTCUTS.map((s) => (
                 <Fragment key={s.action}>
                   <span className="retail-shortcuts-key">{s.key}</span>
-                  <span>{requiredLocalized(l10n, s.labelId)}</span>
+                  <span className="retail-shortcuts-label">{requiredLocalized(l10n, s.labelId)}</span>
                 </Fragment>
               ))}
             </div>
