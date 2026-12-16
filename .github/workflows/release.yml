@@ -112,9 +112,9 @@ jobs:
       contents: read
       actions: read
     env:
-      # Job-level so step `if:` conditions can gate on it. Step-level env is
-      # NOT visible in a step's own `if:`, and GitHub disallows referencing
-      # secrets directly in `if:` — job-level env is the documented pattern.
+      # Job-level so both step `if:` conditions and the build steps see it.
+      # A step's own `env:` is visible to its `if:` on current runners, but
+      # GitHub disallows referencing secrets directly in `if:` — job-level is the pattern.
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
     strategy:
       fail-fast: false
@@ -516,8 +516,8 @@ jobs:
           retention-days: 1
 
       - name: Sign installers with SignPath (free public trust)
-        # Gated on the JOB-level env var defined above (step-level env is
-        # invisible in a step's own `if:`; secrets cannot go in `if:`).
+        # Gated on the JOB-level env var defined above (secrets cannot go in
+        # `if:`; step-level env is not needed here).
         if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
         id: signpath
         # MUST continue on error: a SignPath failure (network, approval

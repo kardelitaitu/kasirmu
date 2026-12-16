@@ -15,12 +15,12 @@
 #
 # VALIDATION, STATED SO NOBODY OVER-TRUSTS THIS FILE. It passes `actionlint` with
 # zero findings (2026-09-22), which covers the YAML structure, every `[object Object]`
-# expression, the action inputs, and the job graph. It has NEVER BEEN RUN — it
-# cannot be, locally. Two things that were therefore NOT checked: the `run:` shell
-# blocks (actionlint only lints those when `shellcheck` is on PATH, and it is not on
-# this machine), and whether the Android SDK/NDK install actually resolves on a
-# GitHub runner. Expect the first `workflow_dispatch` to be the real test; that is
-# also why the triggers are narrow, so a first-run failure cannot block a merge.
+# expression, the action inputs, and the job graph. Its first CI run, on tag v0.0.42
+# (run 49419946752), failed in Setup Android SDK on the legacy `tools` package;
+# `packages` is now `platform-tools` (see the Setup Android SDK step below). The
+# NDK install and the build itself have still never been observed green, and the
+# `run:` shell blocks are not linted (no shellcheck here), so expect the next tag
+# run to be the real test; the triggers stay narrow, so a failure cannot block a merge.
 #
 # TRIGGERS ARE DELIBERATELY NARROW. No pull_request/push trigger, so a workflow
 # that cannot be exercised locally cannot block anyone's normal flow. Promote it
@@ -30,7 +30,7 @@
 # the build compiles, which is this job's actual assertion):
 #   ANDROID_KEYSTORE_BASE64  — base64-encoded .keystore file
 #   KEYSTORE_PASSWORD        — keystore master password
-#   KEY_PASSWORD             — key password (defaults to KEYSTORE_PASSWORD)
+#   (KEY_PASSWORD is NOT read by this workflow; the single password covers both)
 #   KEY_ALIAS                — key alias in the keystore
 #
 # ── ON A TAG, THIS JOB ALSO FEEDS THE ANDROID AUTO-UPDATER ──────────────
@@ -189,7 +189,7 @@ jobs:
       # ── Build ───────────────────────────────────────────────────
       # `--target aarch64` matches the single-ABI path the guides measure
       # (apps/mobile-tauri/AGENTS.md) and skips three ABIs nobody ships.
-      # No `tauri android init`: the scaffold is COMMITTED (44 tracked files
+      # No `tauri android init`: the scaffold is COMMITTED (50 tracked files
       # under apps/mobile-tauri/gen/android), so init is unnecessary here and
       # the retired file's call to it was redundant at best.
       - name: Build Android APK
