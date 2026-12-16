@@ -950,6 +950,41 @@ fn parse_pre_update_snapshot(name: &str) -> Option<PreUpdateSnapshot> {
     })
 }
 
+/// Persist the two rollback markers for an install attempt, atomically.
+///
+/// `updater.previous_version` and `updater.last_backup_path` are a PAIR: the
+/// banner reads the version and the backup path as one recovery point. They used
+/// to be written with two bare `execute` calls outside any transaction, so a
+/// failure on the second write (or a process kill between them) left the version
+/// naming the replaced build while the backup path still named an older,
+/// possibly pruned file — a recovery point that cannot be restored. One
+/// transaction makes the pair all-or-nothing, the same rule every other DB write
+/// in this workspace follows.
+fn save_pre_update_markers(
+    conn: &rusqlite::Connection,
+    previous_version: &str,
+    backup_path: Option<&str>,
+) -> Result<(), AppError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        rusqlite::params![SETTING_PREVIOUS_VERSION, previous_version],
+    )
+    .map_err(|e| AppError::Internal(format!("Save previous version: {e}")))?;
+    if let Some(bp) = backup_path {
+        tx.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            rusqlite::params![SETTING_LAST_BACKUP_PATH, bp],
+        )
+        .map_err(|e| AppError::Internal(format!("Save last backup path: {e}")))?;
+    }
+    tx.commit()
+        .map_err(|e| AppError::Internal(format!("Commit updater markers: {e}")))?;
+    Ok(())
+}
+
 /// Create safety SQLite backup snapshot before installing update.
 #[command]
 pub async fn prepare_and_launch_update(
@@ -1005,28 +1040,16 @@ pub async fn prepare_and_launch_update(
     let backup_path_opt =
         backup_path_for_attempt(written, &backup_target, backup_error.as_deref())?;
 
-    // Save previous version and backup path in settings. Both writes are fail-closed,
-    // and deliberately so: `require_pre_update_backup` above refuses an update whose
-    // backup could not be taken, and the symmetric refusal here is for the metadata
-    // that names it. Discarding the error (the old `let _ =`) left a backup on disk
-    // with no settings row pointing at it, so the rollback path would find no previous
-    // version and no last backup path — silent, one round later.
-    db_guard
-        .execute(
-            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            rusqlite::params![SETTING_PREVIOUS_VERSION, current_version],
-        )
-        .map_err(|e| AppError::Internal(format!("Save previous version: {e}")))?;
-    if let Some(ref bp) = backup_path_opt {
-        db_guard
-            .execute(
-                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                rusqlite::params![SETTING_LAST_BACKUP_PATH, bp],
-            )
-            .map_err(|e| AppError::Internal(format!("Save last backup path: {e}")))?;
-    }
+    // Save previous version and backup path in settings as ONE transaction.
+    // Both writes are fail-closed, and deliberately so: `require_pre_update_backup`
+    // above refuses an update whose backup could not be taken, and the symmetric
+    // refusal here is for the metadata that names it. Discarding the error (the
+    // old `let _ =`) left a backup on disk with no settings row pointing at it,
+    // so the rollback path would find no previous version and no last backup path
+    // — silent, one round later. The pair is also atomic (save_pre_update_markers
+    // uses one transaction): a failure on the second write used to leave the
+    // version naming a recovery point the backup path did not.
+    save_pre_update_markers(&db_guard, &current_version, backup_path_opt.as_deref())?;
     drop(db_guard);
 
     // Bound the cache directory. The snapshot just written is now the newest, so

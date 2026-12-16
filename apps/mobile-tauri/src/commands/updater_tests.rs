@@ -1246,3 +1246,108 @@ fn both_updater_commands_enforce_the_download_directory() {
         "prepare_and_launch_update no longer confines apk_path to the updates directory"
     );
 }
+
+/// The two rollback markers are ONE recovery point: a failure on the second
+/// write must not leave `updater.previous_version` naming a build whose backup
+/// path was never updated (or still names an older, prunable file). The helper
+/// writes both in one transaction, so the pair is all-or-nothing.
+#[test]
+fn the_two_rollback_markers_are_saved_atomically() {
+    let mut conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
+
+    // Seed the pair left by an EARLIER attempt, so a partial write is visible.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2), (?3, ?4)",
+        rusqlite::params![
+            SETTING_PREVIOUS_VERSION,
+            "0.0.40",
+            SETTING_LAST_BACKUP_PATH,
+            "/cache/backups/old.db"
+        ],
+    )
+    .expect("seed markers");
+
+    // Make the SECOND write fail, after the first has already run inside the tx.
+    conn.execute_batch(
+        "CREATE TRIGGER reject_backup_marker BEFORE INSERT ON settings
+         WHEN NEW.key = 'updater.last_backup_path'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    )
+    .expect("install failing trigger");
+
+    let refused = save_pre_update_markers(&conn, "0.0.41", Some("/cache/backups/new.db"))
+        .expect_err("the failing second write must fail the whole save");
+    assert!(
+        refused.to_string().contains("Save last backup path"),
+        "must name the backup-path write, got: {refused}"
+    );
+
+    let version: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            rusqlite::params![SETTING_PREVIOUS_VERSION],
+            |row| row.get(0),
+        )
+        .expect("read version marker");
+    assert_eq!(
+        version, "0.0.40",
+        "a failed second write must roll back the first: the version still names the old pair"
+    );
+    let backup: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            rusqlite::params![SETTING_LAST_BACKUP_PATH],
+            |row| row.get(0),
+        )
+        .expect("read backup marker");
+    assert_eq!(
+        backup, "/cache/backups/old.db",
+        "backup path untouched on failure"
+    );
+
+    conn.execute_batch("DROP TRIGGER reject_backup_marker;")
+        .expect("drop trigger");
+    save_pre_update_markers(&conn, "0.0.41", Some("/cache/backups/new.db"))
+        .expect("save both markers");
+    let pair: (String, String) = conn
+        .query_row(
+            "SELECT
+                (SELECT value FROM settings WHERE key = ?1),
+                (SELECT value FROM settings WHERE key = ?2)",
+            rusqlite::params![SETTING_PREVIOUS_VERSION, SETTING_LAST_BACKUP_PATH],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read pair");
+    assert_eq!(
+        pair,
+        ("0.0.41".to_string(), "/cache/backups/new.db".to_string()),
+        "the successful save writes both markers together"
+    );
+}
+
+/// The helper is only useful if the install command actually calls it: two
+/// bare `execute` calls outside a transaction was the defect. Pin the call
+/// site and that the raw writes live only inside the helper.
+#[test]
+fn the_install_path_saves_the_markers_in_one_transaction() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter().any(|line| line.contains(
+            "save_pre_update_markers(&db_guard, &current_version, backup_path_opt.as_deref())?"
+        )),
+        "prepare_and_launch_update no longer routes the marker pair through save_pre_update_markers"
+    );
+    let raw_writes = live
+        .iter()
+        .filter(|line| line.contains("INSERT INTO settings (key, value"))
+        .count();
+    assert_eq!(
+        raw_writes, 2,
+        "the raw settings INSERTs must exist only inside save_pre_update_markers, not inline in the command"
+    );
+}
