@@ -891,7 +891,7 @@ async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
 /// written. `None` means the backup exists; `Some(_)` carries the writer's error.
 ///
 /// Fail closed, for the same reason the desktop shell does: `createBackup()` in
-/// `ui/src/hooks/useUpdaterInstall.ts:153` rejects and the banner stays up with the error
+/// `ui/src/hooks/useUpdaterInstall.ts:178` rejects and the banner stays up with the error
 /// instead of installing, and this command takes the tablet's ONLY pre-update backup — the one whose
 /// only recovery route is by hand (UPDR-01). A tablet update that installs with no
 /// recovery point is the state UPDR-01 in `docs/records/findings/audit-open-findings.md`
