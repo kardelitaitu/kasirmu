@@ -83,8 +83,8 @@ export default function CardTenderPanel({
       </Localized>
 
       {hasMultipleTerminals && (
-        <div className="payment-edc-terminals" style={{ marginBottom: '1rem' }}>
-          <div style={{ fontSize: '0.875rem', fontWeight: 500, marginBottom: '0.375rem', color: 'var(--text-color, #333)' }}>
+        <div className="payment-edc-terminals">
+          <div className="payment-edc-terminals-label">
             <Localized id="payment-edc-select-terminal">Select Card Terminal</Localized>:
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }} role="radiogroup" aria-label={l10n.getString('payment-edc-select-terminal')}>
