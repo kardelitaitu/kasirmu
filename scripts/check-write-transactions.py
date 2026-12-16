@@ -4821,7 +4821,7 @@ fn apply_it(db: &rusqlite::Connection) {
         # A #[tauri::command] has NO Rust caller: the WebView invokes it over
         # IPC. The walk reported
         #   prepare_and_launch_update reaches prepare_and_launch_update
-        #   (apps/mobile-tauri/src/commands/updater.rs:463) with no transaction
+        #   (apps/mobile-tauri/src/commands/updater.rs:990) with no transaction
         #   anywhere on the chain
         # which reads as self-recursion. The fix is a WORDING fix plus a
         # measured flag, and these directions pin both halves: the flag exists
