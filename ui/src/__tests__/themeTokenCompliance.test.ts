@@ -3001,7 +3001,6 @@ const DISAGREEING_TAIL_BASELINE: Array<[string, string, number]> = [
   ["--color-border", "ui/src/features/settings/SettingsPage.css", 2],
   ["--color-border", "ui/src/theme/reset.css", 2],
   ["--color-border-hover", "ui/src/features/design/DevToolbar.css", 1],
-  ["--color-border-subtle", "ui/src/features/sales/ReceiptPreview.css", 1],
   ["--color-danger", "ui/src/components/SettingsPopup.css", 2],
   ["--color-danger", "ui/src/app/UpdateBanner.css", 7],
   ["--color-danger", "ui/src/theme/components.css", 1],

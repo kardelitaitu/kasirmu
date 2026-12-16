@@ -805,6 +805,17 @@ input.payment-other-input:focus-visible {
   min-height: var(--touch-target-min);
 }
 
+/* Complete Sale is the enabled primary action once a tender is entered; the
+   shared .btn--primary paints white on raw --color-accent = 3.88:1. Same
+   accent-to-ink mix the other POS sheets use, scoped to this footer. */
+.payment-actions .btn--primary {
+  background-color: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
+}
+
+.payment-actions .btn--primary:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
+}
+
 /* ── Done state ──────────────────────────────── */
 .payment-done {
   padding: var(--space-8) var(--space-5);

@@ -2629,11 +2629,16 @@ const SCREENS: ScreenEntry[] = [
   {
     // 280-line preview over a 292-line sheet, own import at :5. Mounted by the
     // already-registered PaymentModal: sales/PaymentModal.tsx:26, JSX at :1376.
-    // No other .tsx references a name from this sheet, so the entry is own-sheet
-    // only - no parentCss, no prefix, no externalClasses, no additionalTsx.
+    // Round 56: ReceiptPreview.css now scopes the shared Button classes in its
+    // action bar (.receipt-preview-actions .btn / .btn--primary) for the 44px
+    // floor and the accent-ink contrast fill. Both class names are applied by
+    // the Button component, not written literally in the TSX, so the static
+    // walk cannot see them: cite them as externalClasses (precedent:
+    // SalesHistoryScreen/RefundModal 'btn', TableManagementScreen).
     name: 'ReceiptPreview',
     tsx: 'sales/ReceiptPreview.tsx',
     css: ['sales/ReceiptPreview.css'],
+    externalClasses: ['btn', 'btn--primary'],
   },
   {
     // 509-line dialog over a 313-line sheet, own import at :8. Same host as the

@@ -2,12 +2,19 @@
    A styled receipt shown after payment, before physical printing.
    Uses a paper-like layout with monospace text for authenticity. */
 
+/* The preview is the only child of the max-height .payment-modal (overflow:
+   hidden). With a long basket the paper grew past the modal (18 lines: 621px
+   in a 577px modal) and the action row sat below the viewport with no
+   scrollable ancestor at all — Print/Skip were unreachable. The section is
+   now the scrollport and the action row is sticky in it. */
 .receipt-preview {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--space-4);
-  padding: var(--space-4) var(--space-4) var(--space-3);
+  padding: var(--space-4) var(--space-4) 0;
+  min-height: 0;
+  overflow-y: auto;
   animation: receipt-preview-in var(--duration-200) var(--ease-out);
 }
 
@@ -23,6 +30,9 @@
 .receipt-preview-paper {
   width: 100%;
   max-width: 22rem;
+  /* Never shrink the paper inside the scrolling section: it has overflow:
+     hidden, so a flex-shrunk paper clips its own tail instead of scrolling. */
+  flex-shrink: 0;
   background: var(--color-bg-primary);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -80,19 +90,26 @@
 
 /* ── Separators ──────────────────────────────────────── */
 
+/* Decorative rules. Previously these were "─"/"·" text runs coloured with
+   --color-border: as text they measured 1.09:1 (dark) and 1.13:1 (light) on
+   the paper and failed axe color-contrast. A border line is not text, and
+   the markup is now aria-hidden. */
 .receipt-preview-separator {
+  height: 0;
+  margin: var(--space-2) 0;
+  border-top: 1px dashed var(--color-border);
   text-align: center;
-  color: var(--color-border);
   font-size: var(--text-xs);
   line-height: 1.2;
-  letter-spacing: -1px;
   overflow: hidden;
   white-space: nowrap;
 }
 
 .receipt-preview-separator-thin {
+  height: 0;
+  margin: var(--space-1) 0;
+  border-top: 1px dotted var(--color-border);
   text-align: center;
-  color: var(--color-border-subtle, var(--color-border));
   font-size: var(--text-xs);
   line-height: 1.2;
   overflow: hidden;
@@ -156,7 +173,7 @@
 
 .receipt-preview-item-tax {
   font-size: var(--text-2xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   padding-left: var(--space-10);
   line-height: var(--leading-snug);
 }
@@ -244,7 +261,7 @@
 
 .receipt-preview-barcode-text {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   font-family: var(--font-mono, 'Courier New', Courier, monospace);
   font-variant-numeric: tabular-nums;
 }
@@ -261,7 +278,7 @@
 
 .receipt-preview-qr-label {
   font-size: var(--text-2xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
@@ -283,7 +300,7 @@
 
 .receipt-preview-qr-url {
   font-size: var(--text-2xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -296,7 +313,7 @@
 .receipt-preview-footer {
   text-align: center;
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   padding-top: var(--space-2);
   border-top: 1px dashed var(--color-border);
   margin-top: var(--space-1);
@@ -308,7 +325,31 @@
   display: flex;
   justify-content: center;
   gap: var(--space-3);
-  width: 100%;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  align-self: stretch;
+  margin: 0 calc(-1 * var(--space-4));
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  background: var(--color-pos-modal-bg);
+  border-top: 1px solid var(--color-border);
+}
+
+/* The post-sale actions are the primary controls of this state (Print Receipt
+   is how the cashier completes the sale), so they sit on the 44px touch floor
+   like the rest of the Store POS. The shared .btn--primary fill is raw
+   --color-accent with white text = 3.88:1; mix it toward ink to clear AA in
+   both themes without touching the global button. */
+.receipt-preview-actions .btn {
+  min-height: var(--touch-target-min);
+}
+
+.receipt-preview-actions .btn--primary {
+  background-color: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
+}
+
+.receipt-preview-actions .btn--primary:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
 }
 
 /* ── Statutory Tax Invoice ──────────────────────────── */
