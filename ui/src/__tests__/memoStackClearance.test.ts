@@ -601,3 +601,40 @@ describe('Memo stack exit-row inertness', () => {
     ).toBe(true);
   });
 });
+
+describe('Workspace enter animation releases its stacking context', () => {
+  // Measured 960x720 with ?memos=3 in the Store POS: the reminder popup
+  // (.retail-reminder-popup, position fixed, z 900, inside .retail-pos) had 15
+  // of 238 sampled pixels hit-test to .memo-banner-text — the sibling fixed
+  // .memo-stack (z --z-overlay 300) painted over the popup's top-left corner.
+  // The cause was fill-mode both on .workspace-fullscreen: holding the enter
+  // to-frame (opacity: 1, the element's own value) kept the finished animation
+  // active and the wrapper a stacking context. Switching to backwards dropped
+  // the memo hits to 0 at 1440, 1024, 960x720 and 960x600 while the 0.2s
+  // fade-in is unchanged; the exit rule keeps both so it holds its to-frame
+  // until React unmounts.
+  it('AppLayout.css .workspace-fullscreen fills forwards-less (backwards, not both)', () => {
+    const css = readSheet(SHEETS.appLayout);
+    const rule = blocksOf(css, '\.workspace-fullscreen');
+    expect(rule.length, 'AppLayout.css must keep the .workspace-fullscreen rule').toBeGreaterThan(0);
+    const animation = rule.map((b) => b.match(/animation:\s*ws-page-enter[^;]*/)).find(Boolean);
+    expect(animation, 'AppLayout.css .workspace-fullscreen must keep its ws-page-enter animation').toBeTruthy();
+    expect(
+      animation![0],
+      'AppLayout.css .workspace-fullscreen must use fill-mode backwards (or omit it), not both — both keeps the wrapper a stacking context and traps fixed children under the memo stack',
+    ).not.toMatch(/\bboth\b/);
+  });
+
+  it('tablet.css .workspace-fullscreen fills forwards-less (backwards, not both)', () => {
+    const css = readSheet(SHEETS.tablet);
+    const rule = blocksOf(css, '\.workspace-fullscreen');
+    const enter = rule.map((b) => b.match(/animation:\s*ws-page-enter[^;]*/)).filter(Boolean);
+    expect(enter.length, 'tablet.css .workspace-fullscreen must keep its ws-page-enter animation').toBeGreaterThan(0);
+    for (const decl of enter) {
+      expect(
+        decl![0],
+        'tablet.css .workspace-fullscreen ws-page-enter must not use fill-mode both — it keeps the wrapper a stacking context after the fade',
+      ).not.toMatch(/\bboth\b/);
+    }
+  });
+});

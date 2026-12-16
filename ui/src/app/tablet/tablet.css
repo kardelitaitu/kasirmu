@@ -88,7 +88,10 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .workspace-fullscreen {
-    animation: ws-page-enter 0.2s var(--ease-out) both;
+    /* backwards (not both): see the desktop twin in AppLayout.css — holding
+       the enter to-frame keeps the wrapper a stacking context after the fade,
+       trapping fixed children beneath the memo stack. */
+    animation: ws-page-enter 0.2s var(--ease-out) backwards;
   }
 
   .workspace-fullscreen--exiting {
