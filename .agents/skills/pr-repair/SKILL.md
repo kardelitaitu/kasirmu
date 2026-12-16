@@ -283,4 +283,4 @@ python3.12 scripts/diagnose-pr.py <PR_NUMBER>
 | `CI Docs Drift` | Undocumented script or workflow | `python3.12 scripts/verify-ci-docs-drift.py` |
 | `Skill Drift Tests` | Stale audit date or broken ref | `bash .agents/skills/skill-drift-guard/scripts/detect.sh` |
 
-> last audited 12-11-26 by skill-drift-guard
+> last audited 16-12-26 by skill-drift-guard

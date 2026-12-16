@@ -155,4 +155,4 @@ git commit -m "<type>(<area>): <subject>" -- path/one path/two
 - `database` — money columns, migrations, and the SQLite/PG roles.
 - `skill-drift-guard` — run after changing any path or convention this skill names.
 
-> last audited 09-12-26 by lead
+> last audited 16-12-26 by skill-drift-guard
