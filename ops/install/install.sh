@@ -200,10 +200,17 @@ else
     echo "    warning: running from a pipe — self-verification skipped. Download the script and run ./install.sh to verify it too."
 fi
 
-verify_asset() { # <url> <name> -> prints the verified file path
+verify_asset() { # <url> <name> -> prints ONLY the verified file path on stdout
+    # Progress goes to STDERR on purpose: every caller captures this function
+    # with `X="$(verify_asset ...)"`, so anything printed to stdout becomes
+    # part of the path. The old `echo` lines did exactly that, and the
+    # installer then ran `install ... "$APPIMAGE"` with a multi-line value
+    # ("==> Downloading ...\n    Checksum verified: ...\n/tmp/...") and
+    # died with "No such file or directory" after the download had already
+    # been verified. stderr is not captured, so it still shows on screen.
     local url="$1" name="$2"
     local path="$TMPDIR/$name"
-    echo "==> Downloading $name"
+    echo "==> Downloading $name" >&2
     if ! fetch "$url" "$path"; then
         die "Download failed: $url" 4
     fi
@@ -213,7 +220,7 @@ verify_asset() { # <url> <name> -> prints the verified file path
     if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
         die "Checksum mismatch for $name (expected $expected, got $actual) — aborting. Do not run the installer." 3
     fi
-    echo "    Checksum verified: $name"
+    echo "    Checksum verified: $name" >&2
     echo "$path"
 }
 
