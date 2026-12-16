@@ -243,18 +243,62 @@
 .retail-filter-indicator {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
   flex-shrink: 0;
-  padding: var(--space-1_5) var(--space-4);
-  background: var(--color-primary-pos-light);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
+  /* Theme-aware accent tint. The old fixed #2e578c fill kept dark-theme text
+     readable but made light-theme --color-fg text 2.29:1, and the Clear
+     button's --color-fg-secondary 2.37:1 in dark. A 14% accent mix over the
+     page surface clears AA for both in either theme. */
+  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-bg));
   border-bottom: 1px solid var(--color-border);
   font-size: var(--text-xs);
   color: var(--color-fg);
 }
 
+.retail-filter-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
 .retail-filter-indicator svg {
   color: var(--color-primary-pos);
   flex-shrink: 0;
+}
+
+/* Same shape as the Sales History filter strip's Clear button, so "clear the
+   active filter" reads the same in both screens. */
+.retail-filter-clear-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-height: var(--touch-target-min);
+  padding: 0 var(--space-3);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all var(--duration-150);
+}
+
+.retail-filter-clear-btn:hover {
+  border-color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
+  background: var(--color-bg-hover);
+}
+
+.retail-filter-clear-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* ── Screen-reader-only announcement ─────────────────────── */
@@ -2373,13 +2417,15 @@ body:has([aria-modal="true"]) .retail-reminder-popup {
   outline-offset: 1px;
 }
 
+/* The active filter row inside the popup uses the same theme-aware accent
+   tint as the strip itself. The old fixed --color-primary-pos-light fill
+   left light-theme --color-fg text at 2.29:1. */
 .retail-reminder-row--active {
-  background: var(--color-primary-pos-light);
+  background: color-mix(in srgb, var(--color-accent) 16%, var(--color-bg-popover));
 }
 
 .retail-reminder-row--active:hover {
-  background: var(--color-primary-pos); /* P1-5 fallback */
-  background: color-mix(in srgb, var(--color-primary-pos) 20%, var(--color-bg-elevated));
+  background: color-mix(in srgb, var(--color-accent) 22%, var(--color-bg-popover));
 }
 
 .retail-reminder-dismiss {

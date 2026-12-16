@@ -908,6 +908,8 @@ retail-held-cart-delete-title = Hapus Pesanan Ditahan
 retail-fn-quick-return = Retur Cepat
 retail-filtered-low-stock = Difilter: { $count } produk stok menipis
 retail-filter-indicator-aria = Filter stok menipis aktif
+retail-filter-clear = Hapus filter
+retail-filter-clear-aria = Hapus filter stok menipis
 
 # ── Quick Return ──────────────────────────────────────────────────────
 retail-quick-return-title = Retur Cepat

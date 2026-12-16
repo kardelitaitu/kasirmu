@@ -282,3 +282,29 @@ describe('PriceOverride dialog controls sit on the 44px touch floor', () => {
   });
 });
 
+// Round 55: the low-stock filter could only be toggled by Ctrl+L or the
+// dismissible reminder popup — the strip that announced the filter was a
+// passive status div. Its fixed #2e578c fill (--color-primary-pos-light,
+// defined once, does not flip per theme) also left light-theme --color-fg at
+// 2.29:1 and the dark Clear button at 2.37:1. The Clear control and the
+// theme-aware accent tint are pinned here.
+describe('Store POS low-stock filter strip can be cleared without the keyboard', () => {
+  it('floors the Clear button on the 44px touch target', () => {
+    const body = ruleBody(RETAIL, '.retail-filter-clear-btn');
+    expect(body).toMatch(/min-height:\s*var\(--touch-target-min\)/);
+  });
+
+  it('tints the strip with the theme accent instead of the fixed blue fill', () => {
+    const body = ruleBody(RETAIL, '.retail-filter-indicator');
+    expect(body).toMatch(/background:\s*color-mix\(in srgb, var\(--color-accent\) 14%, var\(--color-bg\)\)/);
+    expect(body).not.toMatch(/--color-primary-pos-light/);
+  });
+
+  it('tints the active reminder row to match the strip in both themes', () => {
+    const active = ruleBody(RETAIL, '.retail-reminder-row--active');
+    expect(active).toMatch(/background:\s*color-mix\(in srgb, var\(--color-accent\) 16%, var\(--color-bg-popover\)\)/);
+    const hover = ruleBody(RETAIL, '.retail-reminder-row--active:hover');
+    expect(hover).toMatch(/color-mix\(in srgb, var\(--color-accent\) 22%, var\(--color-bg-popover\)\)/);
+  });
+});
+

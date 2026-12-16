@@ -1005,6 +1005,8 @@ scale-clear-aria = Clear weigh target
 retail-fn-quick-return = Quick Return
 retail-filtered-low-stock = Filtered: { $count } low-stock products
 retail-filter-indicator-aria = Low-stock filter active
+retail-filter-clear = Clear filter
+retail-filter-clear-aria = Clear the low-stock filter
 
 # ── Quick Return ──────────────────────────────────────────────────────
 retail-quick-return-title = Quick Return

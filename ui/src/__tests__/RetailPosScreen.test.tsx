@@ -629,6 +629,29 @@ describe('RetailPosScreen — rendering', () => {
     await waitFor(() => expect(screen.queryByText(/filtered/i)).not.toBeInTheDocument());
   });
 
+  it('clears the low-stock filter from the strip itself (pointer affordance, not just Ctrl+L)', async () => {
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await showAllProducts();
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    await userEvent.keyboard('{Control>}l{/Control}');
+    await waitFor(() => expect(screen.getByText(/filtered/i)).toBeInTheDocument());
+
+    // The status region carries the count; the Clear control sits BESIDE it,
+    // not inside a live region (a focusable child inside role=status is
+    // announced as part of the status and is easy for screen readers to miss).
+    const indicator = document.querySelector('.retail-filter-indicator')!;
+    const status = indicator.querySelector('[role="status"]')!;
+    const clear = screen.getByRole('button', { name: /clear the low-stock filter/i });
+    expect(status.contains(clear)).toBe(false);
+    expect(indicator.contains(clear)).toBe(true);
+
+    await userEvent.click(clear);
+    await waitFor(() => expect(screen.queryByText(/filtered/i)).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /clear the low-stock filter/i })).not.toBeInTheDocument();
+    // Unfiltered list is back.
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+  });
+
   it('stacks the low-stock filter strip above the product pane in the left column', async () => {
     // Regression: the strip used to be a direct child of the flex-row .retail-main,
     // where it rendered as a tall ~171px column that squeezed the product pane

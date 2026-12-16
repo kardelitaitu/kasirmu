@@ -2157,11 +2157,25 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         {/* Left: product grid (with its status strips stacked above it) */}
         <div className="retail-products-column">
         {filterLowStock && (
-          <div className="retail-filter-indicator" role="status" aria-label={requiredLocalized(l10n, 'retail-filter-indicator-aria')}>
-            <svg viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true">
-              <path fillRule="evenodd" d="M3 3a1 1 0 011 0v12a1 1 0 11-2 0V4a1 1 0 011-1zm7.707 3.293a1 1 0 010 1.414L9.414 9H17a1 1 0 110 2H9.414l1.293 1.293a1 1 0 01-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0z" clipRule="evenodd" />
-            </svg>
-            <span>{requiredLocalized(l10n, 'retail-filtered-low-stock', { count: lowStockCount })}</span>
+          // The strip is the filter's ONLY pointer affordance: Ctrl+L and the
+          // reminder popup are keyboard/timing dependent (the popup can be
+          // dismissed). Keep the live region on the text only, so the Clear
+          // control is not nested inside a status announcement.
+          <div className="retail-filter-indicator">
+            <div className="retail-filter-status" role="status" aria-label={requiredLocalized(l10n, 'retail-filter-indicator-aria')}>
+              <svg viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true">
+                <path fillRule="evenodd" d="M3 3a1 1 0 011 0v12a1 1 0 11-2 0V4a1 1 0 011-1zm7.707 3.293a1 1 0 010 1.414L9.414 9H17a1 1 0 110 2H9.414l1.293 1.293a1 1 0 01-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0z" clipRule="evenodd" />
+              </svg>
+              <span>{requiredLocalized(l10n, 'retail-filtered-low-stock', { count: lowStockCount })}</span>
+            </div>
+            <button
+              type="button"
+              className="retail-filter-clear-btn"
+              onClick={() => setFilterLowStock(false)}
+              aria-label={requiredLocalized(l10n, 'retail-filter-clear-aria')}
+            >
+              {requiredLocalized(l10n, 'retail-filter-clear')}
+            </button>
           </div>
         )}
         {/* ── Error banner ──────────────── */}
