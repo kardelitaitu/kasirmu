@@ -546,10 +546,14 @@ describe('Focus-visible compliance', () => {
     // actions .sales-history-export-btn:hover:not(:disabled)) so the darkened
     // accent fill holds its AA-normal ratio while hovered. One :hover selector
     // counted; no skip pattern changed.
+    // 2123 -> 2124 on 2026-12-17: the Store POS category fade became
+    // overflow-aware — .retail-categories-area--overflow::after is one more
+    // pseudo-element selector, counted by the ::after state waiver. No skip
+    // pattern changed.
     expect(
       S.skipSelectors,
-      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2123 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules; 2083 -> 2085 for the undo bar focus rings; 2085 -> 2087 for the course chip focus rings; 2087 -> 2089 for the cart customer strip remove button; 2089 -> 2090 for the cart line modifier icon button; 2090 -> 2092 for the columns menu and row context menu focus rings; 2092 -> 2101 for the tile add badge and its 400ms added flash; 2101 -> 2122 for the seven noise-dither surfaces wired into the three ::after lists; 2122 -> 2123 for the Sales History Export CSV hover fill). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
-    ).toBeLessThanOrEqual(2123);
+      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2124 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules; 2083 -> 2085 for the undo bar focus rings; 2085 -> 2087 for the course chip focus rings; 2087 -> 2089 for the cart customer strip remove button; 2089 -> 2090 for the cart line modifier icon button; 2090 -> 2092 for the columns menu and row context menu focus rings; 2092 -> 2101 for the tile add badge and its 400ms added flash; 2101 -> 2122 for the seven noise-dither surfaces wired into the three ::after lists; 2122 -> 2123 for the Sales History Export CSV hover fill; 2123 -> 2124 for the overflow-aware Store POS category fade). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
+    ).toBeLessThanOrEqual(2124);
     // (4) MEMBERSHIP, not size: the exact list of selectors excused by the
     // compound/descendant boundary rule. Every count above can hold while this set
     // grows by one name, which is what 402b11660 learned for popup -- a floor on

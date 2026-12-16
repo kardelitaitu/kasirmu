@@ -439,6 +439,14 @@
   background: linear-gradient(to right, transparent, var(--color-bg));
   pointer-events: none;
   z-index: 2;
+  opacity: 0;
+  transition: opacity var(--duration-150) var(--ease-out);
+}
+
+/* Only hint while the strip still has content to reveal: at scroll end the
+   fade sat over the "+ Category" button and dimmed its last glyphs. */
+.retail-categories-area--overflow::after {
+  opacity: 1;
 }
 
 .retail-categories {

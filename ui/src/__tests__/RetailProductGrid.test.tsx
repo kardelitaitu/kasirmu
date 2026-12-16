@@ -252,6 +252,23 @@ describe('RetailProductGrid', () => {
       fireEvent.keyDown(tablist, { key: 'Home' });
       expect(allTab).toHaveFocus();
     });
+
+    it('shows the right-edge fade only while the category strip has more to scroll', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps()} />);
+
+      const strip = screen.getByRole('tablist', { name: 'Product categories' }).parentElement as HTMLDivElement;
+      const area = strip.parentElement as HTMLDivElement;
+      expect(area).not.toHaveClass('retail-categories-area--overflow');
+
+      Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 800 });
+      Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 300 });
+      fireEvent.scroll(strip);
+      expect(area).toHaveClass('retail-categories-area--overflow');
+
+      strip.scrollLeft = 500;
+      fireEvent.scroll(strip);
+      expect(area).not.toHaveClass('retail-categories-area--overflow');
+    });
   });
 
   describe('Search bar', () => {

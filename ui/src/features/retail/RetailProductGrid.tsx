@@ -478,6 +478,27 @@ export default function RetailProductGrid({
     e.preventDefault();
     tabs[next]?.focus();
   }, []);
+  // Category strip right-edge fade. The gradient is the Restaurant POS
+  // .restaurant-categories-area recipe; it must only paint while there are
+  // categories off-screen to the right. Painted unconditionally it covered
+  // the "+ Category" button once the strip was scrolled to the end (at 1440:
+  // fade band x1057-1085, button text right edge 1062). The strip is the only
+  // element that knows its own scroll position, so the flag lives here.
+  const categoriesRef = useRef<HTMLDivElement>(null);
+  const [categoriesOverflowRight, setCategoriesOverflowRight] = useState(false);
+  const updateCategoryOverflow = useCallback(() => {
+    const el = categoriesRef.current;
+    if (!el) return;
+    setCategoriesOverflowRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+  }, []);
+  useEffect(() => {
+    const el = categoriesRef.current;
+    if (!el) return;
+    updateCategoryOverflow();
+    const ro = new ResizeObserver(updateCategoryOverflow);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [data.categories, updateCategoryOverflow]);
   const { onAddProduct } = actions;
   const handleTileAdd = useCallback((p: ProductDto) => {
     onAddProduct(p);
@@ -552,9 +573,11 @@ export default function RetailProductGrid({
 
   return (
     <div className="retail-products">
-      <div className="retail-categories-area">
+      <div className={`retail-categories-area${categoriesOverflowRight ? ' retail-categories-area--overflow' : ''}`}>
         <div
+          ref={categoriesRef}
           className="retail-categories"
+          onScroll={updateCategoryOverflow}
           onWheel={(e) => {
             // Map both trackpad horizontal (deltaX) and wheel vertical (deltaY)
             // scroll to horizontal scrolling, and stop the page from scrolling
