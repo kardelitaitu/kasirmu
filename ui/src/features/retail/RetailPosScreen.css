@@ -3078,6 +3078,26 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
     height: var(--space-11);
   }
 
+  /* The price-override link is a real tap target for a manager on a tablet;
+     at 21px it sat below the touch floor while the neighbouring controls are
+     44px. The class min-height outranked the global button catch-all. */
+  .retail-cart-line-override {
+    min-height: var(--touch-target-min);
+  }
+
+  /* Reminder rows are buttons too, but their own min-height (space-8) beat the
+     global button catch-all and left them 28px tall on a touch screen. */
+  .retail-reminder-row {
+    min-height: var(--touch-target-min);
+  }
+
+  /* The dismiss control picks up the 44px floor from the global catch-all; the
+     first row reserved only space-8 for it, so the enlarged button painted over
+     the label (measured 1024x768 coarse: label right 622 > dismiss left 616). */
+  .retail-reminder-popup > .retail-reminder-row:first-of-type {
+    padding-right: var(--touch-target-min);
+  }
+
   .retail-cart-qty-btn {
     width: var(--space-10);
     font-size: var(--text-md);
@@ -3100,6 +3120,18 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
   .retail-resize-handle {
     width: var(--space-4);
+  }
+
+  /* The reminder popup grows on a coarse pointer because its rows sit on the
+     44px floor; its clearance band must grow with them or the last product row
+     ends up under the popup again (measured 1024x768 coarse, 3 rows: popup
+     155px tall vs the 110px fine-pointer band). */
+  body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid,
+  body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="grid"] {
+    padding-bottom: calc(
+      var(--space-10) + var(--space-6) + 3 * var(--touch-target-min) + 2 * var(--space-1)
+      - var(--touch-target-min) + var(--space-2)
+    );
   }
 }
 

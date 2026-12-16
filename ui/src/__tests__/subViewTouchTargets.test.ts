@@ -104,3 +104,39 @@ describe('Store POS shortcuts help modal fits a short window', () => {
   });
 });
 
+// Round 41: with a coarse pointer (tablet) the reminder popup rows inherited
+// their own 28px min-height over the global 44px button catch-all, the price
+// override link stayed 21px, and the dismiss control grew to 44px over the
+// first row (which only reserved space-8). All three are fixed in the coarse
+// media block; the popup's clearance band grows with the rows.
+describe('Store POS touch (coarse) overrides reach the popup and the override link', () => {
+  const coarse = (() => {
+    const at = RETAIL.indexOf('@media (pointer: coarse) {');
+    if (at === -1) throw new Error('no coarse block');
+    const open = RETAIL.indexOf('{', at);
+    let depth = 0;
+    for (let i = open; i < RETAIL.length; i++) {
+      if (RETAIL[i] === '{') depth++;
+      else if (RETAIL[i] === '}') { depth--; if (depth === 0) return RETAIL.slice(open + 1, i); }
+    }
+    throw new Error('unbalanced coarse block');
+  })();
+
+  it('raises the price override link to the touch floor', () => {
+    expect(coarse).toMatch(/\.retail-cart-line-override\s*\{[^}]*min-height:\s*var\(--touch-target-min\)/);
+  });
+
+  it('raises the reminder rows to the touch floor and reserves the larger dismiss column', () => {
+    expect(coarse).toMatch(/\.retail-reminder-row\s*\{[^}]*min-height:\s*var\(--touch-target-min\)/);
+    expect(coarse).toMatch(
+      /\.retail-reminder-popup > \.retail-reminder-row:first-of-type\s*\{[^}]*padding-right:\s*var\(--touch-target-min\)/,
+    );
+  });
+
+  it('grows the popup clearance band with the coarse rows', () => {
+    expect(coarse).toMatch(
+      /body:has\(\.retail-reminder-popup\):not\(:has\(\.memo-stack\)\) \.retail-grid,\s*body:has\(\.retail-reminder-popup\):not\(:has\(\.memo-stack\)\) \.retail-grid > \[role="grid"\]\s*\{[^}]*calc\(\s*var\(--space-10\)\s*\+\s*var\(--space-6\)\s*\+\s*3\s*\*\s*var\(--touch-target-min\)/,
+    );
+  });
+});
+
