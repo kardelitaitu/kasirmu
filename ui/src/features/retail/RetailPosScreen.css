@@ -3668,7 +3668,11 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   right: 0;
   z-index: 500;
   min-width: 13.5rem;
-  max-height: min(70vh, 32rem);
+  /* The 10 rows need ~480px; cap at the room below the search bar (menu top
+     160px + 12rem*14px... measured: at 960x600 100vh-12rem = 432px keeps the
+     menu inside the viewport) and only scroll when the viewport is shorter
+     than the content. */
+  max-height: min(36rem, calc(100vh - 12rem));
   overflow-y: auto;
   padding: var(--space-1_5);
   background: var(--color-bg-elevated);

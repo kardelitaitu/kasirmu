@@ -451,6 +451,27 @@ describe('Memo stack clearance — the token chain', () => {
     ).toBe(true);
   });
 
+  it('an open menu hides the memo stack while it is open (the menu is the active surface)', () => {
+    // ADDED after measuring 1024x768 with ?memos=3 in the Store POS: the
+    // Columns menu (.retail-col-toggle-menu, z 500 inside .retail-pos) had its
+    // Stock and Hide inactive rows hit-test to .memo-banner-text, because the
+    // workspace enter animation keeps .workspace-fullscreen a stacking context
+    // beneath the fixed stack. Setting container-type back to normal did not
+    // free the menu (only removing the animation did). Menus are keyed on
+    // ARIA role="menu" so the rule covers the Columns menu, the row context
+    // menu, and any future menu without naming a single screen class.
+    const css = readSheet(SHEETS.memo);
+    const rule = blocksOf(css, 'body:has\\(\\[role="menu"\\]\\) \\.memo-stack');
+    expect(
+      rule.length,
+      'MemoBanner.css must hide .memo-stack while any role="menu" surface is open — the stack otherwise intercepts menu rows',
+    ).toBeGreaterThan(0);
+    expect(
+      rule.some((b) => /display:\s*none/.test(b)),
+      'body:has([role="menu"]) .memo-stack must declare display: none',
+    ).toBe(true);
+  });
+
   it('no other sheet declares the token — exactly one default, six scoped overrides, one consumer', () => {
     // Scopes: :root default (tokens), .tablet-shell (tablet),
     // .app-layout (desktop), body:has(.settings-footer) (settings),
