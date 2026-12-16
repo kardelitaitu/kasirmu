@@ -531,6 +531,25 @@ describe('Retail reminder popup clearance', () => {
     ).toBe(true);
   });
 
+  it('hides the popup while a modal dialog is open (the dialog owns the screen)', () => {
+    // ADDED after round 52: at 960x600 with one reminder row the fixed popup
+    // (z 900) painted over the PriceOverride dialog's Confirm button (shared
+    // overlay is z --z-modal 400), and Playwright's click on
+    // price-override-confirm timed out with "retail-reminder-popup intercepts
+    // pointer events". Any aria-modal dialog is the active surface, so the
+    // popup yields to it rather than being raised above every dialog.
+    const css = readSheet(SHEETS.retail);
+    const rule = blocksOf(css, 'body:has\\(\\[aria-modal="true"\\]\\) \\.retail-reminder-popup');
+    expect(
+      rule.length,
+      'RetailPosScreen.css must hide .retail-reminder-popup while an aria-modal dialog is open — the fixed popup intercepts dialog controls beneath z 900',
+    ).toBeGreaterThan(0);
+    expect(
+      rule.some((b) => /display:\s*none/.test(b)),
+      'body:has([aria-modal="true"]) .retail-reminder-popup must declare display: none',
+    ).toBe(true);
+  });
+
   it('moves the popup band onto the tile scrollport so the inner viewport keeps its height', () => {
     const css = readSheet(SHEETS.retail);
     const outer = blocksOf(

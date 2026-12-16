@@ -2307,6 +2307,17 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   animation: retail-reminder-slide-in var(--duration-300) var(--ease-out);
 }
 
+/* A full-window modal dialog owns the screen. The popup's z-index 900 sits
+ * above the shared modal overlay (--z-modal 400), so at 960x600 with a reminder
+ * row visible the price-override dialog's Confirm button (x~560 y~490) was
+ * intercepted by this popup — a Playwright click on price-override-confirm
+ * timed out with "retail-reminder-popup intercepts pointer events". Hide the
+ * popup while any aria-modal dialog is open, the same yield the memo stack
+ * makes in MemoBanner.css. */
+body:has([aria-modal="true"]) .retail-reminder-popup {
+  display: none;
+}
+
 .retail-reminder-row {
   display: flex;
   align-items: center;
