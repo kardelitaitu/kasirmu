@@ -536,10 +536,15 @@ describe('Focus-visible compliance', () => {
     // and active selectors so the green check wins while the pointer is still
     // over the tile). Nine :hover/:focus-visible/:active selectors, skipGroups
     // 1304, under 1330. No skip pattern changed.
+    // 2101 -> 2122 on 2026-12-16: the noise-dither gate added seven elevated
+    // Store POS and sales-history selectors (`.retail-cat-btn` etc.) to the
+    // three ::after lists in theme/components.css. Each list is one skipped
+    // rule-group, so 7 selectors x 3 lists = 21 more counted here. No skip
+    // pattern changed; the tree grew the same 7 names on both sides.
     expect(
       S.skipSelectors,
-      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2101 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules; 2083 -> 2085 for the undo bar focus rings; 2085 -> 2087 for the course chip focus rings; 2087 -> 2089 for the cart customer strip remove button; 2089 -> 2090 for the cart line modifier icon button; 2090 -> 2092 for the columns menu and row context menu focus rings; 2092 -> 2101 for the tile add badge and its 400ms added flash). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
-    ).toBeLessThanOrEqual(2101);
+      `individual selectors inside those rule-groups: ${S.skipSelectors}, ceiling 2122 (baseline 2066 on 2026-10-21, raised from 2046 for the same reason; 2080 -> 2083 on 2026-12-15 for Store POS modal state rules; 2083 -> 2085 for the undo bar focus rings; 2085 -> 2087 for the course chip focus rings; 2087 -> 2089 for the cart customer strip remove button; 2089 -> 2090 for the cart line modifier icon button; 2090 -> 2092 for the columns menu and row context menu focus rings; 2092 -> 2101 for the tile add badge and its 400ms added flash; 2101 -> 2122 for the seven noise-dither surfaces wired into the three ::after lists). Same reading as above -- a drop is the container-class ordering fix taking groups back out of it.`,
+    ).toBeLessThanOrEqual(2122);
     // (4) MEMBERSHIP, not size: the exact list of selectors excused by the
     // compound/descendant boundary rule. Every count above can hold while this set
     // grows by one name, which is what 402b11660 learned for popup -- a floor on

@@ -180,7 +180,9 @@ describe('RetailPosScreen — rendering', () => {
     await waitFor(() => expect(screen.getByText('TOKO TEST')).toBeInTheDocument());
     expect(screen.getByText(/Cabang A/)).toBeInTheDocument();
     expect(screen.getByText('Jl. Contoh No. 123')).toBeInTheDocument();
-    expect(screen.getByText('Kasir Test')).toBeInTheDocument();
+    // The cashier identity was removed from the Store POS header in 945fbb505
+    // (the header now carries store name, branch, clock and shift only).
+    expect(document.querySelector('.retail-header-cashier')).toBeNull();
   });
 
   it('shows empty cart state initially', async () => {

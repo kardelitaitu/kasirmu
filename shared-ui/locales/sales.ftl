@@ -862,11 +862,6 @@ retail-cart-items =
         [one] { $count } item
        *[other] { $count } items
     }
-retail-cart-header-col = #
-retail-cart-header-item = Item
-retail-cart-header-qty = Qty
-retail-cart-header-price = @Price
-retail-cart-header-subtotal = Subtotal
 retail-undo-items-removed =
     { $count ->
         [one] { $count } item removed
@@ -1019,12 +1014,10 @@ retail-quick-return-aria = Receipt barcode input
 retail-quick-return-lookup = Look Up
 retail-quick-return-not-found = Sale not found for this receipt barcode
 retail-quick-return-error = Failed to look up receipt
-retail-header-workspaces-title = Back to workspaces
 retail-resize-handle-aria = Resize cart panel
 
 # ── Retail skip-to-content ────────────────────────────────────────────
 retail-skip-to-main = Skip to main content
-retail-header-workspaces-aria = Back to workspaces
 
 # ── Retail POS table columns ──
 retail-col-sku = SKU / Code

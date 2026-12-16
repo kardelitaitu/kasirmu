@@ -387,7 +387,7 @@ pos-shift-notes = Notes
 pos-shift-summary-done = Done
 tables-title = Table Management
 retail-fn-history = Sales History
-retail-fn-stok = Stock Inquiry
+retail-fn-stok = Stock
 kds-title = Kitchen Display
 settings-page-title = Settings
 pos-cart-subtotal = Subtotal
@@ -2930,7 +2930,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     });
 
     // Click stock inquiry button
-    const stockBtn = screen.getByRole('button', { name: /stok/i });
+    const stockBtn = screen.getByRole('button', { name: /stock/i });
     await userEvent.click(stockBtn);
 
     // Stock inquiry sub-screen should appear (renders a back button)

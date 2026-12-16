@@ -611,6 +611,13 @@
   .vendor-bill-stat-card::after,
   .vendor-bills-table-container::after,
   .vendor-bills-modal::after,
+  .retail-cat-btn::after,
+  .retail-cart::after,
+  .retail-cart-line::after,
+  .retail-tile::after,
+  .retail-sidebar::after,
+  .sales-history-chip--active::after,
+  .sales-history-table-wrap::after,
   :global(.dark) .panel::after {
     content: '';
   position: absolute;
@@ -825,6 +832,13 @@
   .pos-cart-course-dropdown::after,
   .page-rotate-prompt > *::after,
   .tablet-shell .page-rotate-prompt > *::after,
+  .retail-cat-btn::after,
+  .retail-cart::after,
+  .retail-cart-line::after,
+  .retail-tile::after,
+  .retail-sidebar::after,
+  .sales-history-chip--active::after,
+  .sales-history-table-wrap::after,
   :global(.dark) .panel::after { display: none; }
 }
 
@@ -1026,6 +1040,13 @@
 .pos-cart-course-dropdown::after,
 .page-rotate-prompt > *::after,
 .tablet-shell .page-rotate-prompt > *::after,
+.retail-cat-btn::after,
+.retail-cart::after,
+.retail-cart-line::after,
+.retail-tile::after,
+.retail-sidebar::after,
+.sales-history-chip--active::after,
+.sales-history-table-wrap::after,
 :global(.dark) .panel::after { display: none; }
 }
 

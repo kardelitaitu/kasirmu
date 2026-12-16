@@ -781,11 +781,6 @@ retail-cart-items =
         [one] { $count } item
        *[other] { $count } item
     }
-retail-cart-header-col = #
-retail-cart-header-item = Item
-retail-cart-header-qty = Jml
-retail-cart-header-price = @Harga
-retail-cart-header-subtotal = Subtotal
 retail-undo-items-removed =
     { $count ->
         [one] { $count } item dihapus
@@ -922,12 +917,10 @@ retail-quick-return-aria = Input barcode struk
 retail-quick-return-lookup = Cari
 retail-quick-return-not-found = Transaksi tidak ditemukan untuk barcode ini
 retail-quick-return-error = Gagal mencari struk
-retail-header-workspaces-title = Kembali ke ruang kerja
 retail-resize-handle-aria = Ubah ukuran panel keranjang
 
 # ── Retail skip-to-content ────────────────────────────────────────────
 retail-skip-to-main = Lewati ke konten utama
-retail-header-workspaces-aria = Kembali ke ruang kerja
 
 # ── Retail POS table columns ──
 retail-col-sku = SKU / Kode

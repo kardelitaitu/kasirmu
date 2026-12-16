@@ -1686,7 +1686,7 @@ body:has(.memo-stack) .ws-layer-content {
    UNION `parentCss`, and a `parentCss` citation is all-or-nothing — the guard
    requires the cited sheet to define EVERY name the entry's own CSS misses, so
    components.css cannot be cited while any other name in this screen is still
-   unstyled. Same call, and the same recipe, as RetailPosScreen.css:209
+   unstyled. Same call, and the same recipe, as RetailPosScreen.css:261
    `.retail-sr-only`. */
 .workspace-sr-only {
   position: absolute;

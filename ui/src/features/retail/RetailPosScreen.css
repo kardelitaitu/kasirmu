@@ -1256,7 +1256,7 @@
   color: var(--color-fg-secondary);
 }
 
-/* Caution strip on the tax-estimate row (RetailCartPanel.tsx:386). It is ALSO a
+/* Caution strip on the tax-estimate row (RetailCartPanel.tsx:358). It is ALSO a
    .retail-total-row (:881-886, this sheet), which already supplies display,
    justify-content, font-size and padding - so only the colour pair is added
    here, background + foreground from one family, the pattern copied from
