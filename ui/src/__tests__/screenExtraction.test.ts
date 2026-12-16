@@ -562,7 +562,10 @@ const SCREENS: ScreenEntry[] = [
     // (see the ScaleIndicator block above), and naming its sheet here would make the
     // duplicate-name check compare two entries' sheets. A parent cite resolves the
     // names for the used-but-undefined walk without claiming ownership.
-    parentCss: ['retail/ScaleIndicator.css'],
+    // 2026-12-17: RetailModals' held-cart rows use the shared `sr-only` utility
+    // (theme/components.css) to append the resume/delete action to each row's
+    // visible label for screen readers; cited globally like RetailSubViews' peers.
+    parentCss: ['retail/ScaleIndicator.css', '../theme/components.css'],
     additionalTsx: [
       'retail/RetailCartPanel.tsx',
       'retail/RetailFnBar.tsx',

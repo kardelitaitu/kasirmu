@@ -347,3 +347,58 @@ describe('RetailModals — Clear Confirm Modal', () => {
     expect(screen.getByRole('button', { name: /hapus/i })).toBeInTheDocument();
   });
 });
+
+describe('RetailModals — Held Carts modal accessible names', () => {
+  const heldCarts = [
+    { id: 'h1', label: 'Hold #101', item_count: 2, total_minor: 250000, currency: 'IDR', created_at: '2026-01-01T00:00:00Z', bill_type: 'hold' as const, customer_name: null },
+    { id: 'h2', label: 'Hold #102', item_count: 1, total_minor: 125000, currency: 'IDR', created_at: '2026-01-01T00:00:00Z', bill_type: 'hold' as const, customer_name: null },
+  ];
+
+  it('names each resume row after its visible label plus the action, so rows are distinguishable', async () => {
+    const onResume = vi.fn();
+    const props = {
+      ...defaultProps,
+      heldCarts: {
+        ...defaultProps.heldCarts,
+        exit: makeExitAnim({ shouldRender: true }),
+        list: heldCarts,
+        onResume,
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    // An aria-label shared by every row ("Resume cart") used to replace the
+    // visible label and meta, leaving two identical buttons. The accessible
+    // name now starts with the visible row text and ends with the action suffix.
+    const resume101 = screen.getByRole('button', { name: /hold #101.*resume cart/i });
+    const resume102 = screen.getByRole('button', { name: /hold #102.*resume cart/i });
+    expect(resume101).not.toBe(resume102);
+    // The action suffix is screen-reader text inside the button; the visible
+    // content stays unchanged.
+    expect(resume101).toHaveTextContent('Hold #101');
+    expect(resume101).not.toHaveAttribute('aria-label');
+
+    fireEvent.click(resume101);
+    expect(onResume).toHaveBeenCalledWith('h1');
+  });
+
+  it('gives every delete button its own accessible name', async () => {
+    const onDelete = vi.fn();
+    const props = {
+      ...defaultProps,
+      heldCarts: {
+        ...defaultProps.heldCarts,
+        exit: makeExitAnim({ shouldRender: true }),
+        list: heldCarts,
+        onDelete,
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    expect(screen.getByRole('button', { name: 'Delete held cart: Hold #101' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete held cart: Hold #102' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByTestId('held-cart-delete')[0]!);
+    expect(onDelete).toHaveBeenCalledWith('h1');
+  });
+});

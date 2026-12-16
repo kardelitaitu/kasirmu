@@ -2516,7 +2516,7 @@ body:has([aria-modal="true"]) .retail-reminder-popup {
   align-items: center;
   justify-content: center;
   align-self: stretch;
-  min-width: var(--space-10);
+  min-width: var(--touch-target-min);
   padding: 0 var(--space-3);
   font-size: var(--text-md);
   font-weight: var(--font-weight-bold);
