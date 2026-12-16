@@ -797,6 +797,64 @@ describe('RetailProductGrid', () => {
       expect(onAddProduct).not.toHaveBeenCalled();
       expect(tile.classList.contains('retail-tile--added')).toBe(false);
     });
+
+    it('opens the row context menu on right-click and from the keyboard', async () => {
+      const onRowContextMenu = vi.fn();
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: { viewMode: 'grid', filteredProducts: [makeProduct()] },
+        actions: { onRowContextMenu },
+      })} />);
+
+      const tile = await screen.findByRole('button', { name: /Test Product/ });
+      const cell = tile.parentElement!;
+      fireEvent.contextMenu(cell, { clientX: 120, clientY: 80 });
+      expect(onRowContextMenu).toHaveBeenCalledWith(expect.objectContaining({ name: 'Test Product' }), 120, 80);
+
+      onRowContextMenu.mockClear();
+      fireEvent.keyDown(tile, { key: 'ContextMenu' });
+      expect(onRowContextMenu).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the quantity picker on a touch long-press without adding to the cart', async () => {
+      const onAddProduct = vi.fn();
+      const onOpenQtyPicker = vi.fn();
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: { viewMode: 'grid', filteredProducts: [makeProduct()] },
+        actions: { onAddProduct, onOpenQtyPicker },
+      })} />);
+
+      const tile = await screen.findByRole('button', { name: /Test Product/ });
+      vi.useFakeTimers();
+      try {
+        fireEvent.pointerDown(tile, { pointerType: 'touch', clientX: 10, clientY: 10 });
+        act(() => { vi.advanceTimersByTime(400); });
+        fireEvent.pointerUp(tile, { pointerType: 'touch' });
+        fireEvent.click(tile); // the synthetic click after a long-press must be swallowed
+        expect(onOpenQtyPicker).toHaveBeenCalledTimes(1);
+        expect(onAddProduct).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('cancels the tile long-press when the finger scrolls beyond the slop', async () => {
+      const onOpenQtyPicker = vi.fn();
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: { viewMode: 'grid', filteredProducts: [makeProduct()] },
+        actions: { onOpenQtyPicker },
+      })} />);
+
+      const tile = await screen.findByRole('button', { name: /Test Product/ });
+      vi.useFakeTimers();
+      try {
+        fireEvent.pointerDown(tile, { pointerType: 'touch', clientX: 10, clientY: 10 });
+        fireEvent.pointerMove(tile, { pointerType: 'touch', clientX: 40, clientY: 10 });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(onOpenQtyPicker).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('Indonesian locale', () => {

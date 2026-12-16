@@ -396,25 +396,101 @@ interface ProductTileCellExtraProps {
   outOfStockLabel: string;
   /** SKU whose tile is in its 400ms "added" confirmation flash. */
   addedSku: string | null;
+  /** Open the row context menu at a viewport position (table view parity). */
+  onRowContextMenu: (product: ProductDto, x: number, y: number) => void;
+  /** Open the quantity picker from a touch long-press (table view parity). */
+  onOpenQtyPicker: (p: ProductDto) => void;
 }
 
+/** Touch movement beyond this many px is a scroll/drag, not a long-press. */
+const TILE_TOUCH_SLOP_PX = 8;
+/** Must match ProductCard's long-press threshold (400ms). */
+const TILE_LONG_PRESS_MS = 400;
+
 const ProductTileCell = function ProductTileCell({
-  ariaAttributes, columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel, addedSku,
+  ariaAttributes, columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel, addedSku, onRowContextMenu, onOpenQtyPicker,
 }: CellComponentProps<ProductTileCellExtraProps>) {
   const idx = rowIndex * columnCount + columnIndex;
+  // Hooks run before the early return: a virtualized cell is reused between
+  // products, so this component must not change its hook count between calls.
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
+  const productRef = useRef(products[idx] ?? null);
+  productRef.current = products[idx] ?? null;
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+  useEffect(() => () => clearLongPress(), [clearLongPress]);
   if (idx >= products.length) return null;
   const product = products[idx]!;
   const isOutOfStock = !product.in_stock || (product.stock_qty != null && product.stock_qty <= 0);
   const isAdded = product.sku === addedSku;
+  // Touch long-press → quantity picker, mirroring ProductCard's 400ms press so
+  // both views offer the same third gesture (tap = add, long-press = qty).
+  const handleTilePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    suppressClickRef.current = false;
+    if (e.pointerType && e.pointerType !== 'touch') return;
+    clearLongPress();
+    if (isOutOfStock) return;
+    longPressStartRef.current = { x: e.clientX, y: e.clientY };
+    longPressTimerRef.current = setTimeout(() => {
+      suppressClickRef.current = true;
+      onOpenQtyPicker(productRef.current!);
+      longPressTimerRef.current = null;
+    }, TILE_LONG_PRESS_MS);
+  };
+  const handleTilePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!longPressStartRef.current || (e.pointerType && e.pointerType !== 'touch')) return;
+    const dx = e.clientX - longPressStartRef.current.x;
+    const dy = e.clientY - longPressStartRef.current.y;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.hypot(dx, dy) <= TILE_TOUCH_SLOP_PX) return;
+    clearLongPress();
+  };
+  const handleTilePointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!e.pointerType || e.pointerType === 'touch') clearLongPress();
+  };
+  const handleTileClick = () => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    if (!isOutOfStock) onAddProduct(product);
+  };
+  const handleTileKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') suppressClickRef.current = false;
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      onRowContextMenu(productRef.current!, rect.right, rect.top);
+    }
+  };
   return (
     // react-window hands each cell its grid role and aria-colindex
     // (ariaAttributes); without them the role=row wrapper has no gridcell
     // children and axe rejects the grid with aria-required-children.
-    <div {...ariaAttributes} style={{ ...style, padding: TILE_GAP / 2 }}>
+    // The context menu lives on the cell, not the button: an out-of-stock
+    // tile's button is disabled (no pointer events) but the row menu is still
+    // available, same as the table row's <tr onContextMenu>.
+    <div
+      {...ariaAttributes}
+      style={{ ...style, padding: TILE_GAP / 2 }}
+      onContextMenu={(e) => { e.preventDefault(); onRowContextMenu(product, e.clientX, e.clientY); }}
+    >
       <button
         type="button"
         className={`retail-tile${isOutOfStock ? ' retail-tile--disabled' : ''}${isAdded ? ' retail-tile--added' : ''}`}
-        onClick={() => { if (!isOutOfStock) onAddProduct(product); }}
+        onClick={handleTileClick}
+        onPointerDown={handleTilePointerDown}
+        onPointerMove={handleTilePointerMove}
+        onPointerUp={handleTilePointerEnd}
+        onPointerCancel={handleTilePointerEnd}
+        onPointerLeave={handleTilePointerEnd}
+        onKeyDown={handleTileKeyDown}
         disabled={isOutOfStock}
         aria-label={`${product.name} ${formatMoney(product.price)}${isOutOfStock ? ` (${outOfStockLabel})` : ''}`}
       >
@@ -794,6 +870,8 @@ export default function RetailProductGrid({
                 onAddProduct: handleTileAdd,
                 outOfStockLabel: requiredLocalized(l10n, 'retail-product-out-of-stock'),
                 addedSku,
+                onRowContextMenu: actions.onRowContextMenu,
+                onOpenQtyPicker: actions.onOpenQtyPicker,
               }}
               columnCount={gridColCount}
               columnWidth={gridCellWidth}
