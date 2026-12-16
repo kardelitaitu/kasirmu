@@ -18,6 +18,7 @@
 import { useSyncExternalStore } from 'react';
 import { getVersion } from '@/api/tauri';
 import { buildId } from '@/build-id';
+import { isTabletShell } from '@/utils/shellKind';
 import type { Update } from '@tauri-apps/plugin-updater';
 
 export type VersionState = 'checking' | 'latest' | 'update' | 'unknown';
@@ -114,6 +115,27 @@ async function probe(gen: number): Promise<void> {
     currentVersion = await getVersion();
   } catch {
     currentVersion = '0.0.0';
+  }
+
+  // The tablet shell does not register the desktop updater plugin: its
+  // update surface is the Android flow in Settings -> System Diagnostics
+  // (`check_app_update` + resumable APK download), which needs a session this
+  // probe does not have and must not run on the login and lock screens. Asking
+  // the unregistered plugin would reject on every mount and log a failed IPC
+  // call, so the desktop probe is skipped and only the running version is
+  // resolved. `StatusBar` also hides the update-status pill on this shell;
+  // `unknown` is what the shared snapshot carries because it is the one state
+  // that does not claim an answer the desktop plugin never gave.
+  if (isTabletShell()) {
+    if (gen !== generation) return;
+    emit({
+      state: 'unknown',
+      currentVersion,
+      buildId: buildId(),
+      availableVersion: null,
+      instance: null,
+    });
+    return;
   }
 
   try {

@@ -9,6 +9,7 @@ import { usePaymentConnection } from '@/hooks/usePaymentConnection';
 import { useDevicesConnection } from '@/hooks/useDevicesConnection';
 import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
 import type { VersionStatusInfo } from '@/hooks/useVersionStatus';
+import { isTabletShell } from '@/utils/shellKind';
 import './StatusBar.css';
 
 // The tone vocabulary and the latency thresholds live in
@@ -131,6 +132,12 @@ export default function StatusBar({ bare = false }: { bare?: boolean }) {
   const payment = usePaymentConnection();
   const devices = useDevicesConnection();
   const version = useVersionStatus();
+  // The tablet shell has no desktop updater plugin, so the version pill would
+  // only ever say `Update status unknown` and offer a retry that probes nothing.
+  // Its Android update surface (Settings -> System Diagnostics) needs a session
+  // this shared bar cannot assume; the running version is still shown in the
+  // login footer and the updater card.
+  const showVersionPill = !isTabletShell();
 
   // ── Labels (localized) ─────────────────────────────────────────
   const authLabel = requiredLocalized(l10n, 'staff-login-connection-auth');
@@ -288,18 +295,20 @@ export default function StatusBar({ bare = false }: { bare?: boolean }) {
         tooltip={devicesTooltip}
         onClick={() => handleRetry(devicesLabel, devices.state, devicesTooltip, devices.retryNow)}
       />
-      <StatusItem
-        kind="download"
-        tone={versionTone}
-        label={versionLabel}
-        tooltip={
-          version.state === 'checking'
-            ? versionTooltip
-            : `${versionTooltip} · ${requiredLocalized(l10n, 'statusbar-version-check-again-hint')}`
-        }
-        onClick={recheckVersion}
-        align="right"
-      />
+      {showVersionPill && (
+        <StatusItem
+          kind="download"
+          tone={versionTone}
+          label={versionLabel}
+          tooltip={
+            version.state === 'checking'
+              ? versionTooltip
+              : `${versionTooltip} · ${requiredLocalized(l10n, 'statusbar-version-check-again-hint')}`
+          }
+          onClick={recheckVersion}
+          align="right"
+        />
+      )}
     </div>
   );
 }

@@ -18,6 +18,7 @@ import {
 } from '@/hooks/useVersionStatus';
 import { getVersion } from '@/api/tauri';
 import { check as updaterCheck } from '@tauri-apps/plugin-updater';
+import { setShellKind } from '@/utils/shellKind';
 
 vi.mock('@/api/tauri', () => ({
   getVersion: vi.fn(),
@@ -31,6 +32,9 @@ vi.mock('@tauri-apps/plugin-updater', () => ({
 
 describe('useVersionStatus', () => {
   beforeEach(() => {
+    // The shell enum is module state too; a tablet case must not leak into the
+    // desktop cases that follow it.
+    setShellKind('desktop');
     // The probe is module-level, so a case that leaves one unsettled would
     // otherwise hand its promise to the next case.
     resetVersionStatus();
@@ -356,5 +360,23 @@ describe('useVersionStatus', () => {
     // The banner needs `downloadAndInstall()` off this object; exposing it
     // is what lets it stop calling `check()` for itself.
     expect(result.current.instance).toBe(update);
+  });
+
+  it('does not call the desktop updater plugin on the tablet shell', async () => {
+    // The tablet build registers the Android updater commands, not the desktop
+    // `tauri-plugin-updater`. Calling `check()` here rejected on every mount and
+    // put the status-bar version pill at an `unknown` it could never clear -- a
+    // missing plugin reported as an unanswered question. The running version is
+    // still read; only the desktop probe is skipped.
+    setShellKind('tablet');
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('unknown'));
+
+    expect(result.current.currentVersion).toBe('0.0.42');
+    expect(result.current.availableVersion).toBeNull();
+    expect(result.current.instance).toBeNull();
+    expect(vi.mocked(updaterCheck)).not.toHaveBeenCalled();
   });
 });

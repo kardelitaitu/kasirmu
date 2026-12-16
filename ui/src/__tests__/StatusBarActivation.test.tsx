@@ -5,6 +5,7 @@ import sharedFtl from '@/locales/shared.ftl?raw';
 import staffFtl from '@/locales/staff.ftl?raw';
 import StatusBar from '@/components/StatusBar';
 import { resetVersionStatus } from '@/hooks/useVersionStatus';
+import { setShellKind } from '@/utils/shellKind';
 
 // ── Mock Tauri IPC (getVersion + updater check) ───────────────────
 vi.mock('@tauri-apps/api/app', () => ({
@@ -64,6 +65,7 @@ function renderBar() {
 
 describe('StatusBar (activation screen unified status area)', () => {
   beforeEach(() => {
+    setShellKind('desktop');
     // useVersionStatus now caches one probe per app session (module
     // singleton), so a case that settled 'latest' would otherwise hand its
     // answer — and its in-flight probe — to the next case.
@@ -81,6 +83,17 @@ describe('StatusBar (activation screen unified status area)', () => {
     renderBar();
     const buttons = screen.getAllByRole('button');
     expect(buttons).toHaveLength(5);
+  });
+
+  it('omits the desktop update-status pill on the tablet shell', () => {
+    // The tablet registers no desktop updater plugin, so a version pill there
+    // could only ever read 'Update status unknown' and its retry would probe a
+    // command that does not exist. The other four service pills stay.
+    setShellKind('tablet');
+    renderBar();
+    expect(screen.getAllByRole('button')).toHaveLength(4);
+    expect(screen.queryByLabelText('Version')).toBeNull();
+    expect(screen.getByLabelText('Auth')).toBeInTheDocument();
   });
 
   it('has correct ARIA labels', () => {
