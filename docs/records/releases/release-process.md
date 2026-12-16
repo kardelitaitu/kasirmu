@@ -71,6 +71,17 @@ that operators must know how to rotate safely (audit finding **L-4**).
     this field before 2026-12-14: the generator emitted it, the client parsed it,
     and no code read it, so the warning could never appear.
 
+    **The desktop manifest's `min_version` floor takes the same variable.**
+    `release.yml` passes `vars.MIN_VERSION` to `generate-latest-json.mjs`, which
+    normalizes the `v` prefix away before emitting `min_version` (the same
+    normalization the Android generator applies). The client reads the floor
+    from the plugin's `rawJson` (top-level `min_version` plus each platform's
+    `min_version`, reduced to the lowest) and refuses the in-app install below
+    it — a desktop build under the floor gets the website-download route
+    instead. Keep the value numeric (`0.0.40`, not `v0.0.40`): the client's
+    `knownVersion` rejects a non-numeric string, which would silently disable
+    the block; the generator now strips the prefix, and the self-test pins it.
+
     **A tablet keeps only the three newest pre-update backups.** Each install
     attempt takes a `VACUUM INTO` snapshot of the store database into the app
     cache before it hands off to the Android package installer, and every one of

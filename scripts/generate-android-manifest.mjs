@@ -183,7 +183,12 @@ function compareSemver(a, b) {
 
 /** The LOWEST of the candidates, ignoring blanks — a merged manifest keeps the floor. */
 export function lowestVersion(candidates) {
-  const present = candidates.filter((v) => typeof v === "string" && v.trim());
+  // Normalize before comparing: a `v` prefix left in an existing manifest
+  // turns a segment into NaN, and NaN compares false against everything, so
+  // `sort` would keep the PREFIXED one first and merge the HIGHER floor.
+  const present = candidates
+    .filter((v) => typeof v === "string" && v.trim())
+    .map(normalizeVersion);
   if (present.length === 0) return undefined;
   return present.sort(compareSemver)[0];
 }
@@ -440,6 +445,12 @@ function selfTest() {
   check(lowestVersion(["0.0.40", "0.0.42"]) === "0.0.40", "lowestVersion did not take the floor");
   check(lowestVersion([undefined, "  "]) === undefined, "lowestVersion invented a value from blanks");
   check(normalizeVersion("v0.0.42") === "0.0.42", "normalizeVersion did not strip the tag prefix");
+  // A v-prefixed value already in the manifest being merged must not sort as
+  // the lowest floor: compareSemver must strip the prefix before parsing.
+  check(
+    lowestVersion(["v1.0.0", "0.0.42"]) === "0.0.42",
+    "lowestVersion sorted a v-prefixed version wrongly"
+  );
 
   // 10b. The ABI a manifest advertises must be derivable from the APK's own bytes.
   //      These fixtures are the zip entry shapes a real APK carries, and the whole

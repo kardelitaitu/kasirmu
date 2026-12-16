@@ -96,7 +96,7 @@ function buildFragment({ version, notes, platform, signature, url, minVersion })
       [platform]: { signature, url },
     },
   };
-  if (minVersion) fragment.min_version = minVersion;
+  if (minVersion) fragment.min_version = normalizeVersion(minVersion);
   return fragment;
 }
 
@@ -116,7 +116,12 @@ function mergeManifest(existing, fragment) {
 }
 
 function lowestVersion(candidates) {
-  const present = candidates.filter((v) => typeof v === "string" && v.trim());
+  // Normalize before comparing: a `v` prefix left in an existing manifest
+  // turns a segment into NaN, and NaN compares false against everything, so
+  // `sort` would keep the PREFIXED one first and merge the HIGHER floor.
+  const present = candidates
+    .filter((v) => typeof v === "string" && v.trim())
+    .map(normalizeVersion);
   if (present.length === 0) return undefined;
   return present.sort(compareSemver)[0];
 }
@@ -125,8 +130,8 @@ function compareSemver(a, b) {
   const pa = String(a).split(".").map(Number);
   const pb = String(b).split(".").map(Number);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const na = pa[i] || 0;
-    const nb = pb[i] || 0;
+    const na = Number.isFinite(pa[i]) ? pa[i] : 0;
+    const nb = Number.isFinite(pb[i]) ? pb[i] : 0;
     if (na !== nb) return na - nb;
   }
   return 0;
@@ -206,6 +211,30 @@ function selfTest() {
   // normalizeVersion must treat 'v0.0.42' and '0.0.42' as the same thing.
   if (normalizeVersion("v0.0.42") !== "0.0.42") {
     console.error("FAIL normalizeVersion");
+    process.exit(1);
+  }
+
+  // The floor must be normalized on both the emit and the merge path: a `v` prefix in --min-version
+  // (the same vars.MIN_VERSION value the Android generator receives) would
+  // otherwise be emitted verbatim, and the UI's knownVersion() rejects a
+  // non-numeric string, so the desktop block would silently never fire.
+  const floorFragment = buildFragment({
+    version: "0.0.42",
+    notes: "self-test",
+    platform: "linux-x86_64",
+    signature: signature,
+    url: "https://example.test/self-test.bin",
+    minVersion: "v0.0.40",
+  });
+  if (floorFragment.min_version !== "0.0.40") {
+    console.error(`FAIL min_version was not normalized (got ${JSON.stringify(floorFragment.min_version)})`);
+    process.exit(1);
+  }
+
+  // A v-prefixed value already in the manifest being merged must not sort as
+  // the lowest floor: compareSemver must strip the prefix before parsing.
+  if (lowestVersion(["v1.0.0", "0.0.42"]) !== "0.0.42") {
+    console.error("FAIL lowestVersion sorted a v-prefixed version wrongly");
     process.exit(1);
   }
 
