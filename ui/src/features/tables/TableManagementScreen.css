@@ -65,9 +65,12 @@
 }
 
 .tables-section-btn.active {
-  background: var(--color-accent);
+  /* White on raw --color-accent read 3.88:1 in both themes (axe serious on
+     the active label and its count badge). Mix toward ink like the other POS
+     sheets so the active section clears AA. */
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
-  border-color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   box-shadow: 0 2px 8px color-mix(in srgb, var(--color-accent) 25%, transparent);
 }
 
@@ -93,17 +96,23 @@
 }
 
 .tables-section-btn.active .tables-section-badge {
-  background: color-mix(in srgb, var(--color-accent-fg) 25%, transparent);
+  /* Darken the pill instead of lightening it: white on the lightened 25%
+     accent-fg wash dropped below AA against the accent fill. */
+  background: color-mix(in srgb, var(--color-ink) 25%, transparent);
   color: var(--color-accent-fg);
 }
 
 .tables-section-badge--occupied {
   background: color-mix(in srgb, var(--color-danger) 20%, transparent);
-  color: var(--color-danger);
+  /* Light-theme red on its own 20% wash read 2.73:1; darken toward fg like
+     the other POS sheets. */
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
 }
 
 .tables-section-btn.active .tables-section-badge--occupied {
-  background: var(--color-danger);
+  /* White on raw --color-danger read 2.77:1 (dark) / 3.58:1 (light). Mix
+     toward ink instead of using the raw fill. */
+  background: color-mix(in srgb, var(--color-danger) 70%, var(--color-ink));
   color: var(--color-danger-fg);
 }
 
@@ -292,9 +301,9 @@
 }
 
 .tables-arrange-toggle.active {
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
-  border-color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   box-shadow: 0 2px 8px color-mix(in srgb, var(--color-accent) 25%, transparent);
 }
 
@@ -773,6 +782,32 @@
   }
 }
 
+/* ── Touch sizing and primary-fill contrast ─────────────────────
+   Audit of the Store POS Tables sub-view (round 57) at 960x600: the shared
+   Button sizes (Legend 17.8px, Arrange/Add Table 19.5px, section pills and
+   Manage Sections 28.3px, table cards 35.4px) all sat below the 44px touch
+   floor, and the primary/active accent fills painted white on #147EFB =
+   3.88:1. Floor the controls and darken the primary fill and its hover. */
+.tables-header-actions .btn,
+.tables-sections .btn,
+.tables-section-btn,
+.tables-manage-sections-btn,
+.tables-legend-toggle,
+.tables-arrange-toggle,
+.tables-table {
+  min-height: var(--touch-target-min);
+}
+
+.tables .btn--primary {
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
+  border-color: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
+}
+
+.tables .btn--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
+  border-color: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
+}
+
 /* ── Forced-colors (Windows high-contrast) support (TBL-11) ─────── */
 @media (forced-colors: active) {
   .tables-table {
@@ -878,6 +913,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: var(--touch-target-min);
+  min-height: var(--touch-target-min);
 }
 
 .tables-modal-close-btn:hover {
@@ -914,6 +951,7 @@
   font-size: var(--text-sm);
   outline: none;
   transition: border-color var(--duration-150);
+  min-height: var(--touch-target-min);
 }
 
 .tables-modal-field input:focus,
@@ -929,7 +967,12 @@
 }
 
 .tables-modal-chip {
-  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--space-2_5);
+  min-height: var(--touch-target-min);
+  min-width: var(--touch-target-min);
   border-radius: var(--radius-full);
   border: 1px solid var(--color-border);
   background: var(--color-bg-surface);
@@ -945,9 +988,11 @@
 }
 
 .tables-modal-chip.active {
+  /* Accent text on --color-accent-subtle read 2.64:1 in both themes; the
+     token suite ships a matching subtle-fg. */
   background: var(--color-accent-subtle);
   border-color: var(--color-accent);
-  color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
 }
 
 .tables-modal-row {
@@ -960,6 +1005,10 @@
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-2);
+}
+
+.tables-modal-footer .btn {
+  min-height: var(--touch-target-min);
 }
 
 /* ── Critical SLA Timer & Pulse (90m+) ──────────────── */

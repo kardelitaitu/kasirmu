@@ -1270,7 +1270,10 @@ const SCREENS: ScreenEntry[] = [
     // requires. The reachability walk reads this screen's TSX and cannot see a class
     // contributed by an imported component -- the limitation the resolver states and
     // tests at screenExtraction.utils.test.ts:515.
-    externalClasses: ['btn'],
+    // Round 57: the sheet now scopes `.tables .btn--primary` for the AA
+    // accent-ink fill. `btn--primary` is applied by the shared Button, never
+    // written literally in this TSX, so cite it too (precedent: ReceiptPreview).
+    externalClasses: ['btn', 'btn--primary'],
   },
 
   // ── Tax ───────────────────────────────────────────────
