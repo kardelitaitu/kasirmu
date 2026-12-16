@@ -49,8 +49,9 @@ pub enum CircuitState {
 /// `u64` shifts by >= 64 and traps in any build with overflow checks, which the
 /// workspace sets for `release` too (`Cargo.toml` `[profile.release]
 /// overflow-checks = true`). The ledger measured the multiply as the real
-/// overflow (`todo-optimize-crates.md:1172`) — `initial_backoff_ms * 2^n` leaves
-/// `u64` around attempt 58 at the 100 ms default — but the shift is the same
+/// overflow (`docs/plans/_active/todo-optimize-crates-part-2.md:887`) —
+/// `initial_backoff_ms * 2^n` leaves `u64` around attempt 58 at the 100 ms
+/// default — but the shift is the same
 /// arithmetic in a second place, so both are clamped here rather than reasoned
 /// about separately.
 ///
@@ -254,12 +255,35 @@ impl CircuitBreaker {
     /// also ends any `HalfOpen` probe in flight — the probe failed, so the next
     /// caller must fail fast rather than be handed a second trial (§5).
     ///
-    /// A non-transient failure returns early, deliberately: a card decline is not
-    /// gateway ill-health, and it must not move the breaker or settle a probe. The
-    /// probe that receives one stays in flight, so the caller that owns the probe
-    /// still decides its outcome.
+    /// A non-transient failure does not COUNT against the breaker: a card decline
+    /// is not gateway ill-health, so it must not increment `consecutive_failures`
+    /// and must not re-open a closed breaker. It does, however, SETTLE a `HalfOpen`
+    /// probe it was the outcome of.
+    ///
+    /// **CB-01.** The early return used to skip the probe settlement as well, and
+    /// that wedged the breaker permanently. The sequence: the breaker is `Open`,
+    /// the cooldown elapses, one caller takes the probe (`probe_in_flight = true`),
+    /// and its payment comes back DECLINED — the single most common non-transient
+    /// outcome there is. `record_failure(false)` returned early, so the flag stayed
+    /// set and the state stayed `HalfOpen`; every later caller then took the "a
+    /// probe is already in flight" arm and failed fast. Nothing could clear it:
+    /// only [`Self::record_success`] did, and no request could run to produce one.
+    /// One declined trial payment after an outage therefore disabled the gateway
+    /// for the life of the process. Measured before the fix: after a decline on
+    /// the probe, 20 consecutive callers were all refused.
+    ///
+    /// The state deliberately stays `HalfOpen` rather than closing: the gateway
+    /// answered, which says the link is up, but the payment did not succeed, which
+    /// is not the evidence `record_success` requires. Releasing the probe lets the
+    /// NEXT caller be the trial — one at a time, which is what §5 asks for — so the
+    /// breaker heals on its own instead of needing a restart.
     pub async fn record_failure(&self, is_transient: bool) {
         if !is_transient {
+            // Still no count, no re-open: only the probe flag can move here.
+            let mut guard = self.inner.write().await;
+            if guard.state == CircuitState::HalfOpen {
+                guard.probe_in_flight = false;
+            }
             return;
         }
         let mut guard = self.inner.write().await;
@@ -508,7 +532,8 @@ impl ResilientProcessor {
     ///
     /// The arithmetic is saturating in both directions on purpose. `1u64 <<
     /// (attempt - 1)` traps for `attempt >= 65`, and `initial * 2^n` leaves `u64`
-    /// around attempt 58 at the 100 ms default (`todo-optimize-crates.md:1172`).
+    /// around attempt 58 at the 100 ms default
+    /// (`docs/plans/_active/todo-optimize-crates-part-2.md:887`).
     /// [`MAX_RETRIES`] already keeps `attempt` at 8 or below on any config, but a
     /// panic in the retry path is the worst possible failure mode and costs one
     /// `saturating_mul` to make unreachable twice over rather than once.

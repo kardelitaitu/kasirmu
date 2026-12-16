@@ -339,6 +339,21 @@ describe('RoleAuthoringPanel', () => {
     expect(callsFor('list_permission_keys_scoped')).toHaveLength(0);
   });
 
+  it('explains a missing session token instead of leaving the skeleton up', async () => {
+    // MEASURED 2026-12-14: `refresh` returned on a null token BEFORE `setLoading(true)`
+    // and therefore before the `finally` that clears it, so the panel rendered one
+    // <Skeleton> forever. With boot resolving to a location that owned no workspaces,
+    // create_session never ran, and the operator saw a dead "Add New Role" panel — the
+    // reported symptom, with no error text anywhere. Asserting the escaped TEXT proves
+    // the operator is told, which a "no call was made" assertion cannot.
+    renderScreen(false);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'Could not start the session for this workspace. Check the details and try again.'
+    );
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
   it('surfaces a failed load as an alert', async () => {
     handler.set(async (cmd) => {
       if (cmd === 'get_brand_settings') return BRAND_SETTINGS;

@@ -232,7 +232,7 @@ mod production_sql {
     /// None` - the default board read: [`KDS_QUEUE_BASE_SQL`] + the status
     /// priority `ORDER BY`. The query whose own doc names
     /// `idx_kds_orders_status_received` (`20260904_kds_indexes.sql`).
-    /// COPIED - keep in sync with `crates/kasirmu-core/src/db/kds_orders.rs:515`
+    /// COPIED - keep in sync with `crates/kasirmu-core/src/db/kds_orders.rs:512`
     /// (`Store::get_kds_queue`, no zone filter).
     pub(super) const GET_KDS_QUEUE: &str = "SELECT id, sale_id, store_id, target_instance_id, status, items_summary, item_count, display_number,
                     received_at, started_at, ready_at, served_at,

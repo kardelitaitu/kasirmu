@@ -87,6 +87,67 @@ const MULTIROW_CHUNK: usize = 500;
 /// a page of distinct entities costs ONE read and ONE write.
 pub(crate) const DETECTION_CHUNK: usize = 500;
 
+/// SQLSTATE classes that say "the store could not complete the statement".
+///
+/// Every class here is a property of the SERVER, never of the row that was
+/// being written: the connection went away (`08`), the transaction is already
+/// aborted (`25`), a serialization failure or deadlock rolled us back (`40`),
+/// the store ran out of a resource such as disk or connections (`53`), an
+/// operator or statement timeout intervened (`57`), the filesystem failed
+/// (`58`), or PostgreSQL hit an internal error (`XX`). A row that was never
+/// examined cannot have been refused.
+///
+/// Deliberately ABSENT: class `23` (integrity constraint violation) and `P0`
+/// (`RAISE EXCEPTION` from a trigger), which are the two shapes that are a
+/// verdict on the row itself. See [`pg_error_is_store_failure`] for why the
+/// difference decides whether a queued sale can ever be pushed again.
+const PG_STORE_FAILURE_CLASSES: [&str; 7] = ["08", "25", "40", "53", "57", "58", "XX"];
+
+/// Whether a Postgres error is a failure OF THE STORE rather than a verdict on
+/// the row being inserted.
+///
+/// The distinction is load-bearing, not cosmetic. `push_batch` reports a row
+/// verdict as `PushOutcome::Rejected`, and the terminal treats a non-duplicate
+/// rejection as **terminal**: `apply_sync_outcomes` routes it to
+/// `mark_offline_failed`, which writes `status = 'failed'`, and nothing in this
+/// repo ever writes `status = 'pending'` again — while `list_pending_offline`
+/// selects `status = 'pending'` only. A statement timeout during one push page
+/// would therefore strand every sale in that page, permanently and silently.
+///
+/// Reporting a store failure as `Err` instead makes the handler answer 500,
+/// which every push caller already maps to "the batch was never delivered, so
+/// the items stay pending and the next cycle retries them" (see
+/// `kasirmu_core::sync_client::undelivered_batch`). That is the honest answer:
+/// the server never examined the row.
+fn pg_error_is_store_failure(e: &tokio_postgres::Error) -> bool {
+    // No `DbError` at all means the statement never reached the server (the
+    // connection dropped mid-flight) — a store failure by the same reasoning.
+    let Some(db) = e.as_db_error() else {
+        return true;
+    };
+    let code = db.code().code();
+    PG_STORE_FAILURE_CLASSES
+        .iter()
+        .any(|class| code.starts_with(*class))
+}
+
+/// Whether a SQLite error is a verdict on the ROW rather than a failure OF THE
+/// STORE.
+///
+/// Only a constraint violation says "this row is unacceptable". Every other
+/// SQLite error that can reach the push loop — `SQLITE_BUSY`, `SQLITE_LOCKED`,
+/// `SQLITE_READONLY`, `SQLITE_FULL`, `SQLITE_IOERR`, `SQLITE_NOMEM` — says the
+/// store could not take a write at all, which is not something any row did.
+/// See [`pg_error_is_store_failure`] for why that difference decides whether a
+/// queued sale can ever be pushed again.
+fn sqlite_error_is_row_verdict(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(err, _)
+            if err.code == rusqlite::ErrorCode::ConstraintViolation
+    )
+}
+
 /// Open a Postgres connection scoped to `tenant_id` for RLS enforcement.
 ///
 /// Every Postgres branch below opens a transaction and sets the
@@ -114,6 +175,66 @@ pub enum SyncStore {
     Postgres(Pool),
 }
 
+/// How far ahead of the cloud clock a terminal stamp may be believed.
+///
+/// Two failure modes meet here. A stamp far in the future breaks retention
+/// (the hourly prune deletes rows older than 90 days, so a row dated 2035 is
+/// never deleted), and it pins the pull stream: every later row has to be
+/// stamped after it to stay deliverable. A terminal whose clock is simply fast
+/// is common, so small skew is honoured; a stamp beyond this ceiling is treated
+/// as a broken clock and clamped to the receipt time.
+const MAX_CLOCK_SKEW_SECS: i64 = 300;
+
+/// Render a UTC instant in the shape stored rows are compared in.
+///
+/// The pull cursor compares `created_at` as TEXT and SQLite writes the column
+/// with `strftime('%Y-%m-%dT%H:%M:%fZ')`, i.e. three fractional digits. Reusing
+/// that shape keeps string order equal to time order for every row this server
+/// stamps itself.
+fn render_stamp(ts: chrono::DateTime<chrono::Utc>) -> String {
+    ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Clamp a stamp that is implausibly far in the future to `ceiling`.
+///
+/// A stamp the parser rejects is returned unchanged: the queue stores opaque
+/// text, and rewriting what it could not read would be a guess.
+fn clamp_future_stamp(stamp: &str, ceiling: chrono::DateTime<chrono::Utc>) -> String {
+    match chrono::DateTime::parse_from_rfc3339(stamp) {
+        Ok(ts) if ts.with_timezone(&chrono::Utc) > ceiling => render_stamp(ceiling),
+        _ => stamp.to_owned(),
+    }
+}
+
+/// The smallest stamp strictly greater than `floor` in BOTH senses the queue
+/// uses: later in time, and greater as a string.
+///
+/// Those are not the same comparison. A second-precision `...:00Z` sorts AFTER
+/// `...:00.001Z`, because `Z` (0x5A) is above `.` (0x2E). Rows written before
+/// the millisecond format was universal can therefore sort oddly against a
+/// rewritten one, and the pull tests the string, so the extra seconds are
+/// required rather than cosmetic.
+fn stamp_after(floor: &str) -> String {
+    let parsed = chrono::DateTime::parse_from_rfc3339(floor)
+        .ok()
+        .map(|ts| ts.with_timezone(&chrono::Utc));
+    let mut candidate = parsed.unwrap_or_else(chrono::Utc::now) + chrono::Duration::milliseconds(1);
+    let mut rendered = render_stamp(candidate);
+    if parsed.is_some() {
+        // Bounded: one extra second always clears a same-second floor, and the
+        // loop exists for a mixed-precision floor rather than for an unbounded
+        // hunt.
+        for _ in 0..3 {
+            if rendered.as_str() > floor {
+                break;
+            }
+            candidate += chrono::Duration::seconds(1);
+            rendered = render_stamp(candidate);
+        }
+    }
+    rendered
+}
+
 impl SyncStore {
     /// Build a SQLite-backed store from the shared connection.
     pub fn sqlite(conn: Arc<Mutex<Connection>>) -> Self {
@@ -128,9 +249,10 @@ impl SyncStore {
     /// Persist one offline queue item for the authenticated tenant.
     ///
     /// Returns the per-item outcome: `Accepted`, or `Rejected` for a
-    /// duplicate id / database error. Only backend-connection failures
-    /// (Postgres pool exhaustion) surface as `Err`, which the handler maps
-    /// to a 500.
+    /// duplicate id or a row this store examined and refused. A store failure
+    /// that examined no row (busy, locked, read-only, statement timeout, dropped
+    /// connection) surfaces as `Err`, which the handler maps to a 500 so
+    /// the client keeps the items pending — see [`SyncStore::push_batch`].
     ///
     /// This is a single-item convenience over [`SyncStore::push_batch`];
     /// the HTTP handler always uses the batched form.
@@ -147,6 +269,61 @@ impl SyncStore {
         Ok(outcomes
             .pop()
             .expect("push_batch returns one outcome per item"))
+    }
+
+    /// Keep the pull stream append-only by stamping every stored row strictly
+    /// after the tenant high-water mark.
+    ///
+    /// The pull cursor is `(created_at, id)` and it is compared as text, so a row
+    /// stored with an OLDER `created_at` than a peer already pulled is stored,
+    /// answered `Accepted`, and then never delivered to that peer. That is not
+    /// hypothetical: `compare_for_push` orders a push page by priority, so a
+    /// Critical row created at 12:00 leaves before a Normal row created at 10:00,
+    /// and `DEFAULT_MAX_OUTBOX_BATCH_ITEMS` bounds a page at 100 items, so one
+    /// backlog spans several cycles. The peer pulls between cycles, persists the
+    /// 12:00 anchor, and the 10:00 row lands behind it. The same shape appears
+    /// for a retried page after a newer successful batch, and for any terminal
+    /// whose clock is behind the high-water mark.
+    ///
+    /// The envelope time is relay metadata, not event data: every applier reads
+    /// `payload.created_at`, never the queue row, so restamping cannot move an
+    /// event in business time. Retention also ages the row by when the cloud
+    /// received it, which is the only clock the server can defend.
+    ///
+    /// A client stamp that is already ahead is kept verbatim, so the ordinary
+    /// path stores exactly what the terminal sent.
+    ///
+    /// Two concurrent pushes for one tenant can read the same high-water mark
+    /// and compute the same rewritten stamp. That is harmless rather than lucky:
+    /// the cursor is a total order on `(created_at, id)`, and the pull selects
+    /// and orders by that same pair, so rows sharing a stamp page consistently by
+    /// id.
+    ///
+    /// A failed high-water read fails the push (`Err`): without it there is no
+    /// way to know whether a row would be skipped, and the caller answers 500 so
+    /// the terminal retries instead of believing the batch landed.
+    async fn restamp_for_delivery(
+        &self,
+        items: &[OfflineQueueItem],
+        tenant_id: &str,
+    ) -> Result<Vec<OfflineQueueItem>, String> {
+        let ceiling = chrono::Utc::now() + chrono::Duration::seconds(MAX_CLOCK_SKEW_SECS);
+        let mut previous = self
+            .newest_created_at(tenant_id)
+            .await?
+            .map(|stored| clamp_future_stamp(&stored, ceiling));
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let mut item = item.clone();
+            let candidate = clamp_future_stamp(&item.created_at, ceiling);
+            item.created_at = match previous.as_deref() {
+                Some(floor) if candidate.as_str() <= floor => stamp_after(floor),
+                _ => candidate,
+            };
+            previous = Some(item.created_at.clone());
+            out.push(item);
+        }
+        Ok(out)
     }
 
     /// Persist a batch of offline queue items in **one transaction**.
@@ -176,8 +353,20 @@ impl SyncStore {
     ///   COMMIT would fail — silently losing the valid items.
     /// - SQLite keeps the `UNIQUE` substring check per item in the fallback.
     ///
-    /// Only backend-connection failures (pool exhaustion, COMMIT failure)
-    /// surface as `Err`, which the handler maps to a 500.
+    /// Only failures that are NOT a verdict on any row surface as `Err` —
+    /// pool exhaustion, a COMMIT failure, or a statement the store could not
+    /// complete at all (busy / locked / read-only / full / I/O / statement
+    /// timeout / serialization failure / dropped connection), which the handler
+    /// maps to a 500.
+    ///
+    /// **Why the two must not be confused.** A `Rejected` that is not the
+    /// duplicate prefix is TERMINAL on the terminal: `apply_sync_outcomes` routes
+    /// it to `mark_offline_failed`, and nothing in this repo ever writes
+    /// `status = 'pending'` again, so the queued sale never reaches the cloud.
+    /// Reporting a statement timeout as a per-item rejection would therefore
+    /// strand every sale in that page, silently and permanently. The predicates
+    /// that separate the two are `sqlite_error_is_row_verdict` and
+    /// `pg_error_is_store_failure`.
     pub async fn push_batch(
         &self,
         items: &[OfflineQueueItem],
@@ -187,6 +376,12 @@ impl SyncStore {
         if items.is_empty() {
             return Ok(Vec::new());
         }
+
+        // Append-only pull stream: restamp BEFORE either backend writes, so the
+        // multi-row fast path and the per-item fallback cannot disagree. See
+        // `restamp_for_delivery` for the skip this prevents.
+        let restamped = self.restamp_for_delivery(items, tenant_id).await?;
+        let items = restamped.as_slice();
 
         // Conflict detection runs BEFORE the insert, and its failures are
         // logged and swallowed: detection is best-effort metadata work, and a
@@ -243,9 +438,18 @@ impl SyncStore {
                                 item.id
                             ),
                         },
-                        Err(e) => PushOutcome::Rejected {
+                        // Remaining row verdict: a row this store examined and
+                        // refused (a future CHECK / NOT NULL / trigger — the
+                        // duplicate case is already handled above).
+                        Err(e) if sqlite_error_is_row_verdict(&e) => PushOutcome::Rejected {
                             reason: format!("database error: {e}"),
                         },
+                        // The store itself failed (busy / locked / read-only /
+                        // full / I/O). No row was examined, so no item earned a
+                        // verdict: abort the page so the handler answers 500 and
+                        // the client keeps every row pending for the next retry
+                        // cycle. See `sqlite_error_is_row_verdict`.
+                        Err(e) => return Err(format!("offline_queue insert aborted: {e}")),
                     };
                     results.push(outcome);
                 }
@@ -337,6 +541,14 @@ impl SyncStore {
                                 .as_db_error()
                                 .map(|d| d.message().to_owned())
                                 .unwrap_or_else(|| e.to_string());
+                            // A store failure (serialization, statement timeout,
+                            // dropped connection, disk full) is not a verdict on
+                            // THIS row: abort the page so the handler answers 500
+                            // and the client keeps every item pending. See
+                            // `pg_error_is_store_failure`.
+                            if pg_error_is_store_failure(&e) {
+                                return Err(format!("offline_queue insert aborted: {reason}"));
+                            }
                             PushOutcome::Rejected {
                                 reason: format!("database error: {reason}"),
                             }

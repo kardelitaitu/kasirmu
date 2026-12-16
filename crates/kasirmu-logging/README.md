@@ -1,26 +1,62 @@
 # kasirmu-logging
 
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit; the 2026-09-29 body is merged below as original evidence. RE-DERIVED at HEAD: all four initialisers exist with the signatures the table gives — `init()`, `init_json()`, and `init_with_file`/`init_json_with_file` each taking `(log_dir: &str, file_prefix: &str, retention_days: u32)` (lib.rs:213, :230, :293, :357); the file appenders really do use `tracing_appender::rolling::hourly` (:325, :383); `cleanup_old_log_files` prunes on `retention_days` and treats 0 as 'keep everything' (:255-259); and the filter reads `RUST_LOG` with an `info` default via `EnvFilter` (:61, :97-103). The syslog/eventlog removal claim holds: the only two occurrences tree-wide are the removal records themselves (the crate header at lib.rs:4 and the module doc at :46), not any surviving module. NOT re-measured: a live log write and the retention sweep against a real log directory. · Superseded 2026-09-29 body follows as plain quoted text:
-
-Audit stamp: 2026-09-29 · DSH-Agent · status: ACCURATE (0 findings) · re-verified against tree: all 4 init fns present (init, init_json, init_with_file, init_json_with_file) with matching signatures; RUST_LOG default info; retention_days cleanup logic present; hourly rotation; L-1 fix retains the tracing_appender WorkerGuard in a process-global registry. PRIOR STAMP (2026-07-22 · Hermes-Agent; re-audited 2026-08-31 by docs-auditor) also verified "syslog (Linux) + eventlog (Windows) pub mods present" — those modules were DELETED 2026-09-29 (C29 / decision D13) and that claim is removed rather than left stale. The earlier "#![warn(missing_docs)] present" claim was also stale: the lint is inherited via `[lints] workspace = true`. -->
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major) · The Public API table documented 4 of 11 public functions and omitted the one both Tauri shells call. See the dated section at the end. -->
 
 Structured logging facade wrapping the `tracing` ecosystem.
 
 ## Public API
 
-| Function | Format | Output |
-|----------|--------|--------|
-| `init()` | Human-readable text | stdout |
-| `init_json()` | Newline-delimited JSON | stdout |
-| `init_with_file(dir, prefix, days)` | Human-readable text | stdout + rolling file |
-| `init_json_with_file(dir, prefix, days)` | JSON | stdout + rolling file |
+Eleven public functions: five `try_*` initialisers that return `Result`, and six panicking
+wrappers for the cases where a failure to log is a startup failure. **The shells use the
+`try_*` side** — see *Which initialiser to call* below.
 
-All four read `RUST_LOG` (default `info`). File appender rotates hourly; files older than `retention_days` are cleaned up.
+| Function | Format | Output | On failure |
+|----------|--------|--------|-----------|
+| `try_init()` | Human-readable text | stdout | `Err(LoggingError)` |
+| `try_init_json()` | Newline-delimited JSON | stdout | `Err(LoggingError)` |
+| `try_init_with_file(dir, prefix, days)` | Human-readable text | stdout + rolling file | `Err(LoggingError)` |
+| `try_init_json_with_file(dir, prefix, days)` | JSON | stdout + rolling file | `Err(LoggingError)` |
+| `try_init_with_file_or_stdout(Option<dir>, prefix, days)` | Human-readable text | stdout + rolling file, **or stdout alone** | `Err` only if stdout itself cannot be set up |
+| `init()` | Human-readable text | stdout | panics |
+| `init_json()` | Newline-delimited JSON | stdout | panics |
+| `init_with_file(dir, prefix, days)` | Human-readable text | stdout + rolling file | panics |
+| `init_json_with_file(dir, prefix, days)` | JSON | stdout + rolling file | panics |
+
+The panicking forms are thin wrappers that `.expect()` the corresponding `try_*` call; they
+exist so a `main` can log without threading a `Result` through. Every initialiser reads
+`RUST_LOG` and falls back to `info` — including when `RUST_LOG` is set but unparseable, which
+warns once on stderr rather than silencing the process.
+
+### Which initialiser to call
+
+`try_init_with_file_or_stdout` is the one a desktop or tablet shell wants, and it is what both
+Tauri shells call — `try_init_with_file_or_stdout` at `apps/desktop-tauri/src/app_setup.rs:32`, and
+`try_init_with_file_or_stdout` at `apps/mobile-tauri/src/app_setup.rs:32`.
+It takes the platform log directory as an `Option` and
+degrades to stdout when that directory is unusable, instead of refusing to start a till because
+a log path is read-only. `apps/cloud-server/src/main.rs:220` uses `try_init_json` /
+`try_init` for the same reason on the server side — it fails the boot explicitly rather than
+panicking halfway through it.
 
 ```rust
-kasirmu_logging::init();                                      // dev
-kasirmu_logging::init_json_with_file("logs", "kasirmu", 30);   // production
+// desktop / tablet shell: file sink when the platform gives us a directory
+let _ = kasirmu_logging::try_init_with_file_or_stdout(log_dir.as_deref(), "kasirmu", 30);
+
+// a short-lived tool that is happy with stdout only
+kasirmu_logging::init();                                        // panics if stdout is unusable
 ```
+
+### Retention
+
+The rolling appender rotates **hourly**, and a background retainer deletes files past
+`retention_days`. `retention_days == 0` keeps everything. The sweep is driven by
+`RETENTION_SWEEP_INTERVAL` (one hour) and nudged by `RETENTION_HEARTBEAT` (thirty minutes), so a
+pending sweep runs within half an interval even when nothing is being logged, and a laptop that
+was suspended runs one catch-up sweep on wake rather than one per missed interval. A sweep
+returns a `SweepReport` whose `failed` field names files it could not remove and why, so a
+permissions problem is distinguishable from an empty backlog. The retained writer guards are
+kept in a process-global registry (the L-1 fix); `retained_file_log_guards()` exposes the count
+for tests and ops.
 
 ### Platform modules — removed
 
@@ -32,8 +68,52 @@ crate is now pure safe Rust and denies `unsafe_code` crate-wide.
 
 ## Conventions
 
-- `init()` should be called once, early in `main`/`run`, before any `tracing` macro.
+- Call the initialiser once, early in `main`/`run`, before any `tracing` macro. In a shell,
+  that is `try_init_with_file_or_stdout`; in a tool, `init()`.
 - `missing_docs` is warned via `[lints] workspace = true`, inherited from the
   root `[workspace.lints]`.
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+The body had drifted in the direction that misleads quietly: it described a real API, just not
+the one production uses.
+
+**Repaired (1 major).** The Public API table listed four functions — `init`, `init_json`,
+`init_with_file`, `init_json_with_file` — and said "all four read `RUST_LOG`". The crate exposes
+**eleven** public functions: five `try_*` initialisers returning `Result`, and the six panicking
+wrappers (`init_with_file` and `init_json_with_file` have both forms). Every production caller
+uses the `try_*` side and none uses the four the table named:
+
+- `try_init_with_file_or_stdout` at `apps/desktop-tauri/src/app_setup.rs:32`, and
+  `try_init_with_file_or_stdout` at `apps/mobile-tauri/src/app_setup.rs:32`. The shells pass the
+  platform log directory as an `Option` and fall back to stdout when it is unusable, which is the
+  whole reason a till does not refuse to start over a read-only log path.
+- `try_init_json` / `try_init` at `apps/cloud-server/src/main.rs:220` — the server fails its boot
+  explicitly rather than panicking halfway through it.
+
+The table now covers both families and carries an *On failure* column, and a *Which initialiser to
+call* section names the shells and the server by line. A reader who had followed the old table
+would have written `init()` into a shell and taken a panic on the first unusable log directory.
+
+**Also repaired: the retention paragraph was thinner than the mechanism.** The old text said
+"files older than `retention_days` are cleaned up" and cited `cleanup_old_log_files`, a function
+that no longer exists — retention now lives in `crates/kasirmu-logging/src/retention.rs` behind a
+`Retainer`. The body now states the sweep cadence (`RETENTION_SWEEP_INTERVAL`, one hour),
+the heartbeat that nudges it (`RETENTION_HEARTBEAT`, thirty minutes), why the deadline is measured
+from the last actual sweep (a suspended laptop runs one catch-up sweep on wake instead of drifting
+one interval per suspend), and that a `SweepReport` distinguishes "could not remove" from "nothing
+to remove" — the O-M60 fix.
+
+**Re-verified, unchanged:** `#![deny(unsafe_code)]` at `crates/kasirmu-logging/src/lib.rs:54`;
+`missing_docs` inherited from `[workspace.lints]` (`crates/kasirmu-logging/Cargo.toml:10`, which
+says so in a comment); the syslog/eventlog removal still holds — the only two occurrences
+tree-wide are the `syslog` removal records themselves, at `crates/kasirmu-logging/src/lib.rs:4` and `:46`,
+not any surviving module; `RUST_LOG` fallback to `info`, including the once-only stderr warning
+when it is set but unparseable (`filter_for` at `crates/kasirmu-logging/src/lib.rs:110`, warning
+emitted `:120`); and hourly rotation, still `tracing_appender::rolling::hourly` at
+`crates/kasirmu-logging/src/lib.rs:382` and `:455` for the two `file_appender` initialisers.
+
+**NOT re-measured:** a live log write, and a retention sweep against a real log directory. Those
+need a running process; nothing on this page depends on their outcome.
+
+> last audited 09-12-26 by docs-auditor

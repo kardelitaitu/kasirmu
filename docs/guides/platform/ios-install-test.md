@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · P2-8b: (1) the prerequisite said gen/android/ held 49 tracked files — re-derived with `git ls-files apps/mobile-tauri/gen/android | wc -l` = 50 and `git ls-files apps/mobile-tauri/gen | wc -l` = 57 (50 android + 7 schemas); corrected to 50/57. (2) the build step said gen/apple/ "do not commit — it is .gitignored", contradicting .gitignore:200 (the scaffold under apps/*/gen/ is COMMITTED so CI and contributors don't need the Tauri CLI) and the sibling build guide; replaced with the committed-scaffold policy plus the iOS-has-never-been-generated exception already stated in the prerequisite. Sibling ios-build-guide.md is NOT in this pass (its line 8 already shows 50; reported). Prior marker kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE (0 findings) · No repair. Re-verified rather than inherited: `apps/mobile-tauri/gen/apple/` is still absent (gen/ holds android/ 57 tracked files + schemas/), the scaffold genuinely is build-time output; `.github/workflows/attic/ios.yml.bak` is tracked and its six secret names at :13-19 are exact as quoted; `release.yml:24` still states "Mobile (android.yml.bak / ios.yml.bak). Never part of this file."; the `gen/apple/...` and `oz-pos-tablet.*` paths throughout the guide remain correct-as-caveated — the header declares the name unstable, names the disagreement with the build guide, and prescribes `find` discovery, so those fifteen hits are a documented unknown, not drift. · NOT re-measured: the install, provisioning and device-testing steps, which need physical iPads.
 
 Prior stamps, retained verbatim (delimiters stripped — a markdown comment cannot nest):
@@ -10,7 +11,7 @@ Prior stamps, retained verbatim (delimiters stripped — a markdown comment cann
 <!-- dead-ref-prefix-ok: apps/mobile-tauri/gen/ -->
 
 > **Prerequisite — the iOS scaffold is not in this repository.** Verified 08-09-26:
-> `apps/mobile-tauri/gen/` contains only `android/` (49 tracked files) and `schemas/`.
+> `apps/mobile-tauri/gen/` contains only `android/` (50 tracked files) and `schemas/` — 57 tracked files across `gen/` (50 + 7, corrected 2026-12-08 from 49). Re-derive with `git ls-files apps/mobile-tauri/gen/android | wc -l` (50) and `git ls-files apps/mobile-tauri/gen | wc -l` (57).
 > There is no `apple/` directory, committed or on disk. `.gitignore` states the policy
 > explicitly — *"the generated scaffold under `apps/*/gen/` is COMMITTED so CI and
 > contributors don't need the Tauri CLI installed to build"* — and Android follows that
@@ -112,7 +113,7 @@ cargo tauri ios init
 cd ../..
 ```
 
-This generates `gen/apple/` (do **not** commit — it is .gitignored).
+This generates `gen/apple/`. The repo's scaffold policy is that the generated code under `apps/*/gen/` is **committed** (`.gitignore:200` — "so CI and contributors don't need the Tauri CLI installed to build"); `gen/android/` follows it, but `gen/apple/` has never been generated or committed (see the prerequisite above), so it is the one platform scaffold the policy does not yet cover.
 
 > **Important:** If you see "already initialized", delete it first:
 > `rm -rf apps/mobile-tauri/gen/apple/` then re-run. <!-- dead-ref: ok: that dir is created by `tauri ios init` on the reader's machine; the command exists to remove it -->
@@ -324,8 +325,9 @@ landscape, no visual glitches on different iPad models.
 - **"Unable to install"** — Device UDID not registered in Apple Developer Portal.
 - **"This app cannot be installed because its integrity could not be verified"** —
   Code signing issue. Rebuild with correct certificate and provisioning profile.
-- **"kasir.mu" would like to access the camera** — First-launch permission dialog.
-  Must be accepted for barcode scanning.
+- **A camera permission dialog** — does not exist. The app has no camera path at all
+  (`grep -rn "getUserMedia\|BarcodeDetector" ui/src apps` → 0 hits). If one appears you
+  are testing a different build.
 - **"kasir.mu" Would Like to Send You Notifications** — KDS ticket alerts.
   Accept for full functionality.
 - **App crashes on launch** — Check **Settings → Privacy → Analytics & Improvements →
@@ -339,9 +341,9 @@ landscape, no visual glitches on different iPad models.
 | 2.1 | Tap PIN pad key (finger) | Key highlights. Haptic feedback (if enabled in Settings). | ☐ |
 | 2.2 | Tap PIN pad key (Apple Pencil) | Pencil tap registers same as finger | ☐ |
 | 2.3 | Enter valid PIN | Loading spinner → workspace picker | ☐ |
-| 2.4 | Wrong PIN (3 attempts) | "Invalid PIN. 3 attempts remaining." | ☐ |
-| 2.5 | Account locked (5 attempts) | "Account locked. Contact administrator." | ☐ |
-| 2.6 | Empty PIN | "Please enter a PIN." | ☐ |
+| 2.4 | Wrong PIN (3 attempts) | An attempts counter, not a sentence: `staff-login-attempts-remaining` = "(N attempt(s) remaining)" (`shared-ui/locales/staff.ftl:151`). There is no "Invalid PIN. 3 attempts remaining." string in any locale | ☐ |
+| 2.5 | Lockout after 3 failed attempts in 60 s | A **timed** lockout that self-expires: `staff-login-lockout` = "Locked out. Try again in {seconds}s" (`staff.ftl:152`), capped at 1 h (`crates/kasirmu-bridge/src/auth.rs:400-407`). No "Contact administrator" string exists anywhere | ☐ |
+| 2.6 | Empty PIN / PIN completion | The pad **auto-submits only at a length this device has already seen succeed for that username**, and offers a **Confirm button** otherwise (ADR-70: `docs/decisions/2026-12-14-adr70-pin-length-remembered-per-device.md`). A fresh device does NOT submit at the 4th digit — type the whole PIN and tap Confirm (`data-testid="staff-login-confirm"`); a wrong PIN clears the remembered length, so the retry is Confirmed too. The pad accepts 4–8 digits and digits below 4 issue no request. There is no empty-PIN error, so do NOT expect "Please enter a PIN." | ☐ |
 
 **Pass criteria:** Touch targets ≥ 48px, Apple Pencil works as touch input,
 haptic feedback when enabled.
@@ -394,9 +396,9 @@ gesture feel (velocity-sensitive, rubber-banding).
 
 | Step | Action | Expected Result | Check |
 |------|--------|----------------|-------|
-| 6.1 | Tap barcode scan button | Camera preview opens (fullscreen) | ☐ |
-| 6.2 | Camera permission | If first time: system dialog appears. Accept. | ☐ |
-| ▶ | _Note: Barcode scanner cannot be tested in the iOS simulator_ | _(no camera hardware)_ | _Test on physical iPad_ |
+| 6.1 | Focus the barcode field | A text input with `aria-label = barcode-input-aria` (`ui/src/features/products/ProductLookupScreen.tsx:312`) — there is **no in-app camera scanner** on any platform | ☐ |
+| 6.2 | Type or wedge a barcode into it | Matching product appears; an unknown barcode shows `product-lookup-no-results` | ☐ |
+| ▶ | _Note: no camera path exists — `grep -rn "getUserMedia\|BarcodeDetector" ui/src apps` → 0 hits_ | _no permission dialog_ | _Test with a hardware scanner or manual entry_ |
 | 6.3 | Scan a barcode | Auto-detects. Brief haptic + sound on success. | ☐ |
 | 6.4 | Product added to cart | Item appears. Scanner may close automatically. | ☐ |
 | 6.5 | Unknown barcode | "Product not found for barcode XXXXXX." | ☐ |
@@ -412,8 +414,8 @@ cancellation returns to POS.
 | Step | Action | Expected Result | Check |
 |------|--------|----------------|-------|
 | 7.1 | Tap Pay / Checkout | Payment screen with amount displayed | ☐ |
-| 7.2 | Select payment method | Cash / Card / Apple Pay options | ☐ |
-| 7.3 | **Apple Pay** (if configured) | Apple Pay sheet slides up. Authenticate with Face ID. | ☐ |
+| 7.2 | Select payment method | Cash / Card / QRIS options — there is **no Apple Pay tender** in the codebase (zero `PassKit`/`PKPayment`/`ApplePay` hits) | ☐ |
+| 7.3 | **Split payment** (if enabled) | Split-tender sheet opens (`payment-split-title` = "Split Payments", `shared-ui/locales/sales.ftl:170`) | ☐ |
 | 7.4 | Cash: enter amount | Numeric keypad is comfortable for finger tapping | ☐ |
 | 7.5 | Complete payment | Sale completes. Success animation. | ☐ |
 | 7.6 | Receipt preview | Full-screen receipt. Scrollable if long. | ☐ |
@@ -585,7 +587,7 @@ xcrun simctl io booted screenshot oz-pos-screenshot.png
 | Split-View layout breakage | UI elements overlap in 50% width | Ensure responsive layout handles compact width | Investigate |
 | Keyboard covers input | Bottom nav hidden when keyboard is up | Scroll input into view | Verify |
 | AirPrint not discovered | Printer not listed in AirPrint | Check printer compatibility | External |
-| Apple Pay not configured | Apple Pay sheet doesn't appear | Set up a payment token in Settings | By Design |
+| Apple Pay not implemented | No Apple Pay option anywhere in the payment screen | Expected — the tender does not exist; use Cash/Card/QRIS | By Design |
 | Bluetooth printer pairing | Printer not discovered in iOS | Check MFi certification | Investigate |
 | Stage Manager vs fullscreen | UI may appear in windowed mode | User can drag to fullscreen | By Design |
 | Memory pressure (older iPads) | App crashes under memory pressure | Reduce image cache on iPad Air 2/3 | Investigate |
@@ -617,7 +619,7 @@ xcrun simctl io booted screenshot oz-pos-screenshot.png
    ☐ App launches within 8 seconds
    ☐ Orientation locks to landscape
    ☐ Safe-area insets respected
-   ☐ Camera permission dialog
+   ☐ Barcode entry (keyboard wedge — there is no camera path)
 
 ☐ PHASE 2 — Login
    ☐ PIN entry works (finger + Apple Pencil)
@@ -728,4 +730,4 @@ Notes:
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

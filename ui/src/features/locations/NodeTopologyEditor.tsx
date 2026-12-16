@@ -264,7 +264,7 @@ export default function NodeTopologyEditor({
   // mounts one. `useSettings` threw there and the whole route rendered the
   // error boundary ("Something went wrong"), measured on the tablet
   // 2026-10-07 and reproducible on the desktop shell via `#/settings/topology`
-  // (AppShell.tsx:385). The value below is read for ONE badge label, so a null
+  // (AppShell.tsx:386). The value below is read for ONE badge label, so a null
   // provider degrades to the default paper width instead of crashing.
   const settings = useOptionalSettings()?.settings ?? null;
 

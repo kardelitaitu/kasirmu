@@ -134,7 +134,14 @@ pub struct MockReceiptPrinter {
     pub cut_calls: Arc<AtomicUsize>,
     /// Device identity reported by `device_info()`.
     pub info: DeviceInfo,
-    /// If set, every `print_receipt` returns this error instead of Ok.
+    /// If set, the NEXT `print_receipt` or `print_raw` returns this error
+    /// instead of Ok.
+    ///
+    /// One slot serves both write paths and is consumed by the call that
+    /// returns it — the first of either kind takes it and every call after
+    /// that succeeds. Not sticky: there is no `clear_error`, and making it
+    /// sticky would contradict [`MockReceiptPrinter::set_next_error`]'s own
+    /// name and the drawer mock's identical field.
     pub fail_with: Arc<Mutex<Option<HalError>>>,
     /// Programmable printer status returned by `get_status()`.
     /// Defaults to `PrinterStatus { paper: Ok, cover_open: false, drawer_open: false }`.
@@ -165,8 +172,14 @@ impl MockReceiptPrinter {
         }
     }
 
-    /// Program the next `print_receipt` to return `err` (and any
-    /// subsequent calls until cleared).
+    /// Program the next `print_receipt` or `print_raw` to return `err`.
+    ///
+    /// Consumed by the call that returns it, so a test can program ONE
+    /// failure and then assert the call after it recovers — which is the
+    /// only shape a retry path can be observed in. The slot is shared with
+    /// `print_raw`, so programming an error and then writing raw bytes has
+    /// the raw call fail, not the following receipt. To keep failing, call
+    /// this again; there is deliberately no `clear_error`.
     pub fn set_next_error(&self, err: HalError) {
         // SAFETY: mock driver — lock poison is the intended failure signal in a test double
         *self.fail_with.lock().expect("poisoned") = Some(err);

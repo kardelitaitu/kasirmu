@@ -27,6 +27,7 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { pythonInterpreter } from '../python-interpreter.mjs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,8 +125,8 @@ const DOCS = `# CI Pipeline
 `;
 
 // The verifier requires docs/releases/checklist.md and reports "release checklist not
-// found" when it is absent (verify-ci-docs-drift.py:1121). The `if is_file()` guard at
-// L1080 has an else that appends a problem, so absence is NOT tolerated -- reading only
+// found" when it is absent (verify-ci-docs-drift.py:1624). The `if is_file()` guard at
+// :1583 has an else that appends a problem, so absence is NOT tolerated -- reading only
 // the `if` line and concluding otherwise was my error here, caught by the test.
 // The bullet names the fixture's own jobs: live_jobs comes from dev-ci.yml, which this
 // fixture does not have, so it is empty and every name resolves against all_jobs.
@@ -173,7 +174,7 @@ function buildFixture({ docs = DOCS } = {}) {
 function runVerifier(dir) {
   try {
     const out = execFileSync(
-      process.platform === 'win32' ? 'python' : 'python3',
+      pythonInterpreter(),
       ['scripts/verify-ci-docs-drift.py'],
       { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: 30_000 },
     );

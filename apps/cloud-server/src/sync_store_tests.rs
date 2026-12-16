@@ -1145,6 +1145,77 @@ async fn sqlite_auto_merge_falls_back_when_a_delta_is_not_a_number() {
     );
 }
 
+/// SYNC-15: a causally NEWER push from the SAME terminal must replace the
+/// stored body, not be recorded as if the stored one had won.
+///
+/// `classify` returns `Decision::Apply` when the incoming vector strictly
+/// dominates the stored one (`conflict_resolution.rs:226`, whose doc reads
+/// "The incoming mutation strictly dominates the stored one. Apply it.").
+/// `decide` matched only `LastWriterWins { winner_is_remote: true }` and
+/// `AutoMerge`, and sent EVERYTHING else -- `Apply` included -- to
+/// `_ => stored_payload.clone()`. So the vector advanced while the body froze
+/// at the entity's FIRST push: the ordinary case of one terminal pushing the
+/// same entity twice (counter 1, then 2) wrote the 5000 body back over the
+/// 7500 one. A later concurrent push from a peer is then flagged with
+/// `local_payload` = that stale 5000, which is the body the review screen
+/// shows and the manager "accepts"; an `AutoMerge` of stock deltas sums
+/// against the stale side and silently omits every intervening delta.
+#[tokio::test]
+async fn sqlite_a_dominated_push_replaces_the_stored_body() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+
+    // Same terminal, consecutive counters: the second push causally follows
+    // the first, so `classify` says `Apply`.
+    let first = platform_sync::crdt::stamp_payload(&money_body("gc-9", 5_000), "t1", 1);
+    let second = platform_sync::crdt::stamp_payload(&money_body("gc-9", 7_500), "t1", 2);
+
+    store
+        .push_batch(
+            &[detection_item("ap-a", "gift_card.redeem", &first)],
+            "tenant-a",
+        )
+        .await
+        .unwrap();
+    store
+        .push_batch(
+            &[detection_item("ap-b", "gift_card.redeem", &second)],
+            "tenant-a",
+        )
+        .await
+        .unwrap();
+
+    // A causally ordered pair is not a conflict, so no review row.
+    assert!(
+        store
+            .list_conflicts("tenant-a", None, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a strictly newer push is not a conflict"
+    );
+
+    let live: String = {
+        let db = conn.lock().await;
+        db.query_row(
+            "SELECT last_payload FROM sync_entity_vectors \
+             WHERE tenant_id = 'tenant-a' AND entity_type = 'gift_card.redeem' \
+               AND entity_id = 'gc-9'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the entity row must exist after a resolving push")
+    };
+    assert!(
+        live.contains("7500"),
+        "the applied body must be the newer one, not the first push (got: {live})",
+    );
+    assert!(
+        !live.contains("5000"),
+        "the superseded body must not survive as the stored side (got: {live})",
+    );
+}
+
 /// C19: when `LastWriterWins` picks the STORED side, the incoming payload
 /// must NOT be persisted.
 ///
@@ -2087,6 +2158,173 @@ async fn sqlite_pull_filter_applies_to_all_three_query_shapes() {
     assert_eq!(limited.len(), 1, "LIMIT semantics are untouched");
 }
 
+/// A push must stay reachable on the pull stream for a peer that has ALREADY
+/// pulled past the tenant high-water mark.
+///
+/// The cloud stores the terminal-supplied `created_at` verbatim and the pull
+/// cursor compares it, so an item whose client stamp is older than the peer's
+/// persisted anchor is stored, answered `Accepted`, and then never pulled by
+/// that peer. The daemon produces exactly that shape on its own:
+/// `compare_for_push` sends Critical items before an older Normal row and the
+/// push page is bounded at 100 items, so one backlog crosses several cycles and
+/// the later cycle carries the older stamp.
+#[tokio::test]
+async fn sqlite_pull_returns_an_item_pushed_behind_a_peers_persisted_anchor() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+
+    // Cycle 1: the high-priority row, newest client stamp.
+    let mut first = sample_item("anchor-first");
+    first.tenant_id = "tenant-anchor".into();
+    first.created_at = "2026-06-01T12:00:00Z".into();
+    assert!(matches!(
+        store.push_item(&first, "tenant-anchor").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+
+    // The peer pulls that page and persists the anchor exactly as
+    // `apply_pulled_page` does: the newest `created_at` it saw, plus the id.
+    let page = store
+        .pull_items("tenant-anchor", None, None, None, 501)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    let newest = page.iter().map(|i| i.created_at.clone()).max().unwrap();
+    assert_eq!(newest, "2026-06-01T12:00:00Z");
+    let cursor = (newest.as_str(), first.id.as_str());
+
+    // Cycle 2: the older, lower-priority backlog row from the same terminal.
+    let mut second = sample_item("anchor-second");
+    second.tenant_id = "tenant-anchor".into();
+    second.created_at = "2026-06-01T10:00:00Z".into();
+    assert!(matches!(
+        store.push_item(&second, "tenant-anchor").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+
+    // The peer resumes from its own anchor. It must still receive the row: the
+    // cloud accepted it, so it has to be reachable on the pull stream.
+    let resumed = store
+        .pull_items("tenant-anchor", None, Some(cursor.0), Some(cursor), 501)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = resumed.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["anchor-second"],
+        "a peer past the tenant high-water mark must still receive a later push"
+    );
+}
+
+/// A whole push page can land behind the anchor a peer already persisted, and
+/// EVERY row of it has to stay deliverable, in the order the page carried them.
+///
+/// This is the same defect as the single-row case above, in the shape the
+/// daemon actually produces: one cycle carries a page whose stamps are all older
+/// than what the peer pulled in an earlier cycle.
+#[tokio::test]
+async fn sqlite_pull_delivers_a_whole_backdated_page_in_push_order() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+
+    let mut first = sample_item("page-first");
+    first.tenant_id = "tenant-page".into();
+    first.created_at = "2026-06-01T12:00:00Z".into();
+    assert!(matches!(
+        store.push_item(&first, "tenant-page").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+    let page = store
+        .pull_items("tenant-page", None, None, None, 501)
+        .await
+        .unwrap();
+    let newest = page.iter().map(|i| i.created_at.clone()).max().unwrap();
+    let cursor = (newest, first.id.clone());
+
+    // Two older rows, in one page, in push order.
+    let mut later = sample_item("page-later");
+    later.tenant_id = "tenant-page".into();
+    later.created_at = "2026-06-01T10:30:00Z".into();
+    let mut earlier = sample_item("page-earlier");
+    earlier.tenant_id = "tenant-page".into();
+    earlier.created_at = "2026-06-01T10:00:00Z".into();
+    let outcomes = store
+        .push_batch(&[later, earlier], "tenant-page")
+        .await
+        .unwrap();
+    assert!(outcomes.iter().all(|o| matches!(o, PushOutcome::Accepted)));
+
+    let resumed = store
+        .pull_items(
+            "tenant-page",
+            None,
+            Some(cursor.0.as_str()),
+            Some((cursor.0.as_str(), cursor.1.as_str())),
+            501,
+        )
+        .await
+        .unwrap();
+    let ids: Vec<&str> = resumed.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["page-later", "page-earlier"],
+        "the whole backdated page must arrive, in push order"
+    );
+    // Distinct, strictly increasing stamps: the cursor is compared as text, so
+    // a page that shares one stamp would page by id instead of by time.
+    assert!(
+        resumed[0].created_at < resumed[1].created_at,
+        "rewritten stamps must increase: {:?}",
+        resumed.iter().map(|i| &i.created_at).collect::<Vec<_>>()
+    );
+}
+/// A terminal with a broken clock must not be able to freeze the pull stream
+/// (and the retention horizon) decades ahead of the cloud.
+#[tokio::test]
+async fn sqlite_push_clamps_a_future_dated_client_stamp_to_the_receipt_time() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+
+    let mut ahead = sample_item("clock-ahead");
+    ahead.tenant_id = "tenant-clock".into();
+    ahead.created_at = "2099-01-01T00:00:00Z".into();
+    assert!(matches!(
+        store.push_item(&ahead, "tenant-clock").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+
+    let page = store
+        .pull_items("tenant-clock", None, None, None, 501)
+        .await
+        .unwrap();
+    let stored = chrono::DateTime::parse_from_rfc3339(&page[0].created_at)
+        .expect("the stored stamp is still RFC 3339")
+        .with_timezone(&chrono::Utc);
+    let ahead_by = (stored - chrono::Utc::now()).num_seconds();
+    assert!(
+        ahead_by <= MAX_CLOCK_SKEW_SECS + 60,
+        "a stamp 70 years ahead must be clamped to the receipt time, got {ahead_by}s ahead"
+    );
+}
+
+/// The mixed-precision guard in `stamp_after`: a second-precision floor sorts
+/// ABOVE a millisecond stamp of the same second as text, so the rewrite has to
+/// leave the same-second range entirely.
+#[test]
+fn stamp_after_beats_a_second_precision_floor_as_text() {
+    let floor = "2026-06-01T12:00:00Z";
+    let after = stamp_after(floor);
+    assert!(
+        after.as_str() > floor,
+        "{after} must sort after {floor} as text"
+    );
+    let parsed = chrono::DateTime::parse_from_rfc3339(&after).expect("still RFC 3339");
+    let floor_at = chrono::DateTime::parse_from_rfc3339(floor).unwrap();
+    assert!(
+        parsed > floor_at,
+        "{after} must also be later in time than {floor}"
+    );
+}
 /// The multi-row push fast path emits one statement per `MULTIROW_CHUNK` rows
 /// and rebuilds its returned-id multiset for each chunk. Every other test in
 /// this file pushes a handful of items, so nothing reaches the second
@@ -2772,4 +3010,97 @@ fn conflicts_postgres_arm_sets_the_tenant_guc_once_per_transaction() {
             "{helper} must run on the caller's transaction, not take its own connection"
         );
     }
+}
+/// A store that cannot take a write must ABORT THE PAGE, never answer with a
+/// per-item rejection.
+///
+/// The distinction is the difference between a retry and a lost sale. A
+/// `Rejected` outcome that is not the duplicate prefix is terminal on the
+/// terminal: `apply_sync_outcomes` routes it to `mark_offline_failed`, nothing
+/// in this repo ever writes `status = 'pending'` again, and `list_pending_offline`
+/// selects only pending rows. So reporting `SQLITE_READONLY` / `SQLITE_BUSY` /
+/// `SQLITE_FULL` as a verdict on the row strands every sale in the page while
+/// the cloud never stored it. `Err` makes the handler answer 500, and every
+/// push caller already maps that to "undelivered, retry" via `undelivered_batch`.
+#[tokio::test]
+async fn sqlite_push_batch_aborts_the_page_when_the_store_cannot_write() {
+    let conn = fresh_db();
+    // `query_only` is the portable way to make every write fail the way a
+    // read-only or full store does, without needing a real disk condition.
+    conn.lock()
+        .await
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
+    let store = SyncStore::sqlite(conn.clone());
+
+    let err = store
+        .push_batch(
+            &[sample_item("store-down-a"), sample_item("store-down-b")],
+            "tenant-store-down",
+        )
+        .await
+        .expect_err("a store that cannot write must not produce per-item verdicts");
+    let lower = err.to_lowercase();
+    assert!(
+        lower.contains("readonly") || lower.contains("read-only"),
+        "the error must name the store failure so an operator can triage it, got: {err}"
+    );
+
+    // And the page rolled back: nothing was half-written.
+    conn.lock()
+        .await
+        .execute_batch("PRAGMA query_only = OFF")
+        .unwrap();
+    assert_eq!(
+        store.pending_count("tenant-store-down").await,
+        0,
+        "an aborted page must not leave inserts behind"
+    );
+}
+
+/// Only a constraint violation is a verdict on the row; every other SQLite
+/// failure says something about the store.
+///
+/// This is the guard on the predicate itself, because the behavioural test
+/// above can only exercise one error code (whatever the filesystem gives us).
+/// A future edit that widened `sqlite_error_is_row_verdict` to "any
+/// SqliteFailure" would still pass that test while reintroducing the bug for
+/// `SQLITE_BUSY` — the single most likely failure on a busy shop terminal.
+#[test]
+fn sqlite_only_a_constraint_violation_is_a_row_verdict() {
+    fn sqlite_failure(code: rusqlite::ErrorCode, extended_code: i32) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code,
+                extended_code,
+            },
+            None,
+        )
+    }
+
+    let unique = sqlite_failure(rusqlite::ErrorCode::ConstraintViolation, 1555);
+    assert!(
+        sqlite_error_is_row_verdict(&unique),
+        "a UNIQUE / CHECK / NOT NULL violation is the one shape the row caused"
+    );
+
+    for (code, extended) in [
+        (rusqlite::ErrorCode::DatabaseBusy, 5),
+        (rusqlite::ErrorCode::DatabaseLocked, 6),
+        (rusqlite::ErrorCode::ReadOnly, 8),
+        (rusqlite::ErrorCode::DiskFull, 13),
+        (rusqlite::ErrorCode::SystemIoFailure, 10),
+        (rusqlite::ErrorCode::OutOfMemory, 7),
+    ] {
+        let e = sqlite_failure(code, extended);
+        assert!(
+            !sqlite_error_is_row_verdict(&e),
+            "{code:?} says the store could not write, not that this row is bad: {e}"
+        );
+    }
+
+    assert!(
+        !sqlite_error_is_row_verdict(&rusqlite::Error::InvalidQuery),
+        "a non-SQLite error is never a row verdict"
+    );
 }

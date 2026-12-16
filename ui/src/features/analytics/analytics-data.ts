@@ -846,8 +846,13 @@ export async function loadBasketSize(q: AnalyticsQuery): Promise<BasketTrend> {
 export async function loadInventory(
   q: AnalyticsQuery,
 ): Promise<[InventoryTurnoverRow, InventoryTrendRow[]]> {
+  // TURNOVER-01: an empty location means EVERY location. The card is
+  // store-wide -- units_sold counts every sale line in the store -- and
+  // "default" is a location-PROFILE id (the `locations` table), not an
+  // inventory_locations id, so passing it matched no stock row at all and the
+  // turnover KPI read 0 on every deployment.
   const [turnover, trend] = await Promise.all([
-    getInventoryTurnover(q.from, q.to, q.sessionToken, 'default'),
+    getInventoryTurnover(q.from, q.to, q.sessionToken, ''),
     getInventoryTrend(q.from, q.to, q.sessionToken),
   ]);
   const g = bucketGranularity(q.granularity, q.from, q.to);

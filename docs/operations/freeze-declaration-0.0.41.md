@@ -1,7 +1,11 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (historical record) · P2-5b: HEAD is branch 0.0.42 and 0.0.42 shipped 2026-12-07 (see CHANGELOG [0.0.42]), so this 0.0.41 freeze read as current in the present tense with no supersession marker. Added a dated HISTORICAL header and converted Status FROZEN to past tense; footer added per convention. The file is intentionally NOT renamed — its name is the 0.0.41 record. -->
 <!-- Audit stamp: 2026-11-13 · dev · status: ACCURATE · version lock: 0.0.41 -->
 # v0.0.41 Code Freeze Declaration & Bug Triage Policy
 
-This document formally declares the code and scope freeze for **kasir.mu v0.0.41** as required by `plan-next-30-days.md` §4.4, in preparation for merchant pilot deployments and January 2027 beta trials.
+> **HISTORICAL — superseded by the 0.0.42 freeze; see CHANGELOG [0.0.42].**
+> Recorded 2026-12-08 (docs-auditor): HEAD is branch `0.0.42` and `0.0.42` shipped 2026-12-07, so this 0.0.41 freeze is a past record, retained under its own name as the 0.0.41 record.
+
+This document formally declares the code and scope freeze for **kasir.mu v0.0.41** as required by `docs/plans/_done/done-plan-next-30-days.md` §4.4, in preparation for merchant pilot deployments and January 2027 beta trials.
 
 ---
 
@@ -10,7 +14,7 @@ This document formally declares the code and scope freeze for **kasir.mu v0.0.41
 - **Freeze Timestamp:** `2026-11-13T12:00:00Z`
 - **Target Release:** `v0.0.41`
 - **Branch:** `0.0.41` (version locked)
-- **Status:** **FROZEN** for feature development; open strictly for critical bug fixes, test hardening, and release automation.
+- **Status:** **WAS FROZEN** for feature development (superseded — see the header above); while the freeze held, work was open strictly for critical bug fixes, test hardening, and release automation.
 
 ### Invariants Under Freeze
 1. **Schema Invariant:** Zero new SQLite migrations (`crates/kasirmu-core/migrations/`) or schema changes without explicit written owner authorization.
@@ -91,3 +95,5 @@ The following items are explicit known exceptions permitted under this freeze:
 | **Hero carousel video** (§6c) | 5 × 10 s screen recordings for website | Blocked on marketing asset capture from product owner. | Product / Media |
 | **Northflank token rotation** (§6a) | Backend deploy token refresh (HTTP 401 on CI) | Requires credential refresh in Northflank console. | Infrastructure |
 | **i18n cleanup debt** (`I18N-01`) | 55 Indonesian-only FTL keys | Deliberately preserved as permanent test fixtures; verified by `verify-bundle-parity.py`. | Localization |
+
+> last audited 08-12-26 by docs-auditor

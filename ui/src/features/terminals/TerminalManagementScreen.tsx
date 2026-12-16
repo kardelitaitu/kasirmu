@@ -25,7 +25,7 @@ import {
 import { FEATURES } from '@/hooks/useFeatures';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useSubscription } from '@/contexts/SubscriptionContext';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { useContext } from 'react';
 import { openUpgradePricing } from '@/utils/upgrade';
 import { asArray, asObject } from '@/utils/ipc-payload';

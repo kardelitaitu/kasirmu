@@ -388,6 +388,108 @@ fn update_kds_status_served_is_terminal() {
     assert_eq!(after.status, "served");
 }
 
+/// KDS-02: the Expo recall puts a served ticket back on the pass through the
+/// dedicated operator writer, line items included, while the forward-only
+/// machine keeps refusing the same move.
+#[test]
+fn recall_kds_order_puts_a_served_ticket_back_on_the_pass() {
+    let conn = fresh();
+    let s = store(&conn);
+    let (order, _sale) = seed_completed_sale_to_kds(&s);
+
+    let items = s
+        .create_kds_line_items(
+            &order.id,
+            &[
+                crate::CreateKdsLineItemInput {
+                    sku: "KDS-SKU".into(),
+                    display_name: "Burger".into(),
+                    qty: 1,
+                    course: Some("main".into()),
+                    modifiers: vec![],
+                },
+                crate::CreateKdsLineItemInput {
+                    sku: "KDS-SKU".into(),
+                    display_name: "Fries".into(),
+                    qty: 1,
+                    course: Some("side".into()),
+                    modifiers: vec![],
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    for item in &items {
+        for step in ["preparing", "ready", "served"] {
+            s.update_kds_line_item_status(&item.id, step).unwrap();
+        }
+    }
+
+    s.update_kds_status(&order.id, "preparing").unwrap();
+    s.update_kds_status(&order.id, "ready").unwrap();
+    let served = s.update_kds_status(&order.id, "served").unwrap();
+    assert!(
+        served.served_at.is_some(),
+        "the ticket must start out served"
+    );
+
+    // The forward-only machine still refuses the backward move — that refusal
+    // is what stops a stale LAN replay from resurrecting a cleared ticket.
+    let refused = s.update_kds_status(&order.id, "ready").unwrap_err();
+    assert!(matches!(refused, CoreError::Validation { .. }));
+
+    let recalled = s.recall_kds_order(&order.id, "preparing").unwrap();
+    assert_eq!(recalled.status, "preparing");
+    assert_eq!(recalled.served_at, None, "a recalled ticket is not served");
+    assert_eq!(recalled.ready_at, None, "it is back on the kitchen pass");
+    assert!(recalled.started_at.is_some());
+    assert_eq!(recalled.prep_time_seconds, 0, "the prep timer restarts");
+
+    for line in s.get_kds_order_lines(&order.id).unwrap() {
+        assert_eq!(
+            line.item_status, "preparing",
+            "line {} must follow the ticket back",
+            line.display_name
+        );
+        assert_eq!(line.served_at, None);
+        assert_eq!(line.ready_at, None);
+    }
+
+    // The ticket is a normal active ticket again, so the ladder runs forward.
+    s.update_kds_status(&order.id, "ready").unwrap();
+    let served_again = s.update_kds_status(&order.id, "served").unwrap();
+    assert_eq!(served_again.status, "served");
+    assert!(served_again.served_at.is_some());
+}
+
+/// KDS-02: recall is only for a served ticket, and only back to preparing or
+/// ready — `pending` would discard the fact that the kitchen worked it.
+#[test]
+fn recall_kds_order_refuses_a_ticket_that_is_not_served() {
+    let conn = fresh();
+    let s = store(&conn);
+    let (order, _sale) = seed_completed_sale_to_kds(&s);
+
+    s.update_kds_status(&order.id, "preparing").unwrap();
+    let err = s.recall_kds_order(&order.id, "ready").unwrap_err();
+    assert!(matches!(err, CoreError::Validation { .. }), "got: {err:?}");
+
+    s.update_kds_status(&order.id, "ready").unwrap();
+    s.update_kds_status(&order.id, "served").unwrap();
+    for target in ["pending", "served", "cancelled"] {
+        let err = s.recall_kds_order(&order.id, target).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { .. }),
+            "recall to {target} must be refused, got: {err:?}"
+        );
+    }
+    let after = s.get_kds_order(&order.id).unwrap().unwrap();
+    assert_eq!(
+        after.status, "served",
+        "a refused recall must not move the ticket"
+    );
+}
+
 /// RED: cancelled is terminal — a cancelled order must not be resurrected.
 #[test]
 fn update_kds_status_cancelled_is_terminal() {
@@ -3898,4 +4000,146 @@ fn ingest_kds_order_persists_order_lines_and_targets() {
     assert_eq!(fetched_lines[0].id, "line-item-1");
     assert_eq!(fetched_lines[0].display_name, "Cheeseburger");
     assert_eq!(fetched_lines[0].modifiers.len(), 1);
+}
+
+/// A replicated KDS ticket as another terminal would publish it.
+fn replicated_order(id: &str, status: &str) -> KdsOrder {
+    KdsOrder {
+        id: id.to_string(),
+        sale_id: format!("{id}-sale"),
+        store_id: Some("store-main".to_string()),
+        target_instance_id: None,
+        status: status.to_string(),
+        items_summary: "2x Burger".to_string(),
+        item_count: 2,
+        display_number: Some(7),
+        ticket_prefix: "D".to_string(),
+        received_at: "2026-10-06T09:00:00Z".to_string(),
+        started_at: None,
+        ready_at: None,
+        served_at: None,
+        prep_time_seconds: 0,
+        kitchen_zone: Some("grill".to_string()),
+        notes: String::new(),
+        table_number: Some("T4".to_string()),
+        priority: false,
+    }
+}
+
+/// One replicated line on [`replicated_order`].
+fn replicated_line(id: &str, order_id: &str, status: &str) -> KdsLineItem {
+    KdsLineItem {
+        id: id.to_string(),
+        kds_order_id: order_id.to_string(),
+        sku: "BURGER".to_string(),
+        display_name: "Cheeseburger".to_string(),
+        qty: 2,
+        course: Some("main".to_string()),
+        modifiers: Vec::new(),
+        line_position: 1,
+        item_status: status.to_string(),
+        started_at: None,
+        ready_at: None,
+        served_at: None,
+        created_at: "2026-10-06T09:00:00Z".to_string(),
+    }
+}
+
+#[test]
+fn ingest_kds_order_does_not_regress_a_progressed_ticket() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.ingest_kds_order(
+        &replicated_order("kds-replay-1", "pending"),
+        &[replicated_line(
+            "kds-replay-line-1",
+            "kds-replay-1",
+            "pending",
+        )],
+        &[],
+    )
+    .unwrap();
+
+    let preparing = s.update_kds_status("kds-replay-1", "preparing").unwrap();
+    let started_at = preparing.started_at.clone();
+    assert!(
+        started_at.is_some(),
+        "preparing must stamp started_at for this test to bite"
+    );
+    let ready_line = s
+        .update_kds_line_item_status("kds-replay-line-1", "preparing")
+        .unwrap();
+    let line_ready_at = ready_line.started_at.clone();
+    assert!(line_ready_at.is_some(), "preparing must stamp started_at");
+
+    // The LAN replay buffer hands a reconnecting peer its buffered
+    // OrderPlaced again: the payload still says pending, carries no
+    // timestamps, and its content is what the stale sender knew.
+    let mut stale = replicated_order("kds-replay-1", "pending");
+    stale.notes = "table 9".to_string();
+    s.ingest_kds_order(
+        &stale,
+        &[replicated_line(
+            "kds-replay-line-1",
+            "kds-replay-1",
+            "pending",
+        )],
+        &[],
+    )
+    .unwrap();
+
+    let after = s.get_kds_order("kds-replay-1").unwrap().unwrap();
+    assert_eq!(
+        after.status, "preparing",
+        "a replayed ticket must not fall back to pending"
+    );
+    assert_eq!(
+        after.started_at, started_at,
+        "a replay must not clear the stamped started_at"
+    );
+    assert_eq!(
+        after.notes, "table 9",
+        "content from the replay still merges"
+    );
+
+    let after_lines = s.get_kds_order_lines("kds-replay-1").unwrap();
+    assert_eq!(after_lines.len(), 1);
+    assert_eq!(
+        after_lines[0].item_status, "preparing",
+        "a replayed line must not fall back to pending"
+    );
+    assert_eq!(
+        after_lines[0].started_at, line_ready_at,
+        "a replay must not clear the stamped started_at"
+    );
+}
+
+#[test]
+fn ingest_kds_order_adopts_progress_from_a_newer_snapshot() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.ingest_kds_order(
+        &replicated_order("kds-forward-1", "pending"),
+        &[replicated_line(
+            "kds-forward-line-1",
+            "kds-forward-1",
+            "pending",
+        )],
+        &[],
+    )
+    .unwrap();
+
+    // A snapshot captured after the kitchen advanced on another tablet.
+    let mut ahead = replicated_order("kds-forward-1", "ready");
+    ahead.ready_at = Some("2026-10-06T09:04:00Z".to_string());
+    let mut ahead_line = replicated_line("kds-forward-line-1", "kds-forward-1", "served");
+    ahead_line.served_at = Some("2026-10-06T09:05:00Z".to_string());
+    s.ingest_kds_order(&ahead, &[ahead_line], &[]).unwrap();
+
+    let moved = s.get_kds_order("kds-forward-1").unwrap().unwrap();
+    assert_eq!(moved.status, "ready", "forward progress must be adopted");
+    assert_eq!(moved.ready_at.as_deref(), Some("2026-10-06T09:04:00Z"));
+    let lines = s.get_kds_order_lines("kds-forward-1").unwrap();
+    assert_eq!(lines[0].item_status, "served");
+    assert_eq!(lines[0].served_at.as_deref(), Some("2026-10-06T09:05:00Z"));
 }

@@ -67,8 +67,8 @@ const rivals: Rival[] = [
     priceEn: "From ~Rp149k/mo",
     offlineId: "Berbasis cloud",
     offlineEn: "Cloud-based",
-    noteId: "Populer untuk UMKM kuliner — kasir.mu lawan dengan harga Rp0–49rb dan offline penuh.",
-    noteEn: "Popular with culinary UMKM — kasir.mu counters with Rp0–49k pricing and full offline.",
+    noteId: "Populer untuk UMKM kuliner — kasir.mu lawan dengan harga mulai Rp49rb dan offline penuh.",
+    noteEn: "Popular with culinary UMKM — kasir.mu counters with pricing from Rp49k and full offline.",
   },
 ];
 ---
@@ -96,7 +96,7 @@ const rivals: Rival[] = [
         <tbody>
           <tr class="border-t border-ink/10 bg-primary/[0.03]">
             <td class="px-5 py-4 font-bold">kasir.mu</td>
-            <td class="px-5 py-4">{locale === "id" ? "Rp0 – Rp49rb/bln (Gratis selamanya tersedia)" : "Rp0 – Rp49k/mo (Free forever available)"}</td>
+            <td class="px-5 py-4">{locale === "id" ? "Rp0 (Gratis); berbayar mulai Rp49rb/bln" : "Rp0 (Free); paid from Rp49k/mo"}</td>
             <td class="px-5 py-4">{locale === "id" ? "100% jalan tanpa internet, QRIS di semua paket" : "Works 100% without internet, QRIS on every plan"}</td>
           </tr>
           {rivals.map((r) => (

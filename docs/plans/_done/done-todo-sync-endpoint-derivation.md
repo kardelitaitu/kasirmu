@@ -331,7 +331,7 @@ So the missing piece was never a trust boundary. It was **the last mile: writing
 credential into sync settings**, which §10 records as done (`store_linked_terminal`).
 
 **Retraction — an earlier draft of this section slandered a correct document.** I wrote that
-`manager-codebase-review.md:415` was stale because it records the pairing routes as falling through
+`docs/plans/_active/manager-codebase-review.md:415` was stale because it records the pairing routes as falling through
 to a 404. **It is not stale, and I was reading one paragraph out of context.** That section
 *records the defect and its fix*: the Caddy carve-out was reconciled under commit `65f69112f`, the
 checker `scripts/check-unified-routes.mjs` was added as a required gate, and it demonstrates its own

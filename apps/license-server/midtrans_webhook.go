@@ -68,9 +68,13 @@ type midtransDedupStore struct {
 
 var midtransDedup = &midtransDedupStore{events: make(map[string]time.Time)}
 
-// seen records id (if new) and reports whether it was already seen within
-// the TTL window. Prunes expired entries on each call so the map stays
-// bounded by the retry window rather than growing forever.
+// seen reports whether id was already PROCESSED within the TTL window, without
+// recording it. Recording is a separate step ([midtransDedupStore.remember])
+// performed only after provisioning succeeded: the TTL means "Midtrans may stop
+// retrying", and a 500 reply means it must retry, so recording on first sight
+// would answer that retry "duplicate" and the paid licence would never be
+// minted (see handleMidtransWebhook). Prunes expired entries on each call so the
+// map stays bounded by the retry window rather than growing forever.
 func (s *midtransDedupStore) seen(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,15 +88,12 @@ func (s *midtransDedupStore) seen(id string) bool {
 			delete(s.events, oldID)
 		}
 	}
-	if !wasSeen {
-		s.events[id] = now.Add(midtransDedupTTL)
-	}
 	return wasSeen
 }
 
-// remember records id unconditionally (used after the dedup gate, so a
-// refund notification that reuses the transaction_id never re-enters the
-// success path's dedup window as a false duplicate).
+// remember records id as processed for the dedup TTL. Call it only after the
+// notification's work has succeeded — never before, or the provider's retry of
+// a failed delivery is rejected as a duplicate.
 func (s *midtransDedupStore) remember(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -342,13 +343,15 @@ func handleMidtransWebhook(app core.App) func(e *core.RequestEvent) error {
 				log.Printf("midtrans webhook: duplicate transaction_id=%s ignored", n.TransactionID)
 				return e.JSON(http.StatusOK, map[string]any{"status": "duplicate"})
 			}
-			midtransDedup.remember(n.TransactionID)
 			if err := midtransProvision(app, n); err != nil {
 				log.Printf("midtrans webhook: provisioning failed for transaction=%s: %v", n.TransactionID, err)
 				return e.JSON(http.StatusInternalServerError, map[string]any{
 					"error": "provisioning failed",
 				})
 			}
+			// Record only after provisioning succeeded: a 500 above makes
+			// Midtrans retry, and that retry must re-enter provisioning.
+			midtransDedup.remember(n.TransactionID)
 			// Revenue capture (best-effort, logged only).
 			midtransCaptureRevenue(app, n)
 			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})

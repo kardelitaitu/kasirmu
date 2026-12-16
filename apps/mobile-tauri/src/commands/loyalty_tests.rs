@@ -89,7 +89,7 @@ async fn permission_check_rejects_missing_user() {
 async fn scoped_command_rejects_invalid_session() {
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test())
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = list_loyalty_accounts_scoped("missing-token".into(), app.state()).await;
@@ -129,7 +129,7 @@ async fn scoped_command_denies_user_without_loyalty_permission() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = list_loyalty_accounts_scoped("cashier-token".into(), app.state()).await;
@@ -186,7 +186,7 @@ async fn scoped_command_reads_only_the_session_store() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let store_a_accounts = list_loyalty_accounts_scoped("store-a-token".into(), app.state())

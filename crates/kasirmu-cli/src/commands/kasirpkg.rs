@@ -372,6 +372,11 @@ pub(crate) fn run_import_kasirpkg(
     // they are `Cell`s. `Cell<i64>` needs no `Copy` trick and mirrors the rest
     // of this crate's row counters.
     let total = std::cell::Cell::new(0i64);
+    // Products whose package category reference is satisfiable by neither the
+    // package nor the target store: they are imported uncategorised (the
+    // foreign key would otherwise abort the whole import) and reported after
+    // the commit.
+    let mut products_without_category = 0usize;
 
     // ══ O-M49: one prepared upsert per row, not probe-then-write ═══════
     //
@@ -434,22 +439,64 @@ pub(crate) fn run_import_kasirpkg(
         // the INSERT, so its DEFAULT applies), and within that tenant the
         // upsert matches the probe's answer for "the row with this sku".
         //
-        // The UPDATE arm writes exactly the four payload columns plus
-        // `updated_at` — `id`, `created_at` and the 18 default-only columns
-        // are untouched on a re-import, as before. `created_at` therefore comes
-        // from EXCLUDED only on the INSERT path; on the DO UPDATE path it is
-        // not listed and the stored value survives.
+        // The UPDATE arm writes the payload catalogue columns plus
+        // `updated_at`. `id`, `created_at`, `is_active` and `version` are
+        // CREATE-only: `created_at` records when this install first saw the
+        // row, and whether a retired product stays retired is a local
+        // merchandising decision the package must not overrule (the IMPORT-01
+        // policy for `users.is_active`). `price_updated_at` follows the local
+        // price: it moves only when this import actually changes price_minor or
+        // currency, mirroring create_product's CASE.
+        //
+        // IMPORT-03: the export serialises the whole Product struct, so writing
+        // only the eight legacy columns reset product_type to 'retail',
+        // track_serial and cost_minor to 0, and dropped brand, rack_location,
+        // notes, unit and price_updated_at. `ProductType::tracks_inventory()`
+        // is true only for Retail, so a restaurant catalogue restored this way
+        // demanded finished-goods stock it never tracks, and cost_minor = 0
+        // zeroed COGS on every future sale.
+        //
+        // `default_supplier_id` is deliberately absent from BOTH arms:
+        // suppliers are not a package type, so the id may name a row that does
+        // not exist here and the foreign key would abort the whole import.
         let mut upsert = tx.prepare_cached(
-            "INSERT INTO products (id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO products (
+                 id, sku, name, price_minor, currency, category_id, barcode,
+                 created_at, updated_at, price_updated_at, track_serial, product_type,
+                 cost_minor, brand, rack_location, notes, unit, is_active, version
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT(tenant_id, sku) DO UPDATE SET
                  name = excluded.name,
                  price_minor = excluded.price_minor,
                  currency = excluded.currency,
                  category_id = excluded.category_id,
                  barcode = excluded.barcode,
-                 updated_at = excluded.updated_at",
+                 updated_at = excluded.updated_at,
+                 product_type = excluded.product_type,
+                 track_serial = excluded.track_serial,
+                 cost_minor = excluded.cost_minor,
+                 brand = excluded.brand,
+                 rack_location = excluded.rack_location,
+                 notes = excluded.notes,
+                 unit = excluded.unit,
+                 price_updated_at = CASE
+                     WHEN products.price_minor <> excluded.price_minor
+                       OR products.currency <> excluded.currency
+                     THEN excluded.price_updated_at
+                     ELSE products.price_updated_at
+                 END",
         )?;
+        // The categories arm above has already written the package rows, so
+        // this set is the target catalog AFTER the import half that can create
+        // categories. A product referencing anything else is written with a
+        // NULL category instead of tripping the foreign key.
+        let existing_categories: std::collections::HashSet<String> = {
+            let mut stmt = tx.prepare_cached("SELECT id FROM categories")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let collected: std::result::Result<std::collections::HashSet<String>, _> =
+                rows.collect();
+            collected?
+        };
         for val in payload.products {
             if let Ok(product) = serde_json::from_value::<kasirmu_core::Product>(val) {
                 // `?` on purpose: a non-UTF-8 currency is still a hard error
@@ -457,16 +504,47 @@ pub(crate) fn run_import_kasirpkg(
                 // code only reached the conversion after the probe succeeded —
                 // now it runs unconditionally, one `from_utf8` earlier.
                 let cur_str = currency_to_utf8(&product)?;
+                let category_id = match product.category_id {
+                    Some(id) if existing_categories.contains(&id) => Some(id),
+                    Some(id) => {
+                        products_without_category += 1;
+                        tracing::warn!(
+                            sku = %product.sku,
+                            category = %id,
+                            "product references a category the package and target do not have; importing it uncategorised"
+                        );
+                        None
+                    }
+                    None => None,
+                };
+                // An older package (or Product::new) carries an empty
+                // price_updated_at; the row is being created now, so stamp the
+                // import time instead of the empty sentinel.
+                let price_updated_at = if product.price_updated_at.is_empty() {
+                    now.clone()
+                } else {
+                    product.price_updated_at.clone()
+                };
                 upsert.execute(rusqlite::params![
                     product.id,
                     product.sku.to_string(),
                     product.name,
                     product.price.minor_units,
                     cur_str,
-                    product.category_id,
+                    category_id,
                     product.barcode.as_ref().map(|b| b.as_str()),
                     now,
                     now,
+                    &price_updated_at,
+                    product.track_serial,
+                    product.product_type.as_str(),
+                    product.cost_minor,
+                    product.brand,
+                    product.rack_location,
+                    product.notes,
+                    product.unit,
+                    product.is_active,
+                    product.version,
                 ])?;
                 total.set(total.get() + 1);
             }
@@ -578,6 +656,16 @@ pub(crate) fn run_import_kasirpkg(
                  role_id = excluded.role_id,
                  updated_at = excluded.updated_at",
         )?;
+        // IMPORT-02: the assignment is what the permission gate reads first
+        // (`crates/kasirmu-core/src/db/staff.rs:484`), so the `role_id` written
+        // above must reach it too. Mirrors `update_user_in_tx`: ON CONFLICT
+        // moves ONLY the role and `updated_at`, leaving any branch/workspace
+        // scope alone, and the INSERT form seeds the global/all/all default.
+        let mut assignments = tx.prepare_cached(
+            "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, updated_at)
+             VALUES (?1, ?2, 'global', 'all', 'all', ?3)
+             ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at",
+        )?;
         for val in users {
             if let Ok(user) = serde_json::from_value::<kasirmu_core::User>(val) {
                 upsert.execute(rusqlite::params![
@@ -588,6 +676,7 @@ pub(crate) fn run_import_kasirpkg(
                     now,
                     now,
                 ])?;
+                assignments.execute(rusqlite::params![user.id, user.role_id, now])?;
                 total.set(total.get() + 1);
             }
         }
@@ -636,6 +725,11 @@ pub(crate) fn run_import_kasirpkg(
 
     tx.commit().context("committing import transaction")?;
 
+    if products_without_category > 0 {
+        eprintln!(
+            "  {products_without_category} product(s) imported WITHOUT a category: the package referenced a category row that neither the package nor this store carries. Assign them in the catalog after the import."
+        );
+    }
     if settings_failed > 0 {
         eprintln!(
             "  {settings_failed} settings row(s) FAILED to write (admitted by policy, rejected by \

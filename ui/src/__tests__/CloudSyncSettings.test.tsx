@@ -65,7 +65,7 @@ import {
 import { AuthProvider } from '@/contexts/AuthContext';
 import { BrandProvider } from '@/contexts/BrandContext';
 import { CurrencyProvider } from '@/contexts/CurrencyContext';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { getAvailableLocales, getLocaleLabel } from '@/i18n';
 
 // ── Session under test: the settings role gate ──────────────────────

@@ -1,5 +1,7 @@
 # Changelog
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 dead release-note pointers dropped) · P2-6b: the [0.0.42] and [0.0.41] entries pointed at CHANGELOG-0.0.42.md and CHANGELOG-0.0.41.md respectively; neither exists (the release-notes set stops at CHANGELOG-0.0.36). NOT fabricated — each section carries no release-note body of its own to lift, a genuine per-release notes file is release-engineering (pinned git ranges + area analysis, as CHANGELOG-0.0.36 shows), and the sibling 0.0.37-0.0.40 pointers are likewise dead and left annotated. Dropped both pointers and annotated in place rather than authoring empty stubs. Consistent with the 2026-10-11 HISTORICAL-RECORD rule that a release note is a dated record: annotate, do not rewrite. Re-derive the set with `ls docs/records/releases/`. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: HISTORICAL-RECORD, annotated not rewritten (1 finding) · Supersedes the 2026-09-09 REV 2 marker below, kept verbatim. The 09-09 pass established the rule this page now follows for its own entries — a release note is a dated record, so a stale CI name in it is annotated, never rewritten — and this pass repairs the one thing that rule does not cover, the LIVE navigation above them. Finding: the release-note pointers named `docs/releases/`, a directory `afca83144` (*refactor(records): move benchmarks and releases into records*, 2026-10-02) moved to `docs/records/releases/` and did not re-base — so all 16 `docs/releases/CHANGELOG-0.0.XX.md` pointers and the two `docs/releases/release-process.md` mentions in the 0.0.23 entry resolve to nothing. Most were already dead before the move (`docs/releases/` held only five of the thirteen CHANGELOG files cited). A dated ⚠️ note now sits under the CI-names blockquote, naming the commit, the new path, the ten files that actually live there, and the one-line re-base; no dated entry was edited, and the two `release-process.md` mentions inside `[0.0.23]` are left exactly as written. Not re-verified, deliberately: the content of any release note as a description of its own release, which is the dated-record boundary this stamp's predecessors drew. · Repaired against branch `0.0.41` at `ea89612c3`. -->
 <!-- Superseded audit stamp (2026-07-26 Hermes-Agent rev, 09-09-26 DSH REV 2 body kept verbatim below). Audit stamp: 2026-07-26 · Hermes-Agent · status: ACCURATE (3 noted findings) · F1: top release header [0.0.21] vs Cargo.toml/branch 0.0.22 drift · F2: "27 modules self-register via modules/index.ts" -> 24 feature register.tsx wired via @/features barrel (decentralized self-registration model accurate) · F3: "5,221+ Rust tests" -> actual repo-wide 5,212 · re-verified 2026-07-31 (3,476 UI tests, 14 check.sh steps) · verified accurate: 48 .ftl files, 101 migrations (highest N=106), Node>=22/npm>=11, Vite ^6, 228 UI test files, modules/currency CurrencyRepository, crates/oz-core/src/user_preferences.rs + 038_user_preferences.sql, KDS Kanban/Focus/Metro + Switcher + KdsTicketCard + useKdsPreferences all exist, 10 modules/ · re-audited 2026-08-08 by docs-auditor: restructured (0.0.23/0.0.24 order fixed, 0.0.10/0.0.6 gaps noted, 14->15 check.sh steps reconciled); P80-P251 rescue blocks re-parented to their version sections (git bcd40394 merged 0.0.19-0.0.25 entries into 0.0.18 dropping headers; pre-merge headers restored as of 2026-08-08); 0.0.23/0.0.25 entries verified accurate (commits 9b7552e7/cc062951, 17 baseline findings) · REV 2 (09-09-26, DSH docs-auditor, CI-claim pass) — status: HISTORICAL-RECORD, annotated not rewritten (7 findings from .agents/skills/docs-auditor/scripts/check-ci-claims.py, on 6 lines: 125 x2, 672, 835, 938, 1596, 1609 in the pre-repair numbering). Release notes are dated records, so NOT ONE was rewritten; each line carries a ci-claim: ok pragma naming the retirement, and the substance lives in the new ⚠️ currency block under the intro (it names 23c963303 of 2026-09-02, the eleven renames, and 3b10ea3a2 of 2026-09-04 restoring release.yml desktop-only, and points at docs/operations/ci-pipeline.md for what runs now). Verified each flagged entry against the file it describes rather than trusting the note: architecture-boundaries really was a job in ci.yml and now runs as the "Architecture boundaries" STEP of dev-ci.yml#static-gates (.github/workflows/dev-ci.yml:466-467); the tee ui/vitest-output.log step is at ci.yml.bak:586; a coverage job exists only in ci.yml.bak (:773); the nightly job set the 0.0.15 entry lists is intact in .github/workflows/nightly.yml.bak (rust-test, ui-test, e2e, release-*, benchmarks at :547-580); sccache-action is pinned v0.0.10 in the live dev-ci.yml too (:189); docs.yml was deleted outright by 0fb946b16, not retired, so no .bak exists for it. Nothing was marked resolved and no gap softened: the notes still describe jobs that no longer run, and the block above them now says so in those words. -->
 
@@ -40,9 +42,15 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 > dated entries that mention `docs/releases/release-process.md` are release-time records left as
 > written. Re-base a pointer by prepending `records/` when a file must resolve.
 
+## [0.0.42] — 2026-12-07
+
+Per-release notes not authored for 0.0.42 — this section has no release-note body of its own to lift and the release-notes set has no 0.0.42 file (it stops at 0.0.36). The pointer was dropped 2026-12-08 (docs-auditor) rather than fabricating an empty stub; re-derive the set with `ls docs/records/releases/`.
+
+---
+
 ## [0.0.41] — 2026-10-02
 
-Release notes: see docs/releases/CHANGELOG-0.0.41.md (reviewed before tagging).
+Per-release notes not authored for 0.0.41 — same reason as the section above; the pointer (which still carried the pre-rebase path) was dropped 2026-12-08 (docs-auditor). Re-derive the set with `ls docs/records/releases/`.
 
 ---
 
@@ -1765,7 +1773,7 @@ Settings navigation tree extracted from monolithic SettingsPage.tsx into a stand
 [0.0.2]: https://github.com/kardelitaitu/kasirmu/releases/tag/v0.0.2
 [0.0.1]: https://github.com/kardelitaitu/kasirmu/releases/tag/v0.0.1
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
 > audit: Phase 1 Core Architecture & API Docs Audit
 
 > status: ACCURATE (verified against actual codebase) · verified accurate: version numbers match Cargo.toml, all script paths exist, ADRs referenced in docs/decisions/, test counts verified

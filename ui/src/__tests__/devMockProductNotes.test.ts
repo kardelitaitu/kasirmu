@@ -8,7 +8,7 @@
 // The cause was `updateMockProduct` (dev-mock/handlers/catalog.ts): it assigned `name`,
 // `priceMinor`, `categoryId` and `isActive`, and SILENTLY DROPPED `notes`. That matters
 // more than one field usually would, because modifier groups LIVE in `notes` as JSON —
-// `serializeDraftModifierGroups` (menuEditorLogic.ts:257) writes them there and
+// `serializeDraftModifierGroups` (menuEditorLogic.ts:260) writes them there and
 // `getProductModifierGroups` (types/domain.ts:224) reads them back — so the mock made the
 // editor's whole Modifier Groups builder a no-op.
 //

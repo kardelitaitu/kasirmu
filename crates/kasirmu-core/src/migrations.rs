@@ -547,6 +547,18 @@ pub const ALL: &[Migration] = &[
         id: "20261107_payments_gift_card_method.sql",
         sql: include_str!("../migrations/20261107_payments_gift_card_method.sql"),
     },
+    // Repairs installs provisioned while the desktop shell's placeholder location
+    // ('default' / 'Main Store') was primary: provisioning used to demote the
+    // merchant's own location, so boot resolved to a row with no workspaces, no
+    // session token was ever minted, and session-scoped screens degraded silently
+    // ("add role is not working"). Two ordered UPDATEs, demote then promote, so the
+    // partial UNIQUE on `is_primary = 1` is never violated. No new index, table or
+    // trigger — the schema surface pins are unchanged. Data-only, so the PG dump
+    // stays identical.
+    Migration {
+        id: "20261214_primary_location_placeholder_repair.sql",
+        sql: include_str!("../migrations/20261214_primary_location_placeholder_repair.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

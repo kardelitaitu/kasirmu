@@ -1,8 +1,7 @@
-import { useState, useRef, useEffect, type CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 import { requiredLocalized } from '@/components';
 import { useLocalization, Localized } from '@fluent/react';
 import { formatMoney, type Money, type LineId, type Sku, type CourseId, type ModifierSelection } from '@/types/domain';
-import { COURSES, courseLabel, courseEmoji } from '@/types/domain';
 import type { CartLine } from '@/types/domain';
 import type { CustomerDto } from '@/api/customers';
 import { clampRetailCartWidth } from './RetailCartPanel.constants';
@@ -56,8 +55,6 @@ export interface CartLineActions {
   onUpdateQty: (lineId: LineId, qty: number) => void;
   onSerialChange: (lineId: string, serial: string) => void;
   onSetOverrideTarget: (target: { id: LineId; name: string; unit_price: Money } | null) => void;
-  /** Assign a course to a cart line (restaurant coursing). */
-  onAssignCourse: (lineId: LineId, courseId: CourseId) => void;
   /** Open modifier editor for a cart line. */
   onEditModifiers: (line: CartLine) => void;
 }
@@ -74,8 +71,6 @@ export interface CartPanelActions {
 export interface RetailCartPanelProps {
   // Cart data
   lines: CartLine[];
-  /** Whether to show course chips (restaurant mode or product has category mapping). */
-  showCourseSelector?: boolean;
   lineCount: number;
   selectedCustomer: CustomerDto | null;
   totals: CartTotalsData;
@@ -105,6 +100,8 @@ export interface RetailCartPanelProps {
   // Actions
   lineActions: CartLineActions;
   panelActions: CartPanelActions;
+  /** Detach the attached customer from the cart (the strip's remove button). */
+  onClearCustomer?: () => void;
   onUndoRemove: () => void;
   onDismissUndo: () => void;
   onEnsureCart: (currency: string) => void;
@@ -117,7 +114,7 @@ export interface RetailCartPanelProps {
   onRetryTaxEstimate?: () => void;
 }
 
-/** Cart panel — cart lines table, undo bar, totals, action buttons, and the resize handle. */
+/** Cart panel — cart lines list, undo bar, totals, action buttons, and the resize handle. */
 export default function RetailCartPanel({
   lines,
   lineCount,
@@ -139,31 +136,14 @@ export default function RetailCartPanel({
   cartSwipe,
   lineActions,
   panelActions,
+  onClearCustomer,
   onUndoRemove,
   onDismissUndo,
   onEnsureCart,
   taxSeverity,
   onRetryTaxEstimate,
-  showCourseSelector = false,
 }: RetailCartPanelProps) {
   const { l10n } = useLocalization();
-
-  // ── Course dropdown state ────────────────────────────────────
-  const [courseDropdownLine, setCourseDropdownLine] = useState<LineId | null>(null);
-  const courseDropdownGroupRef = useRef<HTMLSpanElement>(null);
-
-  // Close course dropdown when clicking outside
-  useEffect(() => {
-    if (!courseDropdownLine) return;
-    const handler = (e: MouseEvent) => {
-      if (courseDropdownGroupRef.current && !courseDropdownGroupRef.current.contains(e.target as Node)) {
-        setCourseDropdownLine(null);
-      }
-    };
-    // Use mousedown so it fires before the toggle button's onClick on re-click
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [courseDropdownLine]);
 
   return (
     <>
@@ -190,11 +170,15 @@ export default function RetailCartPanel({
       />
       {/* eslint-enable jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex */}
 
-      {/* Right: cart */}
+      {/* Right: cart — rounded elevated card, the same shell as the restaurant cart */}
       <div className="retail-cart" style={{ width: retailCartWidth } as CSSProperties} {...cartSwipe}>
+        {/* A plain div, not <header>: the POS already owns the page banner,
+            and a second <header> becomes a duplicate banner landmark. */}
         <div className="retail-cart-header">
-          <span>{l10n.getString('cart-title')}</span>
-          <span>{requiredLocalized(l10n, 'retail-cart-items', { count: lineCount })}</span>
+          <h2 className="retail-cart-title">
+            {l10n.getString('cart-title')}
+            <span className="retail-cart-count">{lineCount}</span>
+          </h2>
         </div>
         {lines.length === 0 ? (
           <div className="retail-cart-empty">
@@ -203,137 +187,53 @@ export default function RetailCartPanel({
               <path d="M4 6h16" />
               <path d="M9 10V8a3 3 0 0 1 6 0v2" />
             </svg>
-            <span>{l10n.getString('pos-cart-empty')}</span>
+            <span className="retail-cart-empty-title">{l10n.getString('pos-cart-empty')}</span>
+            <span className="retail-cart-empty-subtitle">{l10n.getString('retail-cart-empty-subtitle')}</span>
           </div>
         ) : (
           <>
-            <div className="retail-cart-table">
-              <table className="retail-cart-table-inner">
-                <thead>
-                  <tr>
-                    <th className="retail-cart-th-num">{l10n.getString('retail-cart-header-col')}</th>
-                    <th>{l10n.getString('retail-cart-header-item')}</th>
-                    <th className="retail-cart-th-qty">{l10n.getString('retail-cart-header-qty')}</th>
-                    <th className="retail-cart-th-price">{l10n.getString('retail-cart-header-price')}</th>
-                    <th className="retail-cart-th-subtotal">{l10n.getString('retail-cart-header-subtotal')}</th>
-                    <th className="retail-cart-th-actions"></th>
-                  </tr>
-                </thead>
-                <tbody>{lines.map((line, idx) => (
-                    <tr key={line.id} data-testid="retail-cart-line-item">
-                      <td className="retail-cart-line-sku">{idx + 1}</td>
-                      <td>
-                        <div className="retail-cart-line-name">
-                          {line.name ?? line.sku}
-                          {/* ── Course chip ──────────── */}
-                          {showCourseSelector && (
-                            <span className="retail-cart-course-chip-group">
-                              <button
-                                type="button"
-                                className={`retail-cart-course-chip${line.courseId ? ' retail-cart-course-chip--set' : ''}`}
-                                onClick={(e) => { e.stopPropagation(); setCourseDropdownLine(courseDropdownLine === line.id ? null : line.id); }}
-                                aria-label={requiredLocalized(l10n, 'retail-cart-course-aria', { name: line.name ?? line.sku })}
-                                title={line.courseId ? `${courseEmoji(line.courseId)} ${courseLabel(line.courseId)}` : 'Set course'}
-                              >
-                                {line.courseId ? `${courseEmoji(line.courseId)} ${courseLabel(line.courseId)}` : '🍽️ Course'}
-                              </button>
-                              {/* ── Course dropdown ──── */}
-                              {courseDropdownLine === line.id && (
-                                <span className="retail-cart-course-dropdown" role="listbox" aria-label={l10n.getString('select-course-aria')} ref={courseDropdownGroupRef}>
-                                  <button
-                                    type="button"
-                                    className={`retail-cart-course-option${!line.courseId ? ' retail-cart-course-option--active' : ''}`}
-                                    onClick={() => { lineActions.onAssignCourse(line.id as LineId, ''); setCourseDropdownLine(null); }}
-                                    role="option"
-                                    aria-selected={!line.courseId}
-                                  >
-                                    {requiredLocalized(l10n, 'retail-course-none')}
-                                  </button>
-                                  {COURSES.map((c) => (
-                                    <button
-                                      key={c.id}
-                                      type="button"
-                                      className={`retail-cart-course-option${line.courseId === c.id ? ' retail-cart-course-option--active' : ''}`}
-                                      onClick={() => { lineActions.onAssignCourse(line.id as LineId, c.id); setCourseDropdownLine(null); }}
-                                      role="option"
-                                      aria-selected={line.courseId === c.id}
-                                    >
-                                      {c.emoji} {c.label}
-                                    </button>
-                                  ))}
-                                </span>
-                              )}
-                            </span>
-                          )}
-                          {/* ── Modifier badge ──────── */}
-                          {line.modifiers && line.modifiers.length > 0 && (
-                            <span className="retail-cart-modifier-badge">
-                              +{line.modifiers.length}
-                            </span>
-                          )}
-                        </div>
-                        {/* ── Modifier names line ──── */}
-                        {line.modifiers && line.modifiers.length > 0 && (
-                          <div className="retail-cart-line-modifiers">
-                            {line.modifiers.map((m) => m.modifierName).join(', ')}
-                          </div>
+            <div className="retail-cart-lines">
+              {lines.map((line) => (
+                <div
+                  key={line.id}
+                  className="retail-cart-line"
+                  data-testid="retail-cart-line-item"
+                >
+                  <div className="retail-cart-line-info">
+                    <div className="retail-cart-line-name-row">
+                      <div className="retail-cart-line-name">
+                        {line.name ?? line.sku}
+                      </div>
+                      {/* ── Edit modifiers (compact sliders button) ── */}
+                      <button
+                        type="button"
+                        className="retail-cart-modifier-btn"
+                        onClick={() => lineActions.onEditModifiers(line)}
+                        aria-label={requiredLocalized(l10n, 'retail-cart-modifier-aria', { name: line.name ?? line.sku })}
+                        title={l10n.getString('retail-cart-modifier-btn')}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="13" height="13" aria-hidden="true">
+                          <line x1="4" y1="21" x2="4" y2="14" />
+                          <line x1="4" y1="10" x2="4" y2="3" />
+                          <line x1="12" y1="21" x2="12" y2="12" />
+                          <line x1="12" y1="8" x2="12" y2="3" />
+                          <line x1="20" y1="21" x2="20" y2="16" />
+                          <line x1="20" y1="12" x2="20" y2="3" />
+                          <line x1="1" y1="14" x2="7" y2="14" />
+                          <line x1="9" y1="8" x2="15" y2="8" />
+                          <line x1="17" y1="16" x2="23" y2="16" />
+                        </svg>
+                      </button>
+                    </div>
+                    {/* ── Meta row: price and modifier badge ── */}
+                    <div className="retail-cart-line-meta">
+                      <div className="retail-cart-line-price">
+                        <span className="retail-cart-line-unit">{formatMoney(line.unit_price)}</span>
+                        {line.qty > 1 && (
+                          <span className="retail-cart-line-subtotal">
+                            {formatMoney({ minor_units: line.unit_price.minor_units * line.qty, currency: line.unit_price.currency })}
+                          </span>
                         )}
-                        {isSerialTracking && trackSerialMap[line.sku] && (
-                          <input
-                            type="text"
-                            className="retail-cart-serial-input"
-                            value={serialNumbers[line.id] ?? ''}
-                            onChange={(e) => lineActions.onSerialChange(line.id, e.target.value)}
-                            placeholder={requiredLocalized(l10n, 'retail-serial-placeholder')}
-                            aria-label={requiredLocalized(l10n, 'retail-serial-aria', { name: line.name ?? line.sku })}
-                          />
-                        )}
-                      </td>
-                      <td>
-                        <span className="retail-cart-line-qty">
-                          <button
-                            className="retail-cart-qty-btn"
-                            onClick={() => {
-                              const newQty = line.qty - 1;
-                              if (newQty <= 0) {
-                                lineActions.onRemoveLine(line.id, {
-                                  sku: line.sku, name: line.name ?? '', category: line.category ?? '', unit_price: line.unit_price, qty: line.qty,
-                                  ...(line.courseId !== undefined ? { courseId: line.courseId } : {}),
-                                  ...(line.modifiers !== undefined ? { modifiers: line.modifiers } : {}),
-                                });
-                              } else {
-                                lineActions.onUpdateQty(line.id, newQty);
-                              }
-                            }}
-                            aria-label={requiredLocalized(l10n, 'retail-cart-qty-decrease-aria', { sku: line.sku })}
-                          >
-                            &minus;
-                          </button>
-                          <span className="retail-cart-qty-value">{line.qty}</span>
-                          <button
-                            className="retail-cart-qty-btn"
-                            onClick={() => lineActions.onIncreaseQty(line)}
-                            aria-label={requiredLocalized(l10n, 'retail-cart-qty-increase-aria', { sku: line.sku })}
-                          >
-                            +
-                          </button>
-                        </span>
-                        {/* ── Edit modifiers ──────── */}
-                        {showCourseSelector && (
-                          <button
-                            type="button"
-                            className="retail-cart-modifier-btn"
-                            onClick={() => lineActions.onEditModifiers(line)}
-                            aria-label={requiredLocalized(l10n, 'retail-cart-modifier-aria', { name: line.name ?? line.sku })}
-                          >
-                            <Localized id="retail-cart-modifier-btn">
-                              <span>Modifiers</span>
-                            </Localized>
-                          </button>
-                        )}
-                      </td>
-                      <td className="retail-cart-line-unit">
-                        {formatMoney(line.unit_price)}
                         {isManager && (
                           <button
                             type="button"
@@ -347,21 +247,77 @@ export default function RetailCartPanel({
                             <Localized id="retail-override-btn"><span>Override</span></Localized>
                           </button>
                         )}
-                      </td>
-                      <td className="retail-cart-line-subtotal">{formatMoney({ minor_units: line.unit_price.minor_units * line.qty, currency: line.unit_price.currency })}</td>
-                        <td>
-                          <button type="button" className="retail-cart-remove-btn" onClick={() => lineActions.onRemoveLine(line.id, {
-                            sku: line.sku, name: line.name ?? '', category: line.category ?? '', unit_price: line.unit_price, qty: line.qty,
-                            ...(line.courseId !== undefined ? { courseId: line.courseId } : {}),
-                            ...(line.modifiers !== undefined ? { modifiers: line.modifiers } : {}),
-                          })} aria-label={requiredLocalized(l10n, 'retail-cart-remove-aria', { sku: line.sku })}>
-                            &times;
-                          </button>
-                      </td>
-                    </tr>
-                  ))}
-</tbody>
-              </table>
+                      </div>
+                      {/* ── Modifier badge ──────── */}
+                      {line.modifiers && line.modifiers.length > 0 && (
+                        <span className="retail-cart-modifier-badge">
+                          +{line.modifiers.length}
+                        </span>
+                      )}
+                    </div>
+                    {/* ── Modifier names line ──── */}
+                    {line.modifiers && line.modifiers.length > 0 && (
+                      <div className="retail-cart-line-modifiers">
+                        {line.modifiers.map((m) => m.modifierName).join(', ')}
+                      </div>
+                    )}
+                    {isSerialTracking && trackSerialMap[line.sku] && (
+                      <input
+                        type="text"
+                        className="retail-cart-serial-input"
+                        value={serialNumbers[line.id] ?? ''}
+                        onChange={(e) => lineActions.onSerialChange(line.id, e.target.value)}
+                        placeholder={requiredLocalized(l10n, 'retail-serial-placeholder')}
+                        aria-label={requiredLocalized(l10n, 'retail-serial-aria', { name: line.name ?? line.sku })}
+                      />
+                    )}
+                  </div>
+                  <div className="retail-cart-line-side">
+                    <span className="retail-cart-line-qty">
+                      <button
+                        className="retail-cart-qty-btn"
+                        onClick={() => {
+                          const newQty = line.qty - 1;
+                          if (newQty <= 0) {
+                            lineActions.onRemoveLine(line.id, {
+                              sku: line.sku, name: line.name ?? '', category: line.category ?? '', unit_price: line.unit_price, qty: line.qty,
+                              ...(line.courseId !== undefined ? { courseId: line.courseId } : {}),
+                              ...(line.modifiers !== undefined ? { modifiers: line.modifiers } : {}),
+                            });
+                          } else {
+                            lineActions.onUpdateQty(line.id, newQty);
+                          }
+                        }}
+                        aria-label={requiredLocalized(l10n, 'retail-cart-qty-decrease-aria', { sku: line.sku })}
+                      >
+                        &minus;
+                      </button>
+                      <span className="retail-cart-qty-value">{line.qty}</span>
+                      <button
+                        className="retail-cart-qty-btn"
+                        onClick={() => lineActions.onIncreaseQty(line)}
+                        aria-label={requiredLocalized(l10n, 'retail-cart-qty-increase-aria', { sku: line.sku })}
+                      >
+                        +
+                      </button>
+                    </span>
+                    <span className="retail-cart-line-side-actions">
+                      <button
+                        type="button"
+                        className="retail-cart-remove-btn"
+                        onClick={() => lineActions.onRemoveLine(line.id, {
+                          sku: line.sku, name: line.name ?? '', category: line.category ?? '', unit_price: line.unit_price, qty: line.qty,
+                          ...(line.courseId !== undefined ? { courseId: line.courseId } : {}),
+                          ...(line.modifiers !== undefined ? { modifiers: line.modifiers } : {}),
+                        })}
+                        aria-label={requiredLocalized(l10n, 'retail-cart-remove-aria', { sku: line.sku })}
+                      >
+                        &times;
+                      </button>
+                    </span>
+                  </div>
+                </div>
+              ))}
             </div>
 
             {/* ── Undo bar ───────────── */}
@@ -377,87 +333,101 @@ export default function RetailCartPanel({
               </div>
             )}
 
-            <div className="retail-cart-totals">
-              <div className="retail-total-row">
-                <span>{l10n.getString('pos-cart-subtotal')}</span>
-                <span>{totals.subtotal ? formatMoney(totals.subtotal) : '—'}</span>
-              </div>
-              {totals.discountPercent > 0 && totals.discountAmount && (
+            <footer className="retail-cart-footer">
+              <div className="retail-cart-totals">
                 <div className="retail-total-row">
-                  <span>{requiredLocalized(l10n, 'retail-total-discount', { percent: totals.discountPercent })}</span>
-                  <span className="retail-total-discount">&minus;{formatMoney(totals.discountAmount)}</span>
+                  <span>{l10n.getString('pos-cart-subtotal')}</span>
+                  <span>{totals.subtotal ? formatMoney(totals.subtotal) : '—'}</span>
                 </div>
-              )}
-              {totals.cartTax > 0 && (
-                <div className="retail-total-row">
-                  <span>{l10n.getString('retail-total-tax')}</span>
-                  <span>{formatMoney({ minor_units: totals.cartTax, currency: totals.subtotal?.currency ?? 'IDR' })}</span>
+                {totals.discountPercent > 0 && totals.discountAmount && (
+                  <div className="retail-total-row">
+                    <span>{requiredLocalized(l10n, 'retail-total-discount', { percent: totals.discountPercent })}</span>
+                    <span className="retail-total-discount">&minus;{formatMoney(totals.discountAmount)}</span>
+                  </div>
+                )}
+                {totals.cartTax > 0 && (
+                  <div className="retail-total-row">
+                    <span>{l10n.getString('retail-total-tax')}</span>
+                    <span>{formatMoney({ minor_units: totals.cartTax, currency: totals.subtotal?.currency ?? 'IDR' })}</span>
+                  </div>
+                )}
+                {/* F2-3 follow-up: estimate/stale-tax banner — the retail
+                    twin of PosScreen's cart panel (severity warn/unknown/
+                    caution on a non-empty cart). Localized text is the
+                    accessible name; no aria-label attribute so the i18n
+                    attribute audit stays empty. */}
+                {lines.length > 0 && taxSeverity && taxSeverity !== 'ok' && onRetryTaxEstimate && (
+                  <div className="retail-total-row retail-tax-estimate-banner" role="status" data-testid="retail-tax-estimate-banner">
+                    <Localized id="retry">
+                      <button type="button" className="retail-tax-estimate-retry" onClick={onRetryTaxEstimate}>Retry</button>
+                    </Localized>
+                  </div>
+                )}
+                <div className="retail-total-row retail-total-row--grand" aria-live="polite" aria-atomic="true">
+                  <span>{l10n.getString('cart-total-label')}</span>
+                  <span>{displayGrandTotal(totals)}</span>
                 </div>
-              )}
-              {/* F2-3 follow-up: estimate/stale-tax banner — the retail
-                  twin of PosScreen's cart panel (severity warn/unknown/
-                  caution on a non-empty cart). Localized text is the
-                  accessible name; no aria-label attribute so the i18n
-                  attribute audit stays empty. */}
-              {lines.length > 0 && taxSeverity && taxSeverity !== 'ok' && onRetryTaxEstimate && (
-                <div className="retail-total-row retail-tax-estimate-banner" role="status" data-testid="retail-tax-estimate-banner">
-                  <Localized id="retry">
-                    <button type="button" className="retail-tax-estimate-retry" onClick={onRetryTaxEstimate}>Retry</button>
-                  </Localized>
-                </div>
-              )}
-              <div className="retail-total-row retail-total-row--grand" aria-live="polite" aria-atomic="true">
-                <span>{l10n.getString('cart-total-label')}</span>
-                <span>{displayGrandTotal(totals)}</span>
               </div>
-            </div>
-            {selectedCustomer && (
-              <div className="retail-customer-badge">
-                <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14" aria-hidden="true">
-                  <path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-7 8a7 7 0 1114 0H3z" />
-                </svg>
-                <span>{selectedCustomer.name}</span>
+              {selectedCustomer && (
+                <div className="retail-customer-badge">
+                  <svg className="retail-customer-badge-icon" viewBox="0 0 20 20" fill="currentColor" width="14" height="14" aria-hidden="true">
+                    <path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-7 8a7 7 0 1114 0H3z" />
+                  </svg>
+                  <span className="retail-customer-badge-name">{selectedCustomer.name}</span>
+                  {onClearCustomer && (
+                    <button
+                      type="button"
+                      className="retail-customer-badge-remove"
+                      onClick={onClearCustomer}
+                      aria-label={l10n.getString('payment-customer-remove-aria', null, 'Remove customer')}
+                    >
+                      &times;
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="retail-cart-actions">
+                <div className="retail-cart-actions-row">
+                  <button
+                    type="button"
+                    className="retail-cart-action-btn retail-cart-action-btn--discount"
+                    onClick={panelActions.onShowDiscount}
+                    disabled={lines.length === 0}
+                    aria-label={l10n.getString('retail-discount-button')}
+                  >
+                    {l10n.getString('retail-discount-button')}
+                  </button>
+                  <button
+                    type="button"
+                    className="retail-cart-action-btn retail-cart-action-btn--hold"
+                    onClick={panelActions.onHoldResume}
+                    disabled={!heldCartId && lines.length === 0}
+                    aria-label={heldCartId ? (requiredLocalized(l10n, 'retail-resume-button')) : (requiredLocalized(l10n, 'pos-cart-hold'))}
+                  >
+                    {heldCartId ? (requiredLocalized(l10n, 'retail-resume-button')) : (requiredLocalized(l10n, 'pos-cart-hold'))}
+                  </button>
+                  <button
+                    type="button"
+                    className="retail-cart-action-btn retail-cart-action-btn--void"
+                    onClick={panelActions.onRequestClear}
+                    disabled={lines.length === 0}
+                    aria-label={l10n.getString('pos-cart-clear')}
+                  >
+                    {l10n.getString('pos-cart-clear')}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="retail-cart-action-btn retail-cart-action-btn--pay"
+                  data-testid="pay-btn"
+                  onClick={panelActions.onPay}
+                  disabled={lines.length === 0 || !activeShift}
+                  aria-label={l10n.getString('sale-pay-button')}
+                >
+                  {l10n.getString('sale-pay-button')}
+                </button>
               </div>
-            )}
-            <div className="retail-cart-actions">
-              <button
-                type="button"
-                className="retail-cart-action-btn retail-cart-action-btn--pay"
-                data-testid="pay-btn"
-                onClick={panelActions.onPay}
-                disabled={lines.length === 0 || !activeShift}
-                aria-label={l10n.getString('sale-pay-button')}
-              >
-                {l10n.getString('sale-pay-button')}
-              </button>
-              <button
-                type="button"
-                className="retail-cart-action-btn retail-cart-action-btn--discount"
-                onClick={panelActions.onShowDiscount}
-                disabled={lines.length === 0}
-                aria-label={l10n.getString('retail-discount-button')}
-              >
-                {l10n.getString('retail-discount-button')}
-              </button>
-              <button
-                type="button"
-                className="retail-cart-action-btn retail-cart-action-btn--hold"
-                onClick={panelActions.onHoldResume}
-                disabled={!heldCartId && lines.length === 0}
-                aria-label={heldCartId ? (requiredLocalized(l10n, 'retail-resume-button')) : (requiredLocalized(l10n, 'pos-cart-hold'))}
-              >
-                {heldCartId ? (requiredLocalized(l10n, 'retail-resume-button')) : (requiredLocalized(l10n, 'pos-cart-hold'))}
-              </button>
-              <button
-                type="button"
-                className="retail-cart-action-btn retail-cart-action-btn--void"
-                onClick={panelActions.onRequestClear}
-                disabled={lines.length === 0}
-                aria-label={l10n.getString('pos-cart-clear')}
-              >
-                {l10n.getString('pos-cart-clear')}
-              </button>
-            </div>
+            </footer>
           </>
         )}
       </div>

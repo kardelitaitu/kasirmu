@@ -8,6 +8,17 @@ updated: "2026-10-25"
 order: 7
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: ACCURATE — 0 findings · Indonesian sibling of
+     `website/src/content/guides/en/pos-hardware-requirements-small-shops.md`, stamped in the same pass.
+     Same verified product claims: Android 8.0 floor, 58 mm paper, ESC/POS over Bluetooth, USB and LAN,
+     keyboard-wedge scanning, and the printer-driven cash-drawer kick.
+     Twin differences recorded, none repaired: the screen range reads 8–10 inches where the English says
+     8–11, the fourth spec row is a screen-size line the English does not have, and the vendor list swaps
+     one brand for two. These are localisation choices in advice, not product claims.
+     NOT re-measured: prices, battery capacity, Bluetooth version and the vendor list.
+-->
+
 Banyak pemilik toko baru, warung kelontong, atau kedai kopi ragu menggunakan sistem kasir modern karena membayangkan biaya perangkat keras yang mahal. Gambaran umum tentang "mesin kasir" sering kali tertuju pada mesin kasir elektronik kuno yang kaku atau komputer desktop berukuran besar lengkap dengan monitor ganda, kabel berserakan, dan harga paket mencapai belasan juta rupiah.
 
 Kenyataannya, lanskap teknologi kasir (POS/Point of Sale) telah bertransformasi total. Hari ini, Anda tidak perlu membeli mesin kasir khusus pabrikan berharga fantastis. Sebuah toko kecil dapat mulai mencatat transaksi secara profesional hanya dengan menggunakan ponsel pintar atau tablet Android yang mungkin sudah Anda miliki di rumah.
@@ -76,3 +87,5 @@ Hindari menghabiskan seluruh modal kerja Anda di awal pembukaan toko hanya untuk
 Untuk rincian estimasi pengeluaran total mulai dari biaya software, kertas struk, hingga lisensi tahunan, Anda dapat membaca ulasan lengkap kami mengenai [biaya aplikasi kasir toko](/id/panduan/biaya-aplikasi-kasir-toko/).
 
 Dengan memilih perangkat kasir yang tepat sesuai skala kebutuhan toko, meja kasir Anda akan bekerja cepat, rapi, dan efisien tanpa perlu membebani arus kas usaha di awal perjalanan.
+
+> last audited 08-12-26 by docs-auditor

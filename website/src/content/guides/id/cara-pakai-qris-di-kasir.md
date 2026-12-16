@@ -4,9 +4,28 @@ description: "Panduan lengkap cara pakai QRIS di kasir toko dan warung. Perbedaa
 target: "cara pakai QRIS di kasir"
 commercialParent: "kasir-qris"
 pair: "how-to-accept-qris-at-pos"
-updated: "2026-10-25"
+updated: "2026-12-08"
 order: 6
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: VERIFIED (1 wording tightened).
+     No factual finding: this page states the same product behaviour as its English twin,
+     which was corrected the same day (the "reference tracking" bullet with no field behind
+     it is gone from both). Re-checked against the tree for this locale:
+     - the manual tender is `qris_manual` (`ui/src/features/sales/PaymentModal.tsx:83`);
+     - it shows the location's own static payload via `staticQrisPayload` (`ui/src/features/sales/useLocalPaymentRails.ts:261`);
+     - the dynamic path is the two-phase Midtrans charge, first phase `qr_issued` (`ui/src/api/qris-auto.ts:1-12`);
+     - the server credential is `midtrans_server_key` (`apps/cloud-server/src/config.rs:100-113`);
+     - the end-of-day split the page promises is the report's `totals by method` (`ui/src/features/sales/EodReportScreen.tsx:367`).
+     TIGHTENED: "antrean terisolasi" (an isolated queue) is not a thing the code has — a pending
+     electronic payment is a queued sale finalisation replayed once the gateway confirms, so the
+     sentence now says that.
+     The MDR percentages are Bank Indonesia's published tariffs, not a product claim, and are left
+     as written.
+     VERIFIED AND KEPT: the static-vs-dynamic explanation, the offline caveat (dynamic QRIS needs a
+     bank round trip), and "termasuk paket Gratis", which matches the owner ruling recorded in
+     `supports_qris` (`website/src/content/pricing/en.ts:155-185`) and must not be reported as drift.
+     · Convention note: user-facing Astro page; the footer below is stripped from the built site. -->
 
 Dalam beberapa tahun terakhir, kebiasaan pembayaran konsumen di Indonesia berubah sangat cepat. Dari warung kopi, kedai makan, hingga toko kelontong di permukiman, semakin banyak pembeli yang bertanya: *"Bisa bayar pakai QRIS, Mas?"*. Pelanggan kini terbiasa keluar rumah hanya membawa ponsel pintar tanpa dompet fisik atau uang tunai.
 
@@ -70,7 +89,7 @@ Pastikan Anda memilih sistem kasir yang meneruskan tarif resmi tanpa memungut bi
 Melalui [aplikasi kasir QRIS](/id/kasir-qris/) kasir.mu, pemilik toko tidak dipaksa memilih satu metode saja. Anda mendapatkan fleksibilitas penuh di semua paket, termasuk paket Gratis:
 
 - **Dukungan QRIS Dinamis Terintegrasi:** Terhubung langsung dengan Midtrans untuk menghasilkan QR per transaksi, polling status otomatis, dan pencetakan struk instan tanpa perlu mesin EDC fisik tambahan.
-- **Dukungan QRIS Statis Cerdas:** Bagi toko yang ingin tetap memakai stiker QR toko fisik yang sudah ada, kasir.mu menyediakan kolom pencatatan nomor referensi bank untuk memudahkan audit silang saat tutup kasir harian.
+- **Dukungan QRIS Statis (Manual):** Bagi toko yang ingin tetap memakai stiker QR toko fisik yang sudah ada, muatan QR statis lokasi ditampilkan di layar pembayaran dan penjualan dicatat sebagai tender **QRIS Manual**, sehingga rekap tutup kasir harian tetap memisahkan QRIS dari tunai dan kartu.
 - **Tanpa Biaya Perangkat Tambahan:** Cukup gunakan komputer kasir, laptop, atau tablet Android yang sudah ada di toko.
 
 ## Apa yang Terjadi Jika Internet Toko Tiba-Tiba Putus?
@@ -79,6 +98,8 @@ Salah satu pertanyaan kritis pedagang adalah: *bagaimana jika internet mati saat
 
 Perlu dipahami bahwa transaksi QRIS pada dasarnya membutuhkan koneksi internet untuk memverifikasi transfer dana antarbank. Namun, arsitektur kasir yang tangguh membedakan antara pembayaran tunai dan pembayaran elektronik. 
 
-Jika internet toko terputus sementara, kasir tetap dapat melayani penjualan tunai tanpa kendala. Untuk pembayaran QRIS yang tertunda, sistem menyimpan status transaksi dalam antrean terisolasi hingga jaringan pulih kembali. Pelajari lebih lanjut tentang prinsip kerja sistem tanpa jaringan di panduan kami tentang [aplikasi kasir offline](/id/panduan/aplikasi-kasir-offline/).
+Jika internet toko terputus sementara, kasir tetap dapat melayani penjualan tunai tanpa kendala. Untuk pembayaran QRIS yang tertunda, penjualan dicatat sebagai penyelesaian yang menunggu konfirmasi gateway, lalu diselesaikan begitu jaringan pulih dan konfirmasi itu tiba. Pelajari lebih lanjut tentang prinsip kerja sistem tanpa jaringan di panduan kami tentang [aplikasi kasir offline](/id/panduan/aplikasi-kasir-offline/).
 
 Mengintegrasikan QRIS ke sistem kasir toko bukan hanya soal mengikuti tren modern, melainkan tentang membangun sistem pencatatan keuangan yang rapi, aman dari penipuan, dan nyaman bagi pelanggan setia Anda.
+
+> last audited 08-12-26 by docs-auditor

@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · One coordinate/path repaired; see the dated section at the end. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Full re-audit; the 2026-07-22-31-08 marker is retained as original evidence below. · MAJOR: the §Currently Owns paragraph claimed the crate "owns the canonical domain types (`TaxRate`, `RoundingMode`), which `kasirmu_core` re-exports". That ownership ended on 2026-09-28 — ADR-61 / C26 moved both types down into `foundation/src/tax.rs`, so `foundation` is the owner and both `modules/tax/src/models.rs` and `crates/kasirmu-core/src/tax_rate.rs` are one-line `pub use foundation::tax::{RoundingMode, TaxRate};` re-exports. Corrected in place (the sentence now says "re-exports", with the move recorded) rather than deleted, because the paths consumers use are unchanged and `modules/tax/tests/boundary_contract.rs` still pins type identity. The module's own `lib.rs:18` doc comment carries the same now-stale "owns" phrasing and is left for its author (code-side). · MINOR: §Lifecycle described the hooks as performing work ("Validates configuration" / "Prepares for tax operations" / "Cleans up resources"); they are stubs — each logs and returns `Ok(())` (`modules/tax/src/lib.rs`). Corrected to match, the same defect the 31-08 pass fixed in the sibling modules but missed here. · VERIFIED AND LEFT ALONE: all owned paths resolve; manifest matches; `TaxRepository`/`TaxService` are parity-tested by `boundary_contract.rs` and not the runtime path; live CRUD is still `crates/kasirmu-core/src/db/tax.rs`. · NOT re-measured: the tax-calc integer-rounding behaviour. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
@@ -28,7 +29,9 @@ The Tax module owns the tax configuration vertical. It handles tax rate CRUD, pr
 - **Commands** — Tax Tauri commands (`apps/desktop-tauri/src/commands/tax.rs`)
 - **Frontend** — Tax configuration screen (`ui/src/features/tax/`)
 - **API** — TypeScript API client (`ui/src/api/tax.ts`)
-- **Locale** — Fluent translation strings (`shared-ui/locales/*/tax.ftl`)
+- **Locale** — Fluent translation strings (`shared-ui/locales/tax.ftl`, with the Indonesian
+  twin beside it as `shared-ui/locales/tax.id.ftl` — the locale tree is flat, so there is no
+  `en/` or `id/` subdirectory to glob through)
 
 This crate is the **contractual layer** for the tax vertical: it re-exports the canonical domain types (`TaxRate`, `RoundingMode`), which `kasirmu_core` also re-exports. **Correction (11-10-26):** the types are no longer *owned* here — ADR-61 / C26 (2026-09-28) moved `TaxRate` and `RoundingMode` down into `foundation/src/tax.rs`, so `foundation` is now the owner, and both `modules/tax/src/models.rs` and `crates/kasirmu-core/src/tax_rate.rs` are one-line `pub use foundation::tax::{RoundingMode, TaxRate};` re-exports. The `modules_tax::*` and `kasirmu_core::tax_rate::*` paths consumers use are unchanged, which is why the identity assertions in `modules/tax/tests/boundary_contract.rs` still hold. The implementation layers above remain in their original locations, and the boundary between this crate and those layers is pinned by the cross-layer contract tests in `modules/tax/tests/boundary_contract.rs` (manifest registration ↔ type identity ↔ DB behaviour parity ↔ serde wire shape). The crate now also carries a parity-tested `TaxRepository` (`repository.rs`, rusqlite-backed, honouring the TAX-03 `is_active` soft-delete) and a thin `TaxService` (`service.rs`) that mirror the `kasirmu_core` CRUD; these are pinned by the boundary contract but are **not yet the runtime path** — the live tax CRUD still runs through `crates/kasirmu-core/src/db/tax.rs`, and the module's `on_load`/`on_start` are lifecycle stubs. A future phase may complete the move into this crate as the module system matures.
 
@@ -66,4 +69,31 @@ kernel.start_all()?;
 }
 ```
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+One repaired path, everything else re-derived and unchanged.
+
+**Repaired:** the locale bullet pointed at `shared-ui/locales/*/tax.ftl`. There is no per-locale
+subdirectory under `shared-ui/locales/` — the tree is flat and the Indonesian twin sits beside
+the English file as `shared-ui/locales/tax.id.ftl`. A reader following that glob found nothing.
+
+Re-derived and unchanged:
+
+- The ownership correction still holds: `TaxRate` and `RoundingMode` are defined in
+  `foundation/src/tax.rs`, and both `modules/tax/src/models.rs` and
+  `crates/kasirmu-core/src/tax_rate.rs` are one-line
+  `pub use foundation::tax::{RoundingMode, TaxRate};` re-exports.
+- The live CRUD is still `crates/kasirmu-core/src/db/tax.rs`, with the module-side mirror in
+  `modules/tax/src/repository.rs`
+  and
+  `modules/tax/src/service.rs`
+  pinned by
+  `modules/tax/tests/boundary_contract.rs`.
+- The TAX-03 soft delete is still honoured: the repository's lookups carry
+  `is_active = 1` in their SQL, so a retired rate is filtered out rather than returned.
+- The three lifecycle hooks are still stubs in
+  `modules/tax/src/lib.rs`.
+
+NOT re-measured: tax arithmetic against a real jurisdiction's rounding rules.
+
+> last audited 09-12-26 by docs-auditor

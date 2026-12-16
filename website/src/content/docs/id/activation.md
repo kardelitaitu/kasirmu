@@ -3,7 +3,7 @@ title: Aktivasi Lisensi
 description: Dapatkan kunci lisensi, aktifkan di aplikasi, dan kelola perangkat Anda.
 category: gettingStarted
 order: 4
-updated: "2026-10-01"
+updated: "2026-12-08"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · First audit stamp on this page; it is the Indonesian translation of en/activation.md, audited the same day. Every technical anchor re-verified against the code, not against the en twin: the key placeholder `OZ-PRO-ABCD-EFGH` matches the app's own `auth-license-placeholder = OZ-PRO-XXXX-XXXX-XXXX` (shared-ui/locales/shared.ftl:517, mirrored in shared.id.ftl:475) — the Indonesian page shows a four-group shape, which is the same shape; the six-digit recovery code is real (apps/license-server/activate.go:56 documents `RecoveryCode` as "the 6-digit code emailed to the tenant", main.go:332, and license_recover_test.go:121 asserts it); the 24-hour rotation throttle is exact — `window: 24 * time.Hour` at apps/license-server/activate.go:73 with the cooldown comment at :66-70; the offline grace-then-degrade path is real at crates/kasirmu-core/src/availability.rs ("Grace-aware effective tier" :266, "Grace-window end" :341). · THE TWO ROUTE-ONLY LINKS are correct as written: `../../pricing/`, `../../login/` and `../../support/` are Astro ROUTES, not content slugs — they resolve in the site route table, and check-site-links.py confirms all 46 content docs link only to routes that exist. · NOT re-measured: a live activation handshake against the license server, and the actual delivery of the recovery-code email. · The footer below is an internal marker; website/src/plugins/rehype-strip-audit-footer.mjs strips it from the built site, so it never reaches a reader. -->
@@ -22,8 +22,13 @@ Aktivasi untuk berpindah ke paket berbayar.
 ## Masukkan kunci di aplikasi
 
 Buka Pengaturan → Lisensi & Langganan, tempel kunci lisensi Anda (contoh
-`OZ-PRO-ABCD-EFGH`), lalu aktifkan. Kunci diverifikasi terhadap server
+`OZ-PRO-ABCD-EFGH-JKLM-NPQR`), lalu aktifkan. Kunci diverifikasi terhadap server
 lisensi dan langganan bertanda tangan disimpan di perangkat.
+
+Sebuah kunci adalah `OZ-`, nama paket, lalu **16 karakter dalam empat kelompok
+berisi empat**. Alfabetnya tidak memuat `I`, `O`, `0`, dan `1`, jadi kunci asli
+tidak pernah memuatnya — berguna saat Anda membacanya dari struk atau mengejanya
+lewat telepon.
 
 ## Pengikatan perangkat
 
@@ -78,4 +83,24 @@ paket gratis. Lihat [Lisensi & Paket](../licensing/).
 
 Lanjut membaca · **Sebelumnya:** [Wizard Pengaturan](../setup-wizard/) · **Berikutnya:** [Transaksi Pertama Anda](../first-sale/)
 
-> last audited 11-10-26 by docs-auditor
+### Diverifikasi ulang 2026-12-08 — contoh kunci hanya separuh kelompok dari kunci sungguhan
+
+Alur pemulihan tepat seperti tertulis. Kode **6 digit** dikirim lewat email dan diverifikasi terhadap penyimpanan OTP: `recovery_code` (`apps/license-server/license_recover.go:19-28`). Pembatasan rotasi adalah **satu per tenant per 24 jam** — `window` (`apps/license-server/activate.go:73`). Setiap rotasi selalu mengirim surel pemberitahuan: `sendAPIKeyRotationNotice` (`apps/license-server/activate.go:86`). Permintaan kode dibatasi terpisah 3 per 15 menit oleh `recoverLimiter` (`apps/license-server/license_recover.go:43`). Perilaku offline juga nyata: jendela tenggang lalu turun ke gratis lewat `effective_tier` (`crates/kasirmu-core/src/availability.rs:266`), dengan tenggang per paket dalam satuan hari di `offlineGraceDays` (`apps/license-server/expiry.go:27`). Checkout register-first tetap berlaku: masuk ke situs terjadi sebelum pembayaran.
+
+**Yang salah.** Contoh kunci tertulis `OZ-PRO-ABCD-EFGH` — dua kelompok. Server mencetak `OZ-`, nama
+paket dalam huruf besar, lalu **16 karakter dalam empat kelompok berisi empat** (`generateLicenseKey`,
+`apps/license-server/paddle_webhook.go:471-487`), dari alfabet
+`ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (`:466`) — tanpa `I`, `O`, `0`, dan `1`. Pembaca yang membandingkan
+kunci aslinya yang empat kelompok dengan contoh dua kelompok bisa menyimpulkan kuncinya cacat. Contohnya
+kini empat kelompok dan bentuk serta alfabetnya dinyatakan.
+
+**Drift kode ditandai, tidak ditambal.** Placeholder di aplikasi sendiri,
+`auth-license-placeholder` (`shared-ui/locales/shared.ftl:513`), berbunyi `OZ-PRO-XXXX-XXXX-XXXX` — tiga
+kelompok, jadi ia pun tidak cocok dengan yang dicetak server, dan itulah yang dilihat pedagang saat
+mengetik. Itu string UI di aplikasi, bukan dokumen, jadi audit ini mencatatnya dan tidak menyentuhnya.
+
+**Dipertahankan setelah diperiksa:** "Gratis tidak butuh kunci"; pengikatan perangkat saat aktivasi;
+pencabutan jarak jauh oleh admin tenant; pemasangan ulang dengan email dan kunci yang sama; halaman akun
+yang menampilkan kunci, paket, dan masa berlaku.
+
+> last audited 08-12-26 by docs-auditor

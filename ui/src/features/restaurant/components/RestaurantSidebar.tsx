@@ -25,6 +25,7 @@ import { animDuration } from '@/utils/animation';
 import { hueFromName } from '@/utils/color';
 import { useWorkspaceNav } from '@/hooks/useWorkspaceNav';
 import { useVersionStatus } from '@/hooks/useVersionStatus';
+import { formatDisplayVersion } from '@/build-id';
 import { useAuth } from '@/contexts/AuthContext';
 import { isRovingKey, computeRovingIndex } from './sidebarLogic';
 import { RestaurantShortcutsHelp } from './RestaurantShortcutsHelp';
@@ -313,7 +314,7 @@ export function RestaurantSidebar({
   // The live app version, from the ONE shared probe (`StatusBar` reads the same
   // singleton, so this adds no second updater check). Not a hardcoded string:
   // the login footer's `v0.0.39` is already duplicated in three files.
-  const { currentVersion } = useVersionStatus();
+  const { currentVersion, buildId } = useVersionStatus();
   const { goToWorkspacePicker } = useWorkspaceNav();
   const sidebarWasOpenRef = useRef(false);
   const sidebarOpenedWithKeyboardRef = useRef(false);
@@ -770,7 +771,7 @@ export function RestaurantSidebar({
           column, so it sits flush with the bottom when the rows do not fill the
           panel and scrolls with them when they do. */}
       <footer className="restaurant-sidebar-footer">
-        <span className="restaurant-sidebar-version">v{currentVersion}</span>
+        <span className="restaurant-sidebar-version">{formatDisplayVersion(currentVersion, null, buildId)}</span>
         <Localized id="restaurant-sidebar-copyright">
           <span className="restaurant-sidebar-copyright">
             &copy; 2026 kasir.mu. All rights reserved.

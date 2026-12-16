@@ -75,6 +75,7 @@ vi.mock('@fluent/react', () => {
     'data-mgmt-backup-never': 'Never',
     'data-mgmt-backup-status-aria': 'Backup status',
     'data-mgmt-backup-title': 'Database backup',
+    'data-mgmt-restore-tablet-unavailable': 'Restoring a backup is not available on the tablet. Open the store database from a desktop install of kasir.mu to restore one.',
     'data-mgmt-encrypt-back': 'Back',
     'data-mgmt-encrypt-confirm': 'Confirm password',
     'data-mgmt-encrypt-confirm-placeholder': 'Re-enter password',

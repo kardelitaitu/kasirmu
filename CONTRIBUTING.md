@@ -16,6 +16,7 @@ This guide covers how to contribute effectively. The full project conventions li
 |----------|---------------|
 | [`AGENTS.md`](./AGENTS.md) | Project-wide coding standards (Rust, Tauri, UI, testing, Git) |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Directory layout and module responsibilities |
+| [`docs/architecture/codebase-map.md`](./docs/architecture/codebase-map.md) | Every workspace component: purpose, dependency edges, and its own README |
 | [`ROADMAP.md`](./docs/guides/product/ROADMAP.md) | Phased milestones |
 | [`WHITEPAPER.md`](./docs/guides/product/WHITEPAPER.md) | Design rationale, tech choices, database strategy |
 | [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md) | First-time local setup and build |
@@ -121,8 +122,8 @@ machine enforces:
 | 5 | "Common pitfalls" section at the end | no |
 | 6 | Footer `> last audited <DD-MM-YY> by <who>` | **yes** — `detect.sh` Check 9 (shape + real calendar date + within 30 days) |
 
-Measured on 08-09-26, 4 of the 13 skills have no "When to use" heading and 2 have no
-"Common pitfalls", so the list above is a target, not a description of the corpus. If
+Measured 2026-12-08 (`ls -d .agents/skills/*/ | wc -l` = 24, every SKILL.md carrying an explicit trigger section),
+11 of the 24 have no "Common pitfalls" heading, so the list above is a target, not a description of the corpus. If
 you add a skill, matching items 1–5 is still the right thing to do — just do not assume
 CI will tell you.
 
@@ -171,7 +172,7 @@ Reports land in `coverage/{rust,ui}/index.html`.
 > ⚠️ **There is no CI coverage job.** This sentence previously said the CI `coverage` job
 > uploads these artifacts. It does not: a `coverage:` job exists in exactly one workflow file,
 > `.github/workflows/attic/ci.yml.bak`, which `23c96330` retired on 09-02 (later moved into `attic/`) and never restored, and the
-> the live workflows (`dev-ci.yml`, `release.yml`, `android.yml`, `website.yml` — `ls .github/workflows/*.yml`) contain no such job. Nothing uploads coverage
+> the live workflows (`dev-ci.yml`, `release.yml`, `android.yml`, `docker-digest-drift.yml`, `website.yml` — `ls .github/workflows/*.yml`) contain no such job. Nothing uploads coverage
 > today, which is consistent with the line above calling coverage optional and "not part of the
 > PR gate" — the gate sentence was right and the CI sentence was not.
 >
@@ -180,9 +181,10 @@ Reports land in `coverage/{rust,ui}/index.html`.
 > whether every registered IPC command has a `_scoped` twin. It has nothing to do with test
 > coverage and produces no artifact.
 
-> ⚠️ **On this Windows workstation, run these through Git's bash by full path.** Bare `bash`
-> resolves to `C:\Windows\System32\bash.exe` (WSL), which can hang instead of failing — see
-> "Running CLI Tools on Windows" in `AGENTS.md`. Use
+> ⚠️ **Windows only.** On the macOS dev machine these are plain `bash scripts/…` calls —
+> there is no WSL. On the legacy Windows box, run them through Git's bash by full path: bare
+> `bash` resolves to `C:\Windows\System32\bash.exe` (WSL), which can hang instead of
+> failing — see §5.0 in `AGENTS.md`. Use
 > `& 'C:\Program Files\Git\bin\bash.exe' scripts/coverage.sh` rather than assuming a timeout
 > means the script is broken. The same applies to `scripts/reset-dev-pg.sh` and `detect.sh`
 > below; the `pwsh` line for `reset-dev-pg.ps1` is the Windows-native alternative and is
@@ -247,11 +249,17 @@ Flaky tests are detected with `scripts/report-flaky.sh` (runs the suite N
 schedule for you.** It used to be the nightly `flaky-detect` job, which lived in
 `nightly.yml`; `23c963303` renamed that whole workflow to
 `.github/workflows/attic/nightly.yml.bak` on 2026-09-02 and GitHub never executes a
-`.bak` file, so no scheduled workflow exists at all — `dev-ci.yml` triggers on
-`pull_request` targeting `main` plus `workflow_dispatch`, `release.yml` on `v*`
-tags, and neither declares a schedule. `scripts/gates.json` records the gate as
-`nightly-flaky-detect`, status `retired`, no `ci` block. Run it by hand: from
-Git bash on Windows, `& 'C:\Program Files\Git\bin\bash.exe' scripts/report-flaky.sh --runs 5`.
+`.bak` file, so no scheduled workflow exists that a contributor can wait on —
+`dev-ci.yml` triggers on `pull_request` targeting `main`, `push` to `main`, plus
+`workflow_dispatch`; `release.yml` on `v*` tags; `website.yml` and `android.yml`
+on `push` plus `workflow_dispatch`; and `docker-digest-drift.yml` on a weekly
+`schedule` (cron `0 5 * * 1`) plus `workflow_dispatch` — the only scheduled
+workflow in the tree, and it reports image digest drift rather than running tests.
+**None of them runs the test suite on a schedule, and none of them gates a commit
+window.** `scripts/gates.json` records the gate as
+`nightly-flaky-detect`, status `retired`, no `ci` block. Run it by hand:
+`bash scripts/report-flaky.sh --runs 5` (on the legacy Windows box, through Git's bash by
+full path: `& 'C:\Program Files\Git\bin\bash.exe' scripts/report-flaky.sh --runs 5`).
 
 Quarantining a test is a **documented, temporary, enforced** action — it is
 not a permanent exclusion:
@@ -271,11 +279,11 @@ not a permanent exclusion:
    are `changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `rust-doc`, `fuzz-typecheck`,
    `coverage-floors`, `cargo-nextest`, `release-bridge-test`, `ui-test`, `i18n`,
    `ci-docs-drift`, `static-gates`, `go-gate`, `ipc-parity`, `release-readiness`, `northflank-deploy`, and
-   none of its 62 `static-gates` steps is it (the 28 this line carried was correct when
-   written on 08-09-26 and the job has grown since; re-count with
-   `grep -c '^      - name: ' <(sed -n '/^  static-gates:/,/^  go-gate:/p' .github/workflows/dev-ci.yml)`). Re-measure either claim with
-   `grep -ci flaky .github/workflows/dev-ci.yml`, which returns **0**, and
-   `check.sh` does not call it either. The script itself exists and works — run by hand it prints `PASS:
+   none of its 101 `static-gates` steps is it (the 28 on 08-09-26 and the 62 on 11-10-26
+   were each correct when measured — the job keeps growing; re-count with
+   `sed -n '/^  static-gates:/,/^  go-gate:/p' .github/workflows/dev-ci.yml | grep -c '^      - name: '`). Re-measure either claim with
+   `grep -ci flaky .github/workflows/dev-ci.yml`, which returns **1** — a comment at :1264
+   naming the retry-rescue shape, not a job — and `check.sh` does not call it either. The script itself exists and works — run by hand it prints `PASS:
    quarantine manifest valid (0 entries, none expired)` — but nothing invokes it,
    and `scripts/gates.json` records the gate as **retired** with no CI runner.
    **The consequence is the part to internalise:** an expired quarantine entry
@@ -315,4 +323,4 @@ By contributing, you agree that your contributions will be licensed under the sa
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

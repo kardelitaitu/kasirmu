@@ -108,6 +108,16 @@ describe('ProductLookupScreen', () => {
     expect(productButtons.length).toBe(18);
   });
 
+  it('exposes every product card as a gridcell inside its row', async () => {
+    await renderWithFluent(<ToastProvider><ProductLookupScreen /></ToastProvider>, productsFtl);
+    await waitForProducts();
+    const grid = screen.getByRole('grid');
+    const cells = within(grid).getAllByRole('gridcell');
+    expect(cells.length).toBe(18);
+    expect(cells[0]).toHaveAttribute('aria-colindex', '1');
+    expect(cells[0]?.querySelector('.product-card')).not.toBeNull();
+  });
+
   it('filters products by search query (name)', async () => {
     await renderWithFluent(<ToastProvider><ProductLookupScreen /></ToastProvider>, productsFtl);
     await waitForProducts();

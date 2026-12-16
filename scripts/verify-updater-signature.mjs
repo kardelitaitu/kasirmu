@@ -52,8 +52,12 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
  * but true blocks the release.
  */
 export function verifyUpdaterSignature(pubkeyB64, installerBytes, signatureB64) {
+  // Pass the PARSED key, not `.raw`: the minisign keyid lives in the pubkey
+  // blob and is not a slice of the raw key, so handing over the raw bytes makes
+  // the keyid check compare against the wrong value and reject every real
+  // signature.
   const parsed = parsePublicKey(pubkeyB64);
-  return verifyMinisignSignature(parsed.raw, installerBytes, signatureB64);
+  return verifyMinisignSignature(parsed, installerBytes, signatureB64);
 }
 
 function selfTest() {
@@ -67,14 +71,14 @@ function selfTest() {
   }
 
   const signature = buildMinisignSignature(seed, payload, "self-test.bin", keyid);
-  const ok = verifyMinisignSignature(raw, payload, signature);
+  const ok = verifyMinisignSignature({ raw, keyid }, payload, signature);
   if (!ok) {
     console.error("FAIL signature verification");
     process.exit(1);
   }
 
   const tampered = verifyMinisignSignature(
-    raw,
+    { raw, keyid },
     Buffer.concat([payload, Buffer.from([0])]),
     signature
   );
@@ -121,7 +125,7 @@ if (args.includes("--self-test")) {
   const [manifestPath, platform, installerPath] = args;
   if (!manifestPath || !platform || !installerPath) {
     console.error(
-      "Usage: node scripts/verify-updater-signature.mjs <manifest.json> <platform> <installer-path>"
+      "Usage: node scripts/verify-updater-signature.mjs <manifest.json> <platform> <payload-path>"
     );
     process.exit(2);
   }

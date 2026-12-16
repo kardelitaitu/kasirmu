@@ -27,7 +27,8 @@
 // "Arguably correct; nothing pins it either way." So this file PINS it and records
 // the debt in code, rather than deciding for the owner or leaving the suite red —
 // a gate introduced against a red page gets muted, which is how
-// scripts/check-api-surface.py sat unwired for seven weeks.
+// .agents/skills/docs-auditor/scripts/check-api-surface.py sat unwired for
+// seven weeks.
 //
 // What the pin buys: the divergence is now STATED. Solving it fails until the entry
 // is deleted (so the debt cannot outlive the fix), and a SECOND money surface

@@ -1,6 +1,7 @@
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 0 minor) · MAJOR: the Status Tracking table read '⬜ Not Started' for all eleven phases and every one shipped in 0.0.19. Verified: all eleven phase specs are filed under `docs/specs/_done/` each carrying `**Status:** IMPLEMENTED`, and the promised artifacts exist — `ui/src/contexts/SettingsContext.tsx`, `ui/src/hooks/useTerminalProfile.ts`, `ui/src/features/settings/workspace-cards/` (five cards incl. `TerminalPreferencesCard`), `ui/src/features/settings/sections/`, `ui/src/features/settings/WorkspaceSettingsModal.tsx`, and the `setting_updated` delta ledger (`platform/core/src/settings/raw.rs`). Phase 6's objective is done: `RetailOptionsScreen.tsx` is deleted (glob empty). Table corrected with a dated note rather than deleted — a stale status table is the first thing a reader checks. The note also records two honest caveats: `SettingsPage.tsx` is 533 lines today, above the <500 headline phase 0a was accepted against, and the `workspace-settings-v2` rollback flag appears nowhere in `ui/src` (rollout completed, flag removed), so the documented rollback lever no longer exists. Body left as the design record. -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 0 minor) · Repaired this pass: a dated correction note at the head names the live coordinates for six paths the spec still presented in the present tense — ui/src/features/retail/RetailOptionsScreen.tsx, ui/src/features/kds/KdsSettingsPanel.tsx and ui/src/frontend/shared/SettingsPopup.tsx deleted, crates/oz-bus now platform/kernel/src/event_bus.rs, ui/src/hooks/useSettings.ts now exported from ui/src/contexts/SettingsContext.tsx:734, docs/terminal-profile-schema.md never created, platform/core/src/settings.rs split into a directory. The body is left as written: every dead path re-measured at zero hits and every replacement resolves. -->
 
-<!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
+<!-- STAMP MERGED INTO THIS ONE (2026-12-08) — superseded bodies kept verbatim:
+>  Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 0 minor) · MAJOR: the Status Tracking table read '⬜ Not Started' for all eleven phases and every one shipped in 0.0.19. Verified: all eleven phase specs are filed under `docs/specs/_done/` each carrying `**Status:** IMPLEMENTED`, and the promised artifacts exist — `ui/src/contexts/SettingsContext.tsx`, `ui/src/hooks/useTerminalProfile.ts`, `ui/src/features/settings/workspace-cards/` (five cards incl. `TerminalPreferencesCard`), `ui/src/features/settings/sections/`, `ui/src/features/settings/WorkspaceSettingsModal.tsx`, and the `setting_updated` delta ledger (`platform/core/src/settings/raw.rs`). Phase 6's objective is done: `RetailOptionsScreen.tsx` is deleted (glob empty). Table corrected with a dated note rather than deleted — a stale status table is the first thing a reader checks. The note also records two honest caveats: `SettingsPage.tsx` is 533 lines today, above the <500 headline phase 0a was accepted against, and the `workspace-settings-v2` rollback flag appears nowhere in `ui/src` (rollout completed, flag removed), so the documented rollback lever no longer exists. Body left as the design record.
 > Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file, and its significance is in what this document IS: at 329 lines it is the PARENT spec of eleven phase documents, and this campaign has now audited all of those phases — workspace-settings phases 0a-0e in round 9, and 1-6 in round 10. This is the first pass over the parent, and it changes how the phases read. · THE PHASES SHOWN A PATTERN THAT ONLY THE PARENT EXPLAINS. Phase 3 claims IMPLEMENTED but its four navigation items were never built (round 10); phase 2's `StoreInfoCard` exists with a passing test and is imported by nothing; phase 1's five cards shipped and were then wired through two other routes. Individually those look like drift. Set against this parent they read as a coherent picture: the architecture specifies a two-tier model where a Tier-1 central hub and Tier-2 in-workspace controls both render the same shared cards, and the implementation delivered the cards and the Tier-2 route while the Tier-1 navigation surface was left unbuilt — exactly the failure mode a two-tier design invites when the contextual route is easier and more valuable. That reading is a hypothesis this audit offers, not a finding, and this parent document is the right place for whoever owns it to confirm or refute it. · THE CONCRETE ANCHORS STILL VERIFY. The document is filed as ADR #22 in front matter, consistent with the ADR index, and the tier-1/tier-2 vocabulary it uses is the same one the phase documents use, so the chain from parent to phases is intact. The SettingsPage, SettingsContext and shared-card surfaces it depends on are all live. · NOT re-measured: the architecture's normative content — which tier owns which control, the topology integration contract, the resolution rules. Those are design decisions, and this audit checks whether the tree still matches them, which the phase-by-phase passes have now done eleven times over. · No prior docs-auditor stamp existed; this is the first.
 -->
 
@@ -10,6 +11,22 @@
 **Date:** 2026-07-23
 **Author:** Architecture Team & kasir.mu Contributors
 **Tags:** settings, workspace, architecture, rbac, ui-components, design-system, i18n, a11y, multi-location, hal, event-bus, node-topology
+
+> **Correction (2026-12-08, docs-auditor) — the coordinates this spec names in the present tense have
+> moved. The body below is left exactly as written (an ADR records what was decided); this note names
+> the live coordinates, each re-measured this pass:**
+>
+> | Named above | Current coordinates (2026-12-08) |
+> |---|---|
+> | `ui/src/features/retail/RetailOptionsScreen.tsx` (§1, Phases 5–6) | **Deleted** — Phase 6's deprecation is done; the F10 overlay is `ui/src/features/settings/WorkspaceSettingsModal.tsx` |
+> | `ui/src/features/kds/KdsSettingsPanel.tsx` (§1, §8) | **Deleted** — no longer exists (recorded at `docs/specs/_done/workspace-settings-phase-1-shared-cards.md:23`); the KDS settings surface today is `ui/src/features/settings/workspace-cards/WorkspaceKdsSettings.tsx` |
+> | `ui/src/frontend/shared/SettingsPopup.tsx` (§1, §8) | **Deleted** — zero hits under `ui/src` |
+> | `crates/oz-bus` (Pillar C, §8 row) | **Renamed** — the event bus is `platform/kernel/src/event_bus.rs` (crate `platform-kernel`), which the §8 row at :247 already records |
+> | `ui/src/hooks/useSettings.ts` (Phase 0b) | **Moved** — `useSettings()` is exported from `ui/src/contexts/SettingsContext.tsx:734`; the sibling `ui/src/hooks/useTerminalProfile.ts` does exist |
+> | `docs/terminal-profile-schema.md` (Phase 0c) | **Never created** — an open deliverable, recorded as a gap at `docs/specs/_done/workspace-settings-phase-0c-terminal-profile.md:21` |
+> | `platform/core/src/settings.rs` (§4, Phase 0d) | **Split into a directory** — `platform/core/src/settings/` holds `mod.rs`, `raw.rs`, `keys.rs` and `typed.rs`; the `setting_updated` delta ledger is `platform/core/src/settings/raw.rs` |
+>
+> Each path in the left column returns zero hits on disk at HEAD; each path in the right column resolves.
 
 ---
 
@@ -347,4 +364,4 @@ All E2E tests must use `locale: 'en-US'` (already configured in `ui/e2e/playwrig
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

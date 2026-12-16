@@ -725,7 +725,7 @@ describe('dev-mock native dialog commands', () => {
 
 // ── start_device_pairing must match the Rust struct ────────────────────
 //
-// Field-for-field with `PairingSessionStart` (kasirmu-core/src/desktop_link.rs:38):
+// Field-for-field with `PairingSessionStart` (kasirmu-core/src/desktop_link.rs:41):
 // code, poll_token, expires_at, qr_url. This mock previously answered `base_url`
 // + `qr_payload` — fields that do not exist on the real struct — so `qr_url` was
 // undefined and the pairing instructions rendered the raw Fluent pattern

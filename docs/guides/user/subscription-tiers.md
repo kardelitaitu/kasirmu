@@ -1,3 +1,12 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major) · Supersedes the 2026-12-08 stamp below, kept verbatim. Re-derived against the tree, not re-read.
+     REPAIRED — §Grant precedence, "three ways to get this wrong" item 3: it said the feature-grant wire field was NOT wired end to end — "no build site sets it", "zero `Features:` assignments in `apps/license-server`", "Authoring is explicitly owed to D2". Phase D2 landed in `5627867b4`, which is exactly what the paragraph was waiting for: the admin endpoint is registered (`apps/license-server/main.go:428`), grants persist to `subscriptions.feature_grants` and re-sign on the spot (`resignSubscriptionWithGrants`), and every natural re-sign grafts them back through `featureGrantsForTenant` at all eleven build sites, so a grant survives a renewal. The item now says that, and says what is still NOT authorable — the quota half, rejected by name because the wire field is `map[string]bool`.
+     VERIFIED AND LEFT ALONE — the `false` / `true` / absent precedence table is still exactly right, and the payload example (`plus` with `supports_analytics: true`) is NOT drift: the table's own third row says `true` grants BEYOND tier, so an example that grants Pro analytics to a Plus plan is the feature working, not a contradiction. Nearly repaired this as an error; the table one line below forbids it.
+     VERIFIED — the five-tier price table matches `website/src/content/pricing/en.ts` and `id.ts` exactly (Plus $4.99/$49.99 · Rp 49.000/500.000; Pro $9.99/$99.99 · Rp 99.000/1.000.000; Premium $39.99/$399.99 · Rp 399.000/3.999.000), and the audit-retention row matches the pricing page's own per-tier values.
+     VERIFIED — the offline grace ladder (7 / 14 / 14 / 30 / 60) matches `offline_grace_days` (`crates/kasirmu-core/src/subscription/tier.rs:279`), and the warehouse and KDS rows still match the pricing page's 0/0/0/Unlimited and 0/0/2/Unlimited ladders.
+     VERIFIED — the feature-key vocabulary in item 1 is exactly `AvailabilityFeature::as_str()` (`crates/kasirmu-core/src/availability.rs:85-96`), quota names included.
+     NOT RE-MEASURED — §11's financial model, unit economics and market sizing; and no licence-server was booted, so the endpoint is checked by its route registration, its handler and its test file rather than by a live POST. -->
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · P2-10b: the Sync & Cloud row Cloud sync (PostgreSQL outbox) (:331) presents Free ✗ / paid ✓ as if enforced, but the server-side plan gate reads OZ_ENFORCE_PLANS as an ordinary env_bool at apps/cloud-server/src/config.rs:225 whose default is off, and startup warns rather than refusing (Warned, not refused, config.rs:452) — so a free/no-plan tenant is NOT rejected unless the flag is set. Added an advisory note under the Sync & Cloud table stating the row is advisory until OZ_ENFORCE_PLANS is set, and a §8 source-map row for apps/cloud-server/src/config.rs / OZ_ENFORCE_PLANS recording the default-off switch. Prior marker kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 2 minor) · Re-audit of the repository's largest user-facing document, and the pass concentrated on the §8 source map — the block a reader uses to find where each tier rule is enforced. TWO FINDINGS, both in that map. (1) The Market/pricing-plan row, and a second citation at §1, pointed at `docs/guides/BUSINESS_PLAN.md`; the file is at `docs/guides/product/BUSINESS_PLAN.md`, so a reader following either link landed nowhere. Repaired in both places. (2) The client-side-quota row cited `crates/kasirmu-core/src/subscription.rs` for the `SubscriptionTier` enum. That file still EXISTS but no longer holds the enum — the module split and the enum now lives in `crates/kasirmu-core/src/subscription/tier.rs` (`pub enum SubscriptionTier` at `:20`). This is the 'a stale citation that names a REAL file is more dangerous than a dead path' trap, since a grep finds the file and stops. Repaired with the new location and a note that the old file survives as a partial. One candidate repair was REVERTED after re-derivation: `payload_feature_grant` was left pointing at `subscription.rs` because that is where it actually is (`:677`) — the module split did not move it. VERIFIED CORRECT AND LEFT ALONE: every other path in the §8 map resolves (the archived ADR #5 and #23 files, ADR #39, the four website components, `pb_schema.json`, `renew.go`, both live pricing files); the 5-tier lineup and its quotas match the live `website/src/content/pricing/en.ts` (five tier keys) and `apps/license-server/paddle_webhook.go` (`tierQuotas`, with the 2026-09-29 owner ruling that `warehouse` is Premium-and-up and is enforced through `SubscriptionTier::max_warehouses()` at `subscription/tier.rs:124`, not a wire field); the KDS-enforcement footnote's claim that the code cites this table is consistent with `QuotaDimension` in `downgrade.rs`. NOT re-measured: the §11 financial model, unit economics and market sizing.
 
 · Prior marker retained below, verbatim ·
@@ -151,12 +160,21 @@ that merely implies something about it, so the check runs **before** the inferre
    nothing reports the typo.
 2. **Malformed block.** If `features` is not an object of booleans (a string, say), every
    entry is dropped rather than partially trusting the block. Again silent.
-3. **Assuming it is wired up end to end.** It is not. `1eb5b753` added the Go wire field
-   and `abda8574` the Rust parse, and both clients honour the value — but **no build site
-   sets it**: `license_keys` and `subscriptions` have no column to flow it from, so no
-   payload the license server emits today carries the block (verified: zero `Features:`
-   assignments in `apps/license-server`). It is `omitempty`, so a payload with no grants
-   marshals byte-identically to a pre-Phase-D one. Authoring is explicitly owed to D2.
+3. **Assuming it is wired up end to end — it now is, but only for the five boolean keys.**
+   `1eb5b753` added the Go wire field and `abda8574` the Rust parse; Phase D2 (`5627867b4`)
+   then added the authoring half, so the chain is complete: an admin POSTs
+   `/api/v1/admin/subscriptions/{id}/feature-grants`
+   (`apps/license-server/main.go:428`), the grants persist to `subscriptions.feature_grants`
+   and the subscription is re-signed on the spot (`resignSubscriptionWithGrants`). Every
+   natural re-sign grafts them back in through `featureGrantsForTenant`, which is consulted
+   at all eleven build sites (`renew.go`, `resume.go`, `activate.go`, both payment webhooks,
+   the admin dashboard and the tenant-lifecycle path) so a grant survives a renewal instead
+   of being silently dropped. What is NOT authorable is the quota half: the wire field is
+   `map[string]bool`, so `sales_history_days`, `locations`, `staff_users`, `pos_instances`
+   and `warehouses` are rejected by name as a separate unspecced surface
+   (`FeatureGrantKeys` in `apps/license-server/feature_grants.go`). The field stays
+   `omitempty`, so a tenant with no grants still marshals byte-identically to a pre-D2
+   payload.
    **Until then the matrix above is the effective truth**, and this section describes the
    mechanism, not a lever you can pull today.
 
@@ -331,6 +349,13 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 | Cloud sync (PostgreSQL outbox) | ✗ | ✓ | ✓ | ✓ | ✓ |
 | Multi-location dashboard | ✗ | ✗ | ✓ | ✓ | ✓ |
 | CSV / data export | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+> **Cloud sync is advisory until `OZ_ENFORCE_PLANS` is set** (`apps/cloud-server/src/config.rs:225`).
+> The gate is an ordinary `env_bool` (`config.rs:427`) that **defaults off**, so with the flag
+> unset the sync plan gate is OPEN and a free/no-plan tenant is **warned, not refused** rather
+> than rejected: startup logs that `OZ_ENFORCE_PLANS` is not enabled while `OZ_PRODUCTION=1`
+> (`config.rs:452`). This table is therefore authoritative about the default tier boundaries,
+> not yet about what a running server enforces.
 
 ### Business Logic
 
@@ -530,6 +555,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 | `website/src/content/pricing/{en,id}.ts` | Live pricing pages | **DONE (2026-08-17)** — free/plus/pro/premium/enterprise, new USD & IDR prices, annual default + "2 months free", ⭐ Pro badge, full §3 matrix |
 | `apps/license-server` `PADDLE_PRICE_TIERS` (env) | Live billing map | **DONE (2026-08-31)** — all six sandbox prices catalogued (Plus/Pro/Premium × monthly/yearly, see `docs/operations/go-live-checklist.md`); bundle + Pro A/B variant still placeholder |
 | `apps/license-server` `MIDTRANS_PRICE_TIERS` (env) | Midtrans billing map | Fixed IDR amounts mapped to tier + period + optional bundle; cross-checked against webhook `gross_amount` and `custom_field1`–`custom_field4` (ADR #39 Dev 2–4) |
+| `apps/cloud-server/src/config.rs` → `OZ_ENFORCE_PLANS` (env) | Cloud sync plan-gate switch | Reads `OZ_ENFORCE_PLANS` as an ordinary `env_bool` (`apps/cloud-server/src/config.rs:225`) that **defaults off** (`config.rs:427`), gating the Cloud sync row above: unset → the sync plan gate is OPEN and a free/no-plan tenant is warned (`warn_plan_gating_disabled`), not refused, so enforcement is opt-in |
 
 ---
 
@@ -929,4 +955,4 @@ Target: >100% (growth from existing customers)
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

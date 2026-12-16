@@ -1760,6 +1760,82 @@ fn voided_items_ranks_products_by_qty() {
     assert_eq!(rows[0].qty, 3);
     assert_eq!(rows[1].name, "Beta");
 }
+#[test]
+fn voided_items_keeps_snapshot_name_after_rename() {
+    // REP-05 residue: like top_products and category_breakdown, this reader
+    // must prefer the sale-line snapshot over the mutable products row.
+    // Before the fix it joined products only, so renaming a product
+    // retroactively relabelled every past void report.
+    let conn = fresh();
+    let s = store(&conn);
+    let money = Money {
+        minor_units: 100,
+        currency: usd(),
+    };
+    s.create_product("VN-1", "Caffe Latte", money, None, None, 100, None)
+        .unwrap();
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("VN-1"), 2, price(100)))
+        .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    sale.created_at = now.clone();
+    sale.updated_at = now;
+    s.create_sale(&sale).unwrap();
+    s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
+    s.update_sale_status(&sale.id, SaleStatus::Voided).unwrap();
+    conn.execute(
+        "UPDATE products SET name = 'Caffe Mocha' WHERE sku = 'VN-1'",
+        [],
+    )
+    .unwrap();
+
+    let rows = s.voided_items("2000-01-01", "2099-12-31", 5).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].name, "Caffe Latte",
+        "the void report must keep the name the product had at sale time"
+    );
+    assert_eq!(rows[0].qty, 2);
+}
+
+#[test]
+fn voided_items_splits_rows_when_sku_is_reused() {
+    // A deleted product whose sku is handed to a new product must not have
+    // its old voids relabelled as the new product. top_products already
+    // splits these eras; the void report must too.
+    let conn = fresh();
+    let s = store(&conn);
+    let money = Money {
+        minor_units: 100,
+        currency: usd(),
+    };
+    let void_sale = |sku: &str, name: &str, qty: i64, unit: i64| {
+        s.create_product(sku, name, money, None, None, 100, None)
+            .unwrap();
+        let mut cart = Cart::new(usd());
+        cart.add_line(CartLine::new(Sku::new(sku), qty, price(unit)))
+            .unwrap();
+        let mut sale = Sale::from_cart(&cart).unwrap();
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        sale.created_at = now.clone();
+        sale.updated_at = now;
+        s.create_sale(&sale).unwrap();
+        s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
+        s.update_sale_status(&sale.id, SaleStatus::Voided).unwrap();
+    };
+    void_sale("REUSE-V", "Old Widget", 1, 400);
+    conn.execute("DELETE FROM products WHERE sku = 'REUSE-V'", [])
+        .unwrap();
+    void_sale("REUSE-V", "New Widget", 3, 600);
+
+    let rows = s.voided_items("2000-01-01", "2099-12-31", 5).unwrap();
+    assert_eq!(rows.len(), 2, "each sale era keeps its own snapshot label");
+    let old = rows.iter().find(|r| r.name == "Old Widget").unwrap();
+    let new = rows.iter().find(|r| r.name == "New Widget").unwrap();
+    assert_eq!(old.qty, 1);
+    assert_eq!(new.qty, 3);
+}
 
 // ── Average basket size ────────────────────────────────────────
 
@@ -1914,6 +1990,47 @@ fn inventory_turnover_uses_stock_summary_and_range() {
     assert_eq!(row.stock_on_hand, 30);
 }
 
+/// The analytics Inventory card is store-wide: its units-sold numerator
+/// counts every sale line in the store, so the denominator has to count every
+/// location's stock too. An empty `location_id` means "every location".
+#[test]
+fn inventory_turnover_sums_every_location_when_none_is_named() {
+    let conn = fresh();
+    let s = store(&conn);
+    let money = Money {
+        minor_units: 100,
+        currency: usd(),
+    };
+    let product = s
+        .create_product("A", "Alpha", money, None, None, 10, None)
+        .unwrap();
+    let branch = s.create_inventory_location("Branch", "store", "").unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 12)",
+        params![product.id, branch],
+    )
+    .unwrap();
+
+    let store_wide = s
+        .inventory_turnover("2000-01-01", "2099-12-31", "")
+        .unwrap();
+    assert_eq!(
+        store_wide.stock_on_hand, 22,
+        "a store-wide turnover must count every location, not none of them"
+    );
+
+    let at_default = s
+        .inventory_turnover(
+            "2000-01-01",
+            "2099-12-31",
+            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+        )
+        .unwrap();
+    assert_eq!(
+        at_default.stock_on_hand, 10,
+        "naming a location still reports that location only"
+    );
+}
 #[test]
 fn inventory_trend_returns_daily_units() {
     let conn = fresh();

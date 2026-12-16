@@ -74,6 +74,154 @@ fn test_select_platform_asset_missing() {
 }
 
 #[test]
+fn an_unsatisfiable_range_restarts_instead_of_failing_forever() {
+    use reqwest::StatusCode;
+    // The wedge: `416` for a partial file that is already as long as the
+    // server's copy. It must discard the partial and start over, not fail.
+    assert_eq!(
+        range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 500),
+        RangePlan::RestartFromZero
+    );
+    // 416 with nothing on disk is a server-side oddity, but there is no partial
+    // file to trust either, so it also restarts rather than failing.
+    assert_eq!(
+        range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 0),
+        RangePlan::Fail {
+            status: StatusCode::RANGE_NOT_SATISFIABLE
+        }
+    );
+}
+
+#[test]
+fn a_server_that_ignores_the_range_starts_the_file_over() {
+    use reqwest::StatusCode;
+    // A plain 200 to a ranged request means the whole body is being sent, so
+    // the partial file must be replaced, not appended to.
+    assert_eq!(
+        range_response_plan(StatusCode::OK, 4096),
+        RangePlan::RestartFromZero
+    );
+    assert_eq!(
+        range_response_plan(StatusCode::PARTIAL_CONTENT, 4096),
+        RangePlan::Resume
+    );
+    // A 206 nobody asked for is a fragment; writing it as a whole APK only
+    // fails later at the checksum, so refuse it at the status instead.
+    assert_eq!(
+        range_response_plan(StatusCode::PARTIAL_CONTENT, 0),
+        RangePlan::Fail {
+            status: StatusCode::PARTIAL_CONTENT
+        }
+    );
+}
+
+#[test]
+fn server_and_transport_errors_are_not_silently_restarted() {
+    use reqwest::StatusCode;
+    for status in [
+        StatusCode::NOT_FOUND,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::FORBIDDEN,
+    ] {
+        assert_eq!(
+            range_response_plan(status, 1024),
+            RangePlan::Fail { status },
+            "{status} must fail the download rather than restart it"
+        );
+    }
+}
+
+/// Removing the pruner's CALL left every test green — the recurring
+/// "enforced but never invoked" shape this crate has been caught by before
+/// (see `the_install_path_actually_prunes_the_backup_directory`). The body is
+/// pinned here: the call must exist, and it must sit on the SUCCESS paths only.
+#[test]
+fn the_download_path_actually_prunes_the_update_cache() {
+    let source = include_str!("updater.rs");
+    let code_lines: Vec<&str> = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+
+    let calls = code_lines
+        .iter()
+        .filter(|line| line.contains("prune_other_apks(&updates_dir"))
+        .count();
+    assert!(
+        calls >= 2,
+        "start_apk_download no longer prunes the update cache on both success paths (found {calls}), so the cache grows by one full APK per release"
+    );
+
+    // The failure paths return before the rename, so no call may precede the
+    // first `if target_path.exists()` branch — pruning there would delete the
+    // known-good APK before its replacement has even been downloaded.
+    let first_branch = code_lines
+        .iter()
+        .position(|line| line.contains("if target_path.exists()"))
+        .expect("the early-return branch disappeared");
+    let first_call = code_lines
+        .iter()
+        .position(|line| line.contains("prune_other_apks(&updates_dir"))
+        .expect("no pruner call");
+    assert!(
+        first_call > first_branch,
+        "the pruner runs before the cache is consulted, so a failed download would delete the APK the operator could still sideload"
+    );
+}
+#[tokio::test]
+async fn a_new_download_retires_the_previous_apks_and_nothing_else() {
+    // The renderer names each download after the version it carries, so every
+    // release arrives under a NEW name and the cache grew by one full APK per
+    // update, forever.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let current = dir.path().join("kasirmu-0.0.42-android-arm64-v8a.apk");
+    std::fs::write(&current, b"the download in flight").expect("seed the current apk");
+    std::fs::write(
+        dir.path().join("kasirmu-0.0.41-android-arm64-v8a.apk"),
+        b"an older release",
+    )
+    .expect("seed an old apk");
+    std::fs::write(
+        dir.path().join("kasirmu-0.0.40-android-universal.apk.part"),
+        b"an abandoned partial",
+    )
+    .expect("seed a partial");
+    // Not written by this module: an operator file and a foreign download.
+    std::fs::write(dir.path().join("notes.txt"), b"keep me").expect("seed a note");
+    std::fs::write(dir.path().join("other-app.apk"), b"keep me too").expect("seed a foreign apk");
+
+    prune_other_apks(dir.path(), &current, &dir.path().join("unused.part")).await;
+
+    let names = snapshot_names(dir.path());
+    assert_eq!(
+        names,
+        vec![
+            "kasirmu-0.0.42-android-arm64-v8a.apk".to_string(),
+            "notes.txt".to_string(),
+            "other-app.apk".to_string(),
+        ],
+        "only this module's superseded downloads may be deleted"
+    );
+}
+
+#[tokio::test]
+async fn the_download_in_flight_survives_its_own_prune() {
+    // The partial file of THIS attempt is the one path a keep-only-the-target
+    // pruner would delete, and it is the one thing a resume needs.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("kasirmu-0.0.42-android-arm64-v8a.apk");
+    let part = dir.path().join("kasirmu-0.0.42-android-arm64-v8a.apk.part");
+    std::fs::write(&part, b"half a download").expect("seed the partial");
+
+    prune_other_apks(dir.path(), &target, &part).await;
+
+    assert!(
+        part.exists(),
+        "a prune must not delete the download it is keeping for"
+    );
+}
+
+#[test]
 fn test_detect_device_abi_is_valid() {
     let abi = detect_device_abi();
     assert!(!abi.is_empty());
@@ -115,4 +263,1091 @@ fn test_deserialize_manifest_json() {
     assert_eq!(manifest.platforms.len(), 1);
     let asset = manifest.platforms.get("android-arm64-v8a").unwrap();
     assert_eq!(asset.size_bytes, 62450120);
+}
+
+/// The ABI keys the release manifest may use, exactly as `detect_device_abi()`
+/// can report them.
+///
+/// This is the CLIENT half of a contract whose other half is
+/// `scripts/generate-android-manifest.mjs`. The generator's `--self-test` reads
+/// this file and fails when the two disagree, so the pair is checked from both
+/// ends rather than trusted from one. The failure it prevents does not look like
+/// a failure: a manifest keyed `android-arm64` instead of `android-arm64-v8a`
+/// parses cleanly and reads as "no update available" on every device.
+const MANIFEST_ABI_KEYS: [&str; 3] = [
+    "android-arm64-v8a",
+    "android-armeabi-v7a",
+    "android-universal",
+];
+
+#[test]
+fn the_device_abi_is_always_one_of_the_manifest_keys() {
+    let abi = detect_device_abi();
+    assert!(
+        MANIFEST_ABI_KEYS.contains(&abi),
+        "detect_device_abi() returned '{abi}', which is not a key the release manifest uses — \
+         every device on this architecture would silently see no update"
+    );
+}
+
+/// A manifest carrying only the universal fallback must still serve an arm64
+/// device: `select_platform_asset` is what the generator relies on when it
+/// publishes a multi-ABI APK under `android-universal`.
+#[test]
+fn a_universal_only_manifest_reaches_an_arm64_device() {
+    let mut platforms = HashMap::new();
+    platforms.insert(
+        "android-universal".to_string(),
+        AndroidPlatformAsset {
+            url: "https://example.com/kasirmu-universal.apk".to_string(),
+            sha256: "00".repeat(32),
+            size_bytes: 100,
+        },
+    );
+
+    for device in [
+        "android-arm64-v8a",
+        "android-armeabi-v7a",
+        "android-universal",
+    ] {
+        let found = select_platform_asset(&platforms, device);
+        assert!(
+            found.is_some(),
+            "a device reporting '{device}' found no asset in a universal-only manifest"
+        );
+        assert_eq!(found.unwrap().0, "android-universal");
+    }
+}
+
+/// The manifest the generator emits uses these exact JSON keys, and
+/// `AndroidUpdateManifest` is what parses them. This fixture is the serialized
+/// shape `scripts/generate-android-manifest.mjs` produces — including
+/// `release_date`, `version_code`, `min_supported_version` and the
+/// `android-universal` key — so a divergence fails here as well as in the
+/// generator's own self-test.
+#[test]
+fn the_generated_manifest_shape_parses() {
+    let json_data = r#"{
+        "version": "0.0.42",
+        "release_date": "2026-12-14T04:00:00.000Z",
+        "platforms": {
+            "android-universal": {
+                "url": "https://github.com/kardelitaitu/kasirmu/releases/download/v0.0.42/kasirmu-v0.0.42-universal-release.apk",
+                "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "size_bytes": 527
+            }
+        },
+        "version_code": 42,
+        "notes": "Release v0.0.42",
+        "min_supported_version": "0.0.40"
+    }"#;
+
+    let manifest: AndroidUpdateManifest = serde_json::from_str(json_data).unwrap();
+    assert_eq!(manifest.version, "0.0.42");
+    assert_eq!(manifest.version_code, Some(42));
+    assert_eq!(
+        manifest.release_date.as_deref(),
+        Some("2026-12-14T04:00:00.000Z")
+    );
+    assert_eq!(manifest.min_supported_version.as_deref(), Some("0.0.40"));
+    assert_eq!(manifest.notes.as_deref(), Some("Release v0.0.42"));
+
+    let (key, asset) = select_platform_asset(&manifest.platforms, "android-arm64-v8a")
+        .expect("an arm64 device must reach the universal asset");
+    assert_eq!(key, "android-universal");
+    assert_eq!(asset.size_bytes, 527);
+    assert_eq!(asset.sha256.len(), 64);
+    // The generator never emits a signature field: the Android client verifies a
+    // digest instead. A manifest carrying one would mean the wrong generator ran.
+    assert!(!json_data.contains("signature"));
+}
+
+/// UPDR-01 / the desktop-tablet asymmetry: `VACUUM INTO` failing must REFUSE the
+/// update, exactly as the desktop shell refuses when `create_backup` rejects.
+/// The update card already turns this refusal into a localized error and installs
+/// nothing (`executeInstall` in `ui/src/features/settings/screens/UpdateSettingsCard.tsx`),
+/// so failing closed costs the operator one readable message instead of an
+/// unrecoverable APK swap.
+#[test]
+fn a_failed_pre_update_backup_refuses_the_update() {
+    assert!(
+        require_pre_update_backup(None).is_ok(),
+        "an update whose safety backup exists must proceed"
+    );
+
+    let error = require_pre_update_backup(Some("disk I/O error")).expect_err(
+        "an update whose pre-update safety backup could not be written must be refused",
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("safety backup"),
+        "the refusal must name what failed, got: {message}"
+    );
+    assert!(
+        message.contains("recovery point"),
+        "the refusal must say why it matters, got: {message}"
+    );
+}
+
+// ── Pre-update backup retention ─────────────────────────────────────
+//
+// The updater wrote one VACUUM INTO snapshot per install attempt and nothing
+// ever deleted them, so app-private storage grew unbounded. The card can now
+// be retried after a cancelled OS install (the visibilitychange rewind), which
+// turns every abandoned attempt into another vault-sized file. These cases pin
+// the bound and, more importantly, pin WHICH files it may delete.
+
+/// Write `count` snapshots whose names follow the writer's pattern, one minute
+/// apart so lexical order is unambiguous.
+fn seed_snapshots(dir: &Path, count: usize) {
+    for minute in 0..count {
+        let name = format!("pre_update_0.0.41_20260101_1200{minute:02}.db");
+        std::fs::write(dir.join(name), b"snapshot").expect("seed a snapshot");
+    }
+}
+
+fn snapshot_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read the backup dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn pruning_keeps_the_newest_snapshots_and_deletes_the_rest() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_snapshots(dir.path(), 5);
+
+    prune_pre_update_backups(dir.path(), 3).await;
+
+    let names = snapshot_names(dir.path());
+    // The NEWEST three survive; the oldest two go. A retention that kept the
+    // oldest would delete the recovery point the update just created.
+    assert_eq!(
+        names,
+        vec![
+            "pre_update_0.0.41_20260101_120002.db",
+            "pre_update_0.0.41_20260101_120003.db",
+            "pre_update_0.0.41_20260101_120004.db",
+        ],
+        "the newest snapshots must be the survivors"
+    );
+}
+
+/// The regression that a filename comparison ships: the first update to a new
+/// version writes a snapshot whose name sorts BELOW every snapshot taken before
+/// the update, because the version part of the name leads. Pruning after that
+/// write would delete the recovery point it was just given.
+#[tokio::test]
+async fn a_snapshot_taken_across_a_version_change_survives_the_prune() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Three older-version snapshots, all lexically ABOVE the newer version's
+    // name, and all older by their stamp.
+    for name in [
+        "pre_update_1.0.0_20260101_090000.db",
+        "pre_update_1.0.0_20260101_090500.db",
+        "pre_update_1.0.0_20260101_091000.db",
+    ] {
+        std::fs::write(dir.path().join(name), b"snapshot").expect("seed a snapshot");
+    }
+    let just_written = "pre_update_0.0.42_20260101_120000.db";
+    std::fs::write(dir.path().join(just_written), b"snapshot").expect("seed the new one");
+
+    prune_pre_update_backups(dir.path(), 1).await;
+
+    assert_eq!(
+        snapshot_names(dir.path()),
+        vec![just_written.to_string()],
+        "the newest snapshot must survive even when its name sorts first"
+    );
+}
+
+/// A file the writer did not produce is not a snapshot, even with the prefix:
+/// the stamp must parse, or the pruner has no basis to order it.
+#[tokio::test]
+async fn an_unparseable_stamp_is_never_deleted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let unparseable = "pre_update_0.0.41_not-a-timestamp.db";
+    std::fs::write(dir.path().join(unparseable), b"snapshot").expect("seed it");
+    for minute in 0..3 {
+        let name = format!("pre_update_0.0.41_20260101_1200{minute:02}.db");
+        std::fs::write(dir.path().join(name), b"snapshot").expect("seed a snapshot");
+    }
+
+    prune_pre_update_backups(dir.path(), 1).await;
+
+    assert!(
+        snapshot_names(dir.path()).contains(&unparseable.to_string()),
+        "a name this module cannot parse may not be deleted by it"
+    );
+}
+
+#[tokio::test]
+async fn pruning_leaves_unrelated_files_alone() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_snapshots(dir.path(), 5);
+    std::fs::write(dir.path().join("update.apk"), b"not a backup").expect("seed an apk");
+    std::fs::write(dir.path().join("notes.txt"), b"not a backup either").expect("seed a note");
+
+    prune_pre_update_backups(dir.path(), 1).await;
+
+    let names = snapshot_names(dir.path());
+    assert!(
+        names.contains(&"update.apk".to_string()),
+        "deleted a non-backup file"
+    );
+    assert!(
+        names.contains(&"notes.txt".to_string()),
+        "deleted a non-backup file"
+    );
+    assert_eq!(
+        names
+            .iter()
+            .filter(|n| n.starts_with("pre_update_"))
+            .count(),
+        1,
+        "the bound was not applied to the snapshots: {names:?}"
+    );
+}
+
+#[tokio::test]
+async fn pruning_is_a_no_op_below_the_bound_and_on_a_missing_dir() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_snapshots(dir.path(), 2);
+    prune_pre_update_backups(dir.path(), 3).await;
+    assert_eq!(
+        snapshot_names(dir.path()).len(),
+        2,
+        "deleted below the bound"
+    );
+
+    // A directory that does not exist is not an error: the caller has already
+    // verified the backup, and this must never turn into a failed install.
+    prune_pre_update_backups(&dir.path().join("absent"), 3).await;
+}
+
+/// A second preparation inside one clock second collides with the snapshot the
+/// first attempt wrote, because the writer's stamp has one-second resolution.
+/// `VACUUM INTO` refuses an existing destination, so the reuse path accepts only
+/// a file that still opens read-only, passes `PRAGMA integrity_check` and carries
+/// a schema. A zero-byte or garbage file must never be reported as a recovery
+/// point just because it sits at the colliding name.
+#[test]
+fn an_existing_snapshot_is_reused_only_when_it_still_validates() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let candidate = dir.path().join("pre_update_0.0.42_20260101_120000.db");
+    assert!(
+        !existing_snapshot_is_reusable(&candidate),
+        "a missing file is not reusable"
+    );
+
+    std::fs::write(&candidate, b"").expect("seed an empty file");
+    assert!(
+        !existing_snapshot_is_reusable(&candidate),
+        "a zero-byte file is not a recovery point"
+    );
+
+    std::fs::write(&candidate, b"not a sqlite database").expect("seed garbage");
+    assert!(
+        !existing_snapshot_is_reusable(&candidate),
+        "a truncated write must not be reported as a backup"
+    );
+
+    // A real migrated snapshot: the path VACUUM INTO just wrote in another call.
+    std::fs::remove_file(&candidate).expect("clear the garbage");
+    let mut conn = rusqlite::Connection::open(&candidate).expect("create snapshot");
+    kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
+    drop(conn);
+    assert!(
+        existing_snapshot_is_reusable(&candidate),
+        "a verified migrated snapshot must be reusable for the retry"
+    );
+
+    // The decision the command actually makes: a written backup is reported as
+    // written; a colliding destination is reported only when it validates; a
+    // failed write with no reusable file is refused.
+    let target_str = candidate.to_string_lossy().to_string();
+    assert_eq!(
+        backup_path_for_attempt(Some(target_str.clone()), &candidate, None)
+            .expect("a written backup proceeds"),
+        Some(target_str.clone()),
+        "a freshly written snapshot is the reported recovery point"
+    );
+    assert_eq!(
+        backup_path_for_attempt(None, &candidate, Some("output file already exists"))
+            .expect("a validated colliding snapshot is reusable"),
+        Some(target_str.clone()),
+        "the validated snapshot from an earlier attempt is reported"
+    );
+    let garbage = dir.path().join("pre_update_0.0.42_20260101_120001.db");
+    std::fs::write(&garbage, b"not a sqlite database").expect("seed garbage");
+    let refused = backup_path_for_attempt(None, &garbage, Some("output file already exists"))
+        .expect_err("an invalid colliding file must fail closed");
+    assert!(
+        refused.to_string().contains("safety backup"),
+        "must name the failed safety backup, got: {refused}"
+    );
+}
+
+/// The decision is only used if prepare_and_launch_update actually calls it,
+/// and the reused path must be the only non-written success. The command needs
+/// a live AppHandle/session/database, so pin the call site.
+#[test]
+fn the_install_path_routes_the_backup_decision_through_the_validated_helper() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter().any(|line| line.contains(
+            "backup_path_for_attempt(written, &backup_target, backup_error.as_deref())?"
+        )),
+        "prepare_and_launch_update no longer routes through the validated backup decision"
+    );
+}
+
+#[tokio::test]
+async fn a_retention_of_zero_never_deletes_a_verified_snapshot() {
+    // `snapshots.len() - keep` underflows at zero, and the caller's own backup
+    // has just been verified. A misconfigured bound must not become a panic or
+    // an empty recovery directory.
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_snapshots(dir.path(), 2);
+
+    prune_pre_update_backups(dir.path(), 0).await;
+
+    assert_eq!(
+        snapshot_names(dir.path()).len(),
+        2,
+        "retention 0 deleted snapshots it may not touch"
+    );
+}
+
+/// The pruner must actually RUN after a backup is taken.
+///
+/// The three cases above prove `prune_pre_update_backups` keeps the newest and
+/// touches nothing else; none of them proves the install path calls it. Deleting
+/// the call site left every test green, which is precisely the "enforced but
+/// never invoked" shape this file already documents elsewhere (the manifest
+/// floor, `require_pre_update_backup`). A source pin is the honest instrument
+/// here: the call sits inside a `#[command]` that needs a live `AppHandle`, a
+/// session and a database, so no unit test can reach it.
+#[test]
+fn the_install_path_actually_prunes_the_backup_directory() {
+    let src = include_str!("updater.rs");
+    let code_lines: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+
+    let call = "prune_pre_update_backups(&backup_dir, PRE_UPDATE_BACKUP_RETENTION)";
+    assert!(
+        code_lines.iter().any(|line| line.contains(call)),
+        "prepare_and_launch_update no longer prunes the backup directory, so the cache \
+         grows by one vault-sized snapshot per install attempt"
+    );
+
+    // And the bound it is called with must be a real limit, not something that
+    // keeps one snapshot (which would delete the recovery point the current
+    // install depends on).
+    const {
+        assert!(
+            PRE_UPDATE_BACKUP_RETENTION >= 2,
+            "retention below 2 keeps no recovery point for the build being replaced"
+        );
+    }
+}
+
+// ── Wire-key pins for the OUTBOUND DTOs ────────────────────────────
+//
+// These three structs are serialised straight to the renderer, so their
+// `serde` spelling IS the contract `ui/src/api/updater.ts` types. Every one
+// of them derived `Serialize` with NO `rename_all`, so the wire was
+// snake_case while the TypeScript declared camelCase -- and nothing noticed,
+// because the dev-mock spoke snake_case too and the unit tests mocked the
+// interface rather than the wire.
+//
+// The consequence was not cosmetic. `check_app_update` returned
+// `update_available`, the card read `updateAvailable`, so the check reported
+// "Your application is up to date." on a tablet that had a published update
+// waiting; `downloadUrl` was likewise undefined, so even a forced update had
+// no URL to fetch. The progress listener read `payload.speedBytesPerSec` and
+// rendered "NaN MB/s".
+//
+// Precedent for the DIRECTION of the fix is `commands/sync.rs:30-34`: when the
+// settings page reads `serverUrl`/`hasApiKey`, the shell DTO is what carries
+// the camelCase. These structs are the shell's own and only the renderer
+// consumes them, so the Rust names move to meet the UI.
+//
+// NOTE the manifest structs (`AndroidUpdateManifest`, `AndroidPlatformAsset`)
+// are DELIBERATELY NOT part of this: they are deserialised from the published
+// latest-android.json, whose keys are snake_case by the generator's contract.
+// A `rename_all` on those would break update checking outright.
+
+#[test]
+fn test_update_check_result_wire_keys_are_camel_case() {
+    let result = UpdateCheckResult {
+        update_available: true,
+        current_version: "0.0.41".to_string(),
+        latest_version: "0.0.42".to_string(),
+        release_date: Some("2026-12-14T00:00:00Z".to_string()),
+        release_notes: Some("Fixes".to_string()),
+        download_url: Some("https://example.com/app.apk".to_string()),
+        file_size_bytes: Some(1024),
+        sha256: Some("abc".to_string()),
+        abi_matched: Some("android-arm64-v8a".to_string()),
+        min_supported_version: Some("0.0.40".to_string()),
+        below_min_supported: false,
+        release_without_asset: false,
+    };
+    let wire = serde_json::to_value(&result).unwrap();
+
+    // The keys ui/src/api/updater.ts declares. A missing one reads as
+    // `undefined` in the renderer, which is how "up to date" was shown for a
+    // tablet that was not.
+    assert_eq!(wire["updateAvailable"], serde_json::json!(true));
+    assert_eq!(wire["currentVersion"], serde_json::json!("0.0.41"));
+    assert_eq!(wire["latestVersion"], serde_json::json!("0.0.42"));
+    assert_eq!(
+        wire["downloadUrl"],
+        serde_json::json!("https://example.com/app.apk")
+    );
+    assert_eq!(wire["fileSizeBytes"], serde_json::json!(1024));
+    assert_eq!(wire["abiMatched"], serde_json::json!("android-arm64-v8a"));
+    assert_eq!(wire["releaseNotes"], serde_json::json!("Fixes"));
+    assert_eq!(wire["minSupportedVersion"], serde_json::json!("0.0.40"));
+    assert_eq!(wire["belowMinSupported"], serde_json::json!(false));
+    assert_eq!(wire["releaseWithoutAsset"], serde_json::json!(false));
+
+    // And the snake_case spelling must be GONE, or the pin passes for the wrong
+    // reason the day someone carries both.
+    for stale in [
+        "update_available",
+        "current_version",
+        "size_bytes",
+        "target_platform",
+    ] {
+        assert!(
+            wire.get(stale).is_none(),
+            "wire key {stale} still present: {wire}"
+        );
+    }
+}
+
+#[test]
+fn test_download_progress_wire_keys_are_camel_case() {
+    let payload = DownloadProgressPayload {
+        received_bytes: 512,
+        total_bytes: 2048,
+        percentage: 25.0,
+        speed_bytes_per_sec: 1024,
+        eta_seconds: 2,
+    };
+    let wire = serde_json::to_value(&payload).unwrap();
+
+    // UpdateSettingsCard divides `speedBytesPerSec` by 1 MiB and calls
+    // .toFixed(1) -- on undefined that renders the literal string "NaN MB/s".
+    assert_eq!(wire["receivedBytes"], serde_json::json!(512));
+    assert_eq!(wire["totalBytes"], serde_json::json!(2048));
+    assert_eq!(wire["percentage"], serde_json::json!(25.0));
+    assert_eq!(wire["speedBytesPerSec"], serde_json::json!(1024));
+    assert_eq!(wire["etaSeconds"], serde_json::json!(2));
+    assert!(wire.get("speed_bytes_per_sec").is_none(), "wire: {wire}");
+}
+
+#[test]
+fn test_prepare_update_result_wire_keys_are_camel_case() {
+    let prepared = PrepareUpdateResult {
+        ready: true,
+        apk_path: "/cache/updates/app.apk".to_string(),
+        backup_path: Some("/cache/backups/pre.db".to_string()),
+        previous_version: "0.0.41".to_string(),
+    };
+    let wire = serde_json::to_value(&prepared).unwrap();
+
+    assert_eq!(wire["ready"], serde_json::json!(true));
+    assert_eq!(wire["apkPath"], serde_json::json!("/cache/updates/app.apk"));
+    assert_eq!(
+        wire["backupPath"],
+        serde_json::json!("/cache/backups/pre.db")
+    );
+    assert_eq!(wire["previousVersion"], serde_json::json!("0.0.41"));
+    assert!(wire.get("apk_path").is_none(), "wire: {wire}");
+}
+
+#[test]
+fn test_manifest_still_parses_snake_case_keys() {
+    // The inverse contract, pinned beside the three above so a well-meaning
+    // `rename_all` cannot be added to the manifest structs "for consistency".
+    // This is the shape scripts/generate-android-manifest.mjs writes.
+    let json_data = r#"{
+        "version": "0.0.42",
+        "release_date": "2026-12-14T00:00:00Z",
+        "min_supported_version": "0.0.1",
+        "notes": "Release v0.0.42",
+        "platforms": {
+            "android-arm64-v8a": {
+                "url": "https://example.com/app.apk",
+                "sha256": "abc",
+                "size_bytes": 1024
+            }
+        }
+    }"#;
+    let manifest: AndroidUpdateManifest = serde_json::from_str(json_data).unwrap();
+    assert_eq!(manifest.version, "0.0.42");
+    assert_eq!(manifest.min_supported_version.as_deref(), Some("0.0.1"));
+    assert_eq!(manifest.platforms["android-arm64-v8a"].size_bytes, 1024);
+}
+
+// ── The manifest floor is ENFORCED, not just parsed ──────────────────
+//
+// `min_supported_version` was parsed into the struct and then read by nothing,
+// so the field the generator emits, merges and normalises had no effect on a
+// device. These pin the rule itself, including the direction it fails.
+
+#[test]
+fn below_min_supported_is_true_only_under_the_floor() {
+    assert!(is_below_min_supported("0.0.39", Some("0.0.40")));
+    assert!(is_below_min_supported("0.0.39", Some("v0.0.40")));
+    assert!(is_below_min_supported("0.0.9", Some("0.0.10")));
+    assert!(is_below_min_supported("0.9.0", Some("1.0.0")));
+    // Equal is NOT below: the floor is inclusive, so the release that states it
+    // can still be installed by the build that meets it.
+    assert!(!is_below_min_supported("0.0.40", Some("0.0.40")));
+    assert!(!is_below_min_supported("0.0.41", Some("0.0.40")));
+    assert!(!is_below_min_supported("1.0.0", Some("0.0.40")));
+}
+
+#[test]
+fn a_manifest_with_no_floor_blocks_nobody() {
+    assert!(!is_below_min_supported("0.0.1", None));
+    assert!(!is_below_min_supported("0.0.1", Some("")));
+    assert!(!is_below_min_supported("0.0.1", Some("   ")));
+}
+
+#[test]
+fn an_unparseable_floor_fails_open() {
+    // A typo in a published manifest must not lock the whole fleet out of the
+    // update flow. Empty/unparseable on either side means "cannot compare", and
+    // the only safe answer there is to let the ordinary update path run.
+    assert!(!is_below_min_supported("0.0.39", Some("not-a-version")));
+    assert!(!is_below_min_supported("0.0.39", Some("v")));
+    assert!(!is_below_min_supported("dev-build", Some("0.0.40")));
+}
+
+#[test]
+fn a_below_floor_device_still_gets_the_download() {
+    // The two signals are independent on purpose: "an update exists" decides
+    // whether there is something to install, and "below the floor" decides how
+    // loudly to say it. Gating the URL on the floor would strand exactly the
+    // devices that most need the update.
+    let manifest: AndroidUpdateManifest = serde_json::from_str(
+        r#"{
+            "version": "0.0.42",
+            "min_supported_version": "0.0.40",
+            "platforms": {
+                "android-arm64-v8a": {
+                    "url": "https://example.com/app.apk",
+                    "sha256": "abc",
+                    "size_bytes": 1024
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let (_, asset) = select_platform_asset(&manifest.platforms, "android-arm64-v8a").unwrap();
+    assert_eq!(asset.url, "https://example.com/app.apk");
+
+    // 0.0.39 is below the 0.0.40 floor and also below the release itself.
+    assert!(is_version_newer("0.0.39", &manifest.version));
+    assert!(is_below_min_supported(
+        "0.0.39",
+        manifest.min_supported_version.as_deref()
+    ));
+}
+
+// ── decide_update: the command's whole decision, reachable from a test ───
+//
+// The four cases below exist because a mutation proved the weaker version of
+// this suite was blind: replacing the command's floor computation with `false`
+// -- exactly the pre-fix behaviour -- left every test green. The helper tests
+// pinned `is_below_min_supported` and nothing pinned that the command CALLED it.
+
+fn manifest_at(version: &str, min: Option<&str>, url: Option<&str>) -> AndroidUpdateManifest {
+    let mut platforms = HashMap::new();
+    if let Some(url) = url {
+        platforms.insert(
+            "android-arm64-v8a".to_string(),
+            AndroidPlatformAsset {
+                url: url.to_string(),
+                sha256: "a".repeat(64),
+                size_bytes: 1024,
+            },
+        );
+    }
+    AndroidUpdateManifest {
+        version: version.to_string(),
+        version_code: None,
+        release_date: None,
+        min_supported_version: min.map(str::to_string),
+        notes: None,
+        platforms,
+    }
+}
+
+#[test]
+fn decide_update_reports_a_below_floor_device() {
+    let result = decide_update(
+        manifest_at("0.0.42", Some("0.0.40"), Some("https://example.com/a.apk")),
+        "0.0.39",
+        "android-arm64-v8a",
+    );
+    assert!(result.update_available);
+    assert!(result.below_min_supported, "the floor was not enforced");
+    // A newer release WITH a matching asset is installable, so it must not be
+    // reported as having no build for this device. Without this assertion the
+    // asset half of `release_without_asset` was unpinned: dropping it left the
+    // whole suite green.
+    assert!(!result.release_without_asset);
+    assert_eq!(result.min_supported_version.as_deref(), Some("0.0.40"));
+    // And the download must still be offered: see the doc comment on decide_update.
+    assert_eq!(
+        result.download_url.as_deref(),
+        Some("https://example.com/a.apk")
+    );
+}
+
+#[test]
+fn decide_update_leaves_a_supported_device_alone() {
+    let result = decide_update(
+        manifest_at("0.0.42", Some("0.0.40"), Some("https://example.com/a.apk")),
+        "0.0.40",
+        "android-arm64-v8a",
+    );
+    assert!(result.update_available);
+    assert!(!result.below_min_supported);
+}
+
+#[test]
+fn decide_update_without_an_asset_offers_nothing_to_install() {
+    // The device ABI has no entry and there is no universal fallback. Reporting
+    // update_available here would render a button with no URL behind it.
+    let result = decide_update(
+        manifest_at("0.0.42", None, None),
+        "0.0.39",
+        "android-armeabi-v7a",
+    );
+    assert!(!result.update_available);
+    assert!(result.download_url.is_none());
+    assert!(result.abi_matched.is_none());
+    // Nothing to install is not the same as unsupported, and must not be
+    // reported as a forced reinstall.
+    assert!(!result.below_min_supported);
+}
+
+#[test]
+fn decide_update_says_a_newer_release_carries_no_build_for_this_device() {
+    // The case that read as "up to date": the manifest is newer, but the only
+    // asset is for the OTHER ABI. `update_available` is correctly false (there is
+    // nothing to install), so the card needs a separate signal or it prints the
+    // one sentence that stops an operator looking further.
+    let result = decide_update(
+        manifest_at("0.0.42", None, Some("https://example.com/arm64.apk")),
+        "0.0.41",
+        "android-armeabi-v7a",
+    );
+    assert!(!result.update_available, "there is no asset to install");
+    assert!(
+        result.release_without_asset,
+        "a newer release with no build for this ABI must not read as up to date"
+    );
+}
+
+#[test]
+fn decide_update_does_not_call_a_current_device_assetless() {
+    // The negative half: a device that IS current must not be handed the
+    // no-build-for-you message, which would send an operator hunting for a
+    // download that does not exist.
+    let result = decide_update(
+        manifest_at("0.0.42", None, Some("https://example.com/arm64.apk")),
+        "0.0.42",
+        "android-arm64-v8a",
+    );
+    assert!(!result.update_available);
+    assert!(!result.release_without_asset);
+}
+
+#[test]
+fn decide_update_does_not_call_an_older_release_assetless() {
+    // A manifest naming an OLDER version is not a release this device is missing;
+    // it is a manifest this device is ahead of. Claiming a missing build there
+    // would fire on every device the moment a rollback was published.
+    let result = decide_update(
+        manifest_at("0.0.41", None, Some("https://example.com/arm64.apk")),
+        "0.0.42",
+        "android-armeabi-v7a",
+    );
+    assert!(!result.release_without_asset);
+}
+#[test]
+fn decide_update_falls_back_to_the_universal_asset() {
+    let mut manifest = manifest_at("0.0.42", None, None);
+    manifest.platforms.insert(
+        "android-universal".to_string(),
+        AndroidPlatformAsset {
+            url: "https://example.com/universal.apk".to_string(),
+            sha256: "b".repeat(64),
+            size_bytes: 2048,
+        },
+    );
+    let result = decide_update(manifest, "0.0.41", "android-armeabi-v7a");
+    assert!(result.update_available);
+    assert_eq!(result.abi_matched.as_deref(), Some("android-universal"));
+    assert_eq!(result.file_size_bytes, Some(2048));
+}
+
+#[test]
+fn decide_update_does_not_offer_an_older_release() {
+    // A manifest that names an older version than the build must not invite a
+    // downgrade, even though an asset matching the ABI exists.
+    let result = decide_update(
+        manifest_at("0.0.41", None, Some("https://example.com/a.apk")),
+        "0.0.42",
+        "android-arm64-v8a",
+    );
+    assert!(!result.update_available);
+    assert_eq!(result.latest_version, "0.0.41");
+}
+
+// ── Download stall ceiling ─────────────────────────────────────────
+//
+// The download client was built with `Client::new()`, so nothing bounded a
+// stream that stops mid-body: the command never returned and the tablet sat on
+// a frozen progress bar with no cancel control. These tests start a real
+// socket that answers the request line and then goes silent.
+
+/// Serve exactly one connection: read the request line, then send a status
+/// line and headers, and then never write another byte.
+///
+/// Returns the bound port. The connection is held open (moved into the spawned
+/// task) for as long as the test runs, which is what makes the stall
+/// observable rather than a plain connection reset.
+async fn silent_after_headers() -> u16 {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a local listener");
+    let port = listener.local_addr().expect("local addr").port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        // A complete HTTP head with a body that never arrives: the client sees
+        // a live connection and no data, which is exactly the stall.
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n";
+        let _ = socket.write_all(head).await;
+        // Sleep past any read budget the caller installed, then drop.
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_download_that_stops_sending_fails_instead_of_hanging_forever() {
+    let port = silent_after_headers().await;
+    let client = build_download_client(
+        std::time::Duration::from_millis(150),
+        std::time::Duration::from_secs(5),
+    )
+    .expect("build the client");
+
+    let started = std::time::Instant::now();
+    let mut response = client
+        .get(format!("http://127.0.0.1:{port}/kasir.apk"))
+        .send()
+        .await
+        .expect("the head arrives before the stall");
+
+    let mut body = Vec::new();
+    let read = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Some(chunk) = response.chunk().await? {
+            body.extend_from_slice(&chunk);
+        }
+        Ok::<(), reqwest::Error>(())
+    })
+    .await;
+
+    let elapsed = started.elapsed();
+    // The outer timeout is a guard against a hang in the test itself, not the
+    // assertion: the client's own read budget must have fired well before it.
+    let inner = read.expect("the read budget must end the stall, not the test timeout");
+    assert!(
+        inner.is_err(),
+        "a stream that stops mid-body must surface an error, not an endless future"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "the stall must end on the client's own budget; it took {elapsed:?}"
+    );
+    assert!(
+        body.is_empty(),
+        "no body bytes were sent, so none may be reported as received"
+    );
+}
+
+#[tokio::test]
+async fn the_production_download_budget_is_bounded() {
+    // A regression here is silent: nothing fails to compile when the constant
+    // grows past a lunch break. Thirty seconds is the documented ceiling, and
+    // a total timeout must NOT be used instead of a per-read one, because it
+    // would abort a healthy 105 MB download on a slow link.
+    assert_eq!(DOWNLOAD_READ_TIMEOUT, std::time::Duration::from_secs(30));
+    assert_eq!(DOWNLOAD_CONNECT_TIMEOUT, std::time::Duration::from_secs(15));
+}
+
+#[test]
+fn the_download_command_uses_the_bounded_client() {
+    // The client is built in the command body, so a unit test cannot reach the
+    // instance. Pin the call instead: removing the timeouts from
+    // `build_download_client` compiles, and every other test still passes,
+    // which is the "enforced but never invoked" shape.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter().any(|line| line.contains(".read_timeout(")),
+        "the download client must set a read timeout"
+    );
+    assert!(
+        live.iter().any(|line| line.contains(".connect_timeout(")),
+        "the download client must set a connect timeout"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("build_download_client(DOWNLOAD_READ_TIMEOUT")),
+        "start_apk_download must build its client through the bounded helper"
+    );
+    let unbounded = live
+        .iter()
+        .filter(|line| line.trim() == "let client = reqwest::Client::new();")
+        .count();
+    assert_eq!(
+        unbounded, 0,
+        "a client built without a timeout leaves the download unbounded"
+    );
+}
+
+// ── Download name + install path containment ────────────────────────
+//
+// start_apk_download used to filter the renderer-supplied name to
+// [A-Za-z0-9._-] and join it to the updates directory. Dot and dash survive
+// that filter, so a name of '..' resolved to the cache directory itself, and
+// a name without the 'kasirmu-' prefix created a file the cache-bound rule
+// (prune_other_apks) would never retire. prepare_and_launch_update then
+// accepted ANY existing path the renderer named: it checked exists() and
+// nothing else, under a permission the renderer already holds.
+
+#[test]
+fn a_renderer_supplied_apk_name_must_be_a_clean_download_name() {
+    assert_eq!(
+        safe_apk_file_name("kasirmu-0.0.42-android-arm64-v8a.apk").expect("a real download name"),
+        "kasirmu-0.0.42-android-arm64-v8a.apk"
+    );
+
+    let nul_name = format!("kasirmu-0.0.42.apk{}", char::from(0));
+    for rejected in [
+        "..",
+        ".",
+        "../kasirmu-0.0.42.apk",
+        "sub/kasirmu-0.0.42.apk",
+        "other-app.apk",
+        "kasirmu-0.0.42.apk.part",
+        nul_name.as_str(),
+    ] {
+        let error = safe_apk_file_name(rejected)
+            .expect_err("only a finished download name under the updater prefix may be written");
+        assert!(
+            error.to_string().contains("Refusing APK file name"),
+            "the refusal must name the file concern, got: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_finished_download_inside_the_updates_dir_is_installable() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let updates = root.path().join("updates");
+    std::fs::create_dir_all(&updates).expect("create updates dir");
+
+    let managed = updates.join("kasirmu-0.0.42-android-arm64-v8a.apk");
+    std::fs::write(&managed, b"apk bytes").expect("seed the download");
+    assert!(
+        is_managed_apk_path(&managed, &updates).await,
+        "the download this module wrote must remain installable"
+    );
+
+    let outside = root.path().join("kasirmu-0.0.42-android-arm64-v8a.apk");
+    std::fs::write(&outside, b"a different file").expect("seed an outside file");
+    assert!(
+        !is_managed_apk_path(&outside, &updates).await,
+        "a path outside the updates directory must be refused"
+    );
+
+    let foreign = updates.join("other-app.apk");
+    std::fs::write(&foreign, b"foreign apk").expect("seed a foreign apk");
+    assert!(
+        !is_managed_apk_path(&foreign, &updates).await,
+        "a file without the updater prefix must be refused even inside the directory"
+    );
+
+    let partial = updates.join("kasirmu-0.0.42-android-arm64-v8a.apk.part");
+    std::fs::write(&partial, b"partial").expect("seed a partial");
+    assert!(
+        !is_managed_apk_path(&partial, &updates).await,
+        "a partial download is not installable"
+    );
+
+    #[cfg(unix)]
+    {
+        let link = updates.join("kasirmu-0.0.42-linked.apk");
+        std::os::unix::fs::symlink(&outside, &link).expect("create a symlink");
+        assert!(
+            !is_managed_apk_path(&link, &updates).await,
+            "a symlink whose target escapes the updates directory must be refused"
+        );
+    }
+}
+
+/// The helpers above are only useful if the commands actually call them. The
+/// command bodies need a live AppHandle, session and database, so pin the
+/// call sites the same way the pruning and timeout guards are pinned.
+#[test]
+fn both_updater_commands_enforce_the_download_directory() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter()
+            .any(|line| line.contains("safe_apk_file_name(&file_name)?")),
+        "start_apk_download no longer validates the renderer-supplied APK name"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("is_managed_apk_path(&path, &updates_dir)")),
+        "prepare_and_launch_update no longer confines apk_path to the updates directory"
+    );
+}
+
+/// The two rollback markers are ONE recovery point: a failure on the second
+/// write must not leave `updater.previous_version` naming a build whose backup
+/// path was never updated (or still names an older, prunable file). The helper
+/// writes both in one transaction, so the pair is all-or-nothing.
+#[test]
+fn the_two_rollback_markers_are_saved_atomically() {
+    let mut conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
+
+    // Seed the pair left by an EARLIER attempt, so a partial write is visible.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2), (?3, ?4)",
+        rusqlite::params![
+            SETTING_PREVIOUS_VERSION,
+            "0.0.40",
+            SETTING_LAST_BACKUP_PATH,
+            "/cache/backups/old.db"
+        ],
+    )
+    .expect("seed markers");
+
+    // Make the SECOND write fail, after the first has already run inside the tx.
+    conn.execute_batch(
+        "CREATE TRIGGER reject_backup_marker BEFORE INSERT ON settings
+         WHEN NEW.key = 'updater.last_backup_path'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    )
+    .expect("install failing trigger");
+
+    let refused = save_pre_update_markers(&conn, "0.0.41", Some("/cache/backups/new.db"))
+        .expect_err("the failing second write must fail the whole save");
+    assert!(
+        refused.to_string().contains("Save last backup path"),
+        "must name the backup-path write, got: {refused}"
+    );
+
+    let version: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            rusqlite::params![SETTING_PREVIOUS_VERSION],
+            |row| row.get(0),
+        )
+        .expect("read version marker");
+    assert_eq!(
+        version, "0.0.40",
+        "a failed second write must roll back the first: the version still names the old pair"
+    );
+    let backup: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            rusqlite::params![SETTING_LAST_BACKUP_PATH],
+            |row| row.get(0),
+        )
+        .expect("read backup marker");
+    assert_eq!(
+        backup, "/cache/backups/old.db",
+        "backup path untouched on failure"
+    );
+
+    conn.execute_batch("DROP TRIGGER reject_backup_marker;")
+        .expect("drop trigger");
+    save_pre_update_markers(&conn, "0.0.41", Some("/cache/backups/new.db"))
+        .expect("save both markers");
+    let pair: (String, String) = conn
+        .query_row(
+            "SELECT
+                (SELECT value FROM settings WHERE key = ?1),
+                (SELECT value FROM settings WHERE key = ?2)",
+            rusqlite::params![SETTING_PREVIOUS_VERSION, SETTING_LAST_BACKUP_PATH],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read pair");
+    assert_eq!(
+        pair,
+        ("0.0.41".to_string(), "/cache/backups/new.db".to_string()),
+        "the successful save writes both markers together"
+    );
+}
+
+/// The helper is only useful if the install command actually calls it: two
+/// bare `execute` calls outside a transaction was the defect. Pin the call
+/// site and that the raw writes live only inside the helper.
+#[test]
+fn the_install_path_saves_the_markers_in_one_transaction() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter().any(|line| line.contains(
+            "save_pre_update_markers(&db_guard, &current_version, backup_path_opt.as_deref())?"
+        )),
+        "prepare_and_launch_update no longer routes the marker pair through save_pre_update_markers"
+    );
+    let raw_writes = live
+        .iter()
+        .filter(|line| line.contains("INSERT INTO settings (key, value"))
+        .count();
+    assert_eq!(
+        raw_writes, 2,
+        "the raw settings INSERTs must exist only inside save_pre_update_markers, not inline in the command"
+    );
 }

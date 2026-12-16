@@ -60,7 +60,7 @@ layout-rotate-to-landscape = Putar perangkat Anda ke lanskap untuk tata letak le
 statusbar-conflict-count = { $count } konflik sinkronisasi terselesaikan
 # SYNC-12: StatusBar visible labels + ARIA (localized at the render boundary)
 statusbar-app-status-aria = Status aplikasi
-statusbar-version = v0.0.41
+statusbar-version = v0.0.42
 statusbar-sync-name = Sinkronisasi
 statusbar-gateway-name = Stripe
 statusbar-license = Lisensi Proprietary
@@ -75,7 +75,10 @@ statusbar-latency-msg = { $name } · { $ms }ms
 # sebagai mati. $cause adalah label subsistem dari server (mis. "database").
 statusbar-degraded-msg = { $name } · Terganggu — { $cause }
 statusbar-version-latest-msg = Versi terbaru
+statusbar-version-unknown-msg = Status pembaruan tidak diketahui - pemeriksaan tidak menjawab
 statusbar-version-update-msg = Pembaruan tersedia
+statusbar-version-checking-again = Memeriksa pembaruan…
+statusbar-version-check-again-hint = Klik untuk memeriksa lagi
 # Kontrak kesehatan layanan (saas-3): pill pembayaran + konektivitas perangkat
 statusbar-payment-label = Pembayaran
 statusbar-devices-label = Perangkat
@@ -167,19 +170,25 @@ update-banner-title = Pembaruan tersedia
 update-banner-new-version = Versi baru
 update-banner-install = Pasang
 update-banner-installing = Memasang…
+update-banner-restart-title = Pembaruan terpasang:
+update-banner-restart-desc = Tutup dan buka kembali aplikasi untuk menjalankan versi baru.
 update-banner-install-aria = Unduh dan pasang pembaruan
 update-banner-installing-aria = Memasang pembaruan…
+update-banner-downloading = Mengunduh… { $percent }%
+update-banner-retry = Coba lagi pembaruan
+update-banner-retry-aria = Coba lagi mengunduh dan memasang pembaruan
 update-banner-dismiss-aria = Tutup notifikasi pembaruan
 update-banner-dismiss = Tutup
 update-banner-backing-up = Mencadangkan…
 update-banner-backing-up-aria = Mencadangkan basis data sebelum pembaruan
-update-banner-backup-error = Cadangan gagal
 update-banner-version-blocked-title = Pembaruan tidak tersedia
+update-banner-version-blocked-action = Unduh dari situs web
+update-banner-version-blocked-aria = Buka halaman unduhan di peramban Anda
 update-banner-version-blocked-desc = Versi Anda { $current } di bawah minimum { $minimum } yang diperlukan. Silakan instal ulang dari situs web.
 update-banner-rollback-title = Pembaruan mungkin gagal
-update-banner-rollback-desc = Versi sebelumnya { $version } tersedia untuk diunduh. Klik untuk memulihkan.
-update-banner-rollback = Pulihkan Versi Sebelumnya
-update-banner-rollback-aria = Unduh versi sebelumnya dari GitHub
+update-banner-rollback-desc = Aplikasi ini menjalankan versi { $version }, lebih lama daripada versi yang baru saja diperbarui. Buka halaman unduhan untuk memasang versi sebelumnya menimpa versi ini.
+update-banner-rollback = Dapatkan versi sebelumnya
+update-banner-rollback-aria = Buka halaman rilis GitHub di peramban Anda
 
 # Storage Health
 storage-low-banner-title = Ruang Penyimpanan Rendah
@@ -423,6 +432,16 @@ workspace-home-error-desc = Tidak dapat memuat ruang kerja. Periksa koneksi Anda
 # sengaja tetap mengizinkan instalasi yang sudah diprovisikan, jadi pesan ini menyatakan
 # PENYEBAB kartu alat yang terkunci, bukan memblokir layar.
 workspace-home-licence-unavailable = Terminal ini tidak memiliki lisensi aktif. Alat di bawah tetap terkunci sampai diaktifkan.
+# Aksi di samping pemberitahuan itu. Membuka dasbor WEB di peramban, bukan formulir
+# di dalam aplikasi, karena mengaktifkan lisensi memerlukan akun pedagang —
+# terminal inilah yang diaktifkan, jadi ia tidak dapat menjadi tempat alurnya.
+workspace-home-licence-activate = Aktifkan di dasbor web
+workspace-home-licence-activate-aria = Buka dasbor web di peramban untuk mengaktifkan lisensi terminal ini
+# Kalimat yang sama untuk lencana boot di bagian atas shell (AppShell.tsx
+# BootStatusBadges). Dipisah dari pemberitahuan di atas karena lencana adalah pil
+# status satu baris yang harus terbaca sebagai ajakan bertindak dengan sendirinya.
+boot-license-activate = Aktifkan di dasbor web
+boot-license-activate-aria = Buka dasbor web di peramban untuk mengaktifkan lisensi terminal ini
 # DITAMPILKAN saat create_session ditolak: ruang kerja terdaftar, tetapi token sesi
 # tidak dapat dibuat, jadi perintah yang memerlukan token tidak dapat berjalan.
 workspace-session-token-error = Tidak dapat memulai sesi untuk ruang kerja ini. Periksa detail dan coba lagi.
@@ -447,7 +466,15 @@ auth-setup-email = Masuk dengan email
 auth-setup-email-desc = Kami mengirim kode sekali pakai, atau Anda bisa memakai kata sandi.
 auth-setup-back = Kembali
 auth-setup-waiting-browser = Menunggu browser Anda menyelesaikan proses masuk…
+# Kalimat umum, dan cadangan bila alasannya tidak dikenali aplikasi.
 auth-setup-google-failed = Tidak dapat masuk dengan Google. Silakan coba lagi.
+auth-setup-google-failed-reserved = Alamat email ini milik akun administrator server, yang tidak dapat dipakai untuk masuk ke toko. Gunakan akun Anda sendiri.
+auth-setup-google-failed-unverified = Google belum mengonfirmasi alamat email ini, sehingga tidak dapat ditautkan. Coba akun lain.
+auth-setup-google-failed-org-mismatch = Akun Google ini bukan milik organisasi yang sudah terpasang di perangkat ini. Masuk dengan akun pemiliknya.
+auth-setup-google-failed-org-conflict = Akun Google ini sudah tertaut ke organisasi lain.
+auth-setup-google-failed-cancelled = Proses masuk dibatalkan di browser. Anda dapat mencoba lagi.
+auth-setup-google-failed-busy = Proses masuk lain sedang berjalan. Tunggu sebentar, lalu coba lagi.
+auth-setup-google-failed-no-return = Browser tidak kembali ke aplikasi. Coba lagi, dan selesaikan proses masuk di jendela browser yang terbuka.
 auth-email-label = Alamat Email
 auth-email-placeholder = toko@example.com
 # Desktop-link email login (lihat shared.ftl).
@@ -466,7 +493,7 @@ auth-email-failed = Tidak dapat masuk. Periksa alamat email dan koneksi Anda, la
 auth-phone-label = Nomor Telepon
 auth-phone-placeholder = 08123456789
 auth-license-label = Kunci Lisensi
-auth-license-placeholder = OZ-PRO-XXXX-XXXX-XXXX
+auth-license-placeholder = OZ-PRO-XXXX-XXXX-XXXX-XXXX
 # Accessible names for the icon-only clear (×) buttons on each field of the
 # license activation form (see shared.ftl).
 auth-clear-email = Hapus alamat email

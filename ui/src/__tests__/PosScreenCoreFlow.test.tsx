@@ -387,7 +387,7 @@ pos-shift-notes = Notes
 pos-shift-summary-done = Done
 tables-title = Table Management
 retail-fn-history = Sales History
-retail-fn-stok = Stock Inquiry
+retail-fn-stok = Stock
 kds-title = Kitchen Display
 settings-page-title = Settings
 pos-cart-subtotal = Subtotal
@@ -650,7 +650,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   it('does not open payment when balancing the remaining tab fails', async () => {
     const user = userEvent.setup();
     // Scan the lines while in store-pos (the barcode handler is
-    // `enabled: activeWorkspace !== 'restaurant-pos'`, PosScreen.tsx:611), then switch to
+    // `enabled: activeWorkspace !== 'restaurant-pos'`, PosScreen.tsx:734), then switch to
     // restaurant-pos — which is what the split modal and the dine-in tab rule require.
     wsState.activeWorkspace = 'store-pos';
 
@@ -830,7 +830,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   //    so the `if (activeOpenBillId)` delete at PosScreen.tsx:1000 is never entered
   //    here.'
   //
-  // `handlePaymentComplete` (PosScreen.tsx:809) settles a paid tab with a delete whose
+  // `handlePaymentComplete` (PosScreen.tsx:960) settles a paid tab with a delete whose
   // refresh raced it:
   //
   //   deleteHeldCartScoped(token, activeOpenBillId).catch(() => { ...toast });
@@ -853,7 +853,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   //    waits on Print/Skip (:2070-2072). Dismissing the receipt is a required step.
   it('re-reads the open bills when a paid tab fails to delete', async () => {
     // Scan in store-pos (the barcode handler is `activeWorkspace !== 'restaurant-pos'`,
-    // PosScreen.tsx:611), then switch — the two-step the split case uses (:611-620).
+    // PosScreen.tsx:734), then switch — the two-step the split case uses (:734-743).
     wsState.activeWorkspace = 'store-pos';
     wsState.scopeTypeKey = 'restaurant-pos';
 
@@ -1165,7 +1165,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   //
   // The container `div.pos-cart-course-bar` mounts whenever
   // `lines.length > 0 && activeWorkspace === 'restaurant-pos' && courseFiringEnabled
-  // !== false` (CartPanel.tsx:961), which is this guard's own condition. It is the
+  // !== false` (CartPanel.tsx:1054), which is this guard's own condition. It is the
   // observable, and asserting on it is the established idiom here
   // (CartPanel.test.tsx:316/:324).
   it('ignores a slower course-firing read from the previous store', async () => {
@@ -1191,7 +1191,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     //      mount-time restore key instead;
     //   2. the bar lives in CartPanel, and portrait skips it (`:1789`). jsdom's 1024x768
     //      is landscape, so the harness answers the orientation query and this one holds;
-    //   3. `courseFiringEnabled !== false` (`CartPanel.tsx:961`), and an UNSET key resolves
+    //   3. `courseFiringEnabled !== false` (`CartPanel.tsx:1054`), and an UNSET key resolves
     //      to false (`:1223`). So read 1 must answer 'true' or the bar is hidden by design.
     //
     // The case only ever appeared to pass because a RETAIL case earlier in the file left
@@ -1255,7 +1255,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     // ⚠️ THE OBSERVABLE IS THE SECTION, NOT THE BAR (corrected 2026-10-19).
     // `CartPanel` wraps the bar in `<section className="pos-cart-course-bar-area">`
     // and only `<CourseSelectorBar>` inside it emits `.pos-cart-course-bar`
-    // (CourseSelectorBar.tsx:37). The nine-round search for `.pos-cart-course-bar`
+    // (CourseSelectorBar.tsx:69). The nine-round search for `.pos-cart-course-bar`
     // measured the wrong element: a line holding no course and no `hold` status
     // renders the bar with zero fireable buttons, but the SECTION's own gate
     // (`lines.length > 0 && restaurant-pos && courseFiringEnabled !== false`) is
@@ -1322,7 +1322,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     //
     // The observable is the SECTION, not `.pos-cart-course-bar`: the inner div is
     // rendered unconditionally by CourseSelectorBar and carries no gate of its own
-    // (CourseSelectorBar.tsx:37), while the section is what CartPanel's course-firing
+    // (CourseSelectorBar.tsx:69), while the section is what CartPanel's course-firing
     // area emits. Asserting on the inner div made this line pass BEFORE the gate
     // moved into the bar — i.e. it was true for the wrong reason.
     await act(async () => {
@@ -2930,7 +2930,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     });
 
     // Click stock inquiry button
-    const stockBtn = screen.getByRole('button', { name: /stok/i });
+    const stockBtn = screen.getByRole('button', { name: /stock/i });
     await userEvent.click(stockBtn);
 
     // Stock inquiry sub-screen should appear (renders a back button)

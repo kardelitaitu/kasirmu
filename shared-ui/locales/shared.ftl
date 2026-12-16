@@ -147,20 +147,29 @@ update-banner-title = Update available
 update-banner-new-version = New version
 update-banner-install = Install
 update-banner-installing = Installing…
+update-banner-restart-title = Update installed:
+update-banner-restart-desc = Close and reopen the app to start the new version.
 update-banner-install-aria = Download and install update
 update-banner-installing-aria = Installing update…
+# Downloaded share, 0-100. Shown in place of "Installing…" while the payload is
+# arriving, so a 100 MB download over a shop connection reads as progress rather
+# than a hang.
+update-banner-downloading = Downloading… { $percent }%
+update-banner-retry = Retry update
+update-banner-retry-aria = Retry downloading and installing the update
 update-banner-dismiss-aria = Dismiss update notification
 update-banner-dismiss = Dismiss
 dismiss = Dismiss
 update-banner-backing-up = Backing up…
 update-banner-backing-up-aria = Backing up database before update
-update-banner-backup-error = Backup failed
 update-banner-version-blocked-title = Update not available
+update-banner-version-blocked-action = Download from the website
+update-banner-version-blocked-aria = Open the download page in your browser
 update-banner-version-blocked-desc = Your version { $current } is below the minimum { $minimum } required. Please reinstall from the website.
 update-banner-rollback-title = Update may have failed
-update-banner-rollback-desc = Previous version { $version } available for download. Click to restore.
-update-banner-rollback = Restore Previous Version
-update-banner-rollback-aria = Download previous version from GitHub
+update-banner-rollback-desc = This app is running version { $version }, which is older than the version it just updated from. Open the download page to install the previous version over it.
+update-banner-rollback = Get the previous version
+update-banner-rollback-aria = Open the GitHub releases page in your browser
 
 # Storage Health
 storage-low-banner-title = Low Storage Space
@@ -377,6 +386,21 @@ workspace-home-error-desc = Could not load your workspaces. Check your connectio
 # deliberately still admits a provisioned install (appShellBootGate.test.tsx rule 2),
 # so this states the CAUSE of the locked tool cards rather than blocking the screen.
 workspace-home-licence-unavailable = This terminal has no active licence. Tools below stay locked until it is activated.
+# The action beside that notice. It opens the WEB dashboard in the browser, not
+# an in-app form, because activating a licence needs the merchant's account —
+# this terminal is the thing being activated, so it cannot host the flow.
+workspace-home-licence-activate = Activate in the web dashboard
+workspace-home-licence-activate-aria = Open the web dashboard in your browser to activate this terminal's licence
+# Same sentence, for the boot badge at the top of the shell (AppShell.tsx
+# BootStatusBadges). Kept separate from the notice above because the badge is a
+# one-line status pill and this has to read as a call to action on its own.
+# Suffix on the boot badge, whose text is the backend's own sentence
+# ("No license found. Please activate."). It only has to name WHERE — the
+# sentence already says what to do — and it is worded identically to the two
+# other activation hand-offs (workspace notice, Settings) on purpose, so the
+# same action never reads as two different things.
+boot-license-activate = Activate in the web dashboard
+boot-license-activate-aria = Open the web dashboard in your browser to activate this terminal's licence
 # Shown when create_session is rejected: the workspace is listed, but no session
 # token could be minted for it, so token-taking commands cannot run. The toast's
 # Show detail carries the backend reason (clock rollback, denied workspace type,
@@ -401,7 +425,7 @@ layout-rotate-to-landscape = Rotate your device to landscape for the full layout
 statusbar-conflict-count = { $count } sync conflict(s) resolved
 # SYNC-12: StatusBar visible labels + ARIA (localized at the render boundary)
 statusbar-app-status-aria = Application status
-statusbar-version = v0.0.41
+statusbar-version = v0.0.42
 statusbar-sync-name = Sync
 statusbar-gateway-name = Stripe
 statusbar-license = Proprietary License
@@ -416,7 +440,15 @@ statusbar-latency-msg = { $name } · { $ms }ms
 # $cause is the server's own subsystem label (e.g. "database"), passed through.
 statusbar-degraded-msg = { $name } · Degraded — { $cause }
 statusbar-version-latest-msg = Version up to date
+# The update check did not answer (offline, every endpoint failed, or no endpoint
+# configured). Deliberately NOT "up to date": that is a claim the check never made.
+statusbar-version-unknown-msg = Update status unknown - the check did not answer
 statusbar-version-update-msg = Update available
+# Clicking the version pill re-runs the update check; this is what it announces.
+statusbar-version-checking-again = Checking for updates…
+# Appended to the version tooltip so the click affordance is discoverable — an
+# icon that silently re-runs a network check is a secret.
+statusbar-version-check-again-hint = Click to check again
 # Service-health contracts (saas-3): payment + device-connectivity pills
 statusbar-payment-label = Payment
 statusbar-devices-label = Devices
@@ -489,7 +521,17 @@ auth-setup-email = Sign in with email
 auth-setup-email-desc = We email a one-time code, or you can use your password.
 auth-setup-back = Back
 auth-setup-waiting-browser = Waiting for your browser to finish signing in…
+# The generic sentence, and the fallback whenever the reason is not one the app recognizes.
+# The four below name the reason the licence server gave, so a deliberate refusal is not
+# reported as a transient failure the merchant should simply retry.
 auth-setup-google-failed = Could not sign in with Google. Please try again.
+auth-setup-google-failed-reserved = This email address belongs to the server's administrator account, which cannot be used to sign in to a shop. Use your own account.
+auth-setup-google-failed-unverified = Google has not confirmed this email address, so it cannot be linked. Try another account.
+auth-setup-google-failed-org-mismatch = This Google account does not belong to the organization this device is already set up for. Sign in with the account that owns it.
+auth-setup-google-failed-org-conflict = This Google account is already linked to a different organization.
+auth-setup-google-failed-cancelled = Sign-in was cancelled in the browser. You can try again.
+auth-setup-google-failed-busy = Another sign-in is already in progress. Wait a moment, then try again.
+auth-setup-google-failed-no-return = The browser never came back to the app. Try again, and finish the sign-in in the browser window that opens.
 auth-email-label = Email Address
 auth-email-placeholder = store@example.com
 # Desktop-link email login (ADR #54 §2.6). The screen walks address -> code, or
@@ -510,7 +552,7 @@ auth-email-failed = Could not sign in. Check the address and your connection, th
 auth-phone-label = Phone Number
 auth-phone-placeholder = 08123456789
 auth-license-label = License Key
-auth-license-placeholder = OZ-PRO-XXXX-XXXX-XXXX
+auth-license-placeholder = OZ-PRO-XXXX-XXXX-XXXX-XXXX
 # Accessible names for the icon-only clear (×) buttons on each field of the
 # license activation form. Resolved via l10n.getString() at the render
 # boundary, so a missing key here leaves the button unnamed, not English.

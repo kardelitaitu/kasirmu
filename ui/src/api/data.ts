@@ -356,7 +356,7 @@ export const importData = (
 // ── C8 S5b: the restore surface ───────────────────────────────
 //
 // All three commands are DESKTOP-only and every one of them resolves a session
-// on the Rust side (apps/desktop-tauri/src/commands/data.rs:171-231), so unlike
+// on the Rust side (apps/desktop-tauri/src/commands/data.rs:144-209), so unlike
 // `getBackupStatus` there is no unscoped twin to fall back to: without a
 // session token these cannot be called at all, and the UI says so rather than
 // firing a doomed invoke.

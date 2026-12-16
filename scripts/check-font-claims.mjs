@@ -5,7 +5,7 @@
  *
  * The population widened in stages, and the sentence had to follow it: it began as the
  * reproduction block of todo-font-system.md, then took on the bundle-budget facts, and now
- * covers claims published in docs/plans/_active/notes.md items 37 onward as well. Calling all of that
+ * covers claims published in docs/plans/_active/todo-audit-and-analytics-deferred-index.md items 37 onward as well. Calling all of that
  * "the plan's reproduction block" would leave the tool's own description narrower than its
  * set -- the exact defect this file keeps finding in other people's counts.
  *
@@ -177,13 +177,18 @@ check('first-party @font-face rules under ui/src', cleanAbsence(faces, [0, 1]),
   'no output -- the word occurs in ui/src only inside comments, and that gap is the point');
 
 // ---- row: glyph-relative sizing --------------------------------------------------
-const ch = run(['git', '--no-optional-locks', 'grep', '-nE', '[0-9](\\.[0-9]+)?ch\\b', '--', ':(glob)ui/src/**/*.css']);
+// The boundary after the unit is spelled as an explicit non-word class plus
+// end-of-line, not a word-boundary token: `\\b` is not honoured by every git grep -E
+// backend (measured 2026-12-08 on the macOS dev host -- the row read 0 sites while GNU
+// grep, `git grep -P`, and the Linux CI runner all see the six), so a GNU-only
+// boundary made this row host-shaped. The class is the same match everywhere.
+const ch = run(['git', '--no-optional-locks', 'grep', '-nE', '[0-9](\\.[0-9]+)?ch([^0-9A-Za-z_]|$)', '--', ':(glob)ui/src/**/*.css']);
 if (!ch.ran) { console.error('the ch grep could not run (status ' + ch.status + ')'); process.exit(2); }
 const chLines = ch.out.trim().split('\n').filter(Boolean);
-check('ch sizing sites under ui/src', chLines.length === 6 && chLines.every((l) => l.includes('max-width')),
+check('ch sizing sites under ui/src', chLines.length === 8 && chLines.every((l) => l.includes('max-width')),
   `${chLines.length} line(s)${chLines.every((l) => l.includes('max-width')) ? ', all max-width' : ', NOT all max-width'}`,
-  // 3 -> 5 on 2026-09-30: screens-placeholder.css:15 `max-width: 68ch` arrived at 224482e4f (feat(ui): scaffold blank settings screens with localized placeholders, 2026-09-09) -- seven weeks BEFORE this literal was written at 3aa02090f (2026-09-16), so it was never a recount, it was a wrong baseline: the first run of this row would have said 5 and been told it agreed. The four originals are the 32ch/24ch caps in AppLayout.css, tablet.css, CartPanel.css and PosScreen.css, all from before 2026-07-06. The added one is a prose measure cap on a placeholder, same rule, so 5 is the honest count and the floor worth keeping is "all max-width", not the number. 5 -> 6 on 2026-10-07: TopologyScreen.css:174 `max-width: 44ch` arrived at d7c80facc.
-  'exactly 6, all max-width');
+  // 3 -> 5 on 2026-09-30: screens-placeholder.css:15 `max-width: 68ch` arrived at 224482e4f (feat(ui): scaffold blank settings screens with localized placeholders, 2026-09-09) -- seven weeks BEFORE this literal was written at 3aa02090f (2026-09-16), so it was never a recount, it was a wrong baseline: the first run of this row would have said 5 and been told it agreed. The four originals are the 32ch/24ch caps in AppLayout.css, tablet.css, CartPanel.css and PosScreen.css, all from before 2026-07-06. The added one is a prose measure cap on a placeholder, same rule, so 5 is the honest count and the floor worth keeping is "all max-width", not the number. 5 -> 6 on 2026-10-07: TopologyScreen.css:174 `max-width: 44ch` arrived at d7c80facc. 6 -> 8 on 2026-12-16: DesktopUpdateCard.css:37 `max-width: 60ch` (025cb484f, the desktop updater surface) and RetailPosScreen.css:1705 `max-width: 24ch` (cff5033c3, the Store POS cart empty state) -- both prose measure caps, so the floor stays "all max-width".
+  'exactly 8, all max-width');
 
 // ---- row: font binaries tracked in git -------------------------------------------
 const bins = run(['git', '--no-optional-locks', 'ls-files', '*.woff2', '*.woff', '*.ttf', '*.otf', '*.eot']);

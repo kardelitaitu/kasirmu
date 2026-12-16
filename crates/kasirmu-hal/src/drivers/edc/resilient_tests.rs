@@ -142,6 +142,51 @@ async fn failed_probe_immediately_reopens_breaker() {
 }
 
 #[tokio::test]
+async fn a_probe_answered_with_the_terminals_own_error_does_not_wedge_the_breaker_half_open() {
+    // Script: two timeouts (trip the breaker), then the probe's answer -- a
+    // truncated frame, i.e. the terminal replied with its OWN error -- then
+    // normal approvals once the device is back.
+    let sim = Arc::new(LoopbackEdcTerminal::with_script(
+        vec![
+            EdcBehaviour::TimeoutAfterCharge,
+            EdcBehaviour::TimeoutAfterCharge,
+            EdcBehaviour::TruncatedResponse,
+        ],
+        EdcBehaviour::Approve,
+    ));
+    let resilient = ResilientEdcTerminal::with_config(sim, fast_config(2, 60, 50));
+
+    // Trip the breaker to Open on two consecutive timeouts.
+    let _ = resilient.sale(idr(10000), None).await;
+    let _ = resilient.sale(idr(10000), None).await;
+    assert_eq!(resilient.state().await, CircuitState::Open);
+
+    // Wait out the cooldown, then let the single HalfOpen probe reach the
+    // device. The device answers it with a protocol error.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let probe = resilient.sale(idr(10000), None).await;
+    assert!(
+        matches!(probe, Err(HalError::Protocol(_))),
+        "the probe must surface the device's own error, not a synthetic one"
+    );
+
+    // A device that answered is a device that is alive: the breaker must
+    // close, and the NEXT call must reach the terminal instead of failing
+    // fast forever.
+    assert_eq!(
+        resilient.state().await,
+        CircuitState::Closed,
+        "a probe answered with the terminal's own error proves it is reachable, so the breaker must not sit HalfOpen"
+    );
+    let after = resilient.sale(idr(10000), None).await;
+    assert!(
+        after.is_ok(),
+        "a probe that was answered with the terminal's own error must not leave the register locked out of a terminal that just proved it is alive"
+    );
+    assert_eq!(after.unwrap().transaction_id, Some("LOOPBACK-0004".into()));
+}
+
+#[tokio::test]
 async fn timeout_wrapping_slow_terminal_operation() {
     let sim = Arc::new(LoopbackEdcTerminal::new());
     // Artificial latency of 200ms

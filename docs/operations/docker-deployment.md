@@ -295,9 +295,13 @@ needed.
 |----------|---------|---------|-------------|
 | `OZ_API_PORT` | `3099` | pos-cloud-server | HTTP listen port |
 | `RUST_LOG` | `info` | pos-cloud-server | Log level (debug, info, warn, error) |
-| `OZ_DB_PATH` | `/data/kasir.db` | pos-cloud-server | SQLite database path |
-| `REDIS_URL` | `redis://redis:6379` | pos-cloud-server | Redis connection string |
-| `REDIS_CACHE_TTL` | `300` | pos-cloud-server | Redis cache TTL (seconds) |
+| `OZ_DB_PATH` | `var/kasir.db` (compose sets `/data/kasir.db`) | pos-cloud-server | SQLite database path — the compiled default at `apps/cloud-server/src/config.rs:239` is relative, which is why compose pins an absolute path (`ops/docker/docker-compose.yml:52`) |
+| `OZ_REDIS_URL` | *(unset)* | pos-cloud-server | Redis connection string, read as `OZ_REDIS_URL` (`apps/cloud-server/src/config.rs:305`) and consumed by `connect_redis` at `apps/cloud-server/src/main.rs:348`. **Compose exports the bare `REDIS_URL`** (`ops/docker/docker-compose.yml:65`), which nothing in Rust reads — on this stack the rate limiter falls back to in-process. Set `OZ_REDIS_URL` to use the Redis container. |
+
+> **Not a variable: `REDIS_CACHE_TTL`.** This table used to list it as a server knob.
+> It has no reader in any language here — the only surviving trace is the settings key
+> `redis.cache_ttl` (`platform/core/src/settings/keys.rs:153`) — and the compose file
+> still exports it (`ops/docker/docker-compose.yml:66`), so it is inert in both places.
 | `DATABASE_URL` | _(empty)_ | pos-cloud-server | PostgreSQL connection string |
 | `OZ_ADMIN_KEY` | _(unset)_ | license-server | Bearer key for the Go server's admin API (`admin_dashboard.go`). **Not** passed through by `ops/docker/docker-compose.yml`, so on this stack key auth is closed (every bearer 401s); admin access is an admin-tenant web session. Empty/whitespace behaves the same — fail-closed, never "unset = open" |
 | `OZ_ADMIN_EMAIL` | _(unset)_ | license-server | Admin tenant email anchoring the web-session admin path. Unset = the compiled-in fallback address is used — see the dev-fallback section below for a check |

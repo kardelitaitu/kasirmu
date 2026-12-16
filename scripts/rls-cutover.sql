@@ -96,12 +96,13 @@ END $$;
 --     at all — children of tenant-scoped parents (inventory /
 --     stock_movements / stock_summary→products) or shared catalogs
 --     (categories, roles); (b) `sale_lines`, which DOES carry tenant_id and
---     is RLS-ENABLEd in init, but whose FORCE (and main-list grant move) is
---     deferred until live-PG verification proves every REST path touching
---     it sets the GUC first — same deferral bucket as locations /
---     media_assets / user_location_access. Without these grants the REST
---     surface fails with permission denied the moment FORCE RLS is
---     switched on for the main list.
+--     is RLS-ENABLEd in init, but whose FORCE is deferred until live-PG
+--     verification proves every REST path touching it sets the GUC first —
+--     same deferral bucket as locations / media_assets /
+--     user_location_access (see step 2f: the FORCE is deferred, the GRANT
+--     is not — a grant is reachability, not a bypass question). Without
+--     these grants the REST surface fails with permission denied the
+--     moment FORCE RLS is switched on for the main list.
 DO $$
 DECLARE
     t text;
@@ -170,6 +171,63 @@ DECLARE
     t text;
 BEGIN
     FOREACH t IN ARRAY ARRAY['processed_webhooks','payments']
+    LOOP
+        EXECUTE format(
+            'GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app', t
+        );
+    END LOOP;
+END $$;
+
+-- 2f. The protected tables step 2 missed. Measured 2026-12-10: RLS_TABLES
+--     holds 29 tenant tables and this script granted oz_app DML on 23 of
+--     them — six appeared in NO grant: sale_idempotency, locations,
+--     edc_terminals, receipt_number_counters, entity_index_cursors,
+--     entity_index_tombstones. They are covered by
+--     `scripts/rls-cutover-force-remaining.sql`, which FORCEs the same
+--     seven (sale_lines plus these six) but issues no grants of its own,
+--     and whose header records the run order: cutover.sql FIRST, because it
+--     "creates the roles and the grants". So after the documented
+--     cutover sequence the app role could not reach six protected tables,
+--     and the fail-closed RLS story cannot bind a role that has no grant.
+--
+--     WHY THE GRANT IS SEPARATE FROM THE FORCE. A grant answers a
+--     REACHABILITY question; FORCE answers whether the OWNER still bypasses
+--     the policy. They are orthogonal: a table whose FORCE is deliberately
+--     deferred (audited as having no PG writer, so an unscoped read is the
+--     only thing a policy could deny) still needs its grant the moment the
+--     app connects as oz_app — and oz_app is what the app connects as from
+--     the first cutover run, before any completion script. Step 2b's
+--     comment above coupled the two ("FORCE (and main-list grant move)"),
+--     which is the reasoning error this block repairs: deferring a grant
+--     to follow a deferred FORCE leaves the app role unable to reach a
+--     table the schema already protects. The FORCE decision for these six
+--     stays exactly where it was — in the completion script.
+--
+--     THE ONE WITH A LIVE WRITE PATH: sale_idempotency. The cloud server
+--     mounts the full kasirmu_api router (apps/cloud-server/src/main.rs:993,
+--     crates/kasirmu-api/src/lib.rs:378 mounts POST /api/v1/sales), and the
+--     PG branch of that handler CLAIMS IDEMPOTENCY BEFORE ANY SALE ROW IS
+--     WRITTEN (crates/kasirmu-api/src/routes/sales.rs:332 ->
+--     crates/kasirmu-api/src/pg/sales.rs:317, INSERT INTO
+--     sale_idempotency). That insert is GUC-scoped (set_config precedes it
+--     at :265/:311), so the policy is satisfied — it was the missing GRANT,
+--     not the policy, that turned a retried idempotent POST /api/v1/sales
+--     into `permission denied for table sale_idempotency` instead of the
+--     original receipt. The other five have no PG writer (audited in the
+--     completion script's header); the grant is what keeps the set uniform.
+--
+--     Pinned by apps/cloud-server/src/db_tests.rs
+--     ::rls_cutover_grants_cover_every_protected_table, which parses every
+--     `GRANT ... TO oz_app` in this file and the completion script and
+--     requires each of RLS_TABLES's 29 names to appear in one. It runs
+--     without PostgreSQL, so the drift is caught without a cluster.
+DO $$
+DECLARE
+    t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['sale_idempotency','locations','edc_terminals',
+                            'receipt_number_counters','entity_index_cursors',
+                            'entity_index_tombstones']
     LOOP
         EXECUTE format(
             'GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app', t

@@ -13,6 +13,9 @@
 # Environment:
 #   OZ_API_SECRET    — JWT secret (default: e2e-test-secret)
 #   OZ_API_PORT      — Cloud server port (default: 3099)
+#   E2E_CLOUD_PORT   — HOST port the cloud server is published on (default: 3099).
+#                      Container-side port stays 3099; set this when 3099 is
+#                      taken by another stack on the same machine.
 #   E2E_LICENSE_PORT — HOST port the license server is published on (default: 8080).
 #                      The CONTAINER port stays 8080; only the host side moves,
 #                      so the healthcheck above and every in-container URL are
@@ -33,7 +36,12 @@ services:
       # file, so it carries the ops/docker/ prefix.
       dockerfile: ops/docker/Dockerfile.server
     ports:
-      - "3099:3099"
+      # Host side only: the container keeps 3099, so OZ_API_PORT and the
+      # healthcheck below are unaffected. Override this when another local
+      # stack already holds 3099 (measured 2026-12-08: a second compose
+      # project on this host published 3099, and `compose up --wait` then
+      # failed the whole E2E setup while every other container was healthy).
+      - "${E2E_CLOUD_PORT:-3099}:3099"
     environment:
       OZ_DB_PATH: /data/e2e-test.db
       OZ_API_PORT: "3099"
@@ -90,7 +98,11 @@ services:
   e2e-redis:
     image: public.ecr.aws/docker/library/redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
     ports:
-      - "6379:6379"
+      # Host side only, same reason and shape as E2E_CLOUD_PORT above: a local
+      # stack already publishing 6379 would otherwise fail the whole E2E setup.
+      # Nothing host-side dials redis (the services reach it as e2e-redis:6379 on
+      # the compose network), so there is no URL to keep in step.
+      - "${E2E_REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s

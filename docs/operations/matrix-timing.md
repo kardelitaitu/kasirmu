@@ -1,8 +1,15 @@
 # Where the local matrix actually spends its time
 
 Measured 2026-10-23 on branch `0.0.41`, AMD Ryzen 9 7950X, steps 1-36 of `scripts/check.sh`
-(the run stops at step 37 because this machine has no PostgreSQL — see
+(the run stops at the first PostgreSQL-gated step, `test workspace`, because that machine had no PostgreSQL — see
 [agent-gates.md](agent-gates.md)).
+
+> **Every number below is a measurement of that machine, not of the tree.** The development host
+> moved to macOS (Apple Silicon) on 2026-12-07, and none of this has been re-measured there.
+> Read the ratios — one step is half the runtime, half the steps are free — as the durable
+> finding; treat the absolute seconds as one host's snapshot. The step COUNT is the one figure
+> that travels: `check.sh` carries 230 `step` invocations today, which is what the "230 today"
+> below was counting.
 
 ```
 36 steps measured    total 538 s
@@ -54,14 +61,12 @@ STATIC (pure python / node checks)       28 steps   194 s   <- independent subpr
 **So the honest ranking is: parallelise the static half, not the step list.** `verify-selftest-sweep.py`
 already proved the pattern on this corpus — 50 checkers, 8-wide, 362 s -> 232 s in round 46.
 The ceiling is 155 s, which is 29% of the 538 s measured, not the "half the matrix" the
-step count suggests.
-
-So the honest ranking is: parallelise the static middle, not the step list. The sweep
-already proved the pattern works on this corpus.
+step count suggests. Read the 155 s as an upper bound: the concurrency measurement below
+finds that two jobs dominate the static half, so the achievable figure is lower.
 
 ## Why this file exists
 
-`check.sh` has grown from 134 steps (round 45) to 141 today, and five of the last five
+`check.sh` has grown from 134 steps (round 45) to 230 today, and five of the last five
 commits touching it ADDED a step. "The matrix is too big" became a recurring note in the
 round agenda with no number behind it.
 
@@ -123,8 +128,9 @@ writes an intentionally BROKEN script (unterminated quote) and leaves it on disk
 
 Two consequences, and only one needs concurrency to bite:
 
-1. `check.sh` runs the plain checker and its self-test as ADJACENT STEPS (87/88, and the same
-   pair shape recurs at 216/221, 228/229, 470/471, 646/647, 872/873, 875/876, 886/887). A
+1. `check.sh` runs the plain checker and its self-test as ADJACENT STEPS (the
+   `verify-shell-syntax.py` pair sits at `check.sh:1201-1202`, `:1209-1210` for the PowerShell
+   variant; re-derive the pair rather than trusting a hand-copied line number). A
    concurrent rewrite would schedule them together, and the plain run could read the
    half-written file and report a PARSE ERROR on a clean tree. **Ten deliberate trials did not
    reproduce this**, so it is recorded as LATENT, not demonstrated.
@@ -142,3 +148,27 @@ The measured ceiling on the static half stays **~155 s** (194 s of independent s
 best 5x). Eight-way is not achievable because two jobs dominate, and the realistic figure is
 closer to 1.9-2.5x on that slice -- **call it 60-100 s, not 155 s.** The earlier estimate assumed
 uniform sizes, which this measurement disproves.
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (2 findings).
+     FINDING 1 — the file said the same thing twice. Two consecutive paragraphs both concluded
+     "parallelise the static half, not the step list", the second ("static middle") a near-copy
+     of the first left behind by an edit. The duplicate is gone and the surviving paragraph now
+     carries the caveat the later measurement adds, so a reader who stops at the first
+     recommendation does not walk away with the 155 s figure the same file later calls
+     unreachable.
+     FINDING 2 — no host scope. Everything here was measured on an AMD Ryzen 9 7950X under
+     branch 0.0.41, and the development host moved to macOS (Apple Silicon) on 2026-12-07
+     without these numbers being re-taken. The page now says so at the top, and separates the
+     finding that travels (the ratios) from the one that does not (the absolute seconds).
+     RE-VERIFIED: the step count "230 today" is still exact — `scripts/check.sh` carries 230
+     `step` invocations (226 distinct labels); the shell/self-test adjacency the hazard note
+     describes is still real, `step "shell syntax"` at `scripts/check.sh:1201` and the
+     PowerShell pair at `:1209`; the probe that hazard is about now lands in `_scratch_dir`
+     (`scratch` at `scripts/verify-shell-syntax.py:420`), which is `ROOT / "target"`, so the fix described is
+     the fix shipped; and
+     `scripts/verify-selftest-sweep.py`, the tool the ranking rests on, still exists.
+     NOT RE-MEASURED, and left as the historical record it is: the 538 s total, the per-step
+     seconds, the 0 s count, the sccache hit rate, and the serial-vs-concurrent 1.9x. Re-taking
+     them means running the whole matrix on this host, which is the work this file exists to
+     argue about, not something an audit should spend. -->
+> last audited 08-12-26 by docs-auditor

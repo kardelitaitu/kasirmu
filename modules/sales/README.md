@@ -1,4 +1,23 @@
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Full re-audit; the 2026-07-22-31-08 marker is retained as original evidence below. · REPAIRED: §Registration said modules are registered "during `AppState::new()`". They are registered in `platform_startup::init_module_system` (`platform/startup/src/lib.rs:129` for this module), called from `apps/desktop-tauri/src/lib.rs:270`, not from `AppState::new()` — corrected, matching the sibling module READMEs' "during application setup". · VERIFIED AND LEFT ALONE: every owned path resolves; the manifest block matches `modules/sales/manifest.json` (deps `[inventory]`, perms `sales:void`/`sales:refund`/`reports:view`) ; the three lifecycle hooks are stubs and their log strings match lib.rs exactly; the PROMO-3 (promotion engine in checkout), COR-7 (`attemptId` → per-split `idempotency_key` replay guard) and LOY-03 (loyalty reversal inside the refund transaction) behaviours are all present in the tree; the `SalesRepository`/`SalesService` mirror is test-only and pinned by `boundary_contract.rs`, real but not the runtime path. · NOT re-measured: the sale-pipeline DB behaviour. -->
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) ·
+     Re-audit opened by a gate-scope change: `check-cite-lines.py` now grades crate and module
+     READMEs, so this page's citations are graded for the first time.
+     · MINOR, the only defect found: the §Registration citation was unanchored. The coordinate
+     `platform/startup/src/lib.rs:129` is CORRECT (`k.register(Box::new(modules_sales::SalesModule::new()))?`),
+     but the line's only backticked tokens were `platform_startup::init_module_system` and
+     `apps/desktop-tauri/src/lib.rs`, so the checker graded :129 against `init_module_system`,
+     which lives at :122 — a false DRIFTED. Fixed by naming the registered symbol on the line.
+     This is the third time this campaign has hit the same shape: a correct number graded against
+     a neighbour's symbol, which reads as a stale citation and is not one.
+     · VERIFIED AND LEFT ALONE: the three lifecycle hooks are still stubs with the exact log
+     strings quoted (`modules/sales/src/lib.rs:87-108`, the `on_load`/`on_start`/`on_stop` stubs); `repository.rs`/`service.rs` and
+     `tests/boundary_contract.rs` all exist; every §Currently Owns path resolves; manifest.json
+     matches the Module Info table row for row (version 1.0.0, deps `[inventory]`, three
+     permissions); registration is genuinely in `init_module_system`, called from
+     `apps/desktop-tauri/src/app_setup.rs:146`.
+     · NOT re-measured: the runtime behaviour of the mirror, and whether the stub hooks ever fire
+     in a live shell. -->
+
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Full re-audit; the 2026-07-22-31-08 marker is retained as original evidence below. · REPAIRED: §Registration said modules are registered "during `AppState::new()`". They are registered in `platform_startup::init_module_system` (`platform/startup/src/lib.rs:129` for this module), called from `apps/desktop-tauri/src/lib.rs:270`, not from `AppState::new()` — corrected, matching the sibling module READMEs' "during application setup". · VERIFIED AND LEFT ALONE: every owned path resolves; the manifest block matches `modules/sales/manifest.json` (deps `[inventory]`, perms `sales:void`/`sales:refund`/`reports:view`) ; the three lifecycle hooks are stubs and their log strings match lib.rs exactly; the PROMO-3 (promotion engine in checkout), COR-7 (`attemptId` → per-split `idempotency_key` replay guard) and LOY-03 (loyalty reversal inside the refund transaction) behaviours are all present in the tree; the `SalesRepository`/`SalesService` mirror is test-only and pinned by `boundary_contract.rs`, real but not the runtime path. · NOT re-measured: the sale-pipeline DB behaviour.  dead-ref: ok: superseded stamp quotes this coordinate without its symbol; the anchored form is in the body below. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
 
@@ -42,7 +61,7 @@ The module implements `foundation::contracts::Module`. Its lifecycle hooks are c
 
 ## Registration
 
-Registered with the kernel during module-system initialization (`platform_startup::init_module_system`, called from `apps/desktop-tauri/src/lib.rs` — at `platform/startup/src/lib.rs:129` for this module):
+Registered with the kernel during module-system initialization (`platform_startup::init_module_system`, called from `apps/desktop-tauri/src/lib.rs`). This module's own registration is the `k.register(Box::new(modules_sales::SalesModule::new()))?` call at `platform/startup/src/lib.rs:129`:
 
 ```rust
 use modules_sales::SalesModule;
@@ -66,4 +85,4 @@ kernel.start_all()?;
 }
 ```
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

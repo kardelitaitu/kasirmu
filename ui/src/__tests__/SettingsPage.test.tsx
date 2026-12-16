@@ -34,7 +34,7 @@ import sharedFtl from '@/locales/shared.ftl?raw';
 import SettingsPage, { PARTIAL_ERROR_TOAST_MS } from '@/features/settings/SettingsPage';
 import { BrandProvider } from '@/contexts/BrandContext';
 import { CurrencyProvider } from '@/contexts/CurrencyContext';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { getAvailableLocales, getLocaleLabel } from '@/i18n';
 import { NAV_ITEMS, NAV_L10N_KEYS } from '@/features/settings/SettingsNavTree';
 import { SETTINGS_SCREENS } from '@/features/settings/screens/registry';

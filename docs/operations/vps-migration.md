@@ -827,14 +827,14 @@ docker run -d \
 ```
 
 > **On the two names in this section.** `oz-pos-cloud:latest` is a Docker image tag and
-> `oz-cloud-server` is a container name, and both are the OPERATOR'S choice at `docker
-> build` / `docker run` time -- this repository pins neither. `ops/docker/docker-compose.prod.yml:26`
+> `oz-cloud-server` is a container name, and both are the OPERATOR'S choice at `docker build` /
+> `docker run` time -- this repository pins neither, and the `services` key below names it at `ops/docker/docker-compose.prod.yml:26`
 > and `ops/docker/docker-compose.override.yml:22` both name the service `pos-cloud-server`,
 > and no compose file in the repo sets `container_name:`. So every `docker stop
 > oz-cloud-server` below works only against a container created with exactly this
 > section's `--name`; if you deploy through compose, substitute the name compose gives
 > it. The one name the repository does own is the Rust package, `kasirmu-cloud`, which
-> `ops/docker/Dockerfile.server:179` builds and :212 copies to `/app/kasirmu-cloud`.
+> `ops/docker/Dockerfile.server:187` builds and `:224` copies to `/app/kasirmu-cloud`.
 >
 > **Note:** If running without Docker, the binary is built via `cargo build --package kasirmu-cloud --bin kasirmu-cloud --release` and produces `target/release/kasirmu-cloud`. Defaults: `OZ_API_PORT=3099`, `OZ_DB_PATH=/data/kasir.db`.
 
@@ -1149,7 +1149,7 @@ This is the safety net — it always works regardless of Layers 1 and 2.
 |---------|-------------|-----|
 | `curl` to old server returns 200, not 421 | Forgot to set `OZ_REDIRECT_ONLY=true` | Check env vars, restart container |
 | Redirect returns 421 but wrong URL | `OZ_SYNC_REDIRECT_URL` misconfigured | Verify the env var, restart |
-| Server exits at startup: `OZ_SYNC_REDIRECT_URL is set but OZ_REDIRECT_ONLY is not 'true'` | The URL was set without the mode flag — both directions are validated | Add `OZ_REDIRECT_ONLY=true`, or unset `OZ_SYNC_REDIRECT_URL` if you did not mean to run in redirect mode |
+| Server exits at startup: `OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set` | The mode flag was set without a target URL. **Only this direction is checked** (`apps/cloud-server/src/config.rs:212-214`) — a `OZ_SYNC_REDIRECT_URL` with no `OZ_REDIRECT_ONLY=true` is silently ignored, which is the row below | Add `OZ_REDIRECT_ONLY=true`, or unset `OZ_SYNC_REDIRECT_URL` if you did not mean to run in redirect mode |
 | Terminals not migrating after hours | Terminals are offline or have long sync intervals | Check `tail -f` logs on old server; wait up to 30 days |
 | Old server OOM or crash in redirect mode | Very unlikely (~5 MB RAM usage) | Check `docker stats oz-cloud-redirect` |
 | New server shows "database opened" but no data | DB wasn't transferred correctly | Re-run Data Transfer verification steps |

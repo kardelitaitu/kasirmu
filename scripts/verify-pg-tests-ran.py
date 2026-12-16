@@ -99,15 +99,18 @@ ARM_RE = re.compile(r'eprintln!\s*\(\s*"[^"]*skip', re.IGNORECASE)
 # ARM_CRATES bounds the membership, and a partition that sums correctly can still
 # be walking a silently narrowed population.
 #
-# Measured baseline: 95 arms across 16 test files in 3 crates. Moved 64 -> 66 -> 68 -> 84 -> 88 -> 95:
+# Measured baseline: 97 arms across 16 test files in 3 crates. Moved 64 -> 66 -> 68 -> 84 -> 88 -> 95 -> 97:
 # +16 across cloud-server (quota detector, reconciliation, stock guard, trigger ports)
 # and platform-sync; +4 measured 2026-09-27; +7 measured 2026-10-22 (+4 in kasirmu-api/src/pg_tests.rs
-# to 19, plus email_pg and db_tests additions). The floor is NOT moved with it: 95 received arms push the
+# to 19, plus email_pg and db_tests additions); +2 measured 2026-12-10, BOTH landing in the ONE
+# file it already counted (kasirmu-api/src/pg_tests.rs 19 -> 21, one arm apiece from d32121f0c
+# and 0df08b108, while every other arm file held its count exactly). The floor is NOT moved with
+# it: 97 received arms push the
 # census further above the floor, which is the direction this guard is meant to
 # tolerate, and re-raising the floor would erode the headroom that absorbs a
 # legitimate conversion.
-ARM_FLOOR = 65  # headroom below 95: absorbs a legitimate conversion, fires on drift
-ARM_BASELINE = 95
+ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on drift
+ARM_BASELINE = 97  # measured 2026-12-10 -- see the census history above for where the +2 came from
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -419,11 +422,11 @@ def source_findings(arms: int, per_file: dict[str, int]) -> list[str]:
     if arms < ARM_FLOOR:
         notes.append(
             f"SOURCE: {arms} arms is below the floor of {ARM_FLOOR} (baseline\n"
-            f"      {ARM_BASELINE} measured 2026-10-22 across 16 files in 3 crates).\n"
+            f"      {ARM_BASELINE} measured 2026-12-10 across 16 files in 3 crates).\n"
             "      A silent shrink is the failure this floor exists for: if the\n"
             "      messages were reworded, or a shape rule narrowed, the census\n"
             "      drops and a green still prints. Diff\n"
-            "      `--census-only` against the table in done-todo-open-debt-program.md\n"
+            "      `--census-only` against the table in docs/plans/_done/done-todo-open-debt-program.md\n"
             "      Phase 5 before proceeding."
         )
 
@@ -1155,7 +1158,7 @@ def _shell_ladder_body() -> int:
     rungs = []
 
     # 1. Killing rung: single-arm fixture tree under apps/cloud-server.
-    #    Under the mutant (base = ROOT), it sees the real repo's 95 arms
+    #    Under the mutant (base = ROOT), it sees the real repo's 97 arms
     #    and fails the arm count check.
     sample_arm = (
         'fn t() {\n'

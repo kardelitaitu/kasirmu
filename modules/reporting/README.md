@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE (re-verified, no repair) · Re-derived every load-bearing claim against HEAD; see the dated section at the end. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (2 minor) · Supersedes the 2026-10-08 stamp (kept verbatim below with the 2026-07-22 marker). · REPAIRED: the §Lifecycle hook-message list was the only inaccuracy — it claimed `on_start` logs "ready for reporting" and `on_stop` logs "cleaning up"; the code logs `"reporting module: on_start — ready"` and `"reporting module: on_stop — shutting down"` (`modules/reporting/src/lib.rs:105-111`). Both strings now match. The first line already carried the correct `:130` registration coordinate. · VERIFIED AND LEFT ALONE: the MSL-11 removal story is exact — `SaleCompletedReporter` survives only in explanatory comments (`modules/reporting/src/handlers.rs`, `platform/startup/src/startup_tests.rs:535`), `platform/startup/src/lib.rs:130` registers only `ReportingModule`, `handlers.rs` is a deliberately handler-free module, and the aggregates it describes really do live in `crates/kasirmu-core/src/db/reports`. Manifest deps `[inventory, sales]` + perms match `modules/reporting/manifest.json`. · NOT re-measured: the DB behaviour of `daily_revenue`/`weekly_revenue`/`monthly_revenue` (REP-03/REP-04). -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
@@ -76,4 +77,21 @@ kernel.start_all()?;
 }
 ```
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+Nothing on this page had drifted. The MSL-11 removal it describes is complete in both
+directions — the handler is gone from the tree, and the aggregates it claimed to serve are
+computed from the live tables.
+
+- `ReportingModule` is still registered at `platform/startup/src/lib.rs:130`, and it is the
+  only reporting subscription site.
+- `modules/reporting/src/handlers.rs` is still an intentionally empty module: doc comments
+  only, no `subscribe` call, no handler type.
+- The replacement really does exist and really does the three things the page credits it with:
+  `daily_revenue` at `crates/kasirmu-core/src/db/reports/revenue.rs:326`, with the
+  `FULL OUTER` sales/refunds join at `crates/kasirmu-core/src/db/reports/revenue.rs:175`.
+- `SaleCompletedReporter` no longer appears anywhere outside dated records.
+
+NOT re-measured: the report exports the page's opening sentence mentions.
+
+> last audited 09-12-26 by docs-auditor

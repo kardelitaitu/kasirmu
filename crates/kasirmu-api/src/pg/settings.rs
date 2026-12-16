@@ -5,9 +5,20 @@
 //! the bare key while the API writes scoped-first, and `stored_smtp_raw` reads
 //! scoped-then-bare with a keep-on-blank merge.
 //!
-//! Main functions: [`get_setting_pg`], [`set_setting_pg`], [`scoped_setting_key`].
+//! Main functions: [`get_setting_pg`], [`set_setting_pg`],
+//! [`set_setting_tx_pg`], [`scoped_setting_key`].
+//!
+//! **Invariant — never take a pool inside a caller that already holds a
+//! transaction.** [`set_setting_pg`] is the pool-taking convenience shape for
+//! single writes; [`set_setting_tx_pg`] is the transactional twin, and it
+//! exists because a caller applying MORE THAN ONE setting must not be able to
+//! autocommit the earlier ones. `PUT /api/v1/settings` writes three keys, so
+//! it uses the transactional twin (`routes/settings.rs`). A pool inside a
+//! transaction-bearing caller is how a half-applied config gets a success
+//! answer.
 
 use deadpool_postgres::Pool;
+use tokio_postgres::Transaction;
 
 /// Read a raw `settings` value from Postgres (`None` when absent).
 pub async fn get_setting_pg(pool: &Pool, key: &str) -> Result<Option<String>, String> {
@@ -33,6 +44,30 @@ pub async fn set_setting_pg(pool: &Pool, key: &str, value: &str) -> Result<(), S
         )
         .await
         .map_err(|e| format!("DB error: {e}"))?;
+    Ok(())
+}
+
+/// Upsert a `settings` value inside a caller-owned transaction.
+///
+/// Identical SQL to [`set_setting_pg`] — same shape the cloud report loop
+/// reads, so keys written here are read verbatim by `email_pg` — but run on
+/// the transaction the caller already holds, so it commits or rolls back with
+/// the rest of that unit.
+///
+/// This is the shape `PUT /api/v1/settings` uses for all three of its writes.
+/// Taking a `&Pool` here instead would give each key its own autocommit, and a
+/// failure on the second key would leave the first one permanently written
+/// behind a 500.
+pub async fn set_setting_tx_pg(tx: &Transaction<'_>, key: &str, value: &str) -> Result<(), String> {
+    tx.execute(
+        "INSERT INTO settings (key, value, updated_at)
+         VALUES ($1, $2, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))
+         ON CONFLICT (key) DO UPDATE
+           SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
+        &[&key, &value],
+    )
+    .await
+    .map_err(|e| format!("DB error: {e}"))?;
     Ok(())
 }
 

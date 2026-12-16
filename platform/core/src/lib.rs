@@ -51,3 +51,7 @@ pub use error::PlatformError;
 // NOTE: `staff` is deliberately NOT re-exported at the crate root. This crate carries TWO unrelated
 // types called `Role` — `rbac::Role` (the policy type) and `staff::Role` (the persisted row) — so a
 // bare `platform_core::Role` would silently pick one. The path is always spelled out.
+
+#[cfg(test)]
+#[path = "mojibake_tests.rs"]
+mod mojibake_tests;

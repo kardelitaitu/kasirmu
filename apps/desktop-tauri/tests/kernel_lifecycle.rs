@@ -235,14 +235,20 @@ fn retry_timing_is_within_bounds() {
         "the retry budget must be spent in full while the lock is held; it gave up after {attempts} of {RETRIES} attempts"
     );
     assert!(!stopped, "should not stop when held indefinitely");
-    // 50 sleeps cost ~50 units. Floor 45 units, so an early return or a sleep
-    // that stopped sleeping cannot pass. Ceiling 75 units = 1.5x the cadence
-    // measured in the same breath, which absorbs timer-resolution and scheduler
-    // drift without absorbing a 50% slowdown.
+    // The FLOOR is the nominal sleep, not the calibrated unit: 45 x sleep(10ms)
+    // is a hard guarantee everywhere, and it still refuses an early return or a
+    // sleep that stopped sleeping. Deriving the floor from the calibration
+    // inherited that sample's noise — on 2026-12-07 the 5-sleep calibration
+    // averaged 14.9ms per call under load while the loop itself then ran at
+    // 13.1ms per call, so a healthy 653ms loop failed against a 669ms floor.
+    // The CEILING keeps the calibrated unit, because load can only make the
+    // loop slower than the calibration predicts: 1.5x absorbs timer-resolution
+    // and scheduler drift without absorbing a 50% slowdown.
+    let nominal = Duration::from_millis(10);
     assert!(
-        elapsed >= unit * (RETRIES - 5) && elapsed <= unit * (RETRIES * 3 / 2),
-        "50 retries x sleep(10ms) took {elapsed:?} against a calibrated per-sleep unit of {unit:?}; expected between {:?} and {:?} (unloaded this loop runs ~500ms; 654ms was observed under three concurrent builds)",
-        unit * (RETRIES - 5),
+        elapsed >= nominal * (RETRIES - 5) && elapsed <= unit * (RETRIES * 3 / 2),
+        "50 retries x sleep(10ms) took {elapsed:?} against a calibrated per-sleep unit of {unit:?}; expected between {:?} (45 nominal sleeps) and {:?} (1.5x the calibrated cadence); unloaded this loop runs ~500ms, and 654ms was observed under three concurrent builds",
+        nominal * (RETRIES - 5),
         unit * (RETRIES * 3 / 2)
     );
 }

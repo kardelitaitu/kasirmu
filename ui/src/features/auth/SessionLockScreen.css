@@ -373,6 +373,31 @@
    a 2px blue box around the whole 300px keypad again. Specificity is
    stable; order is not. Mirrors `.staff-login-pin-wrap:focus-visible`
    (StaffLoginScreen.css), per the keypad-parity contract above. */
+/* Explicit PIN submit. Mirrors .staff-login-confirm-btn so the lock screen keeps
+   its keypad-parity contract with the login screen (see the header note). */
+.session-lock-confirm-btn {
+  margin-top: clamp(var(--space-2), 1.5vw, var(--space-3));
+  min-height: var(--touch-target-comfortable);
+  padding: var(--space-2) clamp(var(--space-5), 4vw, var(--space-6));
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition: background var(--duration-100) var(--ease-out), opacity var(--duration-100) var(--ease-out);
+}
+
+.session-lock-confirm-btn:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+}
+
+.session-lock-confirm-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .session-lock-pad:focus-visible {
   outline: none;
 }

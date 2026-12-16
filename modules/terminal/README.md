@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE (re-verified, no repair) · Re-derived every load-bearing claim against HEAD; see the dated section at the end. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Full re-audit; the 2026-07-22-31-08 marker is retained as original evidence below. · Verified: §Lifecycle correctly describes all three hooks as stubs (log + `Ok(())`) with matching log strings; the crate carries `repository.rs`/`service.rs` (`TerminalRepository`/`TerminalService`) with no `tests/boundary_contract.rs`, exactly as the README states; the manifest block matches `modules/terminal/manifest.json` (perms `terminal:view`/`terminal:edit`). This file is one of the few module READMEs with no owned-path section, so there is no path to re-derive. · NOT re-measured: the terminal heartbeat/registration behaviour. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
@@ -58,4 +59,19 @@ kernel.start_all()?;
 }
 ```
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+Nothing on this page had drifted.
+
+- `modules/terminal/src/` still holds `repository.rs` and `service.rs` alongside the module
+  file, so `TerminalRepository` and `TerminalService` exist and remain unwired — and there is
+  still no `tests/` directory in the crate, so nothing pins them to the live path.
+- `modules/terminal/manifest.json` still declares `dependencies: []` and
+  `terminal:view`/`terminal:edit`, matching the Module Info table.
+- `TerminalModule` is registered in `platform/startup/src/lib.rs`, and the three lifecycle
+  hooks still log "validating configuration", "ready for terminal operations" and
+  "cleaning up" before returning `Ok(())`.
+
+NOT re-measured: heartbeat and registration behaviour, which this page does not describe.
+
+> last audited 09-12-26 by docs-auditor

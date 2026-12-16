@@ -3,7 +3,7 @@ title: Terminal
 description: Daftarkan dan konfigurasikan perangkat yang menjalankan kasir.mu.
 category: guides
 order: 5
-updated: "2026-10-01"
+updated: "2026-12-08"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit of the Indonesian Terminals page, checked against the tree in its own right rather than as a copy of the English page. NO DRIFT FOUND, and notably the one defect the English twin carried is absent here: the English page said "Settings → System → System Diagnostics" while this page already reads **Pengaturan → Diagnostik Sistem**, which is correct — the settings sidebar is one flat 14-item list (SettingsNavTree.tsx:41-202) with no "System" group. Re-verified where the page's pointers lead: Settings → System Diagnostics is the `system-diagnostics` nav entry (:194-195), the Terminals screen is registered in the Tools section (terminals/register.tsx, section: 'tools', requiredRole: 'manager'), and the terminal model — name plus device identifier, device binding to a store and workspace instance, per-terminal sound/dark-mode/auto-zero, and the five override groups — matches FEATURE_GROUPS (TerminalManagementScreen.tsx:40) and the terminals commands. · NOT re-measured: a live register/deactivate/delete round-trip and a device binding honoured on a real boot. · Superseded 2026-09-09 stamp preserved below as plain te
@@ -42,7 +42,9 @@ Pengesampingan dikelompokkan sesuai cara aplikasi mengaturnya:
   dan pemindaian barcode
 - **Perangkat Keras** — pencetakan struk, laci kas, tampilan pelanggan, dan
   pembaca NFC
-- **Staf & Keamanan** dan **Sistem**
+- **Staf & Keamanan** — login staf, peran staf, manajemen shift, dan
+  log audit
+- **Sistem** — sinkron cloud, multi-toko, dan sakelar sistem lainnya
 
 Contoh penggunaan: nonaktifkan pembayaran kartu di kiosk layanan mandiri,
 atau nyalakan layar dapur untuk satu layar. Setel ulang semua pengesampingan
@@ -81,9 +83,11 @@ membiarkan Anda menebak.
 
 Dua lubang yang perlu diwaspadai sejak awal:
 
-- **Uji cetak memakai tata letak yang terakhir disimpan.** Di pengaturan
-  struk POS Restoran, tombol uji cetak mencetak tata letak *tersimpan* Anda
-  — simpan draf dulu atau ujinya menampilkan yang lama.
+- **Uji cetak memakai tata letak yang terakhir disimpan.** Tombol uji cetak ada di
+  kartu pengaturan **POS Toko**, di bawah *Tindakan Perangkat Keras* — bukan di
+  kartu POS Restoran, yang tidak punya uji cetak. Tombol itu mencetak pengaturan
+  struk *tersimpan* Anda (perintahnya membaca ulang dari basis data toko saat
+  mencetak), jadi simpan draf dulu atau ujinya menampilkan yang lama.
 - **Terminal yang tampak offline** (printer diam, tanpa sinyal) hampir
   selalu butuh terhubung lagi, bukan didaftarkan ulang. Periksa nama terminal
   dan pengenal perangkatnya (hostname atau MAC) serta status daring/aktifnya
@@ -95,4 +99,35 @@ Terminal muncul di editor topologi bersama lokasi dan gudang, dan tata letak
 tersinkron ke setiap perangkat saat terhubung kembali. Lihat
 [Lokasi & Topologi](../location/) dan [Ruang Kerja](../workspaces/).
 
-> last audited 11-10-26 by docs-auditor
+### Diverifikasi ulang 2026-12-08 — dua koreksi kecil dan daftar koordinat yang lapuk
+
+**Dikoreksi (kecil, kedua bahasa).** (1) Lubang uji cetak mengarahkan pembaca ke pengaturan struk
+*POS Restoran*. Hanya ada satu tombol uji cetak di aplikasi dan letaknya di kartu **POS Toko** di
+bawah *Tindakan Perangkat Keras*; kartu POS Restoran tidak punya. Mekanisme yang dijelaskan halaman
+ini benar — perintahnya membaca ulang pengaturan struk dari basis data toko saat mencetak, jadi draf
+yang belum disimpan bukan yang tercetak — tetapi tempatnya salah, dan itulah satu-satunya bagian yang
+dipakai pembaca. (2) "Override dikelompokkan sebagaimana aplikasi mengelompokkannya" diikuti lima
+butir; `FEATURE_GROUPS` punya **enam** grup. *Staf & Keamanan* dan *Sistem* digabung jadi satu butir,
+jadi halaman ini kini mencantumkan keenamnya beserta anggotanya.
+
+**Koordinat yang sudah bergeser.** `FEATURE_GROUPS` masih di
+`ui/src/features/terminals/TerminalManagementScreen.tsx:40`, tetapi tiga kutipan lain di stempel
+lama tidak lagi di tempat yang disebut: perintah binding perangkat ada di
+`crates/kasirmu-bridge/src/terminals.rs:398` (`get_device_binding_scoped`),
+`:872` (`set_device_binding_scoped`), dan `:943` (`clear_device_binding_scoped`), bukan
+`:108`/`:226`/`:239`; tiga penghitung dasbor ada di `activeTerminals` `:195` dan `onlineTerminals`
+`:196` `ui/src/features/locations/MultiStoreDashboardScreen.tsx` (terminal total adalah
+`terminals.length` di markup), bukan `:166-167`; `ONLINE_THRESHOLD_MS = 5 * 60 * 1000` ada di `:19`,
+bukan `:18`; dan sidebar pengaturan kini **17** item, bukan 14 seperti hitungan stempel — tetap
+daftar datar, dengan `system-diagnostics` tetap entri tingkat atas di `SettingsNavTree.tsx:194`.
+
+**Terverifikasi dan tidak berubah:** terminal masih terdaftar di bagian Tools navigasi utama dengan
+`requiredRole: 'manager'` (`ui/src/features/terminals/register.tsx:7-15`); pengenal perangkat masih
+wajib dan masih diketik tangan (`validate_not_empty("device_id", …)` di
+`crates/kasirmu-bridge/src/terminals.rs`, placeholder "e.g. hostname or MAC address" di
+`shared-ui/locales/terminals.ftl:18-19`); shared secret masih opsional dan masih berlabel
+"Optional shared secret for sync authentication"; preferensi per terminal (volume suara, mode gelap,
+auto-zero saat boot) masih mengikuti perangkat, bukan pengguna; dan binding masih kembali ke pemilih
+ruang kerja saat dihapus.
+
+> last audited 08-12-26 by docs-auditor

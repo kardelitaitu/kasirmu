@@ -1,6 +1,6 @@
 // ── A double submit on the EDC terminal form must create ONE terminal ────
 //
-// `handleSubmit` (EdcTerminalsCard.tsx:150) is the form's `onSubmit` and pressing Enter in
+// `handleSubmit` (EdcTerminalsCard.tsx:152) is the form's `onSubmit` and pressing Enter in
 // the Terminal Name field submits the form natively, never consulting the Save BUTTON
 // (which is guarded by `disabled={submitting}`). The handler's own `if (submitting) return`
 // could not refuse the second submit either: the flag is STATE, so both submits inside

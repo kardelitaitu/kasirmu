@@ -1,0 +1,56 @@
+# kasirmu-notification
+
+Notification client for kasir.mu, with a WhatsApp Cloud API driver and a mock
+driver for tests.
+
+- **Package:** `kasirmu-notification` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
+- **Wiring status: INERT.** No shipped binary sends a notification today.
+
+## Purpose
+
+A small abstraction over "send this message to this number", so the domain code
+does not know which provider is used.
+
+**Why nothing sends today:** `platform/startup` wires the event-bus handlers
+behind the `whatsapp-notifications` feature, that crate's `default = []`, and
+neither Tauri shell enables it. Every handler is also opt-in per configured phone
+number: an unset recipient skips its handler rather than messaging a placeholder.
+
+## Public surface
+
+| Item | What it does |
+|---|---|
+| `NotificationClient` | The trait: `send_template(...)`. |
+| `WhatsAppClient` | The production driver, against the WhatsApp Cloud API. |
+| `MockNotificationClient` | The test driver, with `sent_count()`. |
+| `handlers` | Event-bus handlers; inert unless the feature is on. |
+| `email_scheduler` | Email scheduling surface. |
+| `NotificationError` | Error type. |
+
+## Invariants
+
+- **No recipient, no message.** A handler with an unset phone number skips.
+- **The webhook is HMAC-verified** (`whatsapp.rs`) before a payload is trusted.
+- **A mock driver exists for every capability** (AGENTS.md §6.4).
+- `#![deny(unsafe_code)]`; the only `unsafe` is the test-only
+  `std::env::set_var` in `whatsapp_tests.rs`, which carries its own file-level
+  allow and runs under `serial_test`.
+- `clippy::double_must_use` is allowed crate-wide because `async_trait` generates
+  `#[must_use]` on methods that already return `Result`.
+
+## How to test
+
+```bash
+cargo test -p kasirmu-notification
+```
+
+Turn the feature on to exercise the handlers end to end:
+
+```bash
+cargo check -p platform-startup --features whatsapp-notifications
+```
+
+## Related
+
+- [`platform/startup/README.md`](../../platform/startup/README.md) — where the handlers are wired.
+- [`docs/architecture/codebase-map.md`](../../docs/architecture/codebase-map.md) — the dependency edges.

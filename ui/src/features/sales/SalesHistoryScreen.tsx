@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef, useContext } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { openUpgradePricing as openUpgradePricingPage } from '@/utils/upgrade';
 import {
   listSales,
@@ -246,9 +246,11 @@ function SalesHistoryCapTeaser({ onUpgrade }: { onUpgrade: () => void }) {
 export interface SalesHistoryScreenProps {
   /** Optional back button callback when hosted as an embedded sub-screen. */
   onBack?: () => void;
+  /** Hide the screen's own <h1> when the host (e.g. the Store POS sub-view) already renders the page title in its header bar. */
+  hideTitle?: boolean;
 }
 
-export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps = {}) {
+export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistoryScreenProps = {}) {
   const { l10n } = useLocalization();
   const { addToast } = useToast();
   // C1.2 upgrade link needs the active locale for the pricing URL; tests
@@ -1094,7 +1096,7 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
           {pullState === 'loading' && <span className="sales-history-refresh-spinner" />}
         </div>
       )}
-      <div className="sales-history-header">
+      <div className={`sales-history-header${hideTitle ? ' sales-history-header--toolbar' : ''}`}>
         <div className="sales-history-header-left">
           {onBack && (
             <button
@@ -1110,9 +1112,11 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
               </svg>
             </button>
           )}
-          <Localized id="sales-history-title">
-            <h1 className="sales-history-title">Sales History</h1>
-          </Localized>
+          {!hideTitle && (
+            <Localized id="sales-history-title">
+              <h1 className="sales-history-title">Sales History</h1>
+            </Localized>
+          )}
           {!loading && (
             <span className="sales-history-count">
               <Localized id="sales-history-count" vars={{ count: filteredSales.length }}>
@@ -1989,12 +1993,18 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
                         </div>
                       )}
                     </div>
-                    {session && canCreatePengganti && (
+                    {/* Only a settled sale can carry an e-Faktur: the NSFP is issued for a
+                        taxable supply, and the core refuses every other status
+                        (crates/kasirmu-core/src/db/faktur_pajak.rs). `detail.status` is the
+                        lowercase wire spelling — the same spelling mismatch that once left
+                        every badge on this screen's `default` branch (statusBadgeVariant
+                        above). A voided or open-bill sale still shows the section, it just
+                        offers no way to write a number onto one. */}
+                    {session && canCreatePengganti && detail.status === 'completed' && (
                       <div className="sales-history-efaktur-actions">
                         {detail.fakturPajak ? (
                           <Button
                             variant="secondary"
-                            size="sm"
                             onClick={handleCreatePengganti}
                             loading={penggantiLoading}
                           >
@@ -2003,7 +2013,6 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
                         ) : (
                           <Button
                             variant="secondary"
-                            size="sm"
                             onClick={handleOpenStamp}
                           >
                             Input e-Faktur NSFP
@@ -2034,7 +2043,6 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
                       <div className="sales-history-statutory-invoice-actions">
                         <Button
                           variant="secondary"
-                          size="sm"
                           onClick={handleIssueTaxInvoice}
                           loading={issuingInvoice}
                         >
@@ -2104,7 +2112,19 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
                         {lineMargins.length > 0 && (
                           (() => {
                             const m = lineMargins.find((lm) => lm.sale_line_id === line.id);
-                            if (!m) return <td>{'\u2014'}</td>;
+                            // The header declares THREE margin columns (Cost, Margin,
+                            // Margin %), so a line without a read must fill all three
+                            // cells. A single em-dash here shifted every following
+                            // column left on that row and made the table ragged.
+                            if (!m) {
+                              return (
+                                <>
+                                  <td>{'\u2014'}</td>
+                                  <td>{'\u2014'}</td>
+                                  <td>{'\u2014'}</td>
+                                </>
+                              );
+                            }
                             const lineCurrency = line.unit_price?.currency ?? detail.total?.currency ?? 'IDR';
                             return (
                               <>
@@ -2115,7 +2135,12 @@ export default function SalesHistoryScreen({ onBack }: SalesHistoryScreenProps =
                             );
                           })()
                         )}
-                        <td>{line.tax_amount ? formatMoney(line.tax_amount) : '\u2014'}</td>
+                        {/* The Tax header only exists when some line carries tax
+                            (see thead above); an unconditional cell painted a
+                            headerless em-dash column into every untaxed sale. */}
+                        {detail.lines.some((l) => l.tax_amount) && (
+                          <td>{line.tax_amount ? formatMoney(line.tax_amount) : '\u2014'}</td>
+                        )}
                       </tr>
                     ))}
 </tbody>

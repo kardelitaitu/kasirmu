@@ -8,9 +8,10 @@
 // Both must agree with modules/ownership.json; the parity is what stops a
 // fourth hand-maintained list from appearing.
 
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { invokedAsMain } from "./lib/entry-point.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
@@ -168,4 +169,6 @@ export { parseSource, render, compareWithTarget, writeTarget };
 
 // Guarded so the module can be imported by its tests: an unguarded main()
 // would rewrite the real ownership.rs from a test process.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// ./lib/entry-point.mjs (TOOLING-SYMLINKGUARD-01, 9d953008d): this file once wrote
+// nothing and reported success when invoked through a symlink.
+if (invokedAsMain(process.argv[1], import.meta.url)) main();

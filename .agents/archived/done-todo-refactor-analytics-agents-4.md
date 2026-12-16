@@ -86,3 +86,13 @@ component counts, CSS split) was never in THIS order's boxes.
 - One line of pathspec per commit; new files via the sanctioned chain.
 - Gates per slice: typecheck (ignore the devmock lane's live-file TS6133
   set), AnalyticsScreen.test, touched compliance suites, eslint 0 errors.
+
+> **Prefix provenance, recorded 2026-12-08 (docs-auditor).** The `done-` on this filename came from
+> `94b5da2cc` (2026-09-14, *"docs(todos): eight finished work orders renamed to the done-todo
+> convention"*), an eight-file batch rename (`R097`); `0a322168e` (2026-09-14) then archived the four
+> analytics orders here. A batch rename is a classification, not an acceptance run. **No
+> ARCHIVED-NOT-EARNED note is written here, because this file carries its own acceptance record**:
+> *Order status: COMPLETE* at :75 (1,409 → 864 lines across six slices, 106 screen tests never
+> touched) with the per-slice commits (`411e6dccfb`, `d5e3aba339`, `86e4dc5670`, `a070d2ab72`). The
+> provenance is recorded so the filename's origin is explicit either way; nothing above is restated
+> or retracted.

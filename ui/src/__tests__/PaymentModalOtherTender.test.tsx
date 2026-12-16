@@ -3,7 +3,7 @@
 // WHY THIS FILE EXISTS
 //
 // A Playwright pass over the rendered modal found the Other tender unreachable
-// with a mouse. The row (PaymentModal.tsx:2197) is a <div>, not a <label>,
+// with a mouse. The row (PaymentModal.tsx:2695) is a <div>, not a <label>,
 // because it holds two controls; the sibling tenders work only because a <label>
 // natively forwards a click to its radio. The radio itself carries
 // `pointer-events: none` (PaymentModal.css:346) and the row's only other hit

@@ -88,7 +88,7 @@ entry point must set the PRAGMAs itself. The full set observed in the repository
 | `kasirmu_api::serve` (`crates/kasirmu-api/src/lib.rs:462-464`) | `foreign_keys=ON`, `journal_mode=WAL` |
 | CLI `open_db` (`crates/kasirmu-cli/src/commands/mod.rs:79-81`) | `foreign_keys=ON`, `journal_mode=WAL` |
 | Cloud `DbPool::connect_sqlite` (`apps/cloud-server/src/db.rs:143-144`) | `foreign_keys=ON`, `journal_mode=WAL` |
-| `open_api_store_connection` (`crates/kasirmu-local-api/src/lib.rs:184-189`) | `foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout` 5s |
+| `open_api_store_connection` (`crates/kasirmu-local-api/src/lib.rs:191-196`) | `foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout` 5s |
 
 **The rule that matters: `foreign_keys` is per-connection and SQLite's default is OFF.**
 It is not inherited, not persisted in the file, and not implied by another connection
@@ -98,7 +98,7 @@ per-connection, so we must set it on every connection open"). A new connection t
 silently accept orphaned child rows.
 
 `busy_timeout` is set in only two places (`crates/kasirmu-core/src/migrations.rs:499` and
-`crates/kasirmu-local-api/src/lib.rs:188`). Its absence elsewhere is intentional, not an
+`crates/kasirmu-local-api/src/lib.rs:195`). Its absence elsewhere is intentional, not an
 oversight: without it, SQLite fails immediately on write-lock contention instead of
 waiting.
 
@@ -392,8 +392,8 @@ Fast, targeted:
 
 ```bash
 cargo test -p kasirmu-core migrations
-python scripts/verify-migration-column-types.py
-python scripts/generate-pg-migration.py --check
+python3.12 scripts/verify-migration-column-types.py
+python3.12 scripts/generate-pg-migration.py --check
 ```
 
 Before pushing (these are also pre-commit and pre-push gates):
@@ -453,4 +453,4 @@ staged-scoped form is what the hook uses; the whole-tree form is what CI uses.
 
 ---
 
-> last audited 12-11-26 by skill-drift-guard
+> last audited 16-12-26 by skill-drift-guard

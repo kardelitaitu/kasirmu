@@ -89,7 +89,7 @@ PREFIX = re.compile(r'\[data-testid\^="([a-zA-Z][a-zA-Z0-9-]+)"')
 
 # IDs that CANNOT render in the scanned workspace because a branch relocates them.
 #
-# Both of these are rendered by `CartPanel.tsx:573` under `!sidebarOwnsTerminalActions`, which is
+# Both of these are rendered by `CartPanel.tsx:602` under `!sidebarOwnsTerminalActions`, which is
 # FALSE on the restaurant till: the restaurant tier moves them into the sidebar popover
 # (`RestaurantSidebar.tsx:441-461`). Counting them as uncovered reports a DESIGNED absence as a gap,
 # which is the round-224 class of error one layer over.

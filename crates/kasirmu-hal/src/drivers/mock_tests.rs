@@ -40,6 +40,24 @@ async fn printer_returns_programmed_error() {
 }
 
 #[tokio::test]
+async fn printer_mock_error_slot_is_shared_by_both_write_paths_and_one_shot() {
+    let p = MockReceiptPrinter::new();
+    p.set_next_error(HalError::Busy);
+
+    // ONE slot, TWO consumers: the first write of either kind takes it, so
+    // a programmed error does not survive the call that returns it and the
+    // call after that — on the other write path — is already clear.
+    assert!(matches!(p.print_receipt("a").await, Err(HalError::Busy)));
+    p.print_raw(b"b").await.unwrap();
+    p.print_receipt("c").await.unwrap();
+
+    // The failed call left no capture, which is what lets a test assert
+    // "the system did not retry".
+    assert_eq!(p.printed.lock().unwrap().as_slice(), ["c"]);
+    assert_eq!(p.printed_raw.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn barcode_mock_queue_len() {
     let m = MockBarcodeScanner::new();
     assert_eq!(m.queue_len(), 0);

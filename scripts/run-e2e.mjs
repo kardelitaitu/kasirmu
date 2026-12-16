@@ -17,14 +17,23 @@
  *   cd ui && npm run e2e -- e2e/auth.spec.ts  # single spec
  *   cd ui && npm run e2e -- --project=desktop # one Playwright project only
  *   cd ui && npm run e2e -- --build         # rebuild stale E2E images first
- *   cd ui && E2E_LICENSE_PORT=8090 npm run e2e   # publish the license server on 8090
- *                                             (use when 8080 is already taken)
+ *   cd ui && E2E_LICENSE_PORT=8090 npm run e2e   # PIN the license server's host port
+ *                                             (a busy DEFAULT moves by itself)
  *
  * Server isolation: the runner starts its OWN Vite dev server on its own
  * port (E2E_PORT, default 1421 — NOT the Tauri devUrl port 1420) and kills
  * only the PID it spawned. It never probes-for/reuses a server it did not
  * start and never kills by port, so a sibling session's `npm run dev` on
  * 1420 can be neither adopted nor terminated by an E2E run.
+ *
+ * Published host ports: the stack publishes three (license 8080, cloud 3099,
+ * redis 6379 by default) and a developer host very often runs the PRODUCT
+ * stack, which holds exactly that trio — so the DEFAULTS were a trap: the
+ * suite aborted on a port before running a single test, and the fix was three
+ * variables to remember. A busy DEFAULT is now re-guessed (next free port,
+ * logged, URLs re-derived); a busy port the caller named in an E2E_*_PORT is
+ * still a hard refusal, because silently moving a port someone asked for
+ * would test something other than what they asked for.
  *
  * Docker absent: a run that needs the backend (the default, and --api-only)
  * is a SETUP failure — exit 3, zero tests executed — and never a "skipping"
@@ -40,9 +49,10 @@
  */
 
 import { execSync, spawn } from 'child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { generateKeyPairSync } from 'crypto';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { fileURLToPath } from 'url';
+import { invokedAsMain } from './lib/entry-point.mjs';
 import { dirname, resolve } from 'path';
 import http from 'node:http';
 import net from 'node:net';
@@ -86,6 +96,19 @@ const BUILD = args.includes('--build');
 // of running the full matrix in a single job. Forwarded verbatim.
 const PROJECT = args.find(a => a.startsWith('--project=')) ?? '';
 const SPEC_FILES = args.filter(a => !a.startsWith('-'));
+
+/* ── Which published ports the CALLER named ─────────────────────────────
+ * Captured here, before the values below are exported back into process.env
+ * for compose and Playwright. That export is what makes this necessary: once
+ * E2E_LICENSE_PORT is written into the environment, every port looks
+ * caller-supplied, and the busy-default re-guess (pickPublishedPort) would
+ * never fire. This set is the only record of intent.
+ */
+const EXPLICIT_PUBLISHED_PORTS = new Set(
+  ['E2E_LICENSE_PORT', 'E2E_CLOUD_PORT', 'E2E_REDIS_PORT'].filter(
+    (name) => process.env[name] !== undefined && process.env[name] !== '',
+  ),
+);
 
 /* ── E2E dev-server port (isolation) ────────────────────────────────────
  * The suite owns its own port so it can never adopt or kill a Vite server
@@ -135,8 +158,31 @@ if (!Number.isInteger(E2E_LICENSE_PORT) || E2E_LICENSE_PORT < 1 || E2E_LICENSE_P
 // publishing side, and the Playwright process, whose api.spec.ts reads
 // LICENSE_SERVER_URL. execSync/spawn both inherit process.env.
 process.env.E2E_LICENSE_PORT = String(E2E_LICENSE_PORT);
+// Whether THIS runner derived the URL (rename it if the published port moves);
+// a URL the caller supplied is theirs and is never rewritten.
+const LICENSE_SERVER_URL_OWNED = !process.env.LICENSE_SERVER_URL;
 if (!process.env.LICENSE_SERVER_URL) {
   process.env.LICENSE_SERVER_URL = `http://localhost:${E2E_LICENSE_PORT}`;
+}
+
+/* ── E2E cloud-server HOST port ─────────────────────────────────────────
+ * Same shape and reason as the license port above. The compose file gained
+ * E2E_CLOUD_PORT on 2026-12-08 so a local stack holding 3099 cannot block the
+ * suite -- which makes the HOST side movable, which means the URL the specs
+ * dial must move WITH it: ui/e2e/api.spec.ts reads CLOUD_SERVER_URL and
+ * otherwise defaults to localhost:3099. An override without this derivation
+ * leaves the specs talking to whatever foreign stack still holds 3099 -- the
+ * adoption defect the port guard below exists to prevent, one layer out.
+ */
+const E2E_CLOUD_PORT = Number(process.env.E2E_CLOUD_PORT || 3099);
+if (!Number.isInteger(E2E_CLOUD_PORT) || E2E_CLOUD_PORT < 1 || E2E_CLOUD_PORT > 65535) {
+  console.error(`E2E_CLOUD_PORT must be a TCP port number (got "${process.env.E2E_CLOUD_PORT}").`);
+  process.exit(3);
+}
+process.env.E2E_CLOUD_PORT = String(E2E_CLOUD_PORT);
+const CLOUD_SERVER_URL_OWNED = !process.env.CLOUD_SERVER_URL;
+if (!process.env.CLOUD_SERVER_URL) {
+  process.env.CLOUD_SERVER_URL = `http://localhost:${E2E_CLOUD_PORT}`;
 }
 
 /* ── ANSI helpers ───────────────────────────────────────────────────── */
@@ -211,6 +257,50 @@ function portInUse(port) {
   });
   return Promise.all([probe('127.0.0.1'), probe('::1')]).then(r => r.some(Boolean));
 }
+
+/**
+ * Re-guess a published host port when the DEFAULT collides with a listener.
+ *
+ * Measured 2026-12-08: a developer host running the product compose stack
+ * (`ops/docker/docker-compose.yml`, which publishes 8080 / 3099 / 6379) holds
+ * exactly the trio the E2E stack wants, so `npm run e2e` with no variables
+ * aborted on a port and executed zero tests. The ports were parameterizable
+ * but the defaults were not survivable, which made a documented knob the only
+ * way through — and a gate you must remember three variables to run is a gate
+ * that quietly stops running.
+ *
+ * Intent ordering is the whole rule: an explicit E2E_*_PORT is an instruction
+ * and a busy explicit port still fails loudly (the caller is told the remedy),
+ * while a default is the runner's guess and a colliding guess is simply
+ * re-guessed. Returns `requested` unchanged when the caller was explicit or
+ * nothing free is found in range, so the existing refusal path still speaks.
+ */
+async function pickPublishedPort(requested, explicit, probe = portInUse) {
+  if (!(await probe(requested))) return requested;
+  if (explicit) return requested;
+  for (let port = requested + 1; port <= requested + 50 && port < 65535; port++) {
+    if (!(await probe(port))) return port;
+  }
+  return requested;
+}
+
+/**
+ * Resolve one published port, announcing the move when a default is re-guessed.
+ * Returns the port to publish; the caller derives URLs from it.
+ */
+async function resolvePublishedPort(requested, envName, label) {
+  const port = await pickPublishedPort(requested, EXPLICIT_PUBLISHED_PORTS.has(envName));
+  if (port !== requested) {
+    process.env[envName] = String(port);
+    log(
+      'Docker',
+      `${label} host port ${requested} is busy — publishing on ${port} instead ` +
+      `(pin it with ${envName}=${port}).`,
+    );
+  }
+  return port;
+}
+
 /**
  * Refuse to run when the E2E port is already taken.
  *
@@ -280,7 +370,7 @@ function dockerPlan({ noDocker, uiOnly, available }) {
   return uiOnly ? 'unavailable-ui-only' : 'unavailable-fatal';
 }
 
-export { dockerPlan };
+export { dockerPlan, pickPublishedPort };
 
 /* ── E2E image freshness guard ─────────────────────────────────────── */
 
@@ -314,6 +404,18 @@ const LOCAL_BUILD_CONTEXTS = [
     ],
   },
 ];
+
+/**
+ * Effective build time of an image: the newer of Docker's `.Created` and the
+ * stamp this runner wrote after its last successful build.
+ *
+ * Both inputs may be null (no image, no stamp); 0 means "never built", which
+ * makes every source newer than the image — the stale verdict the guard wants.
+ * Kept exported and pure so the cache-hit rule is testable without Docker.
+ */
+export function effectiveBuildMs(dockerCreatedMs, stampedMs) {
+  return Math.max(dockerCreatedMs ?? 0, stampedMs ?? 0);
+}
 
 /** Creation time of a local image in ms, or null when the image is absent. */
 function imageCreatedMs(image) {
@@ -357,6 +459,46 @@ function hasUncommittedChanges(paths) {
 const iso = ms => new Date(ms).toISOString().slice(0, 19) + 'Z';
 
 /**
+ * Local, never-committed record of when THIS runner last built each image.
+ *
+ * Why it is needed: the image's own `.Created` is not a usable build clock.
+ * BuildKit reuses the cached image config when every layer is a cache hit, so a
+ * rebuild that produced no new layers exports a config whose `created` is
+ * INHERITED from the previous build — measured 2026-12-10: a fully-cached
+ * `docker compose build e2e-license-server` (exit 0, every layer CACHED) left
+ * `.Created` at 2026-12-08T08:49:46Z, so `--build` did not advance the clock the
+ * guard below reads, and the next run refused the very images it had just
+ * rebuilt. A cached build still proves the answer: its bytes ARE the current
+ * sources, because a cache hit is keyed on them.
+ *
+ * The stamp is a floor, never an override: the effective build time is
+ * max(docker `.Created`, stamp). A stamp ahead of the image means this runner
+ * rebuilt it; a stamp behind an externally-built image is ignored.
+ */
+const BUILD_STAMPS_PATH = resolve(ROOT, '.e2e-image-stamps.json');
+
+function readBuildStamps() {
+  try {
+    const parsed = JSON.parse(readFileSync(BUILD_STAMPS_PATH, 'utf8'));
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordBuildStamp(image) {
+  const stamps = readBuildStamps();
+  stamps[image] = Date.now();
+  try {
+    writeFileSync(BUILD_STAMPS_PATH, `${JSON.stringify(stamps, null, 2)}\n`);
+  } catch (err) {
+    // Advisory only: losing a stamp re-arms the stale verdict, it never
+    // produces a false-fresh one, so a read-only checkout still runs E2E.
+    log('Docker', `Could not record the build stamp for ${image}: ${err.message}`);
+  }
+}
+
+/**
  * Classify the locally-built services into `missing` (no image at all) and
  * `stale` (an image that predates its own sources).
  *
@@ -377,7 +519,10 @@ function classifyImages() {
   const missing = [];
   const stale = [];
   for (const ctx of LOCAL_BUILD_CONTEXTS) {
-    const created = imageCreatedMs(ctx.image);
+    // Effective build time: the newer of Docker's own `.Created` and the
+    // local stamp this runner wrote after its last successful build.
+    const created = effectiveBuildMs(imageCreatedMs(ctx.image),
+      readBuildStamps()[ctx.image]);
     if (created === null) {
       missing.push({ ...ctx, reason: 'image has not been built yet' });
       continue;
@@ -404,12 +549,16 @@ function classifyImages() {
 
 /** Build the named compose services from the E2E compose file. */
 function buildServices(services) {
-  for (const { service, reason } of services) {
+  for (const { service, image, reason } of services) {
     log('Docker', `Building ${service} — ${reason}`);
     execSync(
       `docker compose --project-directory "${ROOT}" -f "${ROOT}/ops/docker/docker-compose.e2e.yml" build ${service}`,
       { stdio: 'inherit', timeout: 2_400_000 },
     );
+    // A fully-cached build leaves `.Created` where it was, so stamp it here
+    // or the guard refuses these very images on the next run.
+    recordBuildStamp(image);
+    log('Docker', `Built ${image} (effective build time ${iso(Math.max(imageCreatedMs(image) ?? 0, readBuildStamps()[image] ?? 0))}).`);
   }
 }
 
@@ -512,17 +661,48 @@ function dumpContainerLogs() {
 
 /** Start Docker E2E services. */
 async function startDocker() {
-  // Refuse before `compose up` when the published license port is taken.
-  // Compose's own message names the endpoint and the port but not the cause
-  // or the remedy, and on a cold machine it arrives after a multi-minute
-  // image build. Checked here so the failure costs seconds and says what to
-  // do. --no-docker never reaches this function, so a caller supplying its
-  // own servers is unaffected.
-  if (await portInUse(E2E_LICENSE_PORT)) {
+  // Resolve the three published host ports before `compose up`. A busy DEFAULT
+  // is re-guessed (resolvePublishedPort) because the product stack holds all
+  // three; a busy port the caller NAMED still refuses here, with the remedy,
+  // in seconds rather than after a multi-minute image build. --no-docker never
+  // reaches this function, so a caller supplying its own servers is unaffected.
+  const licensePort = await resolvePublishedPort(E2E_LICENSE_PORT, 'E2E_LICENSE_PORT', 'License-server');
+  const cloudPort = await resolvePublishedPort(E2E_CLOUD_PORT, 'E2E_CLOUD_PORT', 'Cloud-server');
+  // The specs dial a URL, not a port, so a moved port must move its URL too —
+  // unless the caller supplied the URL, which is then theirs to keep.
+  if (licensePort !== E2E_LICENSE_PORT && LICENSE_SERVER_URL_OWNED) {
+    process.env.LICENSE_SERVER_URL = `http://localhost:${licensePort}`;
+  }
+  if (cloudPort !== E2E_CLOUD_PORT && CLOUD_SERVER_URL_OWNED) {
+    process.env.CLOUD_SERVER_URL = `http://localhost:${cloudPort}`;
+  }
+  if (await portInUse(licensePort)) {
     throw new Error(
-      `License-server host port ${E2E_LICENSE_PORT} is already in use by another ` +
+      `License-server host port ${licensePort} is already in use by another ` +
       `process, so the E2E stack cannot be published. Pick a free port: ` +
-      `E2E_LICENSE_PORT=8090 npm run e2e`
+      `E2E_LICENSE_PORT=${licensePort + 1} npm run e2e`
+    );
+  }
+  if (await portInUse(cloudPort)) {
+    throw new Error(
+      `Cloud-server host port ${cloudPort} is already in use by another ` +
+      `process, so the E2E stack cannot be published. Pick a free port: ` +
+      `E2E_CLOUD_PORT=${cloudPort + 1} npm run e2e`
+    );
+  }
+  // Redis completes the trio: all three published ports are movable, so a
+  // local stack can never again block the suite the way the memory stack did.
+  const requestedRedisPort = Number(process.env.E2E_REDIS_PORT || 6379);
+  if (!Number.isInteger(requestedRedisPort) || requestedRedisPort < 1 || requestedRedisPort > 65535) {
+    console.error(`E2E_REDIS_PORT must be a TCP port number (got "${process.env.E2E_REDIS_PORT}").`);
+    process.exit(3);
+  }
+  const E2E_REDIS_PORT = await resolvePublishedPort(requestedRedisPort, 'E2E_REDIS_PORT', 'Redis');
+  process.env.E2E_REDIS_PORT = String(E2E_REDIS_PORT);
+  if (await portInUse(E2E_REDIS_PORT)) {
+    throw new Error(
+      `Redis host port ${E2E_REDIS_PORT} is already in use by another process, so ` +
+      `the E2E stack cannot be published. Pick a free port: E2E_REDIS_PORT=${E2E_REDIS_PORT + 1} npm run e2e`
     );
   }
   log('Docker', 'Starting E2E services...');
@@ -598,6 +778,14 @@ function startVite() {
       {
         cwd: UI_DIR,
         stdio: ['ignore', 'pipe', 'pipe'],
+        // Own process group on POSIX so stopVite can signal the whole TREE. The
+        // dev server spawns a worker that inherits the listening socket, and a
+        // pid-only SIGTERM left that worker holding E2E_PORT after a CLEAN run --
+        // measured 2026-12-08: the next run refused with "Port 1421 is already
+        // in use by another process" until the orphan was killed by hand. Windows
+        // keeps the old shape (a detached child gets its own console there), and
+        // the kill's fallback covers both.
+        detached: process.platform !== 'win32',
         // Hide the dev-mode DevToolbar overlay during E2E — it floats
         // bottom-right at tooltip z-index and would intercept clicks on
         // POS action buttons (App.tsx reads VITE_DEV_TOOLBAR to disable it).
@@ -700,7 +888,23 @@ function startVite() {
 function stopVite() {
   if (viteProcess) {
     log('Vite', 'Stopping dev server...');
-    viteProcess.kill('SIGTERM');
+    try {
+      if (process.platform !== 'win32') {
+        // The process GROUP (negative pid): the spawned node plus the dev-server
+        // worker that actually holds the listening socket. A leak here blocks the
+        // NEXT run at assertE2ePortFree() -- see the spawn comment.
+        process.kill(-viteProcess.pid, 'SIGTERM');
+      } else {
+        viteProcess.kill('SIGTERM');
+      }
+    } catch {
+      // No group (already gone, or a platform without it): the direct signal.
+      try {
+        viteProcess.kill('SIGTERM');
+      } catch {
+        /* the child is already down */
+      }
+    }
     viteProcess = null;
   }
 }
@@ -921,4 +1125,6 @@ async function main() {
 // function in a closure to test it, which is how one of them ended up
 // asserting `typeof boolean === 'boolean'` and passing even if the function
 // under test were deleted.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// ./lib/entry-point.mjs (TOOLING-SYMLINKGUARD-01, 9d953008d): this file once exited 0
+// having started NO test when invoked through a symlink -- a green E2E that ran nothing.
+if (invokedAsMain(process.argv[1], import.meta.url)) main();

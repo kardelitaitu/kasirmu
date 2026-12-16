@@ -43,6 +43,7 @@ struct Fields(Vec<(String, String)>);
 
 const EVENT_KEY: &str = "event";
 const BACKUP_EVENT: &str = "backup_ungated_no_session";
+const EXPORT_EVENT: &str = "export_ungated_no_session";
 const OPERATION_KEY: &str = "operation";
 const PERMISSION_KEY: &str = "skipped_permission";
 const PAYLOAD_NAMES: &[&str] = &[
@@ -81,6 +82,9 @@ impl Fields {
     }
     fn backup_event(&self) -> bool {
         self.get(EVENT_KEY) == Some(BACKUP_EVENT)
+    }
+    fn export_event(&self) -> bool {
+        self.get(EVENT_KEY) == Some(EXPORT_EVENT)
     }
 }
 
@@ -134,10 +138,16 @@ fn temp_store_path(tag: &str) -> (std::path::PathBuf, kasirmu_test_support::Scra
     (scratch.path().join("store.db"), scratch)
 }
 
-fn assert_event_shape(ev: &Fields, expected_operation: &str, dir: &std::path::Path) {
+fn assert_event_shape(
+    ev: &Fields,
+    expected_event: &str,
+    expected_operation: &str,
+    expected_permission: &str,
+    dir: &std::path::Path,
+) {
     assert_eq!(
         ev.get(EVENT_KEY),
-        Some(BACKUP_EVENT),
+        Some(expected_event),
         "asserted on the event field, not the message: {}",
         ev.flat()
     );
@@ -149,7 +159,7 @@ fn assert_event_shape(ev: &Fields, expected_operation: &str, dir: &std::path::Pa
     );
     assert_eq!(
         ev.get(PERMISSION_KEY),
-        Some(permissions::DATA_EXPORT),
+        Some(expected_permission),
         "the event must name the permission actually skipped, from the constant: {}",
         ev.flat()
     );
@@ -188,7 +198,13 @@ async fn ungated_get_backup_status_emits_exactly_one_event() {
         "one ungated call must emit exactly one event; records were {:?}",
         all.iter().map(Fields::flat).collect::<Vec<_>>()
     );
-    assert_event_shape(hits[0], "get_backup_status", db.parent().unwrap());
+    assert_event_shape(
+        hits[0],
+        BACKUP_EVENT,
+        "get_backup_status",
+        permissions::DATA_EXPORT,
+        db.parent().unwrap(),
+    );
 }
 
 /*
@@ -231,6 +247,185 @@ async fn scoped_get_backup_status_emits_zero_events_after_passing_the_check() {
         hits.len(),
         0,
         "a call that presented a session and passed DATA_EXPORT must NOT be reported as ungated; saw {:?}",
+        after.iter().map(Fields::flat).collect::<Vec<_>>()
+    );
+}
+
+// ── The WRITE arm and the export twin are loud too ─────────────────────────
+
+/*
+ * Round 2 of the sweep. The READ arm above (get_backup_status) has a detector;
+ * the WRITE arm (create_backup) and the export twin (export_data_without_session,
+ * ADR #58 §4a Q-A) did NOT, so nothing in this crate failed if those events were
+ * dropped, renamed, or made payload-carrying. Both are ungated by design,
+ * documented as such and registered in the debt ledger — the property this
+ * section protects is that they cannot become ungated QUIETLY, and that property
+ * was untested for two thirds of the surface. A loud bypass is a documented
+ * decision; a silent one is a defect, and only a test can tell the two apart
+ * three months from now.
+ *
+ * One assertion below is RED on purpose at the time of writing: the export
+ * twin's event names `permissions::DATA_EXPORT` as the permission it skipped,
+ * while the gate it bypasses — the one `export_data` enforces at
+ * `data.rs:277-279` — is `permissions::SETTINGS_EDIT`. An event that names the
+ * wrong skipped permission still LOOKS loud while pointing an operator at the
+ * wrong control, so the event is asserted against the permission its gated twin
+ * requires rather than against the constant the backup pair happens to use.
+ */
+
+/// The write arm of the ungated pair: exactly one event, the permission its
+/// gated twin requires, and no payload fields.
+///
+/// The read arm was already covered; without this case the only loudness proof
+/// in the crate was about a command that cannot mutate anything, which is the
+/// half of the pair an operator worries about least.
+#[tokio::test]
+async fn ungated_create_backup_emits_exactly_one_event() {
+    use crate::testing::TestBridge;
+    let (db, _scratch) = temp_store_path("write-arm");
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    let capture = Capture::default();
+    {
+        let _guard = capture.install();
+        create_backup(&ctx, &db)
+            .await
+            .expect("the ungated write arm must still back up");
+    }
+    let all = capture.drain();
+    assert!(
+        !all.is_empty(),
+        "the capture recorded NOTHING, so a count of zero would be meaningless rather than a proof"
+    );
+    let hits: Vec<&Fields> = all.iter().filter(|f| f.backup_event()).collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "one ungated backup must emit exactly one event; records were {:?}",
+        all.iter().map(Fields::flat).collect::<Vec<_>>()
+    );
+    assert_event_shape(
+        hits[0],
+        BACKUP_EVENT,
+        "create_backup",
+        permissions::DATA_EXPORT,
+        db.parent().unwrap(),
+    );
+}
+
+/// The export twin: exactly one event, no payload, and the permission field
+/// that names the permission its GATED twin checks.
+///
+/// The twin is asserted to be loud rather than silent for the same reason the
+/// backup pair is: ADR #58 §4a Q-A keeps it because a revoked tenant must still
+/// be able to read their own data, and that decision is only defensible while it
+/// is visible in a log. The gated sibling requires SETTINGS_EDIT
+/// (`data.rs:277-279`), so the event must name that permission — an event naming
+/// DATA_EXPORT would send an operator to the wrong control.
+#[tokio::test]
+async fn ungated_export_without_session_emits_exactly_one_event() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-loud");
+    let out = dir.path().join("orphan.oze");
+    let capture = Capture::default();
+    {
+        let _guard = capture.install();
+        export_data_without_session(
+            &bridge.ctx(),
+            ExportDataArgs {
+                output_path: out.to_string_lossy().into_owned(),
+                password: "pw".into(),
+                types: vec!["settings".into()],
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await
+        .expect("the ungated export twin must still export");
+    }
+    let all = capture.drain();
+    assert!(
+        !all.is_empty(),
+        "the capture recorded NOTHING, so a count of zero would be meaningless rather than a proof"
+    );
+    let hits: Vec<&Fields> = all.iter().filter(|f| f.export_event()).collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "one ungated export must emit exactly one event; records were {:?}",
+        all.iter().map(Fields::flat).collect::<Vec<_>>()
+    );
+    assert_event_shape(
+        hits[0],
+        EXPORT_EVENT,
+        "export_data_without_session",
+        permissions::SETTINGS_EDIT,
+        dir.path(),
+    );
+}
+
+/// The gated export twin must NOT report itself as ungated.
+///
+/// Same trap as the backup pair above, and it is the trap that makes the count
+/// meaningful: the ungated and gated exports share `export_data_direct`, so if
+/// the warning ever moved into the shared body — or a future author copied the
+/// ungated body into the gated path — every legitimate gated export would log an
+/// ungated event. The warm-up call through the SAME capture first proves the
+/// detector is alive, so a zero here means the gated path is silent rather than
+/// that the subscriber was never installed.
+#[tokio::test]
+async fn gated_export_emits_zero_export_events_after_passing_the_check() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-gated");
+    let out = dir.path().join("gated.oze");
+    let capture = Capture::default();
+
+    let liveness = {
+        let _guard = capture.install();
+        export_data_without_session(
+            &bridge.ctx(),
+            ExportDataArgs {
+                output_path: out.to_string_lossy().into_owned(),
+                password: "pw".into(),
+                types: vec!["settings".into()],
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await
+        .expect("ungated warm-up");
+        capture.drain().iter().filter(|f| f.export_event()).count()
+    };
+    assert_eq!(
+        liveness, 1,
+        "the capture must see the event on the ungated path before a zero on the gated path means anything"
+    );
+
+    {
+        let _guard = capture.install();
+        export_data(
+            &bridge.ctx(),
+            &token,
+            ExportDataArgs {
+                output_path: out.to_string_lossy().into_owned(),
+                password: "pw".into(),
+                types: vec!["settings".into()],
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await
+        .expect("the seeded grant must SATISFY the check, not skip it");
+    }
+    let after = capture.drain();
+    let hits: Vec<&Fields> = after.iter().filter(|f| f.export_event()).collect();
+    assert_eq!(
+        hits.len(),
+        0,
+        "a call that presented a session and passed SETTINGS_EDIT must NOT be reported as ungated; saw {:?}",
         after.iter().map(Fields::flat).collect::<Vec<_>>()
     );
 }
@@ -856,6 +1051,58 @@ async fn settings_editor() -> (crate::testing::TestBridge, String) {
     let bridge = TestBridge::new();
     let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
     (bridge, token)
+}
+
+/// The desktop pre-update backup IS the restore surface's generation 0.
+///
+/// UPDR-01's draft, and the module doc above `queue_pre_update_restore_candidate`,
+/// both describe the updater's safety net as decorative: it backs up, records the
+/// path in `updater.last_backup_path`, and "nothing reads that setting". The
+/// SETTING is genuinely unread, but the BACKUP is not unreachable — `create_backup`
+/// writes `default_backup_path` (`<db>.backup.db`), which is exactly
+/// `backup_generation_path(db, 0)`, and `list_restore_candidates` enumerates
+/// generation 0 alongside the rotated ones. So after a desktop update the operator
+/// CAN reach the pre-update snapshot through Data Management -> Restore -> the
+/// current generation.
+///
+/// What the draft got right is narrower than "decorative": the SETTING is dead
+/// (nothing reads `updater.last_backup_path`) and the RECOVERY IS NOT AUTOMATIC
+/// (no boot request is queued, so nothing is restored unless an operator asks).
+/// Those are the two real gaps, and this case must not be read as clearing them.
+///
+/// This case exists to keep that true. Two independent derivations of the same
+/// path could drift apart (`set_extension("backup.db")` here, the generation
+/// builder there), and the drift would be invisible: the list would simply stop
+/// containing the newest backup, which reads as "the update did not back up".
+#[tokio::test]
+async fn the_pre_update_backup_is_reachable_as_restore_generation_zero() {
+    use crate::testing::TestBridge;
+    let scratch = RestoreScratch::new("pre-update-reachable");
+    let live = scratch.live();
+    scratch.write_db(&live, "Kopi Senja");
+
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    let backup = create_backup(&ctx, &live)
+        .await
+        .expect("the takeover backup must succeed");
+    assert_eq!(
+        std::path::Path::new(&backup.path),
+        scratch.generation0(),
+        "create_backup must write the same path list_restore_candidates calls generation 0"
+    );
+
+    let listed = list_restore_candidates(&live).await.unwrap();
+    let newest = listed
+        .candidates
+        .iter()
+        .find(|c| c.generation == 0)
+        .expect("the pre-update backup must appear in the restore list");
+    assert!(
+        newest.restorable,
+        "the pre-update backup must be restorable, not merely listed: {}",
+        newest.reason
+    );
 }
 
 /// C8 / S6: the pre-update backup becomes a restore the boot path can consume.
@@ -1536,5 +1783,953 @@ fn export_data_propagates_a_failed_feature_read() {
     assert!(
         source.contains("load_features()?\n        .to_settings_rows()"),
         "the export must propagate the feature read with `?`, as every sibling site does"
+    );
+}
+
+// ── The import must resolve the categories its own package carries ──
+
+/// A package that CARRIES its categories must import into a store that has none.
+///
+/// `import_data` writes the products arm BEFORE the categories arm, and
+/// `products.category_id` is a real foreign key
+/// (`crates/kasirmu-core/migrations/20260813_init.sql:447 REFERENCES
+/// categories(id)`) with `foreign_keys` ON on every connection path
+/// (`apps/desktop-tauri/src/state/db_open.rs:38`). A fresh install therefore
+/// aborts the WHOLE import on the first categorized product — even though the
+/// package carries exactly the category row that product needs. The CLI twin
+/// orders categories first, so this is the GUI lane's own ordering defect.
+#[tokio::test]
+async fn import_data_lands_categorized_products_into_a_store_without_categories() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let category = kasirmu_core::Category::new("cat-1", "Drinks", "#ff0000", "");
+    let mut product = kasirmu_core::Product::new(
+        "PRD-1",
+        "Coffee",
+        kasirmu_core::Money {
+            minor_units: 1_000,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    product.id = "id-PRD-1".to_owned();
+    product.category_id = Some("cat-1".to_owned());
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![serde_json::to_value(&category).expect("category serializes")],
+        products: vec![serde_json::to_value(&product).expect("product serializes")],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["categories".into(), "products".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-category");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a package that carries its categories must import into a fresh store");
+    assert_eq!(result.categories_imported, 1);
+    assert_eq!(result.products_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let (category_rows, product_category) = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM categories WHERE id = 'cat-1'),
+                    (SELECT category_id FROM products WHERE sku = 'PRD-1')",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .expect("read back the imported rows");
+    assert_eq!(category_rows, 1, "the package's category must be written");
+    assert_eq!(
+        product_category.as_deref(),
+        Some("cat-1"),
+        "the imported product must keep the category its package carried"
+    );
+}
+
+/// A products-only package must import into a fresh store instead of aborting
+/// on the foreign key.
+///
+/// `kasir export --types products` writes an independent arm, so a package can
+/// carry a product whose `category_id` is in neither the package nor the
+/// target. The import writes that product uncategorised (and logs it) rather
+/// than refusing the entire package — the categories the package DOES carry
+/// are already ordered ahead of the products arm by the test above.
+#[tokio::test]
+async fn import_data_lands_a_products_only_package_without_its_category() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut product = kasirmu_core::Product::new(
+        "PRD-2",
+        "Bagel",
+        kasirmu_core::Money {
+            minor_units: 2_500,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    product.id = "id-PRD-2".to_owned();
+    product.category_id = Some("cat-missing".to_owned());
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&product).expect("product serializes")],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["products".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-uncategorised");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a products-only package must import without its category");
+    assert_eq!(result.categories_imported, 0);
+    assert_eq!(result.products_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT category_id FROM products WHERE sku = 'PRD-2'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read back the imported product");
+    assert_eq!(
+        stored, None,
+        "a category absent from both the package and the store must be written as NULL"
+    );
+}
+
+/// Encrypt a products-only package and return the scratch dir (kept alive by
+/// the caller) with the package path inside it.
+fn products_only_package(
+    tag: &str,
+    products: Vec<serde_json::Value>,
+) -> (kasirmu_test_support::ScratchDir, std::path::PathBuf) {
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        products,
+        categories: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["products".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new(tag);
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+    (dir, path)
+}
+
+/// A package import must land every catalog column the package carries.
+///
+/// The export serialises the whole Product struct (data.rs products arm), so
+/// an .kasirpkg carries product_type, track_serial, cost_minor, brand,
+/// rack_location, notes, unit, is_active, price_updated_at and version. Both
+/// import lanes wrote only the eight legacy columns, so importing a package
+/// into a fresh install silently reset every product to retail with no serial
+/// tracking, a zero cost basis and no catalog metadata. A restaurant install
+/// restored this way demands finished-goods stock for menu items that never
+/// track it, and a retail one loses its cost basis, which margin reports read
+/// at sale time.
+#[tokio::test]
+async fn import_data_keeps_the_catalog_attributes_a_package_carries() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut product = kasirmu_core::Product::new(
+        "PRD-9",
+        "Latte",
+        kasirmu_core::Money {
+            minor_units: 4_500,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    product.id = "id-PRD-9".to_owned();
+    product.product_type = kasirmu_core::ProductType::Restaurant;
+    product.track_serial = true;
+    product.cost_minor = 1_200;
+    product.brand = Some("Kasir Roasters".to_owned());
+    product.rack_location = Some("A-01-03".to_owned());
+    product.notes = Some("house blend".to_owned());
+    product.unit = Some("cup".to_owned());
+    product.is_active = false;
+    product.price_updated_at = "2026-01-02T03:04:05.000Z".to_owned();
+    product.version = 4;
+
+    let (_dir, path) = products_only_package(
+        "kasirmu-bridge-import-catalog",
+        vec![serde_json::to_value(&product).expect("product serializes")],
+    );
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a products-only package must import into a fresh store");
+    assert_eq!(result.products_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    #[allow(clippy::type_complexity)]
+    let (
+        product_type,
+        track_serial,
+        cost_minor,
+        brand,
+        rack_location,
+        notes,
+        unit,
+        is_active,
+        price_updated_at,
+        version,
+    ): (
+        String,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+        String,
+        i64,
+    ) = conn
+        .query_row(
+            "SELECT product_type, track_serial, cost_minor, brand, rack_location, notes, unit,
+                    is_active, price_updated_at, version
+             FROM products WHERE sku = 'PRD-9'",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
+            },
+        )
+        .expect("read back the imported product");
+    assert_eq!(
+        product_type, "restaurant",
+        "the package product_type must survive the import"
+    );
+    assert_eq!(
+        track_serial, 1,
+        "the package serial tracking flag must survive the import"
+    );
+    assert_eq!(
+        cost_minor, 1_200,
+        "the package cost basis must survive the import"
+    );
+    assert_eq!(
+        brand.as_deref(),
+        Some("Kasir Roasters"),
+        "the package brand must survive the import"
+    );
+    assert_eq!(
+        rack_location.as_deref(),
+        Some("A-01-03"),
+        "the package rack location must survive the import"
+    );
+    assert_eq!(
+        notes.as_deref(),
+        Some("house blend"),
+        "the package notes must survive the import"
+    );
+    assert_eq!(
+        unit.as_deref(),
+        Some("cup"),
+        "the package unit must survive the import"
+    );
+    assert_eq!(
+        is_active, 0,
+        "the package active flag must survive a fresh import"
+    );
+    assert_eq!(
+        price_updated_at, "2026-01-02T03:04:05.000Z",
+        "the package price stamp must survive the import"
+    );
+    assert_eq!(
+        version, 4,
+        "the package row version must survive the import"
+    );
+}
+
+/// A re-import moves the package catalog attributes but never the local active
+/// flag.
+///
+/// Same policy as IMPORT-01 for staff: whether a retired product stays retired
+/// is a LOCAL merchandising decision, so the UPDATE arm leaves is_active alone
+/// while every other catalog field follows the package.
+#[tokio::test]
+async fn import_data_reimport_moves_catalog_attributes_but_keeps_is_active_local() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut first = kasirmu_core::Product::new(
+        "PRD-10",
+        "Bagel",
+        kasirmu_core::Money {
+            minor_units: 2_500,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    first.id = "id-PRD-10".to_owned();
+    first.product_type = kasirmu_core::ProductType::Retail;
+    first.cost_minor = 800;
+    first.unit = Some("pcs".to_owned());
+
+    let (_dir_one, path_one) = products_only_package(
+        "kasirmu-bridge-import-catalog-first",
+        vec![serde_json::to_value(&first).expect("first product serializes")],
+    );
+    let ctx = bridge.ctx();
+    super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path_one.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the first import must land the product");
+
+    // The operator retires the product locally; the second package was
+    // exported BEFORE that decision and still says active.
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute("UPDATE products SET is_active = 0 WHERE sku = 'PRD-10'", [])
+            .expect("retire the product locally");
+    }
+
+    let mut second = first.clone();
+    second.product_type = kasirmu_core::ProductType::Service;
+    second.cost_minor = 900;
+    second.unit = Some("box".to_owned());
+    second.is_active = true;
+    let (_dir_two, path_two) = products_only_package(
+        "kasirmu-bridge-import-catalog-second",
+        vec![serde_json::to_value(&second).expect("second product serializes")],
+    );
+    super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path_two.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the re-import must land");
+
+    let conn = ctx.db.lock().await;
+    let (product_type, cost_minor, unit, is_active): (String, i64, Option<String>, i64) = conn
+        .query_row(
+            "SELECT product_type, cost_minor, unit, is_active FROM products WHERE sku = 'PRD-10'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("read back the re-imported product");
+    assert_eq!(
+        product_type, "service",
+        "a re-import must move the product type the package carries"
+    );
+    assert_eq!(
+        cost_minor, 900,
+        "a re-import must move the cost basis the package carries"
+    );
+    assert_eq!(
+        unit.as_deref(),
+        Some("box"),
+        "a re-import must move the unit the package carries"
+    );
+    assert_eq!(
+        is_active, 0,
+        "a re-import must leave the local active flag alone"
+    );
+}
+
+/// A re-import must not flip a live account's active flag (IMPORT-01).
+///
+/// \`users.is_active\` is a LOCAL provisioning decision: an operator deactivates
+/// a departing member and the account stops logging in. A portable package
+/// carries whatever \`is_active\` the exporting install had, so writing that
+/// column on the UPDATE arm lets a routine import silently revoke a live
+/// account (package says inactive) or restore one the operator deliberately
+/// disabled (package says active). The CLI lane pins the opposite policy in
+/// \`kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched\`
+/// (\`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1131\`): a re-import
+/// must neither blank a live account's verifier nor change its active flag.
+///
+/// The live account here is the one \`token_granting\` seeds, so the case adds
+/// no staff row of its own and cannot trip the Free-tier staff cap.
+#[tokio::test]
+async fn import_data_reimport_keeps_a_live_accounts_active_flag() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let slug = permissions::SETTINGS_EDIT.replace('.', "-");
+    let live_id = format!("user-pin-{slug}");
+    let live_role = format!("role-pin-{slug}");
+    let live_username = format!("pin-{slug}");
+
+    let live_hash = kasirmu_core::auth::hash_pin("9876").expect("hash_pin");
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE users SET pin_hash = ?1, is_active = 1 WHERE id = ?2",
+            rusqlite::params![live_hash, live_id],
+        )
+        .expect("give the live account a real verifier and an active flag");
+    }
+
+    // The package was exported from an install where the same account was
+    // deactivated; importing it must not carry that state into this one.
+    let mut package_user = kasirmu_core::User::new(&live_username, "", "Pin user", &live_role);
+    package_user.id = live_id.clone();
+    package_user.is_active = false;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(&package_user).expect("user serializes"),
+        ]),
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["users".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-user-active");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the package must import");
+    assert_eq!(result.users_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let (stored_hash, active) = conn
+        .query_row(
+            "SELECT pin_hash, is_active FROM users WHERE id = ?1",
+            rusqlite::params![live_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .expect("read back the live account");
+    assert_eq!(
+        (stored_hash.as_str(), active),
+        (live_hash.as_str(), 1),
+        "a re-import must neither blank a live verifier nor change the local active flag"
+    );
+}
+
+/// The mirror case: an account the operator disabled must stay disabled even
+/// when the package says it is active (IMPORT-01).
+///
+/// Reviving a deliberately disabled account is the security-relevant half of
+/// the same defect — the verifier is still the local one, so the member could
+/// log in again with the PIN they already know. The disabled row is seeded
+/// directly (an inactive account does not count against the Free-tier staff
+/// cap, and the importing session stays active so the call is authorised).
+#[tokio::test]
+async fn import_data_reimport_keeps_a_disabled_account_disabled() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let slug = permissions::SETTINGS_EDIT.replace('.', "-");
+    let disabled_id = format!("user-pin-disabled-{slug}");
+    let live_role = format!("role-pin-{slug}");
+
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES (?1, ?2, '', 'Leaver', ?3, 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            rusqlite::params![disabled_id, format!("leaver-{slug}"), live_role],
+        )
+        .expect("seed the disabled account");
+    }
+
+    let mut package_user =
+        kasirmu_core::User::new(format!("leaver-{slug}"), "", "Leaver", &live_role);
+    package_user.id = disabled_id.clone();
+    package_user.is_active = true;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(&package_user).expect("user serializes"),
+        ]),
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["users".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-user-disabled");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the package must import");
+    assert_eq!(result.users_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let active: i64 = conn
+        .query_row(
+            "SELECT is_active FROM users WHERE id = ?1",
+            rusqlite::params![disabled_id],
+            |r| r.get(0),
+        )
+        .expect("read back the disabled account");
+    assert_eq!(
+        active, 0,
+        "a re-import must not revive an account the operator disabled"
+    );
+}
+
+/// A re-import must move the ASSIGNMENT, not only the displayed column (IMPORT-02).
+///
+/// `authorize_with` resolves the role through the user assignment first and
+/// falls back to `users.role_id` only for a legacy account with no row
+/// (`crates/kasirmu-core/src/db/staff.rs:484`). Writing `role_id` on `users`
+/// alone therefore changed the role the Staff screen SHOWED while leaving the
+/// permissions the account actually HELD: a package that demoted a manager
+/// could not take the elevation away, and one that promoted a cashier could
+/// not grant it. The live account below starts elevated (its pin role gains
+/// staff:create) and the package demotes it, so before the fix the assignment
+/// keeps the old role and `require_permission` still grants.
+///
+/// The target is the account `token_granting` seeds, so it is already counted
+/// against the Free-tier staff cap and the import adds no new staff row.
+#[tokio::test]
+async fn import_data_reimport_moves_the_assignment_the_gate_reads() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let slug = permissions::SETTINGS_EDIT.replace('.', "-");
+    let live_id = format!("user-pin-{slug}");
+    let live_role = format!("role-pin-{slug}");
+    let live_username = format!("pin-{slug}");
+    const PACKAGE_ROLE: &str = "role-imported-cashier";
+
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        let elevated =
+            serde_json::json!([permissions::SETTINGS_EDIT, permissions::STAFF_CREATE]).to_string();
+        conn.execute(
+            "UPDATE roles SET permissions = ?1 WHERE id = ?2",
+            rusqlite::params![elevated, live_role],
+        )
+        .expect("elevate the live role");
+        conn.execute(
+            "INSERT INTO roles (id, name, permissions) VALUES (?1, ?2, ?3)",
+            rusqlite::params![PACKAGE_ROLE, "Imported cashier", "[]"],
+        )
+        .expect("seed the package role");
+        conn.execute(
+            "INSERT INTO assignments (user_id, role_id) VALUES (?1, ?2)",
+            rusqlite::params![live_id, live_role],
+        )
+        .expect("seed the live assignment");
+        let store = Store::new(&conn);
+        store
+            .require_permission(&live_id, permissions::STAFF_CREATE)
+            .expect("precondition: the seeded assignment grants staff:create");
+    }
+
+    let mut package_user = kasirmu_core::User::new(&live_username, "", "Pin user", PACKAGE_ROLE);
+    package_user.id = live_id.clone();
+    package_user.is_active = true;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(&package_user).expect("user serializes"),
+        ]),
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["users".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-user-assignment");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("the package must import");
+
+    let conn = ctx.db.lock().await;
+    let assigned: String = conn
+        .query_row(
+            "SELECT role_id FROM assignments WHERE user_id = ?1",
+            rusqlite::params![live_id],
+            |r| r.get(0),
+        )
+        .expect("read back the assignment");
+    assert_eq!(
+        assigned, PACKAGE_ROLE,
+        "a re-import must move the assignment role with the displayed role"
+    );
+    let store = Store::new(&conn);
+    assert!(
+        matches!(
+            store.require_permission(&live_id, permissions::STAFF_CREATE),
+            Err(kasirmu_core::CoreError::PermissionDenied(_))
+        ),
+        "a demoting import must actually take the permission away, not only relabel the user"
+    );
+}
+
+// -- BR-C4: no command may hold the global guard across a filesystem call --
+
+/// Every filesystem ACCESS that can block, as the BR-C4 probe list.
+///
+/// The guard is ONE mutex around the database connection that every other
+/// command waits on, so a command that asks the filesystem a question while
+/// holding it stalls the whole app for a question about the filesystem - and
+/// on Android the "filesystem" is whatever directory the save dialog handed
+/// back. The list is the accesses, not callee names, because the defect is
+/// not a spelling: ANY filesystem call between taking the guard and releasing
+/// it is the same bug, however it is typed. The zip entries are in the list
+/// for the same reason the disk probes are - an archive write is not a quick
+/// one either.
+const BR_C4_PROBES: &[&str] = &[
+    "get_disk_space(",
+    "std::fs::metadata(",
+    "std::fs::read_dir(",
+    "std::fs::read_to_string(",
+    "std::fs::remove_file(",
+    "std::fs::rename(",
+    "std::fs::write(",
+    "zip.start_file(",
+    "zip.write_all(",
+];
+
+/// The module's own sources, for the helper-aware scan below: the data module
+/// and the two siblings it delegates path work to.
+const BR_C4_SOURCES: &[(&str, &str)] = &[
+    ("data.rs", include_str!("data.rs")),
+    ("diagnostics.rs", include_str!("diagnostics.rs")),
+    ("data/helpers.rs", include_str!("data/helpers.rs")),
+    ("data/restore.rs", include_str!("data/restore.rs")),
+];
+
+/// A function's source text, whitespace-stripped, located by the start of its
+/// signature line.
+///
+/// The needle is the name plus the opening paren, and the definition is told
+/// from a call site by what precedes the needle: `fn ` for every form of
+/// declaration (`fn`, `pub fn`, `pub async fn`, ...) and nothing else, so
+/// `create_backup_direct(` cannot be answered by the line that CALLS it. The
+/// body runs to the line where the brace depth first returns to zero - NOT to
+/// the first line that is exactly `}`, which belongs to a nested block and
+/// would scan half a body while looking like a whole one. The signature line
+/// itself carries no brace, so the depth check is armed by `opened`.
+///
+/// The result is stripped of every whitespace character because rustfmt wraps
+/// this crate's guard acquisition as `ctx\n    .lock_global()\n    .await`, so
+/// the needle does not survive even a space-normalised join.
+fn br_c4_find_def(lines: &[&str], needle: &str) -> Option<usize> {
+    lines.iter().position(|l| {
+        let t = l.trim_start();
+        match t.find(needle) {
+            // A definition, not a call site: the needle is preceded by `fn `,
+            // which every declaration form (`fn`, `pub fn`, `pub async fn`)
+            // carries and a call line never does.
+            Some(idx) => t[..idx].ends_with("fn "),
+            None => false,
+        }
+    })
+}
+
+fn br_c4_stripped(body: &str) -> String {
+    body.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// A function's source text, located by the start of its signature line.
+///
+/// The needle is the name plus the opening paren, and the definition is told
+/// from a call site by what precedes the needle: `fn ` for every form of
+/// declaration (`fn`, `pub fn`, `pub async fn`, ...) and nothing else, so
+/// `create_backup_direct(` cannot be answered by the line that CALLS it. The
+/// body runs to the line where the brace depth first returns to zero - NOT to
+/// the first line that is exactly `}`, which belongs to a nested block and
+/// would scan half a body while looking like a whole one. The signature line
+/// itself carries no brace, so the depth check is armed by `opened`.
+///
+/// The result keeps its whitespace: the scope extractor below needs the real
+/// brace positions, and every consumer that matches a needle strips the copy
+/// it reads, because rustfmt wraps this crate's guard acquisition as
+/// `ctx\n    .lock_global()\n    .await`, which no normalised join survives.
+fn br_c4_fn_body(src: &str, needle: &str, label: &str) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    let start = br_c4_find_def(&lines, needle)
+        .unwrap_or_else(|| panic!("{label} must exist - its pin cannot pass vacuously"));
+    let mut depth = 0isize;
+    let mut opened = false;
+    let mut end = start;
+    for (offset, line) in lines.iter().enumerate().skip(start) {
+        for ch in line.chars() {
+            match ch {
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if opened && depth == 0 {
+            end = offset;
+            break;
+        }
+    }
+    assert!(opened && depth == 0, "{label} must be closed");
+    lines[start..=end].join("\n")
+}
+
+/// The guard's scope: from its LAST acquisition to the brace that closes the
+/// block holding it.
+///
+/// The last acquisition is the snapshot's, which is the one the invariant is
+/// about (an earlier acquisition that only reads PRAGMAs is not a scope a
+/// probe can stall, provided the probe follows its release). The end is where
+/// the brace depth first drops BELOW the depth the acquisition sits at, NOT
+/// the first `}` after it: a guard block that contains nested braces - the
+/// diagnostics export runs its queries inside `if let Ok(mut stmt)` blocks -
+/// closes those inner blocks before it closes itself, and stopping at the
+/// first one would scan a nested block and call it the whole scope.
+fn br_c4_guard_scope(body: &str) -> String {
+    let at = body
+        .rfind("ctx.lock_global().await")
+        .expect("the guard acquisition must be in the body");
+    let after = &body[at..];
+    let mut depth = 0isize;
+    for (idx, ch) in after.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return after[..idx].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    after.to_string()
+}
+
+/// Every identifier CALLED inside `scope`, with any module path stripped, so
+/// `zip.write_all(` and `helpers::human_size(` are both found by their name.
+fn br_c4_call_names(scope: &str) -> Vec<&str> {
+    let bytes = scope.as_bytes();
+    let mut names: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'(' {
+                let last = &scope[start..i];
+                let name = last.rsplit("::").next().unwrap_or(last);
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    names
+}
+
+/// BR-C4 as one assertion, applied to every command that takes the global
+/// connection guard: NO filesystem access may run between taking the guard
+/// and releasing it - not in the command's own body, and not in a helper of
+/// its own module that the scope calls.
+///
+/// The helper half exists because of the follow-up the round-5 pin recorded
+/// on itself: a scan of a command's own body passes the moment the probe moves
+/// behind a helper that the scope still calls, so this scan follows one level
+/// of same-module call and reads that helper's body too.
+fn assert_guard_scope_holds_no_probe(name: &str, label: &str, floors: &[&str]) {
+    // The subject is looked up in every source, because the commands that
+    // take the global guard do not all live in one file: the backups are in
+    // the data module and the diagnostics export is its sibling.
+    let subject = BR_C4_SOURCES
+        .iter()
+        .find(|(_, src)| br_c4_find_def(&src.lines().collect::<Vec<_>>(), name).is_some())
+        .unwrap_or_else(|| panic!("{label} must exist - its pin cannot pass vacuously"));
+    let subject_raw = br_c4_fn_body(subject.1, name, label);
+    let body = br_c4_stripped(&subject_raw);
+    for floor in floors {
+        assert!(
+            body.contains(floor),
+            "{label} must still contain {floor} - without it the scan would pass vacuously"
+        );
+    }
+    let scope = br_c4_stripped(&br_c4_guard_scope(&subject_raw));
+    for probe in BR_C4_PROBES {
+        assert!(
+            !scope.contains(probe),
+            "BR-C4: {probe} runs inside the global connection guard's scope in {label}, so a slow or network filesystem stalls every other command while this one is only asking the filesystem a question; move it outside the guard"
+        );
+    }
+    for name in br_c4_call_names(&scope) {
+        let needle = format!("{name}(");
+        for (helper_file, helper_src) in BR_C4_SOURCES {
+            // Only a helper DEFINED in one of these files is followed: the
+            // names the scope also contains (`lock_global`, `prepare`,
+            // `query`, ...) live in other crates and have no body to read
+            // here, which is a skip and not a finding.
+            if br_c4_find_def(&helper_src.lines().collect::<Vec<_>>(), &needle).is_none() {
+                continue;
+            }
+            let helper = br_c4_stripped(&br_c4_fn_body(
+                helper_src,
+                &needle,
+                &format!("{name} in {helper_file}"),
+            ));
+            for probe in BR_C4_PROBES {
+                assert!(
+                    !helper.contains(probe),
+                    "BR-C4: {probe} runs inside the global connection guard's scope in {label} through the helper `{name}` it calls from {helper_file}, so the filesystem work still happens while the connection is held; move the helper call, or the probe, outside the guard"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn no_backup_command_holds_the_global_guard_across_a_filesystem_call() {
+    assert_guard_scope_holds_no_probe(
+        "create_backup_direct(",
+        "create_backup_direct (the desktop twin)",
+        &["ctx.lock_global().await", "store.backup("],
+    );
+    assert_guard_scope_holds_no_probe(
+        "create_backup_to(",
+        "create_backup_to (the tablet twin)",
+        &["ctx.lock_global().await", "store.backup("],
+    );
+    assert_guard_scope_holds_no_probe(
+        "export_diagnostics(",
+        "export_diagnostics",
+        &["ctx.lock_global().await", "zip.write_all("],
     );
 }

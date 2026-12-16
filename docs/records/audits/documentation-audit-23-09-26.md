@@ -115,7 +115,7 @@ Rename/reorg fallout, swept with two different treatments:
   dated audit findings naming retired paths, negations ("No crates/oz-* exists"), and
   the wizard-retirement evidence table (5 rows + 1 prose line) whose whole point is to
   record what was deleted. Seven such refs remained at session close, all inside
-  `manager-codebase-review-checklist.md` — fenced, see below.
+  `docs/plans/_active/manager-codebase-review-checklist.md` — fenced, see below.
 
 A further ~25 links the house checker misses via its whole-tree basename fallback were
 repointed too (launch guides' `../operations/`, `EXTENDING`'s `../../crates/`, the
@@ -172,7 +172,7 @@ removing it is a different decision than a typo repair, and it is right.
 
 ## Deliberately not touched
 
-- **`manager-codebase-review-checklist.md` — 7 dead refs, fenced.** Line numbers
+- **`docs/plans/_active/manager-codebase-review-checklist.md` — 7 dead refs, fenced.** Line numbers
   shifted between two runs minutes apart: a peer session was actively writing the file
   (209 → 521 lines during this audit). The first two refs sit inside its in-flight
   additions (an illustrative placeholder path, and a path the prose itself calls
@@ -370,7 +370,7 @@ python3 scripts/test-runner-labels.py               # enforced per-needle, fixtu
 bash scripts/test-ci-routing.sh                     # 21/21
 sh scripts/test-records-index-escaping.sh           # passed=7 failed=0
 python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py
-    # 7 refs, all in manager-codebase-review-checklist.md (fenced, see above);
+    # 7 refs, all in docs/plans/_active/manager-codebase-review-checklist.md (fenced, see above);
     # every other scanned file is clean
 python3 .agents/skills/docs-auditor/scripts/check-orphans.py        # green
 python3 .agents/skills/docs-auditor/scripts/check-audit-stamps.py

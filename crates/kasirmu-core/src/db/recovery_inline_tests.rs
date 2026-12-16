@@ -601,3 +601,74 @@ fn recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality() {
         assert_eq!(restored_audit.broken_at_id, None);
     }
 }
+
+// ── WAL: the snapshot must be the last COMMIT, not the last checkpoint ──
+
+/// The store runs in WAL mode, so a terminal that died without a clean close
+/// leaves its newest commits in the -wal sidecar. The pre-restore snapshot is
+/// both the rollback source and the operator's recovery point, and the swap
+/// deletes that sidecar immediately afterwards -- so the snapshot must carry
+/// those frames or the data is gone for good.
+#[test]
+fn recovery_pre_restore_snapshot_carries_uncheckpointed_wal_frames() {
+    let scratch = Scratch::new("wal_snapshot");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&live, "live");
+    live_db(&candidate, "candidate");
+
+    // Reproduce the crash state: WAL mode, auto-checkpoint off, one commit that
+    // only the sidecar holds. The connection stays open, as a dying process
+    // leaves the main file and the -wal on disk together.
+    let wal_conn = Connection::open(&live).unwrap();
+    wal_conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    wal_conn
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap();
+    Store::new(&wal_conn)
+        .set_setting("restore.latest", "uncheckpointed")
+        .unwrap();
+
+    let wal = sidecar_path(&live, "-wal");
+    assert!(
+        wal.is_file() && std::fs::metadata(&wal).unwrap().len() > 0,
+        "the test must leave a non-empty WAL sidecar behind"
+    );
+
+    restore_from(&candidate, &live).unwrap();
+    assert_eq!(marker(&live), "candidate");
+
+    let snapshot = pre_restore_snapshot_path(&live);
+    let conn = Connection::open(&snapshot).unwrap();
+    let latest: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'restore.latest'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    assert_eq!(
+        latest.as_deref(),
+        Some("uncheckpointed"),
+        "the pre-restore snapshot must hold the last commit, not the last checkpoint"
+    );
+}
+
+/// A live file SQLite cannot read is the very reason someone restores, so the
+/// snapshot must not refuse it: it keeps the bytes, so the rollback source and
+/// the operator's evidence both survive.
+#[test]
+fn recovery_snapshot_of_an_unreadable_live_file_keeps_its_bytes() {
+    let scratch = Scratch::new("corrupt_live_snapshot");
+    let live = scratch.join("live.db");
+    let snapshot = scratch.join("snapshot.db");
+    std::fs::write(&live, b"not a sqlite database, deliberately").unwrap();
+
+    snapshot_live_database(&live, &snapshot).unwrap();
+
+    assert_eq!(
+        std::fs::read(&snapshot).unwrap(),
+        std::fs::read(&live).unwrap(),
+        "an unreadable live database must be preserved byte for byte"
+    );
+}

@@ -260,6 +260,106 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
     }
 }
 
+/// Copy the live database to `snapshot` as ONE complete, integrity-checked file.
+///
+/// Why not `std::fs::copy`: production stores run with `PRAGMA journal_mode =
+/// WAL` (platform/core database manager and pool), so the newest committed
+/// transactions can live in the `<db>-wal` sidecar until a checkpoint folds
+/// them into the main file. A byte copy of the main file therefore captures the
+/// last CHECKPOINT, not the last commit -- and `restore_from` deletes the
+/// sidecar a few lines later, so the difference is destroyed rather than merely
+/// mislaid. The snapshot is the rollback source AND the operator recovery
+/// point, so it has to be the whole database.
+///
+/// The write goes through a temporary file beside `snapshot` and is verified
+/// before it is renamed into place, so a failed snapshot never leaves a
+/// half-written file where the previous good one was.
+///
+/// Degradation is deliberate: a live file SQLite cannot read at all
+/// (SQLITE_NOTADB -- the corrupt database that is usually WHY someone is
+/// restoring) is copied byte for byte, because refusing to restore a corrupt
+/// database would strand exactly the merchant this path exists for. Every other
+/// failure (busy, disk full, permissions) aborts the restore before anything is
+/// touched: a snapshot that silently omits committed rows is worse than a
+/// refused restore.
+fn snapshot_live_database(db_path: &Path, snapshot: &Path) -> Result<(), CoreError> {
+    if snapshot.exists() && !snapshot.is_file() {
+        return Err(CoreError::Internal(format!(
+            "the pre-restore snapshot path '{}' exists and is not a file",
+            snapshot.display()
+        )));
+    }
+    let name = snapshot
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let temporary = snapshot.with_file_name(format!("{name}.tmp-{}", uuid::Uuid::now_v7()));
+
+    let staged = match copy_through_wal(db_path, &temporary) {
+        Ok(()) => match verify_file(&temporary) {
+            Ok(()) => Ok(()),
+            // The backup API produced a file that cannot pass integrity_check,
+            // which means the SOURCE was already damaged. Preserve its bytes
+            // instead of refusing the restore.
+            Err(_) => copy_bytes(db_path, &temporary),
+        },
+        Err(e) if is_not_a_database(&e) => copy_bytes(db_path, &temporary),
+        Err(e) => Err(CoreError::Internal(format!(
+            "failed to snapshot the live database '{}' through its write-ahead log: {e}",
+            db_path.display()
+        ))),
+    };
+
+    if let Err(e) = staged {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(e);
+    }
+    std::fs::rename(&temporary, snapshot).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        CoreError::Internal(format!(
+            "failed to move the pre-restore snapshot into place at '{}': {e}",
+            snapshot.display()
+        ))
+    })
+}
+
+/// Copy the live database through its write-ahead log into `destination`.
+///
+/// Returns the raw SQLite error so the caller can tell "this file is not a
+/// database" (degrade to a byte copy) apart from every other failure.
+fn copy_through_wal(db_path: &Path, destination: &Path) -> Result<(), rusqlite::Error> {
+    let source = Connection::open(db_path)?;
+    let mut sink = Connection::open(destination)?;
+    {
+        let backup = rusqlite::backup::Backup::new(&source, &mut sink)?;
+        backup.run_to_completion(512, std::time::Duration::from_millis(10), None)?;
+    }
+    drop(sink);
+    Ok(())
+}
+
+/// Whether a SQLite error means the live file is not a database at all.
+fn is_not_a_database(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(inner, _)
+            if inner.code == rusqlite::ErrorCode::NotADatabase
+    )
+}
+
+/// Preserve the live file byte for byte, for a database SQLite cannot read.
+fn copy_bytes(db_path: &Path, destination: &Path) -> Result<(), CoreError> {
+    std::fs::copy(db_path, destination)
+        .map(|_| ())
+        .map_err(|e| {
+            CoreError::Internal(format!(
+                "failed to copy the live database '{}' byte for byte: {e}",
+                db_path.display()
+            ))
+        })
+}
+
 /// Path of the pre-restore snapshot for a live database.
 pub fn pre_restore_snapshot_path(db_path: &Path) -> PathBuf {
     let name = db_path
@@ -284,7 +384,10 @@ fn sidecar_path(db_path: &Path, extension: &str) -> PathBuf {
 ///
 /// The order is load-bearing:
 /// 1. `validate_candidate` — nothing is touched when the candidate is refused;
-/// 2. the live database is copied to `<db>.pre-restore.db` (the rollback source);
+/// 2. the live database is copied through its write-ahead log to
+///    `<db>.pre-restore.db` (the rollback source) — a plain file copy would
+///    capture the last checkpoint, not the last commit, and step 3 then deletes
+///    the sidecar holding those commits;
 /// 3. the `-wal` / `-shm` sidecars are deleted — a hot WAL would otherwise win
 ///    the next open and resurrect pre-restore data (CLI-4);
 /// 4. the candidate is copied to a temporary file in the live database's OWN
@@ -320,16 +423,15 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
         });
     }
 
-    // 2. Snapshot the live database before anything is destroyed.
+    // 2. Snapshot the live database before anything is destroyed. This goes
+    //    through the write-ahead log: a crash leaves committed frames in the
+    //    -wal sidecar, and step 3 deletes that sidecar, so a plain file copy
+    //    would capture the last CHECKPOINT instead of the last commit and the
+    //    rollback source (and the operator recovery point) would be stale.
     let had_live = db_path.exists();
     let snapshot = pre_restore_snapshot_path(db_path);
     if had_live {
-        std::fs::copy(db_path, &snapshot).map_err(|e| {
-            CoreError::Internal(format!(
-                "failed to write the pre-restore snapshot '{}': {e}",
-                snapshot.display()
-            ))
-        })?;
+        snapshot_live_database(db_path, &snapshot)?;
     }
 
     // 3. Sidecars go only now, with validation already passed.

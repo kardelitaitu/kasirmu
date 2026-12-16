@@ -1012,6 +1012,39 @@ body:has(.memo-stack) .ws-layer-content {
   /* --leading-snug is exactly 1.4; the literal was a scale step the tokens
      already name, so this changes no rendering. */
   line-height: var(--leading-snug);
+  /* The sentence and its action sit on one line when there is room and wrap
+     together when there is not. Without this the button is pushed flush against
+     the text by the row gap and reads as part of the sentence. */
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+/* The notice's one control. Styled as a quiet inline action rather than a
+   filled button: it opens another surface, it does not perform the activation
+   here, and the notice is advisory — a loud CTA would compete with the tool
+   cards the operator actually came for. */
+.workspace-licence-notice-action {
+  flex-shrink: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: background-color var(--duration-150) var(--ease-out);
+}
+.workspace-licence-notice-action:hover {
+  background: var(--color-warning);
+  /* The warning family's own foreground token: there is no --color-on-primary
+     in the token set, and a var() naming an undefined token renders nothing at
+     all — the label would go invisible on hover, not merely off-brand. */
+  color: var(--color-warning-fg);
+}
+.workspace-licence-notice-action:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* ── Error state ─────────────────────────────────────────────────── */
@@ -1653,7 +1686,7 @@ body:has(.memo-stack) .ws-layer-content {
    UNION `parentCss`, and a `parentCss` citation is all-or-nothing — the guard
    requires the cited sheet to define EVERY name the entry's own CSS misses, so
    components.css cannot be cited while any other name in this screen is still
-   unstyled. Same call, and the same recipe, as RetailPosScreen.css:209
+   unstyled. Same call, and the same recipe, as RetailPosScreen.css:261
    `.retail-sr-only`. */
 .workspace-sr-only {
   position: absolute;

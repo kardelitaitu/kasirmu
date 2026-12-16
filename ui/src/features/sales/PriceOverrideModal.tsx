@@ -6,6 +6,9 @@ import { staffLogin } from '@/api/staff';
 import { formatMoney, type Money } from '@/types/domain';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { PIN_MAX_LENGTH, PIN_MIN_LENGTH, pinDotCount, shouldAutoSubmit } from '@/utils/pin-length';
+import { rememberPinLength, rememberedPinLength } from '@/utils/pin-length-memo';
+import PinConfirmButton from '@/components/PinConfirmButton';
 import './PriceOverrideModal.css';
 
 /** Props for the PriceOverrideModal — requires staff PIN verification before applying a manual price change. */
@@ -61,10 +64,16 @@ export default function PriceOverrideModal({
   const usernameInputRef = useRef<HTMLInputElement>(null);
   const pinWrapRef = useRef<HTMLDivElement>(null);
   const pinSubmitted = useRef(false);
+  /**
+   * Remembered PIN length for the manager typing here, or null.
+   *
+   * Resolved when the username step is submitted, so the PIN step opens already
+   * knowing whether it may auto-submit. A manager whose PIN length this terminal
+   * has never seen uses the Confirm button -- a tap, never a truncated attempt.
+   */
+  const [expectedPinLength, setExpectedPinLength] = useState<number | null>(null);
   /** Synchronous re-entrancy guard for the verify attempt — see attemptVerify. */
   const verifyingRef = useRef(false);
-
-  const MAX_PIN_LENGTH = 4;
 
   useEffect(() => {
     if (step === 'username') {
@@ -75,7 +84,7 @@ export default function PriceOverrideModal({
   }, [step]);
 
   const attemptVerify = useCallback(async () => {
-    if (pin.length === 0) return;
+    if (pin.length < PIN_MIN_LENGTH) return;
     // Re-entrancy guard at ENTRY, via a ref rather than `loading`. React batches state
     // updates, so a second call in the same tick still reads `loading === false` —
     // measured: two Enter keydowns dispatched in one act() started TWO staffLogin calls
@@ -87,28 +96,37 @@ export default function PriceOverrideModal({
     setError(null);
     try {
       const result = await staffLogin({ username: username.trim(), pin: pin.join('') });
+      // Only after verification: what a success for this manager looked like.
+      rememberPinLength(username.trim(), pin.length);
       await onConfirm(newPriceMinor, result.session.user_id);
     } catch (err) {
       const message = l10nErrorMessage(err, l10n, 'price-override-pin-failed');
       setError(message);
       setPin([]);
       pinSubmitted.current = false;
+      // Drop the remembered length: a PIN that grew would otherwise be unreachable,
+      // because the pad auto-submits at the old length before the new one is typed.
+      // The retry is typed whole and sent by Confirm.
+      setExpectedPinLength(null);
     } finally {
       verifyingRef.current = false;
       setLoading(false);
     }
   }, [pin, username, newPriceMinor, onConfirm, l10n]);
 
+  // Auto-submit only at a length this device has already seen succeed for this
+  // manager. It used to fire at four, which truncated a 6-digit PIN on the way to
+  // the server -- the same defect the login pad had. Unknown length -> the
+  // Confirm button submits, so nothing is guessed and no attempt is wasted.
   useEffect(() => {
-    if (pin.length === MAX_PIN_LENGTH && !loading && !pinSubmitted.current) {
-
+    if (shouldAutoSubmit(pin.length, expectedPinLength) && !loading && !pinSubmitted.current) {
       pinSubmitted.current = true;
       attemptVerify();
     }
-    if (pin.length < MAX_PIN_LENGTH) {
+    if (!shouldAutoSubmit(pin.length, expectedPinLength)) {
       pinSubmitted.current = false;
     }
-  }, [pin, loading, attemptVerify]);
+  }, [pin, loading, attemptVerify, expectedPinLength]);
 
 
   const handlePriceConfirm = useCallback(() => {
@@ -128,7 +146,9 @@ export default function PriceOverrideModal({
 
   const handleUsernameSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();
-    if (username.trim()) {
+    const trimmed = username.trim();
+    if (trimmed) {
+      setExpectedPinLength(rememberedPinLength(trimmed));
       setStep('pin');
       setError(null);
     }
@@ -136,7 +156,7 @@ export default function PriceOverrideModal({
 
   const handlePinDigit = useCallback((digit: string) => {
     setPin((prev) => {
-      if (prev.length >= MAX_PIN_LENGTH) return prev;
+      if (prev.length >= PIN_MAX_LENGTH) return prev;
       return [...prev, digit];
     });
   }, []);
@@ -165,7 +185,10 @@ export default function PriceOverrideModal({
         handlePinBackspace();
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        if (pin.length >= 1 && !pinSubmitted.current) attemptVerify();
+        // Submitting a PIN shorter than the minimum can only ever be rejected, and
+        // each rejection spends a rate-limit attempt. The pad's known-length
+        // auto-submit is what covers the happy path; Enter here is the explicit one.
+        if (pin.length >= PIN_MIN_LENGTH && !pinSubmitted.current) attemptVerify();
       }
     },
     [loading, handlePinDigit, handlePinBackspace, attemptVerify, pin.length],
@@ -192,10 +215,10 @@ export default function PriceOverrideModal({
       className="price-override-pin-dots"
       aria-label={requiredLocalized(l10n, 'price-override-pin-dots-aria', {
         count: String(length),
-        max: String(MAX_PIN_LENGTH),
+        max: String(pinDotCount(length, expectedPinLength)),
       })}
     >
-      {Array.from({ length: MAX_PIN_LENGTH }, (_, i) => (
+      {Array.from({ length: pinDotCount(length, expectedPinLength) }, (_, i) => (
         <span
           key={i}
           className={`price-override-pin-dot ${i < length ? 'price-override-pin-dot--filled' : ''}`}
@@ -339,6 +362,14 @@ export default function PriceOverrideModal({
               <button type="button" className="price-override-cancel-btn" onClick={handleGoBack} disabled={loading}>
                 {requiredLocalized(l10n, 'price-override-back')}
               </button>
+              <PinConfirmButton
+                entered={pin.length}
+                expected={expectedPinLength}
+                onSubmit={() => void attemptVerify()}
+                className="price-override-next-btn"
+                testId="price-override-confirm"
+                disabled={loading}
+              />
             </footer>
           </div>
         )}

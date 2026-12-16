@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluent, withFluentLocale } from '@/i18n/test-utils';
-import LicenseSettings, { shouldPollLicense } from '@/features/settings/LicenseSettings';
+import LicenseSettings from '@/features/settings/LicenseSettings';
+import { shouldPollLicense } from '@/features/settings/license-utils';
 import { HARNESS_SESSION_TOKEN } from '@/__tests__/test-utils/harnessDefaults';
 import salesFtl from '@/locales/sales.ftl?raw';
 import settingsFtl from '@/locales/settings.ftl?raw';
@@ -569,7 +570,7 @@ describe('LicenseSettings — ID', () => {
 // literal string "Invalid Date" for an Invalid Date — it does not throw, so
 // the old try/catch was dead code. Both rows now show an em dash.
 
-import { formatDate } from '@/features/settings/LicenseSettings';
+import { formatDate } from '@/features/settings/license-utils';
 
 describe('LicenseSettings.formatDate', () => {
   it('renders an em dash for a licence with no expiry', () => {

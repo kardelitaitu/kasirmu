@@ -477,7 +477,7 @@ interface ProductCardProps {
 /* ── Virtualized grid sizing ──────────────────────────────────── */
 
 const CARD_WIDTH = 220; // 13.75rem
-const CARD_HEIGHT = 180; // estimated card height, px
+const CARD_HEIGHT = 144; // compact card: header + price + sku + rack + footer
 const CARD_GAP = 16;     // var(--space-4), px
 
 /** react-window grid cell for the product grid. Must be defined outside the main component. */
@@ -493,6 +493,7 @@ interface ProductGridCellExtraProps {
    haven't changed, and memo's return type (ReactNode) conflicts with
    Grid's expected (ReactElement | null). */
 const ProductGridCell = function ProductGridCell({
+  ariaAttributes,
   columnIndex,
   rowIndex,
   style,
@@ -505,7 +506,10 @@ const ProductGridCell = function ProductGridCell({
   if (idx >= products.length) return null;
   const product = products[idx]!;
   return (
-    <div style={{ ...style, padding: CARD_GAP / 2, display: 'flex' }}>
+    // react-window hands each cell its grid role and aria-colindex
+    // (ariaAttributes); without them the role=row wrapper has no gridcell
+    // children and axe rejects the grid with aria-required-children.
+    <div {...ariaAttributes} style={{ ...style, padding: CARD_GAP / 2, display: 'flex' }}>
       <ProductCard
         product={product}
         onAdd={onAdd}
@@ -552,20 +556,23 @@ function ProductCard({ product, onAdd, added }: ProductCardProps) {
           disabled={!product.inStock}
 
         >
-          {/* Row: name + category badge */}
+          {/* Row: name (full width) — the category badge sits on the SKU row
+              so a long product name is not truncated to make room for it. */}
           {isPriceRecent(product) && <span className="product-card-price-volatility" title="Price changed recently" />}
           <div className="product-card-header">
             <h3 className="product-card-name" title={product.name}>
               {product.name}
             </h3>
-            <span className="product-card-category">{product.category}</span>
           </div>
 
           {/* Price */}
           <span className="product-card-price">{formatMoney(product.price)}</span>
 
-          {/* SKU */}
-          <span className="product-card-sku">{product.sku}</span>
+          {/* SKU + category badge */}
+          <div className="product-card-meta">
+            <span className="product-card-sku">{product.sku}</span>
+            <span className="product-card-category">{product.category}</span>
+          </div>
 
           {/* Rack position (ADR #36 D6): staff find the item without asking a manager */}
           {product.rackLocation && (

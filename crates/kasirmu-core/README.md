@@ -1,3 +1,29 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 2 minor) ·
+     Re-audit of the crate README's two counted claims, by running the commands the page publishes
+     rather than trusting its own arithmetic.
+     · MAJOR: the module table was one row short. `receivable.rs` is a declared module
+     (`crates/kasirmu-core/src/lib.rs:197` `pub mod receivable;`) holding the whole Piutang /
+     Kasbon sell-now-pay-later domain — `Receivable` `:91`, `ReceivablePayment` `:152`,
+     `ReceivableStatus` `:24`, `NewReceivable` `:175`, `ReceivableAgingReport` `:237` — and it had
+     no row, while its mirror `payable` did. The page's own two-count paragraph could not catch
+     this: it reconciles ROWS against `pub mod` lines and reported a clean +2, which stayed true
+     only because both sides had drifted together. A self-consistent identity is not a correct
+     one — 72 mods / 74 rows and 73 mods / 75 rows both "balance".
+     · MINOR: the heading count, now 73 (`grep -c '^pub mod ' crates/kasirmu-core/src/lib.rs`), and
+     the row count, now 75 (`grep -cE '^\| [^A-Z]' crates/kasirmu-core/README.md`). The paragraph's
+     `#[cfg` citation moved `lib.rs:289` → `lib.rs:291` (the attribute sits on `cache-redis`); its
+     reasoning is unchanged and re-verified: 0 `#[cfg` lines precede a `pub mod`, 2 `^mod sync_`
+     and 2 `^pub use sync_` lines in `sync_client.rs` at `:41`/`:46` and `:43`/`:48`, so the
+     surplus rows are still the privately-declared `sync_auth`/`sync_pull`.
+     · MINOR: the §Testing integration count, 25 → **26** (`grep -c '^mod ' crates/kasirmu-core/tests/integration/main.rs`
+     → 26; `ls tests/integration/*.rs | wc -l` → 27). The 26th is `query_plan_probe`, added by
+     `f49038c50` — a plan-assertion suite that fails when a large table is scanned rather than when
+     a value is wrong, so it is worth naming rather than counting.
+     · VERIFIED AND LEFT ALONE: every other row's module still exists; the `timezone` and
+     `kasirpkg`/`ozpkg` corrections from prior passes still hold; the crate description.
+     · NOT re-measured: the crate's runtime behaviour, and whether the 75 row descriptions match
+     their module headers beyond the rows touched here. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Re-audit; the 2026-10-08 stamp and the 2026-09-08 marker below are merged at the bottom as original evidence. MINOR, in the §Testing section: it said the integration suite has "24 submodules". Re-derived with the section's own basis — `grep -c '^mod ' crates/kasirmu-core/tests/integration/main.rs` → **25** (one file per module, plus `main.rs` itself; 26 `.rs` files on disk including main). The command is now published beside the number. RE-VERIFIED AND STILL ACCURATE, rather than inherited: the §Public modules two-count explanation reproduces exactly — `grep -c '^pub mod ' src/lib.rs` = 72, the table has 74 data rows, `grep -c '^mod sync_' src/sync_client.rs` = 2 with 2 `pub use sync_` lines, and lib.rs carries exactly 1 `#[cfg` (gating a `pub use`, not a module) — so the 2-row gap is still the privately-declared-and-re-exported `sync_auth`/`sync_pull`, not cfg-gating, as the paragraph argues. The `timezone` row and the `kasirpkg`/`ozpkg` correction from 2026-10-08 still hold. NOT re-measured: the crate's runtime behaviour and whether the 74 listed modules' descriptions each match their module headers beyond the seven spot-checked in the prior pass. · Superseded stamp bodies follow as plain quoted text:
 
 Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major finding) · Supersedes the 2026-09-08 marker below, kept verbatim. Repaired: the §Public modules heading and its two-count note were six behind the crate. Measured with the section's own commands — `grep -c '^pub mod ' crates/kasirmu-core/src/lib.rs` = **72** (was stated 66) and `grep -cE '^\| [^A-Z]' crates/kasirmu-core/README.md` = **74** rows (was 68). Seven modules existed with no row and were added: `attestation`, `build_fingerprint`, `desktop_link`, `kasirpkg`, `server_origin`, `stock_variance`, `workspace_type`; each row's description is taken from that module's own `//!` header. The row named `ozpkg` was corrected to `kasirpkg` — the module was renamed and the table had kept the retired spelling. The two-count explanation's own citations were also stale and are fixed (`sync_client.rs:41/43/46/48`, `lib.rs:254`); its reasoning — that the 2-row gap is the privately-declared-and-re-exported `sync_auth`/`sync_pull`, not cfg-gating — was re-verified and still holds. · Repaired against branch 0.0.41. -->
@@ -7,7 +33,7 @@ Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 majo
 
 Domain models, SQLite persistence, and migrations for kasir.mu. Every other crate builds on types defined here.
 
-## Public modules (72 — `grep -c '^pub mod ' crates/kasirmu-core/src/lib.rs`, measured 2026-10-08)
+## Public modules (73 — `grep -c '^pub mod ' crates/kasirmu-core/src/lib.rs`, measured 2026-12-09)
 
 | Module | Key types |
 |--------|-----------|
@@ -54,6 +80,7 @@ Domain models, SQLite persistence, and migrations for kasir.mu. Every other crat
 | `promotion_engine` | PROMO-3 discount engine — `compute_discount`, `compute_discount_unscoped` |
 | `purchase_order` | Purchase order types |
 | `rate_limiter` | Rate limiter |
+| `receivable` | `Receivable`, `ReceivablePayment`, `ReceivableStatus`, `ReceivableAgingReport` — the Piutang / Kasbon sell-now-pay-later domain, mirroring `payable` |
 | `recipe` | Recipe types |
 | `refund` | Refund types |
 | `regional` | Regional configuration — the market facts a Location trades under |
@@ -86,7 +113,7 @@ Domain models, SQLite persistence, and migrations for kasir.mu. Every other crat
 | `user_preferences` | User preference types |
 | `workspace_type` | Workspace type keys — the vertical a workspace instance is licensed for |
 
-**How to read the two counts (live, 2026-10-08).** The heading counts top-level `pub mod` declarations in `src/lib.rs`, which is what its command reproduces (**72**). The table above has **74** rows — `grep -cE '^\| [^A-Z]' crates/kasirmu-core/README.md` = 74 (data rows only; the `| Module | Key types |` header and the `|---|` rule do not match it). The numbers differ by exactly 2, and cfg-gating is **not** the reason: no `pub mod` in `lib.rs` carries a `#[cfg` attribute — `grep -B1 '^pub mod ' crates/kasirmu-core/src/lib.rs | grep -c '#\[cfg'` = 0 — and the file's single `#[cfg` (`grep -c '#\[cfg' crates/kasirmu-core/src/lib.rs` = 1, at `lib.rs:289`) gates a `pub use`, not a module. The 2 extra rows are `sync_auth` and `sync_pull`, which have no `pub mod` line in `lib.rs` at all. They are declared inside `sync_client.rs` — `grep -c '^mod sync_' crates/kasirmu-core/src/sync_client.rs` = 2 (`:41`, `:46`) — and glob-re-exported there — `grep -c '^pub use sync_' crates/kasirmu-core/src/sync_client.rs` = 2 (`:43`, `:48`). Their **items** are therefore public as `kasirmu_core::sync_client::*`, while the two module **names** are not public paths; they keep a row because the items are usable, and they are absent from the 72 by construction, not by omission.
+**How to read the two counts (live, 2026-12-09).** The heading counts top-level `pub mod` declarations in `src/lib.rs`, which is what its command reproduces (**73**). The table above has **75** rows — `grep -cE '^\| [^A-Z]' crates/kasirmu-core/README.md` = 75 (data rows only; the `| Module | Key types |` header and the `|---|` rule do not match it). The numbers differ by exactly 2, and cfg-gating is **not** the reason: no `pub mod` in `lib.rs` carries a `#[cfg` attribute — `grep -B1 '^pub mod ' crates/kasirmu-core/src/lib.rs | grep -c '#\[cfg'` = 0 — and the file's single `#[cfg` (`grep -c '#\[cfg' crates/kasirmu-core/src/lib.rs` = 1, at `lib.rs:291`) gates a `pub use`, not a module. The 2 extra rows over the 73 are `sync_auth` and `sync_pull`, which have no `pub mod` line in `lib.rs` at all. They are declared inside `sync_client.rs` — `grep -c '^mod sync_' crates/kasirmu-core/src/sync_client.rs` = 2 (`:41`, `:46`) — and glob-re-exported there — `grep -c '^pub use sync_' crates/kasirmu-core/src/sync_client.rs` = 2 (`:43`, `:48`). Their **items** are therefore public as `kasirmu_core::sync_client::*`, while the two module **names** are not public paths; they keep a row because the items are usable, and they are absent from the 73 by construction, not by omission.
 
 The reverse gap was real and is fixed here: `timezone` is a `pub mod` (`lib.rs:254`) that had **no** row until 2026-09-14; its row is described from that module's own `//!` header. The retired heading value, 57, agreed with neither side — not with the crate as it stood then (66) and not with this page's own table (67 rows before the `timezone` row). The 2026-09-08 audit stamp above records "67 rows, 0 dead" and is left exactly as written: it is a point-in-time record, superseded by the live counts in these two paragraphs rather than rewritten by them.
 
@@ -112,7 +139,7 @@ Key methods: `create_product`, `list_products`, `update_product`, `delete_produc
 ## Testing
 
 - **Unit tests:** Sibling `*_tests.rs` wired into modules via `#[cfg(test)] mod tests;`. Run with `cargo test -p kasirmu-core --lib`.
-- **Integration tests:** Consolidated in `tests/integration/main.rs` with 25 submodules (`tests/integration/*.rs`; re-derive: `grep -c '^mod ' crates/kasirmu-core/tests/integration/main.rs` → 25, one file per module plus `main.rs` itself). Run the full integration suite with `cargo test -p kasirmu-core --test integration`, or target a specific subsystem module with `cargo test -p kasirmu-core --test integration <module>::` (e.g. `cargo test -p kasirmu-core --test integration audit::`).
+- **Integration tests:** Consolidated in `tests/integration/main.rs` with 26 submodules (`tests/integration/*.rs`; re-derive: `grep -c '^mod ' crates/kasirmu-core/tests/integration/main.rs` → 26, one file per module plus `main.rs` itself; `ls tests/integration/*.rs | wc -l` → 27). The 26th is `query_plan_probe`, added by `f49038c50`: it asserts a query plan, so it fails when a large table is scanned rather than when a value is wrong. Run the full integration suite with `cargo test -p kasirmu-core --test integration`, or target a specific subsystem module with `cargo test -p kasirmu-core --test integration <module>::` (e.g. `cargo test -p kasirmu-core --test integration audit::`).
 
 ## Conventions
 
@@ -121,4 +148,4 @@ Key methods: `create_product`, `list_products`, `update_product`, `delete_produc
   `[lints] workspace = true`, inherited from the root `[workspace.lints]`.
 - All public items have `///` docs.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

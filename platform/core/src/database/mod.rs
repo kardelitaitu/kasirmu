@@ -6,6 +6,9 @@ pub mod manager;
 pub mod migrations;
 pub mod pool;
 pub mod starter_catalog;
+pub mod starter_currency;
+pub mod starter_location;
+pub mod starter_tax_rates;
 
 /// SQL statement text — splitting, tokenizing, the canonical DDL form —
 /// and the significance predicate the runner applies per fragment. Private to

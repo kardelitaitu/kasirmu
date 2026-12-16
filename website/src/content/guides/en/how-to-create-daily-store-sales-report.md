@@ -8,6 +8,24 @@ updated: "2026-10-25"
 order: 8
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: CORRECTED (2 findings) · First stamp on this page.
+     FINDING 1 — the till formula omitted two terms the code uses. The shift close computes
+     - `opening_balance_minor` plus cash sales plus cash received on credit, minus cash refunds and
+     - `total_payouts` (crates/kasirmu-core/src/db/shifts.rs:324). Formula rewritten to match; a reader
+     following the old one would have booked a false shortage on any day with a refund.
+     FINDING 2 — the audit-trail bullet claimed price overrides and item cancellations are audited.
+     Neither is: the override path only writes a trace line,
+     - `tracing::info!` (crates/kasirmu-bridge/src/pos/cart.rs:389), and the emitted action set is
+     - `ACTION_FLUENT_IDS` (ui/src/features/audit/auditCatalog.ts:11). The bullet now names what is
+     recorded and says plainly that a price override is not one of them.
+     VERIFIED AND KEPT: variance is flagged on close,
+     - `cash_difference` (crates/kasirmu-core/src/db/shifts.rs:327); gross margin is cost-aware,
+     - `margin_minor` (crates/kasirmu-reporting/src/margin.rs:94); the trail is append-only and chained;
+     - end-of-day printing is `printReceiptScoped` (ui/src/features/sales/EodReportScreen.tsx:490).
+     NOT re-measured: the "under 2 minutes" and "45–90 minutes" timings, which no code can prove.
+-->
+
 For owners of independent grocery stores, cafes, boutique retail shops, or neighborhood convenience marts, closing time is frequently the most exhausting part of the working day. After hours of serving dozens or hundreds of customers, someone must sit down at the counter to count stacks of paper bills, tally handwritten order chits, and balance the day's books.
 
 Far too many entrepreneurs skip this nightly discipline out of exhaustion, postponing bookkeeping until the weekend. The consequences are often costly: unexplained cash shortages, inventory depleting without records, and no clear understanding of whether the business actually generated net profit or operated at an unacknowledged loss.
@@ -59,7 +77,7 @@ Remove cash from the drawer and group bills and coins by denomination ($100, $50
 ### Step 3: Compute Till Variance (Cash Over / Short)
 Apply the standard retail reconciliation formula:
 
-$$\text{Expected Cash in Drawer} = \text{Opening Float} + \text{Total Cash Sales} - \text{Petty Cash Paid Out}$$
+$$\text{Expected Cash in Drawer} = \text{Opening Float} + \text{Cash Sales} + \text{Cash Received on Credit} - \text{Cash Refunds} - \text{Paid Outs}$$
 
 Compare this figure against the **Actual Physical Count** tallied in Step 2:
 - If Physical Count = Expected Cash, your till is **balanced**.
@@ -87,7 +105,12 @@ Through the comprehensive [POS features](/en/features/) built into kasir.mu, dai
 
 - **Automated Shift Balancing:** The system tracks individual starting floats, separates tender types, and flags drawer variances automatically when an employee closes a shift.
 - **Real-Time Gross Margin Visibility:** Instantly computes product-level profit margins by deducting recorded unit purchase costs from final sale prices.
-- **Immutable Audit Logs:** Tracks every order void, price override, item cancellation, and refund to ensure total financial transparency.
+- **Immutable Audit Logs:** An append-only, hash-chained trail records every completed sale, order
+  void and refund, plus logins, user changes and stock adjustments — the actions
+  `ui/src/features/audit/auditCatalog.ts:11-16` renders. A line price override is logged but is **not**
+  an audit entry (`crates/kasirmu-bridge/src/pos/cart.rs:389`), so do not rely on this trail to find one.
 - **100% Offline Capability:** Daily shift summaries and reconciliation reports generate and print locally over thermal printers even during severe internet blackouts.
 
 Establishing a disciplined daily sales reporting habit is the single most effective operational practice for transforming a modest shop into a transparent, scalable, and highly profitable enterprise.
+
+> last audited 08-12-26 by docs-auditor

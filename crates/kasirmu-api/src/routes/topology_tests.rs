@@ -512,6 +512,147 @@ async fn publish_signs_payload_and_writes_audit_trail() {
 }
 
 #[tokio::test]
+async fn publish_fails_closed_when_the_audit_log_table_is_absent() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-no-audit", "enterprise", 100);
+        // `kasirmu-local-api` mounts this same router over the merchant's own
+        // SQLite DB (see routes/products.rs), so a schema that predates
+        // `audit_log` is reachable on a real hub rather than only in theory.
+        conn.execute("DROP TABLE audit_log", []).unwrap();
+    }
+
+    let (nodes, wires) = sample_valid_graph("branch-no-audit");
+    let req_body = serde_json::json!({
+        "branch_id": "branch-no-audit",
+        "org_id": "org-global",
+        "nodes": nodes,
+        "wires": wires,
+        "change_note": "Revision whose audit record cannot be written"
+    })
+    .to_string();
+
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-no-audit"),
+            Some(&req_body),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "an unaudited topology revision must not be reported as published"
+    );
+
+    let conn = db.lock().await;
+    let revs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM topology_revisions WHERE branch_id = 'branch-no-audit'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        revs, 0,
+        "no revision row may survive without its audit record — the two share one transaction"
+    );
+}
+
+/// TOPOLOGY-AUDIT-02: the publish's audit row must be INSIDE the audit hash
+/// chain (migration `20261019_audit_chain_hash.sql` added `previous_hash` /
+/// `hash` to `audit_log`), not a grandfathered empty-hash row beside it.
+///
+/// `Store::verify_audit_chain` walks `audit_log` with `WHERE hash != ''`, so a
+/// row written with only the eight legacy columns is SKIPPED by the walk: it
+/// can be deleted or edited out of band and the chain still reports valid.
+/// Topology revision publishing is the one action ADR-66 D5 Addition 1
+/// singles out as needing an immutable record, so its row is exactly the row
+/// that must not be the one the chain cannot see.
+#[tokio::test]
+async fn publish_audit_row_joins_the_hash_chain() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-chained", "enterprise", 100);
+        // A live chain the publish row has to join. `log_audit_in_tx` is an
+        // associated function precisely so this can be seeded from a bare
+        // connection handle in the test harness.
+        let mut entry = kasirmu_core::AuditEntry::new(
+            "user-1",
+            "sale.create",
+            Some("sale"),
+            Some("sale-1"),
+            Some("{}"),
+            "success",
+        );
+        entry.created_at = "2000-01-01T00:00:00.000Z".to_string();
+        Store::new(&conn).log_audit(&entry).unwrap();
+    }
+
+    let (nodes, wires) = sample_valid_graph("branch-chained");
+    let req_body = serde_json::json!({
+        "branch_id": "branch-chained",
+        "org_id": "org-global",
+        "nodes": nodes,
+        "wires": wires,
+        "change_note": "Chained audit record check"
+    })
+    .to_string();
+
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-chained"),
+            Some(&req_body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    let chain = store.verify_audit_chain().unwrap();
+    assert!(
+        chain.is_valid,
+        "a legitimate publish must not break the chain"
+    );
+    assert_eq!(
+        chain.total_checked, 2,
+        "both the seeded entry and the topology.publish row are inside the chain"
+    );
+
+    let (previous_hash, hash): (Option<String>, String) = conn
+        .query_row(
+            "SELECT previous_hash, hash FROM audit_log WHERE action = 'topology.publish'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        !hash.is_empty(),
+        "a publish row with an empty hash is invisible to verify_audit_chain"
+    );
+    let head: Option<String> = conn
+        .query_row(
+            "SELECT hash FROM audit_log WHERE hash != '' AND action != 'topology.publish'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        previous_hash.as_deref(),
+        head.as_deref(),
+        "the publish row chains onto the preceding entry, it does not restart the chain"
+    );
+}
+
+#[tokio::test]
 async fn kill_switch_disables_web_authoring_plan_and_publish() {
     let (app, db) = test_app();
     {

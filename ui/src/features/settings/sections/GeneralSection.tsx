@@ -3,7 +3,7 @@ import { Localized } from '@fluent/react';
 import type { ReactLocalization } from '@fluent/react';
 import { Card } from '@/components/Card';
 import { LanguageSelector } from '@/i18n/LanguageSelector';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import SettingsSelect from '../SettingsSelect';
 import type { StoreSettingsDto } from '@/api/settings';
 import { setSettingScoped } from '@/api/settings';

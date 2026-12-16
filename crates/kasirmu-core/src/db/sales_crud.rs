@@ -6,6 +6,16 @@
 //! `insert_sale_with_lines` helpers and the shared `row_to_sale_line` /
 //! `row_to_sale_header` row mappers.
 //!
+//! Tenant scoping: the three doors above come in two shapes each. The
+//! un-suffixed one writes and reads under `'default'`, which is correct for a
+//! store database (one tenant by construction, per the tenant migrations'
+//! own rationale) and is what every non-HTTP lane in this crate uses. The
+//! `_for_tenant` twin carries the tenant into the predicate, and is what the
+//! kasirmu-api sales routes use — they resolve a tenant from the token claim
+//! and cannot authorise another tenant's row with it. There is no third
+//! shape: a door that silently substitutes `'default'` for a tenant the
+//! caller held is the defect the `_for_tenant` family exists to prevent.
+//!
 //! Invariants: money and quantities are i64 minor units validated by
 //! the MONEY-06/07 rules; all writes run in explicit transactions.
 
@@ -82,11 +92,18 @@ fn validate_sale_money(sale: &Sale) -> Result<(), CoreError> {
 
 /// Insert the sale row plus its line rows inside the caller's transaction
 /// (shared by `create_sale` and `create_sale_in_tx`).
+///
+/// `tenant_id` is bound, not defaulted: `20260814_sales_tenant.sql` gave
+/// `sales` a real tenant column, and a caller that resolved one — the
+/// kasirmu-api sales routes, from the token's tenant claim — must not have it
+/// flattened to `'default'` at the write, which is what the literal this
+/// parameter replaced did.
 fn insert_sale_with_lines(
     tx: &rusqlite::Transaction<'_>,
     sale: &Sale,
     cur_str: &str,
     status_str: &str,
+    tenant_id: &str,
 ) -> Result<(), CoreError> {
     tx.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, tendered_minor,
@@ -94,22 +111,22 @@ fn insert_sale_with_lines(
                             subtotal_minor, tax_total_minor, customer_id, version, tenant_id,
                             base_currency, base_total_minor, tender_rate_millionths,
                             tip_minor, service_charge_minor)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, 'default',
-                 ?16, ?17, ?18, ?19, ?20)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?16,
+                 ?17, ?18, ?19, ?20, ?21)",
         params![
             sale.id, sale.total.minor_units, cur_str, sale.line_count,
             status_str, sale.payment_method, sale.tendered_minor,
             sale.discount_percent, sale.discount_label, sale.user_id,
             sale.created_at, sale.updated_at,
             sale.subtotal.minor_units, sale.tax_total.minor_units,
-            sale.customer_id,
+            sale.customer_id, tenant_id,
             sale.base_currency, sale.base_total_minor, sale.tender_rate_millionths,
             sale.tip_minor, sale.service_charge_minor,
         ],
     )?;
 
     for line in &sale.lines {
-        insert_sale_line(tx, line)?;
+        insert_sale_line(tx, line, tenant_id)?;
     }
     Ok(())
 }
@@ -203,7 +220,15 @@ impl Store<'_> {
         })
     }
 
-    /// Persist a [`Sale`] (header + all line items) inside a single transaction.
+    /// Persist a [`Sale`] (header + all line items) inside a single
+    /// transaction, under the `'default'` tenant.
+    ///
+    /// The `'default'` door for a single-tenant store database, which is what
+    /// `20260814_sales_tenant.sql` records as the column default's purpose:
+    /// "a desktop store database is scoped to one tenant by construction". A
+    /// lane that carries a distinct tenant — a token claim on the HTTP surface
+    /// — must call [`Self::create_sale_for_tenant`] instead, or its tenant is
+    /// flattened away here.
     ///
     /// SYNC OUTBOX - lane one, deliberately unwired. Three doors produce a
     /// `SaleCompleted`; two of them (sales_checkout.rs:813,
@@ -222,11 +247,23 @@ impl Store<'_> {
     /// between the status commit and the handler INSERT loses the sync row
     /// permanently and invisibly.
     pub fn create_sale(&self, sale: &Sale) -> Result<(), CoreError> {
-        // MONEY-07: this legacy global-db door deserializes a Sale straight from
-        // import/CLI JSON (kasirmu-cli) — CartLine::new's qty > 0 assert never runs.
-        // Reject the same negative money/qty class MONEY-06 guards on the
-        // complete_sale* entry points, or a hostile import writes negative
-        // ledger rows. Zero-total (free) sales with empty lines stay legal.
+        self.create_sale_for_tenant(sale, "default")
+    }
+
+    /// Persist a [`Sale`] (header + all line items) inside a single
+    /// transaction, under `tenant_id`.
+    ///
+    /// The tenant is bound onto the sale header AND every `sale_lines` row, so
+    /// the two columns agree and a tenant-filtered read of either sees the same
+    /// set. `get_sale_for_tenant` / `update_sale_status_for_tenant` are the
+    /// matching read-and-transition doors.
+    ///
+    /// MONEY-07: this legacy global-db door deserializes a Sale straight from
+    /// import/CLI JSON (kasirmu-cli) — CartLine::new's qty > 0 assert never runs.
+    /// Reject the same negative money/qty class MONEY-06 guards on the
+    /// complete_sale* entry points, or a hostile import writes negative
+    /// ledger rows. Zero-total (free) sales with empty lines stay legal.
+    pub fn create_sale_for_tenant(&self, sale: &Sale, tenant_id: &str) -> Result<(), CoreError> {
         validate_sale_money(sale)?;
 
         let cur_str = std::str::from_utf8(&sale.currency.0).map_err(|e| CoreError::Validation {
@@ -237,7 +274,7 @@ impl Store<'_> {
 
         let tx = self.conn.unchecked_transaction()?;
 
-        insert_sale_with_lines(&tx, sale, cur_str, status_str)?;
+        insert_sale_with_lines(&tx, sale, cur_str, status_str, tenant_id)?;
 
         tx.commit()?;
         Ok(())
@@ -250,6 +287,12 @@ impl Store<'_> {
     /// so a multi-type import commits atomically and the pre-fix nested
     /// "cannot start a transaction within a transaction" failure is
     /// impossible.
+    ///
+    /// The `'default'`-tenant door for the same reason `create_sale` is: both
+    /// of this method's callers (the CLI `.kasirpkg` import and the bridge
+    /// offline import) write into a store database, which is one tenant by
+    /// construction. There is no `_for_tenant` twin because no import lane
+    /// carries a foreign claim — the HTTP surface does not reach this door.
     ///
     /// # Invariant
     ///
@@ -269,7 +312,7 @@ impl Store<'_> {
         })?;
         let status_str = sale.status.as_stored_str();
 
-        insert_sale_with_lines(tx, sale, cur_str, status_str)
+        insert_sale_with_lines(tx, sale, cur_str, status_str, "default")
     }
 
     /// List all sales ordered by creation date (most recent first), without line items.
@@ -460,7 +503,31 @@ impl Store<'_> {
     }
 
     /// Look up a single sale by id, including all line items.
+    /// Read one sale under the `'default'` tenant.
+    ///
+    /// The door for a store database, which is one tenant by construction. A
+    /// lane holding a token claim must call [`Self::get_sale_for_tenant`], or
+    /// an id from any other tenant resolves here.
     pub fn get_sale(&self, id: &str) -> Result<Option<Sale>, CoreError> {
+        self.get_sale_for_tenant("default", id)
+    }
+
+    /// Read one sale and its line items, scoped to one tenant.
+    ///
+    /// The SQLite twin of `crate::pg::get_sale`, which is why the parameter
+    /// order matches it. The tenant predicate is on the header read AND the
+    /// line read: the header's `tenant_id` is what decides whether the sale
+    /// exists for this caller, and the line predicate is the same guarantee
+    /// applied to the child rows, so a line written under another tenant cannot
+    /// ride along on a header that happens to match. Both `sales` and
+    /// `sale_lines` carry the column (`20260814_sales_tenant.sql`,
+    /// `20260814_sale_lines_tenant.sql`), so the predicate is answered by the
+    /// schema rather than by a join.
+    pub fn get_sale_for_tenant(
+        &self,
+        tenant_id: &str,
+        id: &str,
+    ) -> Result<Option<Sale>, CoreError> {
         let mut sale_stmt = self.conn.prepare(
             "SELECT id, total_minor, currency, line_count, status,
                     payment_method, tendered_minor, discount_percent, discount_label,
@@ -468,10 +535,10 @@ impl Store<'_> {
                     subtotal_minor, tax_total_minor, customer_id, version,
                     base_currency, base_total_minor, tender_rate_millionths,
                     tip_minor, service_charge_minor
-             FROM sales WHERE id = ?1",
+             FROM sales WHERE id = ?1 AND tenant_id = ?2",
         )?;
 
-        let sale_result = sale_stmt.query_row(params![id], Self::row_to_sale_header);
+        let sale_result = sale_stmt.query_row(params![id, tenant_id], Self::row_to_sale_header);
 
         let mut sale = match sale_result {
             Ok(s) => s,
@@ -483,9 +550,9 @@ impl Store<'_> {
             "SELECT id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position,
                     tax_minor, tax_rate_id, tax_breakdown_json, serial_number, course,
                     modifiers_json
-             FROM sale_lines WHERE sale_id = ?1 ORDER BY line_position",
+             FROM sale_lines WHERE sale_id = ?1 AND tenant_id = ?2 ORDER BY line_position",
         )?;
-        let line_rows = line_stmt.query_map(params![id], Self::row_to_sale_line)?;
+        let line_rows = line_stmt.query_map(params![id, tenant_id], Self::row_to_sale_line)?;
         for line in line_rows {
             sale.lines.push(line?);
         }
@@ -599,10 +666,39 @@ impl Store<'_> {
     /// the conflict. The transaction below is the file's own invariant
     /// ("all writes run in explicit transactions"), which the autocommit
     /// `execute` this replaces was violating.
+    ///
+    /// This is the `'default'`-tenant door. A lane holding a token claim must
+    /// call [`Self::update_sale_status_for_tenant`], or the id it passes
+    /// resolves against another tenant's row: the CAS below carries no tenant
+    /// predicate of its own, so the door that omits it is the door that
+    /// authorises the cross-tenant write.
     pub fn update_sale_status(&self, id: &str, to: SaleStatus) -> Result<Sale, CoreError> {
+        self.update_sale_status_for_tenant("default", id, to)
+    }
+
+    /// Transition a sale's status, scoped to one tenant.
+    ///
+    /// The SQLite twin of `crate::pg::update_sale_status`, which is why the
+    /// parameter order matches it. Everything the sibling above documents
+    /// about the compare-and-set holds unchanged; what is added is the tenant
+    /// predicate in both statements:
+    ///
+    /// - the **read** `WHERE id = ?2 AND tenant_id = ?1` decides whether the
+    ///   sale exists *for this tenant*, so an id belonging to another tenant
+    ///   answers `NotFound` rather than transitioning that row;
+    /// - the **CAS** carries the same predicate, so the row another instance
+    ///   moves and the row another tenant owns are both refused;
+    /// - the final read goes through `get_sale_for_tenant`, so the returned
+    ///   sale cannot be the other tenant's row.
+    pub fn update_sale_status_for_tenant(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        to: SaleStatus,
+    ) -> Result<Sale, CoreError> {
         let current_str = match self.conn.query_row(
-            "SELECT status FROM sales WHERE id = ?1",
-            params![id],
+            "SELECT status FROM sales WHERE id = ?2 AND tenant_id = ?1",
+            params![tenant_id, id],
             |row| row.get::<_, String>(0),
         ) {
             Ok(s) => s,
@@ -635,12 +731,13 @@ impl Store<'_> {
         // The CAS is what closes the race: `status = ?4` is evaluated at
         // write time, so a row another transition moved between the read
         // above and this statement matches zero rows and is reported as a
-        // conflict instead of being silently overwritten.
+        // conflict instead of being silently overwritten. `tenant_id = ?5` is
+        // the same guarantee against another tenant's row.
         let tx = self.conn.unchecked_transaction()?;
         let rows = tx.execute(
             "UPDATE sales SET status = ?1, updated_at = ?2, version = version + 1
-             WHERE id = ?3 AND status = ?4",
-            params![status_str, now, id, current_str],
+             WHERE id = ?3 AND status = ?4 AND tenant_id = ?5",
+            params![status_str, now, id, current_str, tenant_id],
         )?;
         if rows == 0 {
             tx.rollback()?;
@@ -651,10 +748,11 @@ impl Store<'_> {
         }
         tx.commit()?;
 
-        self.get_sale(id)?.ok_or_else(|| CoreError::NotFound {
-            entity: "sale",
-            id: id.to_owned(),
-        })
+        self.get_sale_for_tenant(tenant_id, id)?
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "sale",
+                id: id.to_owned(),
+            })
     }
 }
 

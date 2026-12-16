@@ -2791,3 +2791,161 @@ async fn pg_list_products_pages_are_disjoint_and_exhaustive() {
         .await
         .expect("drop throwaway database should succeed");
 }
+
+/// PAGES-01: a cursor whose row is gone must RESTART the walk, not end it.
+///
+/// `list_products_page`'s own doc promises exactly that ("An `after` that
+/// matches no row of this tenant ... simply starts from the beginning; that is
+/// unreachable through a token this function issued, and failing closed there
+/// would break a walk for no benefit"). The SQL did not do it: the keyset is
+/// `(p.name, p.sku) > (SELECT p2.name, p2.sku FROM products p2 WHERE
+/// p2.sku = $2)`, and when the sub-select yields no row that comparison is
+/// NULL, never TRUE, so the page came back EMPTY with `has_more: false`.
+/// A client following `next_after` read a truncated catalogue as a complete
+/// one -- and the trigger is ordinary, not exotic: the cursor is the SKU of the
+/// last product DELIVERED, and a catalogue edit in another session can delete
+/// or rename that product between two pages.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_products_page_restarts_the_walk_when_the_cursor_row_is_gone() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_gone").await
+    else {
+        eprintln!("PG cursor test skipped: throwaway_test_pool returned None ({url})");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+
+    let tenant = unique_id("pg-gone");
+    let currency: Currency = "USD".parse().unwrap();
+    for i in 0..4 {
+        create_product(
+            &pool,
+            &tenant,
+            &format!("PG-GONE-{i:02}"),
+            "PG Gone Name",
+            Money {
+                minor_units: 100,
+                currency,
+            },
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("create_product");
+    }
+
+    // First page of 2: PG-GONE-00 and PG-GONE-01, cursor at 01.
+    let first = list_products_page(&pool, &tenant, Some(2), None)
+        .await
+        .expect("first page");
+    assert_eq!(first.products.len(), 2);
+    let cursor = first.next_after.clone().expect("a first page has a cursor");
+    assert_eq!(cursor, "PG-GONE-01");
+    assert!(first.has_more);
+
+    // Another session deletes the product the cursor names.
+    {
+        let mut client = pool.get().await.expect("client");
+        let tx = client.transaction().await.expect("tx");
+        tx.execute(
+            "DELETE FROM stock_summary WHERE item_id IN (SELECT id FROM products WHERE tenant_id = $1 AND sku = $2)",
+            &[&tenant, &cursor],
+        )
+        .await
+        .expect("clear stock summary");
+        tx.execute(
+            "DELETE FROM products WHERE tenant_id = $1 AND sku = $2",
+            &[&tenant, &cursor],
+        )
+        .await
+        .expect("delete the cursor product");
+        tx.commit().await.expect("commit");
+    }
+
+    // The client follows the cursor it was given. It must NOT be told the
+    // catalogue ended: the walk restarts, so every surviving product arrives.
+    let resumed = list_products_page(&pool, &tenant, Some(10), Some(&cursor))
+        .await
+        .expect("resumed page");
+    let skus: Vec<&str> = resumed
+        .products
+        .iter()
+        .map(|p| p.product.sku.as_str())
+        .collect();
+    assert_eq!(
+        skus,
+        vec!["PG-GONE-00", "PG-GONE-02", "PG-GONE-03"],
+        "a vanished cursor must restart the walk, not report an empty catalogue"
+    );
+    assert!(
+        !resumed.has_more,
+        "the restarted page holds the whole remaining catalogue"
+    );
+
+    drop(pool);
+    admin_pool
+        .get()
+        .await
+        .expect("cleanup admin client")
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database should succeed");
+}
+
+/// CATFK-01: an unknown `category_id` must be a 4xx, not a 500.
+///
+/// `products.category_id` is `REFERENCES categories(id)` (`20260813_init.pg.sql`
+/// :2551), so the INSERT fails with a FK violation when the category was
+/// deleted -- and the create arm only mapped `is_unique_violation`, sending
+/// everything else to `PgError::Db` -> HTTP 500. The sibling handlers
+/// (`pg/users.rs:96`, `pg/tax_rates.rs:354`) already map it to `Validation`.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_create_product_rejects_an_unknown_category() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_cat").await
+    else {
+        eprintln!("PG category test skipped: throwaway_test_pool returned None ({url})");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+
+    let tenant = unique_id("pg-cat");
+    let currency: Currency = "USD".parse().unwrap();
+    let err = create_product(
+        &pool,
+        &tenant,
+        "PG-CAT-404",
+        "Ghost category",
+        Money {
+            minor_units: 100,
+            currency,
+        },
+        Some("no-such-category"),
+        None,
+        0,
+    )
+    .await
+    .expect_err("an unknown category id must be refused");
+    assert!(
+        matches!(err, PgError::Validation(_)),
+        "an unknown category is caller error (422), not a storage fault (500); got {err:?}"
+    );
+
+    drop(pool);
+    admin_pool
+        .get()
+        .await
+        .expect("cleanup admin client")
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database should succeed");
+}

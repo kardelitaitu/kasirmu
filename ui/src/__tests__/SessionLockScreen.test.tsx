@@ -8,6 +8,7 @@ import { LocalizationProvider, ReactLocalization } from '@fluent/react';
 import type { ReactElement, ReactNode } from 'react';
 import { ToastProvider } from '@/components/Toast';
 import SessionLockScreen from '@/features/auth/SessionLockScreen';
+import { seedFourDigitPin } from './test-utils/pinSeeds';
 
 // vi.hoisted ensures the mock references exist before vitest hoists the
 // vi.mock() factories to the top of the file.  Without this, vitest
@@ -119,6 +120,8 @@ beforeEach(() => {
   mockStaffLogin.mockResolvedValue(undefined);
   mockCheckLicenseStatus.mockResolvedValue({ ok: true, status: 'Connected', latencyMs: 10 });
   sessionStorage.setItem('current-username', 'testuser');
+  // The device already knows this account's PIN is 4 digits, so the pad auto-submits.
+  seedFourDigitPin('testuser');
 });
 
 // ── Rendering ───────────────────────────────────────────────────
@@ -182,7 +185,7 @@ describe('SessionLockScreen rendering', () => {
   // Regression guard for the reported bug: the browser dev-mock answered the
   // `version` command with a literal that drifted from the app (it said 0.0.9
   // while the app shipped 0.0.37), so the lock screen showed a stale version
-  // in dev. It must derive from package.json, which bump-version.ps1 updates.
+  // in dev. It must derive from package.json, which bump-version.mjs updates.
   // The handler moved from tauri-api.ts into handlers/system.ts with the
   // dev-mock extraction (T6); the guard follows its subject, not its history.
   it('dev-mock derives its version from package.json rather than a literal', () => {
@@ -394,6 +397,13 @@ describe('SessionLockScreen lockout', () => {
         screen.getByRole('button', { name: '3' }).click();
         screen.getByRole('button', { name: '4' }).click();
       });
+      // The first attempt auto-submits at the remembered length. Every later one
+      // follows a rejection, which clears that length, so the retry must be sent
+      // by the Confirm button -- the same two-step a real operator sees.
+      const confirm = screen.queryByTestId('session-lock-confirm');
+      if (confirm && !(confirm as HTMLButtonElement).disabled) {
+        await act(async () => { confirm.click(); });
+      }
       await act(async () => {
         await vi.advanceTimersByTimeAsync(50);
       });
@@ -414,6 +424,13 @@ describe('SessionLockScreen lockout', () => {
         screen.getByRole('button', { name: '3' }).click();
         screen.getByRole('button', { name: '4' }).click();
       });
+      // The first attempt auto-submits at the remembered length. Every later one
+      // follows a rejection, which clears that length, so the retry must be sent
+      // by the Confirm button -- the same two-step a real operator sees.
+      const confirm = screen.queryByTestId('session-lock-confirm');
+      if (confirm && !(confirm as HTMLButtonElement).disabled) {
+        await act(async () => { confirm.click(); });
+      }
       await act(async () => {
         await vi.advanceTimersByTimeAsync(50);
       });

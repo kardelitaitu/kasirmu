@@ -22,6 +22,7 @@ import { Localized, useLocalization } from '@fluent/react';
 import ThemeToggle from '@/app/ThemeToggle';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { plainErrorMessage } from '@/utils/app-error';
+import { linkFailedMessageKey } from '@/utils/link-error';
 import { isTabletShell } from '@/utils/shellKind';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { QRCodeSVG } from 'qrcode.react';
@@ -83,12 +84,14 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
   const [badField, setBadField] = useState<'email' | 'phone' | null>(null);
   // Google sign-in state. Mirrors ProvisioningFlow's LinkState so the two
   // screens that both call link_device_google report it the same way.
-  const [link, setLink] = useState<'idle' | 'linking' | 'failed'>('idle');
+  // 'failed' carries the FTL key of the sentence to show, so a refusal the server explained
+  // (an admin address, an unverified Google address) is not reported as "try again".
+  const [link, setLink] = useState<'idle' | 'linking' | { failed: string }>('idle');
 
   /** Drop the mark as soon as the user edits the field it names. */
   const clearBadField = (field: 'email' | 'phone') =>
     setBadField((prev) => (prev === field ? null : prev));
-  const [appVersion, setAppVersion] = useState<string>('0.0.41');
+  const [appVersion, setAppVersion] = useState<string>('0.0.42');
   // LAN + public addresses, each resolved independently (see useDeviceIp).
   // The offline/unresolved placeholder is derivable, so it is not state.
   const { local: localIp, public: publicIp } = useDeviceIp();
@@ -133,7 +136,7 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
       refreshSubscription();
       onActivated();
     } catch (err) {
-      setLink('failed');
+      setLink({ failed: linkFailedMessageKey(err) });
       console.warn('link_device_google failed', err);
     }
   }, [onActivated, refreshSubscription]);
@@ -500,9 +503,14 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
                     </p>
                   )}
 
-                  {link === 'failed' && (
-                    <div className="license-error-banner" role="alert">
-                      <Localized id="auth-setup-google-failed">
+                  {typeof link === 'object' && link !== null && 'failed' in link && (
+                    <div
+                      className="license-error-banner"
+                      role="alert"
+                      data-testid="setup-google-error"
+                      data-reason={link.failed}
+                    >
+                      <Localized id={link.failed}>
                         <span>Could not sign in with Google. Please try again.</span>
                       </Localized>
                     </div>
@@ -552,9 +560,14 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
                     </p>
                   )}
 
-                  {link === 'failed' && (
-                    <div className="license-error-banner" role="alert">
-                      <Localized id="auth-setup-google-failed">
+                  {typeof link === 'object' && link !== null && 'failed' in link && (
+                    <div
+                      className="license-error-banner"
+                      role="alert"
+                      data-testid="setup-google-error"
+                      data-reason={link.failed}
+                    >
+                      <Localized id={link.failed}>
                         <span>Could not sign in with Google. Please try again.</span>
                       </Localized>
                     </div>

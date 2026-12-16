@@ -6,9 +6,11 @@ import { staffLogin } from '@/api/staff';
 import { classifyRetry } from '@/utils/app-error';
 import { getVersion } from '@/api/system';
 import { Localized, useLocalization } from '@fluent/react';
+import { PIN_MAX_LENGTH, PIN_MIN_LENGTH, pinDotCount, shouldAutoSubmit } from '@/utils/pin-length';
+import { rememberPinLength, rememberedPinLength } from '@/utils/pin-length-memo';
+import PinConfirmButton from '@/components/PinConfirmButton';
 import './SessionLockScreen.css';
 
-const MAX_PIN_LENGTH = 4;
 const MAX_PIN_ATTEMPTS = 5;
 /** Fallback lockout when the server doesn't return a retry-after value. */
 const FALLBACK_LOCKOUT_MS = 30_000;
@@ -39,14 +41,31 @@ export default function SessionLockScreen({
   const { l10n } = useLocalization();
   const [pin, setPin] = useState<string[]>([]);
   const [error, setError] = useState('');
+  /**
+   * True when the lock screen mounted without the username it re-authenticates as.
+   *
+   * Nothing typed can unlock in that state, so the notice is not a retry
+   * message and must not be cleared by the next keypress the way a wrong-PIN
+   * message is.
+   */
+  const [sessionMissing, setSessionMissing] = useState(false);
   const [time, setTime] = useState(new Date());
   const [lockedUntil, setLockedUntil] = useState<number | null>(null);
+  /**
+   * The PIN length this device last saw succeed for the signed-in account.
+   *
+   * This screen never asks the server anything before a PIN is verified (it reads
+   * the username straight out of sessionStorage), so the only honest source for
+   * "when is the PIN finished" is a previous success on this device. Null means
+   * unknown, and the Confirm button submits instead of guessing.
+   */
+  const [expectedPinLength, setExpectedPinLength] = useState<number | null>(null);
   const [pinAttempts, setPinAttempts] = useState(0);
   const [lockoutRemaining, setLockoutRemaining] = useState(0);
   // The footer used to render a literal `v0.0.34`, which was two releases stale
   // by the time anyone looked. Same approach as LicenseActivationScreen: start
   // empty and fill from the `version` command, which is `env!("CARGO_PKG_VERSION")`
-  // at compile time, so `bump-version.ps1` moves this string with the app.
+  // at compile time, so `bump-version.mjs` moves this string with the app.
   const [appVersion, setAppVersion] = useState('');
   const pinWrapRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -113,10 +132,21 @@ export default function SessionLockScreen({
     pinWrapRef.current?.focus();
   }, []);
 
+  // Look up the remembered length once, when the lock screen appears.
+  useEffect(() => {
+    let username: string | null = null;
+    try { username = sessionStorage.getItem('current-username'); } catch { /* storage blocked */ }
+    setExpectedPinLength(username ? rememberedPinLength(username) : null);
+    // No username means no PIN can verify, so the pad may submit at the minimum
+    // rather than wait for a length this device will never learn. The answer is
+    // the same whatever was typed: the session record is gone, log in again.
+    setSessionMissing(!username);
+  }, []);
+
   const handleDigit = useCallback((digit: string) => {
     if (isLocked) return;
     setError('');
-    setPin((prev) => (prev.length >= MAX_PIN_LENGTH ? prev : [...prev, digit]));
+    setPin((prev) => (prev.length >= PIN_MAX_LENGTH ? prev : [...prev, digit]));
   }, [isLocked]);
 
   const handleBackspace = useCallback(() => {
@@ -124,52 +154,74 @@ export default function SessionLockScreen({
     setPin((prev) => prev.slice(0, -1));
   }, [isLocked]);
 
-  // Auto-submit on 4 digits — verify PIN via staffLogin
-  useEffect(() => {
-    if (pin.length !== MAX_PIN_LENGTH) return;
+  // Verify the PIN through staffLogin. Called by the auto-submit effect (when this
+  // device knows the length) and by the Confirm button (when it does not).
+  const attemptLogin = useCallback(async () => {
+    const username = sessionStorage.getItem('current-username');
     const entered = pin.join('');
     if (!session) return;
+    if (!username) {
+      setError(l10n.getString('session-lock-expired'));
+      setPin([]);
+      return;
+    }
+    try {
+      await staffLogin({ username, pin: entered });
+      // Success -- PIN verified. Record what a success for this account looked
+      // like, so the next lock screen can submit itself at the right length.
+      rememberPinLength(username, entered.length);
+      setPin([]);
+      setPinAttempts(0);
+      onUnlock();
+    } catch (err) {
+      const errObj = err as Record<string, unknown> | null;
+      // Raw is kept for parseRateLimitSeconds below (parsing is not displaying);
+      // what reaches the screen goes through classifyRetry, so a transport
+      // failure shows localized copy instead of its internal text.
+      const msg = errObj?.['message'] as string ?? l10n.getString('session-lock-invalid-pin');
+      setError(classifyRetry(err) === 'retryable' ? l10n.getString('staff-login-error-connection') : msg);
+      setPin([]);
+      // Drop the remembered length. A PIN that grew would otherwise stay locked
+      // out forever: the pad would auto-submit at the old length before the new
+      // digits could be typed. The retry is then typed whole and sent by Confirm.
+      setExpectedPinLength(null);
 
-    const attemptLogin = async () => {
-      try {
-        const username = sessionStorage.getItem('current-username');
-        if (!username) {
-          setError(l10n.getString('session-lock-expired'));
-          setPin([]);
-          return;
-        }
-        await staffLogin({ username, pin: entered });
-        // Success — PIN verified
-        setPin([]);
-        setPinAttempts(0);
-        onUnlock();
-      } catch (err) {
-        const errObj = err as Record<string, unknown> | null;
-        // Raw is kept for parseRateLimitSeconds below (parsing is not displaying);
-        // what reaches the screen goes through classifyRetry, so a transport
-        // failure shows localized copy instead of its internal text.
-        const msg = errObj?.['message'] as string ?? l10n.getString('session-lock-invalid-pin');
-        setError(classifyRetry(err) === 'retryable' ? l10n.getString('staff-login-error-connection') : msg);
-        setPin([]);
+      // Increment local attempt counter (defense-in-depth).
+      const nextAttempts = pinAttempts + 1;
+      setPinAttempts(nextAttempts);
 
-        // Increment local attempt counter (defense-in-depth).
-        const nextAttempts = pinAttempts + 1;
-        setPinAttempts(nextAttempts);
-
-        // S2: Respect backend rate-limit instructions first.
-        // The server uses exponential backoff (up to 1h) which is more
-        // accurate than our local hardcoded fallback.
-        const lockoutSeconds = parseRateLimitSeconds(msg, errObj);
-        if (lockoutSeconds !== null) {
-          setLockedUntil(Date.now() + lockoutSeconds * 1000);
-        } else if (nextAttempts >= MAX_PIN_ATTEMPTS) {
-          // Fallback: local lockout when server doesn't provide retry-after.
-          setLockedUntil(Date.now() + FALLBACK_LOCKOUT_MS);
-        }
+      // S2: Respect backend rate-limit instructions first.
+      // The server uses exponential backoff (up to 1h) which is more
+      // accurate than our local hardcoded fallback.
+      const lockoutSeconds = parseRateLimitSeconds(msg, errObj);
+      if (lockoutSeconds !== null) {
+        setLockedUntil(Date.now() + lockoutSeconds * 1000);
+      } else if (nextAttempts >= MAX_PIN_ATTEMPTS) {
+        // Fallback: local lockout when server doesn't provide retry-after.
+        setLockedUntil(Date.now() + FALLBACK_LOCKOUT_MS);
       }
-    };
-    attemptLogin();
+    }
   }, [pin, session, onUnlock, l10n, pinAttempts]);
+
+  // Auto-submit at a KNOWN length, never at a guess.
+  //
+  // This fired at four digits, which is what made a 6-digit PIN unusable here:
+  // the pad refused the fifth digit and every attempt verified a truncated PIN.
+  // The length now comes from this device's own record of a previous success, so
+  // nothing is inferred and nobody is told which accounts exist. Without a record
+  // (a changed PIN, or a first unlock on this device) the Confirm button submits.
+  //
+  // The one exception is a screen with no session to unlock: no PIN can be
+  // verified there, so waiting for a remembered length would leave the pad
+  // unable to say so. At the minimum it submits and the answer is the notice.
+  useEffect(() => {
+    const ready = expectedPinLength !== null
+      ? shouldAutoSubmit(pin.length, expectedPinLength)
+      : sessionMissing && pin.length >= PIN_MIN_LENGTH;
+    if (ready && !isLocked) {
+      void attemptLogin();
+    }
+  }, [pin, expectedPinLength, isLocked, attemptLogin, sessionMissing]);
 
   /**
    * Parse the retry-after duration from a rate-limit error, supporting
@@ -257,14 +309,14 @@ export default function SessionLockScreen({
           <div className="session-lock-top-bar">
             <div
               className="session-lock-pin-dots"
-              aria-label={requiredLocalized(l10n, 'session-lock-pin-aria', { length: String(pin.length), max: String(MAX_PIN_LENGTH) })}
+              aria-label={requiredLocalized(l10n, 'session-lock-pin-aria', { length: String(pin.length), max: String(pinDotCount(pin.length, expectedPinLength)) })}
               /* The error banner below is the announcement; this marks the FIELD
                  the user has to retry, so the failure stays attached to the
                  control instead of only to a transient notice. The shake is a
                  CSS class and a screen reader cannot perceive it. */
               aria-invalid={error ? true : undefined}
             >
-              {Array.from({ length: MAX_PIN_LENGTH }, (_, i) => (
+              {Array.from({ length: pinDotCount(pin.length, expectedPinLength) }, (_, i) => (
                 <span
                   key={i}
                   className={`session-lock-pin-dot ${i < pin.length ? 'session-lock-pin-dot--filled' : ''}`}
@@ -344,6 +396,17 @@ export default function SessionLockScreen({
                 </button>
               </div>
             </div>
+            {/* Explicit submit, same contract as the login pad: used whenever this
+             * device does not already know the PIN length, so a 6-digit PIN has an
+             * action instead of waiting for an auto-submit that must not guess. */}
+            <PinConfirmButton
+              entered={pin.length}
+              expected={expectedPinLength}
+              onSubmit={() => void attemptLogin()}
+              className="session-lock-confirm-btn"
+              testId="session-lock-confirm"
+              disabled={isLocked}
+            />
           </div>
 
           {/* ── Bottom bar: spacer band (mirrors the login step-dots band) ── */}

@@ -3,8 +3,14 @@ last audited 25-07-26 by RSA-Agent (kasirmu-cli slice B: verified)
 crate: kasirmu-cli | status: SAFE | lint: CLEAN
 findings: clean — clap definitions / error taxonomy / deny(unsafe_code) crate root
 next: none | perf: N/A
+
+CORRECTED 2026-12-10 (SC-2): the `lint: CLEAN` line above graded a slice that never
+looked at this file's docs. `#![allow(missing_docs)]` was hiding 25 §6.1 violations
+across the public clap surface below (11 structs, 7 enums, 7 fields — rustdoc exit 101
+under `-D warnings`). The surface is now documented and the allow is replaced by
+`#![deny(missing_docs)]`, so the grading is done by the compiler from here on.
 */
-#![allow(missing_docs)]
+#![deny(missing_docs)]
 //! `kasir` — kasir.mu command-line tool.
 //!
 //! Subcommands:
@@ -32,10 +38,12 @@ pub struct Cli {
     #[arg(short, long, global = true, default_value = "var/kasir.db")]
     pub db: String,
 
+    /// Subcommand to run. When omitted, clap prints usage and exits.
     #[command(subcommand)]
     pub command: Option<Command>,
 }
 
+/// Top-level subcommand tree of the `kasir` binary.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Apply pending SQL migrations to the database.
@@ -108,6 +116,7 @@ pub enum Command {
     Rekey(RekeyArgs),
 }
 
+/// Arguments for `seed-demo` — which preset's demo data to generate.
 #[derive(Debug, Args)]
 pub struct SeedDemoArgs {
     /// Seed retail POS data (store-pos).
@@ -124,6 +133,7 @@ pub struct SeedDemoArgs {
     pub days: u32,
 }
 
+/// Arguments for `credential-deltas` — report the ledger, or delete the matched rows.
 #[derive(Debug, Args)]
 pub struct CredentialDeltasArgs {
     /// Delete the matched ledger rows. Without this flag the command only reports.
@@ -131,6 +141,7 @@ pub struct CredentialDeltasArgs {
     pub confirm: bool,
 }
 
+/// Arguments for `stock-variance` — narrow which summary/ledger pairs are reported.
 #[derive(Debug, Args)]
 pub struct StockVarianceArgs {
     /// Only report pairs whose absolute difference is at least this many units.
@@ -142,6 +153,7 @@ pub struct StockVarianceArgs {
     pub limit: i64,
 }
 
+/// Arguments for `rekey` — report by default, rotate the key on `--confirm`.
 #[derive(Debug, Args)]
 pub struct RekeyArgs {
     /// Perform the rotation. Without this flag the command only reports what is
@@ -150,6 +162,7 @@ pub struct RekeyArgs {
     pub confirm: bool,
 }
 
+/// Arguments for `init-db` — which feature preset to seed the database with.
 #[derive(Debug, Args)]
 pub struct InitDbArgs {
     /// Feature preset to apply (simple-retail, restaurant, full-store, custom).
@@ -157,12 +170,15 @@ pub struct InitDbArgs {
     pub preset: String,
 }
 
+/// Arguments for the `product` subcommand family.
 #[derive(Debug, Args)]
 pub struct ProductArgs {
+    /// Product action to run.
     #[command(subcommand)]
     pub action: ProductAction,
 }
 
+/// Action taken by `kasir product`.
 #[derive(Debug, Subcommand)]
 pub enum ProductAction {
     /// List all products.
@@ -209,12 +225,15 @@ pub enum ProductAction {
     },
 }
 
+/// Arguments for the `category` subcommand family.
 #[derive(Debug, Args)]
 pub struct CategoryArgs {
+    /// Category action to run.
     #[command(subcommand)]
     pub action: CategoryAction,
 }
 
+/// Action taken by `kasir category`.
 #[derive(Debug, Subcommand)]
 pub enum CategoryAction {
     /// List all categories.
@@ -240,12 +259,15 @@ pub enum CategoryAction {
     },
 }
 
+/// Arguments for the `inventory` subcommand family.
 #[derive(Debug, Args)]
 pub struct InventoryArgs {
+    /// Inventory action to run.
     #[command(subcommand)]
     pub action: InventoryAction,
 }
 
+/// Action taken by `kasir inventory`.
 #[derive(Debug, Subcommand)]
 pub enum InventoryAction {
     /// Show current stock for a product by SKU.
@@ -262,12 +284,15 @@ pub enum InventoryAction {
     },
 }
 
+/// Arguments for the `sale` subcommand family.
 #[derive(Debug, Args)]
 pub struct SaleArgs {
+    /// Sale action to run.
     #[command(subcommand)]
     pub action: SaleAction,
 }
 
+/// Action taken by `kasir sale`.
 #[derive(Debug, Subcommand)]
 pub enum SaleAction {
     /// List all sales (most recent first).
@@ -289,12 +314,15 @@ pub enum SaleAction {
     },
 }
 
+/// Arguments for the `customer` subcommand family.
 #[derive(Debug, Args)]
 pub struct CustomerArgs {
+    /// Customer action to run.
     #[command(subcommand)]
     pub action: CustomerAction,
 }
 
+/// Action taken by `kasir customer`.
 #[derive(Debug, Subcommand)]
 pub enum CustomerAction {
     /// List all customers.
@@ -320,12 +348,15 @@ pub enum CustomerAction {
     },
 }
 
+/// Arguments for the `user` subcommand family.
 #[derive(Debug, Args)]
 pub struct UserArgs {
+    /// User action to run.
     #[command(subcommand)]
     pub action: UserAction,
 }
 
+/// Action taken by `kasir user`.
 #[derive(Debug, Subcommand)]
 pub enum UserAction {
     /// List all users.

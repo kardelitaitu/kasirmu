@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, fireEvent, act } from '@testing-library/react';
+import { screen, fireEvent, act, within } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluent, withFluentLocale } from '@/i18n/test-utils';
 import { ToastProvider } from '@/components/Toast';
@@ -213,6 +213,45 @@ describe('RetailProductGrid', () => {
       await screen.getByText('Test Category').click();
       expect(actions.onSetActiveCategory).toHaveBeenCalledWith('cat-1');
     });
+
+    it('exposes the category strip as a tablist and keeps + Category outside it', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps()} />);
+
+      const tablist = screen.getByRole('tablist', { name: 'Product categories' });
+      const tabs = within(tablist).getAllByRole('tab');
+      expect(tabs.map((t) => t.textContent)).toEqual(['All', 'Test Category']);
+      expect(within(tablist).queryByText('+ Category')).toBeNull();
+    });
+
+    it('marks the active category selected and roves the tab stop', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({ data: { activeCategory: 'cat-1' } })} />);
+
+      const allTab = screen.getByRole('tab', { name: 'All' });
+      const activeTab = screen.getByRole('tab', { name: 'Test Category' });
+      expect(allTab).toHaveAttribute('aria-selected', 'false');
+      expect(allTab).toHaveAttribute('tabindex', '-1');
+      expect(activeTab).toHaveAttribute('aria-selected', 'true');
+      expect(activeTab).toHaveAttribute('tabindex', '0');
+    });
+
+    it('moves focus between tabs with arrows and Home/End', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps()} />);
+
+      const tablist = screen.getByRole('tablist', { name: 'Product categories' });
+      const allTab = screen.getByRole('tab', { name: 'All' });
+      const catTab = screen.getByRole('tab', { name: 'Test Category' });
+      allTab.focus();
+      fireEvent.keyDown(tablist, { key: 'ArrowRight' });
+      expect(catTab).toHaveFocus();
+      fireEvent.keyDown(tablist, { key: 'End' });
+      expect(catTab).toHaveFocus();
+      fireEvent.keyDown(tablist, { key: 'ArrowRight' });
+      expect(allTab).toHaveFocus();
+      fireEvent.keyDown(tablist, { key: 'ArrowLeft' });
+      expect(catTab).toHaveFocus();
+      fireEvent.keyDown(tablist, { key: 'Home' });
+      expect(allTab).toHaveFocus();
+    });
   });
 
   describe('Search bar', () => {
@@ -238,7 +277,9 @@ describe('RetailProductGrid', () => {
     it('shows popularity sort button', async () => {
       await renderWithFluent(<RetailProductGrid {...makeProps()} />);
 
-      expect(screen.getByText('🔥 Popularity')).toBeInTheDocument();
+      const popularity = screen.getByRole('button', { name: 'Popularity' });
+      expect(popularity).toBeInTheDocument();
+      expect(popularity.querySelector('svg')).toBeInTheDocument();
     });
 
     it('calls onSetSearchQuery when input changes', async () => {
@@ -589,6 +630,118 @@ describe('RetailProductGrid', () => {
       await renderWithFluent(<RetailProductGrid {...makeProps({ isScaleEnabled: true })} />);
 
       expect(screen.getByText('Scale')).toBeInTheDocument();
+    });
+  });
+
+  describe('Tile grid view', () => {
+    it('exposes each tile as a gridcell inside its row', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: {
+          viewMode: 'grid',
+          filteredProducts: [
+            makeProduct({ name: 'First Widget' }),
+            makeProduct({ sku: 'SKU-002' as Sku, name: 'Second Widget' }),
+          ],
+        },
+      })} />);
+
+      const grid = await screen.findByRole('grid');
+      const cells = within(grid).getAllByRole('gridcell');
+      expect(cells.length).toBe(2);
+      expect(cells[0]).toHaveAttribute('aria-colindex', '1');
+      expect(cells[1]).toHaveAttribute('aria-colindex', '2');
+      expect(cells[0]?.querySelector('.retail-tile')).not.toBeNull();
+    });
+
+    it('labels an out-of-stock tile with a visible badge and the same state in its aria-label', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: {
+          viewMode: 'grid',
+          filteredProducts: [makeProduct({ in_stock: false, stock_qty: 0, name: 'Sold Out Widget' })],
+        },
+      })} />);
+
+      // The badge is decorative for AT; the button's accessible name carries the state.
+      const tile = await screen.findByRole('button', { name: /Sold Out Widget.*Out of stock/ });
+      expect(tile).toBeDisabled();
+      const badge = tile.querySelector('.retail-tile-out-badge');
+      expect(badge?.textContent).toBe('Out of stock');
+      expect(badge).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    it('shows the name and the rupiah price on an in-stock tile', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: { viewMode: 'grid', filteredProducts: [makeProduct()] },
+      })} />);
+
+      const tile = await screen.findByRole('button', { name: /Test Product/ });
+      expect(tile.querySelector('.retail-tile-name')?.textContent).toBe('Test Product');
+      expect(tile.querySelector('.retail-tile-price')?.textContent).toMatch(/Rp.*10\.000/);
+      expect(tile.querySelector('.retail-tile-out-badge')).toBeNull();
+    });
+
+    it('draws an add badge on an in-stock tile and a muted minus on an out-of-stock tile', async () => {
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: {
+          viewMode: 'grid',
+          filteredProducts: [
+            makeProduct({ name: 'Available Widget' }),
+            makeProduct({ sku: 'SKU-002' as Sku, name: 'Sold Out Widget', in_stock: false, stock_qty: 0 }),
+          ],
+        },
+      })} />);
+
+      const inStock = await screen.findByRole('button', { name: /Available Widget/ });
+      expect(inStock.querySelector('.retail-tile-add-icon')?.getAttribute('aria-hidden')).toBe('true');
+      expect(inStock.querySelector('.retail-tile-add-badge circle')).not.toBeNull();
+      expect(inStock.querySelector('.retail-tile-add-badge path')?.getAttribute('d')).toBe('M12 8v8M8 12h8');
+      expect(inStock.classList.contains('retail-tile--added')).toBe(false);
+
+      const outOfStock = await screen.findByRole('button', { name: /Sold Out Widget.*Out of stock/ });
+      expect(outOfStock.querySelector('.retail-tile-add-icon--disabled')).not.toBeNull();
+      expect(outOfStock.querySelector('.retail-tile-add-badge path')?.getAttribute('d')).toBe('M8 12h8');
+    });
+
+    it('flashes the tapped tile green with a check for 400ms after adding', async () => {
+      const onAddProduct = vi.fn();
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: { viewMode: 'grid', filteredProducts: [makeProduct()] },
+        actions: { onAddProduct },
+      })} />);
+
+      const tile = await screen.findByRole('button', { name: /Test Product/ });
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(tile);
+        expect(onAddProduct).toHaveBeenCalledTimes(1);
+        expect(tile.classList.contains('retail-tile--added')).toBe(true);
+        expect(tile.querySelector('.retail-tile-add-badge path')?.getAttribute('d')).toBe('M8.5 12.5l2.5 2.5 4.5-5');
+
+        act(() => { vi.advanceTimersByTime(399); });
+        expect(tile.classList.contains('retail-tile--added')).toBe(true);
+
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(tile.classList.contains('retail-tile--added')).toBe(false);
+        expect(tile.querySelector('.retail-tile-add-badge path')?.getAttribute('d')).toBe('M12 8v8M8 12h8');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not add or flash an out-of-stock tile when clicked', async () => {
+      const onAddProduct = vi.fn();
+      await renderWithFluent(<RetailProductGrid {...makeProps({
+        data: {
+          viewMode: 'grid',
+          filteredProducts: [makeProduct({ in_stock: false, stock_qty: 0 })],
+        },
+        actions: { onAddProduct },
+      })} />);
+
+      const tile = await screen.findByRole('button', { name: /Test Product.*Out of stock/ });
+      fireEvent.click(tile);
+      expect(onAddProduct).not.toHaveBeenCalled();
+      expect(tile.classList.contains('retail-tile--added')).toBe(false);
     });
   });
 

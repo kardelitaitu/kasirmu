@@ -120,11 +120,22 @@ impl TemplateParameter {
     /// units and is converted to the API's 1/1000 scale (`amount_1000`),
     /// so `currency("IDR", 50_000)` renders a Rp50.000 currency bubble.
     /// `fallback_value` keeps a plain-text rendering for clients that do
-    /// not support the currency widget.
+    /// not support the currency widget — divided by the currency's
+    /// ISO-4217 minor-unit exponent, because `50_000` USD minor is
+    /// $500.00, not "50000 USD". An unparseable code falls back to USD's
+    /// exponent, the same trade `format_amount` makes for the report
+    /// email in kasirmu-core (`export/email_report.rs`).
     pub fn currency(code: &str, amount: i64) -> Self {
+        let cur = code
+            .parse::<kasirmu_core::Currency>()
+            .unwrap_or(kasirmu_core::Currency(*b"USD"));
         Self {
             param_type: "currency".into(),
-            text: Some(format!("{amount} {code}")),
+            text: Some(format!(
+                "{} {}",
+                kasirmu_core::format_minor(amount, cur),
+                code
+            )),
             currency_code: Some(code.to_owned()),
             amount_1000: Some(amount.saturating_mul(1000)),
         }

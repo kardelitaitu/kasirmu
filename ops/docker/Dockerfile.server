@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # ── kasir.mu Cloud Server ──────────────────────────────────────────────
 #
 # Multi-stage Dockerfile that builds the headless cloud-sync binary
@@ -160,9 +161,9 @@ RUN mkdir -p crates/kasirmu-core/src crates/kasirmu-api/src crates/kasirmu-loggi
     && echo "// dummy" > modules/purchasing/src/lib.rs \
     && echo "// dummy" > apps/cloud-server/src/main.rs \
     && echo "// dummy" > apps/desktop-tauri/src/main.rs \
-    && printf '[package]\nname = "kasirmu-app"\nversion = "0.0.41"\nedition = "2024"\n' > apps/desktop-tauri/Cargo.toml \
+    && printf '[package]\nname = "kasirmu-app"\nversion = "0.0.42"\nedition = "2024"\n' > apps/desktop-tauri/Cargo.toml \
     && echo "// dummy" > apps/mobile-tauri/src/main.rs \
-    && printf '[package]\nname = "kasirmu-mobile"\nversion = "0.0.41"\nedition = "2024"\n' > apps/mobile-tauri/Cargo.toml \
+    && printf '[package]\nname = "kasirmu-mobile"\nversion = "0.0.42"\nedition = "2024"\n' > apps/mobile-tauri/Cargo.toml \
     && (cargo build --package kasirmu-cloud --release > /tmp/prime.log 2>&1 \
         || { echo "WARN: dependency cache-priming build did not complete (best-effort; see /tmp/prime.log)"; }) \
     && true
@@ -178,8 +179,13 @@ COPY platform/ platform/
 COPY modules/ modules/
 COPY apps/ apps/
 
-# Build for real.
-RUN cargo build --package kasirmu-cloud --release
+# Build for real (BuildKit cache mounts reuse registry + target artifacts across
+# OrbStack / Docker rebuilds instead of recompiling all 881 crates from scratch).
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/build/target,sharing=locked \
+    cargo build --package kasirmu-cloud --release \
+    && cp /build/target/release/kasirmu-cloud /usr/local/bin/kasirmu-cloud
 
 # ── Stage 2: Runtime ────────────────────────────────────────────────
 # debian:bookworm-slim tag — multi-arch index digest. The "refreshed 2026-09-17"
@@ -215,7 +221,7 @@ RUN groupadd --system ozpos && \
 
 WORKDIR /app
 
-COPY --from=builder /build/target/release/kasirmu-cloud /app/kasirmu-cloud
+COPY --from=builder /usr/local/bin/kasirmu-cloud /app/kasirmu-cloud
 COPY scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh
 

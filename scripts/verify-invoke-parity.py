@@ -15,6 +15,12 @@ class, across BOTH Tauri shells (desktop + tablet share the ui/ front-end,
 so a command requiring a token in either shell must receive one from
 every caller — union semantics).
 
+The registry file is resolved by CONTENT, not by name: the shell split of 2026-12-10
+moved `generate_handler![...]` out of `apps/<shell>-tauri/src/lib.rs` into a sibling
+`app_builder.rs`, and this gate then read an empty list from lib.rs and failed a clean
+tree with "lib.rs layout changed?" -- a true sentence about a layout the tree no longer
+has. See registry_source().
+
 Supports --self-test (drives the classifier against a synthetic fixture
 tree covering both shells and both failure directions).
 """
@@ -70,6 +76,37 @@ def registered_commands(lib_text: str) -> set[str]:
     if end < 0:
         return set()
     return set(HANDLER_RE.findall(lib_text[start:end]))
+
+
+def registry_source(lib_path: Path) -> str:
+    """The text of whichever file under the shell's src/ holds the handler list.
+
+    The list has lived in the shell's lib.rs since the crate was created, but the shell
+    split of 2026-12-10 moved `generate_handler![...]` into
+    `apps/<shell>-tauri/src/app_builder.rs` while lib.rs kept only the module doc --
+    measured by this gate reading ZERO commands from lib.rs and failing a clean fixture
+    with "generate_handler![...] parsed as empty ... lib.rs layout changed?". The entry
+    point is therefore resolved by CONTENT: its own text when it yields a non-empty list,
+    else any non-test `.rs` beside it in the same `src/` that does. A prose mention is not
+    a holder -- the text must parse to at least one entry. When nothing holds a list the
+    entry point's text is returned unchanged, so the caller's own refusal still fires.
+    """
+    try:
+        text = lib_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    if registered_commands(text):
+        return text
+    for candidate in sorted(lib_path.parent.glob("*.rs")):
+        if candidate == lib_path or candidate.name.endswith("_tests.rs"):
+            continue
+        try:
+            other = candidate.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if registered_commands(other):
+            return other
+    return text
 
 
 def param_requiring_commands(commands_text: str, param: str) -> set[str]:
@@ -175,7 +212,7 @@ def run_check(
         if not lib_path.is_file():
             violations.append(f"lib.rs not found for shell '{shell}': {lib_path}")
             continue
-        registered = registered_commands(lib_path.read_text(encoding="utf-8"))
+        registered = registered_commands(registry_source(lib_path))
         if not registered:
             violations.append(
                 f"generate_handler![...] parsed as empty for shell '{shell}' "
@@ -461,14 +498,23 @@ def _shell_ladder_body() -> int:
     )
     empty_lib = "tauri::generate_handler![\n]"
 
-    def _run(api_ts, argv=None, lib=None, drop_lib=False, drop_api=False):
+    def _run(api_ts, argv=None, lib=None, drop_lib=False, drop_api=False,
+             holder="lib.rs"):
         with _tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
             fixture_base = Path(td).resolve()
             for side in ("desktop-tauri", "mobile-tauri"):
                 (fixture_base / "apps" / side / "src" / "commands").mkdir(parents=True)
                 if not drop_lib:
-                    (fixture_base / "apps" / side / "src" / "lib.rs").write_text(
-                        lib if lib is not None else lib_text, encoding="utf-8")
+                    # holder="app_builder.rs" writes the split shape: an entry point that
+                    # carries only its module doc, the registry in a sibling file.
+                    entry = fixture_base / "apps" / side / "src" / "lib.rs"
+                    if holder == "lib.rs":
+                        entry.write_text(lib if lib is not None else lib_text,
+                                         encoding="utf-8")
+                    else:
+                        entry.write_text("//! entry point only\n", encoding="utf-8")
+                        (fixture_base / "apps" / side / "src" / holder).write_text(
+                            lib if lib is not None else lib_text, encoding="utf-8")
                 (fixture_base / "apps" / side / "src" / "commands" / "alpha.rs").write_text(
                     alpha_rs, encoding="utf-8")
             if not drop_api:
@@ -534,7 +580,16 @@ def _shell_ladder_body() -> int:
         print(f"  x rung 7: nested --self-test must exit 0 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
         return 1
 
-    print(f"LADDER OK ({rungs} rungs: missing-token-kill, clean-pass, empty-handlers, missing-lib, missing-api, unknown-flag, nested-selftest)")
+    # rung 8 -- the registry held by a sibling file. The shell split of 2026-12-10 moved
+    # `generate_handler![...]` out of lib.rs; a gate that reads only lib.rs reads an EMPTY
+    # list and fails this clean fixture with "parsed as empty ... lib.rs layout changed?".
+    rungs += 1
+    rc, text = _run(good_ts, holder="app_builder.rs")
+    if rc != 0 or "2 invoke(s)" not in text or "0 violation(s)" not in text:
+        print(f"  x rung 8: a registry held by a sibling file must grade the same (rc={rc} text={text[-100:]!r})", file=sys.stderr)
+        return 1
+
+    print(f"LADDER OK ({rungs} rungs: missing-token-kill, clean-pass, empty-handlers, missing-lib, missing-api, unknown-flag, nested-selftest, sibling-registry)")
     return 0
 
 

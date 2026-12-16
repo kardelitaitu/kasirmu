@@ -11,7 +11,8 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { LocaleProvider, LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleProvider } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { useContext } from 'react';
 
 const STORAGE_KEY = 'kasirmu-locale';

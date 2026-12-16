@@ -733,7 +733,7 @@ describe('RestaurantPaymentsScreen — save, dirty state & back', () => {
   // path an operator actually uses at a till, and it is not the same code path: the
   // button calls `handleRequestBack` directly, while Escape goes through a
   // `document`-level listener that competes with `PosScreen`'s own Escape cascade
-  // (`PosScreen.tsx:2002`). Measured 2026-10-18: all three restaurant sub-screens had
+  // (`PosScreen.tsx:2069`). Measured 2026-10-18: all three restaurant sub-screens had
   // ZERO Escape coverage, so the only thing asserting the race was the manual run.
   it('opens the unsaved-changes dialog on Escape, not just on the back button', async () => {
     const onBack = vi.fn();

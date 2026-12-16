@@ -67,7 +67,7 @@ import sys
 # path:N — the file extension list is deliberately explicit. A bare `docs/x:12`
 # is usually a heading number, not a line citation.
 CITE = re.compile(
-    r"`([A-Za-z0-9_/.-]+\.(?:rs|ts|tsx|sql|py|mjs|sh|go|css|json|ftl|toml|md)):(\d+)(?:-(\d+))?`")
+    r"`([A-Za-z0-9_/.-]+\.(?:rs|ts|tsx|sql|py|mjs|sh|go|css|json|ftl|toml|md|yml|yaml|kts|mts|js|astro)):(\d+)(?:-(\d+))?`")
 
 # A symbol is a backticked token or a bare snake_case/camelCase identifier.
 BACKTICK = re.compile(r"`([^`\n]+)`")
@@ -96,7 +96,13 @@ BARE_LINE_MAX = 160
 
 LIVE_ROOTS = ["README.md", "README-technical.md", "ARCHITECTURE.md",
               "AGENTS.md", "CONTRIBUTING.md", "DSH.md"]
-LIVE_DIRS = ["docs/architecture", "docs/security", "docs/operations", "docs/guides"]
+LIVE_DIRS = ["docs/architecture", "docs/security", "docs/operations", "docs/guides",
+             # Per-crate and per-module READMEs: 32 live pages carrying 39 citations that
+             # this gate could not see until 2026-12-09. They are the pages a contributor
+             # reads first and the ones least likely to be re-read by a docs pass, so they
+             # belong in scope. Enumerated as directories rather than as a glob because
+             # `rglob("*.md")` under them finds exactly these and nothing historical.
+             "crates", "modules", "platform", "foundation", "apps"]
 
 
 def repo_root():

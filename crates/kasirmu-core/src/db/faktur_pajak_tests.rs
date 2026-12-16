@@ -19,7 +19,8 @@ fn in_memory_db_with_schema() -> Connection {
             display_code TEXT,
             total_minor INTEGER NOT NULL DEFAULT 0,
             currency TEXT NOT NULL DEFAULT 'IDR',
-            status TEXT NOT NULL DEFAULT 'Completed',
+            status TEXT NOT NULL DEFAULT 'completed'
+                CHECK (status IN ('active', 'pending', 'completed', 'voided', 'refunded')),
             faktur_pajak_nsfp TEXT,
             faktur_pajak_kode_transaksi TEXT NOT NULL DEFAULT '01',
             faktur_pajak_status TEXT NOT NULL DEFAULT '00',
@@ -151,6 +152,68 @@ fn stamp_faktur_pajak_returns_not_found_for_missing_sale() {
         }
         other => panic!("expected NotFound, got {other:?}"),
     }
+}
+
+#[test]
+fn stamp_faktur_pajak_refuses_a_sale_that_never_settled() {
+    let conn = in_memory_db_with_schema();
+    let store = Store::new(&conn);
+
+    // A real DJP number must not be consumed by a transaction that does not exist:
+    // pending/active is an open bill, voided was cancelled before (or after) payment.
+    for (id, status) in [
+        ("sale-pending", "pending"),
+        ("sale-active", "active"),
+        ("sale-voided", "voided"),
+    ] {
+        conn.execute(
+            "INSERT INTO sales (id, store_id, status) VALUES (?1, 'loc-1', ?2)",
+            rusqlite::params![id, status],
+        )
+        .unwrap();
+
+        let stamped = store.stamp_faktur_pajak(id, "2600000000123", None);
+        assert!(
+            stamped.is_err(),
+            "a {status} sale must not take a DJP e-Faktur number"
+        );
+        let err = stamped.unwrap_err();
+
+        match err {
+            CoreError::Validation { field, message } => {
+                assert_eq!(field, "faktur_pajak");
+                assert!(
+                    message.contains(status),
+                    "the refusal should name the status it refused: {message}"
+                );
+            }
+            other => panic!("expected a Validation refusal for a {status} sale, got {other:?}"),
+        }
+
+        assert_eq!(
+            store.get_faktur_pajak(id).unwrap(),
+            None,
+            "a refused stamp must not persist any part of the e-Faktur"
+        );
+    }
+}
+
+#[test]
+fn stamp_faktur_pajak_does_not_report_a_read_failure_as_a_missing_sale() {
+    let conn = in_memory_db_with_schema();
+    let store = Store::new(&conn);
+    // A sales table that cannot be read is not a sale that does not exist: collapsing
+    // the read error into NotFound tells the operator the row is gone (COR-25R class).
+    conn.execute_batch("DROP TABLE sales").unwrap();
+
+    let err = store
+        .stamp_faktur_pajak("sale-1", "2600000000123", None)
+        .unwrap_err();
+
+    assert!(
+        !matches!(err, CoreError::NotFound { .. }),
+        "an unreadable sales table must surface as itself, got {err:?}"
+    );
 }
 
 #[test]

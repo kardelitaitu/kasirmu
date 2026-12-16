@@ -22,7 +22,7 @@ const TIMEOUT = 20_000;
 
 // Course firing must be ENABLED: the default is `false`
 // (`restaurantSettingsModel.ts:60`) and the chip and bar both gate on
-// `courseFiringEnabled !== false` (`CartPanel.tsx:961`, `:1003`). Round 205 established
+// `courseFiringEnabled !== false` (`CartPanel.tsx:1054`, `:1105`). Round 205 established
 // this by measuring `CHIPS=0` on a default profile; this is the same seed.
 // Open the POS, dismiss the portrait sheet, and add `count` distinct lines.
 async function openWithLines(page: Page, count: number): Promise<void> {

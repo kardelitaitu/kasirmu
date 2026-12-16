@@ -113,7 +113,7 @@ fn require_product_id_by_sku_fails_not_found() {
 /// same shape of gap this campaign keeps finding in pins that exercise one branch.
 ///
 /// Why `NotFound` is actively wrong here rather than merely imprecise: the single
-/// production caller (`db/sales_lifecycle.rs:280`) reaches this only after
+/// production caller (`db/sales_lifecycle.rs:279`) reaches this only after
 /// `product_info_by_sku_in_tx` read the SAME row by the SAME SKU in the SAME
 /// transaction and succeeded, so a "product not found" verdict at that point
 /// contradicts a read that just worked. It can only mean the store became

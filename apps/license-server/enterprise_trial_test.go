@@ -1,8 +1,12 @@
 package main
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -304,6 +308,64 @@ func TestEnterpriseTrial_ResponseFieldsComplete(t *testing.T) {
 			seedApprovalCode(t.(*testing.T), app, "ENT-VALIDCODE-03", "resp@test.com", "unused")
 		},
 	})
+}
+
+// TestEnterpriseTrial_FailedRedeemSaveRollsBackTheMintedKey pins LIC-03: the
+// handler mints the key before marking the approval code redeemed, and a
+// failed redeem save used to be ignored as non-fatal, leaving the code
+// "unused" while the minted key stayed live. Every replay of the request then
+// minted another 30-day Enterprise key. The failed save must fail closed: the
+// minted key is removed and the request answers 500, so a retry mints once.
+func TestEnterpriseTrial_FailedRedeemSaveRollsBackTheMintedKey(t *testing.T) {
+	app, se := setupDirectApp(t)
+	seedApprovalCode(t, app, "ENT-FAILREDEEM-01", "retry-enterprise@test.com", "unused")
+
+	var failRedeem atomic.Bool
+	failRedeem.Store(true)
+	app.OnRecordUpdateExecute("enterprise_approvals").BindFunc(func(e *core.RecordEvent) error {
+		if failRedeem.Load() {
+			return errors.New("forced approval-code save failure")
+		}
+		return e.Next()
+	})
+
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("failed to build mux: %v", err)
+	}
+
+	redeem := func() *httptest.ResponseRecorder {
+		body := `{"approval_code":"ENT-FAILREDEEM-01","email":"retry-enterprise@test.com"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/license/enterprise-trial", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	first := redeem()
+	if first.Code != http.StatusInternalServerError {
+		t.Fatalf("a failed redemption write must answer 500, got %d: %s", first.Code, first.Body.String())
+	}
+	if keys := countRecords(t, app, "license_keys"); keys != 0 {
+		t.Fatalf("the minted key must be rolled back when the code cannot be marked redeemed, %d key(s) remain", keys)
+	}
+	codeRec, err := app.FindFirstRecordByData("enterprise_approvals", "code", "ENT-FAILREDEEM-01")
+	if err != nil {
+		t.Fatalf("approval code missing after the failed redemption: %v", err)
+	}
+	if status := codeRec.GetString("status"); status != "unused" {
+		t.Fatalf("a failed redemption must leave the code unused, got %q", status)
+	}
+
+	failRedeem.Store(false)
+	second := redeem()
+	if second.Code != http.StatusOK {
+		t.Fatalf("the retry must mint the trial, got %d: %s", second.Code, second.Body.String())
+	}
+	if keys := countRecords(t, app, "license_keys"); keys != 1 {
+		t.Fatalf("one approval code must mint exactly one key, got %d", keys)
+	}
 }
 
 func TestGenerateEnterpriseTrialKey_Unique(t *testing.T) {

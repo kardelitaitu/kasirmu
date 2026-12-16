@@ -239,6 +239,12 @@ const SCREENS: ScreenEntry[] = [
     // Nothing newly dead: DEAD stayed 0 pair(s). Seven values struck across three entries, so
     // graded 107 -> 100 and credited moved with it, 107 -> 100; inert and residual stayed 0.
     externalClasses: ['product-card'],
+    // 'memo-stack' (added 2026-12-15) backs the Stock Inquiry clearance override
+    // `body:has(.memo-stack) #retail-subview-main .product-lookup` in
+    // ProductLookupScreen.css — the stack is a fixed SIBLING under #root, so
+    // its class can never appear in this screen's markup; the walk mints it
+    // from the :has() selector.
+    dynamicClassPrefixes: ['memo-stack'],
   },
   {
     name: 'BundleManagementScreen',
@@ -449,7 +455,7 @@ const SCREENS: ScreenEntry[] = [
     // lane sees a documented hold, not a mute nobody looked at.
     // '--shake' stays on its own merit: a classList toggle the walker cannot reach at all.
     dynamicClassPrefixes: ['staff-login-logo--small', 'staff-login-card--shake'],
-    // Cited, not muted: .skeleton is defined in theme/components.css:1296,
+    // Cited, not muted: .skeleton is defined in theme/components.css:1667,
     // a sheet both entry points import (main.tsx:7, main.mobile.tsx:4). The mute
     // claimed a runtime-composed name; the cite says what is true.
     parentCss: ['../theme/components.css'],
@@ -565,6 +571,7 @@ const SCREENS: ScreenEntry[] = [
       'retail/RetailProductContextMenu.tsx',
       'retail/RetailProductGrid.tsx',
       'retail/RetailReminderPopup.tsx',
+      'retail/RetailSidebar.tsx',
       'retail/RetailSubViews.tsx',
       'retail/AddCategoryModal.tsx',
       'retail/AddProductModal.tsx',
@@ -574,7 +581,6 @@ const SCREENS: ScreenEntry[] = [
     // The composed families. The 29 bases plus the retail-stock-${level literals
     // (RetailProductGrid.tsx:303) are covered here; each key matches one family.
     dynamicClassPrefixes: [
-      'retail-cart-course-',
       'retail-clear-',
       'retail-col-toggle-',
       'retail-credit-',
@@ -592,6 +598,12 @@ const SCREENS: ScreenEntry[] = [
       'retail-tile',
       'retail-undo-',
       'retail-view-toggle-',
+      // 'memo-stack' (added 2026-12-15) backs the clearance band
+      // `body:has(.memo-stack) .retail-grid` in RetailPosScreen.css — the stack
+      // is a fixed SIBLING under #root, so its class can never appear in the
+      // retail markup; the walk mints it from the :has() selector. Same shape
+      // as the WorkspaceHome entry's 'memo-stack' prefix.
+      'memo-stack',
     ],
   },
   // ── Warehouse ─────────────────────────────────────────
@@ -1023,7 +1035,7 @@ const SCREENS: ScreenEntry[] = [
     // All three are composed at runtime by files THIS entry already walks -- SettingsPage
     // registers settings/components/SettingsTopbar.tsx and settings/sections/SyncSection.tsx
     // as additionalTsx -- yet they still never enter the used set, because each arrives as
-    // the conditional tail of a template literal (SettingsTopbar.tsx:187 settings-save-dot
+    // the conditional tail of a template literal (SettingsTopbar.tsx:203 settings-save-dot
     // + --hidden, :193 settings-btn-revert + --hidden, SyncSection.tsx:333 settings-sync-dot
     // + --ok / --err by syncResult) and the extractor strips interpolations. So the claim
     // is composition inside this feature, not ownership by a foreign sheet: one prefix per
@@ -1130,8 +1142,8 @@ const SCREENS: ScreenEntry[] = [
     // Shape #1: this component's markup leans on the settings scaffold it renders
     // inside, and every leaner is backed. It uses 12 names, its own sheet defines 7,
     // and the 5 remaining -- settings-section-title (:90), settings-form (:94),
-    // settings-hint (:95, :111) -- are defined at SettingsPage.css:514, :521 and :765
-    // respectively, with settings-field and settings-field--horizontal both at :410.
+    // settings-hint (:95, :111) -- are defined at SettingsPage.css:638, :645 and :977
+    // respectively, with settings-field and settings-field--horizontal at :714 and :720.
     // No other sheet in src/ defines any of the five, so the cite is what check (iii)
     // asks for: a complete backing, not a partial one, and no name dropped into
     // externalClasses to dodge it (that field is filtered OUT of the leaner set, so a
@@ -1170,7 +1182,7 @@ const SCREENS: ScreenEntry[] = [
     additionalTsx: ['settings/OverQuotaCard.tsx'],
     // Shape #1 again, and it is complete: the component uses 31 names, its own sheet defines
     // 30 and 26 of those are the same, leaving 5 leaners -- settings-section-title (:288, :344),
-    // settings-form (:345) and settings-error, at SettingsPage.css:514, :521 and :835. No other
+    // settings-form (:345) and settings-error, at SettingsPage.css:638, :645 and :997. No other
     // sheet defines any of the three. The two that are not classes at all go to their own fields
     // rather than being muted into nothing: server-status is a flash-row KEY passed to
     // triggerFlash at :156 and :230 and compared at :423 and :473, never a selector, and
@@ -1602,7 +1614,7 @@ const SCREENS: ScreenEntry[] = [
     name: 'GiftCardsScreen',
     tsx: 'gift-cards/GiftCardsScreen.tsx',
     css: ['gift-cards/GiftCardsScreen.css'],
-    dynamicClassPrefixes: [ 'gift-card-txn-type--issue', 'gift-card-txn-type--topup', 'gift-card-txn-type--redeem', 'gift-card-txn-type--refund' ], // 2026-09-15 · DSH: struck the stem 'gift-card-status--' -- it credited 0 pairs and excused 0 dead names, because all four variants are written COMPLETE in the id map at features/gift-cards/GiftCardsScreen.tsx:336-27 and each owns a rule (:126/:131/:136/:142). A mute that waives nothing is not a claim, and it would have waived a fifth status silently.
+    dynamicClassPrefixes: [ 'gift-card-txn-type--issue', 'gift-card-txn-type--topup', 'gift-card-txn-type--redeem', 'gift-card-txn-type--refund' ], // 2026-09-15 · DSH: struck the stem 'gift-card-status--' -- it credited 0 pairs and excused 0 dead names, because all four variants are written COMPLETE in the id map at features/gift-cards/GiftCardsScreen.tsx:336-337 and each owns a rule (:126/:131/:136/:142). A mute that waives nothing is not a claim, and it would have waived a fifth status silently.
     // The 11 gift-cards-modal-* values lived in externalClasses as another
     // component's work, and the file that does that work is real markup in this
     // feature: IssueGiftCardModal.tsx, which named none of the 11 in the screen file
@@ -1694,12 +1706,12 @@ const SCREENS: ScreenEntry[] = [
     css: ['inventory/StockCountHistory.css'],
     // One composed variant, named whole: 'sc-hist-item--sel' is the only interpolation
     // at features/inventory/StockCountHistory.tsx:157 and the only rule under the old
-    // prefix at inventory/StockCountHistory.css:60. The sheet's other three names are
-    // whole literals, not children of a family: .sc-hist-item at :47 (also :119, inside
-    // the media block) and :84, -number at :65 and :160, -date at :69 and :164 -- none
+    // prefix at inventory/StockCountHistory.css:52. The sheet's other three names are
+    // whole literals, not children of a family: .sc-hist-item at :39 (also :111, inside
+    // the media block) and -- the :active variants at :138/:143 - -number at :57, -date at :61 -- none
     // of them was ever rescued by 'sc-hist-item--', which is why replacing it with one
     // name costs nothing and struck 2026-09-15 · DSH · removes an open grant.
-    // This screen paints the same family at StockCountHistory.tsx:161 and declared none of
+    // This screen paints the same family at StockCountHistory.tsx:175 and declared none of
     // it -- a silent borrower whose badges were styled only through the flow's static import of
     // the list screen. The cite makes that dependency named; 'sc-badge' is its static leaner.
     parentCss: ['inventory/StockCountBadge.css'],
@@ -2072,7 +2084,7 @@ const SCREENS: ScreenEntry[] = [
   // grew under settings/screens/ while the scaffolds below stayed blank.
   // Each owns its own sheet and borrows exactly ONE name from the settings
   // scaffold — settings-section-title, defined only at
-  // settings/SettingsPage.css:514 — which is what parentCss is for: case 1
+  // settings/SettingsPage.css:638 — which is what parentCss is for: case 1
   // resolves it through css UNION parentCss, while cases 2 and 3 keep
   // walking the card's own sheet alone. Listing SettingsPage.css in css:
   // instead would grade its whole class inventory against one card and make
@@ -2505,17 +2517,22 @@ const SCREENS: ScreenEntry[] = [
     // line it still renders), so no scaffold name is left dead by this entry.
     name: 'SystemDiagnosticsScreen',
     tsx: 'settings/screens/SystemDiagnosticsScreen.tsx',
-    // The updater card's sheet added 2026-10-07: SystemDiagnosticsScreen.tsx :17
-    // imports and :42 mounts <UpdateSettingsCard />, which brings a stylesheet of
-    // its own. Nothing cited that sheet, and a new one may not join
-    // BASELINE_UNCITED, so the cite is the fix — the updater card is styled by
-    // the screen that renders it, not by the scaffold sheet beside it. The mount
-    // is shell-gated (isTabletShell()): the card is Android-only, so desktop never
-    // renders it, but the walker still reads the cite from this file.
+    // The updater cards' sheets. UpdateSettingsCard.css joined 2026-10-07: the
+    // screen imports and mounts <UpdateSettingsCard />, which brings a stylesheet
+    // of its own; nothing cited that sheet, and a new one may not join
+    // BASELINE_UNCITED, so the cite is the fix — the card is styled by the screen
+    // that renders it, not by the scaffold sheet beside it. DesktopUpdateCard.css
+    // joined 2026-12-14 with the desktop card: the two are the two arms of ONE
+    // isTabletShell() gate, so both are reachable from this screen and the walker
+    // reads both cites from this file.
     css: [
       'settings/screens/screens-placeholder.css',
       'settings/screens/UpdateSettingsCard.css',
       'settings/screens/DiagnosticExportCard.css',
+      // The DESKTOP updater card's sheet. The screen mounts it in the other
+      // branch of the same shell gate, and a new sheet may not join
+      // BASELINE_UNCITED, so the cite belongs here with its siblings.
+      'settings/screens/DesktopUpdateCard.css',
     ],
     // The card's markup, so its own sheet's rules are reachable from the entry
     // that cites it — the dead-class walk reads markup, never the cited sheet's
@@ -2523,6 +2540,7 @@ const SCREENS: ScreenEntry[] = [
     additionalTsx: [
       'settings/screens/UpdateSettingsCard.tsx',
       'settings/screens/DiagnosticExportCard.tsx',
+      'settings/screens/DesktopUpdateCard.tsx',
     ],
     externalClasses: [
       'settings-diagnostics-list',
@@ -2560,8 +2578,8 @@ const SCREENS: ScreenEntry[] = [
     // memo/MemoBanner.css, landed 2026-10-07 (BASELINE_UNCITED 22 -> 21).
     // MemoBanner is a COMPONENT, not a screen: it has no route, no registerPage
     // and no nav item, and it is mounted from the shells rather than any one page
-    // (AppLayout.tsx:388, AppShell.tsx:623/660/688/703/729/747/773/789 and
-    // TabletAppLayout.tsx:127, TabletAppShell.tsx:547/578/591/604/617). None of
+    // (AppLayout.tsx:388, AppShell.tsx:646/683/711/726/741/759/774/790 and
+    // TabletAppLayout.tsx:127, TabletAppShell.tsx:553/584/598/611/625/638/651). None of
     // those hosts is itself registered, so the entry is the component's own —
     // the same shape 34 other non-Screen entries already use (StockCountDetail,
     // TerminalStatusPanel, SalesHistoryScreen's siblings, …).
@@ -2772,7 +2790,7 @@ const SCREENS: ScreenEntry[] = [
     // :677. It claims NO page of its own — the route 'promotions' bound at
     // promotions/register.tsx:8/:10 belongs to PromotionManagementScreen, and the two
     // cards naming that route (setup/components/LiveSetupPreview.tsx:84,
-    // workspaces/tools.tsx:161) are that screen's, so nothing here says a registered
+    // ui/src/features/workspaces/tools.tsx:164) are that screen's, so nothing here says a registered
     // page exists for the modal.
     //
     // Its seventh name is a decision, not a coverage win: promo-picker-item is a real
@@ -3346,7 +3364,7 @@ const EXTERNAL_CLASS_LEDGER: { entry: string; value: string; reason: string }[] 
 //     Registering one of these would buy a green over markup no user can reach.
 //
 // This split is not new here — it is recorded in
-// .agents/planning/manager-journal-pos-screen-refactor-23.md:4276 ("THE NINE
+// .agents/planning/manager-journal-pos-screen-refactor-23-part-3.md:1147 ("THE NINE
 // NO-MOUNT SHEETS ... Possible dead CSS, not a missing registration") and :4425
 // ("roughly 20 of the 28 leave by registration, and the other 8 leave only by
 // deletion or by deciding a never-rendered component should mount"), where a prior
@@ -3715,7 +3733,7 @@ function walkedSourceText(): string {
   return parts.join('|');
 }
 
-// Exact-or-boundary coverage, the convention scripts/verify-ftl-orphans.py:237
+// Exact-or-boundary coverage, the convention scripts/verify-ftl-orphans.py:410
 // encodes (`n == p or n.startswith(p + '-')`), lifted to class names. A bare
 // startsWith lets a WHOLE NAME prefix its own longer siblings, so the ledger
 // entry 'sc-badge--draft' would be credited by 'sc-badge--drafting' -- a name

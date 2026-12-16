@@ -317,7 +317,10 @@ interface MigratedSheet {
 }
 
 const MIGRATED: readonly MigratedSheet[] = [
-  { sheet: RETAIL_CSS, containerSelector: '.retail-pos', tiers: [880, 640], narrowShellPx: 640 },
+  // 1180 = function-bar compact tier, 1020 = SKU lane fold (the table pane is
+  // page - 355px, so the SKU lane must fold while the page is still ~1020 wide
+  // for the name lane to stay at least 880's 195px), 880 = header/table tier.
+  { sheet: RETAIL_CSS, containerSelector: '.retail-pos', tiers: [1180, 1020, 880, 640], narrowShellPx: 640 },
   { sheet: KDS_CSS, containerSelector: '.kds', tiers: [900, 640], narrowShellPx: 640 },
   { sheet: SALES_HISTORY_CSS, containerSelector: '.sales-history', tiers: [880, 640], narrowShellPx: 640 },
   { sheet: PAYMENT_MODAL_CSS, containerSelector: '.payment-overlay', tiers: [480], narrowShellPx: 640 },

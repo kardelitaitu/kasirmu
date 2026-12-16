@@ -74,7 +74,19 @@ fn every_metric_name_is_a_valid_prometheus_name() {
 fn all_declared_names_are_known_families() {
     // Guard against a typo'd metric name registering silently: every
     // declared family must be one we intentionally expose.
+    //
+    // **Re-derive this list, do not eyeball it.** It has to equal the metric
+    // names declared in `metrics.rs`, and it silently drifts: the three
+    // families below were missing until a test finally exercised the code
+    // path that registers them, at which point an unrelated suite failed.
+    // Compare with:
+    //
+    //   grep -n 'Counter::new(\|Gauge::new(\|HistogramOpts::new(' -A 2 \
+    //     apps/cloud-server/src/metrics.rs | grep -o '"[a-z_0-9]*"' | sort -u
     let known = [
+        "oz_image_bytes_used",
+        "oz_image_gc_deleted_total",
+        "sync_anchor_check_skipped_total",
         "sync_pushes_total",
         "sync_anchor_expired_total",
         "sync_pull_row_decode_failures_total",

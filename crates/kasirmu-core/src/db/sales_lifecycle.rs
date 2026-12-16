@@ -190,6 +190,44 @@ impl Store<'_> {
         resolutions: &[crate::sale_deduction::ResolvedShortfall],
         checkout_applications: &[crate::PromotionApplication],
     ) -> Result<crate::sale_deduction::CompleteSaleResult, CoreError> {
+        self.complete_sale_with_resolved_shortfalls_in_locations(
+            sale,
+            workspace_instance_id,
+            payment_splits,
+            staff_user_id,
+            terminal_id,
+            resolutions,
+            checkout_applications,
+            &[],
+        )
+    }
+
+    /// Route-aware variant of [`Self::complete_sale_with_resolved_shortfalls`].
+    ///
+    /// `stock_locations` is the SAME allocation-priority route the first
+    /// checkout attempt used (the topology runtime plan, primary first). It is
+    /// consulted for every line that has no cashier resolution: the first pass
+    /// spread such lines across the route, so re-deducting them at one location
+    /// here made the retry refuse a sale the first pass had accepted — the
+    /// Stock Shortfall dialog could then never settle a split-stock cart. An
+    /// empty slice keeps the legacy single-location behaviour.
+    ///
+    /// BOM ingredients for unresolved lines follow the same rule and the same
+    /// kitchen contract as the first pass: allocate across the route, and when
+    /// the route cannot cover the requirement deduct what the primary location
+    /// holds, warn, and let the sale settle (kitchen stock never blocks a sale).
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_sale_with_resolved_shortfalls_in_locations(
+        &self,
+        sale: &Sale,
+        workspace_instance_id: Option<&str>,
+        payment_splits: &[crate::PaymentSplitArg],
+        staff_user_id: &str,
+        terminal_id: Option<&str>,
+        resolutions: &[crate::sale_deduction::ResolvedShortfall],
+        checkout_applications: &[crate::PromotionApplication],
+        stock_locations: &[crate::inventory::LocationId],
+    ) -> Result<crate::sale_deduction::CompleteSaleResult, CoreError> {
         use crate::inventory_transaction::InventoryTransactionId;
         use crate::sale_deduction::ResolvedShortfall;
 
@@ -214,6 +252,9 @@ impl Store<'_> {
         let mut deductions: Vec<crate::sale_deduction::StockDeduction> = Vec::new();
         // Track per-line per-location breakdown for deduction_locations JSON
         let mut line_deductions: Vec<serde_json::Value> = Vec::with_capacity(sale.lines.len());
+        // Kitchen shortfalls on unresolved lines are warnings, never blockers —
+        // the same contract the first checkout pass applies.
+        let mut stock_warnings: Vec<crate::sale_deduction::StockWarning> = Vec::new();
 
         // Build a lookup: sku → ResolvedShortfall
         let resolutions_by_sku: std::collections::HashMap<&str, &ResolvedShortfall> =
@@ -233,10 +274,19 @@ impl Store<'_> {
         // `default-store-pos` and friends — neither produces a bare `default`.
         // Measured 2026-10-01: 10 `db::sales::tests` failed with
         // `NotFound { entity: "workspace_instance", id: "default" }` on this path.
-        let primary_location = match workspace_instance_id {
+        let resolved_primary = match workspace_instance_id {
             Some(id) => crate::location_resolver::resolve_primary_location(&tx, id, None)?,
             None => crate::location_resolver::get_default_location_id(),
         };
+        // The first pass defines the primary as the route head; mirror that when
+        // a route is supplied. Without a route the resolved primary is the only
+        // location, which is the legacy single-location contract.
+        let route: Vec<crate::inventory::LocationId> = if stock_locations.is_empty() {
+            vec![resolved_primary]
+        } else {
+            stock_locations.to_vec()
+        };
+        let primary_location = route[0].clone();
         //
         // `?` where all four bridge callers also use it. An earlier
         // `.unwrap_or_else(|_| get_default_location_id())`
@@ -292,8 +342,10 @@ impl Store<'_> {
             let needs_stock = tracks_inventory || has_recipe;
             let mut current_line_ingredients: Vec<serde_json::Value> = Vec::new();
 
-            // If this line has a resolution, use the resolved allocations.
-            // Otherwise, for tracked lines, deduct from the primary location.
+            // Allocations this line actually commits, per location. Recorded in
+            // `deduction_locations` so a void/refund restores the right shelves.
+            let mut line_allocations: Vec<crate::sale_deduction::LocationAllocation> = Vec::new();
+
             if let Some(resolution) = resolutions_by_sku.get(line.sku.as_str()) {
                 // Phase 5 P5.2: logic in `plan_resolution_deductions`; reads stay here.
                 let planned = crate::sale_deduction::plan_resolution_deductions(
@@ -321,19 +373,51 @@ impl Store<'_> {
                     },
                 )?;
                 deductions.extend(planned);
+                line_allocations = resolution
+                    .allocations
+                    .iter()
+                    .filter(|allocation| allocation.qty > 0)
+                    .cloned()
+                    .collect();
             } else if needs_stock {
                 // Lines NOT in resolutions but that track inventory still need
                 // stock deduction because the entire first sale transaction was
-                // rolled back. Deduct from the primary location.
+                // rolled back. Allocate across the SAME route the first pass used:
+                // putting the whole quantity at the primary location refuses a sale
+                // the first pass would have accepted whenever the line is split
+                // across locations, which is exactly the cart the Stock Shortfall
+                // dialog exists to settle.
                 if tracks_inventory {
-                    deductions.push(crate::sale_deduction::StockDeduction {
-                        sku: line.sku.clone(),
-                        location_id: primary_location.clone(),
-                        delta: -line.qty,
-                    });
+                    let product_id =
+                        crate::db::inventory_seam::require_product_id_by_sku_in_tx(&tx, &line.sku)?;
+                    let availability =
+                        super::sales_checkout::stock_at_locations(&tx, &product_id, &route)?;
+                    let Some(allocations) = crate::sale_deduction::allocate_stock_in_route_order(
+                        line.qty,
+                        &availability,
+                    ) else {
+                        let available_qty: i64 = availability.iter().map(|l| l.qty_available).sum();
+                        return Err(CoreError::InsufficientStockAtLocation {
+                            sku: line.sku.clone(),
+                            location_id: primary_location.clone(),
+                            requested_delta: line.qty,
+                            available_qty,
+                        });
+                    };
+                    deductions.extend(allocations.iter().map(|allocation| {
+                        crate::sale_deduction::StockDeduction {
+                            sku: line.sku.clone(),
+                            location_id: allocation.location_id.clone(),
+                            delta: -allocation.qty,
+                        }
+                    }));
+                    line_allocations = allocations;
                 }
 
-                // BOM ingredients for non-resolution lines
+                // BOM ingredients for non-resolution lines: same route parity and
+                // the same kitchen contract as the first pass — allocate across the
+                // route, and deduct what the primary location holds (with a warning)
+                // when the route cannot cover the requirement.
                 if has_recipe {
                     for ingredient in recipe {
                         // Phase 5 P5.2: the `products` read lives in `db::inventory_seam`.
@@ -364,49 +448,74 @@ impl Store<'_> {
                                         field: "qty",
                                         message: "ingredient deduction quantity overflow".into(),
                                     })?;
-                                deductions.push(crate::sale_deduction::StockDeduction {
-                                    sku: ing_sku.clone(),
-                                    location_id: primary_location.clone(),
-                                    delta: -required_qty,
-                                });
-                                current_line_ingredients.push(serde_json::json!({
-                                    "sku": ing_sku,
-                                    "qty_per_unit": ingredient.quantity_required,
-                                    "deductions": [{
-                                        "location_id": primary_location.as_str(),
-                                        "qty": required_qty,
-                                        "sold_at": now,
-                                    }]
-                                }));
+                                let availability = super::sales_checkout::stock_at_locations(
+                                    &tx,
+                                    &ingredient.ingredient_product_id,
+                                    &route,
+                                )?;
+                                let allocations = if let Some(allocations) =
+                                    crate::sale_deduction::allocate_stock_in_route_order(
+                                        required_qty,
+                                        &availability,
+                                    ) {
+                                    allocations
+                                } else {
+                                    let available = availability
+                                        .first()
+                                        .map_or(0, |location| location.qty_available);
+                                    stock_warnings.push(crate::sale_deduction::StockWarning {
+                                        sku: ing_sku.clone(),
+                                        product_name: ing_sku.clone(),
+                                        requested_qty: required_qty,
+                                        qty_available: available,
+                                        deficit: required_qty.saturating_sub(available),
+                                    });
+                                    tracing::warn!(
+                                        sku = %ing_sku,
+                                        requested = required_qty,
+                                        available,
+                                        "kitchen stock shortfall on shortfall retry — sale proceeds with warning"
+                                    );
+                                    if available > 0 {
+                                        vec![crate::sale_deduction::LocationAllocation {
+                                            location_id: primary_location.clone(),
+                                            qty: available,
+                                        }]
+                                    } else {
+                                        vec![]
+                                    }
+                                };
+                                if !allocations.is_empty() {
+                                    deductions.extend(allocations.iter().map(|allocation| {
+                                        crate::sale_deduction::StockDeduction {
+                                            sku: ing_sku.clone(),
+                                            location_id: allocation.location_id.clone(),
+                                            delta: -allocation.qty,
+                                        }
+                                    }));
+                                    current_line_ingredients.push(serde_json::json!({
+                                        "sku": ing_sku,
+                                        "qty_per_unit": ingredient.quantity_required,
+                                        "deductions": allocations
+                                            .iter()
+                                            .map(|allocation| serde_json::json!({
+                                                "location_id": allocation.location_id.as_str(),
+                                                "qty": allocation.qty,
+                                                "sold_at": now,
+                                            }))
+                                            .collect::<Vec<_>>(),
+                                    }));
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Build deduction_locations entry for this line
-            let mut line_obj = if let Some(resolution) = resolutions_by_sku.get(line.sku.as_str()) {
-                let deductions_entry: Vec<serde_json::Value> = resolution
-                    .allocations
-                    .iter()
-                    .filter(|a| a.qty > 0)
-                    .map(|a| {
-                        serde_json::json!({
-                            "location_id": a.location_id.as_str(),
-                            "qty": a.qty,
-                            "sold_at": now
-                        })
-                    })
-                    .collect();
-
-                serde_json::json!({
-                    "sale_line_id": line.id,
-                    "sku": line.sku,
-                    "tracks_inventory": tracks_inventory,
-                    "deductions": deductions_entry,
-                })
-            } else {
-                // Non-resolution lines: single-location deduction at primary
+            // Build deduction_locations entry from the allocations this line
+            // actually commits. A line that deducts no finished goods keeps the
+            // legacy single-location entry so the provenance shape is unchanged.
+            let mut line_obj = if line_allocations.is_empty() {
                 serde_json::json!({
                     "sale_line_id": line.id,
                     "sku": line.sku,
@@ -416,6 +525,23 @@ impl Store<'_> {
                         "qty": line.qty,
                         "sold_at": now
                     }],
+                })
+            } else {
+                let deductions_entry: Vec<serde_json::Value> = line_allocations
+                    .iter()
+                    .map(|allocation| {
+                        serde_json::json!({
+                            "location_id": allocation.location_id.as_str(),
+                            "qty": allocation.qty,
+                            "sold_at": now
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "sale_line_id": line.id,
+                    "sku": line.sku,
+                    "tracks_inventory": tracks_inventory,
+                    "deductions": deductions_entry,
                 })
             };
             if !current_line_ingredients.is_empty() {
@@ -502,7 +628,7 @@ impl Store<'_> {
         apply_customer_stats_on_completion(&tx, &sale.id);
 
         for line in &sale.lines {
-            insert_sale_line(&tx, line)?;
+            insert_sale_line(&tx, line, "default")?;
         }
 
         // ── TRANSACTIONAL OUTBOX (ADR-19 §6b shortfall-resolved path) ───────────────────
@@ -649,7 +775,7 @@ impl Store<'_> {
             receipt_number: display_code.clone().unwrap_or_else(|| sale.id.clone()),
             deduct_tx_id,
             statutory_number,
-            stock_warnings: vec![], // cashier explicitly resolved allocations — no warnings
+            stock_warnings,
         })
     }
 

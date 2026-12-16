@@ -1,3 +1,11 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor, self-inflicted) · Repaired: the Application Logs block. A 2026-12-08 repair on this file wrote the root as `%APPDATA%`, which is the roaming data directory; the log directory is the local one.
+     REPAIRED — the root: `app_log_dir()` resolves to `%LOCALAPPDATA%` on Windows, as the logging crate states in prose.
+     REPAIRED — the root, second source: the `%LOCALAPPDATA%` form is also what the technical README's logging section says, so two in-repo voices agreed against the guide.
+     REPAIRED — the filename: the prefix is extended by the hourly rotation stamp, so files are `kasirmu.YYYY-MM-DD-HH` with no suffix, not `kasirmu*.log`.
+     VERIFIED — the identifier: the bundle id is `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`).
+     VERIFIED — the call: `try_init_with_file_or_stdout` (`apps/desktop-tauri/src/app_setup.rs:32`).
+     NOT RE-MEASURED — an actual Windows run; there is no Windows host in this checkout's environment, so the path shape rests on the resolver's documented behaviour plus the two in-repo statements above. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 0 minor) · Repaired: NINE operational references to the built executable named `kasir.mu.exe` — the portable EXE path, the log-redirect command, the Task Manager row, the Event Viewer search, the firewall rule and the double-click launch step. The binary target is `kasirmu-app` (`apps/desktop-tauri/Cargo.toml` [[bin]] name), which is what `scripts/build-exe-release.ps1:193/:211` actually produces; `kasir.mu` is the BUNDLE product name (`tauri.conf.json` productName), so it names the installer, not the portable EXE. The Linux sibling in the same matched set already used `kasirmu-app` throughout — the drift was one-sided, which is what the matched-set rule exists to catch. Also repaired: the seed-block comment called the CLI "the oz CLI"; the binary is `kasir` (crates/kasirmu-cli/Cargo.toml [[bin]] name). The prior stamp's own claim that the binary path "matches the script" was TRUE and referred to `kasirmu-app.exe`, but the body below it had never been updated to match. · VERIFIED AND LEFT ALONE: the seed-correction block's dated `[[bin]]` list (11 targets) is exact; `-BuildConfig` (:5) and `-NoInstaller` (:11) params exist; the three pre-restructure package names in the 2026-09-09 block are dated evidence and stay; productName `kasir.mu` / identifier `mu.kasir.app` confirmed; window 1280x800; all related links resolve. · NOT re-measured: whether the app launches, what the smoke checks assert, or any timing threshold.
 
 Prior stamps, retained verbatim (delimiters stripped — a markdown comment cannot nest):
@@ -45,12 +53,15 @@ cargo run -p kasirmu-cli -- init-db
 > There is no `seeder` binary in the workspace (the 11 `[[bin]]` targets are `kasir`
 > — the CLI — `kasirmu-cloud`, `kasirmu-app`, `kasirmu-mobile`, and seven fuzz bins), and
 > `--seed-staff` / `--seed-products` / `--seed-workspace` appear nowhere. `kasir seed-demo` is the
-> real thing: the `SeedDemo` variant at `crates/kasirmu-cli/src/cli.rs:95`, dispatched at
+> real thing: the `SeedDemo` variant at `crates/kasirmu-cli/src/cli.rs:107`, dispatched at
 > `crates/kasirmu-cli/src/commands/mod.rs:183` into `run_seed_demo`
 > (`crates/kasirmu-cli/src/seed_demo.rs:64`), with flags `--retail`, `--restaurant`, `--all` and <!-- dead-ref: ok: verified 2026-10-19; cites run_seed_demo's definition at :64 exactly; the flag branch is :81 -->
-> `--days <n>` (default 90) at `cli.rs:99-112`. The Option-B verb is **`init-db`**, the
-> `InitDb` variant declared at `crates/kasirmu-cli/src/cli.rs:44` — this note and the command
+> `--days <n>` (default 90) at `cli.rs:121-134`. The Option-B verb is **`init-db`**, the
+> `InitDb` variant declared at `crates/kasirmu-cli/src/cli.rs:52` — this note and the command
 > above both said `seed` until 2026-10-19, and no `seed` subcommand has ever existed.
+>
+> **Re-pointed 2026-12-10:** `cli.rs` grew 8 lines above the enum in `68ba905d8` (the SC-2
+> missing_docs repair); every cli.rs coordinate in this note is stated post-shift.
 >
 > Read the module header before relying on `seed-demo`: it generates ~10k time-series sales
 > rows in about 2 seconds for analytics and report development. That is **not** a minimal
@@ -112,10 +123,12 @@ The script runs three phases:
 2. **Rust build:** `cargo build --release --target x86_64-pc-windows-msvc`
 3. **Tauri build:** `cargo tauri build` → produces installer + portable EXE
 
-Expected output location:
+Expected output location: the desktop crate is a workspace member, so cargo
+writes to the REPO-ROOT `target/` directory, not an app-local one:
 ```
-apps\desktop-tauri\target\release\kasirmu-app.exe        # Portable EXE
-apps\desktop-tauri\target\release\bundle\nsis\kasir.mu_0.0.X_x64-setup.exe   # Installer
+target\release\kasirmu-app.exe                          # Portable EXE
+target\release\bundle\nsis\kasir.mu_0.0.X_x64-setup.exe   # Installer
+target\release\bundle\msi\kasir.mu_0.0.X_x64_en-US.msi      # MSI
 ```
 
 ### Option B — Manual Build
@@ -128,6 +141,11 @@ npm run build
 cd ..
 
 # Step 2: Build Tauri app (builds Rust + bundles installer)
+# `bundle.createUpdaterArtifacts` is true in tauri.conf.json, so an
+# installer build signs updater payloads during the build and fails
+# without TAURI_SIGNING_PRIVATE_KEY. Set it (wrap the seed with
+# scripts/updater-key-from-seed.py) or disable signing for a local build:
+#   cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
 cd apps\desktop-tauri
 cargo tauri build
 cd ..\..
@@ -170,8 +188,8 @@ This skips the NSIS installer step and produces just `kasirmu-app.exe`.
 | 2.1 | Enter staff PIN on numpad | Each digit highlights on press | ☐ |
 | 2.2 | Submit PIN (press enter or OK) | Loading spinner appears briefly | ☐ |
 | 2.3 | Successful login | Workspace picker screen appears with store cards | ☐ |
-| 2.4 | Try wrong PIN | Error message: "Invalid PIN. 3 attempts remaining." After 3 attempts, account locks. | ☐ |
-| 2.5 | Try empty PIN | Validation message: "Please enter a PIN." | ☐ |
+| 2.4 | Try wrong PIN | An attempts counter (`staff-login-attempts-remaining` = "(N attempt(s) remaining)", `shared-ui/locales/staff.ftl:151`). After 3 failed attempts in 60 s the account is **locked out for a timed backoff that self-expires** (`staff-login-lockout` = "Locked out. Try again in {seconds}s", `staff.ftl:152`; cap 1 h, `crates/kasirmu-bridge/src/auth.rs:400-407`). There is no "Invalid PIN. 3 attempts remaining." string. | ☐ |
+| 2.5 | Try empty PIN | The PIN **auto-submits on the 4th digit** (`StaffLoginScreen.tsx:472`); digits 1–3 issue no request and there is no submit button and no "Please enter a PIN." string. | ☐ |
 
 **Pass criteria:** Login accepts valid PIN, rejects invalid PIN with user-friendly message, and navigates to workspace picker.
 
@@ -194,7 +212,7 @@ This skips the NSIS installer step and produces just `kasirmu-app.exe`.
 | 4.2 | Search products | Type in search bar — results filter in real-time (< 300ms per keystroke) | ☐ |
 | 4.3 | Category filter | Click a category tab — grid filters to that category | ☐ |
 | 4.4 | Scroll product list | Smooth scroll, no stutter or blank tiles | ☐ |
-| 4.5 | Cart panel visible | Right-side cart panel shows empty state: "No items in cart" | ☐ |
+| 4.5 | Cart panel visible | Right-side cart panel shows empty state: "Cart is empty" (`pos-cart-empty`, `shared-ui/locales/sales.ftl:17`) | ☐ |
 
 **Pass criteria:** Products display correctly, search is responsive, categories work, cart panel renders.
 
@@ -288,10 +306,10 @@ cargo tauri dev
 Standard output is captured to the Tauri log directory:
 
 ```
-%APPDATA%\mu.kasir.app\logs\
+%LOCALAPPDATA%\mu.kasir.app\logs\
 ```
 
-Or check the current directory for `kasir.mu.log`.
+That is `app.path().app_log_dir()`, which resolves to `%LOCALAPPDATA%\<identifier>\logs` on Windows — **not** `%APPDATA%`, which is the roaming data directory. The identifier is `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`). Expect hourly files named `kasirmu.YYYY-MM-DD-HH` with no extension, because the prefix is extended by the hourly rotation stamp (`tracing_appender::rolling::hourly`, `crates/kasirmu-logging/src/lib.rs:382`) — 30 days are kept and nothing is written to the current directory.
 
 ### Debug Logs
 
@@ -447,4 +465,4 @@ Notes:
 - [Docker Deployment Guide](../../operations/docker-deployment.md) — Full stack deployment
 - [Runbook](../../operations/runbook.md) — Incident response procedures
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

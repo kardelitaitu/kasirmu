@@ -70,3 +70,7 @@ pub use traits::printer::{PaperStatus, PrinterStatus, ReceiptPrinter};
 pub use traits::weight_scale::WeightReading;
 pub use traits::weight_scale::WeightScale;
 pub use types::{Barcode, BarcodeSymbology, DeviceInfo};
+
+#[cfg(test)]
+#[path = "mojibake_tests.rs"]
+mod mojibake_tests;

@@ -1017,7 +1017,7 @@ async fn memo_active_read_requires_auth() {
 /// consults `AppState::allow_terminal_credentials`, which the sibling that MINTS
 /// terminal tokens does check (routes/tokens.rs:198).
 ///
-/// On the desktop local API that flag is FALSE (kasirmu-local-api/src/lib.rs:434)
+/// On the desktop local API that flag is FALSE (kasirmu-local-api/src/lib.rs:488)
 /// and the memo routes are mounted there anyway (via `router_with_openapi`), so
 /// this pins the rule the surface means to enforce: a terminal-scoped token must
 /// not write tenant-wide memo state on a deployment that disabled device

@@ -1,0 +1,252 @@
+//! SALES-TENANT-01's route pins: every one of the three HTTP doors in
+//! `routes/sales.rs` must take its tenant from the TOKEN, never from a
+//! hardcoded literal, on BOTH backend branches.
+//!
+//! The exposure this file detects had two arms. The WRITE arm was
+//! `routes/sales.rs:create_sale`: it resolved the tenant claim, spent it on the
+//! idempotency slot at `:348`, and then reached the ledger with the dropped
+//! value — `store.create_sale(&sale)`, a door that wrote `'default'` into the
+//! row and into EVERY `sale_lines` row, because `insert_sale_with_lines` bound
+//! the literal at position 17 and `insert_sale_line` never named the column at
+//! all. The READ arm was `:236`, `:396` and `:437` — `get_sale`, `get_sale` by
+//! id and `update_sale_status` resolved the store BEFORE any tenant scoping and
+//! then read and wrote by primary key alone, so a caller holding ANY tenant's
+//! token could read and transition ANY tenant's sale. Both arms shared one
+//! shape: the POSTGRES twin of each rarely had the right shape already (every
+//! `crate::pg::*` call on this surface passes `tenant_id`); only the sqlite arm
+//! — the arm `AppState::test` selects, and the arm `apps/cloud-server/src/main.rs:354`
+//! SELECTS for a cloud server running on the SQLite backend — dropped it.
+//!
+//! WHICH CONFIG THIS IS, AND WHICH IT IS NOT. This file is the "can tenant B
+//! reach tenant A's `sale_id` via HTTP" pins; the shoes for "the idempotency
+//! slot is scoped too" already existed in `sales_idempotency_tests.rs:242` and
+//! passed BEFORE the fix — sale ids are globally unique, so a tenant-free read
+//! resolves a known id to its own row, and that test cannot see a missing
+//! predicate on a row the caller does not own. The two files are complements:
+//! that one proves the claim scopes the SLOT, this one proves it scopes the
+//! LEDGER and both reads. The Postgres arm is asserted with a claim of zero
+//! density, NOT by running a database; its pins are above in core and
+//! `pg/*`, and the config that serves it was never affected.
+//!
+//! None of the four reaches for `sale.tenant_id` on the response: `Sale` carries
+//! no tenant field (it is an import/export document shared with the CLI), so the
+//! column is proven through the cross-tenant refusal and through a direct SQL
+//! read, not through a field the schema does not model.
+use crate::auth;
+use crate::{AppState, router};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::Value;
+use std::sync::Arc;
+use tower::ServiceExt;
+
+const TENANT_A: &str = "org-a";
+const TENANT_B: &str = "org-b";
+
+fn token(tenant: Option<&str>) -> String {
+    auth::create_token("terminal-1", Some(1), tenant, None)
+        .expect("token mint")
+        .token
+}
+
+struct Ctx {
+    app: axum::Router,
+    db: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
+}
+
+fn ctx() -> Ctx {
+    let state = AppState::test(kasirmu_core::migrations::fresh_db());
+    let db = state.db.clone();
+    Ctx {
+        app: router(state),
+        db,
+    }
+}
+
+fn basket(sku: &str, units: i64) -> Value {
+    serde_json::json!({
+        "lines": [{
+            "sku": sku,
+            "qty": 1,
+            "unit_price": { "minor_units": units, "currency": "USD" }
+        }]
+    })
+}
+
+fn post(
+    tenant: Option<&str>,
+    key: Option<&str>,
+    body: &Value,
+    method: &str,
+    uri: &str,
+) -> Request<Body> {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    if let Some(t) = tenant {
+        b = b.header("authorization", format!("Bearer {}", token(Some(t))));
+    }
+    if let Some(k) = key {
+        b = b.header("idempotency-key", k);
+    }
+    b.body(Body::from(serde_json::to_vec(body).unwrap()))
+        .unwrap()
+}
+
+async fn sale(
+    app: &axum::Router,
+    tenant: &str,
+    key: &str,
+    sku: &str,
+    minor: i64,
+) -> (StatusCode, String) {
+    let res = app
+        .clone()
+        .oneshot(post(
+            Some(tenant),
+            Some(key),
+            &basket(sku, minor),
+            "POST",
+            "/api/v1/sales",
+        ))
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let id = json["id"].as_str().unwrap_or_default().to_string();
+    (status, id)
+}
+
+async fn get_sale(app: &axum::Router, tenant: &str, id: &str) -> (StatusCode, Value) {
+    let res = app
+        .clone()
+        .oneshot(post(
+            Some(tenant),
+            None,
+            &Value::Null,
+            "GET",
+            &format!("/api/v1/sales/{id}"),
+        ))
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn transition(app: &axum::Router, tenant: &str, id: &str, status: &str) -> StatusCode {
+    let res = app
+        .clone()
+        .oneshot(post(
+            Some(tenant),
+            None,
+            &serde_json::json!({ "status": status }),
+            "PATCH",
+            &format!("/api/v1/sales/{id}/status"),
+        ))
+        .await
+        .unwrap();
+    res.status()
+}
+
+/// The WRITE arm, proven at the endpoint rather than by a field: after A books a
+/// sale, `sales.tenant_id` on that row IS A's — not the `'default'` the old
+/// code bound, and not the row of some other tenant that happens to share the
+/// store.
+#[tokio::test]
+async fn a_sale_booked_by_a_scoped_token_is_stored_under_that_tenant() {
+    let ctx = ctx();
+    let (status, id) = sale(&ctx.app, TENANT_A, "write-1", "COFFEE", 350).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(!id.is_empty());
+
+    let db = ctx.db.lock().await;
+    let header: String = db
+        .query_row("SELECT tenant_id FROM sales WHERE id = ?1", [&id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        header, TENANT_A,
+        "the header carried the token's tenant, not a hardcoded one"
+    );
+    let wrong_lines: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sale_lines WHERE sale_id = ?1 AND tenant_id <> ?2",
+            [&id, TENANT_A],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        wrong_lines, 0,
+        "every line row carried the same tenant as its header"
+    );
+}
+
+/// The READ arm at its smallest: B holds a valid token for its OWN tenant and
+/// asks for A's `sale_id`. The answer is `null`, the same answer an unknown id
+/// gets, because a lease B does not hold is indistinguishable from a row that is
+/// not there. A, holding the lease, gets the sale back.
+#[tokio::test]
+async fn a_sale_booked_by_one_tenant_is_not_readable_by_another() {
+    let ctx = ctx();
+    let (status, id) = sale(&ctx.app, TENANT_A, "read-1", "COFFEE", 350).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (a_status, a_body) = get_sale(&ctx.app, TENANT_A, &id).await;
+    assert_eq!(a_status, StatusCode::OK);
+    assert_eq!(a_body["status"], "pending", "A reads its own sale");
+
+    let (b_status, b_body) = get_sale(&ctx.app, TENANT_B, &id).await;
+    assert_eq!(
+        b_status,
+        StatusCode::OK,
+        "the door answers, it does 404 a refusal"
+    );
+    assert_eq!(
+        b_body,
+        Value::Null,
+        "B must not read a sale it does not hold the tenant for"
+    );
+}
+
+/// The WRITE arm's other half. A tenant-free `PATCH` could flip ANY tenant's
+/// row to any status, including the terminal ones; scoping it means a foreign
+/// lease gets the same answer as a missing row, while the holder gets its
+/// transition and the row keeps the version the CAS bumped.
+#[tokio::test]
+async fn a_sale_booked_by_one_tenant_cannot_be_transitioned_by_another() {
+    let ctx = ctx();
+    let (status, id) = sale(&ctx.app, TENANT_A, "trans-1", "COFFEE", 350).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let refused = transition(&ctx.app, TENANT_B, &id, "active").await;
+    assert_ne!(
+        refused,
+        StatusCode::OK,
+        "B must not be able to act on A's sale"
+    );
+
+    let ok = transition(&ctx.app, TENANT_A, &id, "active").await;
+    assert_eq!(ok, StatusCode::OK, "A acts on its own sale");
+
+    let (a_status, a_body) = get_sale(&ctx.app, TENANT_A, &id).await;
+    assert_eq!(a_status, StatusCode::OK);
+    assert_eq!(
+        a_body["status"], "active",
+        "the row holds the transition, and only the holder's"
+    );
+
+    let again = transition(&ctx.app, TENANT_B, &id, "active").await;
+    assert_ne!(
+        again,
+        StatusCode::OK,
+        "and still cannot, after A acted on it"
+    );
+}

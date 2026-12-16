@@ -1,0 +1,87 @@
+# license-server
+
+The licence and account server. A Go binary built on PocketBase, with RSA-2048
+licence signing.
+
+- **Language:** Go 1.25 · **Framework:** PocketBase v0.39.6 · **Tier:** `apps/` (no `Cargo.toml`)
+- **Source of truth:** `main.go` package doc, `go.mod`, `SCHEMA.md`
+
+## Purpose
+
+Issue, renew, verify and revoke licences; run the account and admin surfaces;
+handle payments and trials; and report on revenue. It is a separate process from
+the POS and does not share its database.
+
+Field names in the HTTP surface are `oz_`-prefixed and frozen: the desktop client
+reads them, so `mask.go` and the mask-convention tests guard the wire shape.
+
+## Layout
+
+| Area | Files |
+|---|---|
+| Entry point | `main.go` |
+| Schema | `pb_schema.json` (embedded at build time), `SCHEMA.md` |
+| Licences | `activate.go`, `renew.go`, `expiry.go`, `pause.go`, `resume.go`, `crl.go`, `license_recover.go` |
+| Machine binding | `attest.go`, `pairing.go`, `identities.go`, `identities_web.go` |
+| Accounts and auth | `web_password.go`, `web_otp.go`, `login_lockout.go`, `password_rotation.go`, `web_oauth_google.go` |
+| Plans and features | `feature_grants.go`, `quota_effect.go`, `trial.go`, `enterprise_trial.go` |
+| Payments | `midtrans_checkout.go`, `midtrans_webhook.go`, `paddle_webhook.go`, `provider_revenue.go`, `revenue_events.go` |
+| Admin | `admin_dashboard.go`, `admin_stats.go`, `admin_tenant_lifecycle.go`, `enterprise_admin.go`, `addon_admin.go` |
+| Integrity and health | `build_integrity.go`, `health.go`, `healthcheck.go`, `ratelimit.go`, `sync_terminals.go` |
+| Tests | `*_test.go` beside each source file |
+
+## Build and run
+
+```bash
+cd apps/license-server
+go build ./...
+go test ./...
+go vet ./...
+```
+
+**Run the Go lane on the toolchain `go.mod` pins — the repo already does it
+for you.** `scripts/check.sh` derives `GO_PINNED` from the `go` directive in
+`apps/license-server/go.mod` and exports `GOTOOLCHAIN="$GO_PINNED"` before its
+Go steps — the same version `go-version-file` installs in dev-ci.yml#go-gate —
+so `bash scripts/check.sh` is green as it stands (re-measured 2026-12-11).
+
+What overflows is a **hand-run** `go test ./...` on a newer toolchain:
+measured 2026-12-11 on Go 1.27.4 / darwin-arm64 it exits 1 with
+`runtime: goroutine stack exceeds 1000000000-byte limit` /
+`fatal error: stack overflow` during
+`TestEnsureTenantIdentitiesCollectionIsIdempotent`, on the way through
+`ensureCollections` (the `importing pb_schema.json` path of
+`apps/license-server/main.go:562`) and PocketBase's
+`ImportCollectionsByMarshaledJSON`. The cycle is inside the dependency:
+`core.(*Collection).UnmarshalJSON` uses the `type alias *Collection` +
+`json.Unmarshal(b, alias(m))` idiom, and Go 1.27's `encoding/json` resolves the
+method **through** the defined alias type, re-entering `UnmarshalJSON` until the
+1 GB goroutine stack limit. Go 1.25 does not do that, so the same suite passes
+there. Two workarounds, in order of preference:
+`GOTOOLCHAIN=go1.25.0 go test -short ./...` (what the gate does — a missing
+toolchain is downloaded, not silently skipped), or `GOEXPERIMENT=none` to turn
+off the v2 json path on a newer toolchain. Do not "fix" it by editing
+`go.mod`: the version lock in AGENTS.md §3 forbids it, and the dependency's
+alias idiom is the upstream bug.
+
+Deployment: `DEPLOY.md`, `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh`.
+The committed `rsrc_windows_amd64.syso` embeds a Windows manifest so UAC never
+raises an elevation prompt; regenerate it with `go generate ./...`.
+
+## Invariants
+
+- **`OZ_LICENSE_PRIVATE_KEY` is required.** Without it the server calls
+  `log.Fatal` — it fails closed, not open (AGENTS.md §4).
+- **The schema is imported idempotently on first boot.** A fresh `pb_data` volume
+  boots with system collections only; the business collections
+  (`license_keys`, `tenants`, `subscriptions`, `tenant_machines`) come from the
+  embedded `pb_schema.json` so activation never fails with "collections not found".
+- **Field names on the wire are frozen.** A rename is a client break, not a
+  cleanup.
+- **No secrets in the repository.** Keys come from the environment.
+
+## Related
+
+- [`docs/decisions/2026-07-10-license-server.md`](../../docs/decisions/2026-07-10-license-server.md) — the decision behind it.
+- [`docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md`](../../docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md) — heartbeat and revocation.
+- [`apps/unified/README.md`](../unified/README.md) — the image that runs it beside the sync server.

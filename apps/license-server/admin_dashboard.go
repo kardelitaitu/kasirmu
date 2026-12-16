@@ -36,8 +36,8 @@ import (
 // version lock (AGENTS.md); TestAdminHealthB31 now pins it against the
 // workspace Cargo.toml rather than against a copy of itself, so a bump that
 // misses this file goes red instead of silently misreporting.
-// scripts/bump-version.ps1 updates this line as part of a bump.
-const adminDashboardVersion = "0.0.41"
+// scripts/bump-version.mjs updates this line as part of a bump.
+const adminDashboardVersion = "0.0.42"
 
 // adminKeyOK validates the Authorization: Bearer <admin_key> header.
 // Reads the key from OZ_ADMIN_KEY env; a missing env or wrong key is 401.

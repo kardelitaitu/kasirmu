@@ -450,3 +450,12 @@ cargo fmt --all -- --check
 - **The `oz` CLI binary name** (defined in `crates/oz-cli/Cargo.toml [[bin]] name = "oz"`) is user-facing. Renaming it to `kasir` is a breaking change for any user with `oz` in their PATH or scripts. Coordinate with a release note.
 - **`Cargo.lock`** regenerates automatically — do not edit by hand. Commit the updated lockfile alongside the final crate-rename commit.
 - **Directory renames** (`crates/oz-core/` → `crates/kasirmu-core/`) break any tool hardcoding the old path. Update `.agents/verify-lane.sh` and any other scripts that reference crate directories by path.
+
+> **Prefix provenance, recorded 2026-12-08 (docs-auditor).** The `done-` on this filename came from
+> `9d585d115` (2026-09-24, *"docs(plans): mark todo-rebrand-2 and todo-project-folder-restructure as
+> done"*, `R079` — a two-file classification commit), and `0ebaf1d31` (2026-10-02) later relocated it
+> here. **No ARCHIVED-NOT-EARNED note is written here, because this file records its acceptance**: the
+> 2026-09-24 stamp at :3 reads *"COMPLETED & VERIFIED · All T3-1 through T3-7 phases executed and
+> acceptance commands passed (cargo check workspace, cargo deny check, verify-ipc-parity, no survivor
+> symbols)"*, and the 2026-10-11 stamp re-verified every completion claim at HEAD. A NOT-EARNED note
+> would contradict both.

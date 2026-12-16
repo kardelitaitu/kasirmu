@@ -460,7 +460,13 @@ export const getDiscountsSummary = (
     endDate,
   });
 
-/** Stock-turnover snapshot for the active store at one location. */
+/**
+ * Stock-turnover snapshot for the active store.
+ *
+ * `stock_on_hand` counts one inventory location when `getInventoryTurnover`
+ * is given its id, and EVERY location when the id is empty -- which is what
+ * the analytics card asks for, because `units_sold` is store-wide.
+ */
 export interface InventoryTurnoverRow {
   units_sold: number;
   stock_on_hand: number;
@@ -468,6 +474,10 @@ export interface InventoryTurnoverRow {
   range_days: number;
 }
 
+/**
+ * `locationId` is an `inventory_locations` id (a UUID), never a
+ * location-PROFILE id such as `"default"`; pass `""` for the whole store.
+ */
 export const getInventoryTurnover = (
   startDate: string,
   endDate: string,

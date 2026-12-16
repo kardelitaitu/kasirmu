@@ -4,9 +4,11 @@ description: "Banyak aplikasi kasir gratis membatasi transaksi bulanan atau meng
 target: "aplikasi kasir gratis tanpa batas transaksi"
 commercialParent: "kasir-gratis"
 pair: "free-pos-app-without-limits"
-updated: "2026-10-24"
+updated: "2026-12-08"
 order: 4
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED · PENDAMPING id — temuan yang sama dengan versi EN (audit 2026-12-08): klaim \"tanpa batas jumlah produk\" dan \"akses laporan penuh\" pada kalimat kasir.mu tidak benar — paket Gratis/OneTime dibatasi 200 produk (`crates/kasirmu-core/src/subscription/tier.rs:147-151`, ditegakkan `enforce_product_quota`/`QuotaError::ProductLimit` di `crates/kasirmu-core/src/db/products_crud.rs:241-252`), tanpa Reports & analytics maupun Daily Sales Dashboard (`tier.rs:258-272`), dan riwayat penjualan 90 hari (`tier.rs:173-180`). Kalimat kini menyebut batas itu secara terbuka sambil mempertahankan bagian yang benar: transaksi tidak pernah dibatasi kuota dan tidak ada potongan nilai penjualan. · Catatan konvensi: halaman Astro untuk pengguna; footer di bawah dihapus dari situs hasil build oleh `website/src/plugins/rehype-strip-audit-footer.mjs`. -->
 
 Bagi pemilik warung, toko kelontong, kafe rintisan, atau gerai ritel mandiri, mengelola pengeluaran operasional di awal usaha adalah prioritas utama. Mengganti pencatatan nota manual dari buku kertas ke sistem kasir digital (POS) sering kali diawali dengan mencari solusi yang hemat biaya. Di mesin pencari maupun toko aplikasi, ada ratusan aplikasi yang memasang label "gratis" untuk menarik minat pedagang.
 
@@ -59,7 +61,7 @@ Banyak pedagang bertanya: *Bagaimana sebuah software kasir berkualitas tinggi da
 
 Jawabannya terletak pada arsitektur rekayasa perangkat lunak. Aplikasi kasir modern berbasis cloud tradisional membutuhkan server terpusat yang mahal untuk memproses dan memvalidasi setiap klik tombol checkout dari ribuan pengguna secara bersamaan. Biaya operasional server inilah yang dibebankan kembali kepada pemilik toko dalam bentuk biaya langganan bulanan atau pembatasan kuota transaksi.
 
-Sebaliknya, [aplikasi kasir gratis kasir.mu](/id/kasir-gratis/) dibangun dengan paradigma *local-first engine*. Seluruh kalkulasi harga belanjaan, pemotongan stok otomatis, dan pembuatan kode struk dilakukan langsung oleh prosesor di perangkat laptop, komputer kasir, atau tablet Android Anda. Tidak ada beban server terpusat untuk aktivitas penjualan kasir sehari-hari, sehingga kasir.mu dapat digunakan secara gratis tanpa batasan kuota transaksi, tanpa batas jumlah produk, dan tanpa biaya bulanan tersembunyi.
+Sebaliknya, [aplikasi kasir gratis kasir.mu](/id/kasir-gratis/) dibangun dengan paradigma *local-first engine*. Seluruh kalkulasi harga belanjaan, pemotongan stok otomatis, dan pembuatan kode struk dilakukan langsung oleh prosesor di perangkat laptop, komputer kasir, atau tablet Android Anda. Tidak ada beban server terpusat untuk aktivitas penjualan kasir sehari-hari, sehingga kasir.mu dapat dipakai gratis tanpa batasan kuota transaksi dan tanpa potongan dari nilai penjualan. Paket gratis memang membatasi katalog produk pada 200 item dan menyisakan analitik lanjutan untuk paket berbayar, tetapi mesin kasirnya — mencatat penjualan, mencetak struk, dan menutup kasir — tetap gratis, tanpa biaya bulanan dan tanpa paywall tersembunyi.
 
 ## Checklist Evaluasi Sebelum Mengadopsi Kasir Digital
 
@@ -72,3 +74,5 @@ Sebelum memindahkan seluruh sistem kasir toko Anda, lakukan 5 pengujian cepat in
 5. **Konfirmasi Kebijakan Lisensi:** Periksa halaman harga penyedia untuk memastikan tidak ada klausul masa percobaan (free trial) yang berubah menjadi langganan wajib setelah 14 atau 30 hari.
 
 Memilih sistem kasir yang tepat sejak awal akan meletakkan fondasi yang kokoh bagi toko Anda untuk berkembang pesat tanpa rasa cemas akan tagihan software yang membengkak di masa depan.
+
+> last audited 08-12-26 by docs-auditor

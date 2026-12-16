@@ -335,6 +335,25 @@ audit_footer_check_in_file() {
   done < <(grep -E "$FOOTER_RE" "$file" 2>/dev/null)
 }
 
+# ── Shell floor: stated, not assumed ───────────────────────────────────────
+# Everything above this point is bash-3.2 compatible on purpose. The FINDINGS map
+# below is not: associative arrays are bash 4+, and macOS ships /usr/bin/bash
+# 3.2, where the first use dies with `declare: -A: invalid option` — a crash that
+# reads like a broken script rather than a shell floor. Measured 2026-12-07 on
+# the macOS dev machine. Re-exec into a 4+ shell when one is installed; otherwise
+# refuse with the install line, the same fail-closed shape as verify-ps-syntax.py.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+  for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+    if [ -x "$candidate" ] && "$candidate" -c '[ "${BASH_VERSINFO[0]}" -ge 4 ]' 2>/dev/null; then
+      exec "$candidate" "$0" "$@"
+    fi
+  done
+  printf '%s\n' \
+    "detect.sh: REFUSED — needs bash 4+ for associative arrays; this shell is ${BASH_VERSION:-unknown}." \
+    "Install one with 'brew install bash' and re-run, or call /opt/homebrew/bin/bash directly." >&2
+  exit 2
+fi
+
 # Findings: associative array of category -> lines
 declare -A FINDINGS
 for cat in paths crates api versions golden refs fluent audit-date audit-format doc-audit \
@@ -481,7 +500,15 @@ if should_run paths; then
           #
           # `\y` (awk word boundary) rather than a `[^a-zA-Z]|$` alternation: the
           # trailing `$` anchor is fragile across the shell/awk quoting layers.
-          deadmark = "\\y(old|gone|untracked|dead|superseded|deprecated|removed|note)\\y"
+          # PORTABLE BOUNDARIES, not `\y`. `\y` is a GNU-awk operator: BSD awk (the
+          # /usr/bin/awk on macOS) reads it as a literal `y`, so the marker never
+          # matched and this whole exemption silently stopped firing on the macOS
+          # dev host -- measured 2026-12-07, where the guard suite failed 9 of its
+          # 40 cases (all in this rule) while the same tests pass on CI gawk. An
+          # explicit non-word class is understood by BSD awk, mawk and gawk alike.
+          # (No apostrophes in this block: it lives inside the single-quoted awk
+          # program, and one would end it -- measured on the first attempt.)
+          deadmark = "(^|[^A-Za-z0-9_])(old|gone|untracked|dead|superseded|deprecated|removed|note)([^A-Za-z0-9_]|$)"
           if (before ~ deadmark || after ~ deadmark || before ~ /not build/ || after ~ /not build/) continue
           print NR "\t" tok
         }
@@ -821,7 +848,13 @@ num_word_to_int() {
 # moment the lock moves, and the stale number then propagates into PR titles
 # and branch names. Scoped deliberately to EXPLICIT lock assertions
 # ("Version is locked at `0.0.NN`", "version = ...", "As of 0.0.NN") rather
-# than to every `0.0.NN` in the file: docs-auditor legitimately quotes
+# than to every `0.0.NN` in the file -- and the `version =` arm now requires the
+# word to START a token. The bare form also matched a FLAG: desktop-ui-automation
+# documents `--webview-exe-version=0.0.41`, the WebView2 RUNTIME version, not a
+# claim about this workspace, and it was reported as lock drift on 2026-12-07.
+# A `(^|[^[:alnum:]_-])` guard keeps `version = "0.0.NN"` out of reach of
+# `something-version=...`, which is the only difference from the old pattern.
+# It also avoids every `0.0.NN` in the file: docs-auditor legitimately quotes
 # 0.0.21/0.0.22/0.0.23 as worked examples of *other documents'* headers, and
 # exit-animation quotes `0.0.3` as the branch a historical commit landed on.
 # A wider net produced false positives on both.
@@ -838,7 +871,7 @@ if should_run version-lock; then
           [ "$claimed" = "$locked" ] && continue
           FINDINGS[version-lock]+="${skill}: claims version ${claimed}, workspace is locked at ${locked}"$'\n'
         done < <(strip_skill_comments "$skill" \
-          | grep -inE 'version (is )?locked|locked at|version[[:space:]]*=|as of 0\.0\.|workspace version' 2>/dev/null \
+          | grep -inE 'version (is )?locked|locked at|(^|[^[:alnum:]_-])version[[:space:]]*=|as of 0\.0\.|workspace version' 2>/dev/null \
           | grep -oE '0\.0\.[0-9]+' | sort -u)
       done < <(find "$DRIFT_ROOT/.agents/skills" -name SKILL.md 2>/dev/null)
     fi

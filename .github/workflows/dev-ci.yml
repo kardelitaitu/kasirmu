@@ -203,7 +203,7 @@ jobs:
           # rotate or typo that key and every client auto-update rejects the
           # signature, which is precisely what check-updater-compat.mjs detects.
           grep -qE \
-            '^scripts/(check-release-version|check-updater-compat|generate-latest-json|verify-updater-signature)\.mjs$|^scripts/updater-compat-check/|^apps/desktop-tauri/tauri\.conf\.json$|^apps/desktop-tauri/Cargo\.toml$|^\.github/workflows/release\.yml$|^docs/(records/)?releases/' \
+            '^scripts/(check-release-version|check-updater-compat|generate-latest-json|generate-android-manifest|verify-updater-signature)\.mjs$|^scripts/updater-compat-check/|^apps/desktop-tauri/tauri\.conf\.json$|^apps/desktop-tauri/Cargo\.toml$|^apps/mobile-tauri/src/commands/updater(_tests)?\.rs$|^\.github/workflows/(release|android)\.yml$|^docs/(records/)?releases/' \
             "$files_file" \
             && echo "release=true" >> "$GITHUB_OUTPUT" || echo "release=false" >> "$GITHUB_OUTPUT"
 
@@ -219,6 +219,18 @@ jobs:
     if: needs.changes.outputs.website == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24'
@@ -502,6 +514,18 @@ jobs:
       OZ_TEST_PG_URL: postgres://oz_test:oz_test_password@localhost:5432/oz_test_db
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: llvm-tools-preview
@@ -610,6 +634,18 @@ jobs:
       OZ_TEST_PG_URL: postgres://oz_test:oz_test_password@localhost:5432/oz_test_db
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -703,6 +739,18 @@ jobs:
     if: needs.changes.outputs.ui == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24'
@@ -809,7 +857,24 @@ jobs:
     needs: changes
     if: needs.changes.outputs.i18n == 'true'
     steps:
+      # fetch-depth 0 because the FTL orphan range check below walks a commit range
+      # (BASE..HEAD); the default depth-1 fetch would leave that range unreadable and the
+      # step would refuse (exit 2) rather than grade anything.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24'
@@ -833,11 +898,27 @@ jobs:
       # anything, and a gate that cannot fail is worse than no gate.
       - name: FTL orphan gate self-test
         run: python3 scripts/verify-ftl-orphans.py --self-test
+      # The gate itself, over the commit this run exists to grade. Until 2026-12-10 the two
+      # orphan rules ran ONLY in the opt-in pre-commit hook, so a pull request from a clone
+      # that never ran `git config core.hooksPath .githooks` could add an unreferenced key
+      # and the only step that would have noticed it was the census below -- informational,
+      # continue-on-error. --range re-points the reference side at the range's head, so the
+      # diff and its references describe one tree (the hook's own snapshot rule).
+      - name: FTL orphan range check
+        run: |
+          if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
+            python3 scripts/verify-ftl-orphans.py \
+              --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          else
+            echo "not a pull_request event; nothing to compare a base against"
+          fi
       # Whole-tree orphan candidates, reported and never blocking. A static scan cannot
-      # resolve every dynamic key family, so the tree carries ~93 honest candidates of
-      # which an unknown fraction are detection gaps rather than debt. Printing the number
-      # makes the trend visible; the pre-commit hook is what blocks, and only on what a
-      # commit actually adds or strands.
+      # resolve every dynamic key family, so this is a candidate count and not a defect
+      # count. MEASURED 2026-12-10: 0 candidates (0 allowlisted, 0 unaccounted) over 5800
+      # declared keys -- the "~93 honest candidates" this comment used to claim came from
+      # the pre-allowlist measurement and is stale. Printing the number makes the trend
+      # visible; the pre-commit hook is what blocks, and only on what a commit actually
+      # adds or strands.
       # continue-on-error is what makes "informational" true rather than aspirational:
       # since ef2058f28 --census exits 2 when the root it walked holds no bundles at all,
       # and since 4d1a85b15 a locale file that will not open makes the whole run refuse.
@@ -870,6 +951,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       # Blocking: the router decides whether every other job runs, so a routing
       # bug that silently skips a suite is the one failure mode this workflow
       # must never allow. The test extracts the real body, so it cannot drift
@@ -925,7 +1018,7 @@ jobs:
       # tells agents what is and is not enforced is load-bearing. Twice in this
       # release a mirror stated something the repo contradicted -- `.agents` said
       # Go had no CI backstop after `13f2a1dc` added one, and root said dev-ci
-      # "runs on every PR and push" when it has no push trigger. `bump-version.ps1`
+      # "runs on every PR and push" when it has no push trigger. `bump-version.mjs`
       # syncs the mirrors' *version* lines and nothing syncs their *claims*, so
       # this is the sync that was missing.
       #
@@ -955,7 +1048,7 @@ jobs:
       - name: Records index freshness check
         run: node scripts/generate-records-index.mjs --check
       # Advisory (gates.json ci.advisory_at: step) while the findings sit in
-      # manager-codebase-review-checklist.md, which a concurrent session was
+      # docs/plans/_active/manager-codebase-review-checklist.md, which a concurrent session was
       # actively writing during the audit (count grew 2 -> 7 mid-session as the
       # peer kept writing) -- racing it would have been the wrong move, and
       # check.sh cannot host the leg either (step() exits on first failure).
@@ -1106,6 +1199,23 @@ jobs:
         # to avoid.
         with:
           fetch-depth: 0
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      # PyYAML for the two workflow validators in this job (release workflow
+      # validation, workflow syntax); without it both exit 2 before parsing.
+      - name: Install PyYAML (workflow validators)
+        run: python3 -m pip install pyyaml==6.0.3
+
       # Gate: scripts/gates.json -> "page-headings". axe cannot grade this under
       # jsdom: page-has-heading-one aborts with error-occurred on every page in
       # every suite, so a screen with no <h1> shipped green FOUR times (WorkspaceHome,
@@ -1161,6 +1271,13 @@ jobs:
         run: bash scripts/restore-db.sh --self-test
       - name: No hardcoded money formatting
         run: python3 scripts/verify-no-hardcoded-money-format.py
+      # Gate: scripts/gates.json -> "wtree-guard". The drift guard the whole sweep's
+      # verification lines are named after, and the same two defects as its siblings above
+      # pin: `check` answering exit 0 while grading an empty population, and `own`'s merge
+      # branch re-stamping files it was not given so a caught drift vanished. Off-machine
+      # backstop for the check.sh step, which is manual.
+      - name: Wtree guard self-test
+        run: bash scripts/test-wtree-guard.sh
       # Every real `unsafe` construct must carry a `// SAFETY:` justification. Added
       # here 2026-10-14: the gate existed since 2026-09-28 but was LOCAL-ONLY, and
       # by the time it was wired it had been failing on three constructs (#[unsafe(
@@ -1706,6 +1823,27 @@ jobs:
         run: python3 scripts/verify-root-policy.py
       - name: Root allowlist policy self-test
         run: python3 scripts/verify-root-policy.py --self-test
+      # component-docs: 0.1s, standard library only, reads manifests + README presence.
+      # Every workspace member carries a README.md; dated allowlist entries are only
+      # valid while the README is missing (docs/plans/_active/todo-codebase-docs.md).
+      - name: Component docs
+        run: python3 scripts/verify-component-docs.py
+      - name: Component docs self-test
+        run: python3 scripts/verify-component-docs.py --self-test
+      # The map is a GENERATED document; freshness is a byte comparison, not a review.
+      - name: Codebase map freshness
+        run: python3 scripts/verify-component-docs.py --check
+      # Docs budget: B1 (2,000-line cap + dated allowlist) and B3 (90-day record retention).
+      - name: Docs budget
+        run: python3 scripts/check-docs-budget.py
+      - name: Docs budget self-test
+        run: python3 scripts/check-docs-budget.py --self-test
+      # Mojibake scan: repo-wide double-encoded UTF-8 (HAL-MOJIBAKE-01 follow-up (a)).
+      # 5,476 text files today, 0 findings; the --self-test proves it can fail.
+      - name: Mojibake scan
+        run: python3 scripts/check-mojibake.py
+      - name: Mojibake scan self-test
+        run: python3 scripts/check-mojibake.py --self-test
       # Doc uniqueness: 0.1s, standard library only, guards conflicting-authority doc copies.
       - name: Doc uniqueness
         run: python3 scripts/verify-doc-uniqueness.py
@@ -1716,6 +1854,181 @@ jobs:
         run: |
           node scripts/generate-ownership-map.mjs --check
           python3 scripts/verify-namespace-governance.py --check-ownership
+
+      # ── Entry-point guard: refuse a seventh raw copy of the guard ───────
+      #
+      # WHY IT EXISTS. TOOLING-SYMLINKGUARD-01 (9d953008d) fixed six checkers whose
+      # "run only when invoked directly" guard compared a TYPED path with a REALPATH
+      # one, so a symlinked invocation answered false and the script exited 0 having
+      # run NOTHING. 7c485f41c folded the six into scripts/lib/entry-point.mjs, and
+      # this gate stops a SEVENTH copy being written from memory, because memory
+      # still holds the raw-string spelling that answered CLEAN without running.
+      #
+      # WHAT IT PROVES. The bare step reads every .mjs file in the repo (60 today) and
+      # masks comments, string bodies and template TEXT before looking, so prose
+      # about the idiom and the checker's own fixtures cannot trip it; it then fails
+      # when an equality operator joins an argv-derived operand to a module-derived
+      # one in either order, directly or through a const assignment. An empty
+      # population exits 2 ("could not run"), never 0 -- a broken walk reads as "could
+      # not run", which is the failure mode this job exists to keep loud. The
+      # self-test beside it re-plants both historical spellings, the const-split
+      # spelling, a compare inside a template hole, a regex literal holding // and the
+      # pragma, and asserts the ordinary flag-parsing shape does NOT fire: 17 rows.
+      #
+      # Cost measured 2026-12-10: 0.07s for the gate, 0.02s for the self-test -- the
+      # cheapest steps in this job. It reads the working tree with no service, so it
+      # sits above the ordering rule that puts the two whole-repo scans last.
+      #
+      # Gate: scripts/gates.json -> "entry-point-guard".
+      - name: Entry-point guard
+        run: node scripts/check-entry-point-guard.mjs
+      - name: Entry-point guard self-test
+        run: node scripts/check-entry-point-guard.mjs --self-test
+
+      # ── Citation drift: a comment line number is a claim ──────────────
+      #
+      # WHY IT EXISTS. TOOLING-CITEDRIFTGATE-01 (d93441485, 342ae6af9) shipped
+      # scripts/check-citation-drift.mjs, because the one gate that graded comment
+      # citations -- featureCommentPaths.test.ts -- roots its walk in eight
+      # ui/src/ prefixes and records in its own header that widening it to
+      # ui/src/__tests__ found 249 citations, 104 of them blank or past-EOF: a
+      # backlog, not a one-line scope change. So every crates/, apps/, platform/,
+      # modules/, foundation/, scripts/ and website/ comment carried an ungraded
+      # coordinate, and ~70 were repaired by hand across rounds 23-31 with nothing
+      # that notices the next one.
+      #
+      # WHAT IT PROVES. The bare step reads HEAD -- git ls-tree plus one
+      # cat-file --batch round trip, never the working tree -- and fails when a
+      # path:N citation start line is past the end of its target, or a range
+      # overruns it. That is deliberately the ONLY graded class: a coordinate on a
+      # line that exists but holds something else needs the meaning the comment
+      # MEANS, and its false-positive rate is real -- crates/kasirmu-core/src/db/
+      # regional_tests.rs:176 points at the literal empty string inside the
+      # org-layer COALESCE array and is correct. Historical records are exempt by
+      # that gate own vocabulary, not a new one: a HIST verb on the cite line or
+      # the line above, an AS OF <sha> stamp within two lines, and the pragma
+      # citation-drift allow. An unresolvable target is prose, not a finding. It
+      # found two real ones on its first bare run: scripts/check.sh:405 pointed at
+      # a pre-split audit stub whose own stamp records the split, and
+      # verify-debt-markers.py:165 at the 58-line journal INDEX rather than the
+      # part-1 entry that quotes (TODO 3f).
+      #
+      # Cost measured 2026-12-11: 0.75s for the gate, 0.42s for the self-test
+      # (1342 citations in 2218 files at HEAD, 0 findings, 119 historical and 139
+      # unresolvable). It reads HEAD with no service and no source tree walk, so
+      # it sits above the ordering rule that puts the two whole-repo scans last.
+      #
+      # Gate: scripts/gates.json -> "citation-drift".
+      - name: Citation drift
+        run: node scripts/check-citation-drift.mjs
+      - name: Citation drift self-test
+        run: node scripts/check-citation-drift.mjs --self-test
+
+      # ── Comment citations: the class the two citation gates could not see ──
+      #
+      # WHY IT EXISTS. TOOLING-BLANKTARGETGATE-01 (80713e962) shipped
+      # scripts/check-comment-citations.mjs, because the two existing citation
+      # gates are blind in opposite directions: check-citation-drift.mjs grades
+      # only past-EOF and range-overrun, and featureCommentPaths.test.ts grades
+      # blank and punct but roots its walk in eight ui/src/ prefixes. A comment
+      # coordinate under crates/, apps/, platform/, modules/, foundation/,
+      # scripts/, website/ or ui/e2e that drifted onto a blank or
+      # punctuation-only line was therefore graded by nothing. The whole-repo
+      # census measured 18 of them (15 blank, 2 past-EOF, 1 range-overrun), and
+      # 53def216a re-anchored all of them.
+      #
+      # WHAT IT PROVES. Leading comment lines only - block-comment depth
+      # threaded in one pass, a Rust attribute is not a comment opener - graded
+      # over HEAD (git ls-tree plus one cat-file --batch round trip) for the
+      # WHOLE cited range, not just its first line. The eight prefixes the UI
+      # gate roots its walk in are EXCLUDED here, so two gates never grade one
+      # line. Exemptions are the round-37 census vocabulary rather than a new
+      # one: a HIST verb on the cite line or the one above, an AS OF <sha> stamp
+      # within two lines or anywhere in the comment block above, and the pragma
+      # comment-citation: allow. As with its sibling, the class it does NOT
+      # grade is deliberate: a citation to a line that exists but holds the
+      # wrong thing needs the meaning the comment MEANS and carries a real
+      # false-positive rate (regional_tests.rs:176 points at the literal empty
+      # string of the org-layer COALESCE array and is correct).
+      #
+      # Cost measured 2026-12-11: 0.90s for the gate, 0.56s for the self-test
+      # (1352 citations in 2208 files at HEAD, 0 findings, 129 historical, 149
+      # unresolvable). It reads HEAD with no service and no source tree walk, so
+      # it sits above the ordering rule that puts the two whole-repo scans last.
+      #
+      # Gate: scripts/gates.json -> "comment-citations".
+      - name: Comment citations
+        run: node scripts/check-comment-citations.mjs
+      - name: Comment citations self-test
+        run: node scripts/check-comment-citations.mjs --self-test
+
+      # ── CI python pin: the interpreter floor the runner never enforced ─────────
+      #
+      # WHY IT EXISTS. TOOLING-CIPYTHONPIN-01 (832b1b967, e443e3958) closed a
+      # floor that three of four runners already resolved and the fourth did not.
+      # AGENTS.md section 5 pins the gate scripts at >= 3.12; scripts/python-env.sh
+      # resolves it for the check.sh matrix, .githooks/pre-commit for the hook and
+      # scripts/python-interpreter.mjs for the Node tests -- while every
+      # .github/workflows/*.yml run: step called bare python3 and resolved whatever
+      # the runner image shipped. Measured 2026-12-11: a 3.10 image kills the checkers
+      # at IMPORT (scripts/verify-ci-docs-drift.py:204, TypeError on a list[dict] |
+      # None annotation), so the lane is not a lint -- it is whether the gate suite
+      # runs at all. 832b1b967 pinned the nine jobs that invoke a gate script with
+      # actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5; this gate
+      # keeps the pin from being dropped, because a floor nothing enforces is a
+      # preference.
+      #
+      # WHAT IT PROVES. It walks the live workflows line by line and fails when a
+      # run: step invokes python3 or bare python against a .py or .mjs file with no
+      # version. Two-pass by design: pinned jobs are collected first, so a pin that
+      # appears later in a job still covers its earlier steps. A $PYTHON reference is
+      # NOT a pin -- nothing on the runner resolves it, which was the whole hole. An
+      # empty or unreadable root exits 2, never clean, so a broken walk cannot read
+      # as a healthy tree. Exit 0 = every invocation pinned.
+      #
+      # Cost measured 2026-12-11: 0.02s for the gate, 0.02s for the self-test. It
+      # reads no source tree and no service, so it sits above the ordering rule that
+      # puts the two whole-repo scans last.
+      #
+      # Gate: scripts/gates.json -> "ci-python-pin".
+      - name: CI python pin
+        run: node scripts/check-ci-python-pin.mjs
+      - name: CI python pin self-test
+        run: node scripts/check-ci-python-pin.mjs --self-test
+
+      # ── Write transactions: the door every SQL write runs through ─────────
+      #
+      # WHY IT EXISTS. AGENTS.md section 3 marks the rusqlite-transaction MUST as
+      # agent-enforced with NO gate, the same class as Money, and the census behind
+      # SET-WRITE-TX-01 (round 48) measured 1,603 SQL call sites in 201 production
+      # .rs files, the overwhelming majority legitimately inside a CALLER-owned
+      # transaction. Grading a change would therefore be pure noise, so this gate
+      # grades a DOOR: a SQL write with no transaction evidence in scope. The
+      # evidence for the door shape is SET-WRITE-TX-01 itself -- the settings UPSERT
+      # was ONE statement, atomic in autocommit too, and was still graded a
+      # violation, because the rule is the door and not the semantics.
+      #
+      # WHAT IT PROVES. It reads HEAD through ONE git cat-file --batch round trip
+      # (never the working tree, because a lane mid-edit through
+      # crates/kasirmu-core/src/db would read as a door that does not exist), masks
+      # comments, and buckets every write: own-tx (the fn opens a transaction
+      # BEFORE the write), tx-handle, tx-param, conn-param (caller-owned, counted
+      # and never graded), door. A door NOT in scripts/write-transactions-baseline.json
+      # or a stale baseline entry exits 1, so the population cannot quietly grow;
+      # the 89 baselined doors (85 single, 4 multi) each carry their own note and
+      # the 4 multi are the only atomicity risk, all caller-held by design.
+      #
+      # Cost measured 2026-12-12: 0.42s for the gate, 0.13s for the self-test.
+      #
+      # The caller census (--callers) is NOT a CI step: it traces the whole repo-wide
+      # production .rs population instead of two families, and the mode grades a triage
+      # claim about the 4 multi doors rather than a change a PR introduces.
+      #
+      # Gate: scripts/gates.json -> "write-transactions".
+      - name: Write transactions
+        run: python3 scripts/check-write-transactions.py
+      - name: Write transactions self-test
+        run: python3 scripts/check-write-transactions.py --self-test
 
       # ORDERING RULE FOR THIS JOB, and the reason these two sit last rather than
       # where they used to. Every step above measured 0-2s; these two are whole-
@@ -1805,6 +2118,18 @@ jobs:
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.ui == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       - name: IPC command parity
         run: python3 scripts/verify-ipc-parity.py
       # The parity checker's own liveness cases, beside the sibling that already runs
@@ -1877,6 +2202,12 @@ jobs:
         run: node scripts/verify-updater-signature.mjs --self-test
       - name: Generate latest JSON self-test
         run: node scripts/generate-latest-json.mjs --self-test
+      # The Android manifest is the sibling this job was missing: latest-android.json
+      # was specified in a plan, read by a 539-line client, and produced by nothing,
+      # so every tablet's "check for updates" 404'd. Same route as the desktop
+      # generator because both are release-toolchain files.
+      - name: Generate Android manifest self-test
+        run: node scripts/generate-android-manifest.mjs --self-test
       - name: Updater client compatibility check
         env:
           RUSTC_WRAPPER: ""

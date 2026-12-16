@@ -4,7 +4,7 @@ import { listLocationsScoped, setPrimaryLocationScoped, deleteLocationProfileSco
 import { listTerminalsScoped, type TerminalDto } from '@/api/terminals';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useSubscription } from '@/contexts/SubscriptionContext';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { useContext } from 'react';
 import { openUpgradePricing } from '@/utils/upgrade';
 import { asArray } from '@/utils/ipc-payload';

@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useContext } from 'react';
+import { LocaleContext } from '@/i18n/locale-context';
+import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { Localized, useLocalization } from '@fluent/react';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { Button } from '@/components/Button';
@@ -26,6 +28,7 @@ type UpdateStep =
   | 'downloading'
   | 'ready'
   | 'installing'
+  | 'installer_open'
   | 'error';
 
 interface DownloadState {
@@ -42,6 +45,27 @@ function formatBytes(bytes?: number | null): string {
 }
 
 /**
+ * Whether Android will let this app install a package, asked of the bridge.
+ *
+ * Defaults to ALLOWED when the bridge (or the whole window) is absent: browser,
+ * unit tests and the desktop shell have no installer to guard, and a permission
+ * prompt for a question that cannot be answered is worse than the optimistic
+ * default. A throwing bridge is treated the same way -- the install attempt
+ * itself still reports a real refusal through `launchPackageInstaller`'s
+ * boolean.
+ */
+function readInstallPermission(): boolean {
+  if (typeof window === 'undefined' || !window.__kasirmuNative?.canRequestPackageInstalls) {
+    return true;
+  }
+  try {
+    return window.__kasirmuNative.canRequestPackageInstalls();
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Settings Card for Android In-App Self-Updater.
  *
  * Provides:
@@ -53,6 +77,9 @@ function formatBytes(bytes?: number | null): string {
 export function UpdateSettingsCard() {
   const { l10n } = useLocalization();
   const { sessionToken } = useWorkspace();
+  // The website is path-prefixed (/en/…, /id/…), so the download link needs the
+  // active locale: a bare origin lands on the Astro root, which 404s.
+  const locale = useContext(LocaleContext)?.locale ?? 'en';
 
   const [step, setStep] = useState<UpdateStep>('idle');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -60,6 +87,13 @@ export function UpdateSettingsCard() {
   // probe's own `currentVersion` still wins when it has answered.
   const { currentVersion, buildId } = useVersionStatus();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  // WHICH leg failed. The error banner used to offer one action — "Check for
+  // Updates" — whatever had gone wrong, so a failed DOWNLOAD sent the operator
+  // back through the manifest check (and, if the manifest had not changed,
+  // straight back to the same download button) with no way to re-run the
+  // transfer that actually failed. The install leg has the same shape: the APK
+  // is already verified on disk, so re-checking is a detour.
+  const [failedStep, setFailedStep] = useState<'check' | 'download' | 'install'>('check');
   const [downloadProgress, setDownloadProgress] = useState<DownloadState>({
     percentage: 0,
     speedMb: '0.0',
@@ -68,6 +102,49 @@ export function UpdateSettingsCard() {
     totalMb: '0',
   });
   const [downloadedApkPath, setDownloadedApkPath] = useState<string | null>(null);
+  /**
+   * Whether `prepare_and_launch_update` has already run for the APK in hand.
+   *
+   * That command does the expensive, one-shot work — a `VACUUM INTO` snapshot of
+   * the whole vault plus two settings rows — BEFORE it hands the file to Android.
+   * If the HANDOFF is what fails (the package installer refuses to open), asking
+   * it again re-does the backup and rewrites the markers for no progress at all,
+   * and on a till with a large database that is a visible pause and a doubled
+   * install time for a failure it cannot fix. The retry therefore re-runs only
+   * the handoff; a fresh DOWNLOAD resets this, because a new file needs its own
+   * recovery point.
+   */
+  /**
+   * Whether this exact APK has already had its pre-update backup taken.
+   *
+   * A REF, not state, and deliberately so. As state it had to appear in
+   * `executeInstall`'s dependency list to be read correctly, which made the
+   * correctness of a backup guard depend on another dependency (the Fluent
+   * `l10n` bundle) happening to change identity on every render — it does
+   * today, so the callback is rebuilt and the stale read never surfaced. That is
+   * a bug waiting for a dependency to become stable. A ref is read at CALL time
+   * and cannot close over an old value, so the guard is correct regardless of
+   * how the callback is memoised.
+   */
+  const preparedRef = useRef(false);
+  /**
+   * Whether Android will let this app install a package, as of the last time we
+   * asked.
+   *
+   * It used to be read INLINE during render by calling the bridge's
+   * `canRequestPackageInstalls()`. That made the "Grant Install Permission"
+   * branch a LATCH: the card renders "Grant Install Permission", the operator
+   * grants it in Android settings, and returning brings the same WebView back
+   * with the same React state and no reason to re-render -- so the card went on
+   * offering a button for a permission that was already granted, and every tap
+   * only reopened Settings. The OS-installer return had the same shape and was
+   * fixed with the visibilitychange effect below; this control one step earlier
+   * was missed.
+   *
+   * State, not a render-time call, because the answer only changes while we are
+   * in the background and something has to notice.
+   */
+  const [installPermission, setInstallPermission] = useState<boolean>(true);
 
   // Safety gate: pending offline transactions
   const [offlineModalOpen, setOfflineModalOpen] = useState(false);
@@ -89,17 +166,41 @@ export function UpdateSettingsCard() {
     };
   }, []);
 
-  // Check if native bridge is available and if unknown apps install permission is granted
-  const canRequestInstall = useCallback((): boolean => {
-    if (typeof window === 'undefined' || !window.__kasirmuNative?.canRequestPackageInstalls) {
-      return true;
-    }
-    try {
-      return window.__kasirmuNative.canRequestPackageInstalls();
-    } catch {
-      return true;
-    }
+  // Return from the OS installer (or from Android settings).
+  //
+  // Opening the installer puts this activity in the background; cancelling there
+  // brings the SAME WebView back with the same React state. Without this effect
+  // the card would sit on "The Android installer is open" forever, with no
+  // control at all -- a latch, and the APK is still on disk so there IS a next
+  // step worth offering. Only `installer_open` is rewound: every other step
+  // either owns its own exit path or is terminal by design.
+  //
+  // The same return ALSO ends a trip to Android's "install unknown apps" screen,
+  // which is why the permission is re-read here: that answer changes while we are
+  // away, and nothing else would tell this component.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      setStep((current) => (current === 'installer_open' ? 'ready' : current));
+      setInstallPermission(readInstallPermission());
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
   }, []);
+
+  // Seed the permission answer once. `readInstallPermission` defaults to ALLOWED
+  // when there is no bridge (browser, unit tests, desktop shell): there is no
+  // installer to guard there, and showing a permission prompt for a check that
+  // cannot run would be worse than the optimistic answer.
+  useEffect(() => {
+    setInstallPermission(readInstallPermission());
+  }, []);
+
+  // Ask the bridge, once per call. Pure and module-level so the effects above
+  // can re-read it without depending on a hook identity; the RENDERED decision
+  // comes from `installPermission` state, never from calling this inline.
+  const canRequestInstall = useCallback((): boolean => readInstallPermission(), []);
 
   const openPermissionSettings = useCallback(() => {
     try {
@@ -132,6 +233,7 @@ export function UpdateSettingsCard() {
       }
     } catch (err: unknown) {
       setStep('error');
+      setFailedStep('check');
       // ERR-05: never render the raw updater error — a plugin/IO failure message
       // is developer-facing text and this card shows it directly to the user.
       setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-check-failed'));
@@ -186,6 +288,9 @@ export function UpdateSettingsCard() {
         }
 
         setDownloadedApkPath(apkPath);
+        // A new file has not been prepared: its pre-update backup does not exist
+        // yet, so the next install must take one.
+        preparedRef.current = false;
         setStep('ready');
       } else {
         setStep('error');
@@ -197,9 +302,15 @@ export function UpdateSettingsCard() {
         unlistenRef.current = null;
       }
       setStep('error');
+      setFailedStep('download');
       // ERR-05: never render the raw updater error — a plugin/IO failure message
       // is developer-facing text and this card shows it directly to the user.
-      setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-check-failed'));
+      //
+      // The fallback copy names the DOWNLOAD. It used to be the check's sentence
+      // ("Could not check for updates"), which told an operator whose transfer
+      // had failed that the app could not reach the server — a different problem
+      // with a different remedy, and one this leg never attempted.
+      setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-download-failed'));
     }
   }, [sessionToken, updateInfo, l10n]);
 
@@ -208,6 +319,11 @@ export function UpdateSettingsCard() {
     if (!sessionToken || !downloadedApkPath) return;
 
     if (!canRequestInstall()) {
+      // The permission really is missing as of this click, so refresh the state
+      // too: the rendered box must say so even if the visibilitychange never
+      // fires (Android can answer 'no' without leaving the activity, e.g. when a
+      // device policy revokes it).
+      setInstallPermission(false);
       openPermissionSettings();
       return;
     }
@@ -217,17 +333,69 @@ export function UpdateSettingsCard() {
 
     try {
       if (isTabletShell()) {
-        await prepareAndLaunchUpdate(sessionToken, downloadedApkPath);
-        if (window.__kasirmuNative?.launchPackageInstaller) {
-          window.__kasirmuNative.launchPackageInstaller(downloadedApkPath);
+        // Only once per downloaded file — see `prepared`. This is what makes the
+        // post-handoff retry cheap instead of a second full backup.
+        if (!preparedRef.current) {
+          await prepareAndLaunchUpdate(sessionToken, downloadedApkPath);
+          // Set only AFTER the command RESOLVED: a preparation that threw has
+          // not written a usable backup, so the next attempt must still run it.
+          preparedRef.current = true;
         }
+        // The bridge reports whether it actually opened the package installer.
+        // Nothing read that answer, so a refusal (no FileProvider match, the
+        // activity gone, a policy blocking the intent) left the card sitting on
+        // "Install Update Now" with no message -- and the operator's natural next
+        // move, tap again, took a SECOND pre-update backup and rewrote the marker.
+        // The backup is already written by the time we get here, so this is a
+        // report, not a refusal: the install did not start, and the card says so.
+        //
+        // A missing bridge method (browser, unit tests, desktop shell) is NOT a
+        // failure -- there is no installer to open, so nothing is claimed.
+        const launched = window.__kasirmuNative?.launchPackageInstaller?.(downloadedApkPath);
+        // `!== true` rather than `=== false`: this card only mounts on the tablet
+        // shell, and that shell ALWAYS injects the bridge (MainActivity.kt:145
+        // addJavascriptInterface). So a missing method is not "nothing to do" --
+        // it means the install did not start either, and the operator must be
+        // told rather than left on a spinner.
+        if (launched !== true) {
+          // Back to 'ready', NOT to 'error'.
+          //
+          // The generic error limb's only button is the leg-specific retry, and
+          // for the install leg that runs `executeInstall` again. With the backup
+          // already taken this is exactly the wasted second snapshot `prepared`
+          // exists to avoid, so this failure gets its own limb with its own
+          // sentence and an explicit "Try the installer again" action.
+          //
+          // The APK is verified and on disk, and the recovery point is already
+          // written: nothing is left to prepare, only to hand off.
+          setErrorMessage(l10n.getString('settings-updater-installer-unavailable'));
+          setStep('ready');
+          return;
+        }
+        // Opened. Leaving the step on 'installing' kept the spinner and the
+        // sentence "Creating pre-update database backup..." on screen for as long
+        // as the operator took in the installer -- a backup that had already
+        // finished, and a progress claim about work this card is not doing.
+        //
+        // 'installer_open' is not a terminal state: cancelling in the OS installer
+        // returns to this same WebView, and the visibilitychange effect above
+        // rewinds it to 'ready' so the install can be retried.
+        setStep('installer_open');
       }
     } catch (err: unknown) {
       setStep('error');
+      setFailedStep('install');
       // ERR-05: never render the raw updater error — a plugin/IO failure message
       // is developer-facing text and this card shows it directly to the user.
-      setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-check-failed'));
+      //
+      // The install leg's own sentence, for the same reason as the download: by
+      // the time it can fail, the manifest was read and the APK verified, so
+      // "could not check for updates" described work that had already succeeded.
+      setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-install-failed'));
     }
+    // `preparedRef` is deliberately absent: it is a ref, so it is read when the
+    // callback RUNS rather than captured when it is created. That is the whole
+    // point of it being a ref.
   }, [sessionToken, downloadedApkPath, canRequestInstall, openPermissionSettings, l10n]);
 
   // Safety Gate: check offline queue before proceeding with download or install
@@ -258,9 +426,53 @@ export function UpdateSettingsCard() {
     checkSafetyAndProceed(executeDownload);
   }, [checkSafetyAndProceed, executeDownload]);
 
+  // A build below the published floor has NO in-app path forward: the manifest
+  // carries no release this device may install from here (that is what an
+  // 'up_to_date' + belowMinSupported pair MEANS), and sideloading by hand needs
+  // the APK. Sending the operator to the download page is the only action that
+  // moves the situation, and leaving them with a re-check button alone is how a
+  // tablet stays below the floor for months.
+  const handleDownloadFromWebsite = useCallback(() => {
+    void openExternalUrl(`${WEBSITE_ORIGIN}/${locale}/download/`);
+  }, [locale]);
+
   const handleInstallClick = useCallback(() => {
     checkSafetyAndProceed(executeInstall);
   }, [checkSafetyAndProceed, executeInstall]);
+
+  /**
+   * Retry the leg that failed, not always the manifest check.
+   *
+   * Every failed leg used to land on the same button wired to `handleCheckUpdate`,
+   * so a broken transfer was answered by re-reading the manifest — and, because
+   * the manifest had usually not changed, by the same download button and the
+   * same failure. A failed INSTALL was worse: the verified APK was already on
+   * disk (`downloadedApkPath`), and the retry threw that away to start over from
+   * the check. The two legs that write go through the same safety gate their
+   * original buttons use, so a retry cannot skip the unsynced-transaction guard.
+   */
+  const handleRetry = useCallback(() => {
+    if (failedStep === 'download') {
+      // The DOWNLOAD, always — never the install. There is no APK to install
+      // until a transfer succeeds, so "retry the install" on this arm is either
+      // the same download one step later or, worse, an install of whatever
+      // `downloadedApkPath` happened to hold.
+      checkSafetyAndProceed(executeDownload);
+      return;
+    }
+    if (failedStep === 'install' && downloadedApkPath) {
+      checkSafetyAndProceed(executeInstall);
+      return;
+    }
+    handleCheckUpdate();
+  }, [
+    failedStep,
+    downloadedApkPath,
+    checkSafetyAndProceed,
+    executeDownload,
+    executeInstall,
+    handleCheckUpdate,
+  ]);
 
   const handleSyncOffline = useCallback(async () => {
     if (!sessionToken) return;
@@ -363,7 +575,68 @@ export function UpdateSettingsCard() {
           </div>
         )}
 
-        {step === 'up_to_date' && (
+        {step === 'up_to_date' &&
+          (updateInfo?.belowMinSupported || updateInfo?.releaseWithoutAsset) && (
+          // No newer release than this build, yet there is still a reason the
+          // operator must act. Two independent facts can hold here, and they can
+          // hold TOGETHER:
+          //
+          //   * `belowMinSupported` — the manifest's floor is above this build.
+          //   * `releaseWithoutAsset` — a newer release exists but carries no
+          //     build for this tablet's ABI, which is why `updateAvailable` came
+          //     back false.
+          //
+          // They used to be two sibling branches, each with the same warning box
+          // and the same action row. A release that raises its floor AND ships
+          // only the other ABI satisfies both, so the card rendered two stacked
+          // warnings with two identical primary buttons — and two elements
+          // carrying `data-testid="updater-download-website-btn"`, which is not
+          // just noise: a duplicate testid makes the screen untestable by that
+          // handle. One box now, and the sentence is chosen for the combination.
+          //
+          // "Up to date" is never the answer here. It was literally false in
+          // both cases, and it is the one sentence that stops an operator
+          // looking for a download.
+          <div className="update-state-box update-state-box--error" role="alert">
+            <div className="update-status-icon" aria-hidden="true">⚠️</div>
+            <p className="update-status-message">
+              {/* ONE sentence, chosen by priority, never both. Each of these
+                  two messages already ends with the same remedy ("download from
+                  the website and install it over this app"), so rendering both
+                  printed that instruction twice. The release-without-a-device-build
+                  sentence wins, because it explains why nothing is installable from
+                  inside the app at all — the question this box answers. */}
+              {updateInfo.releaseWithoutAsset ? (
+                <Localized id="settings-updater-no-device-build">
+                  A newer version exists, but it has no build for this device.
+                </Localized>
+              ) : (
+                <Localized id="settings-updater-below-minimum-reinstall">
+                  This version is no longer supported. Download the latest version from the
+                  website and install it over this app.
+                </Localized>
+              )}
+            </p>
+            <div className="update-action-row">
+              <Button
+                variant="primary"
+                onClick={handleDownloadFromWebsite}
+                data-testid="updater-download-website-btn"
+              >
+                <Localized id="settings-updater-download-website-btn">
+                  Open the download page
+                </Localized>
+              </Button>
+              <Button variant="secondary" onClick={handleCheckUpdate}>
+                <Localized id="settings-updater-check-btn">Check for Updates</Localized>
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {step === 'up_to_date' &&
+          !updateInfo?.belowMinSupported &&
+          !updateInfo?.releaseWithoutAsset && (
           <div className="update-state-box update-state-box--ok">
             <div className="update-status-icon" aria-hidden="true">✓</div>
             <p className="update-status-message">
@@ -379,6 +652,20 @@ export function UpdateSettingsCard() {
 
         {step === 'available' && updateInfo && (
           <div className="update-state-box update-state-box--available">
+            {updateInfo.belowMinSupported && (
+              // The manifest's floor. Warning, NOT a block: `decide_update` keeps
+              // the download URL on purpose, because a tablet this far behind is
+              // the one that most needs the update, and refusing it here would
+              // strand exactly the devices the floor was written for.
+              <div className="update-banner update-banner--warning" role="alert">
+                <span className="update-banner-icon" aria-hidden="true">⚠️</span>
+                <p className="update-banner-text">
+                  <Localized id="settings-updater-below-minimum-banner">
+                    This version is no longer supported. Install the update below to stay current.
+                  </Localized>
+                </p>
+              </div>
+            )}
             <div className="update-banner">
               <span className="update-banner-icon" aria-hidden="true">🚀</span>
               <p className="update-banner-text">
@@ -461,11 +748,36 @@ export function UpdateSettingsCard() {
             <div className="update-banner update-banner--ready">
               <span className="update-banner-icon" aria-hidden="true">📦</span>
               <p className="update-banner-text">
-                Ready to install update (v{updateInfo?.latestVersion || '0.0.41'}).
+                <Localized
+                  id="settings-updater-ready-banner"
+                  vars={{ version: updateInfo?.latestVersion || currentVersion }}
+                >
+                  {/* FTL fallback only: the live value arrives through `vars`. */}
+                  Ready to install update (v{updateInfo?.latestVersion || currentVersion}).
+                </Localized>
               </p>
             </div>
 
-            {!canRequestInstall() ? (
+            {errorMessage && (
+              // A refused HANDOFF, not a failed install: the backup and markers
+              // are already written, so the only thing to retry is opening the
+              // package installer. Retrying through the generic error limb would
+              // re-run the preparation step for no progress.
+              <div className="update-state-box update-state-box--error" role="alert">
+                <p className="update-error-text">{errorMessage}</p>
+                <Button
+                  variant="primary"
+                  onClick={handleInstallClick}
+                  data-testid="updater-handoff-retry-btn"
+                >
+                  <Localized id="settings-updater-installer-retry">
+                    Try the installer again
+                  </Localized>
+                </Button>
+              </div>
+            )}
+
+            {!installPermission ? (
               <div className="update-permission-box">
                 <p className="update-permission-text">
                   <Localized id="settings-updater-permission-note">
@@ -478,7 +790,10 @@ export function UpdateSettingsCard() {
                   </Localized>
                 </Button>
               </div>
-            ) : (
+            ) : errorMessage ? null : (
+              // `errorMessage` here means a refused HANDOFF, and the box above
+              // already offers the identical action with copy that names it.
+              // Two buttons for one call is how an operator taps the wrong one.
               <Button
                 variant="primary"
                 onClick={handleInstallClick}
@@ -503,6 +818,20 @@ export function UpdateSettingsCard() {
           </div>
         )}
 
+        {step === 'installer_open' && (
+          <div className="update-state-box update-state-box--ready" role="status">
+            <div className="update-banner update-banner--ready">
+              <span className="update-banner-icon" aria-hidden="true">📲</span>
+              <p className="update-banner-text">
+                <Localized id="settings-updater-installer-open">
+                  The Android installer is open. Confirm the update there; this screen
+                  will reopen when the new version starts.
+                </Localized>
+              </p>
+            </div>
+          </div>
+        )}
+
         {step === 'error' && (
           <div className="update-state-box update-state-box--error">
             <p className="update-error-text">
@@ -513,8 +842,16 @@ export function UpdateSettingsCard() {
                 Update error: {errorMessage}
               </Localized>
             </p>
-            <Button variant="secondary" onClick={handleCheckUpdate}>
-              <Localized id="settings-updater-check-btn">Try Again</Localized>
+            {/* The child text is the FALLBACK only: <Localized> replaces it with
+                the message, so "Try Again" here was dead copy and the button
+                read "Check for Updates" whatever had failed. A message of its
+                own, and one that matches what the button does. */}
+            <Button
+              variant="secondary"
+              onClick={handleRetry}
+              data-testid="updater-retry-btn"
+            >
+              <Localized id="settings-updater-retry-btn">Try Again</Localized>
             </Button>
           </div>
         )}

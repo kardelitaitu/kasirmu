@@ -10,13 +10,14 @@ docs/decisions/2026-07-10-workspace-type-instance-design.md already
 records the correction (2026-09-12: no file-level encryption exists; the
 HMAC binding is a detection layer, not prevention). At-rest protection
 landed at the SETTINGS layer instead: secret values are encrypted (enc:v1)
-and non-exportable keys are filtered from every .ozpkg lane via
+and non-exportable keys are filtered from every portable-package lane
+(.kasirpkg; the legacy .ozpkg name is still accepted for compatibility) via
 Settings::load_exportable -> IngestPolicy::PortablePackage, which resolves
 through is_non_exportable_setting_key
 (platform/core/src/settings/keys.rs:577) plus is_manager_owned_key. The
 residual exposure the plan named is real and must not be read as pending:
 an unfiltered .db / .backup.db snapshot (Store::backup,
-crates/kasirmu-core/src/db/mod.rs:295) is PLAINTEXT and carries everything,
+crates/kasirmu-core/src/db/mod.rs:308) is PLAINTEXT and carries everything,
 so it must never be handed to anyone.
 */
 

@@ -255,15 +255,24 @@ func normalizeBundleID(bundle string) string {
 // (re-activating an existing machine is always allowed), or "" when the
 // activation may proceed.
 //
+// Only machines that have not been revoked occupy a seat: a retired device is
+// no longer an installation the tier is licensing. The already-registered
+// lookup compares the record ID, which registerMachine sets to the machine
+// fingerprint, so it matches the same value as the machine_id field.
+//
 // Shared by the re-activation and first-activation paths so the limit logic
 // (and its error text) can never drift apart.
 func machineLimitExceeded(app core.App, tenantID, machineID, tier string, max int) string {
 	if max <= 0 {
 		return ""
 	}
+	// Only UNREVOKED machines occupy a seat (SCHEMA.md: "a revoked machine no
+	// longer counts against the seat quota"). The predicate is `= null`, not
+	// SQL's `IS NULL`, which PocketBase's filter parser rejects outright —
+	// quota_effect.go documents both traps.
 	machines, _ := app.FindRecordsByFilter(
 		"tenant_machines",
-		"tenant_id = {:tenant_id}",
+		"tenant_id = {:tenant_id} && revoked_at = null",
 		"", 0, 0,
 		map[string]any{"tenant_id": tenantID},
 	)

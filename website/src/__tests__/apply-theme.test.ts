@@ -32,9 +32,50 @@ function extractApplyThemeScript(): string {
   return match[1].trim();
 }
 
-function injectScript(body: string): void {
+// The test file and an injected <script> do NOT share a localStorage.
+// jsdom gives the script its own realm: measured 2026-12-08, inside the script
+// realm `document.defaultView !== window`, and a value seeded from the test
+// realm reads back as null there -- which is why the storage-seeded tests below
+// used to pass VACUOUSLY (an empty store and the script's own 'light' fallback
+// agreed) while the two that seeded 'dark' failed outright. The seed therefore
+// goes in as script text, and the script realm's resulting storage is mirrored
+// onto a data attribute on the SHARED document so the post-assertions read the
+// same store the script actually used.
+const SCRIPT_STORAGE_ATTR = 'data-script-storage';
+
+function injectScript(body: string, seed: Record<string, string> = {}): void {
+  const seedLines = Object.entries(seed)
+    .map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`)
+    .join('\n');
   const script = document.createElement('script');
-  script.textContent = `(() => { ${body} })();`;
+  // PLAIN JAVASCRIPT HERE -- this text is executed by jsdom, not compiled by
+  // tsc: the TypeScript annotations an earlier draft carried (`const snap:
+  // Record<...>`, `key(i)!`) were syntax errors in the injected realm.
+  script.textContent = `(() => {
+    ${seedLines}
+    ${body}
+    var snap = {};
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      snap[k] = localStorage.getItem(k);
+    }
+    document.documentElement.setAttribute(${JSON.stringify(SCRIPT_STORAGE_ATTR)}, JSON.stringify(snap));
+  })();`;
+  document.body.appendChild(script);
+}
+
+function scriptStorage(): Record<string, string | null> {
+  const raw = document.documentElement.getAttribute(SCRIPT_STORAGE_ATTR);
+  return raw ? (JSON.parse(raw) as Record<string, string | null>) : {};
+}
+
+// The script realm's store SURVIVES a test (it lives on the jsdom window), so a
+// test-realm `localStorage.clear()` in beforeEach does not empty it: the
+// migration test was reading the previous test's `kasirmu_theme`. Clear it in the
+// realm the script will use.
+function clearScriptStorage(): void {
+  const script = document.createElement('script');
+  script.textContent = '(() => { localStorage.clear(); })();';
   document.body.appendChild(script);
 }
 
@@ -68,22 +109,24 @@ describe('Base.astro applyTheme', () => {
   describe('theme application behavior', () => {
     beforeEach(() => {
       document.documentElement.removeAttribute('data-theme');
+      document.documentElement.removeAttribute(SCRIPT_STORAGE_ATTR);
       localStorage.clear();
+      clearScriptStorage();
       document.body.innerHTML = '';
     });
 
     it('applies dark theme when localStorage has "dark"', () => {
-      localStorage.setItem('kasirmu_theme', 'dark');
       const script = extractApplyThemeScript();
-      injectScript(script);
+      injectScript(script, { kasirmu_theme: 'dark' });
       expect(document.documentElement.dataset.theme).toBe('dark');
+      expect(scriptStorage()['kasirmu_theme']).toBe('dark');
     });
 
     it('applies light theme when localStorage has "light"', () => {
-      localStorage.setItem('kasirmu_theme', 'light');
       const script = extractApplyThemeScript();
-      injectScript(script);
+      injectScript(script, { kasirmu_theme: 'light' });
       expect(document.documentElement.dataset.theme).toBe('light');
+      expect(scriptStorage()['kasirmu_theme']).toBe('light');
     });
 
     it('defaults to light when localStorage is empty', () => {
@@ -101,19 +144,17 @@ describe('Base.astro applyTheme', () => {
 
     it('overwrites existing theme on page load', () => {
       document.documentElement.dataset.theme = 'dark';
-      localStorage.setItem('kasirmu_theme', 'light');
       const script = extractApplyThemeScript();
-      injectScript(script);
+      injectScript(script, { kasirmu_theme: 'light' });
       expect(document.documentElement.dataset.theme).toBe('light');
     });
 
     it('migrates legacy oz_theme key to kasirmu_theme', () => {
-      localStorage.setItem('oz_theme', 'dark');
       const script = extractApplyThemeScript();
-      injectScript(script);
+      injectScript(script, { oz_theme: 'dark' });
       expect(document.documentElement.dataset.theme).toBe('dark');
-      expect(localStorage.getItem('kasirmu_theme')).toBe('dark');
-      expect(localStorage.getItem('oz_theme')).toBeNull();
+      expect(scriptStorage()['kasirmu_theme']).toBe('dark');
+      expect(scriptStorage()['oz_theme'] ?? null).toBeNull();
     });
   });
 });

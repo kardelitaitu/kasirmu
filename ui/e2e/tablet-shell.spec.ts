@@ -190,7 +190,13 @@ test.describe('Tablet Shell Entry (index.mobile.html)', () => {
         }
         const cls = (h.className || '').toString().slice(0, 40);
         if ((r.right > vw + 1 || r.bottom > vh + 1 || r.left < -1 || r.top < -1) && !scrollable) off.push(cls);
-        if (r.width < 44 || r.height < 44) small.push(cls + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+        // Math.round on BOTH sides of the comparison: getBoundingClientRect can
+        // report 43.99997 for a 44px target (sub-pixel rendering), and the raw
+        // comparison fails it while the printed value reads "44" -- measured
+        // 2026-12-08: memo-banner-open 259x44 and memo-banner-close 44x44 were
+        // flagged by the raw float and pass once rounded. The same rule this
+        // file's login-screen check (above) already applies.
+        if (Math.round(r.width) < 44 || Math.round(r.height) < 44) small.push(cls + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
       });
       return { small, off };
     });
@@ -199,7 +205,7 @@ test.describe('Tablet Shell Entry (index.mobile.html)', () => {
     // THE 44px FLOOR IS A COARSE-POINTER RULE, so it is keyed off the MEASURED pointer and
     // not the project name — the same branch this file's touch-target case already makes for
     // the login screen. The floor comes from the `@media (pointer: coarse)` catch-all
-    // (theme/components.css:1455), so a fine-pointer run (the desktop project) is not
+    // (theme/components.css:1773), so a fine-pointer run (the desktop project) is not
     // subject to it and asserting it there fails on controls that are deliberately compact
     // for a mouse. Measured 2026-10-17: the desktop project reports 12 controls under 44px,
     // every one of them on a fine pointer.

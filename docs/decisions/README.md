@@ -1,8 +1,11 @@
-<!- - Audit stamp: 2026-10-19 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 2 minor) · check-adr-status.py run FIRST and reported green — "0 status drift finding(s) across 59 hand-table row(s)", exit 0 — which is exactly why the rest of this pass was done by hand: the checker cannot see a count that is merely stale, only a row whose verdict disagrees with its file. MAJOR: the "hand table is NOT the authority" bullet cited its own re-derivation command as returning a figure that command no longer returns. It read `Select-String -Path 'docs/decisions/*adr*.md' -Pattern '^num:'` returns a two-digit count, and that figure is falsified by the tree: measured 2026-10-19 the same pattern matches 57 of the 79 top-level decision files (every one of the 57 carries exactly one row; the 22 without a `num:` key are the research notes and phase docs this page already keys by date, plus the demoted ADR-64 strategy draft). The figure was a reading of an older tree, so it is REMOVED rather than repinned — a self-referential count pinned to a number re-creates the drift on the next ADR that lands, the lesson this file already records for its other self-checks. The bullet still ends "Recorded rather than swapped", so the removal of the figure left the sentence needing a home for the current measurement, and a dated parenthetical supplies it: the method trouble the bullet names is now disproved, not merely unreproduced. MINOR 1: the same bullet's pinned "measured 54/54" is now 57/57, counted the way the bullet says it is counted (front-matter `num:` files matched to `^| N |` rows). MINOR 2: the footer's audit date, re-dated to this pass. COUNT RE-DERIVED AND CONFIRMED, not assumed: the numbered table holds 59 rows, the filenames and front matter claim numbers 1–65, #16 and #24–#29 are claimed by no file, and #43 is claimed by exactly two — 65 minus 7 unused plus 1 duplicate is 59. Every row's link target resolves, including both archived rows. TRIAL & BILLING CROSS-REFERENCE table (excluded from the checker because its cells are prose, so verified by hand): all four ADRs it names resolve — archived #5 and #23, #9 and #39 — as do the spec and plan it points at. The #43-collision bullet's command-form count is left unpinned as written, because its stated method reproduces (26). NOT re-measured: whether each ADR's own status line is accurate beyond the automated check, and whether CODE matches each decision. · Superseded 2026-10-11 stamp preserved verbatim below as quoted text (its delimiters stripped so it cannot nest):
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 2 minor) · Repaired this pass: the hand table's verdicts for ADR 14 and ADR 32 were amended to Implemented (amended 2026-12-08) and ADR 17's cell now records the layout-half retirement with its successor, each matching the record's own front matter — check-adr-status.py re-run green (0 status drift finding(s) and 0 unlisted record(s) across 62 hand-table row(s)). The ADR-ceiling bullet was already corrected to the live reading (#1–#68, command kept) by 4cab3a449 earlier the same day; verified here, not re-applied. This merge also normalises the head comment region, whose opener was malformed and whose last body line carried a stray close. -->
 
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 2 minor) · Fresh full audit of the decision index. MAJOR: the ADR ceiling was stale — the page said "#1–#61" while the range reaches #65 (four records landed after the 61 reading: #62 module-seam-taxonomy, #63 event-sink-seam, #64 tender-vocabulary, #65 compliance-chain). The file's OWN command confirms it: ls docs/decisions/*adr*.md | sed | sort -n | tail -1 → 65. MINOR 1 and 2 are both SELF-REFERENTIAL COUNTS that moved WHILE THIS PASS EDITED THE FILE, so neither is pinned to a new number: the unused-number self-check said "one hit, this sentence" and the #43-collision paragraph said "37 references". Both now LEAD WITH THE COMMAND and state the figure is a reading, because pinning a self-referential count re-creates the drift on the next edit — this pass watched that happen between two of its own writes. COUNTING TRAP: match with a trailing non-digit (ADR #16[^0-9]); a bare "ADR #16" also matches #160 and "ADR #2[4-9]" matches #240–#299. VERIFIED AND LEFT ALONE: "Seven numbers are unused — #16 and #24–#29" is still exactly right, re-derived by filename AND front-matter num: across all 84 files under docs/decisions/. Both archived rows (#5, #23) resolve. The #43 collision still has exactly two claimants. check-adr-status.py reports 0 drift across 59 hand-table rows, every numbered top-level file has exactly one row. A NEAR-MISS: my first repair attempt concluded #37/#38/#47 were "unused" because they lack a YAML num: field — they are adr37-/adr38-/adr47- FILENAMES, all present and heavily cited. That wrong reading came from one derivation method and was reverted before shipping. NOT re-measured: whether each ADR's own status line is accurate beyond the automated check, and whether CODE matches each decision. · Superseded 2026-09-29 stamp preserved verbatim below as quoted text (its delimiters stripped so it cannot nest):
+<!-- STAMP MERGED INTO THIS ONE (2026-12-08) — superseded bodies kept verbatim:
+>  Audit stamp: 2026-10-19 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 2 minor) · check-adr-status.py run FIRST and reported green — "0 status drift finding(s) across 59 hand-table row(s)", exit 0 — which is exactly why the rest of this pass was done by hand: the checker cannot see a count that is merely stale, only a row whose verdict disagrees with its file. MAJOR: the "hand table is NOT the authority" bullet cited its own re-derivation command as returning a figure that command no longer returns. It read `Select-String -Path 'docs/decisions/*adr*.md' -Pattern '^num:'` returns a two-digit count, and that figure is falsified by the tree: measured 2026-10-19 the same pattern matches 57 of the 79 top-level decision files (every one of the 57 carries exactly one row; the 22 without a `num:` key are the research notes and phase docs this page already keys by date, plus the demoted ADR-64 strategy draft). The figure was a reading of an older tree, so it is REMOVED rather than repinned — a self-referential count pinned to a number re-creates the drift on the next ADR that lands, the lesson this file already records for its other self-checks. The bullet still ends "Recorded rather than swapped", so the removal of the figure left the sentence needing a home for the current measurement, and a dated parenthetical supplies it: the method trouble the bullet names is now disproved, not merely unreproduced. MINOR 1: the same bullet's pinned "measured 54/54" is now 57/57, counted the way the bullet says it is counted (front-matter `num:` files matched to `^| N |` rows). MINOR 2: the footer's audit date, re-dated to this pass. COUNT RE-DERIVED AND CONFIRMED, not assumed: the numbered table holds 59 rows, the filenames and front matter claim numbers 1–65, #16 and #24–#29 are claimed by no file, and #43 is claimed by exactly two — 65 minus 7 unused plus 1 duplicate is 59. Every row's link target resolves, including both archived rows. TRIAL & BILLING CROSS-REFERENCE table (excluded from the checker because its cells are prose, so verified by hand): all four ADRs it names resolve — archived #5 and #23, #9 and #39 — as do the spec and plan it points at. The #43-collision bullet's command-form count is left unpinned as written, because its stated method reproduces (26). NOT re-measured: whether each ADR's own status line is accurate beyond the automated check, and whether CODE matches each decision. · Superseded 2026-10-11 stamp preserved verbatim below as quoted text (its delimiters stripped so it cannot nest):
+>  Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 2 minor) · Fresh full audit of the decision index. MAJOR: the ADR ceiling was stale — the page said "#1–#61" while the range reaches #65 (four records landed after the 61 reading: #62 module-seam-taxonomy, #63 event-sink-seam, #64 tender-vocabulary, #65 compliance-chain). The file's OWN command confirms it: ls docs/decisions/*adr*.md | sed | sort -n | tail -1 → 65. MINOR 1 and 2 are both SELF-REFERENTIAL COUNTS that moved WHILE THIS PASS EDITED THE FILE, so neither is pinned to a new number: the unused-number self-check said "one hit, this sentence" and the #43-collision paragraph said "37 references". Both now LEAD WITH THE COMMAND and state the figure is a reading, because pinning a self-referential count re-creates the drift on the next edit — this pass watched that happen between two of its own writes. COUNTING TRAP: match with a trailing non-digit (ADR #16[^0-9]); a bare "ADR #16" also matches #160 and "ADR #2[4-9]" matches #240–#299. VERIFIED AND LEFT ALONE: "Seven numbers are unused — #16 and #24–#29" is still exactly right, re-derived by filename AND front-matter num: across all 84 files under docs/decisions/. Both archived rows (#5, #23) resolve. The #43 collision still has exactly two claimants. check-adr-status.py reports 0 drift across 59 hand-table rows, every numbered top-level file has exactly one row. A NEAR-MISS: my first repair attempt concluded #37/#38/#47 were "unused" because they lack a YAML num: field — they are adr37-/adr38-/adr47- FILENAMES, all present and heavily cited. That wrong reading came from one derivation method and was reverted before shipping. NOT re-measured: whether each ADR's own status line is accurate beyond the automated check, and whether CODE matches each decision. · Superseded 2026-09-29 stamp preserved verbatim below as quoted text (its delimiters stripped so it cannot nest):
+> Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file, with a prior marker re-verified rather than replaced. It is the index of the decision directory, and the count in it matters more than the layout: twenty-eight distinct decision references were resolved against the tree this pass, and all twenty-eight correspond to real files. An index listing decisions that do not exist sends a reader looking for an argument never written, and that failure is absent here. · THE KNOWN DUPLICATE IS ITS MOST INTERESTING PROPERTY, because it is a number that appears twice and the tree says so rather than hiding it. Numbering has collided before in this directory — a companion record audited earlier in this campaign cited the collision explicitly and instructed readers to cite decisions by FILENAME rather than by number, and the top-level documentation index independently records the same collision producing a duplicate row. Three documents agreeing on one known defect is healthy redundancy: the number is ambiguous, everyone says so, and the workaround is written down. A repository that renumbered to hide this would have produced a cleaner index and a worse record. · WHAT THE INDEX IS FOR, given the volume: fifty-plus decisions is past the point where a reader browses. Its job is to let someone find the decision governing a specific question without reading all of them — a lookup problem rather than a reading problem. The companion architecture-boundary decision and the headless bridge decision are both findable here, which is how this campaign reached them. · NOT re-measured: whether each decision's own status line is accurate, beyond the automated drift check this campaign has run every round and which reports no drift across the hand-maintained table. Whether the CODE matches each decision is the per-decision question those documents now carry stamps for. · Prior marker retained; footer re-dated to match the new stamp.
+-->
 
-Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file, with a prior marker re-verified rather than replaced. It is the index of the decision directory, and the count in it matters more than the layout: twenty-eight distinct decision references were resolved against the tree this pass, and all twenty-eight correspond to real files. An index listing decisions that do not exist sends a reader looking for an argument never written, and that failure is absent here. · THE KNOWN DUPLICATE IS ITS MOST INTERESTING PROPERTY, because it is a number that appears twice and the tree says so rather than hiding it. Numbering has collided before in this directory — a companion record audited earlier in this campaign cited the collision explicitly and instructed readers to cite decisions by FILENAME rather than by number, and the top-level documentation index independently records the same collision producing a duplicate row. Three documents agreeing on one known defect is healthy redundancy: the number is ambiguous, everyone says so, and the workaround is written down. A repository that renumbered to hide this would have produced a cleaner index and a worse record. · WHAT THE INDEX IS FOR, given the volume: fifty-plus decisions is past the point where a reader browses. Its job is to let someone find the decision governing a specific question without reading all of them — a lookup problem rather than a reading problem. The companion architecture-boundary decision and the headless bridge decision are both findable here, which is how this campaign reached them. · NOT re-measured: whether each decision's own status line is accurate, beyond the automated drift check this campaign has run every round and which reports no drift across the hand-maintained table. Whether the CODE matches each decision is the per-decision question those documents now carry stamps for. · Prior marker retained; footer re-dated to match the new stamp. -->
 
 # Architectural Decision Records
 
@@ -12,11 +15,15 @@ an ADR in this directory (`docs/decisions/`). Each ADR follows the
 its header. Some ADRs have a companion `*.status.md` file with a fuller
 implementation-status walkthrough.
 
-- Numbered ADRs run **#1–#65** and are the primary record. Re-derive the ceiling rather than
+- Numbered ADRs run **#1–#72** and are the primary record. Re-derive the ceiling rather than
   trusting it: `ls docs/decisions/*adr*.md | sed 's/.*adr\([0-9]*\).*/\1/' | sort -n | tail -1`
-  → `65` (measured 2026-10-11; the ceiling was 52 when this line was written and 61 at the
-  2026-09-28 reading, which is exactly how a range claim rots — it grows by one per ADR and nothing
-  re-derives it).
+  → `72` (measured 2026-12-15; the pinned figures rotted in turn — 52 when this line was written,
+  61 at the 2026-09-28 reading, 65 at the 2026-10-11 one, 68 at 09:25 on 2026-12-08, 70 at 16:52 on
+  2026-12-14, 71 at 00:0x on 2026-12-15 — which is
+  exactly how a range claim decays: it grows by one per ADR and nothing re-derives it. The last
+  entry is the sharpest illustration available: the ceiling was corrected to 68 and ADR-69 landed
+  **fourteen hours later** in `26c0fd550`, which added the #69 row to the table below and left this
+  line reading 68. A reader that day had a table with #69 in it and a ceiling that denied it.)
 - **Seven numbers are unused** — #16 and #24–#29 are claimed by no file. `ADR #16` and
   `ADR #24`–`#29` are cited by nothing anywhere in the repo
   (re-derive: `grep -rn 'ADR #16\|ADR #2[4-9]' --include='*.md' .` — every hit is this bullet
@@ -28,7 +35,9 @@ implementation-status walkthrough.
   no row** while the file existed on disk and in the generated `docs/records/README.md`
   (`docs/decisions/2026-09-15-adr53-ui-vocabulary-boundary.md`) — and the row was added
   2026-09-23; as of 2026-09-24 every numbered ADR file has exactly one row (re-derive:
-  match frontmatter `num:` files against the `^| N |` rows below; measured 2026-10-19: 57/57).
+  match frontmatter `num:` files against the `^| N |` rows below; measured 2026-12-08: 63/63 —
+  63 files carry a `num:` key and the table holds 63 numbered rows, and since #43 is claimed by two
+  files the 63 files resolve to 62 distinct numbers across 63 rows. It read 57/57 on 2026-10-19).
   Find a missing row the same way. The generated index still wins where they disagree.
   **Re-measured 2026-09-28 and this bullet's stated method does not reproduce its own number:**
   `Select-String -Path 'docs/decisions/*adr*.md' -Pattern '^num:'` returns files against the
@@ -36,9 +45,10 @@ implementation-status walkthrough.
   55 rows** — so every row resolves to a file and every verdict matches, but `num:`-matching is not
   the method that produced "54/54". Recorded rather than swapped: a count whose stated method cannot
   reproduce it is a finding for a docs-auditor pass, not a number to edit. (Re-measured 2026-10-19:
-  the same command now matches 57 of the 79 top-level decision files, and every file carrying a `num:`
-  key has exactly one row in the table — so the "28" was a reading of an older tree, not a defect in
-  the method. Run the command and use what it prints.)
+  the same command now matches every one of the 63 files carrying a `num:` key across the 86 record
+  files in this directory (87 including this README), and each has exactly one row in the table — so
+  the "28" was a reading of an older tree, not a defect in the method. Re-measured 2026-12-08:
+  63/63. Run the command and use what it prints.)
 - **`#43` is ambiguous and has been since 2026-09-02.** Two files claim it:
   `2026-07-24-react-only-decision.md` (ADR #43 – React-only UI decision) and
   `2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md` (ADR #43: Cloud Sync
@@ -74,9 +84,9 @@ implementation-status walkthrough.
 | 11 | [Zero-Downtime VPS Migration Strategy](./2026-07-13-zero-downtime-vps-migration.md) | Implemented (2026-07-15) |
 | 12 | [Whitelabel Branding System](./2026-07-15-whitelabel-branding-system.md) | Implemented (2026-07-15) |
 | 13 | [Desktop App Updater](./2026-07-16-desktop-app-updater.md) | Partially Implemented (2026-07-16) — Settings About page UI is live; see ADR #14 for release automation |
-| 14 | [Release Automation](./2026-07-16-release-automation.md) | Proposed (2026-07-16) |
+| 14 | [Release Automation](./2026-07-16-release-automation.md) | Implemented (amended 2026-12-08) |
 | 15 | [Shadow Banding Mitigation — CSS Noise Dithering](./2026-07-18-shadow-banding-css-dither.md) | Implemented (2026-07-26) |
-| 17 | [KDS Multi-Layout System](./2026-07-18-kds-multi-layout-system.md) | Implemented (2026-07-26) |
+| 17 | [KDS Multi-Layout System](./2026-07-18-kds-multi-layout-system.md) | Implemented (2026-07-26) — layout half retired 2026-07, successor kds-redesign-ux.md |
 | 18 | [Multi-Location Inventory](./2026-07-18-multi-location-inventory.md) | Implemented (2026-07-19) |
 | 19 | [Sale-Deduction Flow for Multi-Location Inventory](./2026-07-19-sale-deduction-multi-location.md) | Implemented (see [status](./2026-07-19-sale-deduction-multi-location.status.md)) |
 | 20 | [Payment-Capture Ordering — Stock Reservation Before Payment Capture](./2026-07-19-payment-capture-ordering.md) | Implemented (see [status](./2026-07-19-payment-capture-ordering.status.md)) |
@@ -86,7 +96,7 @@ implementation-status walkthrough.
 | 30 | [Domain Module Extraction & oz-core Decomposition](./2026-07-24-domain-module-extraction.md) | Accepted — Phase 4 (Currency) Complete (2026-07-25) |
 | 43 | [React-only UI Decision](./2026-07-24-react-only-decision.md) | Accepted (2026-07-24) |
 | 31 | [Decentralized UI Feature Module Registration](./2026-07-24-decentralized-ui-module-registration.md) | Accepted (2026-07-24) |
-| 32 | [DB Layer Extraction (R2) & Platform File Split (R5)](./2026-07-25-db-extraction-and-platform-split.md) | Proposed |
+| 32 | [DB Layer Extraction (R2) & Platform File Split (R5)](./2026-07-25-db-extraction-and-platform-split.md) | Implemented (amended 2026-12-08) |
 | 33 | [Panic Policy & Production unwrap/expect Enforcement](./2026-08-03-panic-policy.md) | Implemented (2026-08-03) |
 | 34 | [Topology Editor as the Business Logic Builder](./2026-08-07-adr34-business-logic-topology-builder.md) | Proposed |
 | 44 | [Typed Connection Gating & Live Validation (Implementation)](./2026-08-08-adr44-typed-connection-gating.md) | Implemented (2026-08-08) |
@@ -123,6 +133,10 @@ implementation-status walkthrough.
 | 66 | [Centralized Topology Authoring — desired-state authority, signed-revision contract, multi-store eligibility](./2026-10-22-adr66-centralized-topology-authoring-authority-model.md) | Ratified (2026-10-22) — D1–D5 ratified; the cloud authors desired state and the terminal's SQLite stays authoritative at runtime (invariant I1). Added to this table 2026-10-24, having been absent since it was ratified |
 | 67 | [The core-size ratchet — what it can and cannot measure, and the ruling it needs](./2026-10-24-adr67-core-size-ratchet-measurement.md) | D2 implemented (2026-10-24, `4054871f9`) — the single crate-wide ceiling is now accompanied by a `core::db` budget (67.7% of the measure, immovable) and a modularity budget (32.3%), and **both are graded**; D1 (stop routine raises) and D3 (extract `topology.rs` on its next edit) await a ruling |
 | 68 | [Course Firing Architecture — Cart Pre-Checkout Persistence vs KDS Event Pipeline](./2026-11-10-adr68-course-firing-architecture.md) | Accepted (2026-11-13) — Option 1 adopted and implemented; coursing_status added to CartLine in foundation/cart.rs and synced via set_line_course_scoped |
+| 69 | [The cloud owns the drain — queued terminal sales materialize at push, not in a later sweep](./2026-12-08-adr69-cloud-owns-the-drain.md) | Accepted (2026-12-08) — D1–D5: the cloud materializes the queue inside the push transaction, idempotent on the terminal's sale id, through the same materializer REST uses. Decides ARCH-01's shape; implementation is post-freeze (§6), so the finding stays open |
+| 70 | [PIN length is remembered per device, never asked of the server](./2026-12-14-adr70-pin-length-remembered-per-device.md) | Accepted (2026-12-14) — Option D: the pad auto-submits only at a length this device saw succeed for that username, and an explicit Confirm button covers the unknown case; a rejection clears the hint so a PIN that grew is never trapped |
+| 71 | [The merchant's location is the install's primary, and the shell's placeholder defers to it](./2026-12-14-adr71-merchant-location-is-primary.md) | Accepted (2026-12-14) — provisioning demotes the untouched install placeholder and promotes the location it creates; a new migration repairs installs already provisioned, and a missing session token is now stated instead of rendered as an empty list |
+| 72 | [A licence verdict names where to act, and the shell opens it in the browser](./2026-12-15-adr72-licence-verdict-opens-the-dashboard.md) | Accepted (2026-12-15) — the boot badge, the workspace notice and the Settings empty state all hand off to `{origin}/{locale}/login?next=/{locale}/account`; the `unknown` verdict stays inert, and the badge keeps its pill shape with a role, a tab stop and both activation keys |
 | — | [BRIDGE-7 — the hardware commands take a session but name no permission](./2026-10-23-bridge7-hardware-permission-gap.md) | Closed (2026-11-10) — Option B adopted and shipped; `print_kasbon_settlement_slip_scoped` gated on `receivables:view` permission |
 
 ## Research notes
@@ -207,13 +221,47 @@ authoritative record.
   (line counts preserved — cross-file line anchors still hold). The superseded labels live
   in git history; the method and the second, unfixed date cluster are recorded in
   `docs/records/audits/documentation-audit-23-09-26.md`.
-- **`TODO.md` no longer exists at the repo root.** It was moved to
+- **`TODO.md` (the Phase A–D plan) no longer exists at the repo root.** It was moved to
   `docs/plans/todo.md` by `f3d9cca60` ("tidy up project root files into docs, dev, and
   scripts") — a pure rename, content intact, so every `TODO.md` C-phase citation went dead
-  at once. Nine were still live across six docs on 08-09-26 and have been repointed. If you
-  are holding an old note or shell history that says `TODO.md`, the file you want is
-  `docs/plans/_done/done-plan-todo.md` (it was archived after completing Phase A–D).
+  at once. Nine were still live across six docs on 08-09-26 and have been repointed. It now
+  lives on as `docs/plans/_done/done-plan-todo.md`, archived after Phase A–D completed.
+  **Do not confuse it with lowercase `todo.md`, which IS at the repo root** — tracked, and
+  allowlisted there on 2026-11-09 as the owner's working weekly plan (`verify-root-policy.py`
+  names it deliberately). An old note that says `TODO.md` means the archived plan; one that
+  says `todo.md` means the live weekly plan.
 
 ---
 
-> last audited 19-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
+<!-- Audit stamp: 2026-12-08 (evening) · docs-auditor · status: ACCURATE AFTER REPAIR — 1 MAJOR
+     (the ADR ceiling), 2 minor stale counts. The 10:58 stamp above was right when it was written;
+     the tree moved underneath it the same evening, which is the whole content of this pass.
+     MAJOR: the ceiling bullet said "#1–#68" while the table 111 lines below it listed **#69** and
+     `docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md` existed on disk. This was not slow
+     rot — the ceiling was corrected to 68 at 09:25 (`4cab3a449`) and ADR-69 landed at 23:40 in
+     `26c0fd550`, which edited THIS FILE to add the #69 row and did not touch the ceiling line. So
+     for fourteen hours this page contradicted itself, and its own re-derivation command
+     (`ls docs/decisions/*adr*.md | sed ... | tail -1`) printed 69 the entire time. Now reads #1–#69
+     and the decay list carries all five readings with the fourteen-hour gap named, because that is
+     the strongest evidence the bullet will ever have for its own claim.
+     MINOR 1: the hand-table bullet's "measured 2026-10-19: 57/57" is now 63/63. Re-derived by
+     parsing the table's `^| N |` rows against frontmatter `num:` across every `.md` under
+     `docs/decisions/` including `archived/`: 63 files carry a `num:` key, 63 numbered rows, 62
+     distinct numbers, #43 the only duplicate. The method the bullet names NOW reproduces the count,
+     which is worth saying explicitly because the bullet exists to record that it once did not.
+     MINOR 2: the same bullet's "57 of the 79 top-level decision files" — the directory holds 86
+     record files plus this README (87 `.md`). Restated as 63/63 against the whole directory.
+     VERIFIED AND LEFT ALONE, because it is exact and load-bearing: "Seven numbers are unused —
+     #16 and #24–#29". Re-derived by frontmatter `num:` across all 86 records — unused is exactly
+     `{16, 24, 25, 26, 27, 28, 29}`, seven, no others. Also confirmed: max `num:` is 69; #43 is
+     claimed by exactly `2026-07-24-react-only-decision.md` and
+     `2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md`; the BRIDGE-7 row is the only
+     `—` row; `check-adr-status.py` → "0 status drift finding(s) and 0 unlisted record(s) across 63
+     hand-table row(s)"; every row's link target resolves, including the two `archived/` rows.
+     NOT MEASURED: whether each ADR's own status line is accurate beyond the automated check (that
+     is the per-record question, and six records in this directory now carry their own stamps from
+     this campaign), and whether the CODE matches each decision. The `#43` count in its own bullet
+     is deliberately left unpinned — the bullet says so and this pass agrees: it moved from 37 to 26
+     to 28 (`git grep -o 'ADR #43' -- '*.md' | wc -l`, run AFTER this stamp was written, which is
+     itself part of the point — the count moves when the sentence discussing it is edited). -->

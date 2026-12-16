@@ -154,6 +154,17 @@
   color: var(--color-primary-hover);
 }
 
+/* The manifest's downgrade floor. Warning, not error: the update path stays
+   open, because the devices furthest behind are the ones that most need it. */
+.update-banner--warning {
+  background: var(--color-warning-subtle);
+  border-color: var(--color-warning-dim);
+}
+
+.update-banner--warning .update-banner-text {
+  color: var(--color-warning-dim);
+}
+
 .update-banner--ready {
   background: var(--color-success-subtle);
   border-color: var(--color-success-dim);

@@ -995,6 +995,112 @@ fn kasirpkg_fresh_import_writes_every_arm() {
 }
 
 #[test]
+fn kasirpkg_import_keeps_the_catalog_attributes_a_package_carries() {
+    // IMPORT-03: the package carries the whole Product struct, so a restore
+    // into a fresh install must land the catalogue columns and not only the
+    // eight legacy ones. Before the fix every product came back as
+    // retail/cost 0/active with no brand, rack, notes or unit, which made a
+    // restaurant catalogue demand finished-goods stock it never tracks.
+    let conn = import_target_db();
+    let mut product = product_fixture("PRD-9", "Latte", 4_500, None);
+    product.product_type = kasirmu_core::ProductType::Restaurant;
+    product.track_serial = true;
+    product.cost_minor = 1_200;
+    product.brand = Some("Kasir Roasters".to_owned());
+    product.rack_location = Some("A-01-03".to_owned());
+    product.notes = Some("house blend".to_owned());
+    product.unit = Some("cup".to_owned());
+    product.is_active = false;
+    product.price_updated_at = "2026-01-02T03:04:05.000Z".to_owned();
+    product.version = 4;
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&product).unwrap()],
+        customers: None,
+        users: None,
+        sales: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT product_type, track_serial, cost_minor, coalesce(brand,'<null>'), \
+             coalesce(rack_location,'<null>'), coalesce(notes,'<null>'), \
+             coalesce(unit,'<null>'), is_active, price_updated_at, version \
+             FROM products WHERE sku = 'PRD-9'"
+        ),
+        vec![
+            "restaurant",
+            "1",
+            "1200",
+            "Kasir Roasters",
+            "A-01-03",
+            "house blend",
+            "cup",
+            "0",
+            "2026-01-02T03:04:05.000Z",
+            "4",
+        ],
+        "the catalogue columns the package carries must survive the import"
+    );
+}
+
+#[test]
+fn kasirpkg_reimport_moves_catalog_attributes_but_keeps_is_active_local() {
+    // The mirror of IMPORT-01 for products: a re-import moves the catalogue
+    // columns the package carries, but whether a retired product stays retired
+    // is a local merchandising decision and must not travel.
+    let conn = import_target_db();
+    let mut before = product_fixture("PRD-10", "House Blend", 4_000, None);
+    before.unit = Some("pcs".to_owned());
+    before.cost_minor = 800;
+    let first = KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&before).unwrap()],
+        customers: None,
+        users: None,
+        sales: None,
+        settings: None,
+    };
+    let (path, _dir_first) = package_for(&first);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        conn.execute("UPDATE products SET is_active = 0 WHERE sku = 'PRD-10'", [])
+            .unwrap(),
+        1
+    );
+
+    let mut after = product_fixture("PRD-10", "House Blend", 4_000, None);
+    after.product_type = kasirmu_core::ProductType::Service;
+    after.cost_minor = 900;
+    after.unit = Some("box".to_owned());
+    after.is_active = true;
+    let second = KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&after).unwrap()],
+        customers: None,
+        users: None,
+        sales: None,
+        settings: None,
+    };
+    let (path, _dir_second) = package_for(&second);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT product_type, cost_minor, coalesce(unit,'<null>'), is_active \
+             FROM products WHERE sku = 'PRD-10'"
+        ),
+        vec!["service", "900", "box", "0"],
+        "a re-import must move the catalogue columns but leave the retired flag local"
+    );
+}
+#[test]
 fn kasirpkg_reimport_updates_a_stale_local_row() {
     // (b1) THE UPDATE-vs-SKIP proof. Between the two imports the local rows are
     // hand-edited to stale values. An upsert that UPDATES overwrites them; one
@@ -1011,7 +1117,7 @@ fn kasirpkg_reimport_updates_a_stale_local_row() {
     // behaviour this test exists to pin.
     for stale in [
         "UPDATE categories SET name = 'STALE', colour = '#000000' WHERE id = 'cat-1'",
-        "UPDATE products SET name = 'STALE', price_minor = 1, currency = 'ZZZ', category_id = NULL, barcode = 'stale-barcode', created_at = 'STALE', updated_at = 'STALE' WHERE sku = 'PRD-1'",
+        "UPDATE products SET name = 'STALE', price_minor = 1, currency = 'ZZZ', category_id = NULL, barcode = 'stale-barcode', created_at = 'STALE', updated_at = 'STALE', product_type = 'service', track_serial = 1, cost_minor = 7, brand = 'STALE', rack_location = 'STALE', notes = 'STALE', unit = 'STALE', price_updated_at = 'STALE', is_active = 0 WHERE sku = 'PRD-1'",
         "UPDATE customers SET name = 'STALE', email = 'stale@example.com', phone = 'stale-phone', notes = 'STALE', created_at = 'STALE', updated_at = 'STALE' WHERE id = 'cust-1'",
         "UPDATE users SET username = 'stale-user', display_name = 'STALE', role_id = 'role-1', created_at = 'STALE', updated_at = 'STALE' WHERE id = 'user-1'",
     ] {
@@ -1033,15 +1139,24 @@ fn kasirpkg_reimport_updates_a_stale_local_row() {
     // `updated_at` is asserted too: the old UPDATE arm always wrote it, so it
     // belongs in the DO UPDATE list, and dropping it from that list must fail
     // here rather than pass silently.
+    // IMPORT-03: the catalogue columns ride the UPDATE arm too, while
+    // `is_active` (staled to 0 here) and `version` are CREATE-only and must
+    // stay exactly as the local install left them.
     assert_eq!(
         read_row(
             &conn,
             "SELECT name, price_minor, currency, coalesce(category_id,'<null>'), \
-             coalesce(barcode,'<null>'), updated_at IS NOT 'STALE' \
+             coalesce(barcode,'<null>'), updated_at IS NOT 'STALE', \
+             product_type, track_serial, cost_minor, coalesce(brand,'<null>'), \
+             coalesce(rack_location,'<null>'), coalesce(notes,'<null>'), \
+             coalesce(unit,'<null>'), is_active, price_updated_at IS NOT 'STALE', version \
              FROM products WHERE sku = 'PRD-1'"
         ),
-        vec!["Coffee", "1000", "USD", "cat-1", "<null>", "1",],
-        "a re-import must UPDATE every column the old UPDATE arm wrote, by sku"
+        vec![
+            "Coffee", "1000", "USD", "cat-1", "<null>", "1", "retail", "0", "0", "<null>",
+            "<null>", "<null>", "<null>", "0", "1", "1",
+        ],
+        "a re-import must UPDATE every catalogue column the UPDATE arm writes, by sku"
     );
     assert_eq!(
         read_row(
@@ -1152,6 +1267,88 @@ fn kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched() {
     // Cleanup is `_dir`'s Drop, not a trailing remove_file.
 }
 
+/// A re-import must move the ASSIGNMENT, not only the displayed column (IMPORT-02).
+///
+/// `authorize_with` resolves the role through the user assignment first
+/// (`crates/kasirmu-core/src/db/staff.rs:484`), so the `users.role_id` this
+/// upsert has always written changed the role the Staff screen showed while
+/// leaving the permissions the account actually held. The local row below
+/// starts on a different role from the package, so the move is observable.
+#[test]
+fn kasirpkg_reimport_moves_the_assignment_the_permission_gate_reads() {
+    let conn = import_target_db();
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES (?1, ?2, ?3)",
+        rusqlite::params!["role-2", "cashier", "[]"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params!["user-1", "alice", "", "Alice", "role-2"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id) VALUES (?1, ?2)",
+        rusqlite::params!["user-1", "role-2"],
+    )
+    .unwrap();
+
+    let (path, _dir) = package_for(&first_import_payload());
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT role_id FROM assignments WHERE user_id = 'user-1'"
+        ),
+        vec!["role-1"],
+        "a re-import must move the assignment role with the displayed role"
+    );
+}
+
+/// A user CREATED by an import must arrive with the assignment too (IMPORT-02).
+///
+/// The INSERT arm had the same gap in the other direction: the account landed
+/// on the package role in `users` with no assignment, so it fell back to that
+/// column until some later edit wrote the pair. Seeding the assignment here
+/// makes the first login enforce the role the package named.
+#[test]
+fn kasirpkg_import_creates_the_assignment_for_a_new_user() {
+    let conn = import_target_db();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(user_fixture("user-new", "newbie", "Newbie", "role-1")).unwrap(),
+        ]),
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM assignments WHERE user_id = 'user-new'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        count, 1,
+        "a newly imported user must get the assignment the permission gate reads"
+    );
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT role_id FROM assignments WHERE user_id = 'user-new'"
+        ),
+        vec!["role-1"],
+        "the created assignment must carry the role the package named"
+    );
+}
+
 #[test]
 fn kasirpkg_reimport_is_row_for_row_idempotent() {
     // Two imports of one package leave a byte-identical database. This is the
@@ -1233,4 +1430,44 @@ fn kasirpkg_reimport_still_errors_on_a_unique_collision() {
     // `_dir` is bound for the whole test body, so the scratch directory is
     // removed on drop instead of by this trailing remove_file, which never ran
     // when an assert above failed.
+}
+
+/// A products-only package must import into a store that does not already
+/// carry the category its product points at.
+///
+/// `kasir export --types products` writes that arm on its own, and
+/// `products.category_id` is a foreign key, so the raw pass-through aborted
+/// the whole import with `FOREIGN KEY constraint failed`. The row is written
+/// uncategorised instead and the caller is told how many were.
+#[test]
+fn kasirpkg_imports_a_products_only_package_without_its_category() {
+    let conn = import_target_db();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![
+            serde_json::to_value(product_fixture(
+                "PRD-9",
+                "Orphan Bagel",
+                2_500,
+                Some("cat-missing"),
+            ))
+            .unwrap(),
+        ],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a products-only package must import without its category");
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT sku, category_id FROM products WHERE sku = 'PRD-9'",
+        ),
+        vec!["PRD-9".to_owned(), "<null>".to_owned()],
+        "a category absent from both the package and the store must be written as NULL"
+    );
 }

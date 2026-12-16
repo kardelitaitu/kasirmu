@@ -36,20 +36,151 @@ that operators must know how to rotate safely (audit finding **L-4**).
     `release-publish`: the version gate, then **real Tauri installers**
     (`cargo tauri build`) — AppImage + deb (Linux), NSIS + MSI (Windows,
     code-signed when `UPDATER_CERT` or the SignPath route is configured), and DMG
-    (macOS) — then signed `latest.json`/`beta.json`, SHA-256 checksums, provenance
-    attestation, and a draft release published only after the asset inventory gate
+    (macOS, Developer ID signed + notarized when the `APPLE_*` secrets are set,
+    otherwise ad-hoc) — then signed `latest.json`/`beta.json`, SHA-256 checksums, provenance
+    attestation covering the installers, the macOS updater payload, both manifests,
+    `SHA256SUMS.txt` and the install scripts, and a draft release published only
+    after the asset inventory gate
     passes.
 
     Two caveats that are easy to get wrong:
       * **`UPDATER_PRIVATE_KEY` must be set as a repository secret.** Without it
-        `release-publish` hard-fails rather than shipping an unsigned manifest.
-        That is deliberate, and `scripts/verify-release-workflow.py` guards it.
+        `release-build` hard-fails: the bundler signs the updater payload during
+        `cargo tauri build` and refuses to emit it unsigned. That is deliberate,
+        and `scripts/verify-release-workflow.py` guards it. The manifest step in
+        `release-publish` only consumes the `.sig` files and never sees the key.
       * **Windows installers are UNSIGNED unless `UPDATER_CERT` or SignPath is
         configured**, and the build only emits a warning. Check the release page
         for a real publisher, not just for attached assets.
 
-    **Mobile is still not automated** — `android.yml` and `ios.yml` remain `.bak`,
-    so APK/AAB and IPA still need the manual route below. The release-time Docker
+    **Mobile is half automated.** `android.yml` is live (a `v*` tag or
+    `workflow_dispatch`): it builds the APK, generates `latest-android.json`, and
+    attaches both to the release `release.yml` creates. `ios.yml` is still retired
+    at `attic/ios.yml.bak`, so an IPA needs the manual route below. The Android
+    manifest is what the in-app updater polls, so a release that skips the attach
+    step does not fail anything — it just leaves every tablet on its current
+    version.
+
+    **The Android downgrade floor is `vars.MIN_VERSION`, the same repository
+    variable the desktop manifest uses.** Set it and `android.yml` passes
+    `--min-version` to the generator, which writes `min_supported_version` into
+    `latest-android.json`; the client reports `belowMinSupported` and the
+    Settings card warns that the build is unsupported while still offering the
+    download. Leave it unset and the field is ABSENT from the manifest, which is
+    the intended default — a release should not invent a floor. Nothing enforced
+    this field before 2026-12-14: the generator emitted it, the client parsed it,
+    and no code read it, so the warning could never appear.
+
+    **The desktop manifest's `min_version` floor takes the same variable.**
+    `release.yml` passes `vars.MIN_VERSION` to `generate-latest-json.mjs`, which
+    normalizes the `v` prefix away before emitting `min_version` (the same
+    normalization the Android generator applies). The client reads the floor
+    from the plugin's `rawJson` (top-level `min_version` plus each platform's
+    `min_version`, reduced to the lowest) and refuses the in-app install below
+    it — a desktop build under the floor gets the website-download route
+    instead. Keep the value numeric (`0.0.40`, not `v0.0.40`): the client's
+    `knownVersion` rejects a non-numeric string, which would silently disable
+    the block; the generator now strips the prefix, and the self-test pins it.
+
+    **A tablet keeps only the three newest pre-update backups.** Each install
+    attempt takes a `VACUUM INTO` snapshot of the store database into the app
+    cache before it hands off to the Android package installer, and every one of
+    those files used to stay there forever — nothing pruned them. That was
+    already a slow leak and got worse when a cancelled OS install started
+    returning the card to a retryable state: each retry is another vault-sized
+    file in app-private storage. `prepare_and_launch_update` now prunes to
+    `PRE_UPDATE_BACKUP_RETENTION` (3) after it takes its own snapshot, so the
+    recovery point for the build being replaced always survives. Pruning is best
+    effort: a snapshot that cannot be deleted is logged, never a failed update.
+
+    Ordering is by the timestamp parsed out of the file name, not by the name
+    and not by mtime. The name is `pre_update_<version>_<timestamp>.db`, so the
+    version sorts before the timestamp: after an update to a new version, every
+    older-version snapshot would rank ABOVE the one the current attempt just
+    wrote, and a name comparison would delete the recovery point it was handed.
+    mtime loses to the stamp because a copy, a restore or a stepped clock can
+    move it, while the stamp is the writer's own record. A name whose stamp
+    does not parse is not a snapshot this code wrote, so it is never deleted.
+    A second preparation inside the same clock second collides with the snapshot the
+    first attempt wrote, and `VACUUM INTO` refuses an existing destination. That
+    collision is reused as `backupPath` ONLY when the file still opens read-only,
+    passes `PRAGMA integrity_check` and carries a schema through
+    `validate_candidate`; a zero-byte, truncated or garbage file at the same name
+    is refused like any other failed backup rather than reported as a recovery point.
+
+    **A refused range no longer wedges the tablet's download.** The APK download
+    resumes from a `.part` file, and it used to treat everything but `200`/`206`
+    as a hard failure while keeping that partial file. A `416 Range Not
+    Satisfiable` — the partial is already at least as long as the server's copy,
+    because an earlier attempt overshot or the APK was re-uploaded shorter —
+    therefore failed identically on every retry, and the only way out was
+    clearing the app's storage. `range_response_plan` now answers that status
+    with "discard the partial and restart from zero". The same function refuses
+    a `206` to an unranged request, whose body is a fragment that would only
+    fail later at the checksum, and keeps `404`/`5xx`/`403` as genuine failures
+    rather than retrying them forever.
+
+    **A tablet keeps one downloaded APK, not one per release.** The renderer
+    names each download after the version and ABI it carries
+    (`kasirmu-<version>-<abi>.apk`), so every release landed in the app cache
+    under a new name and nothing removed the one before it — roughly 27 MB per
+    arm64 APK and 105 MB for a universal build, held for the life of the
+    install. Android reclaims app cache only under storage pressure, which on a
+    till with a full local database is exactly the moment it must not. The
+    download now deletes this module's superseded APKs once the new one is
+    renamed into place. Deliberately on success only: a download that then
+    fails has to leave the APK the operator already holds, because that file is
+    the only thing they could sideload by hand. Pruning only ever touches names
+    with this module's `kasirmu-` prefix, and never the `.part` file the current
+    attempt is resuming.
+
+    **The download name and the install path are confined to the updates
+    directory.** `start_apk_download` filtered the renderer-supplied name to
+    `[A-Za-z0-9._-]`, which left `.` and `..` intact: a name of `..` resolved to
+    the cache directory itself, and a name without the `kasirmu-` prefix wrote a
+    file the cache-bound rule would never retire. It now refuses any name that
+    is not already a clean finished download name. `prepare_and_launch_update`
+    accepted any existing path the renderer handed it and checked nothing else —
+    it takes SETTINGS_EDIT and only the updater passes a path, but the command
+    itself did not verify that. It now canonicalises both paths and requires the
+    file to sit directly in `updates/` under a finished `kasirmu-*.apk` name, so
+    a file outside the downloads directory, a foreign APK, a `.part` partial or a
+    symlink pointing out of the directory is refused.
+
+    **A download that stops mid-body now fails instead of hanging forever.** The
+    manifest check has always had a ten-second ceiling, but the download client
+    was built with `reqwest::Client::new()` and so had no timeout of any kind. A
+    connection that completed its handshake and then went silent — the socket of
+    a dropped Wi-Fi link that the kernel has not noticed yet, a proxy holding the
+    response open, a server that died partway through the APK — left the stream
+    read pending indefinitely. The command never returned, the tablet sat on the
+    downloading step with a frozen progress bar, and the card offers no cancel
+    control: the only escape was to kill the app. The client is now built with a
+    thirty-second `read_timeout` and a fifteen-second `connect_timeout`.
+
+    Two choices in that fix are deliberate. It is a **per-read** budget, not a
+    whole-request one: a total timeout would abort a healthy 105 MB download on a
+    slow till link, so each poll of the stream gets a fresh thirty seconds and
+    progress is what refreshes it. And the partial file is **kept** when the read
+    budget fires, so the retry resumes by `Range` instead of restarting the whole
+    APK — the failure message names both byte counts (`Download stalled or failed
+    after N of M bytes`) so it is distinguishable from a server that answered
+    with an error.
+
+    **A release with no build for this tablet no longer reads as "up to date".**
+    The manifest names a newer version, but `decide_update` only sets
+    `update_available` when an asset matches the device's own ABI — correctly,
+    since there would be nothing to install. That left the tablet card on its
+    green "Your application is up to date" branch for a device the release had
+    left behind, which is the one sentence that stops an operator looking
+    further. The result now carries `release_without_asset` (newer version AND
+    no matching asset), and the card answers it with a warning and the website
+    download link. Deliberately narrow: an OLDER manifest is not a missing
+    build, and a current device is not missing one either — both are pinned by
+    their own test, because dropping either half of the condition left the
+    suite green until those cases existed.
+
+    The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate
     demanding a `.tar` that no job produces would fail every release.
@@ -85,20 +216,35 @@ that operators must know how to rotate safely (audit finding **L-4**).
    appears on launch or install. (The `license-server.exe` artifact itself is
    gitignored; the committed `.syso` guarantees any Windows `go build`
    carries the manifest.)
-4. **Signed updater manifest** — the workflow generates `latest.json` and
-   `beta.json` (Ed25519 signatures over the raw installer bytes, using the
-   `UPDATER_PRIVATE_KEY` secret) and verifies them against the pubkey in
-   `tauri.conf.json::plugins.updater.pubkey` **before** publishing. The
-   release workflow also runs `scripts/check-updater-compat.mjs`, an
-   end-to-end compatibility check that signs a dummy installer with
-   `generate-latest-json.mjs` and feeds the result through a Rust harness
-   pinned to the exact `minisign-verify` version the real Tauri client
-   resolves (`tauri-plugin-updater` 2.10.1 → `minisign-verify 0.2.5`),
-   proving the emitted signatures are accepted by the real client
-   verifier. The release is created as a draft and only published after
-   the asset inventory check passes.
-5. **Mobile** — the Android/iOS workflows (tag-triggered) upload their
-   APK/AAB/IPA directly into the same GitHub Release via `gh release upload`.
+4. **Signed updater artifacts + manifest** — `bundle.createUpdaterArtifacts`
+   is enabled, so the BUILD produces the updater payload for each platform and
+   signs it with the key wrapped from the `UPDATER_PRIVATE_KEY` seed. The
+   payload is what the client installs, not the installer: `kasir.mu.app.tar.gz`
+   on macOS (one universal archive answering both `darwin-aarch64` and
+   `darwin-x86_64`), and — under their own keys — the `.deb` and the `.msi`.
+   Those two are not redundant: the plugin reads the bundle type patched into
+   the running binary and asks for `linux-x86_64-deb` / `windows-x86_64-msi`
+   **before** falling back to the plain key, so an install from either package
+   form needs its own entry. Without it the .deb is handed the AppImage (which
+   `install_deb` refuses on its format check, stranding that install) and the
+   .msi is handed the NSIS .exe (which the plugin accepts, so it launches an
+   installer of the wrong packaging kind over an MSI-owned installation).
+   `release-publish` then
+   assembles `latest.json` and `beta.json` from those `.sig` files, refusing
+   any signature whose trusted comment names a different file or version, and
+   verifies each against `tauri.conf.json::plugins.updater.pubkey` **before**
+   publishing. The release workflow also runs
+   `scripts/check-updater-compat.mjs`, an end-to-end compatibility check that
+   feeds signatures through a Rust harness pinned to the exact
+   `minisign-verify` version the real Tauri client resolves
+   (`tauri-plugin-updater` 2.10.1 → `minisign-verify 0.2.5`), proving the
+   emitted signatures are accepted by the real client verifier. The release is
+   created as a draft and only published after the asset inventory check
+   passes.
+5. **Mobile** — `android.yml` (tag-triggered) uploads the APK and
+   `latest-android.json` into the same GitHub Release via `gh release upload`,
+   polling up to 30 minutes for `release.yml` to create it. iOS has no workflow:
+   `ios.yml` is retired and an IPA is attached by hand.
 6. **Announce** — publish the release notes (mirroring the new
    `CHANGELOG.md` section).
 

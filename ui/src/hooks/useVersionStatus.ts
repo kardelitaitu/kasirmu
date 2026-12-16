@@ -1,8 +1,11 @@
 //! `useVersionStatus` — current app version + update availability.
 //!
 //! Reads the running app version via the Tauri core API and checks for
-//! updates via `@tauri-apps/plugin-updater`. Returns a two-state result
-//! (latest / update available) plus the version strings for display.
+//! updates via `@tauri-apps/plugin-updater`. Returns the version strings for
+//! display plus the settled answers `latest`, `update`, or `unknown` (with
+//! `checking` while the probe runs) — because "the check did not answer" and
+//! "there is nothing newer" are different facts, and rendering both as the same
+//! green tick is how a fleet silently believes it is current.
 //!
 //! **ONE probe per app session, shared by every consumer.** `updater.check()`
 //! walks every endpoint in `tauri.conf.json` and logs an error per endpoint
@@ -17,7 +20,7 @@ import { getVersion } from '@/api/tauri';
 import { buildId } from '@/build-id';
 import type { Update } from '@tauri-apps/plugin-updater';
 
-export type VersionState = 'checking' | 'latest' | 'update';
+export type VersionState = 'checking' | 'latest' | 'update' | 'unknown';
 
 export interface VersionStatusInfo {
   state: VersionState;
@@ -60,6 +63,32 @@ const INITIAL: VersionStatusInfo = {
 
 let snapshot: VersionStatusInfo = INITIAL;
 let inFlight: Promise<void> | null = null;
+
+/**
+ * How long the update check may take before it is treated as unanswered.
+ *
+ * This is a PER-REQUEST budget, not a budget for the whole check: the plugin
+ * maps it to `ClientBuilder::timeout` (`commands.rs`), and `check()` walks the
+ * endpoints in `tauri.conf.json` in sequence, one request each. So the worst
+ * case is this times the number of endpoints — which is the right shape,
+ * because a second endpoint deserves its own chance rather than inheriting what
+ * the first one spent.
+ *
+ * It exists because the plugin's own default is NO TIMEOUT AT ALL: `check()`
+ * builds its client with `timeout: None` (updater.rs:553) over a reqwest
+ * builder whose `connect_timeout`, `read_timeout` and `timeout` all default
+ * to `None`. A socket that connects and then goes silent therefore leaves the
+ * promise pending forever — and the probe has no other waiter. `state` stays
+ * `checking`, `ensureProbe` refuses to start a second attempt, and the
+ * Settings card renders its spinner with no control at all, because its action
+ * row is gated on `state !== 'checking'`. The only escape was restarting the
+ * app.
+ *
+ * Fifteen seconds is longer than a healthy GitHub conditional GET by an order
+ * of magnitude, and short enough that an operator watching the card sees the
+ * honest `unknown` answer instead of a spinner that never resolves.
+ */
+export const CHECK_TIMEOUT_MS = 15_000;
 /**
  * Bumped by `resetVersionStatus`. A probe captures its generation and drops
  * its result if the store was reset while it was in flight, so a late
@@ -71,6 +100,9 @@ const listeners = new Set<() => void>();
 function emit(next: VersionStatusInfo): void {
   snapshot = next;
   for (const listener of listeners) listener();
+  // Follows the state, so the retry exists exactly while there is a failed
+  // question standing -- see `syncUnknownRetry`.
+  syncUnknownRetry();
 }
 
 async function probe(gen: number): Promise<void> {
@@ -86,7 +118,11 @@ async function probe(gen: number): Promise<void> {
 
   try {
     const updater = await import('@tauri-apps/plugin-updater');
-    const update = await updater.check();
+    // The timeout is passed here, not left to the plugin, whose default is no
+    // timeout at all — see CHECK_TIMEOUT_MS. It is a per-request budget, so a
+    // hung connection lands in the `catch` below as `unknown` rather than
+    // leaving the card spinning forever.
+    const update = await updater.check({ timeout: CHECK_TIMEOUT_MS });
     if (gen !== generation) return;
     if (update) {
       emit({
@@ -98,13 +134,36 @@ async function probe(gen: number): Promise<void> {
       });
       return;
     }
+    // The plugin ANSWERED and named no newer release. That answer is the only
+    // one allowed to claim 'latest'.
+    emit({
+      state: 'latest',
+      currentVersion,
+      buildId: buildId(),
+      availableVersion: null,
+      instance: null,
+    });
+    return;
   } catch {
-    // Updater plugin not available (browser / dev) — not an update.
+    // The check THREW. Reporting that as 'latest' claimed something the plugin
+    // never said: `check()` rejects when EVERY configured endpoint failed —
+    // offline, rate-limited, or a release that does not exist yet (a GitHub
+    // `releases/latest/download` URL 404s until the first release is cut) — so
+    // the UI rendered a green "Version up to date" tick for a device that had
+    // asked nothing and learned nothing. On the status bar that is the most
+    // trusted indicator on screen, and a fleet reading it green cannot tell a
+    // current install from one that has never once reached the update server.
   }
 
   if (gen !== generation) return;
   emit({
-    state: 'latest',
+    // `unknown` unconditionally. `check()` returns Err only when EVERY
+    // configured endpoint failed (updater.rs:523-525 -- a failed URL falls
+    // through to the next and the last error is raised only after the loop),
+    // so a throw is never a partial answer that a fallback covered. A browser
+    // or E2E run has no shell to ask at all; the app has one and it did not
+    // answer. Neither may borrow the green tick.
+    state: 'unknown',
     currentVersion,
     buildId: buildId(),
     availableVersion: null,
@@ -124,11 +183,128 @@ function ensureProbe(): void {
   inFlight = run;
 }
 
+/**
+ * Ask again after the machine regains connectivity, but ONLY when the last
+ * answer was `unknown`.
+ *
+ * A settled answer is cached for the session on purpose — see `ensureProbe`.
+ * That is correct for `latest` and `update`: neither can change inside one
+ * running process. It is wrong for `unknown`, whose overwhelmingly common cause
+ * is the machine starting before the network did. Without this, a till that
+ * boots offline wears "Update status unknown" until someone opens Settings and
+ * taps Check again, which is a support call for a condition that fixes itself.
+ *
+ * `resetVersionStatus` is the entry point because it already does the whole
+ * job: bump the generation so a late answer from the failed probe is dropped,
+ * notify mounted consumers, and start a probe when anyone is watching.
+ */
+function onOnline(): void {
+  // Not gated on staleness: a link that just came back is the single best
+  // reason to ask again immediately, however long the answer has stood.
+  if (snapshot.state === 'unknown') {
+    unknownSince = null;
+    resetVersionStatus();
+  }
+}
+
+/**
+ * How long an `unknown` answer stands before it is asked again.
+ *
+ * A till stays up for days. The 'online' listener covers the one failure this
+ * module was written for — a machine that started before its network did — but
+ * it is not the only cause of `unknown`: an endpoint that was down when the
+ * app mounted, a rate-limited GitHub API, a captive portal that came up before
+ * the link did. None of those fire an 'online' event afterwards, so the status
+ * bar wore "Update status unknown" until a human tapped Check again. Five
+ * minutes is short enough that a shop opening its doors sees a fresh answer,
+ * and long enough that a device which is genuinely offline makes twelve
+ * requests an hour rather than one every few seconds. `check()` is a single
+ * conditional GET.
+ */
+export const UNKNOWN_RETRY_MS = 5 * 60 * 1000;
+
+/**
+ * Re-probe only while the standing answer is a FAILED QUESTION, and only once it
+ * has gone stale.
+ *
+ * A settled `latest` or `update` is deliberately cached for the process (see
+ * `ensureProbe`): neither can change while this build runs. `unknown` is the
+ * one state that describes a question nobody answered, so it is the one worth
+ * repeating.
+ */
+function retryUnknownIfStale(): void {
+  if (snapshot.state !== 'unknown' || unknownSince === null) return;
+  if (Date.now() - unknownSince < UNKNOWN_RETRY_MS) return;
+  resetVersionStatus();
+}
+
+/**
+ * When the standing `unknown` answer was first observed, or null when there is
+ * none to retry.
+ *
+ * A TIMESTAMP plus an EVENT, never a timer.
+ *
+ * The obvious implementation is `setTimeout(retry, 5 min)`, and it was written
+ * that way first. It is wrong twice over: a five-minute timer armed in a module
+ * singleton is a pending timer in every suite that shares this module, and
+ * `runOnlyPendingTimersAsync()` flushes it — which fired an extra update probe
+ * inside an unrelated provisioning test and broke its pairing assertion. It is
+ * also a poll, so an idle till would spend requests even while nobody is
+ * looking at the status bar.
+ *
+ * What the situation actually calls for is "ask again when the operator comes
+ * back to the app". A till's WebView goes hidden every time the cash drawer
+ * opens another activity, the screen locks, or the OS installer runs, and
+ * `visibilitychange` fires when it returns. That is the moment somebody can see
+ * the pill, which is the only moment its staleness matters.
+ */
+let unknownSince: number | null = null;
+
+/**
+ * Note when the answer became `unknown`, and forget it once it is not.
+ *
+ * Called from `emit`, so it follows the state rather than a mount.
+ */
+function syncUnknownRetry(): void {
+  if (snapshot.state !== 'unknown' || listeners.size === 0) {
+    unknownSince = null;
+    return;
+  }
+  if (unknownSince === null) unknownSince = Date.now();
+}
+
+/** Ask again if the visible app is still wearing a stale `unknown` answer. */
+function onVisibilityChange(): void {
+  // Only on the way IN: the hidden transition is when work must stop, not start.
+  if (document.visibilityState !== 'visible') return;
+  retryUnknownIfStale();
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
+  // Tied to having a consumer, not to module load: this is the same lifetime
+  // rule `ensureProbe` follows, and it keeps the listener out of processes
+  // where nothing ever asks for an update status.
+  if (listeners.size === 1 && typeof window !== 'undefined') {
+    window.addEventListener('online', onOnline);
+    // The operator returning to the app is the moment a stale answer becomes
+    // visible, and the only trigger that needs no timer. See `unknownSince`.
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
   ensureProbe();
+  // A consumer may be attaching AFTER the answer was already settled -- a
+  // banner mounting later in the session. `emit` is what normally notes the
+  // timestamp, and nothing new was emitted here.
+  syncUnknownRetry();
   return () => {
     listeners.delete(listener);
+    if (listeners.size === 0 && typeof window !== 'undefined') {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      // Nobody is watching, so there is nothing to refresh. The next mount
+      // re-probes from `subscribe` anyway.
+      unknownSince = null;
+    }
   };
 }
 
@@ -137,25 +313,44 @@ function getSnapshot(): VersionStatusInfo {
 }
 
 /**
- * Drop the shared probe so the next consumer runs a fresh one.
+ * Drop the shared answer and probe again — the "check again" entry point.
  *
  * Test seam: a module is a singleton within a test file, so without this the
  * first case's probe would be shared by every later case (including a probe
- * that never settles). Also the entry point a deliberate "check again"
- * affordance would use.
+ * that never settles).
+ *
+ * It USED to only reset the module state, which made it useless as an
+ * affordance: `useSyncExternalStore` re-reads `getSnapshot` on notification,
+ * and nothing was notified, so a mounted consumer kept rendering the stale
+ * answer. Nor did it restart the probe — `ensureProbe` runs from `subscribe`,
+ * which does not fire again for an already-mounted consumer. Clicking "check
+ * again" therefore did nothing at all, silently. An update check that fails
+ * (offline, endpoint down) also sticks for the whole session for the same
+ * reason: the settled answer is cached and never revisited.
  */
 export function resetVersionStatus(): void {
   generation += 1;
   inFlight = null;
-  snapshot = INITIAL;
+  // Cleared BEFORE the emit: `emit` re-notes the timestamp only if the new
+  // state is unknown, and a reset is by definition a fresh question rather than
+  // a stale one.
+  unknownSince = null;
+  emit(INITIAL);
+  // Only start a probe when something is watching. With no listeners the next
+  // mount's subscribe() starts one anyway, so probing here would spend a
+  // request nobody can see.
+  if (listeners.size > 0) ensureProbe();
 }
 
 /**
  * Check for update availability once per app session.
  *
  * - `checking` — initial state before the probe answers.
- * - `latest` — no updater plugin (browser/dev) or `check()` returned null.
+ * - `latest` — `check()` returned null: an endpoint answered and named no newer
+ *   release. This is the ONLY path that claims the build is current.
  * - `update` — `check()` returned an Update with a valid version.
+ * - `unknown` — `check()` threw, or there is no updater plugin to call (browser,
+ *   dev preview, E2E). Consumers must not render it as up to date.
  */
 export function useVersionStatus(): VersionStatusInfo {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

@@ -135,7 +135,7 @@ A curated chronological list of the most impactful commits from the 50–100 com
 Checklist of local test suites and verification gates passed:
 - [x] Rust unit / integration tests: `cargo test -p <crate>`
 - [x] UI unit / typecheck: `npm run typecheck`, `npm run test`
-- [x] Localization parity: `bash scripts/lint-i18n.sh` & `python scripts/verify-bundle-parity.py`
+- [x] Localization parity: `bash scripts/lint-i18n.sh` & `python3.12 scripts/verify-bundle-parity.py`
 - [x] Formatting: `cargo fmt --all -- --check`
 
 ## Files Changed
@@ -208,4 +208,4 @@ gh pr checks --watch --fail-fast -i 30
 | Update existing PR body | `gh pr edit <PR_NUMBER> --body-file pr_body.md` |
 | Check PR CI status | `gh pr checks <PR_NUMBER>` |
 
-> last audited 12-11-26 by skill-drift-guard
+> last audited 16-12-26 by skill-drift-guard

@@ -106,90 +106,16 @@ ROOT_FILE_ALLOWLIST = frozenset({
     "START_TABLET_HMR.bat",
 
 
-    "done-todo-open-debt-program.md", "todo-review-type.md",
-
-    # Added 2026-11-09 (plan-next-30-days.md §1.2). This file was TRACKED and had been
-    # flagged by this gate since r174 -- "Root-policy RED on the foreign todo.md" in the
-    # register footer, carried in every round entry for ~58 rounds. It is the owner's
-    # working plan at the root, which is exactly the class the comment above names; the
-    # omission was an oversight, not a judgement, and the gate's own message invites the
-    # fix ("add it to ROOT_FILE_ALLOWLIST if it belongs"). It belongs.
+    # Moved out 2026-12-07 (docs/plans/_active/plan-docs-system-and-budget.md P2, owner ruling): the
+    # owner plan docs that sat here now live under docs/plans/_active/ and
+    # docs/plans/_done/ with their lifecycle tokens intact. The names are removed
+    # DELIBERATELY, not tidied: this gate must fail again if a plan file is dropped
+    # back at the root, because the root set regenerated under exactly that pressure
+    # (a new root todo appeared between two measurements on 2026-12-07). Names-not-
+    # patterns cuts both ways -- removing an entry is as much a decision as adding one.
+    # `todo.md` STAYS here: allowlisted 2026-11-09 and still the owner's working
+    # todo at the root.
     "todo.md",
-
-    # Owner plan docs, same class as the two above: named individually on purpose,
-    # because the allowlist is names-not-patterns so adding one is a decision.
-    "done-todo-android-4gb-optimization-audit.md", "todo-optimize-crates.md",
-    # Added 2026-10-02. Both were committed to the repo without the list being
-    # extended, which is the oversight the comment at the top of this file
-    # describes: the rule is "extend the list in the same commit that adds the
-    # file". The decision to have them at the root was made when each landed,
-    # so adding them here enforces the stated invariant rather than making a
-    # new one. Both are tracked and clean. One carries the `todo-` token AGENTS.md 7.4
-    # requires; the other was renamed to `done-todo-` on 2026-10-14 once its §29
-    # acceptance criteria were all evidenced and the three gates it names (android-soak.sh,
-    # bundle:check:mobile, clippy/test) were confirmed to exist. See its own §31.
-    # (original line: "both carry the `todo-` token AGENTS.md 7.4" -- true when written)
-    # gives plan docs, and are plans in substance (20 and 36 open checkboxes).
-    # `todo-android-updater.md` was here and is GONE: renamed to
-    # `done-todo-android-updater.md` when its acceptance was met, and listed in the
-    # 2026-10-12 group below. A stale name here is harmless to the gate (it is a
-    # set membership test) but it makes the list lie about what exists.
-    "todo-beta-testing-january-2027.md",
-    # todo-docs-restructure.md — the docs/ restructure plan (A1-A5, B0-B4). Same
-    # class: an owner plan doc at the root, added deliberately per AGENTS.md 7.4,
-    # which puts plan files at the root and exempts `todo-` names in check-dead-refs.
-    "todo-docs-restructure.md",
-    # done-todo-restaurant-pos-reliability.md — the restaurant-POS reliability plan.
-    # Earned `done-` rename on 2026-10-23 once all P0–P8 phases and F1–F24 findings
-    # passed acceptance testing.
-    "done-todo-restaurant-pos-reliability.md",
-    "manager-codebase-review-checklist.md",
-    "manager-codebase-review-decisions.md",
-    "manager-codebase-review.md",
-    # Two in-flight plan docs that were left out of their own commits, which made
-    # this gate the only thing reporting them. Both are the class named above, not
-    # scratch: `plan-c1-install-key-s2b-s2c.md` is TRACKED (landed with 461b04c25 /
-    # 73109ee91) and carries the `plan-` token its §7.4 exemption requires;
-    # `done-todo-modular-scaffolding.md` is the same shape and still carries the
-    # `todo-` token its §7.4 exemption needs. It was renamed on 2026-10-02 once
-    # its own acceptance command ran and passed (3543 core tests, all governance
-    # gates green), which is what §7.4 says earns the `done-` prefix.
-    "plan-c1-install-key-s2b-s2c.md",
-    # The owner's 30-day plan written 2026-11-09 (the beta runway: 2026-11-09 to
-    # 2026-12-09, ending six days before the 2026-12-15 code freeze). Same class as
-    # the entries above: a tracked plan doc at the root carrying the `plan-` token
-    # its §7.4 exemption requires. Added in the commit that creates the file, which
-    # is what this gate's own docstring asks for -- the allowlist entry and the file
-    # land together or the gate is red in between.
-    "plan-next-30-days.md",
-    # The 2026-10-12 plan-doc sweep. Fourteen tracked plan documents at the root
-    # that were never added to this list, plus one STALE entry: `todo-android-
-    # updater.md` was renamed to `done-todo-android-updater.md` when its own
-    # acceptance was met (§7.4: the header says so verbatim), and the rename did
-    # not touch this list — so the gate named a file that no longer existed while
-    # the file that did exist went unlisted.
-    #
-    # Why these belong rather than being moved: AGENTS.md §7.4 puts plan files at
-    # the root and exempts `todo-`/`plan-`/`prd-` names from check-dead-refs, and
-    # the `done-` prefix is earned per §7.4, not a new location. Every one below is
-    # tracked, clean, and a plan in substance — the same class as the two groups
-    # above, added for the same stated reason: the decision to have them at the
-    # root was made when each landed, so listing them enforces the invariant at the
-    # top of this file rather than making a new one.
-    "done-plan-tablet-checkout-kds.md",
-    "done-plan-tablet-homescreen-settings.md",
-    "done-todo-android-device-identity.md",
-    "done-todo-android-hardware-thermal-printing.md",
-    "done-todo-android-updater.md",
-    "done-todo-audit-enhancement-plan.md",
-    "done-todo-audit-upgrade-plan.md",
-    "done-todo-consolidate-core-integration-tests.md",
-    "done-todo-demo-fixtures-sellable.md",
-    "done-todo-multi-terminal-sync-kds.md",
-    "done-todo-restaurant-recipe-authoring.md",
-    "done-todo-retail-vs-restaurant-product-model.md",
-    "done-todo-tablet-provisioned-workspaces-invisible-to-picker.md",
-    "done-plan-topology-web-authoring.md",
 
     # Measured exception (§5): not a duplicate of scripts/stats.json —
     # scripts/stats.ps1 and scripts/check.ps1 read this name.
@@ -202,14 +128,34 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # which writes it at the repo root by design (its own `REPORT` constant).
     # Nothing here is committed; like `.env`, it is sanctioned tool state.
     "skill-drift-report.md",
+    # Gitignored E2E build stamps, written at the root by `scripts/run-e2e.mjs`
+    # (its `BUILD_STAMPS_PATH`; .gitignore:25) so that a cached `docker build`
+    # can still clear the stale-image guard -- a cache hit's bytes ARE the current
+    # sources. The stamp is advisory: losing it re-arms the stale verdict, it never
+    # produces a false-fresh one, which is why a read-only checkout still runs E2E.
+    # The class this gate exists for is scratch that regenerates at the root; this
+    # file regenerates at the root BY DESIGN, so it is NAMED like the sanctioned
+    # tool state above rather than left to redden a local `check.sh` after every
+    # E2E run. Allowlisted 2026-12-10, when step 01 was red on this file alone:
+    # the writer arrived in `949bbc73b` with the .gitignore line and no entry here.
+    ".e2e-image-stamps.json",
     # The codebase-memory MCP indexes the workspace with its path sanitised into the
     # filename, so this checkout's two indexes land here. Gitignored derived tool state,
     # the same class as skill-drift-report.md above, and settled 2026-09-28 by naming them
     # rather than by deleting a 210 MB index or teaching the gate a pattern it refuses.
     "C-dev-kasirmu.db",
     "C-dev-encapsule.db",
-    # Owner plan docs that earned their `done-` rename; same class as the done-todo-*
-    # names above, added when the sweep caught them (2026-09-28).
+    # macOS Finder's per-directory index. Gitignored (.gitignore:103), never
+    # committed, and rewritten by the OS whenever Finder opens the folder -- the same
+    # derived-tool-state class as the two indexes above, so it is NAMED rather than
+    # deleted (deleting it is a no-op: Finder writes it back). Allowlisted 2026-12-08,
+    # when the gate turned red on this file alone.
+    ".DS_Store",
+    # Owner plan docs: NONE are listed. The root-plan names were removed
+    # DELIBERATELY on 2026-09-28 (see the comment above `todo.md`), so a plan file
+    # dropped at the root fails this gate until it moves under `docs/plans/`. That is
+    # the intended behaviour, and it is why this gate is red on `todo-pricing-model.md`
+    # as of 2026-12-08: tracked debt for its owner, not an oversight.
 
 
 
@@ -310,6 +256,13 @@ def self_test() -> int:
     allowed = tree(lambda t: (t / ".env").write_text("K=V"))
     if check(allowed):
         failures.append(".env, a sanctioned gitignored file, was flagged")
+
+    # The E2E build-stamp file is the same class as .env above, and it crossed the
+    # gate on 2026-12-10 when its writer landed without this entry. Pinned so that
+    # removing the allowlist name reddens the self-test, not just a local check.sh.
+    stamps = tree(lambda t: (t / ".e2e-image-stamps.json").write_text('{"img": 1}'))
+    if check(stamps):
+        failures.append("the E2E build-stamp file, sanctioned gitignored tool state, was flagged")
 
     empty = tree(lambda t: (t / "ghost").mkdir())
     if not any("empty directory: ghost" in f for f in check(empty)):

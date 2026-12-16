@@ -117,6 +117,8 @@ vi.mock('@fluent/react', () => ({
           'auth-pair-scan-qr': 'Scan this QR code with your phone or visit { $url }',
           'auth-setup-google-desc': 'Sign in, or create an account automatically if you are new.',
           'auth-setup-google-failed': 'Could not sign in with Google. Please try again.',
+          'auth-setup-google-failed-reserved':
+            "This email address belongs to the server's administrator account, which cannot be used to sign in to a shop. Use your own account.",
           // Linked-account panel (email code / Google sign-in / tablet pairing).
           'setup-account-google': 'Continue with Google',
           'setup-account-linked': 'Linked to { $email }.',
@@ -1555,13 +1557,16 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
     // next screen read a different one here.
     // The footer used to assert the hardcoded 'v0.0.41'. That literal was the
     // bug: every build of the release rendered it, so two APKs could not be
-    // told apart. Assert the SHAPE now -- a version, a build stamp, and the
-    // legal line -- so the footer is pinned to reading live values rather than
-    // to one frozen number. In jsdom there is no Tauri app, so the version
-    // falls back to 0.0.0 and the build id comes from the checkout.
+    // told apart. Assert the SHAPE now -- a version (or, when getVersion() has
+    // not answered, just its build stamp), the stamp itself, and the legal line
+    // -- so the footer is pinned to reading live values rather than to one
+    // frozen number. In jsdom there is no Tauri app, so getVersion() rejects
+    // and the probe's 0.0.0 sentinel is omitted: the build stamp from the
+    // checkout is the only real fact the footer can report here.
     expect(screen.getByTestId('provisioning-footer')).toHaveTextContent(
-      /^v\d+\.\d+\.\d+( · [0-9a-f]{7}(\+dirty)?)? • kasir\.mu © 2026 All rights reserved\.$/,
+      /^(v\d+\.\d+\.\d+ · )?[0-9a-f]{7}(\+dirty)? • kasir\.mu © 2026 All rights reserved\.$/,
     );
+    expect(screen.getByTestId('provisioning-footer')).not.toHaveTextContent('v0.0.0');
   });
 
   // The PAIRING twin of the test below. Provisioning had this guard; the pairing

@@ -116,7 +116,7 @@ async fn staff_login_mints_verifiable_picker_ticket() {
     .unwrap();
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = staff_login(
@@ -164,7 +164,7 @@ async fn staff_login_returns_granted_permission_keys() {
     .unwrap();
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = staff_login(
@@ -200,7 +200,7 @@ async fn create_session_replicates_the_user_into_the_store_db() {
     seed_owner(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = create_session(
@@ -249,7 +249,7 @@ async fn create_session_rejects_forged_role_id() {
     .unwrap();
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = create_session(
@@ -284,7 +284,7 @@ async fn create_session_rejects_unknown_user() {
     seed_owner(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = create_session(
@@ -321,7 +321,7 @@ async fn create_session_allows_real_owner() {
     seed_owner(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = create_session(
@@ -361,7 +361,7 @@ async fn create_session_denies_tier_disallowed_workspace_type() {
     seed_owner(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = create_session(
@@ -416,7 +416,7 @@ async fn create_session_rejects_tampered_subscription_signature() {
     seed_owner(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = create_session(
@@ -495,7 +495,7 @@ fn login_app(tier_key: Option<&str>) -> tauri::App<tauri::test::MockRuntime> {
     .unwrap();
     tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap()
 }
 
@@ -735,7 +735,7 @@ fn l194_app_with(
     set_user_assignment(&conn, &user_id, "role-owner", org_scope);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     (app, user_id)
 }
@@ -1290,7 +1290,7 @@ async fn create_session_rejects_forged_picker_ticket() {
     seed_owner(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let forged = CreateSessionArgs {

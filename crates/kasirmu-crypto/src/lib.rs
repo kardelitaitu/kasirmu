@@ -419,7 +419,7 @@ pub fn install_key_derivation_active() -> bool {
 /// readable: rows still under the old key decrypt through this slot, rows already
 /// re-encrypted decrypt through the new one. That is the whole reason the rotation
 /// order is "park the OLD key, promote the NEW one" rather than the reverse — see
-/// `plan-c1-install-key-s2b-s2c.md` §6 S2c.
+/// `docs/plans/_active/plan-c1-install-key-s2b-s2c.md` §6 S2c.
 ///
 /// **It is a READ-ONLY slot and is deliberately NOT consulted by [`portable_key`].**
 /// A write must always use the current key; if the old key could win a write, a
@@ -932,8 +932,26 @@ pub fn opens_under_current_key_only(family: AtRestFamily, value: &str) -> bool {
 /// value was never encrypted" (legacy plaintext, pass through) from
 /// "this value is our format but failed authentication" (tampering,
 /// error out).
+///
+/// # Round 34: the dialect the ENCODER emits, not the union the DECODER tolerates
+///
+/// [`base64_decode`] tried four engines, including the STANDARD `+/=`
+/// alphabet, so this gate answered "our format" for a value [`base64_encode`]
+/// could never have written. The injury sat on the legacy-passthrough arm: a
+/// pre-sealing SMTP password in the standard alphabet — an API token, a
+/// generated secret — read as ciphertext, failed every candidate key, and came
+/// back as `Err` instead of the password the operator typed, while `rewrap`
+/// returned `Ok(None)` and the rotation reported the row `Unreadable`, leaving
+/// the plaintext credential cleartext for the life of the install.
+///
+/// The gate now decodes with the ONE engine [`base64_encode`] uses, so a value
+/// carrying `+`, `/` or `=` is correctly "not our format". This is a narrowing,
+/// and it costs no tamper detection: everything this crate writes is URL-safe
+/// no-pad, so a corrupted ciphertext of ours still answers `true` and still
+/// fails closed (pinned by `tampered_ciphertext_of_ours_still_fails_closed`).
 fn looks_like_ciphertext(value: &str) -> bool {
-    match base64_decode(value) {
+    use base64::Engine;
+    match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(value) {
         Ok(bytes) => bytes.len() >= 12 + 16,
         Err(_) => false,
     }

@@ -18,6 +18,43 @@ import { isTauriWebview } from '@/api/tauri';
 export const WEBSITE_ORIGIN = 'https://ozpos.my.id';
 
 /**
+ * The web dashboard, where a merchant signs in and activates the licence this
+ * terminal is missing.
+ *
+ * NOT the licence server: `license.kasir.mu` is the JSON API behind the web
+ * pages, so a browser sent there lands on an API error rather than on anything
+ * offering "activate". The marketing site's per-locale account portal is the
+ * surface that does this — it shows the account's licence key and links the
+ * activation guide (`AccountQuickActions` → `/{locale}/docs/activation`).
+ *
+ * It targets `/login` rather than `/account` on purpose. A browser that has
+ * never signed in only reaches the account page's "you are not signed in"
+ * placeholder, which costs a second click; `AuthForm` honours `?next=` (same-origin
+ * paths only, `lib/safe-next.ts`), so signing in lands back on the account page
+ * that carries the key.
+ *
+ * Locale-prefixed because the site is served path-prefixed only (`/en/…`,
+ * `/id/…`) — the bare origin 404s. An unknown or absent locale falls back so
+ * this can never build `/undefined/login`.
+ */
+export function dashboardActivationUrl(locale: string | null | undefined, fallbackLocale = 'en'): string {
+  const code = locale === 'en' || locale === 'id' ? locale : fallbackLocale;
+  const account = `/${code}/account`;
+  return `${WEBSITE_ORIGIN}/${code}/login?next=${account}`;
+}
+
+/**
+ * Open the web dashboard in the OS browser so the merchant can sign in and
+ * activate.
+ *
+ * Routed through `openExternalUrl` — see the note there for why the tablet's
+ * WebView silently discards `window.open`.
+ */
+export function openDashboardActivation(locale: string | null | undefined): void {
+  void openExternalUrl(dashboardActivationUrl(locale));
+}
+
+/**
  * Open an ABSOLUTE URL in the OS default browser, in both shells.
  *
  * `window.open()` cannot be used for this on the tablet. It needs either
@@ -77,7 +114,7 @@ export const openProductImagesScoped = async (
  * Open a Google Images search for a product on the TABLET shell.
  *
  * The tablet registers open_product_images and NOT the scoped twin (measured
- * 2026-10-25: apps/mobile-tauri/src/lib.rs:1204 registers the unscoped command;
+ * 2026-10-25: apps/mobile-tauri/src/lib.rs:1204 AS OF 749a9fa19 registers the unscoped command;
  * the scoped twin has ZERO registrations there). The tablet command is a
  * global-db read because the tablet AppState cannot build a BridgeCtx yet, and
  * its own module doc names the desktop command as the other half.

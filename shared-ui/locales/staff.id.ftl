@@ -354,3 +354,7 @@ org-switcher-cancel = Batal
 org-switcher-confirm = Ganti
 org-selector-default = Organisasi default
 org-selector-label = Organisasi
+
+# Explicit submit for a PIN pad. Shown whenever this device does not already know
+# how long the PIN is, so the pad never has to guess when the entry is finished.
+pin-confirm = Konfirmasi

@@ -2,7 +2,7 @@
 //!
 //! Provides available and total disk capacity measurement for the volume
 //! containing a database or application directory, and checks against the
-//! critical 500 MB threshold (todo-beta-testing-january-2027.md §2.2).
+//! critical 500 MB threshold (docs/plans/_active/todo-beta-testing-january-2027.md §2.2).
 //!
 //! Key items:
 //! - [`DiskSpace`] — available and total bytes on the checked volume.
@@ -37,6 +37,34 @@ pub fn is_storage_low(path: &Path) -> bool {
     }
 }
 
+/// The directory whose volume `path` lives on — the argument both platform
+/// backends below hand to their FFI call.
+///
+/// This used to be `path.parent().unwrap_or(path)`, which reads as "fall back to
+/// the path itself when there is no parent". Both halves of it were wrong.
+/// `Path::parent` answers `Some("")` for a bare relative filename, not `None`,
+/// so the fallback could never fire and the empty string went to the FFI call
+/// instead. And when the leaf does not exist yet — which is the normal case for
+/// a backup or export destination — neither branch helps: `statvfs` fails with
+/// ENOENT for a path whose last component is missing, so `get_disk_space`
+/// measured nothing at all. `statvfs` needs an existing directory, so the
+/// nearest existing ancestor is what the caller is actually asking for.
+fn volume_dir(path: &Path) -> &Path {
+    let mut candidate = path;
+    loop {
+        if candidate.as_os_str().is_empty() {
+            return Path::new(".");
+        }
+        if candidate.exists() {
+            return candidate;
+        }
+        match candidate.parent() {
+            Some(parent) => candidate = parent,
+            None => return Path::new("."),
+        }
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::DiskSpace;
@@ -60,11 +88,7 @@ mod imp {
     }
 
     pub fn get_disk_space(path: &Path) -> Result<DiskSpace, String> {
-        let dir = if path.is_file() {
-            path.parent().unwrap_or(path)
-        } else {
-            path
-        };
+        let dir = super::volume_dir(path);
         let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
         wide.push(0);
 
@@ -97,11 +121,7 @@ mod imp {
     use std::path::Path;
 
     pub fn get_disk_space(path: &Path) -> Result<DiskSpace, String> {
-        let dir = if path.is_file() {
-            path.parent().unwrap_or(path)
-        } else {
-            path
-        };
+        let dir = super::volume_dir(path);
         let c_path = CString::new(dir.as_os_str().as_bytes())
             .map_err(|e| format!("invalid path for statvfs: {e}"))?;
 

@@ -3,7 +3,7 @@ title: API Read Tiers
 description: Control GET access through scoped JWT permissions — mint, preset, call.
 category: reference
 order: 3
-updated: "2026-09-01"
+updated: "2026-12-08"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · First audit stamp this page has carried. It is a USER-FACING integrator guide, so every technical claim was re-derived at HEAD rather than read: the mint, preset, call and error contracts are exactly what the code does.
@@ -24,8 +24,9 @@ compatible — existing integrations work untouched).
 
 The read gate runs on the cloud server's REST API (spec 0047). All
 protected GET routes (products, categories, exchange rates, plan,
-sales, images) return `403 insufficient_scope` when the token's
-permissions list lacks the required key.
+sales, images, and the topology replication pull) return `403
+insufficient_scope` when the token's permissions list lacks the
+required key.
 
 ## Presets
 
@@ -122,6 +123,7 @@ Every protected GET route is mapped to a registry key:
 | GET /api/v1/images:pack | `products:read` | no |
 | GET /api/v1/images:missing | `products:read` | no |
 | GET /api/v1/images/{hash16} | `products:read` | no |
+| GET /api/v1/topology/revisions/pull | `topology:write` | no |
 
 The drift guard (`every_spec_get_operation_has_read_key_entry` in
 `openapi_tests.rs`) ensures this map stays in sync with the OpenAPI
@@ -144,6 +146,12 @@ the tiers:
 - `reports:view`
 - `analytics:view`
 - `audit:view`
+- `topology:write`
+
+`topology:write` is the only write-named key in that set, and it is there because the
+route it guards — `GET /api/v1/topology/revisions/pull` — is a read that the registry
+files under the topology family's write permission. Gate it on a write key deliberately
+if the pull mutates replicas; do not rename the key to make the table look tidy.
 
 Grow the system by adding keys here — never by inventing a parallel
 taxonomy. See the [user roles guide](/en/docs/user-roles/) for the
@@ -154,4 +162,31 @@ full registry.
 Open an issue tagged `auth-read-tiers` or ask in the dev Slack
 `#api` channel.
 
-> last audited 11-10-26 by docs-auditor
+### Re-verified 2026-12-08 — one route was missing from this page
+
+`kasirmu_api::read_tiers::READ_KEY_MAP` holds **13** entries today, not the twelve the
+2026-10-11 stamp recorded. The thirteenth is
+`GET /api/v1/topology/revisions/pull` → `topology:write` → PII `false`, added by `2907a50e4`
+("fix(api): gate the topology replication pull route in READ_KEY_MAP") on 2026-10-23 — twelve days
+after this page was stamped ACCURATE. The route is registered in `crates/kasirmu-api/src/lib.rs` and
+described in `crates/kasirmu-api/src/routes/topology.rs`, so it is a live documented route that the
+table did not list, which is the one failure mode this page must never have: a reader taking the
+table as the whole read surface would mint a token without the key and get a `403` on a route the
+page says does not exist.
+
+Everything else re-derived at HEAD and held: the twelve original rows still match their
+`(method, path, key, pii)` entries exactly; `GET /api/v1/sales/{id}` is still the only `pii: true`
+entry; `TERMINAL_PRESET`, `DASHBOARD_PRESET` and `AUDIT_PRESET` still carry exactly the keys listed
+above; `insufficient_scope` still builds the `403 {"error":"insufficient_scope"}` body;
+`routes/tokens.rs` still answers `422` with `unknown_permission` and `unknown_preset`;
+`OZ_TERMINAL_READ_TIER=full` is still read and still warns once; and both named tests exist —
+`every_spec_get_operation_has_read_key_entry` in `apps/cloud-server/src/openapi_tests.rs` and
+`dashboard_preset_disjoint_from_pii_routes` in `crates/kasirmu-api/src/read_tiers_tests.rs`.
+
+Why the drift survived: the read-key map is the one table on this site that is *derivable* from code,
+and the drift guard that would have caught it (`every_spec_get_operation_has_read_key_entry`) checks
+the `READ_KEY_MAP` against the OpenAPI spec — it does not check this page. A route can therefore be
+gated correctly in code, guarded correctly in CI, and still be absent from the prose. Nothing is
+broken; the table was one row short and now is not.
+
+> last audited 08-12-26 by docs-auditor

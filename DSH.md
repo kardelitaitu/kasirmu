@@ -1,5 +1,12 @@
 # TOOL CALL & RUN_CODE (Code Mode)
 
+> **Scope (added 2026-12-08):** a harness note retained by `e09d45cd3` ("docs(agents): retain
+> orchestration journals and harness notes") on 2026-09-09. It describes the DSH **code-mode**
+> tool contract, not this repository. In DSH's default tool-calling preset every tool is callable
+> directly — that is how the session that added this note was running — so the wire rules below
+> describe one preset, not a universal rule. It is not project documentation and carries no
+> docs-auditor stamp; a codebase claim here would belong in a guide, not in this file.
+
 MISSION: every tool call succeeds on first attempt, or fails loudly with a diagnosable error — never silently, never with a fabricated result.
 
 ## Wire rules

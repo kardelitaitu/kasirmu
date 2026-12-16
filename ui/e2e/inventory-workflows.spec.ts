@@ -101,7 +101,15 @@ test.describe('Inventory Workflows — Full', () => {
     await searchInput.fill('latte');
 
     // Product results must appear (mock returns filtered products).
-    const productItem = page.locator('.inv-adjust-product-item').first();
+    //
+    // SCOPED TO BUTTON, measured 2026-12-08: the LOADING SKELETON renders the same
+    // `.inv-adjust-product-item` class (InventoryAdjustmentScreen.tsx:298-306, as
+    // `div`s) while the real results are `button`s (:318-321). The unscoped
+    // `.first()` could resolve to a skeleton -- visible, so `toBeVisible` passed --
+    // and the click then hit a `div` with no handler, so `selectedSku` never set and
+    // `.inv-adjust-selected-product` never appeared. The tag qualifier is the whole
+    // fix: the skeleton has no button.
+    const productItem = page.locator('button.inv-adjust-product-item').first();
     await expect(productItem).toBeVisible({ timeout: 5_000 });
 
     // Click a product to select it.

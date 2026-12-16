@@ -194,7 +194,7 @@ async fn mark_status_scoped_by_order_id_only() {
 /// `webhooks/midtrans.rs:219-221` treats THREE statuses as terminal when deciding
 /// whether a redelivery is "already processed": `settlement`, `capture`, **and**
 /// `amount_mismatch`. But `MarkStatus`'s SQL guard protects only two of them
-/// (`midtrans_ledger.rs:297`, `:320`: `status NOT IN ('settlement', 'capture')`).
+/// (`midtrans_ledger.rs:335`, `:352`: `status NOT IN ('settlement', 'capture')`).
 ///
 /// **The consequence is money-shaped.** `amount_mismatch` is the flag that says *a
 /// correctly-signed settlement disagreed with what we charged*. A later notification

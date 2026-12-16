@@ -1,8 +1,9 @@
 <!-- Superseded audit marker (2026-07-22 · Hermes-Agent, body kept verbatim) · retained · status: ACCURATE (0 findings) · DONE card accurately reflects code: apps/desktop-client/tauri.conf.json + apps/tablet-client/tauri.conf.json both have NON-NULL strict CSP allowlists matching the acceptance criteria (default-src 'self', script-src 'self', style-src 'self' 'unsafe-inline', connect-src 'self' + dev/asset schemes, frame-src 'none', object-src 'none', base-uri/form-action 'self'); docs/specs/_active/2026-07-12-desktop-app-audit.md §2 marked C-3 CLOSED (file stamped earlier) · closed by commit 2026-07-23 per card -->
 
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit of the 2026-09-29 pass, merged below; both prior stamps retained. The security claim is re-verified at the source of truth, not through the prior stamp: `security.csp` is NON-NULL in both live clients — `apps/desktop-tauri/tauri.conf.json` and `apps/mobile-tauri/tauri.conf.json` each carry a full allowlist beginning `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' …`. The two properties the card's acceptance criteria called out both hold: `script-src 'self'` with NO `'unsafe-inline'`/`'unsafe-eval'`, and `style-src` carrying the single documented `'unsafe-inline'` exception for the Fluent React tree that the Risks section predicted. `frame-src 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` all present. The strings have since grown `img-src`/`media-src` asset schemes, a connect-src list naming `api.ipify.org`, GitHub and both licence hosts, and `upgrade-insecure-requests` — additions, not relaxations, and consistent with the platform exceptions the card anticipated. · LEFT AS WRITTEN: the pre-rebrand `apps/desktop-client`/`apps/tablet-client` names and the `oz-pos-app`/`oz-pos-tablet` crate names in the plan/verification blocks — those are the card's frozen baseline, and the 2026-09-29 stamp already records why the web surfaces (Cloudflare-worker CSP) are a different posture that must not be conflated with these Tauri configs. · NOT re-measured: the per-platform WebView enforcement behaviour, and whether a config-validation test asserting non-null csp was ever added (the card lists it as an acceptance item, unchecked, and no such test was found in this pass's scope). -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 0 minor) · Repaired this pass: the two retired tauri.conf.json paths in the Summary and the Baseline block are annotated inline as superseded, with the live configs named (apps/desktop-tauri/tauri.conf.json line 30 and apps/mobile-tauri/tauri.conf.json line 21, both strict allowlists). The closed record is untouched; a dated closed-record note records that this card stays in docs/specs/_active/ deliberately. -->
 
-<!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded body kept verbatim:
+<!-- STAMP MERGED INTO THIS ONE (2026-12-08) — superseded body kept verbatim:
+>  Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit of the 2026-09-29 pass, merged below; both prior stamps retained. The security claim is re-verified at the source of truth, not through the prior stamp: `security.csp` is NON-NULL in both live clients — `apps/desktop-tauri/tauri.conf.json` and `apps/mobile-tauri/tauri.conf.json` each carry a full allowlist beginning `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' …`. The two properties the card's acceptance criteria called out both hold: `script-src 'self'` with NO `'unsafe-inline'`/`'unsafe-eval'`, and `style-src` carrying the single documented `'unsafe-inline'` exception for the Fluent React tree that the Risks section predicted. `frame-src 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` all present. The strings have since grown `img-src`/`media-src` asset schemes, a connect-src list naming `api.ipify.org`, GitHub and both licence hosts, and `upgrade-insecure-requests` — additions, not relaxations, and consistent with the platform exceptions the card anticipated. · LEFT AS WRITTEN: the pre-rebrand `apps/desktop-client`/`apps/tablet-client` names and the `oz-pos-app`/`oz-pos-tablet` crate names in the plan/verification blocks — those are the card's frozen baseline, and the 2026-09-29 stamp already records why the web surfaces (Cloudflare-worker CSP) are a different posture that must not be conflated with these Tauri configs. · NOT re-measured: the per-platform WebView enforcement behaviour, and whether a config-validation test asserting non-null csp was ever added (the card lists it as an acceptance item, unchecked, and no such test was found in this pass's scope).
 Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · ACCURATE, and the security claim verifies — which is not a given for a card marked DONE. Re-checked at the source rather than through the prior stamp: `security.csp` is NON-NULL in BOTH current clients, at `apps/desktop-tauri/tauri.conf.json` and `apps/mobile-tauri/tauri.conf.json`. The desktop value begins `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' …`, which is the exact shape the acceptance criteria specified: `script-src 'self'` with no `'unsafe-inline'` and no `'unsafe-eval'`, and `style-src 'self' 'unsafe-inline'` carrying the one documented exception for the Fluent-driven React tree that the Risks section predicted would be needed. The Risks section's own prediction was right, which is worth noting: this spec identified its most likely future complication before implementation and the implementation matched. · A CROSS-CHECK AGAINST A NEARBY DOCUMENT MAKES THE POSTURE CLEARER THAN EITHER DOES ALONE. The archived retail-POS theming audit (round 8) recorded that the admin/dashboard SPAs still carry `'unsafe-inline'` in their `script-src` and that `/__oz/session` is served on the apex host. Those are WEB surfaces governed by the Cloudflare worker's CSP, not by these Tauri config files, so there is no contradiction — but a reader who knows only one of the two documents could easily conflate them and conclude either that the Tauri hardening did not happen or that the web surfaces inherit it. It does not, and this stamp is the place that distinction is written down. · The pre-restructure paths throughout the body (`apps/desktop-client/…`, `apps/tablet-client/…`, `cargo build -p kasirmu-app -p kasirmu-mobile`) are left exactly as written: this is a closed spec card whose baseline records the state it was written against, and the acceptance criteria are the record of what was agreed, not a worklist to re-run. The 2026-07-22 Hermes stamp is retained as original evidence; footer bumped to match the new stamp.
 -->
 # C-3 — Enable a strict Content Security Policy (`csp: null` → explicit allowlist)
@@ -16,10 +17,21 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · A
 - **Closes:** audit finding C-3 (2026-07-12-desktop-app-audit)
 - **Audit source:** `docs/specs/_active/2026-07-12-desktop-app-audit.md` §2
 
+> **Closed-record note (2026-12-08, docs-auditor):** this card is CLOSED — its finding was fixed by
+> the commit named above and the fixed posture is re-verified at the live coordinates the Summary
+> and Baseline now name inline. It remains in `docs/specs/_active/` **deliberately**: `_active/` also
+> holds this repo's audit-closure specifications, and relocating a closed card would orphan the
+> cross-references its parent audit and its `c`-series siblings carry. The `_active/` lifecycle
+> description in `docs/specs/README.md` was corrected the same day to say so.
+
 ## Summary
 
-`apps/desktop-client/tauri.conf.json` and
-`apps/tablet-client/tauri.conf.json` set `security.csp = null`, which
+`apps/desktop-client/tauri.conf.json` **(path retired in the rebrand — superseded
+2026-12-08: the live file is `apps/desktop-tauri/tauri.conf.json`, whose strict
+allowlist begins at line 30, verified this pass)** and
+`apps/tablet-client/tauri.conf.json` **(path retired in the rebrand — superseded
+2026-12-08: the live file is `apps/mobile-tauri/tauri.conf.json`, same strict
+allowlist at line 21)** set `security.csp = null`, which
 disables the Tauri WebView's Content Security Policy. Any HTML/JS
 loaded from any origin can execute, which is an XSS → RCE vector
 under the Tauri IPC threat model. Replace the `null` value with a
@@ -29,10 +41,10 @@ needs (local assets, IPC, asset scheme).
 ## Baseline (pre-fix)
 
 ```json
-// apps/desktop-client/tauri.conf.json:23-25
+// apps/desktop-client/tauri.conf.json:23-25   [superseded 2026-12-08: path retired in the rebrand; live file apps/desktop-tauri/tauri.conf.json, strict allowlist at line 30]
 "security": { "csp": null }
 
-// apps/tablet-client/tauri.conf.json (same shape, separate file)
+// apps/tablet-client/tauri.conf.json (same shape, separate file)   [superseded 2026-12-08: path retired in the rebrand; live file apps/mobile-tauri/tauri.conf.json, strict allowlist at line 21]
 ```
 
 The Tauri WebView's default CSP is permissive when `null`; any
@@ -164,4 +176,4 @@ cd ..
 - PCI-DSS §6.5.7 (cross-site scripting in custom code)
 - OWASP ASVS V5 (input/output validation)
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

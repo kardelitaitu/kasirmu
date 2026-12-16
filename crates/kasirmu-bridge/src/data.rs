@@ -193,7 +193,28 @@ async fn create_backup_direct(
 /// The backup is validated before the request is written. A candidate the boot path
 /// would refuse leaves NO request on disk, so a failed update cannot queue a restore
 /// that would refuse at the next boot and confuse the operator.
-#[allow(dead_code)] // wired by the updater lane; the boot consumer is the reader
+///
+/// # Why nothing calls it yet (UPDR-01)
+///
+/// This function has NO caller in the tree. It is reachable only from its own tests
+/// (`data_tests.rs`) and the shell's C8/S6 test (`apps/desktop-tauri/src/recovery_tests.rs`),
+/// which prove the two halves fit; the updater itself never queues.
+/// The updater banner's install handler calls the ungated `create_backup` and stops there --
+/// it persists `updater.previous_version` / `updater.last_backup_path` (the latter into
+/// localStorage, so not even into the store the tablet writes) and installs, so the
+/// pre-update safety net is still exactly the decorative defect review 14.1 item 4 named.
+///
+/// The reason it stays unwired is a HAZARD, not an omission. The boot consumer swallows
+/// a pending request on the NEXT start whatever caused it: `consume_pending_restore` runs
+/// from each shell's setup phase, before `AppState::new` opens anything, and
+/// promotes the backup with no idea whether the update it preceded succeeded. So wiring
+/// this unconditionally would restore the PRE-update backup on the first successful boot,
+/// discarding every write made since the update -- and on the tablet the window is
+/// unbounded, because `prepare_and_launch_update` returns to the caller and the APK is
+/// launched by hand later (`apps/mobile-tauri/src/commands/updater.rs:474-504`). The
+/// completion needs a success discriminator (record that the new build booted, and only
+/// then drop the request), which is tracked in `docs/records/findings/audit-open-findings.md`.
+#[allow(dead_code)] // no caller yet; the hazard that blocks wiring is recorded under UPDR-01
 pub async fn queue_pre_update_restore_candidate(
     db_path: &Path,
 ) -> Result<QueueRestoreCandidateResult, BridgeError> {
@@ -278,6 +299,11 @@ pub async fn export_data(
 /// failure mode of a mis-scoped export is a merchant reading their own data — the outcome
 /// §2.6 exists to produce — whereas the failure mode of a mis-scoped session mask is granting
 /// selling rights to a banned tenant.
+///
+/// **The event names the permission its GATED twin checks** (`SETTINGS_EDIT`, enforced by
+/// `export_data` above), not the one the backup pair happens to use. Both twins gate the
+/// same body, so naming DATA_EXPORT here would send an operator to the wrong control while
+/// still looking loud; `data_tests.rs` pins the field to the constant the gate reads.
 pub async fn export_data_without_session(
     ctx: &BridgeCtx<'_>,
     args: ExportDataArgs,
@@ -285,7 +311,7 @@ pub async fn export_data_without_session(
     tracing::warn!(
         event = "export_ungated_no_session",
         operation = "export_data_without_session",
-        skipped_permission = permissions::DATA_EXPORT,
+        skipped_permission = permissions::SETTINGS_EDIT,
         "ran a data export with no session identity presented: this command takes no token, so the permission was not checked"
     );
     export_data_direct(ctx, args).await
@@ -559,30 +585,11 @@ pub async fn import_data(
         }
     }
 
-    let mut products_imported = 0;
-    for val in payload.products {
-        if let Ok(product) = serde_json::from_value::<kasirmu_core::Product>(val) {
-            let sku_str = product.sku.to_string();
-            let exists = existing_skus.contains(&sku_str);
-            let cur_str = std::str::from_utf8(&product.price.currency.0)
-                .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))?;
-            if exists {
-                tx.execute(
-                    "UPDATE products SET name = ?1, price_minor = ?2, currency = ?3, category_id = ?4, barcode = ?5, updated_at = ?6 WHERE sku = ?7",
-                    rusqlite::params![product.name, product.price.minor_units, cur_str, product.category_id, product.barcode.as_ref().map(|b| b.as_str()), &now, &sku_str],
-                )?;
-            } else {
-                tx.execute(
-                    "INSERT INTO products (id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    rusqlite::params![product.id, &sku_str, product.name, product.price.minor_units, cur_str, product.category_id, product.barcode.as_ref().map(|b| b.as_str()), &now, &now],
-                )?;
-                existing_skus.insert(sku_str);
-            }
-            products_imported += 1;
-        }
-    }
-
+    // Categories are imported BEFORE products because `products.category_id`
+    // is a real foreign key and every connection opens with `foreign_keys = ON`
+    // (apps/desktop-tauri/src/state/db_open.rs:38): writing a categorized
+    // product first aborted the whole import on a fresh store even when the
+    // package carried the row it referenced.
     let mut existing_categories = std::collections::HashSet::new();
     {
         let mut stmt = tx
@@ -621,6 +628,115 @@ pub async fn import_data(
                 )?;
             }
             categories_imported += 1;
+        }
+    }
+
+    let mut products_imported = 0;
+    for val in payload.products {
+        if let Ok(product) = serde_json::from_value::<kasirmu_core::Product>(val) {
+            let sku_str = product.sku.to_string();
+            let exists = existing_skus.contains(&sku_str);
+            let cur_str = std::str::from_utf8(&product.price.currency.0)
+                .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))?;
+            // A package exported with only the products arm (or an older or
+            // hand-edited package) can reference a category it never carried.
+            // The foreign key would abort the WHOLE import; write the product
+            // uncategorised instead and say so in the log.
+            let category_id = match product.category_id {
+                Some(id) if existing_categories.contains(&id) => Some(id),
+                Some(id) => {
+                    tracing::warn!(
+                        sku = %sku_str,
+                        category = %id,
+                        "importing a product whose category is in neither the package nor the store"
+                    );
+                    None
+                }
+                None => None,
+            };
+            // IMPORT-03: the export serialises the whole Product struct, so the
+            // package carries the catalog columns the old import never wrote —
+            // writing only the eight legacy columns reset product_type to
+            // 'retail', track_serial to 0 and cost_minor to 0, dropped
+            // brand/rack_location/notes/unit, and flipped is_active to 1. A
+            // restaurant package restored this way made every menu item demand
+            // finished-goods stock it never tracks.
+            //
+            // default_supplier_id stays out of both arms: suppliers are not an
+            // export type, so the id names a row that may not exist here and the
+            // foreign key would abort the whole import. is_active is written on
+            // INSERT (a fresh row takes the package value) but never on UPDATE —
+            // whether a retired product stays retired is a local merchandising
+            // decision, the same policy IMPORT-01 pins for users.is_active. The
+            // row version is restored on INSERT only; a re-import is not a CAS
+            // write.
+            //
+            // An older package (or Product::new) carries an empty
+            // price_updated_at; the row is being created now, so stamp it with
+            // the import time instead of the empty sentinel.
+            let price_updated_at = if product.price_updated_at.is_empty() {
+                now.clone()
+            } else {
+                product.price_updated_at.clone()
+            };
+            if exists {
+                tx.execute(
+                    "UPDATE products SET
+                         name = ?1, price_minor = ?2, currency = ?3, category_id = ?4, barcode = ?5, updated_at = ?6,
+                         product_type = ?7, track_serial = ?8, cost_minor = ?9, brand = ?10,
+                         rack_location = ?11, notes = ?12, unit = ?13,
+                         price_updated_at = CASE WHEN price_minor <> ?2 OR currency <> ?3 THEN ?14 ELSE price_updated_at END
+                     WHERE sku = ?15",
+                    rusqlite::params![
+                        product.name,
+                        product.price.minor_units,
+                        cur_str,
+                        category_id,
+                        product.barcode.as_ref().map(|b| b.as_str()),
+                        &now,
+                        product.product_type.as_str(),
+                        product.track_serial,
+                        product.cost_minor,
+                        product.brand,
+                        product.rack_location,
+                        product.notes,
+                        product.unit,
+                        &price_updated_at,
+                        &sku_str
+                    ],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO products (
+                         id, sku, name, price_minor, currency, category_id, barcode,
+                         created_at, updated_at, price_updated_at, track_serial, product_type,
+                         cost_minor, brand, rack_location, notes, unit, is_active, version
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                    rusqlite::params![
+                        product.id,
+                        &sku_str,
+                        product.name,
+                        product.price.minor_units,
+                        cur_str,
+                        category_id,
+                        product.barcode.as_ref().map(|b| b.as_str()),
+                        &now,
+                        &now,
+                        &price_updated_at,
+                        product.track_serial,
+                        product.product_type.as_str(),
+                        product.cost_minor,
+                        product.brand,
+                        product.rack_location,
+                        product.notes,
+                        product.unit,
+                        product.is_active,
+                        product.version
+                    ],
+                )?;
+                existing_skus.insert(sku_str);
+            }
+            products_imported += 1;
         }
     }
 
@@ -718,9 +834,20 @@ pub async fn import_data(
             if let Ok(user) = serde_json::from_value::<kasirmu_core::User>(val) {
                 let exists = existing_users.contains(&user.id);
                 if exists {
+                    // IMPORT-01: `is_active` is deliberately NOT updated.
+                    // Whether an account may log in is a LOCAL provisioning
+                    // decision — an operator deactivates a departing member —
+                    // while a package carries whatever flag the exporting
+                    // install happened to hold. Writing it here let a routine
+                    // import lock a live account out (package said inactive)
+                    // or revive one the operator had disabled. The CLI twin
+                    // has always left the column alone:
+                    // `kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`
+                    // (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1131`)
+                    // pins the same policy for this repo.
                     tx.execute(
-                        "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, is_active = ?4, updated_at = ?5 WHERE id = ?6",
-                        rusqlite::params![user.username, user.display_name, user.role_id, user.is_active, &now, user.id],
+                        "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, updated_at = ?4 WHERE id = ?5",
+                        rusqlite::params![user.username, user.display_name, user.role_id, &now, user.id],
                     )?;
                 } else {
                     // The package DOES carry `pin_hash` (the egress arm above
@@ -738,8 +865,27 @@ pub async fn import_data(
                          VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
                         rusqlite::params![user.id, user.username, "", user.display_name, user.role_id, &now, &now],
                     )?;
-                    existing_users.insert(user.id);
+                    existing_users.insert(user.id.clone());
                 }
+                // IMPORT-02: `authorize_with` resolves the role through the
+                // ASSIGNMENT first and falls back to `users.role_id` only for
+                // a legacy account with no row
+                // (`crates/kasirmu-core/src/db/staff.rs:484`). Writing
+                // `role_id` on `users` alone therefore changed the role the
+                // Staff screen SHOWED while leaving the permissions the
+                // account actually HELD, so an import could neither demote
+                // nor promote. `update_user_in_tx` keeps the pair in sync on
+                // every other write (spec 0048: the assignment mirrors the
+                // role); this arm must too. ON CONFLICT writes ONLY the role
+                // and `updated_at`, so an existing branch/workspace scope
+                // survives the import, and the INSERT form seeds the same
+                // global/all/all default the staff editor uses.
+                tx.execute(
+                    "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, updated_at)
+                     VALUES (?1, ?2, 'global', 'all', 'all', ?3)
+                     ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at",
+                    rusqlite::params![user.id, user.role_id, &now],
+                )?;
                 users_imported += 1;
             }
         }
@@ -850,17 +996,28 @@ pub async fn create_backup_to(
     // operator chose is benign, but a bridged cache path is constructed by JS
     // and must not escape the app cache via `..`.
     validate_contained_path(target_path)?;
-    // Preflight disk space before creating backup snapshot (Phase 3 data layer)
-    let conn = ctx.lock_global().await;
     let target = Path::new(target_path);
-    if let Ok(space) = platform_instance_guard::get_disk_space(target) {
+    // Preflight disk space before creating backup snapshot (Phase 3 data layer).
+    //
+    // BR-C4: the size comes from PRAGMAs, so the connection is read in a scope
+    // of its own and DROPPED before the probe. The guard is one mutex around
+    // the database connection that every other command waits on, and a
+    // `statfs` can block on a slow or network volume, so asking for disk
+    // space while holding it stalls the whole app for a question about the
+    // filesystem. This is the shape `create_backup_direct` above records for
+    // the desktop pair; this command was written after that fix and re-introduced
+    // the shape it removed.
+    let db_size = {
+        let conn = ctx.lock_global().await;
         let page_count: i64 = conn
             .query_row("PRAGMA page_count", [], |row| row.get(0))
             .unwrap_or(0);
         let page_size: i64 = conn
             .query_row("PRAGMA page_size", [], |row| row.get(0))
             .unwrap_or(4096);
-        let db_size = (page_count.max(0) as u64).saturating_mul(page_size.max(0) as u64);
+        (page_count.max(0) as u64).saturating_mul(page_size.max(0) as u64)
+    };
+    if let Ok(space) = platform_instance_guard::get_disk_space(target) {
         let required_bytes = db_size.saturating_add(50 * 1024 * 1024);
         if space.available_bytes < required_bytes {
             return Err(BridgeError::Invalid(format!(
@@ -869,8 +1026,13 @@ pub async fn create_backup_to(
             )));
         }
     }
-    let store = Store::new(&conn);
-    store.backup(target_path)?;
+    // BR-C4: the guard's scope is the snapshot and nothing else. The size stat
+    // and every other filesystem call sit outside it.
+    {
+        let conn = ctx.lock_global().await;
+        let store = Store::new(&conn);
+        store.backup(target_path)?;
+    }
     let size_bytes = std::fs::metadata(target_path).map(|m| m.len()).unwrap_or(0);
     Ok(BackupResult {
         path: target_path.to_string(),

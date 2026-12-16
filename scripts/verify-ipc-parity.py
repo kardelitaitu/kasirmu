@@ -31,9 +31,12 @@ Extraction rules (mirrors the ADR #7 command layout):
   under the production `ui/src` trees (api, hooks, frontend, components,
   contexts, features, utils). `__tests__/` is excluded — the dev-mock
   there registers its own superset and would mask real gaps (F-008).
-- Shell side: the single `generate_handler![...]` block in
-  `apps/<shell>-client/src/lib.rs`; entries are `commands::mod::fn`
-  paths or bare `fn` names; the last path segment is the command name.
+- Shell side: the single `generate_handler![...]` block under
+  `apps/<shell>-tauri/src/`, resolved by CONTENT (the entry point `lib.rs`,
+  else the sibling file a split moved it into -- measured 2026-12-10, when
+  the shell split moved it into `app_builder.rs` and this gate read an empty
+  registry from lib.rs); entries are `commands::mod::fn` paths or bare `fn`
+  names; the last path segment is the command name.
 - Dev-mock side: every `.ts`/`.tsx` file under `ui/src/dev-mock/`, read
   recursively, because that surface is a tree now and not a file -- the
   gate walks the whole tree as of cb0175ce26, and read only the router
@@ -193,7 +196,7 @@ UI_FALLBACK_TERNARY_RE = re.compile(
 #     const start = sessionToken ? (id: string) => startScannerScoped(sessionToken, id) : startScanner
 # did not match at all, while `? () => stopScannerScoped(sessionToken) : stopScanner` did -- and the
 # leg under-reported its own population because of it: `start_scanner` and `lookup_by_barcode` sit in
-# exactly that shape at ui/src/features/sales/useBarcodeScanner.ts:63 and :83 and never appeared in
+# exactly that shape at ui/src/features/sales/useBarcodeScanner.ts:63 and :83 AS OF 7fc74552c^ (the no-session arms 7fc74552c retired; the scoped calls sit at :73 and :84) and never appeared in
 # the counts the T21 decision was going to be made from. Same shape as the round-24 near-miss, where
 # requiring `wrapper(` hid every bare `: listScanners`: a matcher written against the FIRST form it
 # saw reads as a clean census of a family it cannot see. `[^)]*` cannot cross the closing paren of
@@ -432,7 +435,7 @@ def wrapper_reach(files: list[tuple[str, str]], cmd: str) -> dict[str, list[str]
         # tablet `adjust_stock` was graded "reachable from the programmatic client" on
         # `ui/src/api/client/products.ts:57`, an `async adjustStock(...)` method of
         # `ProductsClient` whose file imports only TYPES, while the actual wrapper lives at
-        # `ui/src/api/products.ts:175`. No file imported that wrapper, so the honest bucket
+        # `ui/src/api/products.ts:178`. No file imported that wrapper, so the honest bucket
         # is empty -- the same bare-name collision the Rust-side `fn_call_sites` exclusion
         # was written for, arriving on the UI side.
         #
@@ -476,12 +479,11 @@ def ui_runtime_files(root=None) -> list[tuple[str, str]]:
     return out
 
 
-def extract_handlers(lib_path: Path) -> list[str]:
-    """Return the command names registered in one shell's lib.rs."""
-    text = lib_path.read_text(encoding="utf-8")
+def handlers_in(text: str) -> list[str]:
+    """The command names in one generate_handler![...] block ([] when absent)."""
     start = text.find("generate_handler![")
     if start < 0:
-        raise SystemExit(f"error: no generate_handler![] in {lib_path}")
+        return []
     end = text.find("]", start)
     block = text[start + len("generate_handler![") : end]
     # Strip comments line-wise BEFORE splitting on commas: `$` without
@@ -495,6 +497,41 @@ def extract_handlers(lib_path: Path) -> list[str]:
         if ENTRY_RE.match(entry):
             names.append(entry.split("::")[-1])
     return sorted(set(names))
+
+
+def registry_source(lib_path: Path) -> str:
+    """The text of whichever file under the shell's src/ holds the registry.
+
+    The registry has lived in the shell's lib.rs since the crate was created, but the
+    shell split of 2026-12-10 moved `generate_handler![...]` into
+    `apps/<shell>-tauri/src/app_builder.rs` while lib.rs kept only the module doc -- at
+    which point this gate read an EMPTY registry from lib.rs and refused with "no
+    generate_handler![] in .../lib.rs" about a tree that has one. The entry point is
+    therefore resolved by CONTENT: its own text when it yields a non-empty block, else
+    any non-test `.rs` beside it in the same `src/` that does. A prose mention is not a
+    holder -- the text must parse to at least one entry.
+    """
+    text = lib_path.read_text(encoding="utf-8")
+    if handlers_in(text):
+        return text
+    for candidate in sorted(lib_path.parent.glob("*.rs")):
+        if candidate == lib_path or candidate.name.endswith("_tests.rs"):
+            continue
+        try:
+            other = candidate.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if handlers_in(other):
+            return other
+    return text
+
+
+def extract_handlers(lib_path: Path) -> list[str]:
+    """Return the command names registered by one shell, wherever its registry sits."""
+    names = handlers_in(registry_source(lib_path))
+    if not names:
+        raise SystemExit(f"error: no generate_handler![] in {lib_path}")
+    return names
 
 
 COMMAND_ATTR_RE = re.compile(r"""^\s*#\[(?:tauri::)?command(?:\([^\]]*\))?\]\s*$""")
@@ -1423,7 +1460,7 @@ class AllowlistBusyError(AllowlistUnusable):
 # Every reader of this file opens it bare, and the list is who a busy-target refusal has to
 # name: .github/workflows/dev-ci.yml:590, scripts/check.sh:56 and scripts/run-pre-push.py:107
 # are this gate's own readers, reached through load_allowlist, so the retry below covers them.
-# The fourth is a DIFFERENT gate, scripts/verify-scoped-reads.py:266, the io.open at the top of
+# The fourth is a DIFFERENT gate, scripts/verify-scoped-reads.py:218, the io.open at the top of
 # its audit(); it was omitted until 2026-09-13 12:36 because this file only ever thought of
 # itself as the reader's owner. It matters twice over. It can hold the target open long enough
 # to deny my rename, so it belongs in the diagnosis a refusal prints. And it is bare in a way
@@ -2853,6 +2890,22 @@ def self_test() -> int:
     case("case 5  alias pass absent collapses to empty", aliasable_none == set())
     case("case 5  present and absent answers differ", answer_with != answer_without)
 
+    # 5b: the registry file is resolved by CONTENT. The shell split of 2026-12-10 moved
+    # `generate_handler![...]` out of `apps/<shell>-tauri/src/lib.rs` into a sibling
+    # `app_builder.rs`; a gate that reads only lib.rs reads an EMPTY registry, and an empty
+    # registry is indistinguishable from "every command is unregistered" -- this gate
+    # refused with "no generate_handler![] in .../lib.rs" on a tree that has one.
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "src"
+        src.mkdir(parents=True)
+        (src / "lib.rs").write_text("//! entry point only\n", encoding="utf-8")
+        (src / "app_builder.rs").write_text(
+            "tauri::generate_handler![\n    commands::sales::alpha,\n"
+            "    commands::sales::beta,\n]\n", encoding="utf-8")
+        split_names = extract_handlers(src / "lib.rs")
+        case("case 5b the registry is found in a sibling file",
+             {"alpha", "beta"} <= set(split_names))
+
     # Location independence, both directions: the pass is found wherever it sits under the
     # tree, and a commented-out pass is NOT found.
     _per_moved, loop_moved = parse_dev_mock([(router, _SELFTEST_ROUTER),
@@ -4229,7 +4282,7 @@ def self_test() -> int:
          "alias.rs:3" in alias_sites)
     # The delegation blind spot, found 2026-09-16 by the red this leg gave the coursing lane:
     # `set_line_course_scoped` was reported as an ungated redundant twin whose caller should be
-    # allowlisted as "host-only", while `crates/kasirmu-bridge/src/pos.rs:505` gates it on
+    # allowlisted as "host-only", while `crates/kasirmu-bridge/src/pos/cart.rs:426` gates it on
     # SALES_PROCESS one line below the shell's `kasirmu_bridge::pos::set_line_course_scoped(&ctx, ...)`.
     thin = "pub async fn x_scoped(t: String) -> R {\n    kasirmu_bridge::pos::x_scoped(&ctx, &t, a).await\n}"
     ungated = "pub async fn y_scoped(t: String) -> R {\n    load(&t)\n}"
@@ -4391,7 +4444,7 @@ def self_test() -> int:
     # was graded "reachable from the programmatic client" on
     # `ui/src/api/client/products.ts:57`, an `async adjustStock(...)` method of
     # `ProductsClient` that imports only TYPES -- while the actual wrapper is
-    # `ui/src/api/products.ts:175`. None of its callers exist, so the honest bucket is
+    # `ui/src/api/products.ts:178`. None of its callers exist, so the honest bucket is
     # empty and the command is dead both sides (the T22 class).
     case("uinamed a same-named method with no import is NOT a wrapper reference (C17)",
          not wrapper_reach([wr_api, wr_client], "list_products")["client"])

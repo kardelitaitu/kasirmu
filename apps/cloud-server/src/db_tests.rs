@@ -68,6 +68,138 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
     );
 }
 
+/// The cutover's GRANT set must cover every table the generator protects.
+///
+/// WHY THIS EXISTS. The documented post-cutover role (`oz_app`, see
+/// `scripts/rls-cutover.sql`) is a NON-owner: it reaches a table only when a
+/// GRANT names it. The protected set is the generator's curated RLS_TABLES
+/// (29 tables, pinned against the generator by
+/// `db_rls_tests.rs::rls_table_reference_count_is_pinned_against_the_generator_list`),
+/// and `rls-cutover.sql` step 2 claims in its own comment to grant "DML on
+/// every tenant-scoped table (same list as RLS_SQL in
+/// scripts/generate-pg-migration.py — keep them in sync)".
+///
+/// MEASURED 2026-12-10, that claim is false by SIX tables: the step-2 array holds
+/// 22 names, step 2b adds six (`sale_lines` and the five non-tenant tables the
+/// REST layer touches) and step 2e two (`processed_webhooks`, `payments`) —
+/// and of the 29 protected tables, `sale_idempotency`, `locations`,
+/// `edc_terminals`, `receipt_number_counters`, `entity_index_cursors` and
+/// `entity_index_tombstones` appear in NO grant at all. The completion script
+/// (`scripts/rls-cutover-force-remaining.sql`) FORCEs those same tables but
+/// issues no grants — its header says the cutover runs FIRST precisely because
+/// "it creates the roles and the grants".
+///
+/// WHY IT MATTERS ON THE MONEY PATH. The cloud server mounts the full
+/// `kasirmu_api` router (`main.rs:993` `build_router_with_plan_cache`;
+/// `crates/kasirmu-api/src/lib.rs:378` mounts `POST /api/v1/sales`). On the PG
+/// branch its handler claims idempotency FIRST (`routes/sales.rs:332`
+/// `claim_sale_idempotency` → `pg/sales.rs:317`
+/// `INSERT INTO sale_idempotency ...`), so an idempotent PG sale write needs a
+/// GRANT the cutover never issues: after the documented cutover, a retried
+/// `POST /api/v1/sales` with an idempotency key fails with `permission denied
+/// for table sale_idempotency` instead of returning the original receipt.
+/// Nothing else catches this — the pg-gated tests execute the script verbatim
+/// and prove RLS BINDS a non-owner, and the prose-count test only checks step 3's
+/// FORCE array against the rollback note, so a grant-set drift is silent.
+///
+/// Runs WITHOUT PostgreSQL: it reads the two scripts and the generator from
+/// disk, so the invariant holds on a machine with no cluster — the same
+/// deliberate choice as the prose-count test above.
+#[test]
+fn rls_cutover_grants_cover_every_protected_table() {
+    const GENERATOR: &str = include_str!("../../../scripts/generate-pg-migration.py");
+    const CUTOVER: &str = include_str!("../../../scripts/rls-cutover.sql");
+    const COMPLETION: &str = include_str!("../../../scripts/rls-cutover-force-remaining.sql");
+
+    /// The curated protected set: RLS_TABLES in the generator. Its entries are
+    /// DOUBLE-quoted (Python source), one per line.
+    fn protected_tables(generator: &str) -> Vec<String> {
+        const MARKER: &str = "RLS_TABLES = [";
+        let start = generator
+            .find(MARKER)
+            .expect("the generator must keep its curated RLS_TABLES list");
+        let body_start = start + MARKER.len();
+        let body_end = generator[body_start..]
+            .find(']')
+            .expect("RLS_TABLES must be closed")
+            + body_start;
+        generator[body_start..body_end]
+            .split('"')
+            .enumerate()
+            .filter(|(i, frag)| i % 2 == 1 && !frag.trim().is_empty())
+            .map(|(_, frag)| frag.trim().to_string())
+            .collect()
+    }
+
+    /// Every table a script grants DML on to `oz_app`, gathered from the
+    /// `FOREACH t IN ARRAY ARRAY[...]` / `EXECUTE format('GRANT ... TO oz_app', t)`
+    /// shape. Only that role matters: `oz_app` is what the app connects as after
+    /// the cutover, and the `oz_webhook_resolver` / `oz_email_discovery`
+    /// grants are BYPASSRLS memberships, not the REST role's own reach.
+    fn granted_to_oz_app(sql: &str) -> Vec<String> {
+        const ARRAY: &str = "FOREACH t IN ARRAY ARRAY[";
+        let mut tables: Vec<String> = Vec::new();
+        let mut cursor = 0usize;
+        while let Some(rel) = sql[cursor..].find(ARRAY) {
+            let arr_start = cursor + rel + ARRAY.len();
+            let arr_end = sql[arr_start..]
+                .find(']')
+                .expect("a FOREACH array must be closed")
+                + arr_start;
+            // The EXECUTE sits between this array and its END LOOP; if it grants
+            // to oz_app, the array's names are names oz_app can use.
+            let after = &sql[arr_end..];
+            let loop_end = after.find("END LOOP;").unwrap_or(after.len());
+            if after[..loop_end].contains("TO oz_app") {
+                tables.extend(
+                    sql[arr_start..arr_end]
+                        .split('\'')
+                        .enumerate()
+                        .filter(|(i, frag)| i % 2 == 1 && !frag.trim().is_empty())
+                        .map(|(_, frag)| frag.trim().to_string()),
+                );
+            }
+            cursor = arr_end;
+        }
+        tables
+    }
+
+    let protected = protected_tables(GENERATOR);
+    assert!(
+        protected.len() >= 20,
+        "expected the curated RLS_TABLES to hold the tenant tables; parsed {} — if the \
+         generator reformatted the list, fix THIS parse rather than the list",
+        protected.len()
+    );
+
+    let mut granted = granted_to_oz_app(CUTOVER);
+    granted.extend(granted_to_oz_app(COMPLETION));
+
+    let missing: Vec<&str> = protected
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !granted.iter().any(|g| g == t))
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "RLS_TABLES names {} protected tables, but the documented cutover sequence \
+         (rls-cutover.sql, then rls-cutover-force-remaining.sql) grants oz_app DML on \
+         only {} of them — MISSING: {:?}. The post-cutover role cannot read or write \
+         a table it has no grant on, so the fail-closed RLS story cannot bind a role \
+         that cannot reach the table at all. Add the missing names to a \
+         `GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app` array in \
+         rls-cutover.sql (grants belong there, not in the completion script: its header \
+         records that the cutover runs FIRST because it creates the roles and the \
+         grants). The sale_idempotency entry is the money path: \
+         crates/kasirmu-api/src/routes/sales.rs:311 claims idempotency before any sale \
+         row is written.",
+        protected.len(),
+        protected.len() - missing.len(),
+        missing
+    );
+}
+
 #[test]
 fn sqlite_conn_returns_connection() {
     let pool = DbPool::connect_sqlite_in_memory().unwrap();

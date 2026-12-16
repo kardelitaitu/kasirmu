@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import worker from '../../worker';
 import { RUNTIME_CONFIG_EVENT } from '../lib/runtime-config';
@@ -572,6 +572,66 @@ describe('Cloudflare Worker — worker.ts', () => {
     );
   });
 
+  // ── WEB-COOKIESCOPE-01: a customer session must not cross into the admin host ──
+  //
+  // The admin host's Step 2 gate reads whatever cookie arrives under
+  // `kasirmu_session` and hands out the admin SPA shell on presence alone
+  // (worker.ts:864); /__oz/session echoes that same token to the SPA
+  // (worker.ts:542-546). Only the marketing mint can put a CUSTOMER's token
+  // into the admin host's cookie jar — and it did: `setCookieHeader` stamped
+  // `Domain=kasir.mu`, and an apex Domain cookie is sent to every subdomain,
+  // admin.kasir.mu included. The H4 comment on `setCookieHeader`
+  // (worker.ts:267-275) claims the opposite ("never sent to the marketing
+  // site or other subdomains"). The license server's own 403 is the only
+  // thing that turns the crossed token into a refusal, so the isolation the
+  // comment promises does not exist. Bug-hunt round 7 (area 9 follow-up d).
+
+  it('mints the marketing-host session cookie host-only, never Domain=kasir.mu', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: async () => ({ token: 'exchanged.cookie.token' }),
+    });
+
+    const code = 'a'.repeat(48);
+    const req = new Request(`https://kasir.mu/en/account?code=${code}`);
+    const res = await worker.fetch(req, mockEnv);
+
+    expect(res.status).toBe(302);
+    // The reply also sets the signed-in hint; keep only the session cookie.
+    const session = (res.headers.get('Set-Cookie') ?? '')
+      .split(', ')
+      .filter((c) => c.startsWith('kasirmu_session='));
+    expect(session.length).toBe(1);
+    // No Domain attribute = host-only: the browser sends it to kasir.mu and
+    // to nothing else, so it can never arrive as the admin host's cookie.
+    for (const c of session) {
+      expect(c).not.toContain('Domain=');
+      expect(c).toContain('HttpOnly');
+    }
+  });
+
+  it('still scopes the admin-host session cookie to its own subdomain', async () => {
+    // The companion assertion, so a careless "drop Domain everywhere" fix
+    // cannot pass: admin.kasir.mu and kasir.mu are different origins and the
+    // admin mint must stay subdomain-scoped, never host-only on the apex.
+    global.fetch = vi.fn().mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: async () => ({ token: 'admin.exchanged.token' }),
+    });
+
+    const code = 'c'.repeat(48);
+    const req = new Request(`https://admin.kasir.mu/?code=${code}`);
+    const res = await worker.fetch(req, mockEnv);
+
+    expect(res.status).toBe(302);
+    const session = (res.headers.get('Set-Cookie') ?? '')
+      .split(', ')
+      .filter((c) => c.startsWith('kasirmu_session='));
+    expect(session.length).toBe(1);
+    expect(session[0]).toContain('Domain=admin.kasir.mu');
+  });
   it('R1: ignores a short non-exchange code param on the marketing host', async () => {
     // A coincidental `code` query param (e.g. campaign tracking) must not
     // be treated as an exchange code — the page loads normally.
@@ -623,6 +683,107 @@ describe('Cloudflare Worker — worker.ts', () => {
     expect(res.headers.get('X-Frame-Options')).toBe('DENY');
     expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  });
+
+  // ── WEB-COOKIEAUTH-01: a cookie that merely EXISTS is not a session ──
+  //
+  // These routes relay a Worker secret (NF_API_KEY / CF_API_KEY) or probe the
+  // internet from the edge. The measured defect (live, 2026-12-10) was that
+  // each one guarded on `if (!sessionCookie)` alone, so any request carrying
+  // `Cookie: kasirmu_session=<anything>` reached Northflank/Cloudflare with
+  // the Worker's own key. Presence is not authentication: the token must be
+  // validated against the license server that minted it.
+
+  describe('session validation on the privileged /__oz routes', () => {
+    const SECRET_RELAY_PATHS = [
+      '/__oz/nf-logs',
+      '/__oz/cf-deploys',
+      '/__oz/nf-status',
+      '/__oz/uptime',
+      '/__oz/worker-logs',
+      '/__oz/traffic',
+    ];
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('rejects a fabricated cookie on every secret-relaying route without touching upstream', async () => {
+      for (const path of SECRET_RELAY_PATHS) {
+        // The license server says no; the upstream providers would say yes if
+        // they were ever called (they are mocked 200 below).
+        const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url === 'https://license.test.kasir.mu/api/v1/web/me') {
+            return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+          }
+          return new Response(JSON.stringify({ ok: true, data: [] }), { status: 200 });
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const res = await worker.fetch(new Request(`https://admin.kasir.mu${path}`, {
+          headers: { Cookie: 'kasirmu_session=probe-not-a-real-token' },
+        }), { ...mockEnv, NF_API_KEY: 'nf-key', CF_API_KEY: 'cf-key' });
+
+        expect(res.status, path).toBe(401);
+        expect(await res.json(), path).toEqual({ error: 'not signed in' });
+        // Exactly one outbound call — the session check — and no upstream relay.
+        expect(fetchMock.mock.calls.length, path).toBe(1);
+        expect(String(fetchMock.mock.calls[0][0]), path).toBe('https://license.test.kasir.mu/api/v1/web/me');
+        const init = fetchMock.mock.calls[0][1] as RequestInit;
+        expect((init.headers as Record<string, string>).Authorization, path).toBe('Bearer probe-not-a-real-token');
+      }
+    });
+
+    it('relays to the provider when the license server accepts the session', async () => {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === 'https://license.test.kasir.mu/api/v1/web/me') {
+          return new Response(JSON.stringify({ tenant: { id: 'tenant-1' } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await worker.fetch(new Request('https://admin.kasir.mu/__oz/nf-status', {
+        headers: { Cookie: 'kasirmu_session=real.jwt.token' },
+      }), { ...mockEnv, NF_API_KEY: 'nf-key' });
+
+      expect(res.status).toBe(200);
+      const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+      expect(urls).toEqual([
+        'https://license.test.kasir.mu/api/v1/web/me',
+        'https://api.northflank.com/v1/projects/oz-pos/services/cloud',
+      ]);
+      const upstreamInit = fetchMock.mock.calls[1][1] as RequestInit;
+      expect((upstreamInit.headers as Record<string, string>).Authorization).toBe('Bearer nf-key');
+    });
+
+    it('fails closed when the session check cannot reach the license server', async () => {
+      const fetchMock = vi.fn(async () => {
+        throw new Error('network down');
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await worker.fetch(new Request('https://admin.kasir.mu/__oz/traffic', {
+        headers: { Cookie: 'kasirmu_session=real.jwt.token' },
+      }), { ...mockEnv, CF_API_KEY: 'cf-key' });
+
+      expect(res.status).toBe(401);
+      expect(fetchMock.mock.calls.length).toBe(1);
+    });
+
+    it('rejects a missing cookie without asking the license server', async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await worker.fetch(new Request('https://admin.kasir.mu/__oz/nf-status'), {
+        ...mockEnv, NF_API_KEY: 'nf-key',
+      });
+
+      expect(res.status).toBe(401);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   // ── Signed-in hint cookie ─────────────────────────────────────────
@@ -687,6 +848,28 @@ describe('Cloudflare Worker — worker.ts', () => {
       expect(cookies).toContain('Max-Age=0');
     });
 
+    it('clears both cookie scopes the marketing host ever wrote (WEB-COOKIESCOPE-01)', async () => {
+      // Deployments before the fix minted the marketing session with
+      // `Domain=kasir.mu`, and an apex-scoped cookie is ALSO sent to
+      // admin.kasir.mu. The mint is now host-only, but a visitor who
+      // logged in before the deploy and never logs out again keeps the
+      // wide cookie for up to 30 days, so one logout must expire both.
+      const res = await worker.fetch(
+        new Request('https://kasir.mu/__oz/logout'),
+        mockEnv
+      );
+
+      const cookies = res.headers.get('Set-Cookie') ?? '';
+      const scopes = cookies
+        .split(', ')
+        .filter((c) => c.startsWith('kasirmu_session='));
+      expect(scopes.length).toBe(2);
+      // One host-only clear (the scope minted now) and one apex-scoped
+      // clear (the legacy scope the fix retired).
+      expect(scopes.filter((c) => !c.includes('Domain=')).length).toBe(1);
+      expect(scopes.filter((c) => c.includes('Domain=kasir.mu')).length).toBe(1);
+      for (const c of scopes) expect(c).toContain('Max-Age=0');
+    });
     it('carries no token — only the boolean', async () => {
       const req = new Request('https://kasir.mu/__oz/session', {
         headers: { Cookie: 'kasirmu_session=SUPER-SECRET-TOKEN' },

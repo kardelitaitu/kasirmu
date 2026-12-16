@@ -136,7 +136,7 @@ describe('PosScreen CSS class integrity', () => {
 
   const CARTS_DYNAMIC_PREFIXES: string[] = ['pos-cart-line-wrap--'];
 
-  // Exact-or-boundary, the convention scripts/verify-ftl-orphans.py:237 encodes
+  // Exact-or-boundary, the convention scripts/verify-ftl-orphans.py:410 encodes
   // (n == p or n.startswith(p + '-')). A prefix that already ends in a delimiter
   // -- every entry in this ledger -- has no character left to demand, so its
   // boundary IS the prefix; anything shorter or longer without one is not covered.

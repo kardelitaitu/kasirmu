@@ -20,19 +20,31 @@ that arrives needing a 93-entry allowlist is a backlog wearing a gate's clothes.
 
 So this gates the two things a COMMIT can be held to, both cheap and both precise:
 
-  1. a key the commit ADDS must be referenced in the working tree -- no new orphans;
+  1. a key the commit ADDS must be referenced -- no new orphans;
   2. a reference the commit REMOVES must not leave a key stranded -- which is exactly how
      the topology-shortcuts debt happened, and the case that would otherwise be invisible.
 
+The tree the commit is held to is the INDEX, not the working copy. `--staged-only` reads its
+diff AND its reference side from one snapshot (`SNAPSHOT`), because a diff taken from the
+index and checked against references read from disk is a claim about a commit nobody
+assembled: a half-staged change used to be graded against a tree the commit does not contain,
+in BOTH directions (2026-12-10, rungs 6-7 of the shell ladder). `--range BASE..HEAD` runs the
+same two rules over a revision range and reads the reference side from the range's head, so a
+CI job can hold a pull request to a rule that until then ran only on a developer's own clone,
+behind an opt-in hook.
+
 `--census` reports the whole-tree picture informationally so existing debt stays visible
 without blocking unrelated work, and `--self-test` proves both directions can actually fail.
+Both read the working tree: the census asks about the tree as it stands, and the self-test's
+directions need keys known to be live in this checkout.
 
 Three exit codes, and the gap between them is the whole contract: 0 means this run checked
 what it was pointed at and found nothing, 1 means it reached a verdict and the verdict is
 `FAIL: N orphan problem(s)`, and 2 means it checked nothing at all -- no ROOT to read, no
-index to diff, or a file that would not open. That last case is why a lock collision on a busy
-tree must never leave a 1 behind: the code that means "somebody's keys are orphaned" cannot
-also be the code that means "a writer held the file for one millisecond". See `_read()`.
+index to diff, a file that would not open, or a snapshot git could not list. That last case is
+why a lock collision on a busy tree must never leave a 1 behind: the code that means
+"somebody's keys are orphaned" cannot also be the code that means "a writer held the file for
+one millisecond". See `_read()`.
 """
 from __future__ import annotations
 
@@ -97,6 +109,19 @@ class UnreadableSource(Exception):
     Not retried. This gate never writes, so it has nothing to negotiate with a writer, and the
     pre-commit budget for all seven steps is under a second; a denial is settled by a re-run,
     not by a sleep inside someone's commit.
+    """
+
+
+class SnapshotUnreadable(Exception):
+    """A git snapshot this gate grades could not be listed or read.
+
+    The second refusal class, and it is separate from `UnreadableSource` on purpose: that
+    one is a race with a writer on a file the tree owns, while this one is a checkout
+    problem -- no git on PATH, no repository at ROOT, or a revision that does not resolve.
+    Both end at `main()` as exit 2 and never as the 1 a verdict costs, because what they
+    deny is the same: no snapshot, therefore no scope, therefore no finding.
+
+    The message carried is the noun phrase `main()` prints after "cannot run <mode> here:".
     """
 
 
@@ -192,15 +217,113 @@ def _report_unreadable() -> None:
               f"candidates. Re-run when the tree is quiet.")
 
 
-def declared_keys(base: Path = ROOT) -> dict[str, str]:
-    """{key: declaring file} across the English bundles."""
-    locales_dir = base / "shared-ui" / "locales"
+#: The snapshot this run GRADES. None reads the working tree, which is right for the two
+#: modes that ask about the tree as it stands: `--census` (a trend line) and `--self-test`
+#: (whose directions need keys known to be live here). `("index", ":0")` grades what a
+#: commit would contain, which is exactly what the pre-commit step is asked, and
+#: `("range", <sha>)` grades one revision, which is the CI backstop for that step.
+#: Set once, in the mode function that owns it; read only through `_source_files()`.
+SNAPSHOT: tuple[str, str] | None = None
+
+
+def _snapshot_paths(prefixes: tuple[str, ...], base: Path = ROOT) -> list[str]:
+    """Every path under `prefixes` in SNAPSHOT, sorted by path.
+
+    Raises `SnapshotUnreadable` rather than returning an empty list when git refuses.
+    The distinction is this file's oldest rule: an unreadable scope is not an empty one,
+    and git reports a usage or repository error on stderr while writing nothing to stdout,
+    so the empty list a bare `.stdout` would hand back is indistinguishable from a
+    snapshot that genuinely holds no such path.
+    """
+    kind, rev = SNAPSHOT  # type: ignore[misc]
+    if kind == "index":
+        cmd = ["git", "ls-files", "-z", "--", *prefixes]
+    else:
+        cmd = ["git", "ls-tree", "-r", "-z", "--name-only", rev, "--", *prefixes]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, cwd=base, check=True)
+    except Exception as exc:
+        raise SnapshotUnreadable(
+            f"the {kind} snapshot could not be listed (`{' '.join(cmd)}`): {exc}") from None
+    return sorted(p.decode("utf-8", "replace") for p in proc.stdout.split(b"\0") if p)
+
+
+def _snapshot_texts(rels: list[str], base: Path = ROOT) -> dict[str, str]:
+    """{path: text} for `rels`, read from SNAPSHOT in ONE `git cat-file --batch`.
+
+    One process, not one per file: the reference surface is ~700 files under `ui/src`,
+    and the deployed pre-commit budget for all nine steps is under a second. A path git
+    answers `missing` for is simply absent from the mapping -- the caller decides whether
+    absence is a finding or just no allowlist. Raises `SnapshotUnreadable` when the batch
+    itself fails; that is the same refusal as an unlistable snapshot.
+    """
+    kind, rev = SNAPSHOT  # type: ignore[misc]
+    if not rels:
+        return {}
+    objects = [f"{rev}:{rel}" if kind == "range" else f":{rel}" for rel in rels]
+    try:
+        proc = subprocess.run(["git", "cat-file", "--batch"],
+                              input=("\n".join(objects) + "\n").encode("utf-8"),
+                              capture_output=True, cwd=base, check=True)
+    except Exception as exc:
+        raise SnapshotUnreadable(
+            f"the {kind} snapshot could not be read (`git cat-file --batch`): {exc}") from None
+    data = proc.stdout
     out: dict[str, str] = {}
-    for f in sorted(locales_dir.glob("*.ftl")):
-        if f.name.endswith(".id.ftl"):
+    pos = 0
+    # Keyed by the CALLER's path, not by the object string: the two differ for the index
+    # form (":path" vs "path") and every caller asks for the plain path back.
+    for rel, obj in zip(rels, objects):
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            break
+        fields = data[pos:nl].decode("utf-8", "replace").split()
+        pos = nl + 1
+        if len(fields) != 3 or fields[1] != "blob":
+            continue  # `<object> missing`, or a header git would not have written
+        size = int(fields[2])
+        out[rel] = data[pos:pos + size].decode("utf-8", "replace")
+        pos += size + 1  # git writes one newline after the payload
+    return out
+
+
+def _source_files(kind: str, base: Path = ROOT) -> list[tuple[str, str]]:
+    """[(ROOT-relative path, text)] for one reference surface, from the graded snapshot.
+
+    `kind` is "locales" (`shared-ui/locales/*.ftl`) or "ui" (`ui/src/**/*.ts*`; the caller
+    applies UI_EXCLUDES). With `SNAPSHOT is None` this globs the working tree, which is what
+    every caller expected before the snapshot existed; otherwise it reads the index or one
+    revision, so the gate's DIFF and its REFERENCES describe the same tree. That identity is
+    the entire fix -- see the module docstring.
+
+    The working-tree arm keeps its own order (`sorted()` on the path, matching the old
+    `sorted(locales.glob(...))`) and the snapshot arm sorts the same way, so
+    `declared_keys()`'s first-wins owner map does not flip between modes.
+    """
+    if SNAPSHOT is None:
+        if kind == "locales":
+            paths = sorted((base / "shared-ui" / "locales").glob("*.ftl"))
+        else:
+            paths = sorted(base.glob("ui/src/**/*.ts*"))
+        return [(_rel(p, base), _read(p, base=base)) for p in paths]
+    if kind == "locales":
+        prefixes, keep = ("shared-ui/locales",), lambda rel: rel.endswith(".ftl")
+    else:
+        # The glob is `*.ts*`, so this is a name ending in ".ts" plus anything -- .ts,
+        # .tsx, .d.ts -- and not a directory named like one.
+        prefixes, keep = ("ui/src",), lambda rel: re.search(r"\.ts[^/]*$", rel) is not None
+    texts = _snapshot_texts([rel for rel in _snapshot_paths(prefixes, base) if keep(rel)], base)
+    return [(rel, texts[rel]) for rel in sorted(texts)]
+
+
+def declared_keys(base: Path = ROOT) -> dict[str, str]:
+    """{key: declaring file} across the English bundles, from the graded snapshot."""
+    out: dict[str, str] = {}
+    for rel, text in _source_files("locales", base):
+        if rel.endswith(".id.ftl"):
             continue
-        for m in KEY_DECL.finditer(_read(f)):
-            out.setdefault(m.group(1), f.name)
+        for m in KEY_DECL.finditer(text):
+            out.setdefault(m.group(1), Path(rel).name)
     return out
 
 
@@ -215,11 +338,10 @@ def ui_blob(census: bool = False, base: Path = ROOT) -> str:
     """
     excludes = UI_EXCLUDES_CENSUS if census else UI_EXCLUDES
     parts = []
-    for path in base.glob("ui/src/**/*.ts*"):
-        rel = path.relative_to(base).as_posix()
+    for rel, text in _source_files("ui", base):
         if any(x in rel for x in excludes):
             continue
-        parts.append(_read(path))
+        parts.append(text)
     return "\n".join(parts)
 
 
@@ -231,8 +353,7 @@ def intra_bundle_refs(names: set[str], base: Path = ROOT) -> set[str]:
     orphan. The declaration line itself is stripped before the search so a key does not
     count as referencing itself.
     """
-    joined = "\n".join(_read(f, base=base)
-                       for f in sorted((base / "shared-ui" / "locales").glob("*.ftl")))
+    joined = "\n".join(text for _, text in _source_files("locales", base))
     hits: set[str] = set()
     for name in names:
         stripped = re.sub(r"^" + re.escape(name) + r"\s*=.*$", "", joined, flags=re.M)
@@ -290,17 +411,16 @@ def referenced(names: set[str], census: bool = False, base: Path = ROOT) -> set[
     return live
 
 
-def staged_diff(base: Path = ROOT) -> str | None:
-    """The staged diff under ui/src, or None when git could not produce one.
+def _git_diff(cmd: list[str], base: Path, what: str) -> str | None:
+    """One `git diff` invocation, or None when git could not produce it.
 
-    None is a REFUSAL condition, not an empty set. `git diff --cached` reports a usage or
-    repository error on stderr and writes NOTHING to stdout, so returning `.stdout` alone --
-    the shape this function had, with no `check=` and `returncode` never read -- made "the
-    index could not be read" and "the index holds nothing under ui/src" byte-identical to the
-    caller, which then printed a clean verdict over the empty string. This is the law this repo
+    None is a REFUSAL condition, not an empty set. `git diff` reports a usage or repository
+    error on stderr and writes NOTHING to stdout, so returning `.stdout` alone -- the shape
+    this gate had, with no `check=` and `returncode` never read -- made "the snapshot could
+    not be read" and "the snapshot holds nothing under ui/src" byte-identical to the caller,
+    which then printed a clean verdict over the empty string. This is the law this repo
     already states at scripts/verify-migration-column-types.py:204-222.
     """
-    cmd = ["git", "diff", "--cached", "-U0", "--", "shared-ui/locales", "ui/src"]
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -308,7 +428,7 @@ def staged_diff(base: Path = ROOT) -> str | None:
     except Exception as exc:  # no git on PATH, no repository at ROOT, or a non-zero exit
         # The words below are git's own, quoted from its stderr -- a complaint about the
         # command or the checkout, not this gate's verdict on anyone's keys.
-        print(f"error: cannot read the staged diff (`{' '.join(cmd)}` in {base}): {exc}",
+        print(f"error: cannot read {what} (`{' '.join(cmd)}` in {base}): {exc}",
               file=sys.stderr)
         raw = getattr(exc, "stderr", "") or ""
         if isinstance(raw, bytes):
@@ -317,6 +437,18 @@ def staged_diff(base: Path = ROOT) -> str | None:
             print(f"  git: {line}", file=sys.stderr)
         return None
     return proc.stdout
+
+
+def staged_diff(base: Path = ROOT) -> str | None:
+    """The staged diff under the bundles and ui/src, or None when git could not produce one."""
+    return _git_diff(["git", "diff", "--cached", "-U0", "--", "shared-ui/locales", "ui/src"],
+                     base, "the staged diff")
+
+
+def range_diff(rng: str, base: Path = ROOT) -> str | None:
+    """The diff of a revision range, or None when git could not produce one."""
+    return _git_diff(["git", "diff", "-U0", rng, "--", "shared-ui/locales", "ui/src"],
+                     base, f"the diff for {rng}")
 
 
 def changes_from_diff(diff: str) -> tuple[set[str], set[str], set[str]]:
@@ -363,7 +495,13 @@ def load_allowlist(base: Path = ROOT) -> dict:
     readable but is not valid JSON still raises, unchanged -- a defect in a committed file
     is not a race with a writer, and it is not this gate's sentence to soften.
     """
-    allowlist_path = base / "scripts" / "ftl-orphan-allowlist.json"
+    allowlist_rel = "scripts/ftl-orphan-allowlist.json"
+    if SNAPSHOT is not None:
+        # The commit's allowlist governs the commit's keys: a staged entry counts, an
+        # unstaged one does not, and a path the snapshot does not hold falls back to the
+        # empty sheet a missing file always produced.
+        return json.loads(_snapshot_texts([allowlist_rel], base).get(allowlist_rel) or "{}")
+    allowlist_path = base / allowlist_rel
     if not allowlist_path.exists():
         return {}
     before = len(UNREADABLE)
@@ -382,11 +520,11 @@ def bundle_keys(suffix: str, base: Path = ROOT) -> set[str]:
     strictly would report crossings as one-sided when the runtime resolves them fine.
     """
     names: set[str] = set()
-    for f in sorted((base / "shared-ui" / "locales").glob("*.ftl")):
-        is_id = f.name.endswith(".id.ftl")
+    for rel, text in _source_files("locales", base):
+        is_id = rel.endswith(".id.ftl")
         if (suffix == "id") != is_id:
             continue
-        for m in KEY_DECL.finditer(_read(f)):
+        for m in KEY_DECL.finditer(text):
             names.add(m.group(1))
     return names
 
@@ -490,9 +628,15 @@ def census(base: Path = ROOT) -> int:
 def check_staged(base: Path = ROOT) -> int:
     """The blocking check: what this commit adds and what it stops referencing.
 
+    Sets the snapshot to the INDEX before anything is read, so the diff and the reference
+    side describe one tree. That is the whole contract of "this commit": the working tree is
+    the one thing this mode must not grade, because the tree a reader commits is the index
+    and a half-staged change would otherwise be judged against content the commit lacks.
     Three exits, and only one of them is a verdict: 0 when the scope was read and held
     nothing, 1 when it held a problem, 2 when the scope could not be read at all.
     """
+    global SNAPSHOT
+    SNAPSHOT = ("index", ":0")
     diff = staged_diff(base)
     if diff is None:
         # An unreadable index is not an empty one, so this prints no verdict and does not
@@ -502,8 +646,58 @@ def check_staged(base: Path = ROOT) -> int:
               "scope is unknown, and an unknown scope is not an empty one. Nothing was "
               "checked here; git's own words, on stderr, name the command that failed.")
         return 2
+    return _check_diff(diff, base, "staged-only")
+
+
+def check_range(rng: str, base: Path = ROOT) -> int:
+    """The CI backstop: the same two rules, over a revision range instead of the index.
+
+    The hook is opt-in (`core.hooksPath`) and judges one clone's index, so until this mode
+    existed no job held a pull request to either rule -- a clone without the hook could merge
+    an orphan and every gate would report clean. `git diff <rng>` supplies the change under
+    test and the range's HEAD revision supplies the reference side, so both halves describe
+    one commit, which is the property `check_staged()` gets from the index. A range whose
+    right side does not resolve is a refusal (exit 2): an unknown scope is not an empty one.
+    """
+    head = _range_head(rng, base)
+    if head is None:
+        print(f"verify-ftl-orphans: REFUSED -- `git rev-parse --verify {rng}` did not resolve "
+              f"a commit, so the --range scope is unknown, and an unknown scope is not an "
+              f"empty one. Nothing was checked here.", file=sys.stderr)
+        return 2
+    global SNAPSHOT
+    SNAPSHOT = ("range", head)
+    diff = range_diff(rng, base)
+    if diff is None:
+        return 2
+    return _check_diff(diff, base, f"range {rng}")
+
+
+def _range_head(rng: str, base: Path = ROOT) -> str | None:
+    """The right-hand revision of a range, resolved to a commit sha, or None.
+
+    `A..B`, `A...B` (changes from the merge base to B) and `A..` (HEAD) all name a right
+    side, and it is the only side whose TREE holds the post-change references.
+    """
+    parts = re.split(r"\.\.\.?", rng, maxsplit=1)
+    right = (parts[1] if len(parts) > 1 else parts[0]).strip() or "HEAD"
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{right}^{{commit}}"],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", cwd=base, check=True)
+    except Exception:
+        return None
+    return proc.stdout.strip() or None
+
+
+def _check_diff(diff: str, base: Path, label: str) -> int:
+    """Grade one diff against the graded snapshot: keys added, references stranded.
+
+    `label` names the scope in every line this prints, so a range run is never mistaken for
+    a staged one in a log a human is reading after the fact.
+    """
     if not diff.strip():
-        print("staged-only: nothing staged under ui/src; nothing to verify.")
+        print(f"{label}: nothing to verify under ui/src or the bundles.")
         return 0
     added_en, added_id, removed_refs = changes_from_diff(diff)
     added_keys = added_en | added_id
@@ -546,7 +740,7 @@ def check_staged(base: Path = ROOT) -> int:
     one_sided = added_id & id_only_keys(base)
 
     print(
-        f"staged-only: {len(added_keys)} key(s) added ({len(added_en)} en / {len(added_id)} id), "
+        f"{label}: {len(added_keys)} key(s) added ({len(added_en)} en / {len(added_id)} id), "
         f"{len(removed_refs & names)} removed reference(s) resolved to declared keys, "
         f"{len(stranded)} stranded, {len(one_sided)} one-sided (informational)."
     )
@@ -857,6 +1051,38 @@ def shell_ladder() -> int:
                   % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
+        # rung 6: the SCOPE is the index, so a reference that is only in the working
+        # tree must not rescue a key the commit adds. Before this rung the reference
+        # side was read from disk, so a half-staged commit was graded against a tree
+        # the commit does not contain -- and the hook said OK about a key no committed
+        # code reads.
+        root = build(tmp, code="")
+        (root / "shared-ui" / "locales" / "shared.ftl").write_text(
+            STAGED_ORPHAN, encoding="utf-8", newline="\n")
+        git(root, "add", "--", "shared-ui/locales/shared.ftl")
+        (root / "ui" / "src" / "demo.ts").write_text(
+            "getString('new-orphan-key-zz');\n", encoding="utf-8", newline="\n")
+        rc, said = run(root, "--staged-only")
+        if rc != 1 or "orphaned on arrival" not in said or "new-orphan-key-zz" not in said:
+            print("  x rung 6: an unstaged working-tree reference must not rescue a key the "
+                  "index adds (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+            return 1
+        shell += 1
+        # rung 7: the mirror direction. The index deletes the last reference and the
+        # working tree still holds it unstaged; reading the working tree used to report
+        # "still referenced" about a commit that strands the key.
+        root = build(tmp)
+        (root / "ui" / "src" / "demo.ts").write_text(
+            "getString('other-thing');\n", encoding="utf-8", newline="\n")
+        git(root, "add", "--", "ui/src/demo.ts")
+        (root / "ui" / "src" / "demo.ts").write_text(
+            "getString('sales-title');\n", encoding="utf-8", newline="\n")
+        rc, said = run(root, "--staged-only")
+        if rc != 1 or "removes the last reference to 'sales-title'" not in said:
+            print("  x rung 7: an unstaged working-tree reference must not hide a reference "
+                  "the index deletes (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+            return 1
+        shell += 1
 
     print("FTL-ORPHANS SHELL LADDER OK (%d cases through argv and root, "
           "no repository file touched)" % shell)
@@ -864,25 +1090,31 @@ def shell_ladder() -> int:
 
 
 def main(argv=None, root=None) -> int:
-    """Pick the mode, set the read contract, and hold the ONE unreadable-source handler.
+    """Pick the mode, set the read contract, and hold the refusal handlers.
 
     `_REPORT_UNREADABLE` is decided here and nowhere else, because the question -- what does
     a file that will not open cost this run? -- is a question about the consumer's contract,
-    not about the file. `--census` is read by a human watching a trend and reports; the two
-    modes that a hook step and a CI step trust to have CHECKED something refuse. The single
-    `except` is the shape `verify-scoped-reads.py` settled on: one handler, one voice, and
-    the exit code a busy file costs (2) never collides with the exit code a real orphan
-    finding costs (1).
+    not about the file. `--census` is read by a human watching a trend and reports; the
+    three modes that a hook step, a CI step or a developer trust to have CHECKED something
+    refuse. Each mode function sets its own `SNAPSHOT` (`check_staged()` the index,
+    `check_range()` a revision), so the diff and the reference side cannot drift apart.
+
+    Two refusal classes, one voice: `UnreadableSource` is a file a writer held for a
+    microsecond, and `SnapshotUnreadable` is a checkout git could not read. Both exit 2 and
+    neither can be confused with the 1 a real orphan finding costs.
 
     Exits, all of them: 0 = checked and clean (or the census printed its sheet), 1 = a verdict
     that something is wrong with the keys, 2 = nothing was checked -- hollow ROOT, unreadable
-    index, or a file that would not open.
+    index, a snapshot git could not list, or a file that would not open.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--staged-only", action="store_true",
                         help="check only what the staged commit adds and stops referencing")
     parser.add_argument("--census", action="store_true",
                         help="report whole-tree orphan candidates informationally")
+    parser.add_argument("--range", dest="rng", metavar="BASE..HEAD",
+                        help="check what a revision range adds and stops referencing "
+                             "(the CI backstop for the pre-commit step)")
     parser.add_argument("--self-test", action="store_true",
                         help="exercise the diff parsers and prove the checks can fail")
     args = parser.parse_args(argv)
@@ -895,18 +1127,27 @@ def main(argv=None, root=None) -> int:
     base = ROOT if root is None else Path(root).resolve()
     global _REPORT_UNREADABLE
     if args.self_test:
-        mode, run = "--self-test", self_test
+        mode, run = "--self-test", lambda: self_test()
     elif args.census:
-        mode, run = "--census", census
+        mode, run = "--census", lambda: census(base)
         _REPORT_UNREADABLE = True
+    elif args.rng:
+        mode, run = f"--range {args.rng}", lambda: check_range(args.rng, base)
     else:
-        mode, run = "--staged-only", check_staged
+        mode, run = "--staged-only", lambda: check_staged(base)
     try:
-        return run() if run is self_test else run(base)
+        return run()
     except UnreadableSource:
         # The path is already in UNREADABLE -- _read() recorded it before raising. What
         # escapes here is a sentence naming it, and the 2 that says no verdict was reached.
         return _refusal(mode, base)
+    except SnapshotUnreadable as exc:
+        # The other refusal class: a checkout git could not read, not a file a writer held.
+        # Same 2, a sentence that names the real cause, and never the 1 a verdict costs.
+        print(f"error: cannot run {mode} here: {exc} -- nothing was checked, so this refusal "
+              f"is not an orphan verdict. A snapshot git cannot list is a checkout problem, "
+              f"not a claim about anybody's keys.", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

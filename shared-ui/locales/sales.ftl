@@ -16,6 +16,7 @@ pos-cart-deduction-badge-aria = Deducting from { $name }
 pos-cart-unbound-error = Cart has no deduction location — cannot add items
 pos-cart-empty = Cart is empty
 pos-cart-empty-subtitle = Tap a menu item to start the order
+retail-cart-empty-subtitle = Tap a product to start the sale
 pos-cart-remove = Remove
 pos-cart-pay = Charge
 
@@ -861,11 +862,6 @@ retail-cart-items =
         [one] { $count } item
        *[other] { $count } items
     }
-retail-cart-header-col = #
-retail-cart-header-item = Item
-retail-cart-header-qty = Qty
-retail-cart-header-price = @Price
-retail-cart-header-subtotal = Subtotal
 retail-undo-items-removed =
     { $count ->
         [one] { $count } item removed
@@ -873,15 +869,15 @@ retail-undo-items-removed =
     }
 retail-total-discount = Discount { $percent }%
 retail-total-tax = PPN
-retail-discount-button = Diskon
+retail-discount-button = Discount
 retail-resume-button = Resume
 retail-credit-reminders = Credit Reminders ({ $count })
 retail-fn-void = Void
-retail-fn-diskon = Diskon
-retail-fn-cari = Cari
+retail-fn-diskon = Discount
+retail-fn-cari = Search
 retail-fn-history = History
-retail-fn-pelanggan = Pelanggan
-retail-fn-stok = Stok
+retail-fn-pelanggan = Customer
+retail-fn-stok = Stock
 retail-fn-shift = Shift
 retail-fn-options = Options
 retail-open-shift-opening-label = Opening balance (Rp)
@@ -1018,12 +1014,10 @@ retail-quick-return-aria = Receipt barcode input
 retail-quick-return-lookup = Look Up
 retail-quick-return-not-found = Sale not found for this receipt barcode
 retail-quick-return-error = Failed to look up receipt
-retail-header-workspaces-title = Back to workspaces
 retail-resize-handle-aria = Resize cart panel
 
 # ── Retail skip-to-content ────────────────────────────────────────────
 retail-skip-to-main = Skip to main content
-retail-header-workspaces-aria = Back to workspaces
 
 # ── Retail POS table columns ──
 retail-col-sku = SKU / Code
@@ -1054,6 +1048,7 @@ retail-course-none = None
 retail-edit-btn-aria = Edit product { $name }
 
 # ── Add Category / Add Product Modals ──
+retail-categories-aria = Product categories
 retail-add-category-btn = + Category
 retail-add-category-btn-aria = Add new category
 retail-add-category-btn-title = Add new category

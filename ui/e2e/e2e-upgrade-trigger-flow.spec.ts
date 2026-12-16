@@ -78,16 +78,26 @@ test.describe('E2E: Subscription Upgrade Trigger Flow', () => {
     // clicked a chip and waited for the teaser to vanish, which could not
     // happen: the mock still reported the cap because no request was made.
     // Leaving the sub-view and re-entering it remounts the screen, so
-    // `load()` runs again against the uncapped mock. F6 is a TOGGLE here
-    // (RetailPosScreen.tsx:1901 `goToSubView(setShowSalesHistory)`), and this
-    // route renders SalesHistoryScreen without `onBack` (RetailSubViews.tsx:28),
-    // so there is deliberately no Back button to click. The assertion below is
-    // unchanged.
+    // `load()` runs again against the uncapped mock. The exit is the Back button
+    // below, NOT a key: this comment formerly claimed F6 toggles (it never did --
+    // `goToSubView` only opens, RetailPosScreen.tsx:496-499), then ESC (which does
+    // close the sub-view at :1854-1857 but also exits the workspace one level up).
+    // The button is the exit the UI offers; the assertions below are unchanged.
     await page.evaluate(() => {
       (window as unknown as { __MOCK_SALES_CAPPED?: boolean }).__MOCK_SALES_CAPPED = false;
     });
 
-    await page.keyboard.press('F6');
+    // The sub-view's OWN Back control (RetailHeader variant="minimal",
+    // class .retail-options-tab--danger, aria-label "Back").
+    //
+    // Measured 2026-12-08, both attempts: ESC *does* leave the sub-view
+    // (RetailPosScreen.tsx:1854-1857) -- the count drops to 0 -- but the event
+    // also reaches a workspace-level handler, which exits the workspace: the
+    // history container is absent because the whole POS is gone, and the
+    // re-entry below then finds no screen at all. The Back button is the exit
+    // the UI actually offers (RetailSubViews.tsx:24 onBack), and clicking it
+    // leaves the POS mounted.
+    await page.locator('.retail-options-tab--danger').click();
     await expect(historyContainer).toHaveCount(0, { timeout: 10_000 });
     await page.keyboard.press('F6');
     await expect(historyContainer).toBeVisible({ timeout: 10_000 });

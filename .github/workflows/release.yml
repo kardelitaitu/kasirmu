@@ -21,7 +21,10 @@
 #       images. `*.tar` is therefore gone from the checksum, inventory and
 #       attestation lists too — an inventory gate that requires an artifact no
 #       job produces fails every release.
-#     * Mobile (android.yml.bak / ios.yml.bak). Never part of this file.
+#     * Mobile. Never part of this file: Android ships from its own live
+#       workflow (.github/workflows/android.yml, tag v* + workflow_dispatch) and
+#       attaches latest-android.json + the APK; iOS has no live workflow
+#       (ios.yml.bak is retired) and an IPA is still attached by hand.
 #     * SignPath and UPDATER_CERT remain OPTIONAL and degrade loudly, as before.
 #
 #   UNVERIFIED BY AUTHORSHIP: the build/sign/publish path cannot be exercised
@@ -37,14 +40,24 @@
 # Secrets required for a FULLY signed release:
 #   UPDATER_PRIVATE_KEY — Ed25519 seed (32 bytes, hex or base64) matching the
 #       `plugins.updater.pubkey` committed in apps/desktop-tauri/tauri.conf.json.
-#       REQUIRED: the manifest step hard-fails without it rather than publishing
-#       an updater manifest nobody's client can verify.
+#       REQUIRED BY THE BUILD: `cargo tauri build` signs the updater payload
+#       during compile and hard-fails without TAURI_SIGNING_PRIVATE_KEY, so
+#       release-build wraps the seed and fails closed when the secret is
+#       missing. The manifest step consumes those .sig files and never sees it.
 #   UPDATER_CERT + UPDATER_CERT_PASSWORD — Windows Authenticode (optional;
 #       unsigned fallback builds with a no-op signCommand and emits a warning).
 #   SIGNPATH_API_TOKEN (secret) + SIGNPATH_ORGANIZATION_ID /
 #   SIGNPATH_PROJECT_SLUG / SIGNPATH_SIGNING_POLICY_SLUG (variables) — free
 #       public-trust Windows signing via SignPath (optional; see the SignPath
 #       steps in release-build). No-op until the token is configured.
+#   APPLE_SIGNING_IDENTITY + APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD —
+#       macOS Developer ID Application signing (optional; all three together).
+#       Without them the .app is ad-hoc signed and Gatekeeper blocks a
+#       quarantined download. Adding either of them requires notarization
+#       credentials too (the "Configure macOS code signing" step fails closed):
+#       APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_CONTENT (App Store
+#       Connect API key: key id, issuer uuid, .p8 content), or APPLE_ID +
+#       APPLE_PASSWORD + APPLE_TEAM_ID (app-specific password).
 
 name: Release
 
@@ -99,9 +112,9 @@ jobs:
       contents: read
       actions: read
     env:
-      # Job-level so step `if:` conditions can gate on it. Step-level env is
-      # NOT visible in a step's own `if:`, and GitHub disallows referencing
-      # secrets directly in `if:` — job-level env is the documented pattern.
+      # Job-level so both step `if:` conditions and the build steps see it.
+      # A step's own `env:` is visible to its `if:` on current runners, but
+      # GitHub disallows referencing secrets directly in `if:` — job-level is the pattern.
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
     strategy:
       fail-fast: false
@@ -112,42 +125,71 @@ jobs:
             tauri: true
             bundles: appimage,deb
             bundle_ext: AppImage deb
+            # The .sig beside each updater payload is what publish consumes: it
+            # resolves the payload by stripping the suffix, so the signature is
+            # the artifact's address, not just its proof.
             upload_path: |
-              apps/desktop-tauri/target/release/bundle/appimage/*.AppImage
-              apps/desktop-tauri/target/release/bundle/deb/*.deb
+              target/release/bundle/appimage/*.AppImage
+              target/release/bundle/appimage/*.sig
+              target/release/bundle/deb/*.deb
+              target/release/bundle/deb/*.deb.sig
           - target: desktop-windows
             os: windows-latest
             tauri: true
             bundles: nsis,msi
             bundle_ext: exe msi
             upload_path: |
-              apps/desktop-tauri/target/release/bundle/nsis/*.exe
-              apps/desktop-tauri/target/release/bundle/msi/*.msi
+              target/release/bundle/nsis/*.exe
+              target/release/bundle/nsis/*.sig
+              target/release/bundle/msi/*.msi
+              target/release/bundle/msi/*.msi.sig
+          # macOS builds a UNIVERSAL app (x86_64 + arm64 in one binary) and ships
+          # the updater payload, so ONE artifact installs on both architectures.
+          # The updater plugin derives its manifest key from the COMPILED slice
+          # (updater_arch(): cfg!(target_arch)), and a universal binary resolves
+          # through whichever slice is running, so the same payload answers
+          # darwin-aarch64 and darwin-x86_64.
+          #
+          # "app" must be in the bundle list, and that is not cosmetic. The
+          # bundler archives the .app for the updater only when MacOsBundle is in
+          # the requested package types (tauri-bundler src/bundle.rs: a Dmg target
+          # BUILDS the .app and pushes it onto the bundle list, but never adds
+          # PackageType::MacOsBundle to package_types). With "dmg" alone and
+          # createUpdaterArtifacts true, a macOS release emits a DMG and NO
+          # updater payload at all -- so the DMG stays in the list for the human
+          # installer and "app" is what makes updates possible.
           - target: desktop-macos
             os: macos-latest
             tauri: true
-            bundles: dmg
+            bundles: app,dmg
             bundle_ext: dmg
             upload_path: |
-              apps/desktop-tauri/target/release/bundle/dmg/*.dmg
+              target/universal-apple-darwin/release/bundle/dmg/*.dmg
+              target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+              target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: mozilla/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@fa23953489c080190314742a9b907f8e97c6767c # v2
-        with:
-          tool: cargo-nextest
-      # Release-time safety net: run the workspace test suite on the release
-      # commit before shipping (matches the original workflow's behavior).
-      - name: Run tests (desktop targets)
-        if: matrix.tauri
-        run: cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --profile ci
-
+      # System deps BEFORE tests. The v0.0.42 release run failed on Linux at
+      # `libudev-sys`'s build script ("Package 'libudev' was not found") because
+      # this step used to sit below "Run tests". Keep the deps above the test net.
       - name: Install system deps (Linux)
         if: runner.os == 'Linux' && matrix.tauri
         run: |
@@ -162,6 +204,25 @@ jobs:
         run: |
           brew install librsvg pkg-config 2>/dev/null || true
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@fa23953489c080190314742a9b907f8e97c6767c # v2
+        with:
+          tool: cargo-nextest
+      # Release-time safety net: run the workspace test suite on the release
+      # commit before shipping (matches the original workflow's behavior).
+      #
+      # NOT --all-features. These runners declare no Postgres service, but
+      # --all-features enables every crate's `pg-tests` feature, and those arms
+      # PANIC instead of skipping when OZ_TEST_PG_URL is unreachable (see
+      # crates/kasirmu-api/src/pg_tests.rs). The v0.0.42 release run failed at
+      # exactly that on all three desktop targets. The PG suite has its own
+      # gated job in dev-ci.yml (cargo-nextest, with a postgres:17-alpine
+      # service and OZ_TEST_PG_URL), so the release safety net runs the default
+      # feature set and leaves the PG gate to dev-ci.
+      - name: Run tests (desktop targets)
+        if: matrix.tauri
+        run: cargo nextest run --workspace --exclude kasirmu-app --exclude kasirmu-mobile --profile ci
+
       - name: Install Tauri CLI (pinned)
         if: matrix.tauri
         run: cargo install tauri-cli --version "^2" --locked
@@ -170,10 +231,149 @@ jobs:
         if: matrix.tauri
         run: cd ui && npm ci --no-audit --no-fund --ignore-scripts
 
+      # The updater signing key reaches the BUILD, not just the publish job:
+      # with `bundle.createUpdaterArtifacts: true` committed in tauri.conf.json,
+      # tauri-bundler emits the updater payload AND signs it during the build, and
+      # it hard-fails when TAURI_SIGNING_PRIVATE_KEY is absent rather than quietly
+      # producing an unsigned payload. The secret holds the raw Ed25519 seed, so
+      # it is wrapped into the rsign secret-key box tauri expects here (the other
+      # accepted spelling, a PATH to the key file, is broken in this tauri-cli:
+      # measured 2026-12-14, it base64-decodes the path string and dies with
+      # "failed to decode base64 key: Invalid symbol 46, offset 22").
+      - name: Build Tauri updater signing key from the seed
+        if: matrix.tauri
+        shell: bash
+        env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$UPDATER_PRIVATE_KEY" ]; then
+            echo "::error::UPDATER_PRIVATE_KEY secret is not set — cannot sign the updater payload"
+            exit 1
+          fi
+          KEY_FILE="$RUNNER_TEMP/tauri-updater.key"
+          python scripts/updater-key-from-seed.py \
+            --pubkey-file kasirmu-updater.key.pub \
+            --out "$KEY_FILE"
+          # Written through GITHUB_ENV rather than a step output: the value is a
+          # multi-kilobyte base64 blob and belongs in no log line or annotation.
+          {
+            echo "TAURI_SIGNING_PRIVATE_KEY<<__UPDATER_KEY_EOF__"
+            cat "$KEY_FILE"
+            echo
+            echo "__UPDATER_KEY_EOF__"
+          } >> "$GITHUB_ENV"
+          echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" >> "$GITHUB_ENV"
+          rm -f "$KEY_FILE"
+
+      # macOS code signing + notarization (Developer ID). ALL inputs are OPTIONAL
+      # and the step no-ops with a warning when none are configured, so an
+      # unconfigured repo still builds the same ad-hoc DMG as before. The secrets
+      # are read HERE and exported to later steps through GITHUB_ENV, not set as
+      # step env on the build: Tauri's bundler tests `var_os("APPLE_CERTIFICATE")`,
+      # which is Some("") for an empty GitHub Actions secret, and would then try
+      # to import an empty certificate and fail the build. Partial configuration
+      # fails closed: signing with no notarization credentials would ship a
+      # signed-but-ticketless app that Gatekeeper still refuses.
+      - name: Configure macOS code signing
+        if: matrix.target == 'desktop-macos'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "::warning::No Apple signing secrets (APPLE_SIGNING_IDENTITY / APPLE_CERTIFICATE) — the macOS app will be ad-hoc signed and Gatekeeper will block a quarantined download"
+            exit 0
+          fi
+          if [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "::error::APPLE_SIGNING_IDENTITY and APPLE_CERTIFICATE must be set together for a Developer ID build"
+            exit 1
+          fi
+          # Export into GITHUB_ENV with a delimiter: the p12 base64 can be large
+          # and must never appear in a log line.
+          {
+            echo "APPLE_SIGNING_IDENTITY<<__APPLE_EOF__"
+            printf '%s\n' "$APPLE_SIGNING_IDENTITY"
+            echo "__APPLE_EOF__"
+            echo "APPLE_CERTIFICATE<<__APPLE_EOF__"
+            printf '%s\n' "$APPLE_CERTIFICATE"
+            echo "__APPLE_EOF__"
+            echo "APPLE_CERTIFICATE_PASSWORD<<__APPLE_EOF__"
+            printf '%s\n' "${APPLE_CERTIFICATE_PASSWORD:-}"
+            echo "__APPLE_EOF__"
+          } >> "$GITHUB_ENV"
+          # Notarization credentials: an App Store Connect API key
+          # (APPLE_API_KEY + APPLE_API_ISSUER + the .p8 content in
+          # APPLE_API_KEY_CONTENT, raw PEM or base64) or the Apple ID
+          # app-specific-password trio (APPLE_ID + APPLE_PASSWORD +
+          # APPLE_TEAM_ID). Configure exactly one route: Tauri's own preference
+          # is the Apple ID trio first, then the API key.
+          if [ -n "${APPLE_API_KEY:-}" ] || [ -n "${APPLE_API_ISSUER:-}" ] || [ -n "${APPLE_API_KEY_CONTENT:-}" ]; then
+            if [ -z "${APPLE_API_KEY:-}" ] || [ -z "${APPLE_API_ISSUER:-}" ] || [ -z "${APPLE_API_KEY_CONTENT:-}" ]; then
+              echo "::error::APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_CONTENT must all be set"
+              exit 1
+            fi
+            echo "::add-mask::$APPLE_API_KEY"
+            KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+            if printf '%s' "$APPLE_API_KEY_CONTENT" | grep -q -- '-----BEGIN'; then
+              printf '%s\n' "$APPLE_API_KEY_CONTENT" > "$KEY_PATH"
+            else
+              printf '%s' "$APPLE_API_KEY_CONTENT" | base64 -d > "$KEY_PATH"
+            fi
+            chmod 600 "$KEY_PATH"
+            {
+              echo "APPLE_API_KEY=$APPLE_API_KEY"
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+              echo "APPLE_API_KEY_PATH=$KEY_PATH"
+            } >> "$GITHUB_ENV"
+          elif [ -n "${APPLE_ID:-}" ] || [ -n "${APPLE_PASSWORD:-}" ] || [ -n "${APPLE_TEAM_ID:-}" ]; then
+            if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+              echo "::error::APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID must all be set"
+              exit 1
+            fi
+            {
+              echo "APPLE_ID<<__APPLE_EOF__"
+              printf '%s\n' "$APPLE_ID"
+              echo "__APPLE_EOF__"
+              echo "APPLE_PASSWORD<<__APPLE_EOF__"
+              printf '%s\n' "$APPLE_PASSWORD"
+              echo "__APPLE_EOF__"
+              echo "APPLE_TEAM_ID<<__APPLE_EOF__"
+              printf '%s\n' "$APPLE_TEAM_ID"
+              echo "__APPLE_EOF__"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::error::macOS signing is configured but no notarization credentials were given — set APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_CONTENT, or APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID"
+            exit 1
+          fi
+          echo "macOS code signing + notarization configured"
+
       # RELEASE-01: real Tauri bundles (installers), not raw binaries.
       - name: Build desktop installers (Linux/macOS)
         if: matrix.tauri && runner.os != 'Windows'
-        run: cd apps/desktop-tauri && cargo tauri build --bundles ${{ matrix.bundles }}
+        env:
+          # macOS builds a universal binary; both slices must be present or lipo
+          # fails. Resolving the target here keeps the matrix row declarative and
+          # keeps the Linux/Windows rows on their default host target.
+          MACOS_TARGET: ${{ matrix.target == 'desktop-macos' && 'universal-apple-darwin' || '' }}
+        run: |
+          set -euo pipefail
+          cd apps/desktop-tauri
+          if [ -n "$MACOS_TARGET" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+            cargo tauri build --target "$MACOS_TARGET" --bundles ${{ matrix.bundles }}
+          else
+            cargo tauri build --bundles ${{ matrix.bundles }}
+          fi
 
       # Windows: invoke the configured signtool.exe ONLY when a code-signing
       # certificate is configured; otherwise build unsigned (never run
@@ -268,8 +468,16 @@ jobs:
         if: matrix.tauri
         shell: bash
         run: |
+          # Cargo resolves the target directory from the WORKSPACE ROOT, and
+          # apps/desktop-tauri is a workspace member, so bundles land in
+          # target/ at the repo root -- never in apps/desktop-tauri/target/,
+          # which does not exist at all. Pointing find at the app-local path made
+          # this gate count zero files forever and fail every release.
+          # macOS additionally nests its output under the TARGET TRIPLE
+          # (target/universal-apple-darwin/release/bundle), so the search is
+          # rooted at target/ and left to find the triple itself.
           for ext in ${{ matrix.bundle_ext }}; do
-            count=$(find apps/desktop-tauri/target/release/bundle -type f -name "*.$ext" 2>/dev/null | wc -l)
+            count=$(find target -type f -name "*.$ext" -path '*/release/bundle/*' 2>/dev/null | wc -l)
             if [ "$count" -eq 0 ]; then
               echo "::error::no .$ext bundle artifact produced for ${{ matrix.target }}"
               exit 1
@@ -286,7 +494,7 @@ jobs:
       - name: Verify Windows exe embeds asInvoker manifest
         if: matrix.target == 'desktop-windows'
         shell: bash
-        run: python scripts/verify-windows-config.py --exe apps/desktop-tauri/target/release/kasirmu-app.exe
+        run: python scripts/verify-windows-config.py --exe target/release/kasirmu-app.exe
 
       # Windows only: FREE end-user code signing via SignPath (signpath.org).
       # Self-signed certs only remove the "unknown publisher" label on machines
@@ -308,8 +516,8 @@ jobs:
           retention-days: 1
 
       - name: Sign installers with SignPath (free public trust)
-        # Gated on the JOB-level env var defined above (step-level env is
-        # invisible in a step's own `if:`; secrets cannot go in `if:`).
+        # Gated on the JOB-level env var defined above (secrets cannot go in
+        # `if:`; step-level env is not needed here).
         if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
         id: signpath
         # MUST continue on error: a SignPath failure (network, approval
@@ -362,6 +570,12 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24'
+      # The key bridge is Python (libsodium's scrypt has no Node equivalent that
+      # runs without extra dependencies), so the runner's default python must be
+      # at least 3.12 — AGENTS.md section 5 pins the gate scripts there.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
 
       # RELEASE-04: dry-run signature/manifest tests in CI so the sign/verify
       # toolchain is proven before any real key material is used.
@@ -369,19 +583,40 @@ jobs:
         run: |
           node scripts/generate-latest-json.mjs --self-test
           node scripts/verify-updater-signature.mjs --self-test
+          python scripts/updater-key-from-seed.py --self-test
 
       - name: Download all build artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: artifacts/
 
-      # RELEASE-04: generate a single merged latest.json (+ beta.json) with
-      # Ed25519 signatures over the raw installer bytes, and fail fast if the
-      # private seed does not match the committed pubkey.
+      # RELEASE-04: assemble latest.json (+ beta.json) from the signatures the
+      # BUILD already produced, and fail fast if a payload's signature does not
+      # verify against the committed pubkey.
+      #
+      # This step used to SIGN the installer bytes itself from the seed. That was
+      # the wrong artifact: the client verifies whatever it downloads and
+      # installs, which on macOS is the packaged .app archive and on Linux the
+      # AppImage — never the .dmg or the .deb. Signing the plain installer is why
+      # every desktop update failed verification while the Ed25519 code itself was
+      # correct. `cargo tauri build` now emits the right payload AND signs it,
+      # with the built version bound into the signature's trusted comment, so this
+      # job consumes those .sig files verbatim instead of minting new ones.
+      #
+      # Each .sig sits beside its payload (`<payload>.sig`), so the pair is
+      # resolved from the signature and the payload derived by stripping the
+      # suffix — one lookup, and the two can never drift apart.
       - name: Generate signed updater manifest (latest.json + beta.json)
         env:
-          UPDATER_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          # NOTE: UPDATER_PRIVATE_KEY is deliberately NOT injected here any more.
+          # This job consumes signatures the build already made; it has no use for
+          # the signing key, and every job that holds a secret is one more place it
+          # can leak. The key is required (and hard-fails) in release-build.
           REPO: ${{ github.repository }}
+          # Optional downgrade floor. Left unset by default: it is an operator
+          # decision, not something a release should invent. When set as a repo
+          # variable the UI refuses any client below it.
+          MIN_VERSION: ${{ vars.MIN_VERSION }}
         shell: bash
         run: |
           set -euo pipefail
@@ -389,44 +624,114 @@ jobs:
           NOTES="Release ${GITHUB_REF_NAME}"
           PUBKEY=$(node -e "const c=require('./apps/desktop-tauri/tauri.conf.json');process.stdout.write(c.plugins.updater.pubkey)")
           [ -n "$PUBKEY" ] || { echo "::error::updater pubkey missing from tauri.conf.json"; exit 1; }
-          if [ -z "$UPDATER_PRIVATE_KEY" ]; then
-            echo "::error::UPDATER_PRIVATE_KEY secret is not set — cannot sign updater manifest"
-            exit 1
-          fi
-          APPIMAGE=$(find artifacts -type f -name '*.AppImage' | head -1)
-          WINEXE=$(find artifacts -type f -name '*.exe' | head -1)
-          DMG=$(find artifacts -type f -name '*.dmg' | head -1)
-          echo "Installers found: AppImage=$APPIMAGE exe=$WINEXE dmg=$DMG"
-          for pair in "$APPIMAGE|linux-x86_64" "$WINEXE|windows-x86_64" "$DMG|darwin-aarch64"; do
-            INST="${pair%%|*}"; KEY="${pair##*|}"
-            [ -n "$INST" ] || continue
-            echo "Signing $KEY ← $INST"
+
+          emit() {
+            local key="$1" sig="$2"
+            local payload="${sig%.sig}"
+            [ -f "$payload" ] || { echo "::error::no payload beside signature $sig"; exit 1; }
+            [ -f "$sig" ] || { echo "::error::no signature for $key"; exit 1; }
+            echo "Manifest entry $key ← $(basename "$payload")"
+            local extra=()
+            if [ -n "${MIN_VERSION:-}" ]; then extra=(--min-version "$MIN_VERSION"); fi
             if [ -f latest.json ]; then
-              node scripts/generate-latest-json.mjs "$VERSION" "$NOTES" "$KEY" "$INST" \
+              node scripts/generate-latest-json.mjs \
+                "$VERSION" "$NOTES" "$key" "$sig" "$payload" \
+                "${extra[@]+"${extra[@]}"}" \
                 --merge latest.json --verify-pubkey "$PUBKEY" > latest.json.tmp
               mv latest.json.tmp latest.json
             else
-              node scripts/generate-latest-json.mjs "$VERSION" "$NOTES" "$KEY" "$INST" \
+              node scripts/generate-latest-json.mjs \
+                "$VERSION" "$NOTES" "$key" "$sig" "$payload" \
+                "${extra[@]+"${extra[@]}"}" \
                 --verify-pubkey "$PUBKEY" > latest.json
             fi
-          done
+          }
+
+          LINUX_SIG=$(find artifacts -type f -name '*.AppImage.sig' | head -1)
+          WIN_SIG=$(find artifacts -type f -name '*.exe.sig' | head -1)
+          MAC_SIG=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)
+          echo "Signatures found: linux=$LINUX_SIG windows=$WIN_SIG macos=$MAC_SIG"
+
+          if [ -n "$LINUX_SIG" ]; then emit linux-x86_64 "$LINUX_SIG"; fi
+          # The .deb this matrix also builds is a self-contained payload, and
+          # `tauri-cli` signs it alongside the AppImage (`sign_updaters` covers
+          # PackageType::Deb), so it gets its own key. Not a convenience: the
+          # plugin selects its key from the bundle the RUNNING binary was built
+          # into (binary patching writes __TAURI_BUNDLE_TYPE_VAR_DEB into a .deb
+          # install), so a client that came from the .deb asks for
+          # `{os}-{arch}-deb` FIRST and only falls back to `{os}-{arch}`.
+          # Without this key that client lands on the AppImage entry and its
+          # install fails the format check (`install_deb` requires
+          # `infer::archive::is_deb`), which the operator sees as a generic
+          # install failure. Emitting the key is the difference between a .deb
+          # install updating and never updating again.
+          LINUX_DEB_SIG=$(find artifacts -type f -name '*.deb.sig' | head -1)
+          if [ -n "$LINUX_DEB_SIG" ]; then emit linux-x86_64-deb "$LINUX_DEB_SIG"; fi
+          WIN_MSI_SIG=$(find artifacts -type f -name '*.msi.sig' | head -1)
+          if [ -n "$WIN_SIG" ]; then emit windows-x86_64 "$WIN_SIG"; fi
+          # Same reasoning as the .deb above, and a worse failure without it: an
+          # .msi install asks for `windows-x86_64-msi` first, and the fallback
+          # entry hands it the NSIS .exe, which `extract_exe` happily accepts and
+          # runs as an installer of a DIFFERENT packaging kind over an MSI-owned
+          # installation. The signature on that .exe is genuine, so nothing
+          # rejects it -- the operator just ends up with two competing installs.
+          if [ -n "$WIN_MSI_SIG" ]; then emit windows-x86_64-msi "$WIN_MSI_SIG"; fi
+          # ONE universal macOS payload answers BOTH architectures: the updater
+          # plugin picks its key from the COMPILED slice (cfg!(target_arch)), and
+          # a universal binary resolves through whichever slice is running.
+          if [ -n "$MAC_SIG" ]; then
+            emit darwin-aarch64 "$MAC_SIG"
+            emit darwin-x86_64 "$MAC_SIG"
+          fi
+
           [ -f latest.json ] || { echo "::error::no platforms signed — no installer artifacts"; exit 1; }
+
+          # An installer suffix whose signature never arrived is the failure
+          # the static gate in scripts/verify-release-workflow.py cannot see:
+          # that gate proves the emit STATEMENT exists, not that it fired. The
+          # .deb and .msi emits are guarded by `[ -n "$..._SIG" ]`, so a build
+          # that silently stopped signing them would publish a manifest with no
+          # key for those clients and every one of them would fall back to the
+          # wrong-format payload -- exactly the bug the keys exist to prevent.
+          # Derive the answer from the ARTIFACTS, which is what actually shipped:
+          # if a .deb was built, its own signature must be present and its
+          # manifest key must have been emitted.
+          for pair in "deb:linux-x86_64-deb" "rpm:linux-x86_64-rpm" "msi:windows-x86_64-msi"; do
+            bundle="${pair%%:*}"; key="${pair##*:}"
+            if [ -n "$(find artifacts -type f -name "*.$bundle" | head -1)" ]; then
+              [ -n "$(find artifacts -type f -name "*.$bundle.sig" | head -1)" ] || {
+                echo "::error::artifacts contain a .$bundle but no .$bundle.sig -- the bundler signed it under a different name, or createUpdaterArtifacts stopped covering this package type"
+                exit 1
+              }
+              grep -q "\"$key\"" latest.json || {
+                echo "::error::the release built a .$bundle but latest.json has no $key entry -- those clients would be handed the wrong-format payload and could never self-update"
+                exit 1
+              }
+            fi
+          done
+
           cp latest.json beta.json
           echo "Generated latest.json:"
           cat latest.json
 
-      # RELEASE-04/08: every signature must verify against the committed pubkey.
+      # RELEASE-04/08: every manifest entry must verify against the committed
+      # pubkey, over the payload the CLIENT will actually download. Grading the
+      # DMG here is what made this check vacuous before: the manifest no longer
+      # carries a DMG, and the client never installs one.
       - name: Verify updater signatures
         shell: bash
         run: |
           set -euo pipefail
-          APPIMAGE=$(find artifacts -type f -name '*.AppImage' | head -1)
-          WINEXE=$(find artifacts -type f -name '*.exe' | head -1)
-          DMG=$(find artifacts -type f -name '*.dmg' | head -1)
-          for pair in "$APPIMAGE|linux-x86_64" "$WINEXE|windows-x86_64" "$DMG|darwin-aarch64"; do
-            INST="${pair%%|*}"; KEY="${pair##*|}"
-            [ -n "$INST" ] || continue
-            node scripts/verify-updater-signature.mjs latest.json "$KEY" "$INST"
+          LINUX_PAYLOAD=$(find artifacts -type f -name '*.AppImage' | head -1)
+          LINUX_DEB_PAYLOAD=$(find artifacts -type f -name '*.deb' | head -1)
+          WIN_PAYLOAD=$(find artifacts -type f -name '*.exe' | head -1)
+          WIN_MSI_PAYLOAD=$(find artifacts -type f -name '*.msi' | head -1)
+          MAC_PAYLOAD=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)
+          MAC_PAYLOAD="${MAC_PAYLOAD%.sig}"
+          for pair in "$LINUX_PAYLOAD|linux-x86_64" "$LINUX_DEB_PAYLOAD|linux-x86_64-deb" "$WIN_PAYLOAD|windows-x86_64" "$WIN_MSI_PAYLOAD|windows-x86_64-msi" "$MAC_PAYLOAD|darwin-aarch64" "$MAC_PAYLOAD|darwin-x86_64"; do
+            PAYLOAD="${pair%%|*}"; KEY="${pair##*|}"
+            [ -n "$PAYLOAD" ] || continue
+            node scripts/verify-updater-signature.mjs latest.json "$KEY" "$PAYLOAD"
           done
 
       # RELEASE-06: SHA-256 checksums over the exact release assets.
@@ -436,6 +741,14 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           find artifacts -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -exec cp {} release-assets/ \;
+          # The macOS updater PAYLOAD is not a convenience copy: it is the file the
+          # client downloads and installs, and the manifest's only macOS URL points
+          # at it. Omitting it publishes a manifest that 404s on every Mac, which is
+          # the failure this whole change exists to remove. The signature itself
+          # needs no separate asset -- it travels inline in latest.json.
+          while IFS= read -r -d '' sig; do
+            cp "${sig%.sig}" release-assets/
+          done < <(find artifacts -path '*/bundle/macos/*.sig' -type f -print0)
           cp latest.json beta.json release-assets/
           # Windows install scripts ship as release assets so the one-liner
           # `irm .../releases/latest/download/install.ps1 | iex` resolves, and
@@ -466,6 +779,15 @@ jobs:
               exit 1
             fi
           done
+          # The macOS updater payload is the file the manifest's macOS URLs point
+          # at. It is checked by shape rather than by extension because its
+          # extension is a compound archive suffix, and every manifest URL that
+          # names a missing file is a broken auto-update for every Mac user.
+          mac_payloads=$(find release-assets -maxdepth 1 -type f -name '*.app.*gz' | wc -l)
+          if [ "$mac_payloads" -eq 0 ]; then
+            echo "::error::no macOS updater payload in release assets — the manifest's darwin URLs would 404"
+            exit 1
+          fi
           echo "Release inventory OK: $(ls release-assets | wc -l) asset(s)"
 
       # RELEASE-09: create as DRAFT; published only after the inventory gate.
@@ -479,8 +801,11 @@ jobs:
             release-assets/*
 
       # RELEASE-06: provenance attestation for the exact released artifacts.
-      # Covers every published asset class (AppImage/deb installers, NSIS/MSI,
-      # DMG, and both updater manifests) plus the four install scripts.
+      # Covers every published asset class: the AppImage/deb, NSIS/MSI and DMG
+      # installers, the macOS updater payload (*.app.tar.gz) the manifest's
+      # darwin URLs point at, both updater manifests, SHA256SUMS.txt and the
+      # four install scripts. Leaving any of these out ships a file that can be
+      # swapped without breaking provenance for the rest.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -490,8 +815,10 @@ jobs:
             release-assets/*.exe
             release-assets/*.msi
             release-assets/*.dmg
+            release-assets/*.app.tar.gz
             release-assets/latest.json
             release-assets/beta.json
+            release-assets/SHA256SUMS.txt
             release-assets/install.ps1
             release-assets/uninstall.ps1
             release-assets/install.sh
@@ -510,6 +837,43 @@ jobs:
           for required in latest.json beta.json SHA256SUMS.txt install.ps1 uninstall.ps1 install.sh uninstall.sh; do
             grep -qx "$required" /tmp/attached.txt || { echo "::error::release asset missing after upload: $required"; exit 1; }
           done
+
+          # Every URL in latest.json must name an asset that is ACTUALLY attached.
+          #
+          # The inventory gate upstream proves an .exe / .AppImage / .app archive
+          # exists; it says nothing about whether the exact FILENAME the manifest
+          # points at exists. A single mismatch is a silent 404 for every client on
+          # that platform, and the client's only report of it is a failed update
+          # nobody sees. That is precisely the macOS failure this release path was
+          # reworked to remove (the manifest used to name a DMG the plugin cannot
+          # install, and before that a payload the release never carried), so the
+          # check runs against the attached list rather than the staging directory.
+          node -e '
+            const fs = require("node:fs");
+            const m = JSON.parse(fs.readFileSync("release-assets/latest.json", "utf8"));
+            const platforms = Object.entries(m.platforms || {});
+            if (platforms.length === 0) {
+              console.error("::error::latest.json lists no platform entry — nothing to update from");
+              process.exit(1);
+            }
+            const names = [];
+            for (const [key, entry] of platforms) {
+              const url = (entry && entry.url) || "";
+              const name = url.split("/").pop();
+              if (!name) {
+                console.error(`::error::latest.json platform ${key} has no payload URL`);
+                process.exit(1);
+              }
+              names.push(name);
+            }
+            fs.writeFileSync("/tmp/manifest-payloads.txt", [...new Set(names)].join("\n") + "\n");
+            console.log(`latest.json names ${new Set(names).size} payload(s): ${[...new Set(names)].join(", ")}`);
+          '
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            grep -qx "$name" /tmp/attached.txt || { echo "::error::latest.json points at $name but no such asset is attached — every client on that platform would get a 404"; exit 1; }
+          done < /tmp/manifest-payloads.txt
+
           echo "Release asset count: $(wc -l < /tmp/attached.txt)"
           echo "Publishing draft release $TAG"
           gh release edit "$TAG" --draft=false

@@ -1,6 +1,6 @@
 import { useContext, useEffect } from 'react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { getPrimaryLocationScoped } from '@/api/locations';
 import { getRegionalConfigScoped } from '@/api/regional';
 

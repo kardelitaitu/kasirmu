@@ -5,8 +5,8 @@
 //! staff commands must not be registered after audit-open-findings remediation.
 //! Tauri v2 panics at runtime when duplicate command paths appear in the macro.
 //!
-//! This test parses the `lib.rs` source and asserts no duplicate entries
-//! exist, preventing future regressions.
+//! This test locates each shell's `generate_handler!` source and asserts no
+//! duplicate entries exist, preventing future regressions.
 
 use std::collections::HashSet;
 use std::fs;
@@ -88,33 +88,84 @@ fn extract_handler_commands(src: &str) -> Vec<String> {
         .collect()
 }
 
-fn find_lib_rs(app_dir: &str) -> PathBuf {
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let candidates = [
-        PathBuf::from(manifest_dir).join(app_dir).join("src/lib.rs"),
-        PathBuf::from(manifest_dir)
-            .join("..")
-            .join(app_dir)
-            .join("src/lib.rs"),
-    ];
-    for c in &candidates {
-        if c.exists() {
-            return c.clone();
+/// Locate the file that actually holds this shell's `generate_handler![...]`.
+///
+/// The 2026-12-10 SC-3 split moved the registry out of `src/lib.rs` into
+/// `src/app_builder.rs` (§6.2: no production file over 1,000 lines). Naming
+/// either path here would pin this audit to one side of that move: pinned to
+/// `lib.rs` it fails after the split, pinned to `app_builder.rs` it fails
+/// before it. So the audit asks the tree instead -- walk the crate's `src/`
+/// and read whichever production file spells the macro on a code line.
+///
+/// Exactly one holder is required. Zero means the registry was renamed or
+/// moved out of the crate, and two means the list was split, which this
+/// audit cannot measure as one list. Test sources are skipped: the sweep in
+/// `commands/registration_gate_tests.rs` spells the key in its own `const
+/// KEY`, so counting it would report a second holder in every compliant tree.
+fn find_handler_list_rs(app_dir: &str) -> PathBuf {
+    const KEY: &str = "generate_handler![";
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let src_dir = manifest_dir.join(app_dir).join("src");
+
+    let mut files = Vec::new();
+    collect_rs_files(&src_dir, &mut files);
+    files.sort();
+
+    let holders: Vec<PathBuf> = files
+        .into_iter()
+        .filter(|path| {
+            let is_test = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("_tests.rs") || n == "tests.rs");
+            !is_test
+                && fs::read_to_string(path).is_ok_and(|src| {
+                    src.lines()
+                        .any(|line| !line.trim_start().starts_with("//") && line.contains(KEY))
+                })
+        })
+        .collect();
+
+    match holders.as_slice() {
+        [] => panic!(
+            "no production file under {src_dir:?} holds `{KEY}`: the registry was renamed or \
+             moved out of this crate, and an audit that cannot read the list must fail rather \
+             than pass without examining anything"
+        ),
+        [one] => one.clone(),
+        many => panic!(
+            "the registry appears in {} files ({many:?}): exactly one file may register this \
+             shell's commands, so a split list cannot be audited as one",
+            many.len()
+        ),
+    }
+}
+
+/// Every `.rs` under `dir`, recursively.
+fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let entries = fs::read_dir(dir).unwrap_or_else(|e| {
+        panic!("cannot read {dir:?} ({e}): the shell layout moved, so this audit would otherwise pass while asserting nothing")
+    });
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(path);
         }
     }
-    candidates[0].clone()
 }
 
 #[test]
 fn desktop_client_no_duplicate_handler_commands() {
-    let lib_rs = find_lib_rs(".");
-    let src =
-        fs::read_to_string(&lib_rs).unwrap_or_else(|e| panic!("failed to read {lib_rs:?}: {e}"));
+    let handler_list_rs = find_handler_list_rs(".");
+    let src = fs::read_to_string(&handler_list_rs)
+        .unwrap_or_else(|e| panic!("failed to read {handler_list_rs:?}: {e}"));
 
     let commands = extract_handler_commands(&src);
     assert!(
         !commands.is_empty(),
-        "no generate_handler commands found in {lib_rs:?}"
+        "no generate_handler commands found in {handler_list_rs:?}"
     );
 
     let mut seen = HashSet::new();
@@ -134,14 +185,14 @@ fn desktop_client_no_duplicate_handler_commands() {
 
 #[test]
 fn tablet_client_no_duplicate_handler_commands() {
-    let lib_rs = find_lib_rs("../mobile-tauri");
-    let src =
-        fs::read_to_string(&lib_rs).unwrap_or_else(|e| panic!("failed to read {lib_rs:?}: {e}"));
+    let handler_list_rs = find_handler_list_rs("../mobile-tauri");
+    let src = fs::read_to_string(&handler_list_rs)
+        .unwrap_or_else(|e| panic!("failed to read {handler_list_rs:?}: {e}"));
 
     let commands = extract_handler_commands(&src);
     assert!(
         !commands.is_empty(),
-        "no generate_handler commands found in {lib_rs:?}"
+        "no generate_handler commands found in {handler_list_rs:?}"
     );
 
     let mut seen = HashSet::new();
@@ -163,8 +214,8 @@ fn tablet_client_no_duplicate_handler_commands() {
 /// and legacy unscoped transfer commands are no longer exposed through IPC.
 #[test]
 fn desktop_client_stock_transfer_commands_use_scoped_boundary() {
-    let lib_rs = find_lib_rs(".");
-    let src = fs::read_to_string(&lib_rs).expect("failed to read lib.rs");
+    let handler_list_rs = find_handler_list_rs(".");
+    let src = fs::read_to_string(&handler_list_rs).expect("failed to read the handler-list source");
     let commands = extract_handler_commands(&src);
 
     for scoped in [
@@ -206,8 +257,8 @@ fn desktop_client_stock_transfer_commands_use_scoped_boundary() {
 /// legacy unscoped Staff command is not exposed through IPC.
 #[test]
 fn desktop_client_staff_commands_use_scoped_boundary() {
-    let lib_rs = find_lib_rs(".");
-    let src = fs::read_to_string(&lib_rs).expect("failed to read lib.rs");
+    let handler_list_rs = find_handler_list_rs(".");
+    let src = fs::read_to_string(&handler_list_rs).expect("failed to read the handler-list source");
 
     let commands = extract_handler_commands(&src);
 
@@ -237,8 +288,9 @@ fn desktop_client_staff_commands_use_scoped_boundary() {
 /// Verify tablet exposes the same scoped transfer boundary as desktop.
 #[test]
 fn tablet_client_stock_transfer_commands_use_scoped_boundary() {
-    let lib_rs = find_lib_rs("../mobile-tauri");
-    let src = fs::read_to_string(&lib_rs).expect("failed to read tablet lib.rs");
+    let handler_list_rs = find_handler_list_rs("../mobile-tauri");
+    let src = fs::read_to_string(&handler_list_rs)
+        .expect("failed to read the tablet handler-list source");
     let commands = extract_handler_commands(&src);
 
     for scoped in [
@@ -279,8 +331,9 @@ fn tablet_client_stock_transfer_commands_use_scoped_boundary() {
 /// Verify the tablet client exposes only session-scoped Staff commands too.
 #[test]
 fn tablet_client_staff_commands_use_scoped_boundary() {
-    let lib_rs = find_lib_rs("../mobile-tauri");
-    let src = fs::read_to_string(&lib_rs).expect("failed to read tablet lib.rs");
+    let handler_list_rs = find_handler_list_rs("../mobile-tauri");
+    let src = fs::read_to_string(&handler_list_rs)
+        .expect("failed to read the tablet handler-list source");
     let commands = extract_handler_commands(&src);
 
     for scoped in [

@@ -17,7 +17,7 @@ fn fresh() -> rusqlite::Connection {
 /// `schema_migrations` rows, same stored checksums, which is exactly what the
 /// drift assertions read — so replaying it 68 times bought nothing. A SQLite
 /// `Backup` page copy of one apply reproduces it for ~3 ms instead of ~305 ms
-/// (both measured; see todo-optimize-crates.md §11F).
+/// (both measured; see docs/plans/_active/todo-optimize-crates.md §11F).
 ///
 /// Behind a `Mutex` because `rusqlite::Connection` is `Send` but not `Sync`,
 /// and `Backup::new` takes a `RefCell` borrow on its source — a `RwLock` would
@@ -4429,4 +4429,142 @@ fn fresh_db_cache_holds_no_business_rows() {
              cache would leak one test's writes into another"
         );
     }
+}
+// ── 20261214: the placeholder-primary repair ────────────────────────
+
+/// Apply the registry up to (not including) the placeholder repair, so a test can
+/// build the exact pre-repair state a real install was left in.
+fn registry_before_the_placeholder_repair() -> (&'static [Migration], &'static [Migration]) {
+    let split = ALL
+        .iter()
+        .position(|m| m.id == "20261214_primary_location_placeholder_repair.sql")
+        .expect("the repair migration must be registered");
+    (&ALL[..split], &ALL[split..])
+}
+
+fn primary_location_id(conn: &rusqlite::Connection) -> Option<String> {
+    conn.query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+        r.get(0)
+    })
+    .ok()
+}
+
+/// The repair promotes the location that OWNS the workspaces, and demotes the
+/// shell's placeholder.
+///
+/// This is the state measured on a real install on 2026-12-14: `seed_primary_store`
+/// wrote `'default'`/`'Main Store'` as primary before the wizard, `provision_device`
+/// then wrote the merchant's location as secondary, and the three
+/// `workspace_instances` hung off the merchant location. `resolve_boot_store` fell
+/// back to the primary row (the placeholder), found no workspaces, so no session
+/// token was ever minted and session-scoped screens degraded silently.
+#[test]
+fn placeholder_primary_repair_promotes_the_location_that_owns_the_workspaces() {
+    let (before, repair) = registry_before_the_placeholder_repair();
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, before).unwrap();
+
+    // The shell's placeholder, exactly as `seed_primary_store` writes it.
+    conn.execute(
+        "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('default', 'Main Store', '', '', 'USD', 'UTC', 1, '2026-12-13T22:15:56.410Z', '2026-12-13T22:15:56.410Z')",
+        [],
+    )
+    .unwrap();
+    // The merchant's location, demoted by the old provisioning guard.
+    conn.execute(
+        "INSERT INTO locations (id, name, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('loc-merchant', 'Atmaja Creative Store', 'IDR', 'Asia/Jakarta', 0, '2026-12-14T02:33:09.511Z', '2026-12-14T02:33:09.511Z')",
+        [],
+    )
+    .unwrap();
+    // Its workspaces — the rows the boot fallback has to be able to find.
+    conn.execute_batch(
+        "INSERT INTO workspace_instances (id, type_key, location_id, name, status) VALUES
+            ('ws-store-pos', 'store-pos', 'loc-merchant', 'Store POS', 'active'),
+            ('ws-warehouse', 'warehouse', 'loc-merchant', 'Warehouse', 'active'),
+            ('ws-admin',     'admin',     'loc-merchant', 'Admin',     'active');",
+    )
+    .unwrap();
+
+    platform_core::database::run(&mut conn, repair).unwrap();
+
+    assert_eq!(
+        primary_location_id(&conn).as_deref(),
+        Some("loc-merchant"),
+        "the primary must be the location that owns the workspaces, not the placeholder"
+    );
+    let placeholder_primary: i64 = conn
+        .query_row(
+            "SELECT is_primary FROM locations WHERE id = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(placeholder_primary, 0, "the placeholder must be demoted");
+    // The partial UNIQUE makes two primaries impossible; this asserts the pair
+    // explicitly so a future rewrite cannot swap one violation for another.
+    assert_eq!(
+        row_count(&conn, "SELECT COUNT(*) FROM locations WHERE is_primary = 1"),
+        1
+    );
+}
+
+/// A second terminal of a merchant that ALREADY has a real primary must not have
+/// its primary moved.
+///
+/// `provision_device` on a second terminal writes that terminal's location as
+/// secondary on purpose — the two terminals share the merchant's primary. The
+/// repair's guard is what keeps it from re-pointing the install at whichever
+/// location happens to own the most workspaces.
+#[test]
+fn placeholder_primary_repair_is_a_no_op_when_a_real_location_is_already_primary() {
+    let (before, repair) = registry_before_the_placeholder_repair();
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, before).unwrap();
+
+    conn.execute_batch(
+        "INSERT INTO locations (id, name, currency, timezone, is_primary, created_at, updated_at) VALUES
+            ('loc-first',  'First Terminal Store',  'IDR', 'Asia/Jakarta', 1, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'),
+            ('loc-second', 'Second Terminal Store', 'IDR', 'Asia/Jakarta', 0, '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z');
+         INSERT INTO workspace_instances (id, type_key, location_id, name, status) VALUES
+            ('ws-f', 'admin', 'loc-first',  'Admin', 'active'),
+            ('ws-s', 'admin', 'loc-second', 'Admin', 'active'),
+            ('ws-s2','store-pos', 'loc-second', 'Store POS', 'active');",
+    )
+    .unwrap();
+
+    platform_core::database::run(&mut conn, repair).unwrap();
+
+    assert_eq!(
+        primary_location_id(&conn).as_deref(),
+        Some("loc-first"),
+        "an install that already has a real primary must be untouched"
+    );
+}
+
+/// A fresh install, where the placeholder is the ONLY location, keeps it.
+///
+/// Nothing is broken yet at that point: the merchant has not provisioned, so there
+/// is no other location to promote and demoting the placeholder would leave the
+/// install with no primary at all — worse than the state this repairs.
+#[test]
+fn placeholder_primary_repair_leaves_a_pre_provision_install_alone() {
+    let (before, repair) = registry_before_the_placeholder_repair();
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, before).unwrap();
+
+    conn.execute(
+        "INSERT INTO locations (id, name, is_primary) VALUES ('default', 'Main Store', 1)",
+        [],
+    )
+    .unwrap();
+
+    platform_core::database::run(&mut conn, repair).unwrap();
+
+    assert_eq!(
+        primary_location_id(&conn).as_deref(),
+        Some("default"),
+        "an unprovisioned install keeps its only location as primary"
+    );
 }

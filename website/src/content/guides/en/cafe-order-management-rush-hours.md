@@ -8,6 +8,26 @@ updated: "2026-10-25"
 order: 10
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: CORRECTED (1 finding) · First stamp on this page.
+     Scope: the falsifiable product claims, not tone.
+     FINDING — the KDS colour bullet said "longer than 8 minutes"; no such threshold exists.
+     The amber default is
+     - `yellowThresholdMin` (ui/src/features/kds/kdsSettingsModel.ts:31) at 5 minutes, and red is
+     - `redThresholdMin` (ui/src/features/kds/kdsSettingsModel.ts:32) at 10 — both editable in Settings → KDS.
+     Rewritten to state 5 and 10 and to call them defaults.
+     VERIFIED AND KEPT: table tabs are a real bill type,
+     - `BILL_TYPE_OPEN_BILL` (apps/mobile-tauri/src/commands/pos.rs:920);
+     the table screen is a floor plan with sections, so "interactive table map" is fair;
+     - split by item ships as `Split Bill by Item` (ui/src/features/sales/components/SplitBillModal.tsx:194);
+     even split is the split-tender modal's arithmetic, not the split-by-item modal's;
+     - KDS dispatch is `create_kds_orders_from_sale` (apps/mobile-tauri/src/commands/kds.rs:144), bump at
+     - `update_kds_status_scoped` (apps/mobile-tauri/src/commands/kds.rs:89);
+     - LAN carries the KDS events as `kds.line_item_bumped` (crates/kasirmu-lan/src/lib.rs:70);
+     - shift close reconciles the till via `close_shift` (crates/kasirmu-core/src/db/cash_payouts_tests.rs:37).
+     NOT re-measured: the 30–60 s and 15 s figures — operational estimates with no code behind them.
+-->
+
 For baristas, cashiers, and independent coffee shop owners, peak rush hours represent the defining operational challenge of every business day. During the morning work rush or afternoon lunch break, dozens of customers arrive in rapid waves: hurried commuters grabbing espresso to-go, social dine-in parties ordering round after round of pastries, and large groups asking the cashier to split checks across multiple payment methods.
 
 When the front counter lacks a streamlined order workflow, chaos quickly overtakes the cafe. Checkout lines stall, baristas misread order modifiers (swapping oat milk for whole dairy or missing syrup adjustments), kitchen food orders get lost in the shuffle, and physical order tickets get soaked on espresso bar surfaces. Frustrated patrons walk away, and negative online reviews begin piling up.
@@ -41,7 +61,9 @@ The cashier settles guest one with physical cash, guest two with an instant digi
 ### 3. Replace Paper Tickets with a Kitchen Display System (KDS)
 Paper order slips are noisy, environmentally wasteful, and easily lost. Modern coffee shops mount digital tablet screens above the barista station and food preparation lines:
 - **Instant Order Dispatch:** The second a cashier taps submit at the counter, the KDS tablet renders the order ticket with bold modifiers and elapsed waiting timers.
-- **Color-Coded Status Alerts:** Orders waiting longer than 8 minutes shift color from green to amber or red, alerting baristas to prioritize delayed drinks.
+- **Color-Coded Status Alerts:** Tickets turn amber at 5 minutes and red at 10, alerting baristas to
+  prioritize delayed drinks. Both thresholds are defaults, not fixed rules — they are editable in
+  Settings → KDS (`ui/src/features/kds/kdsSettingsModel.ts:31-32`).
 - **Single-Tap Bump Controls:** Baristas simply tap a finished ticket to dismiss it, instantly signaling food runners or notifying customer-facing pickup boards.
 
 ## Uninterrupted Cafe Operations During Wi-Fi Blackouts
@@ -55,3 +77,5 @@ Through the local-first architecture engineered into the kasir.mu [cafe POS syst
 - **Accessible Commercial Hardware:** You do not need expensive proprietary register consoles. Run your counter and kitchen displays on consumer-grade Android tablets and standard thermal printers, as outlined in our [POS hardware requirements guide](/en/guides/pos-hardware-requirements-small-shops/).
 
 By formalizing counter order workflows, embracing digital kitchen displays, and deploying resilient local-first POS software, your cafe will navigate peak customer rush hours with calm precision, rapid turnover, and delightful customer service.
+
+> last audited 08-12-26 by docs-auditor

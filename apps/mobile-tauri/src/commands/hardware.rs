@@ -229,7 +229,7 @@ pub async fn open_cash_drawer_scoped(
 
 /// Print receipt resolved from a session token. ADR #7.
 ///
-/// ADR #49 — NOT delegated. The bridge's twin (`crates/kasirmu-bridge/src/hardware.rs:443`)
+/// ADR #49 — NOT delegated. The bridge's twin (`crates/kasirmu-bridge/src/hardware.rs:305`)
 /// is this body plus one block: it calls `printer.get_status()`, rejects the print with
 /// `"Printer is not ready: check paper supply and cover"` when `status.has_fault()`
 /// (`:454-459`), and warns on low paper (`:460-462`). This shell has neither, so

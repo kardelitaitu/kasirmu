@@ -781,3 +781,30 @@ func TestVerifyMidtransConfig_KeyAndTiersReturnNil(t *testing.T) {
 		t.Errorf("expected nil with valid config, got: %v", err)
 	}
 }
+
+// TestMidtransWebhook_FailedProvisioningDoesNotBurnTransactionID pins the
+// same retry contract as the Paddle twin: Midtrans retries a 500, and that
+// retry must reach provisioning again instead of being answered "duplicate".
+func TestMidtransWebhook_FailedProvisioningDoesNotBurnTransactionID(t *testing.T) {
+	resetMidtransDedup()
+	resetRateLimiters()
+	setMidtransEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+
+	// custom_field1 says premium but 1490000 maps to plus:year, so
+	// provisioning fails deterministically.
+	body := midtransSignedBody("test-midtrans-server-key", "txn_mt_retry01", "OZ-PLUS-1755-RTY",
+		"sub_mt_retry01", "settlement", "200", "1490000", "premium", "retry@example.com")
+
+	if rec := serveMidtrans(t, se, body); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("first notification expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	second := serveMidtrans(t, se, body)
+	if second.Code != http.StatusInternalServerError {
+		t.Fatalf("a retry after a failed provisioning must re-enter provisioning, got %d: %s", second.Code, second.Body.String())
+	}
+	if _, err := app.FindFirstRecordByData("license_keys", "midtrans_sub_id", "sub_mt_retry01"); err == nil {
+		t.Fatal("expected NO license key minted for a rejected charge")
+	}
+}

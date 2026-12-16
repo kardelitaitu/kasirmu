@@ -344,6 +344,105 @@ async fn half_open_admits_exactly_one_probe() {
     );
 }
 
+/// A NON-transient probe outcome must not wedge the breaker (CB-01).
+///
+/// `record_failure(false)` returns early on purpose — a declined card is not
+/// gateway ill-health and must not move the breaker — but the early return also
+/// skipped settling the `HalfOpen` probe. So the probe stayed in flight with
+/// `probe_in_flight = true` and the state stayed `HalfOpen` forever: every later
+/// caller took the "a probe is already in flight, fail fast" arm, and nothing
+/// could ever clear it because only `record_success` did, and no request could
+/// run to produce one. One declined trial payment after an outage therefore
+/// killed the payment path until the process restarted.
+///
+/// The assertion walks two cooldowns, because "it recovers on the next cycle"
+/// is exactly the difference between a wedged breaker and a slow one.
+#[tokio::test]
+async fn a_non_transient_probe_outcome_does_not_wedge_the_breaker() {
+    let breaker = CircuitBreaker::new(1, Duration::from_millis(20));
+
+    // Trip it, then let the cooldown elapse so the breaker is HalfOpen.
+    breaker.record_failure(true).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+
+    // The probe is admitted and then comes back as a card decline.
+    assert!(
+        breaker.allow_request().await.is_ok(),
+        "the probe caller must be admitted"
+    );
+    breaker.record_failure(false).await;
+
+    // The decline must not move the breaker — it stays HalfOpen, not Closed —
+    // but the probe it settled must be released so the next caller can take it.
+    assert_eq!(
+        breaker.state().await,
+        CircuitState::HalfOpen,
+        "a card decline is not gateway ill-health, so it must not close the breaker"
+    );
+    assert!(
+        breaker.allow_request().await.is_ok(),
+        "the probe was settled by the decline, so the next caller must be admitted rather than told a probe is still in flight"
+    );
+
+    // And it keeps working: a second decline settles a second probe.
+    breaker.record_failure(false).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(
+        breaker.allow_request().await.is_ok(),
+        "the breaker must not accumulate wedged probes across cycles"
+    );
+}
+
+/// CB-01 end to end: a declined trial payment must not stop the next sale.
+///
+/// The breaker-level test above pins the rule; this one pins that the rule
+/// reaches the path a cashier actually takes. The sequence is the one that
+/// wedged a real terminal: the gateway blips (the breaker opens), the cooldown
+/// elapses, the next card is DECLINED, and then the customer after that pays.
+/// Before the fix the second `authorize` never reached the driver at all — it
+/// failed fast with "circuit breaker is half-open with a probe in flight", so
+/// the gateway was unusable until the process restarted.
+#[tokio::test]
+async fn a_declined_trial_payment_does_not_stop_the_next_sale() {
+    let breaker = Arc::new(CircuitBreaker::new(1, Duration::from_millis(20)));
+    let inner = Arc::new(FlakyMockProcessor::new(
+        1,
+        PaymentError::Declined("card declined".into()),
+    ));
+    let config = ResilientProcessorConfig {
+        max_retries: 0,
+        initial_backoff_ms: 1,
+        max_backoff_ms: 1,
+        failure_threshold: 1,
+        cooldown_duration: Duration::from_millis(20),
+    };
+    let processor =
+        ResilientProcessor::with_shared_breaker(inner.clone(), config, Arc::clone(&breaker));
+
+    // The gateway blips: one transient failure at threshold 1 opens the breaker.
+    breaker.record_failure(true).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+
+    // The trial payment is a decline. It must reach the driver exactly once,
+    // and the decline must surface unchanged rather than as a breaker error.
+    let declined = processor.authorize(&keyed_request()).await;
+    assert!(
+        matches!(declined, Err(PaymentError::Declined(_))),
+        "the decline must surface unchanged"
+    );
+    assert_eq!(inner.calls(), 1, "the trial reached the driver once");
+
+    // ...and the sale after it must still be able to pay.
+    let paid = processor.authorize(&keyed_request()).await;
+    assert!(
+        paid.is_ok(),
+        "the next sale must reach the gateway, not fail fast on a probe that already settled"
+    );
+    assert_eq!(inner.calls(), 2, "the second sale reached the driver");
+}
+
 /// The probe's OUTCOME settles the breaker, and it settles it once.
 ///
 /// Companion to the test above: admitting exactly one probe is only half the rule.

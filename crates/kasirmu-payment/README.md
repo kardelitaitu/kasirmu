@@ -1,3 +1,26 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) ·
+     Re-audit against the tracked tree at branch `0.0.42`. The previous stamp's own words are the
+     finding: it recorded "EMV terminal still absent, as the page says" and passed, because the
+     sentence was true — of THIS crate. A reader takes it as "no card-present support anywhere",
+     and that stopped being the right reading at `ad908e96`, when the EDC device class moved to
+     `kasirmu-hal` (`kasirmu_hal::EdcTerminal`, `kasirmu_hal::drivers::edc`) and the shells began
+     resolving terminals from the HAL registry and failing closed. MAJOR because the omission
+     runs in the dangerous direction for a payment crate: it hides that a card sale now REFUSES
+     rather than silently approving on an armed mock, which is the fix a reader most needs to
+     know about. Added both missing facts to §Status, including the one the module doc states and
+     this page never carried — nothing in `apps/*-tauri` constructs a `PaymentRequest` today, so
+     a defect here is latent, not a live money-path outage.
+     · MINOR: the test count. The previous pass replaced a rotted constant (136) with another
+     constant (187) and a promise to re-derive; measured 2026-12-09 it reads **192** (138
+     `#[test]` + 54 `#[tokio::test]`, 12 `*_tests.rs` files). The number is now two dated
+     readings beside the command, not a current-value claim.
+     · VERIFIED AND LEFT ALONE: `PaymentProcessor` and its authorize→capture→refund→void
+     lifecycle; the mock's counters and one-shot decline; the four adapters present under
+     `drivers/` (stripe, square, qris, paddle); `webhook.rs` still a PLANNED stub whose
+     `UnverifiedWebhookGuard` fails closed.
+     · NOT re-measured: any live processor round-trip, and every webhook signature verifier
+     (none exists to run). -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Re-audit; the 2026-08-29 body is merged at the bottom as original evidence. MINOR, and it is the one number this file carries: it said "136 unit tests pass". Re-measured with the same basis the 2026-08-29 pass used (test functions under src/, drivers/ included) — **187** at HEAD (135 `#[test]` + 52 `#[tokio::test]`, 12 `*_tests.rs` files). Rather than set a new constant that rots the same way, the count now stands beside its own re-derive command, which is the convention this campaign applies to every moving figure. VERIFIED AND LEFT ALONE: the PaymentProcessor trait and its authorize→capture→refund→void lifecycle plus the sale() default (processor.rs:43); MockPaymentProcessor and its counters/one-shot decline-timeout; the four real adapters (stripe, square, qris, paddle) all present under drivers/; EMV terminal still absent, as the page says. NOT re-measured: any live processor round-trip and the webhook signature verification (webhook.rs is a planned stub). · Superseded 2026-08-29 body follows as plain quoted text:
 
 Audit stamp: 2026-08-29 · docs-auditor · status: ACCURATE (2 findings repaired) · F1: "35 unit tests pass" -> 136 in src/ (incl. drivers/) · F2: "Next: real adapters (Stripe, Square, EMV terminal)" -> Stripe, Square, QRIS, Paddle already exist; EMV terminal not present · verified accurate: PaymentProcessor trait in processor.rs:37 with authorize/capture/refund/void/sale lifecycle + receipt/device_info; MockPaymentProcessor in drivers/mock.rs -->
@@ -16,13 +39,26 @@ default implementation (authorize + capture in one call).
 counters, one-shot decline/timeout simulation.
 
 Real adapters: Stripe (`drivers/stripe.rs`), Square (`drivers/square.rs`),
-QRIS (`drivers/qris.rs`), Paddle (`drivers/paddle.rs`). EMV terminal
-adapter not yet implemented.
+QRIS (`drivers/qris.rs`), Paddle (`drivers/paddle.rs`).
+
+**This crate is the layer above the devices, and two things follow from that** — both stated
+in [`src/lib.rs`](src/lib.rs)'s module doc, neither visible from this page until 2026-12-09:
+
+- **Card-present terminals are not here.** An EDC/EMV terminal is a device, so its trait and
+  drivers live in `kasirmu-hal` — `kasirmu_hal::EdcTerminal`, `kasirmu_hal::drivers::edc`, and
+  a registry category to hold them. Since `ad908e96` the shells resolve a terminal from that
+  registry and **fail closed** when none is configured, instead of the old armed mock that
+  could report an approval with no terminal present. Those drivers are still stubs: every
+  operation returns `HalError::Unsupported`. So "no EMV support" was the right reading in
+  2026-08 and the wrong one now — the device class exists and refuses.
+- **Nothing calls `authorize` today.** No `apps/*-tauri` code constructs a `PaymentRequest` or
+  invokes the trait; the live till settles tenders locally. A latent defect in this crate is
+  therefore not a live money-path outage, and the module doc says so in as many words because
+  an earlier version of it claimed the cashier's flow used the trait.
 
 **Test count (re-derive, do not quote a fixed number):**
-`grep -rE '#\[(tokio::)?test\]' crates/kasirmu-payment/src | wc -l` → **187**
-(135 `#[test]` + 52 `#[tokio::test]`, across 12 `*_tests.rs` files) at 2026-10-11. The page
-said 136 until this pass; the suite has grown by ~50 since the 2026-08-29 reading, which is
-exactly why the command is published beside it.
+`grep -rE '#\[(tokio::)?test\]' crates/kasirmu-payment/src | wc -l`
+The page pinned **187** (135 + 52, across 12 `*_tests.rs` files) on 2026-10-11 and it read
+**192** (138 + 54) on 2026-12-09 — two readings, eight weeks, no stale constant left behind.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

@@ -32,12 +32,67 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 NC='\033[0m'
 
+# Whole-name membership in a '|'-separated list, WITHOUT a regex.
+#
+# This was `grep -qE "^(${allowed})$"`, which is GNU-only: the list always ends in a
+# trailing '|' when a shell passes no extra allowlist, and BSD grep rejects the empty
+# alternative outright -- `^(a|)$` -> "grep: empty (subexpression", rc 2, no match --
+# while GNU grep accepts it. Measured 2026-12-08 on the macOS dev host (AGENTS.md §5):
+# every allowlisted command fell through to VIOLATION, 77 phantom failures across
+# both shells, while CI on ubuntu/GNU grep stayed green. A rc-2 error inside an `if`
+# reads as "not covered", so the failure was silent in exactly the direction this
+# gate exists to police.
+#
+# tr + grep -qxF is the exact-line match the twin check one function below already
+# uses, so both halves of the rule now share one portable mechanism. The self-test
+# grades THIS helper (it calls classify(), which calls it), not a copy of the regex.
+name_in_list() {
+    local name="$1" list="$2"
+    [ -n "$name" ] && [ -n "$list" ] || return 1
+    printf '%s' "$list" | tr '|' '\n' | grep -qxF "$name"
+}
+
+# registry_holder <lib_rel> <cmd_rel> -- the file that holds the shell's registry.
+#
+# The list has lived in the shell's lib.rs since the crate was created, but the shell
+# split of 2026-12-10 moved `generate_handler![...]` into
+# apps/<shell>-tauri/src/app_builder.rs while lib.rs kept only the module doc. This gate
+# then derived ZERO registered commands from lib.rs and stopped at the registered floor
+# (rc 1) -- a red verdict about a layout the tree no longer has, not about the commands.
+# Resolve the holder by CONTENT: the entry point when it opens the list, else the first
+# non-test .rs directly beside it in the same src/ that does. The bracket-at-EOL anchor is
+# what keeps a prose mention ("the `generate_handler!` line") from being read as a registry.
+# Empty output = nothing in the shell holds a list, and the caller's floor decides.
+registry_holder() {
+    local lib_rel="$1" cmd_rel="$2" app_src f
+    app_src=$(dirname "$cmd_rel")
+    if grep -qE 'generate_handler!\[[[:space:]]*$' "$lib_rel" 2>/dev/null; then
+        printf '%s' "$lib_rel"
+        return 0
+    fi
+    for f in "$app_src"/*.rs; do
+        [ -f "$f" ] || continue
+        case "$f" in *_tests.rs) continue ;; esac
+        if grep -qE 'generate_handler!\[[[:space:]]*$' "$f" 2>/dev/null; then
+            printf '%s' "$f"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # run_shell() is defined ABOVE the self-test block since 2026-11-06: the self-test grades
 # the REAL function, and before the move it could only grade a copy of the classifier while
 # the live body stayed untested (the sabotage sweep scored the real one SURVIVED).
 run_shell() {
     local shell="$1" lib_rel="$2" cmd_rel="$3" extra_allow="$4" floor_twins="$5" floor_reg="$6"
     local allowed scoped_funcs registered_unscoped registered_count twin_count cmd fn_name
+    local lib_holder
+
+    # The registry may not be in lib_rel any more (see registry_holder above). Resolve it
+    # before the derivation; on failure keep the caller's path so its own floor reports.
+    lib_holder=$(registry_holder "$lib_rel" "$cmd_rel") || lib_holder=""
+    if [ -n "$lib_holder" ]; then lib_rel="$lib_holder"; fi
 
     allowed="${ALLOWLIST}|${extra_allow}"
 
@@ -86,7 +141,7 @@ run_shell() {
         fi
 
         # Check if it's in the allowlist
-        if printf '%s\n' "$fn_name" | grep -qE "^(${allowed})$"; then
+        if name_in_list "$fn_name" "$allowed"; then
             continue
         fi
 
@@ -105,7 +160,7 @@ self_test() {
         if [ -n "$scoped" ] && printf '%s\n' "$scoped" | grep -qxF "${fn_name}_scoped"; then
             echo twin; return
         fi
-        if printf '%s\n' "$fn_name" | grep -qE "^($allow)$"; then
+        if name_in_list "$fn_name" "$allow"; then
             echo allow; return
         fi
         echo violation
@@ -167,6 +222,24 @@ self_test() {
             printf '  FAIL run_shell(): an uncovered command was not reported: %s\n' "$_out" >&2
             fails=$((fails + 1)) ;;
     esac
+
+    # (b2) the registry moved to a sibling file -- the split shape measured 2026-12-10.
+    # Without registry_holder this rung stops at the registered floor (rc 1) on a layout
+    # the tree really has, which is exactly the false red the live gate produced.
+    _split="$(mktemp -d)"
+    printf '//! entry point only\n' > "$_split/lib.rs"
+    printf 'tauri::generate_handler![\n  commands::probe::nice,\n  commands::probe::other,\n]\n' > "$_split/app_builder.rs"
+    mkdir -p "$_split/cmd"
+    printf 'pub async fn nice_scoped(x: i32) {}\npub async fn other_scoped() {}\n' > "$_split/cmd/probe.rs"
+    _out="$( ( ALLOWLIST=""; violations=0; run_shell probe "$_split/lib.rs" "$_split/cmd" "" 2 2 ) 2>&1 )" || true
+    total=$((total + 1))
+    case "$_out" in
+        *"2 registered unscoped command(s), 2 _scoped twin(s)"*) ;;
+        *)
+            printf '  FAIL run_shell(): a registry held by a sibling file was not resolved: %s\n' "$_out" >&2
+            fails=$((fails + 1)) ;;
+    esac
+    rm -rf "$_split"
 
     # (c) a floor breach refuses. Without this, the derivation collapsing to nothing would
     #     print a clean count line and exit 0 -- the "gate checked nothing" failure.

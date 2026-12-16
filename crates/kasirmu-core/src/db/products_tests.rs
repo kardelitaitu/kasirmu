@@ -89,8 +89,10 @@ fn adjust_stock(s: &Store<'_>, conn: &Connection, sku: &str, delta: i64) -> Resu
 /// trigger — and it is reachable: the products screen binds the raw field
 /// (its variant-management view) and passes `form.barcode || null`,
 /// where `"   "` is truthy and travels as a non-null value. The bridge does
-/// not validate the barcode on the write path either (it trims only for
-/// lookup, `products.rs:372`).
+/// not validate the barcode on the write path either — the only barcode-side
+/// check on the bridge's product surface is the lookup's `validate_not_empty`
+/// (crates/kasirmu-bridge/src/products.rs:289), which trims and refuses the
+/// empty form, while the write commands carry the barcode through unvalidated.
 ///
 /// Two consequences, the second worse than the first: the value is invisible
 /// through the type system, AND because `uq_products_barcode` is UNIQUE it
@@ -1861,6 +1863,62 @@ fn archive_movements_zero_sum_creates_rollup_with_zero() {
     assert_eq!(from_ledger, 0);
 }
 
+/// Archiving must not change WHERE stock physically is.
+///
+/// The prune task consolidates movements older than 90 days into one rollup
+/// row per item group. Pinning that rollup to the canonical default location
+/// preserves the product TOTAL but destroys its per-location attribution — and
+/// `rebuild_stock_summary` (run after every pull page that carries a stock
+/// movement) re-derives `stock_summary` from this ledger. The next rebuild
+/// therefore moves every archived unit to the canonical location: the branch
+/// that really holds the stock reads 0, and the main store reads stock it does
+/// not have.
+#[test]
+fn archive_movements_keeps_per_location_attribution_across_a_rebuild() {
+    let conn = fresh();
+    seed_everything(&conn);
+    let s = store(&conn);
+    let branch = s.create_inventory_location("Branch", "store", "").unwrap();
+
+    // Old movements: +10 at the canonical location, +20 at the branch. The
+    // aggregate is kept in step with the ledger so the heal predicate cannot
+    // fire and mask the attribution loss.
+    conn.execute(
+        "INSERT INTO stock_movements (id, item_id, location_id, delta, reason, store_id, created_at) VALUES
+            ('sm-old-main', 'prod-3', ?1, 10, 'restock', '', '2020-01-01T00:00:00.000Z'),
+            ('sm-old-branch', 'prod-3', ?2, 20, 'restock', '', '2020-01-01T00:00:00.000Z')",
+        rusqlite::params![CANONICAL_DEFAULT_LOCATION_UUID, branch],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO inventory (product_id, location_id, qty) VALUES ('prod-3', ?1, 30)",
+        rusqlite::params![CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+
+    s.archive_stock_movements(30, 50).unwrap();
+    s.rebuild_stock_summary().unwrap();
+
+    let qty_at = |loc: &str| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(qty), 0) FROM stock_summary WHERE item_id = 'prod-3' AND location_id = ?1",
+            rusqlite::params![loc],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        qty_at(CANONICAL_DEFAULT_LOCATION_UUID),
+        10,
+        "the canonical location keeps its own 10, not the archived total"
+    );
+    assert_eq!(
+        qty_at(&branch),
+        20,
+        "the branch that holds 20 must still hold 20 after the rebuild"
+    );
+}
+
 #[test]
 fn stock_summary_tracks_latest_quantity() {
     let conn = fresh();
@@ -3238,4 +3296,64 @@ fn get_product_track_serial_and_batch_direct_lookups() {
     // Empty batch test
     let empty = s.get_products_track_serial_batch(&[]).unwrap();
     assert!(empty.is_empty());
+}
+
+/// CATFK-01: an unknown category id is a CALLER error, not a storage fault.
+///
+/// `products.category_id` is `REFERENCES categories(id)` and `foreign_keys` is
+/// ON on every connection path, so the INSERT fails with a FK violation. The
+/// create arm mapped EVERY constraint violation to `Conflict { field: "sku or
+/// barcode" }`, so a form whose category had just been deleted in another
+/// session was told the SKU or barcode was taken -- the CUST-11 shape, in a
+/// second table. The PG arm of the same route was worse: it mapped the FK
+/// violation to `PgError::Db`, i.e. HTTP 500.
+#[test]
+fn create_product_rejects_an_unknown_category() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    let err = s
+        .create_product(
+            "CAT-404",
+            "Ghost category",
+            price(100),
+            Some("no-such-category"),
+            None,
+            0,
+            None,
+        )
+        .expect_err("an unknown category id must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "category_id"),
+        other => panic!("expected a category_id validation error, got {other:?}"),
+    }
+}
+
+/// CATFK-01, update half: the same stale-form case on the EDIT path.
+///
+/// `update_product` writes `category_id` too, so an edit naming a category
+/// deleted in another session failed the UPDATE with a FK violation and
+/// reached the caller as a raw `Db("FOREIGN KEY constraint failed")` -- a
+/// storage fault for a stale form value. The create arm had the same shape and
+/// reported it as a SKU conflict; both now say which field is wrong.
+#[test]
+fn update_product_rejects_an_unknown_category() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    s.create_product("CAT-UPD", "Edit me", price(100), None, None, 0, None)
+        .expect("seed product");
+    let err = s
+        .update_product(
+            "CAT-UPD",
+            "Edit me",
+            price(100),
+            Some("no-such-category"),
+            None,
+            None,
+            None,
+        )
+        .expect_err("an unknown category id must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "category_id"),
+        other => panic!("expected a category_id validation error, got {other:?}"),
+    }
 }

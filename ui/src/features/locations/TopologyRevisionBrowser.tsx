@@ -87,7 +87,7 @@ interface SelectedRevision {
 
 /**
  * Resolve the active locale from the Fluent context. Replicated from
- * AuditLogScreen.tsx:35 rather than shared, because that file does not export
+ * AuditLogScreen.tsx:36 rather than shared, because that file does not export
  * it and reaching into another feature to refactor it is exactly what Rule 3
  * forbids. Four lines, and the alternative is a cross-feature edit for a
  * formatting nicety.

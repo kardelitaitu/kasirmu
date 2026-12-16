@@ -3,6 +3,7 @@ import { resolve } from "path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import FastPINOverlay from "@/components/FastPINOverlay";
+import { seedFourDigitPin } from "./test-utils/pinSeeds";
 
 // ── Mock staff login API ────────────────────────────────────────────
 
@@ -246,6 +247,10 @@ describe("FastPINOverlay", () => {
 
   describe("verification", () => {
     beforeEach(() => {
+      // The pad auto-submits only at a length this device already knows.
+      seedFourDigitPin("bob");
+      seedFourDigitPin("cashier");
+      seedFourDigitPin("cashier1");
       mockStaffLogin.mockReset();
       mockSwapSession.mockReset();
       mockSwapSessionToken.mockReset();
@@ -505,6 +510,14 @@ describe("FastPINOverlay", () => {
   // ── S1: PIN minimum length enforcement ────────────────────────────
 
   describe("PIN minimum length (S1)", () => {
+    // These cases sit outside the "verification" block, so they need their own
+    // seed: the pad only auto-submits at a length this device has already seen
+    // succeed for the account.
+    beforeEach(() => {
+      seedFourDigitPin("cashier1");
+      mockStaffLogin.mockReset();
+    });
+
     it("does not call staffLogin with fewer than 4 digits", async () => {
       renderOverlay(true);
       typeUsername("cashier1");

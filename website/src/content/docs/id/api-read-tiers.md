@@ -3,7 +3,7 @@ title: Tingkat Akses Baca API
 description: Kontrol akses GET melalui izin JWT terbatas — mint, preset, panggil.
 category: reference
 order: 3
-updated: "2026-09-01"
+updated: "2026-12-08"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 1 minor, parity) · Cap audit pertama untuk halaman ini. Halaman ini adalah pasangan bahasa Indonesia dari en/api-read-tiers.md, dan seluruh klaim teknisnya diverifikasi ulang terhadap kode, bukan disalin dari kembarannya.
@@ -120,6 +120,7 @@ Setiap rute GET yang dilindungi dipetakan ke kunci registri:
 | GET /api/v1/images:pack | `products:read` | tidak |
 | GET /api/v1/images:missing | `products:read` | tidak |
 | GET /api/v1/images/{hash16} | `products:read` | tidak |
+| GET /api/v1/topology/revisions/pull | `topology:write` | tidak |
 
 Penjaga penyimpangan (`every_spec_get_operation_has_read_key_entry`
 di `openapi_tests.rs`) memastikan peta ini tetap sinkron dengan
@@ -142,6 +143,13 @@ digunakan oleh tingkat akses:
 - `reports:view`
 - `analytics:view`
 - `audit:view`
+- `topology:write`
+
+`topology:write` adalah satu-satunya kunci bernama tulis dalam kumpulan itu, dan ada di
+sana karena rute yang dijaganya — `GET /api/v1/topology/revisions/pull` — adalah
+pembacaan yang registri catat di bawah izin tulis keluarga topologi. Batasi dengan kunci
+tulis secara sengaja bila pull itu memang mengubah replika; jangan mengganti nama kunci
+agar tabelnya tampak rapi.
 
 Kembangkan sistem dengan menambahkan kunci di sini — jangan dengan
 menciptakan taksonomi paralel. Lihat [panduan peran pengguna](/id/docs/user-roles/)
@@ -152,4 +160,33 @@ untuk registri lengkap.
 Buka issue dengan tag `auth-read-tiers` atau tanyakan di Slack
 `#api`.
 
-> last audited 11-10-26 by docs-auditor
+### Diverifikasi ulang 2026-12-08 — satu rute hilang dari halaman ini
+
+`kasirmu_api::read_tiers::READ_KEY_MAP` kini memuat **13** entri, bukan dua belas seperti yang
+dicatat stempel 2026-10-11. Entri ketiga belas adalah
+`GET /api/v1/topology/revisions/pull` → `topology:write` → PII `false`, ditambahkan oleh `2907a50e4`
+("fix(api): gate the topology replication pull route in READ_KEY_MAP") pada 2026-10-23 — dua belas
+hari setelah halaman ini distempel ACCURATE. Rute itu terdaftar di `crates/kasirmu-api/src/lib.rs`
+dan dijelaskan di `crates/kasirmu-api/src/routes/topology.rs`, jadi ia rute hidup yang
+terdokumentasi yang tidak tercantum di tabel — persis satu-satunya mode kegagalan yang tidak boleh
+terjadi pada halaman ini: pembaca yang menganggap tabel itu sebagai seluruh permukaan baca akan
+membuat token tanpa kunci tersebut dan menerima `403` pada rute yang menurut halaman tidak ada.
+
+Selebihnya diturunkan ulang di HEAD dan tetap berlaku: dua belas baris asli masih cocok persis dengan
+entri `(method, path, key, pii)`-nya; `GET /api/v1/sales/{id}` masih satu-satunya entri `pii: true`;
+`TERMINAL_PRESET`, `DASHBOARD_PRESET`, dan `AUDIT_PRESET` masih memuat persis kunci yang tercantum
+di atas; `insufficient_scope` masih membentuk badan `403 {"error":"insufficient_scope"}`;
+`routes/tokens.rs` masih menjawab `422` dengan `unknown_permission` dan `unknown_preset`;
+`OZ_TERMINAL_READ_TIER=full` masih dibaca dan masih memperingatkan sekali; dan kedua tes yang
+disebut ada — `every_spec_get_operation_has_read_key_entry` di
+`apps/cloud-server/src/openapi_tests.rs` dan `dashboard_preset_disjoint_from_pii_routes` di
+`crates/kasirmu-api/src/read_tiers_tests.rs`.
+
+Mengapa penyimpangan ini bertahan: peta kunci baca adalah satu-satunya tabel di situs ini yang
+*seharusnya dapat diturunkan* dari kode, dan penjaga penyimpangan yang seharusnya menangkapnya
+(`every_spec_get_operation_has_read_key_entry`) memeriksa `READ_KEY_MAP` terhadap spesifikasi
+OpenAPI — bukan halaman ini. Sebuah rute bisa dibatasi dengan benar di kode, dijaga dengan benar di
+CI, dan tetap tidak tercantum dalam prosa. Tidak ada yang rusak; tabelnya kurang satu baris dan kini
+tidak lagi.
+
+> last audited 08-12-26 by docs-auditor

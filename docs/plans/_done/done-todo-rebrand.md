@@ -427,3 +427,13 @@ cargo nextest run --workspace --all-features --exclude oz-pos-app --exclude oz-p
 # 9. UI typecheck + tests
 cd ui && npm run typecheck && npm run test
 ```
+
+> **Prefix provenance, recorded 2026-12-08 (docs-auditor).** The `done-` on this filename came from
+> `736344ab7` (2026-09-17, *"docs(rebrand): mark rebranding checklist as completed"*, `R100`), and
+> `0ebaf1d31` (2026-10-02, *"refactor(plans): move 15 completed plan docs into docs/plans/_done"*)
+> later relocated it here. **No ARCHIVED-NOT-EARNED note is written here, because this file records
+> its acceptance**: the header at :3-:15 reads *"Rebrand status: COMPLETED — all phases 1 through 9
+> implemented and verified"* with the counts measured at `442473337` each beside its command, and the
+> 2026-10-11 stamp re-verified the claim at HEAD (*"0 `OZ-POS` literals remain across
+> `shared-ui/locales/`"*). The provenance is recorded so the filename's origin is explicit either
+> way.

@@ -43,6 +43,7 @@ import AppShell from '@/app/AppShell';
 import { clearPages } from '@/registries/page-registry';
 import settingsFtl from '@/locales/settings.ftl?raw';
 import staffFtl from '@/locales/staff.ftl?raw';
+import type * as BrowserModule from '@/api/browser';
 
 // ── Boot IPC: per-test answers, including the ability to make a call THROW ──
 
@@ -120,6 +121,24 @@ vi.mock('@/features/retail/RetailPosScreen', () => ({ default: () => <div data-t
 vi.mock('@/features/sales/PosScreen', () => ({ default: () => <div data-testid="pos-screen" /> }));
 vi.mock('@/features/settings/WorkspaceSettingsModal', () => ({ default: () => null }));
 vi.mock('@/features/memo/MemoBanner', () => ({ default: () => <div data-testid="memo-banner" /> }));
+
+// ── The dashboard hand-off: the badge names an action, so it must perform it ──
+//
+// The inactive-licence badge renders the BACKEND's sentence (crates/kasirmu-bridge/
+// src/license.rs — "No license found. Please activate."), which told the operator
+// to do something the shell offered no way to do. Settings cannot activate
+// either: activation needs the merchant ACCOUNT, and this device is the thing
+// being activated against. So the badge opens the web dashboard, and this mock
+// is the seam the component calls through — `openDashboardActivation` is a named
+// import, so replacing it here is exactly what the click resolves to. The URL it
+// would build is pinned separately in dashboardActivationUrl.test.ts.
+const activationOpened = vi.hoisted(() => ({ locales: [] as (string | null | undefined)[] }));
+vi.mock('@/api/browser', async (importOriginal) => ({
+  ...(await importOriginal<typeof BrowserModule>()),
+  openDashboardActivation: (locale: string | null | undefined) => {
+    activationOpened.locales.push(locale);
+  },
+}));
 
 // ── Hooks / contexts the shell reads before it can decide ──────────────────
 
@@ -453,8 +472,8 @@ describe('AppShell boot gate — unknown is not a licence', () => {
 // A rejected create_session raises one toast and then goes quiet: the toast
 // expires, sessionToken stays null, and every token-taking command downstream
 // fails or no-ops with nothing on screen to say why. `sessionError` is the
-// context field that outlives the toast (WorkspaceContext.tsx:86) and
-// `retrySessionToken` the action that re-plays the attempt (:92). These cases
+// context field that outlives the toast (WorkspaceContext.tsx:87) and
+// `retrySessionToken` the action that re-plays the attempt (:93). These cases
 // pin that AppShell renders them — inside the ONE `bootBadges` element, so all
 // twelve of its post-login render sites, the !activeWorkspace picker branch
 // included, inherit the banner from a single insertion.
@@ -550,5 +569,102 @@ describe('AppShell — durable session-token failure banner', () => {
       expect(screen.getByTestId('workspace-home')).toBeInTheDocument();
     });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+// ── An actionable verdict must be actionable ───────────────────────────────
+//
+// The inactive badge carries the backend's sentence (crates/kasirmu-bridge/src/
+// license.rs, release-only arm): "No license found. Please activate." — a plain
+// instruction the shell offered no way to follow. Settings cannot activate
+// either, because activation needs the merchant ACCOUNT and this terminal is
+// the thing being activated against. So the badge opens the web dashboard.
+//
+// WHAT IS PINNED HERE, and why each part is load-bearing:
+//   (a) the badge still renders the backend's sentence — the fix must ADD the
+//       verb, not replace the reason;
+//   (b) it is a <span role=button>, so the row keeps the badge shape the boot
+//       gate's other assertions read. That means neither the role nor the tab
+//       stop nor the key handling comes for free, so all three are asserted;
+//   (c) the 'unknown' verdict is NOT given the handler: the licence was never
+//       asked, so there is nothing to activate and a dashboard would only be
+//       able to say it does not know either.
+describe('AppShell boot badge — the licence verdict is a control', () => {
+  beforeEach(() => {
+    vi.stubEnv('DEV', false);
+    clearPages();
+    window.location.hash = '';
+    activationOpened.locales = [];
+    authSession(false);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+  });
+
+  /** Boot to the login screen with an EXPIRED licence (the inactive verdict). */
+  async function bootInactive() {
+    workspaceHome();
+    mockGetLicenseStatus.mockResolvedValue(LICENCE_EXPIRED);
+    mockGetFirstRunState.mockResolvedValue(SETUP_DONE);
+    mockHasUsers.mockResolvedValue(USERS_PRESENT);
+    await boot();
+    await waitFor(() => { expect(screen.getByTestId('staff-login-screen')).toBeInTheDocument(); });
+  }
+
+  it('adds the verb to the backend sentence instead of replacing it', async () => {
+    await bootInactive();
+    const badge = screen.getByTestId('boot-badge-license-inactive');
+    // The reason (backend) and the action (FTL) both have to survive: dropping
+    // the sentence loses why the terminal is locked, dropping the verb puts the
+    // reader back where they started.
+    expect(badge).toHaveTextContent('License expired');
+    expect(badge).toHaveTextContent('Activate in the web dashboard');
+  });
+
+  it('carries the role, tab stop and accessible name a control needs', async () => {
+    await bootInactive();
+    const badge = screen.getByTestId('boot-badge-license-inactive');
+    expect(badge).toHaveAttribute('role', 'button');
+    expect(badge).toHaveAttribute('tabindex', '0');
+    // The visible text already says what it does; the title names the outcome
+    // ("in your browser") for a pointer user who never reads the boot row.
+    expect(badge).toHaveAttribute(
+      'title',
+      'Open the web dashboard in your browser to activate this terminal\'s licence',
+    );
+  });
+
+  it('a click opens the dashboard through the shared helper', async () => {
+    await bootInactive();
+    fireEvent.click(screen.getByTestId('boot-badge-license-inactive'));
+    // No LocaleProvider is mounted by renderWithProviders, so the CONTEXT
+    // DEFAULT is what reaches the helper — and that default is the product
+    // default, Indonesian ('id'), not a hardcoded English fallback. Asserting
+    // 'en' here would pin a lie about which language the dashboard opens in.
+    expect(activationOpened.locales).toEqual(['id']);
+  });
+
+  it('Enter and Space both open it, because a role=button span gets neither for free', async () => {
+    await bootInactive();
+    const badge = screen.getByTestId('boot-badge-license-inactive');
+    fireEvent.keyDown(badge, { key: 'Enter' });
+    fireEvent.keyDown(badge, { key: ' ' });
+    expect(activationOpened.locales).toEqual(['id', 'id']);
+  });
+
+  it('leaves the unknown verdict inert — there is nothing to activate', async () => {
+    workspaceHome();
+    mockGetLicenseStatus.mockImplementation(THROWS);
+    mockGetFirstRunState.mockResolvedValue(SETUP_DONE);
+    mockHasUsers.mockResolvedValue(USERS_PRESENT);
+    await boot();
+    await waitFor(() => { expect(screen.getByTestId('staff-login-screen')).toBeInTheDocument(); });
+
+    const badge = screen.getByTestId('boot-badge-license-unknown');
+    expect(badge).not.toHaveAttribute('role', 'button');
+    fireEvent.click(badge);
+    expect(activationOpened.locales).toEqual([]);
   });
 });

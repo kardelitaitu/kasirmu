@@ -78,7 +78,7 @@ async fn restore_prepare_refuses_a_session_without_settings_edit() {
     let (state, _owner, auditor) = state_with_users();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let st = app.state::<AppState>();
     let token = session_for(st.inner(), &auditor, "role-auditor");
@@ -108,7 +108,7 @@ async fn restore_prepare_admits_a_session_with_settings_edit() {
     let (state, owner, _auditor) = state_with_users();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let st = app.state::<AppState>();
     let token = session_for(st.inner(), &owner, "role-owner");
@@ -138,7 +138,7 @@ async fn restore_status_refuses_an_unknown_session() {
     let (state, _owner, _auditor) = state_with_users();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let st = app.state::<AppState>();
 
@@ -159,7 +159,7 @@ async fn restore_status_is_readable_without_the_write_permission() {
     let (state, _owner, auditor) = state_with_users();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let st = app.state::<AppState>();
     let token = session_for(st.inner(), &auditor, "role-auditor");
@@ -187,7 +187,7 @@ async fn list_restore_candidates_is_reachable_and_reports_none() {
     let (state, owner, _auditor) = state_with_users();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let st = app.state::<AppState>();
     let token = session_for(st.inner(), &owner, "role-owner");
@@ -207,7 +207,7 @@ async fn list_restore_candidates_refuses_an_unknown_session() {
     let (state, _owner, _auditor) = state_with_users();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let st = app.state::<AppState>();
 

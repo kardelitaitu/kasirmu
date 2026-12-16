@@ -89,7 +89,7 @@ test('arrange mode stops a tile opening its table', async ({ page }) => {
   // ⚠️ The reason previously written here was WRONG and is corrected 2026-10-18. It said
   // Escape "belongs to the shell" and that the panel "is not an ARIA modal and could never
   // have owned the key". Both are false: the panel is `role="dialog" aria-modal="true"`
-  // (`TableManagementScreen.tsx:1972`) and its focus trap DOES handle Escape. What actually
+  // (`TableManagementScreen.tsx:2030`) and its focus trap DOES handle Escape. What actually
   // happened was an ORDER bug in `PosScreen`'s Escape cascade, which ran first (it registers
   // on `document` before the panel mounts) and closed the whole table view — `.tables-table`
   // 12 -> 0. `PosScreen` now stands down when a modal is open, and

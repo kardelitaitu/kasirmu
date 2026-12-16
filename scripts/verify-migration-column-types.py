@@ -357,13 +357,15 @@ def staged_migration_paths(base: Path = ROOT) -> set[str] | None:
             cwd=base, capture_output=True, text=True, check=True,
         )
     except Exception as exc:  # no repo, no git, non-zero exit
+        # ONE handler, and it RETURNS. This arm used to be two handlers of the same type:
+        # the second (unreachable, and naming ROOT instead of base) was the one that
+        # returned None, so the reachable first one printed the error and fell through to
+        # `proc.stdout` with proc unbound -- UnboundLocalError, a traceback and exit 1,
+        # which in this family is the code for "a migration has a float column". A scope
+        # failure must exit 2, never impersonate a finding. Measured 2026-12-10 from a
+        # staged copy: exit 1 with the traceback above, before this was one handler.
         print(
             f"error: cannot read the git index (git diff --cached) for {base}: {exc}",
-            file=sys.stderr,
-        )
-    except Exception as exc:  # no repo, no git, non-zero exit
-        print(
-            f"error: cannot read the git index (git diff --cached) for {ROOT}: {exc}",
             file=sys.stderr,
         )
         return None
@@ -479,7 +481,16 @@ def self_test() -> int:
     #     request with the flag refusal and no root diagnosis, which is the half-answer (1)
     #     already covers — this case is what makes the "it reads no root argument" sentence load
     #     bearing, since a root list cannot be honoured here whether it resolves or not.
-    rc, out, err = _run_gate(["--roots", "crates", "crates/kasirmu-core/migrations"])
+    #     The two values are directories THIS FIXTURE owns, and they are absolute. The values
+    #     used to be this checkout's own `crates` and `crates/kasirmu-core/migrations`, which do
+    #     not exist beside a staged copy of this script, so from a copy the case graded the
+    #     missing-root refusal — the one case (1) already covers — instead of the one it names:
+    #     three red cases, an unrelocatable self-test, and a detector the sweep could not
+    #     measure. Measured 2026-12-10. An absolute value resolves against any base, so the
+    #     case kills its mutation in every world it is run in.
+    with tempfile.TemporaryDirectory(prefix="roots-a-") as td_a, \
+            tempfile.TemporaryDirectory(prefix="roots-b-") as td_b:
+        rc, out, err = _run_gate(["--roots", td_a, td_b])
     verdict(
         rc == 2 and "reads no root argument" in err and not _verdict_printed(out + err),
         "CAUGHT",
@@ -538,22 +549,38 @@ def self_test() -> int:
         f"exit {rc}",
     )
 
-    # (7) The default root set still scans. CLEAN by design, and the case that proves the guard
-    #     above is additive: no root argument, so the whole corpus must be walked and counted.
+    # (7) The default root set still scans — and where there is no corpus, it refuses.
+    #     CLEAN by design in a checkout, and the case that proves the guard above is additive:
+    #     no root argument, so the whole corpus must be walked and counted.
     #     Mutation: make the positional guard fire on an empty argv.
+    #     Beside a staged copy of this script — the sweep's relocation control, and any
+    #     developer who copied the gate somewhere — the corpus directory does not exist, and
+    #     the honest answer is the refusal main() already prints. It used to be graded as a
+    #     MISS: the case asserted the checkout it was written in, so the self-test exited 2
+    #     from a copy and the sweep reported this checker as unrelocatable. Both worlds are
+    #     now pinned, which is what lets the sweep relocate it and measure its detector.
     rc, out, err = _run_gate([])
     folded = (out + err).replace("\\", "/")
     m = _SCANNED_RE.search(folded)
     scanned = int(m.group(1)) if m else -1
-    default_ok = MIGRATIONS.is_dir()
-    verdict(
-        rc in (0, 1) and scanned > 0 and default_ok and "REFUSED" not in folded,
-        "CLEAN",
-        f"no root argument: the default root still scans ({scanned} migration file(s)) and "
-        f"reaches a verdict (exit {rc})",
-        "exit 0 or 1, a scanned count above zero, no refusal block",
-        f"exit {rc}, scanned={scanned}",
-    )
+    if MIGRATIONS.is_dir():
+        verdict(
+            rc in (0, 1) and scanned > 0 and "REFUSED" not in folded,
+            "CLEAN",
+            f"no root argument: the default root still scans ({scanned} migration file(s)) and "
+            f"reaches a verdict (exit {rc})",
+            "exit 0 or 1, a scanned count above zero, no refusal block",
+            f"exit {rc}, scanned={scanned}",
+        )
+    else:
+        verdict(
+            rc == 2 and scanned == -1 and "REFUSED" in folded
+            and not _verdict_printed(out + err),
+            "CAUGHT",
+            "no root argument beside a copy with no corpus: refused at 2, with no count line",
+            "exit 2, the REFUSED block naming the absent migration root, no count and no ok line",
+            f"exit {rc}, count line found={m is not None}, refused={'REFUSED' in folded}",
+        )
 
     # (8) The hook's own invocation is still a scope, not a refusal.
     #     Mutation: treat --staged-only as a root argument, or refuse an empty staged set; either
@@ -595,9 +622,9 @@ def self_test() -> int:
     print(f"  tally: {caught + clean} green = {caught} CAUGHT + {clean} CLEAN; {red} red; "
           f"exit {rc_out}")
     print("  LIMIT: nothing calls this flag. scripts/gates.json and dev-ci.yml sit outside this "
-          "file, so a green tally is a developer tool, not enforcement — case (7) reads the live "
-          "tree, so its count moves with every migration by design; case (8) answers correctly "
-          "in a checkout or out of one.")
+          "file, so a green tally is a developer tool, not enforcement — cases (7) and (8) both "
+          "answer correctly in a checkout or out of one, so this self-test can be relocated and "
+          "its detector measured; (7)'s scanned count still moves with the corpus, by design.")
     if red:
         print("  a case slipped through: the behaviour it pins is no longer pinned (exit 2, not "
               "1 — a broken self-test must not impersonate a float-column finding)")

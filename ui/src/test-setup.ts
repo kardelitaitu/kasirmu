@@ -1,6 +1,61 @@
 // Vitest global setup: load jest-dom matchers and any browser API
 // polyfills the components need.
 
+// Node 25/26 (e.g. Homebrew default `node` on macOS) exposes a built-in
+// global `localStorage` getter without Storage methods unless
+// `--localstorage-file` is passed, shadowing jsdom's Storage implementation.
+// Provide an in-memory WebStorage fallback when `clear` is missing.
+if (
+  typeof globalThis.localStorage === 'undefined' ||
+  typeof globalThis.localStorage.clear !== 'function' ||
+  typeof globalThis.sessionStorage === 'undefined' ||
+  typeof globalThis.sessionStorage.clear !== 'function'
+) {
+  const createMemoryStorage = (): Storage => {
+    const store = new Map<string, string>();
+    return {
+      get length() {
+        return store.size;
+      },
+      clear() {
+        store.clear();
+      },
+      getItem(key: string) {
+        return store.has(key) ? store.get(key)! : null;
+      },
+      key(index: number) {
+        return Array.from(store.keys())[index] ?? null;
+      },
+      removeItem(key: string) {
+        store.delete(key);
+      },
+      setItem(key: string, value: string) {
+        store.set(String(key), String(value));
+      },
+    };
+  };
+  for (const name of ['localStorage', 'sessionStorage'] as const) {
+    if (
+      typeof globalThis[name] === 'undefined' ||
+      typeof globalThis[name].clear !== 'function'
+    ) {
+      const storage = createMemoryStorage();
+      Object.defineProperty(globalThis, name, {
+        value: storage,
+        configurable: true,
+        writable: true,
+      });
+      if (typeof window !== 'undefined') {
+        Object.defineProperty(window, name, {
+          value: storage,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  }
+}
+
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { beforeEach, afterEach, vi } from 'vitest';

@@ -134,3 +134,38 @@ async fn healthy_session_is_unaffected_by_revalidation() {
     }
     assert!(ctx.sessions.read().unwrap().contains_key("owner-token"));
 }
+
+#[tokio::test]
+async fn revalidation_cache_does_not_alias_a_reused_database_address() {
+    let bridge = TestBridge::new();
+    bridge.sessions().write().unwrap().insert(
+        "cache-alias-token".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let ctx = bridge.ctx();
+    let key = (ctx.db_identity(), "cache-alias-token".to_string());
+    let stale_db = Arc::new(Mutex::new(crate::testing::temp_conn()));
+
+    ACCOUNT_REVALIDATION.lock().unwrap().insert(
+        key,
+        (
+            "user-owner".into(),
+            Instant::now(),
+            Arc::downgrade(&stale_db),
+        ),
+    );
+
+    assert!(matches!(
+        ctx.resolve_session("cache-alias-token"),
+        Err(BridgeError::InvalidSession)
+    ));
+}

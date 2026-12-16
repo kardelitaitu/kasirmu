@@ -1,0 +1,53 @@
+# kasirmu-media
+
+Image processing for product photos, category icons and store logos.
+
+- **Package:** `kasirmu-media` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
+- **Wiring status: implemented, and reached by nothing.** No crate in the workspace depends on this one.
+
+## Purpose
+
+Turn an uploaded image into the sizes and formats the POS needs: thumbnails,
+compressed copies, auto-cropped squares. The transforms are implemented and
+audited. Storage and persistence are not.
+
+This is the only image pipeline in the tree. It is kept under decision D13's
+rule — *redundant-and-inert is deleted; unwired-but-implemented is kept and
+labelled honestly.* Product photos are a real product need, so the capability is
+kept rather than deleted.
+
+## Public surface
+
+| Item | Status |
+|---|---|
+| `thumbnail` | Implemented. Aspect-ratio preserving, preset sizes. |
+| `compress` | Implemented. JPEG quality, WebP pass-through, PNG. |
+| `crop` | Implemented. Border trim, centre crop, smart bias. |
+| `MediaPipeline`, `MediaVariant`, `MediaLimits` | Pipeline orchestrator with limits. `MediaPipeline::process` persistence returns `NotImplemented`. |
+| `storage` (`LocalStorage`, `ObjectStorage`) | **PLANNED stubs.** Return `NotImplemented`. |
+| `MEDIA_METRICS`, `MediaMetrics` | Counters and snapshots. |
+
+## Invariants
+
+- **Decompression bombs are capped before decode.** `max_pixels`, `max_side` and
+  `max_input_bytes` are enforced with a header-only probe. Zero-size sources are
+  rejected.
+- **Crop math is saturating**, with a solid-colour trim guard.
+- **One decode per pipeline run** (finding M-2).
+- `#![deny(unsafe_code)]` at the crate root.
+- `clippy::double_must_use` is allowed crate-wide because `async_trait` generates
+  `#[must_use]` on methods that already return `Result`.
+
+## How to test
+
+```bash
+cargo test -p kasirmu-media
+```
+
+A caller-visible change must state whether it needs the storage half. If it does,
+that half has to be built first.
+
+## Related
+
+- [`crates/kasirmu-bridge/README.md`](../kasirmu-bridge/README.md) — `products_images` ingests photos today, without this crate.
+- [`docs/architecture/codebase-map.md`](../../docs/architecture/codebase-map.md) — where an unwired crate sits in the tier list.

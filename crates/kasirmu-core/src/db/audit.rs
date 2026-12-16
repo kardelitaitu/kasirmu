@@ -583,6 +583,19 @@ impl Store<'_> {
     /// DELETE issued outside a live sweep still aborts.
     pub const SWEEP_MARKER_KEY: &'static str = "audit.retention_sweep_active";
 
+    /// Settings key holding the hash of the newest CHAINED audit row the
+    /// retention sweep has deleted: the chain's re-anchor point.
+    ///
+    /// A sweep deletes a PREFIX of the hash chain by design, so after one the
+    /// oldest surviving row's previous_hash names a row that no longer
+    /// exists. The sweep records that row's hash here inside the same
+    /// transaction, and [`Self::verify_audit_chain`] starts its walk from
+    /// this value instead of `None`. Without it every swept tenant reads as
+    /// tampered (AUDIT-01). A whole-log purge clears the key: the first entry
+    /// written afterwards has a NULL previous_hash because the table was
+    /// empty, so a stale anchor would fail continuity forever.
+    pub const CHAIN_ANCHOR_KEY: &'static str = "audit.chain.anchor";
+
     /// Tier audit retention sweep (todo-global-saas-2.md P1 "audit baseline
     /// and retention schedule").
     ///
@@ -653,10 +666,47 @@ impl Store<'_> {
                      ON CONFLICT (key) DO UPDATE SET value = '1', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
                     rusqlite::params![Self::SWEEP_MARKER_KEY],
                 )?;
+                // Re-anchor the chain: remember the newest CHAINED row this
+                // sweep is about to delete. Its hash IS the previous_hash of
+                // the first surviving row, so verification can bridge the
+                // sanctioned gap instead of reporting tampering (AUDIT-01).
+                // Rows with hash = '' are grandfathered and sit outside the
+                // chain, so they are skipped here exactly as the chain query
+                // skips them.
+                let deleted_tail_hash: Option<String> = tx
+                    .query_row(
+                        "SELECT hash FROM audit_log WHERE created_at < ?1 AND hash != '' \
+                         ORDER BY created_at DESC, id DESC LIMIT 1",
+                        rusqlite::params![cutoff_str],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
                 let deleted = tx.execute(
                     "DELETE FROM audit_log WHERE created_at < ?1",
                     rusqlite::params![cutoff_str],
                 )?;
+                // If no chained row survives, the anchor must go with the
+                // rows it names: the next entry written has a NULL
+                // previous_hash (the table was empty), so a stale anchor
+                // would fail continuity forever. Same reason the whole-log
+                // purge below clears it.
+                let surviving_chained: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE hash != ''",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if surviving_chained == 0 {
+                    tx.execute(
+                        "DELETE FROM settings WHERE key = ?1",
+                        rusqlite::params![Self::CHAIN_ANCHOR_KEY],
+                    )?;
+                } else if let Some(tail_hash) = deleted_tail_hash {
+                    tx.execute(
+                        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                         ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                        rusqlite::params![Self::CHAIN_ANCHOR_KEY, tail_hash],
+                    )?;
+                }
                 tx.execute(
                     "DELETE FROM settings WHERE key = ?1",
                     rusqlite::params![Self::SWEEP_MARKER_KEY],
@@ -684,6 +734,14 @@ impl Store<'_> {
             rusqlite::params![Self::SWEEP_MARKER_KEY],
         )?;
         let deleted = tx.execute("DELETE FROM audit_log", [])?;
+        // The whole chain is gone, so the re-anchor points at nothing: drop
+        // it with the rows it names. A stale anchor would make the first
+        // entry logged after the purge fail continuity (its previous_hash is
+        // NULL because the table was empty).
+        tx.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            rusqlite::params![Self::CHAIN_ANCHOR_KEY],
+        )?;
         tx.execute(
             "DELETE FROM settings WHERE key = ?1",
             rusqlite::params![Self::SWEEP_MARKER_KEY],
@@ -1049,7 +1107,22 @@ impl Store<'_> {
         let mut stmt = self.conn.prepare(VERIFY_AUDIT_CHAIN_SQL)?;
 
         let mut rows = stmt.query([])?;
-        let mut expected_previous: Option<String> = None;
+        // A retention sweep deletes the oldest rows, so a swept log starts at
+        // a legitimate re-anchor: the hash of the newest row the sweep
+        // deleted, recorded by sweep_audit_retention. Without it the first
+        // surviving row's previous_hash could never match None and every
+        // swept tenant would report tampering (AUDIT-01). A missing or empty
+        // anchor means the log has never had its head swept, so the walk
+        // starts strictly at None.
+        let anchor: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                rusqlite::params![Self::CHAIN_ANCHOR_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut expected_previous: Option<String> = anchor.filter(|value| !value.is_empty());
         let mut total_checked = 0u64;
 
         while let Some(row) = rows.next()? {

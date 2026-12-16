@@ -124,27 +124,79 @@ pub(super) fn apply_stock_adjustment_delta_in_tx(
     tx: &rusqlite::Transaction<'_>,
     sub: &StockAdjustmentPayload,
 ) -> Result<(), CoreError> {
-    let has_location_rows = product_has_location_rows(tx, &sub.sku)?;
+    apply_stock_delta_in_tx(tx, &sub.sku, sub.delta, sub.location_id.as_deref(), None)
+}
+
+/// Deduct the stock for one line of a replicated complete_sale.
+///
+/// A sale payload carries a sku and a quantity per line and NO location: the
+/// producer builds it from SaleCompletedLine (foundation/src/events.rs), which
+/// has no location field, so the peer cannot know which of ITS locations the
+/// origin deducted from - and the origin location ids need not exist here at
+/// all. The deduction therefore follows the same rule as a location-less
+/// stock.adjusted delta (see apply_stock_delta_in_tx): on an install that keeps
+/// per-location rows it lands at the canonical default location, written
+/// through the canonical per-location writer, so the legacy inventory aggregate
+/// is recomputed as SUM(stock_summary) instead of being stamped over the default
+/// row.
+///
+/// The sign is validated here rather than left to the arithmetic. The caller
+/// negates the quantity, so a payload line of qty -5 would call the writer with
+/// +5 and CREDIT five units while the item is receipted as applied. No producer
+/// emits that (the field is a required, checked-out quantity), which is why
+/// refusing it is the fail-closed direction: a malformed payload dead-letters
+/// for an operator instead of inventing stock.
+pub(super) fn apply_sale_line_deduction_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sku: &str,
+    qty: i64,
+) -> Result<(), CoreError> {
+    if qty <= 0 {
+        return Err(CoreError::Validation {
+            field: "qty",
+            message: format!(
+                "a replicated sale line must carry a positive quantity, got {qty} for sku '{sku}'"
+            ),
+        });
+    }
+    apply_stock_delta_in_tx(tx, sku, -qty, None, Some("remote-sync"))
+}
+
+/// Apply one stock delta inside the caller transaction, choosing the writer by
+/// the install shape (ADR-19 §3.1). Shared by the stock.adjusted delta arm and
+/// complete_sale line deduction so the two cannot drift apart.
+///
+/// `reason` labels the ledger row inserted by the canonical per-location writer.
+/// The legacy writer hardcodes remote-sync, so it is ignored on that path.
+#[allow(deprecated)]
+fn apply_stock_delta_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sku: &str,
+    delta: i64,
+    location_id: Option<&str>,
+    reason: Option<&str>,
+) -> Result<(), CoreError> {
+    let has_location_rows = product_has_location_rows(tx, sku)?;
     let canonical_at = |location: &str| -> Result<(), CoreError> {
         Store::new(tx).adjust_stock_at_location_with_reason(
             tx,
-            &sub.sku,
-            sub.delta,
+            sku,
+            delta,
             &kasirmu_core::inventory::LocationId::from(location),
-            None,
+            reason,
             None,
             None,
             None,
         )?;
         Ok(())
     };
-    match sub.location_id.as_deref() {
+    match location_id {
         Some(location) => canonical_at(location)?,
         None if has_location_rows => {
             canonical_at(kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID)?
         }
         None => {
-            Store::new(tx).adjust_stock_in_tx(tx, &sub.sku, sub.delta)?;
+            Store::new(tx).adjust_stock_in_tx(tx, sku, delta)?;
         }
     }
     Ok(())

@@ -112,7 +112,7 @@ else
       ok "JAVA_HOME -> JDK $JH_MAJ ($JAVA_HOME)"
     else
       fail "JAVA_HOME is not a JDK 21 (major='${JH_MAJ:-missing}': $JAVA_HOME). Android Studio's bundled JBR tracks the newest JDK and breaks Gradle configuration ('> 25.0.3' during ':buildSrc').
-      Fix: setx JAVA_HOME '<jdk-21 path>' (user scope), open a new terminal, or pin org.gradle.java.home in $GRADLE_PROPS."
+      Fix: export JAVA_HOME='/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home' in ~/.zprofile (macOS, added 2026-12-08) or setx JAVA_HOME '<jdk-21 path>' (Windows user scope), then open a new terminal; durable alternative: pin org.gradle.java.home in $GRADLE_PROPS."
     fi
   fi
 fi
@@ -122,7 +122,18 @@ if [ -z "${ANDROID_HOME:-}" ]; then
   fail "ANDROID_HOME is unset.
       Fix: setx ANDROID_HOME 'C:\\Users\\<you>\\AppData\\Local\\Android\\Sdk' (user scope), then open a new terminal."
 elif [ ! -d "$(to_unix "$ANDROID_HOME")" ]; then
-  fail "ANDROID_HOME points at a missing directory: $ANDROID_HOME"
+  # macOS: the SDK may live on an external volume (measured 2026-12-08 on this
+  # machine: 3.1 GiB under /Volumes/External/sdk). An unmounted enclosure leaves
+  # the variables SET but pointing at nothing, which is a different failure from
+  # an unset variable and deserves its own diagnosis.
+  VOL="${ANDROID_HOME#/Volumes/}"
+  VOL="/Volumes/${VOL%%/*}"
+  if [ "${ANDROID_HOME#/Volumes/}" != "$ANDROID_HOME" ] && [ ! -d "$VOL" ]; then
+    fail "ANDROID_HOME is on an external volume that is NOT MOUNTED: $ANDROID_HOME
+      Fix (macOS): mount $VOL (the enclosure holding the SDK), or re-point ANDROID_HOME at an SDK on the internal disk."
+  else
+    fail "ANDROID_HOME points at a missing directory: $ANDROID_HOME"
+  fi
 else
   ok "ANDROID_HOME -> $ANDROID_HOME"
 fi

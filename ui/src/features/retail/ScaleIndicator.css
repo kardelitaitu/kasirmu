@@ -1,6 +1,6 @@
 /* ScaleIndicator - the weigh readout a cashier opens when FEATURES.USB_SCALE is lit
-   (mounted RetailProductGrid.tsx:603-604, flag from RetailPosScreen.tsx:1552, toggled
-   at settings/FeatureToggleScreen.tsx:41). Before this sheet the component imported no
+   (mounted RetailProductGrid.tsx:662-669, flag from RetailPosScreen.tsx:2237, via
+   FEATURES.USB_SCALE in useFeatures). Before this sheet the component imported no
    CSS at all and `git grep scale-indicator -- '*.css'` returned zero files, so all 17
    names it renders were undefined tree-wide. Every declaration below is a port from its
    predecessor ui/src/features/sales/WeightScaleWidget.css, since deleted (338c15c01,

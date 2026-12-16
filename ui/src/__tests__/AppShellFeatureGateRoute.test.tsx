@@ -6,7 +6,7 @@
 //   entered directly ('#/some-route'). The nav/list path filters by feature
 //   (getNavItems at menu-registry/index.ts:94, getEnabledPages at
 //   page-registry/index.ts:147), but the render-decision path does not:
-//   AppShell.tsx:640 computes
+//   AppShell.tsx:663 computes
 //       pageDenied = pageRegistration && !isPageAccessible(pageRegistration, userRole, userPermissions)
 //   and isPageAccessible (page-registry/index.ts:119-131) forwards ONLY
 //   requiredRole + requiredPermission to passesGate. PageRegistration.feature
@@ -49,7 +49,7 @@
 // NOR the role gate can fire at all.
 //
 // WHAT THIS FILE DOES NOT REACH:
-//   * TabletAppShell.tsx:527 carries the same pageDenied expression; only the
+//   * TabletAppShell.tsx:533 carries the same pageDenied expression; only the
 //     desktop shell is rendered here. That twin IS covered — by
 //     __tests__/TabletAppShellFeatureGateRoute.test.tsx, which renders
 //     <TabletAppShell />, asserts the denial path, and carries its own CONTROL

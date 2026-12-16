@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · P2-9b: the §2.1 matrix row Max Warehouse Storage Locations read 1/2/3/Unlimited/Unlimited, contradicting the section's own mirror clause (:24-28 — mirrors subscription-tiers.md, single source of truth) and that source: subscription-tiers.md §Numeric Limits:187 shows Max warehouse workspaces as 0/0/0/Unlimited/Unlimited, per the 2026-09-29 owner ruling that warehouse is Premium+ enforced through SubscriptionTier::max_warehouses() (crates/kasirmu-core/src/subscription/tier.rs:124). Set the row to 0/0/0/Unlimited/Unlimited with a ‡ footnote. NOTE for the row owner (outside this finding's scope): the combined §2.1 Workspace types: inventory / warehouse cell still shows warehouse from Plus, contradicting the same ruling; not corrected here because it cannot be split from the inventory gating. Prior marker kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 1 minor, product-description scope only) · The audit scope for a business plan is declared rather than performed: its market, revenue and competitive claims are not checkable from a repository, and this stamp does not imply they were. What was verified is the PRODUCT description the plan carries. Two findings. (1) A STRANDED TWO-LINE SHADOW STAMP sat below the footer outside any HTML comment (`> audit: Phase 1 Core Architecture & API Docs Audit` + `> status: ACCURATE (0 findings) …`) — nothing machine-read it and no rule governed it; folded away and the footer restored as the single last non-empty line. (2) Three `OZ-POS` strings in §6's cost analysis named the pre-rebrand product; corrected to kasir.mu. VERIFIED CORRECT AND LEFT ALONE: the §2 5-tier lineup (Free/Plus/Pro/Premium/Enterprise) matches `docs/guides/user/subscription-tiers.md` and the live `website/src/content/pricing/{en,id}.ts` (five tier keys, free-forever, QRIS gated off on Free); the tier/plan model the section describes is the one this campaign verified repeatedly. The `docs/guides/product/BUSINESS_PLAN.md` self-reference is a sibling link that resolves. NOT re-measured: every figure, forecast, unit-economics claim and competitor row.
 
 · Prior marker retained below, verbatim ·
@@ -54,7 +55,7 @@ graph TD
 | **Multi-Store & Topology Builder** | | | | | |
 | **Max Store Branches** | **1 Store** | **1 Store** | **2 Stores** | **5 Stores** | **Unlimited** |
 | **Max POS Workspace Terminals / store** | **1 Terminal** | **2 Terminals** | **5 Terminals** | **Unlimited** | **Unlimited** |
-| **Max Warehouse Storage Locations** | **1 Location** | **2 Locations** | **3 Locations** | **Unlimited** | **Unlimited** |
+| **Max Warehouse Storage Locations ‡** | **0** | **0** | **0** | **Unlimited** | **Unlimited** |
 | **Max KDS screens / store** | 0 | 0 | 2 | Unlimited | Unlimited |
 | **Max products / menu** | 200 | 500 | 1,000 | 10,000 | Unlimited |
 | **Max staff users** | 1 | 5 | 20 | 50 | Unlimited |
@@ -63,7 +64,8 @@ graph TD
 | **1-Way & 2-Way Arrow Connections** | ✓ (Basic Store->WS link) | ✓ (Basic Store->WS link) | ✓ (Full Directional Arrow Wires) | ✓ (Full Arrow Wires) | ✓ (Full Arrow Wires + Zone Bounds) |
 | **Multi-Warehouse Fallback Wires** | 🔒 Disabled | 🔒 Disabled | **✓ Enabled (Priority 1, 2)** | **✓ Enabled (Priority 1, 2, 3)** | **✓ Enabled (Priority 1, 2, 3+)** |
 | **Workspace types: `restaurant-pos` / `store-pos` / `admin`** | ✓ | ✓ | ✓ | ✓ | ✓ |
-| **Workspace types: `inventory` / `warehouse`** | ✗ | ✓ | ✓ | ✓ | ✓ |
+| **Workspace type: `inventory`** | ✗ | ✓ | ✓ | ✓ | ✓ |
+| **Workspace type: `warehouse` ‡** | ✗ | ✗ | ✗ | ✓ | ✓ |
 | **Workspace type: `kds`** | ✗ | ✗ (via Restaurant Starter bundle) | ✓ | ✓ | ✓ |
 | **Live Order Simulation Debugger** | 🔒 Disabled | 🔒 Disabled | **✓ Enabled** | **✓ Enabled** | **✓ Enabled** |
 | **Payments & Gateways** | | | | | |
@@ -86,6 +88,15 @@ graph TD
 | **Offline grace period** | 7 days | 14 days | 14 days | 30 days | Custom (per contract) |
 | **Support SLA** | Community Forum | Email/Chat (24h) | Email/Chat (8h) | Priority 1h (24/7) | Dedicated Account Manager |
 
+‡ **Max warehouse storage locations is 0 on Free / Plus / Pro** — the warehouse
+workspace is a **Premium+ feature** by the owner's 2026-09-29 ruling, so the cap
+below Premium is zero rather than a shrinking quota. Enforced through
+`SubscriptionTier::max_warehouses()` (`crates/kasirmu-core/src/subscription/tier.rs:124`);
+a zero cap is reached at zero usage, so the first warehouse below Premium is
+refused. Mirrors `docs/guides/user/subscription-tiers.md` §Numeric Limits — the
+section's declared single source of truth. Corrected 2026-12-08 (was 1 / 2 / 3 /
+Unlimited / Unlimited).
+
 ### 2.2 Tier Details
 
 Trials are **segmented by signup vertical** (no universal Pro trial): general
@@ -98,17 +109,17 @@ screen lists exactly what the user loses, with a one-click upgrade path.
 #### Free Tier (Free Forever)
 *   **Pricing:** **Rp 0** — free forever (no license key needed; begins at first launch)
 *   **Target Market:** Warung / kios, solo retailers evaluating kasir.mu
-*   **Core Offerings:** 1 store / 1 register / 1 warehouse / 1 staff, 3-month sales history, offline-first SQLite engine, local HAL peripherals (scanner, printer, drawer), community forum support. QRIS, cloud sync, and the Daily Sales Dashboard are locked with blurred upgrade teasers.
+*   **Core Offerings:** 1 store / 1 register / **0 warehouses** / 1 staff, 3-month sales history, offline-first SQLite engine, local HAL peripherals (scanner, printer, drawer), community forum support. QRIS, cloud sync, and the Daily Sales Dashboard are locked with blurred upgrade teasers.
 
 #### Plus Tier (Entry Paid — Daily Sales Dashboard)
 *   **Pricing:** **$4.99/mo · $49.99/yr** (IDR **Rp 49.000/mo · Rp 500.000/yr**; yearly = 2 months free)
 *   **Target Market:** Single-store shops ready to grow from manual to smart operations
-*   **Core Offerings:** 1 store / 2 registers / 2 warehouses / 5 staff, 1-year sales history, **Daily Sales Dashboard (Laporan Harian)** — the hero feature, Midtrans QRIS payments, PostgreSQL cloud sync, and next-business-day email/chat support. Product bundles included.
+*   **Core Offerings:** 1 store / 2 registers / **0 warehouses** / 5 staff, 1-year sales history, **Daily Sales Dashboard (Laporan Harian)** — the hero feature, Midtrans QRIS payments, PostgreSQL cloud sync, and next-business-day email/chat support. Product bundles included.
 
 #### Pro Tier ⭐ (Most Popular)
 *   **Pricing:** **$9.99/mo · $99.99/yr** (IDR **Rp 99.000/mo · Rp 1.000.000/yr**; yearly = 2 months free; A/B-tested monthly variant at $7.99 / Rp 79.000)
 *   **Target Market:** Cafes, toko, growing businesses ready for full analytics, KDS, and multi-terminal setups
-*   **Core Offerings:** 2 stores / 5 registers per store / 3 warehouses / 20 staff, 5-year sales history, **reports & analytics**, **Kitchen Display (2 per store)**, Stripe cards + QRIS, multi-store dashboard, multi-warehouse routing, 8h support SLA.
+*   **Core Offerings:** 2 stores / 5 registers per store / **0 warehouses** / 20 staff, 5-year sales history, **reports & analytics**, **Kitchen Display (2 per store)**, Stripe cards + QRIS, multi-store dashboard, multi-warehouse routing, 8h support SLA.
 
 #### Premium Tier (Loyalty & Automation)
 *   **Pricing:** **$39.99/mo · $399.99/yr** (IDR **Rp 399.000/mo · Rp 3.999.000/yr**; yearly = 2 months free)
@@ -141,7 +152,7 @@ Indonesia hosts over **64 million Micro, Small, and Medium Enterprises (MSMEs / 
 | **Pawoon** | SaaS (IDR 2.5jt - 4jt / yr) | Medium (Offline mode with sync limit) | Limited (Preset API partners only) | Medium (Recommended tablet bundles) | Partner-channel payment MDR | Standard tax/discount templates | Small/mid F&B, retail |
 | **Olsera** | SaaS (IDR 1.8jt - 3.5jt / yr) | Medium (Basic offline checkout) | Limited (Basic webhook access) | Low (Multi-platform app support) | Partner-channel payment MDR | Standard promo rule templates | Boutique retail, cafes |
 | **ESB POS** | SaaS (IDR 6jt - 15jt+ / yr) | Good (Requires local hub server install) | Custom (Paid enterprise integrations) | High (Requires enterprise hardware) | Negotiated enterprise MDR | Complex templates (ERP-coupled) | Large F&B chains, fine dining |
-| **kasir.mu** | **Five-Tier SaaS (Free / Plus / Pro / Premium / Enterprise)** | **Excellent (Offline-first SQLite engine)** | **Unlimited (Open source core + Lua scripting)** | **None (Runs on legacy Windows/Android/iOS)** | **0% app fees (Direct Midtrans/Stripe)** | **Dynamic programmable Lua VM engine** | Micro to Enterprise retail/F&B |
+| **kasir.mu** | **Five-Tier SaaS (Free / Plus / Pro / Premium / Enterprise)** | **Excellent (Offline-first SQLite engine)** | **Unlimited (Open source core + Lua scripting)** | **None (Runs on legacy Windows/Android; no iOS build)** | **0% app fees (Direct Midtrans/Stripe)** | **Dynamic programmable Lua VM engine** | Micro to Enterprise retail/F&B |
 
 ### 3.3 Ultra-Lightweight Footprint & Legacy Hardware Support (CAPEX Reduction)
 
@@ -232,5 +243,5 @@ Operating a commercial point-of-sale system in Indonesia requires adherence to B
 2.  **Local Taxation Engine:** The embedded Lua VM allows restaurants and retail outlets to dynamically configure PPN (Pajak Pertambahan Nilai) at the national 11% rate, PB1 restaurant tax (10%), and customizable local service charges dynamically without app store updates.
 3.  **Encrypted Local Audit Trails:** Transactions stored in SQLite utilize `kasirmu-security`'s AES encryption before sync logs are compiled, keeping sales audit records compliant with PDP (Personal Data Protection / UU PDP) data-residency provisions.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
 

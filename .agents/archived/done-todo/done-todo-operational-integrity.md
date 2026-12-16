@@ -276,3 +276,14 @@ The file's claim — *"The write reports success and does nothing"*, *"No new re
 - **What this does NOT change:** the thesis. The hook is still inert for any clone that has not set `core.hooksPath`, and the argument at Phase 1 is about the config, not the step count. Nothing here re-opens a disposition.
 
 **Verification for the reader:** `grep -n '^# ──' .githooks/pre-commit` lists all eight section headers; `python3 scripts/verify-agents-mirrors.py` exits 0 and grades the AGENTS.md §2 list against them, which is why the "eight" in that file and the "seven" here can both be right about their own dates.
+
+> **ARCHIVED, NOT EARNED — recorded 2026-12-08 so the prefix is not read as a passed acceptance.**
+> This file's own text refuses the `done-` token at :8: *"nothing here is renameable to `done-`
+> until its own acceptance has been run"*, with the state classified there as *"an OPEN WORK LIST ...
+> nothing is renameable to done-"*. That reading was correct when written and is not withdrawn here.
+> **The `done-` prefix nonetheless sits on the filename, and its origin is not this plan's
+> acceptance at all** — `68cecff21` (2026-09-17, *"docs(plans): archive completed pre-rebrand todo
+> files to .agents/ with done- prefix"*) renamed **ten files in one commit** with an explicit `R100`
+> each and a one-line message: a blanket **archival** classification, which could not have run ten
+> acceptance commands. (The dated corrections at :262-:278 close individual rows of the plan; they
+> do not convert an open work list into a passed acceptance, and no box was ticked by them.)

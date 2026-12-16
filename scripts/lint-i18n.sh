@@ -38,7 +38,9 @@
 
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+
+cd "$SCRIPT_DIR/.."
 
 # ── Pre-flight: bundle parity (FAIL-CLOSED since the Fluent audit) ───
 #
@@ -60,7 +62,13 @@ cd "$(dirname "$0")/.."
 OUT=$(mktemp)
 PARITY_OUT=$(mktemp)
 trap 'rm -f "$OUT" "$PARITY_OUT"' EXIT
-python3 scripts/verify-bundle-parity.py --full-census > "$PARITY_OUT" 2>&1
+# Same interpreter resolution the full matrix uses (scripts/check.sh sources it
+# for every step): the gate scripts need >= 3.12, and a bare `python3` is 3.9.6
+# on the current macOS host. Sourced here too, so a standalone run does not
+# inherit the matrix's environment -- this script is a pre-push entry point and
+# is invoked on its own, not only from check.sh.
+. "$SCRIPT_DIR/python-env.sh"
+"$PYTHON" scripts/verify-bundle-parity.py --full-census > "$PARITY_OUT" 2>&1
 if grep -qE '^verify-bundle-parity: [1-9][0-9]* missing' "$PARITY_OUT"; then
     cat "$PARITY_OUT" >&2
     echo "" >&2

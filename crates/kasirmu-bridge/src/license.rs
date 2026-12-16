@@ -746,7 +746,7 @@ pub async fn get_license_status(ctx: &BridgeCtx<'_>) -> Result<LicenseStatusDto,
             // reason is structural rather than an oversight: reaching it needs a
             // payload whose signature VERIFIES, and `verify_license_signature` takes
             // no key parameter — it reads a build-time `include_str!` public key at
-            // `kasirmu-core/src/license_verification.rs:36`, while the private half
+            // `kasirmu-core/src/license_verification.rs:53`, while the private half
             // is gitignored (`*.key`) and absent from this checkout. No fixture here
             // can mint a signature that verifies, so no seeded row reaches this arm.
             //

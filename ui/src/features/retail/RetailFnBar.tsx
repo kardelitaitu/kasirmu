@@ -72,6 +72,7 @@ export default function RetailFnBar({
       <button type="button" className="retail-fn-btn" onClick={() => skuInputRef.current?.focus()} aria-keyshortcuts={fnKey('focus-sku')}>
         <span className="retail-fn-key">{fnKey('focus-sku')}</span> {l10n.getString('retail-fn-cari')}
       </button>
+      <span className="retail-fn-sep" role="separator" aria-orientation="vertical" />
       <button type="button" className="retail-fn-btn" onClick={onShowSalesHistory} aria-keyshortcuts={fnKey('sales-history')}>
         <span className="retail-fn-key">{fnKey('sales-history')}</span> {l10n.getString('retail-fn-history')}
       </button>
@@ -81,6 +82,7 @@ export default function RetailFnBar({
       <button type="button" className="retail-fn-btn" onClick={onShowStockInquiry} aria-keyshortcuts={fnKey('stock-inquiry')}>
         <span className="retail-fn-key">{fnKey('stock-inquiry')}</span> {l10n.getString('retail-fn-stok')}
       </button>
+      <span className="retail-fn-sep" role="separator" aria-orientation="vertical" />
       <button type="button" className="retail-fn-btn" onClick={onToggleShift} aria-keyshortcuts={fnKey('shift')}>
         <span className="retail-fn-key">{fnKey('shift')}</span> {activeShift ? l10n.getString('pos-shift-close-btn') : l10n.getString('pos-shift-open-btn')} {l10n.getString('retail-fn-shift')}
       </button>

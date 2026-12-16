@@ -539,6 +539,131 @@ impl Store<'_> {
         })
     }
 
+    /// Put a served ticket back on the pass — the Expo screen recall.
+    ///
+    /// This is the ONE deliberate BACKWARD move in the KDS lifecycle, and it is
+    /// deliberately NOT a relaxation of [`Store::update_kds_status`]: that
+    /// machine has to stay forward-only so a stale LAN replay of
+    /// `KdsSyncEvent::OrderReady`, or a delayed offline replay, can never
+    /// resurrect a ticket the pass already cleared. Recall is an operator
+    /// decision, so it gets its own writer, its own validation and its own
+    /// timestamp reset.
+    ///
+    /// * only a `served` ticket can be recalled (`Validation` otherwise);
+    /// * `to_status` is `preparing` or `ready` — `pending` would discard the
+    ///   fact that the kitchen already worked the ticket;
+    /// * `served_at` is cleared and `prep_time_seconds` reset, so the ticket
+    ///   leaves the recall window and the prep timer restarts from the state
+    ///   it returns to;
+    /// * the line items that were already ready or served move back with it,
+    ///   so the board dots agree with the ticket instead of showing every dish
+    ///   done on a ticket that is back in the active column.
+    ///
+    /// The write is a compare-and-set on `status = 'served'`, the same shape
+    /// and the same reason as [`Store::update_kds_status`]: a rival transition
+    /// that lands first turns this into a `Conflict` rather than a lost update.
+    ///
+    /// The caller is the operator path only — the Expo recall button, routed
+    /// here by `kasirmu_bridge::kds::update_kds_status_scoped`.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::NotFound`] when the ticket does not exist,
+    /// [`CoreError::Validation`] for a non-served ticket or an unsupported
+    /// target state, and [`CoreError::Conflict`] when the ticket stopped being
+    /// served between the read and the write.
+    pub fn recall_kds_order(&self, id: &str, to_status: &str) -> Result<KdsOrder, CoreError> {
+        if !matches!(to_status, "preparing" | "ready") {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: format!(
+                    "a recalled ticket returns to preparing or ready, not {to_status}"
+                ),
+            });
+        }
+
+        let current = self.get_kds_order(id)?.ok_or_else(|| CoreError::NotFound {
+            entity: "kds_order",
+            id: id.to_owned(),
+        })?;
+        if current.status != "served" {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: format!(
+                    "only a served ticket can be recalled, this one is {}",
+                    current.status
+                ),
+            });
+        }
+
+        let now = chrono::Utc::now()
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
+
+        let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
+        // `started_at` restarts only when the ticket goes back to the kitchen;
+        // a recall straight to the pass keeps the original prep start so the
+        // timer stays honest about how long the food took.
+        let rows = if to_status == "preparing" {
+            tx.execute(
+                "UPDATE kds_orders SET status = ?1, started_at = ?2, ready_at = NULL, \
+                 served_at = NULL, prep_time_seconds = 0 WHERE id = ?3 AND status = 'served'",
+                params![to_status, now, id],
+            )?
+        } else {
+            tx.execute(
+                "UPDATE kds_orders SET status = ?1, ready_at = ?2, served_at = NULL, \
+                 prep_time_seconds = 0 WHERE id = ?3 AND status = 'served'",
+                params![to_status, now, id],
+            )?
+        };
+        if rows == 0 {
+            tx.rollback()?;
+            return Err(CoreError::Conflict {
+                entity: "kds_order",
+                field: "status",
+            });
+        }
+
+        // The line items follow the ticket back. Without this the board renders
+        // a ticket in the active column with every dish already ticked off.
+        if to_status == "preparing" {
+            tx.execute(
+                "UPDATE kds_line_items SET item_status = 'preparing', started_at = ?1, \
+                 ready_at = NULL, served_at = NULL \
+                 WHERE kds_order_id = ?2 AND item_status IN ('ready', 'served')",
+                params![now, id],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE kds_line_items SET item_status = 'ready', ready_at = ?1, \
+                 served_at = NULL WHERE kds_order_id = ?2 AND item_status = 'served'",
+                params![now, id],
+            )?;
+        }
+
+        tx.commit()?;
+
+        self.get_kds_order(id)?.ok_or_else(|| CoreError::NotFound {
+            entity: "kds_order",
+            id: id.to_owned(),
+        })
+    }
+
+    /// Recall a served ticket only when it belongs to the current KDS instance.
+    ///
+    /// Same visibility gate as [`Store::update_kds_status_for_instance`], so the
+    /// operator path cannot reach a ticket routed to another kitchen.
+    pub fn recall_kds_order_for_instance(
+        &self,
+        id: &str,
+        to_status: &str,
+        instance_id: &str,
+    ) -> Result<KdsOrder, CoreError> {
+        self.ensure_kds_order_visible_to_instance(id, instance_id)?;
+        self.recall_kds_order(id, to_status)
+    }
+
     /// Get the kitchen queue: orders with status 'pending', 'preparing', or 'ready',
     /// ordered by status priority then received_at ASC (oldest first).
     ///

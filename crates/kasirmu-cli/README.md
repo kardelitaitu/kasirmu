@@ -1,8 +1,6 @@
 # kasirmu-cli
 
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (2 minor) · Re-audit; the five-part 2026-07-22/08-31/09-11/09-29 accretion below is merged at the bottom as original evidence. VERIFIED BY RE-DERIVING, not by inheriting: the binary is `kasir` (cargo metadata bin name — the crate is `kasirmu-cli`), the global `--db` flag defaults to `var/kasir.db` (cli.rs:32, with the doc comment on :31), and the `Command` enum holds **17** variants (cli.rs:40-109) each of which has a row in the table. `init-db` seeds **39** currencies (the INSERT block holds 39 `('XXX'` rows), three default roles (owner/manager/staff at db.rs:103-111) and an admin user with a real Argon2 hash; the four presets named (simple-retail, restaurant, full-store, custom) match the `--preset` values in db.rs:38-41. `rekey --confirm` really does refuse a non-durable keychain and a `--db` path it would have to create (rekey.rs:129, :539, :590), and `credential-deltas --confirm` deletes LEDGER rows only, never a settings row (credential_deltas.rs:107, :550). MINOR 1, FIXED: the export/import rows omitted that both commands also accept the legacy `.ozpkg` extension, which the CLI's own `--help` documents on cli.rs:74 and :86 — a reader with an old package would not know it still loads. MINOR 2, FIXED: the rows now show `--types` and `--dry-run` as the optional flags they are rather than implying a bare form. LEFT AS WRITTEN: the `.kasirpkg` settings-filter paragraph (its predicate `is_non_exportable_setting_key` lives in platform core, and the claim that a whole-file `.db` snapshot is unfiltered is the point of the paragraph); the `--db` default history note. NOT re-measured: any command against a live database — this environment cannot link the binary (no MSVC libs), so every claim here was verified from source, not by running it. · Superseded stamp bodies follow as plain quoted text:
-
-Audit stamp: 2026-07-22 · Hermes-Agent · status: ACCURATE (0 findings) · fully verified against tree: all 13 subcommands present (migrate, init-db/init_db, product/category/inventory/sale/customer/user CRUD, backup, restore, export, export, import, --version); presets simple-retail/restaurant/full-store/custom present; "39 currencies" seed confirmed; --db global flag (default kasir.db) confirmed; i64 minor-units convention noted · RE-AUDITED 2026-08-31 by docs-auditor: 13 subcommands + presets (hyphenated CLI --preset values, distinct from the feature-system's underscored presets) + --version re-confirmed against post-CLI-5 source; FIXED stale claim — import now WRITES the decrypted payload in a single tx (CLI-1 fix via create_sale_in_tx), no longer "dry-run only / write pending" · CORRECTED 2026-09-11 by docs-auditor: that WRITES claim is now half-stale and the Notes bullet above carries the live wording — settings rows are filtered by the SHARED platform-core predicate is_non_exportable_setting_key, withheld on export and skipped on import (count to stderr), so credential and device-bound settings never enter the package or the target DB; ordinary settings still write. Scope is .ozpkg settings only: a .db / .backup.db snapshot is not filtered by anything and remains the plaintext carrier. · CORRECTED 2026-09-29: the "all 13 subcommands present" count above was stale by FOUR — `seed-demo`, `credential-deltas`, `stock-variance` and the newly landed `rekey` were all absent from the table. All four are now listed. The count is deliberately NOT restated here, because it is the number that rotted; read the table, which is the thing an operator uses. -->
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE — 0 findings · The body needed no repair; the stamp was rewritten so its coordinates are backticked and can be graded. See the dated section at the end. -->
 
 CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 
@@ -37,4 +35,62 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 - Prices and monetary values are `i64` minor units (e.g. `350` for $3.50).
 - `kasir import` writes the decrypted payload (products, categories, sales, customers, users, settings) inside a single transaction (sale imports go through the tx-aware `Store::create_sale_in_tx`); `--dry-run` prints metadata and writes nothing. **Settings are filtered, not copied**: every settings row is run through the shared platform-core predicate `is_non_exportable_setting_key`, so credential and device-bound keys are withheld by `export` and SKIPPED by `import` (the count of skipped rows goes to stderr) while ordinary settings such as `store.name` and `currency.default` still travel with their values. The predicate lives in platform core, not in the CLI, so the desktop and tablet export lanes apply the same rule. This filters `.kasirpkg` settings only — a whole-file `.db` or `.backup.db` snapshot is not filtered and still carries everything.
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+No claim on this page had drifted. Every count and coordinate was re-derived from source, and the
+subcommand table still has one row per variant.
+
+**The table matches the enum exactly.** `pub enum Command` at `crates/kasirmu-cli/src/cli.rs:48`
+closes at `:117` and holds **17** variants — `Migrate`, `InitDb`, `Product`, `Backup`, `ExportCsv`,
+`Category`, `Inventory`, `Sale`, `Customer`, `User`, `Restore`, `Export`, `Import`, `SeedDemo`,
+`CredentialDeltas`, `StockVariance`, `Rekey` — and the table carries a row for each, plus the
+`kasir --version` row clap adds for free.
+
+**Re-pointed 2026-12-10.** `cli.rs` gained 8 lines above the enum in `68ba905d8` (SC-2 documented
+this file's public surface and swapped `#![allow(missing_docs)]` for `#![deny(missing_docs)]`), so
+every cli.rs coordinate on this page moved: `:40`→`:48`, `:109`→`:117`, `:74`→`:82`, `:86`→`:94`, and
+the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lines added inside the struct).
+
+**The seeds are still what the page says.** `init-db` inserts **39** currencies and 39 distinct
+ones at that, from the block opening `INSERT OR IGNORE INTO currencies` at
+`crates/kasirmu-cli/src/commands/db.rs:57`; three roles at
+`crates/kasirmu-cli/src/commands/db.rs:103` (`role-owner` with `["*"]`, `role-manager` with four
+keys, `role-staff` with three); and the four presets really are the `--preset` arms at
+`crates/kasirmu-cli/src/commands/db.rs:38`.
+
+**The two guarded commands still refuse what they promise.**
+
+- `NON_DURABLE_REFUSAL` states the non-durable-keychain refusal before the check
+  at `crates/kasirmu-cli/src/commands/rekey.rs:150`.
+- `require_rekey_database` refuses a database path it would have to create
+  at `crates/kasirmu-cli/src/commands/rekey.rs:721`.
+- The keychain line prints `NOT DURABLE` right after `LONG_HELP`
+  at `crates/kasirmu-cli/src/commands/rekey.rs:763`.
+- `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
+and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:550`.
+
+**The database default and the legacy extension are both still live.**
+
+- The `Cli` database field is `db`, carrying the `default_value` `var/kasir.db`
+  at `crates/kasirmu-cli/src/cli.rs:39`.
+- `Export` documents the legacy extension in its help at
+  `crates/kasirmu-cli/src/cli.rs:82`.
+- `Import` documents it at `crates/kasirmu-cli/src/cli.rs:94`.
+
+**Why this stamp was rewritten rather than extended.** The 2026-10-11 stamp carried every
+coordinate as bare `cli.rs:32`-style text with no backticks, and `check-cite-lines.py` only
+extracts backticked tokens — so that stamp graded **zero** citations while reading as though it had
+verified a dozen. All the coordinates were correct, which is why nobody noticed; the next one to
+drift would also have graded zero. Every citation above is backticked and now graded.
+
+**NOT re-measured:** any command against a live database. This host cannot link the binary, so
+every claim here was verified from source, not by running it.
+
+### Superseded stamps (evidence, not current)
+
+```
+Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (2 minor) · Re-audit; the five-part 2026-07-22/08-31/09-11/09-29 accretion below is merged at the bottom as original evidence. VERIFIED BY RE-DERIVING, not by inheriting: the binary is `kasir` (cargo metadata bin name — the crate is `kasirmu-cli`), the global `--db` flag defaults to `var/kasir.db` (cli.rs:32, with the doc comment on :31), and the `Command` enum holds **17** variants (cli.rs:40-109) each of which has a row in the table. `init-db` seeds **39** currencies (the INSERT block holds 39 `('XXX'` rows), three default roles (owner/manager/staff at db.rs:103-111) and an admin user with a real Argon2 hash; the four presets named (simple-retail, restaurant, full-store, custom) match the `--preset` values in db.rs:38-41. `rekey --confirm` really does refuse a non-durable keychain and a `--db` path it would have to create (rekey.rs:129, :539, :590), and `credential-deltas --confirm` deletes LEDGER rows only, never a settings row (credential_deltas.rs:107, :550). MINOR 1, FIXED: the export/import rows omitted that both commands also accept the legacy `.ozpkg` extension, which the CLI's own `--help` documents on cli.rs:74 and :86 — a reader with an old package would not know it still loads. MINOR 2, FIXED: the rows now show `--types` and `--dry-run` as the optional flags they are rather than implying a bare form. LEFT AS WRITTEN: the `.kasirpkg` settings-filter paragraph (its predicate `is_non_exportable_setting_key` lives in platform core, and the claim that a whole-file `.db` snapshot is unfiltered is the point of the paragraph); the `--db` default history note. NOT re-measured: any command against a live database — this environment cannot link the binary (no MSVC libs), so every claim here was verified from source, not by running it. · Superseded stamp bodies follow as plain quoted text:
+
+Audit stamp: 2026-07-22 · Hermes-Agent · status: ACCURATE (0 findings) · fully verified against tree: all 13 subcommands present (migrate, init-db/init_db, product/category/inventory/sale/customer/user CRUD, backup, restore, export, export, import, --version); presets simple-retail/restaurant/full-store/custom present; "39 currencies" seed confirmed; --db global flag (default kasir.db) confirmed; i64 minor-units convention noted · RE-AUDITED 2026-08-31 by docs-auditor: 13 subcommands + presets (hyphenated CLI --preset values, distinct from the feature-system's underscored presets) + --version re-confirmed against post-CLI-5 source; FIXED stale claim — import now WRITES the decrypted payload in a single tx (CLI-1 fix via create_sale_in_tx), no longer "dry-run only / write pending" · CORRECTED 2026-09-11 by docs-auditor: that WRITES claim is now half-stale and the Notes bullet above carries the live wording — settings rows are filtered by the SHARED platform-core predicate is_non_exportable_setting_key, withheld on export and skipped on import (count to stderr), so credential and device-bound settings never enter the package or the target DB; ordinary settings still write. Scope is .ozpkg settings only: a .db / .backup.db snapshot is not filtered by anything and remains the plaintext carrier. · CORRECTED 2026-09-29: the "all 13 subcommands present" count above was stale by FOUR — `seed-demo`, `credential-deltas`, `stock-variance` and the newly landed `rekey` were all absent from the table. All four are now listed. The count is deliberately NOT restated here, because it is the number that rotted; read the table, which is the thing an operator uses.
+```
+> last audited 09-12-26 by docs-auditor

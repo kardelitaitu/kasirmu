@@ -722,9 +722,19 @@ describe('useKdsOffline', () => {
 
   describe('OFF-08 persistence-failure visibility', () => {
     it('surfaces storageUnavailable when localStorage writes fail', async () => {
-      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      // The storage the hook writes through differs by Node version: under
+      // Node 25/26 (this host) test-setup.ts installs a plain-object memory
+      // store whose setItem is an own property; under Node 24 (CI) `localStorage`
+      // is jsdom's Storage instance and an own-property instance spy is silently
+      // ignored. Spy on BOTH: the prototype when the live object is a Storage,
+      // and the instance so the plain-object fallback is covered too.
+      const fail = () => {
         throw new Error('QuotaExceededError');
-      });
+      };
+      const protoSpy = typeof Storage !== 'undefined' && localStorage instanceof Storage
+        ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(fail)
+        : null;
+      const instanceSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(fail);
       try {
         const { result } = renderHook(() => useKdsOffline());
         expect(result.current.storageUnavailable).toBe(false);
@@ -736,7 +746,8 @@ describe('useKdsOffline', () => {
         // The operator must see that persistence is broken.
         expect(result.current.storageUnavailable).toBe(true);
       } finally {
-        setItemSpy.mockRestore();
+        instanceSpy.mockRestore();
+        protoSpy?.mockRestore();
       }
     });
   });

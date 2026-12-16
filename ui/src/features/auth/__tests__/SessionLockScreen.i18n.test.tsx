@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import SessionLockScreen from '../SessionLockScreen';
+import { seedFourDigitPin } from '@/__tests__/test-utils/pinSeeds';
 
 // ── mocks ────────────────────────────────────────────────────────
 const mockOnUnlock = vi.fn();
@@ -86,6 +87,10 @@ describe('SessionLockScreen — i18n parity (Axis 6)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
+    // The pad submits at a remembered length only; seed the four digits these
+    // cases type so the failure path is reached. The guessing rule itself has its
+    // own coverage in SessionLockScreen.test.tsx.
+    seedFourDigitPin('alice');
     mockStaffLogin.mockRejectedValue(new Error('Invalid PIN'));
   });
 

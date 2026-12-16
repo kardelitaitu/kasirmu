@@ -1,5 +1,36 @@
 # Pilot Merchant Onboarding & Verification Playbook
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (5 findings) · version lock: 0.0.42
+  Repaired in Batch 2 (`d3b84670c`) without gaining a stamp; that repair went unrecorded, so its PB1
+  correction is re-verified here and kept.
+  FINDING 1 — pairing code length. Step 1 said "6-digit Crockford device pairing code". The pairing
+  code is 8 characters: `normalizePairingCode`
+  (`apps/license-server/pairing.go:269-270`) rejects any other length, and the alphabet is
+  `crockfordAlphabet` (`apps/license-server/pairing.go:36`). The 6-digit code is a different one,
+  the emailed sign-in code: `request_email_login_code`
+  (`apps/desktop-tauri/src/commands/desktop_link.rs:93`).
+  FINDING 2 — a control that does not exist. The doc told the operator to "select **Local
+  Standalone Mode**"; the phrase has 0 hits across `ui/src`. The flow is offline-capable by
+  construction: the flow's own header, where `provision_device` is discussed
+  (`ui/src/features/setup/ProvisioningFlow.tsx:41-48`), records that
+  the offline gate covers account linking only, that `provision_device` cannot fail for want of a
+  connection, and that the submit button is deliberately not gated.
+  FINDING 3 — Android floor read as a requirement. The APK's floor is `minSdk = 26` (Android 8.0)
+  in the scaffold's `minSdk` (`apps/mobile-tauri/gen/android/app/build.gradle.kts:35`); "Android 10+" is
+  a recommendation, not the build floor.
+  FINDING 4 — merge cite off by 18 lines. It pointed at
+  `ui/src/features/tables/TableManagementScreen.tsx:2794`, which is inside the destination
+  `<select>`; the button it names is `tables-merge-confirm-btn` at `:2812`.
+  FINDING 5 — the seed cite was one line early. The `tax-ppn-11` row is created by `tax_id`
+  (`tax_id` at `crates/kasirmu-cli/src/seed_demo.rs:308`), not `:272`; corrected in place.
+  VERIFIED AND KEPT, one citation per line so the checker cannot borrow a neighbour's symbol:
+  - the three provisionable presets: `tax_preset` (`crates/kasirmu-bridge/src/setup.rs:185-187`)
+  - the PB1 rate table: `StatutoryTaxCategory` (`crates/kasirmu-core/src/regional.rs:658-661`)
+  - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
+  - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:74`)
+  - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:23`)
+  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:585`). -->
+
 > Operational manual for the 10–20 pilot merchant onboarding campaign in Indonesia (Retail & F&B / Restaurant Dining).
 
 ---
@@ -18,8 +49,8 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 
 ### Step 1: Device Authentication & Provisioning
 - **Desktop (Windows / macOS / Linux):** One-click Google Authentication via browser handshake (`ProvisioningFlow.tsx`).
-- **Tablet (Android 10+):** 6-digit Crockford device pairing code or email OTP.
-- **Offline Fallback:** If internet is unavailable during initial deployment, select **Local Standalone Mode** to provision SQLite ledger immediately without cloud dependency.
+- **Tablet (Android 10+ recommended; the APK's own floor is `minSdk = 26`, Android 8.0, at `apps/mobile-tauri/gen/android/app/build.gradle.kts:35`):** an **8-character Crockford device pairing code** — `normalizePairingCode` (`apps/license-server/pairing.go:269-270`) rejects any other length, and the alphabet is `crockfordAlphabet` (`:36`) — or a **6-digit sign-in code emailed to the account**, `request_email_login_code` (`apps/desktop-tauri/src/commands/desktop_link.rs:93`). Two different codes, two different lengths.
+- **Offline Fallback:** There is no separate "Local Standalone Mode" switch — the flow is offline-capable by construction. With no connection, account linking is blocked and says so, while device provisioning still runs: `ui/src/features/setup/ProvisioningFlow.tsx:41-48` records that the offline gate covers account linking only, that `provision_device` cannot fail for want of a connection, and that the submit button is deliberately not gated. The SQLite ledger is created on the device either way, and cloud sync starts once it reaches the network.
 
 ### Step 2: Store Profile & Currency
 - **Store Name:** Input legal or trade name (e.g., *Warung Kopi Nusantara*).
@@ -28,11 +59,11 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 
 ### Step 3: Indonesian Tax & Service Charge Presets
 Select the matching merchant category preset. **The provisionable presets are only three** — `ppn11`, `ppn11_service5` and `tax_free` (`crates/kasirmu-bridge/src/setup.rs:185`):
-- **Retail Store / default (PPN):** `ppn11` — **PPN 11%**, seeded as `tax_rates` row `tax-ppn-11` ("PPN 11%", `rate_bps=1100`) (`crates/kasirmu-cli/src/seed_demo.rs:272`). Price-inclusive vs exclusive is a per-rate flag.
+- **Retail Store / default (PPN):** `ppn11` — **PPN 11%**, seeded as `tax_rates` row `tax-ppn-11` ("PPN 11%", `rate_bps=1100`) (`crates/kasirmu-cli/src/seed_demo.rs:308-312`). Price-inclusive vs exclusive is a per-rate flag.
 - **F&B with service charge:** `ppn11_service5` — the same PPN 11% plus the seeded **Service 5%** row (`tax-service-5`, `rate_bps=500`).
 - **Tax-free:** `tax_free`.
 
-**PB1 / Pajak Restoran is NOT a provisionable preset.** `"PB1"` exists only as a *receipt descriptor* string on the `tax_regime` field (`crates/kasirmu-core/src/regional.rs:694`, `db/receipt_formats.rs:452`) — there is no PB1 rate row, and nothing seeds a 10%. A restaurant that must charge PB1 sets its own `tax_rates` row; the 10% here was this document's assumption, not a shipped default. (Corrected 11-10-26.)
+**PB1 / Pajak Restoran is NOT a provisionable preset.** There is no seeded `tax_rates` row and no preset for it, although the statutory **rate** is encoded: `("ID", StatutoryTaxCategory::Reduced) => Some(1000)` — PB1's 10 % reduced tier — at `crates/kasirmu-core/src/regional.rs:659-660`. What is missing is a provisionable row, not the number. `"PB1"` itself exists only as a *receipt descriptor* string on the `tax_regime` field (`crates/kasirmu-core/src/regional.rs:694`, `db/receipt_formats.rs:452`) — there is no PB1 rate row, and nothing seeds a 10%. A restaurant that must charge PB1 sets its own `tax_rates` row; the 10% here was this document's assumption, not a shipped default. (Corrected 11-10-26.)
 
 ### Step 4: Hardware Pairing & Thermal Printer Test Chit
 1. Connect 58mm or 80mm ESC/POS thermal printer via USB, Bluetooth, or LAN.
@@ -57,7 +88,7 @@ Select the matching merchant category preset. **The provisionable presets are on
 ### 3.1 2D Floor Plan Setup & Table Merging
 1. Open **Table Management** screen (`/tables`).
 2. Arrange dining tables according to physical layout (Indoor, Outdoor, Bar zones).
-3. If a large party arrives, open the source table's detail panel, tap **Merge Table**, and pick the destination from the occupied-table list (`#/tables` → `tables-merge-table-btn` → `tables-merge-dest-select` → `tables-merge-confirm-btn`). The merge is a confirmed selection, **not a drag gesture**, and there is no `merged_into` column: the source held cart is read, its lines are appended to the destination cart, both carts are rewritten/released, and the source table is set free — so the combined order lives on the **destination** table. (Corrected 11-10-26: the drag + `merged_into` description matched no code; the shipped flow is `ui/src/features/tables/TableManagementScreen.tsx:2794` -- the `tables-merge-confirm-btn` testid this sentence names.)
+3. If a large party arrives, open the source table's detail panel, tap **Merge Table**, and pick the destination from the occupied-table list (`#/tables` → `tables-merge-table-btn` → `tables-merge-dest-select` → `tables-merge-confirm-btn`). The merge is a confirmed selection, **not a drag gesture**, and there is no `merged_into` column: the source held cart is read, its lines are appended to the destination cart, both carts are rewritten/released, and the source table is set free — so the combined order lives on the **destination** table. (Corrected 11-10-26: the drag + `merged_into` description matched no code; the shipped flow is `ui/src/features/tables/TableManagementScreen.tsx:2812` -- the `tables-merge-confirm-btn` testid this sentence names (the destination `<select>` is `tables-merge-dest-select` at `:2790`).)
 
 ### 3.2 Real-Time Tab Handover & Optimistic Concurrency Leases
 - When a server tablet opens Table 4 to add drinks, an optimistic tab lease (`tabs:changed`) is broadcast over LAN P2P.
@@ -90,3 +121,5 @@ Select the matching merchant category preset. **The provisionable presets are on
   2. SQLite automatically replays uncheckpointed WAL frames on open.
   3. Verify zero transaction loss: active draft carts restore from local crash cache.
   4. Run `PRAGMA integrity_check` to confirm database health.
+
+> last audited 08-12-26 by docs-auditor

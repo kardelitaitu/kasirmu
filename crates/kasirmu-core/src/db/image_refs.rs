@@ -102,6 +102,29 @@ impl Store<'_> {
         Ok(count > 0)
     }
 
+    /// Whether ANY tenant still holds an active reference to `hash`.
+    ///
+    /// **IMG-01.** The image files are content-addressed in ONE shared
+    /// directory (`{hash16}.webp`) while the refcounts here are PER TENANT:
+    /// two tenants that upload the same bytes get one file and two rows.
+    /// The cloud GC sweeps one tenant at a time, so before it deletes a file
+    /// it has to ask this question — otherwise tenant A retiring its last
+    /// product that used a shared photo deletes the file tenant B is still
+    /// serving, and B's `GET /api/v1/images/{hash}` never recovers (its ref
+    /// still exists, so `missing_hashes` will not ask the terminal to
+    /// re-push it).
+    ///
+    /// Deliberately NOT tenant-scoped: the caller has already deleted its own
+    /// row, so any `refcount > 0` row left is somebody else's.
+    pub fn image_hash_still_referenced(&self, hash: &str) -> Result<bool, CoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM image_refs WHERE hash = ?1 AND refcount > 0",
+            rusqlite::params![hash],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     /// Which of `hashes` the tenant has an ACTIVE reference to (`refcount > 0`).
     ///
     /// The batched form of calling [`Store::image_ref_exists`] once per hash:
@@ -298,6 +321,11 @@ impl Store<'_> {
     /// failure the attempt counter is bumped and `next_attempt_at` is set
     /// with AWS full-jitter backoff: delay = uniform(1, min(30 min, 60 s *
     /// 2^attempts)). After 8 attempts the entry is dead-lettered (deleted).
+    ///
+    /// IMG-WORKER-RACE-01: the failure bump is a read-modify-write and runs
+    /// inside ONE immediate transaction, so two retry workers racing the same
+    /// hash cannot both read attempts=N and both write N+1 - a silent lost
+    /// update that under-counts the backoff schedule.
     pub fn mark_push_attempt(&self, hash: &str, success: bool) -> Result<(), CoreError> {
         use rand::Rng;
         if success {
@@ -307,9 +335,24 @@ impl Store<'_> {
             )?;
             return Ok(());
         }
-        // Fetch current attempts
-        let attempts: i32 = self
-            .conn
+        // IMG-WORKER-RACE-01: the read and the write must be serialized against
+        // the other retry workers on this hash. Two workers each run their own
+        // statements, so an unlocked read lets both read attempts=N and both
+        // write N+1 - a silent lost update that under-counts the backoff
+        // schedule. BEGIN IMMEDIATE, not the deferred default: the write lock
+        // has to exist BEFORE the counter is read, or a second worker can still
+        // read the pre-bump value while this one holds the update.
+        //
+        // Transaction::new_unchecked is spelled rather than
+        // Connection::transaction_with_behavior because Store holds a shared
+        // &Connection and that constructor takes &mut self. new_unchecked takes
+        // the shared reference, fails when a transaction is already open, and
+        // emits the same BEGIN IMMEDIATE.
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let attempts: i32 = tx
             .query_row(
                 "SELECT attempts FROM image_push_queue WHERE hash = ?1",
                 rusqlite::params![hash],
@@ -320,10 +363,11 @@ impl Store<'_> {
         let next_attempt = attempts + 1;
         if next_attempt > 8 {
             // Dead-letter after 8 attempts — delete and return
-            self.conn.execute(
+            tx.execute(
                 "DELETE FROM image_push_queue WHERE hash = ?1",
                 rusqlite::params![hash],
             )?;
+            tx.commit()?;
             return Ok(());
         }
         // AWS full-jitter: delay = uniform(1, min(30 min, 60 s * 2^attempts))
@@ -351,12 +395,13 @@ impl Store<'_> {
         let limit = max_base.min(1800); // 30 minutes in seconds
         let delay_secs: i64 = rand::thread_rng().gen_range(1..=limit.max(1));
         let next_at = format!("+{delay_secs} seconds");
-        self.conn.execute(
+        tx.execute(
             "UPDATE image_push_queue
              SET attempts = ?1, next_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2)
              WHERE hash = ?3",
             rusqlite::params![next_attempt, next_at, hash],
         )?;
+        tx.commit()?;
         Ok(())
     }
 

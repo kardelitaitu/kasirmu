@@ -1547,3 +1547,520 @@ does not approve it.
 
 **Verification.** `drift_pin_registration_floor_is_met` green after the change; the rest of the
 registration gate unaffected.
+
+## 2026-12-07 — Repair: session revalidation cache no longer aliases recycled databases
+
+**Problem:** Four `kasirmu-bridge` tests failed only in the full workspace run with
+`InvalidSession`, while each passed in isolation. `BridgeCtx` keyed the account revalidation
+cache by the raw address of the identity-DB `Arc` plus token. After a test database was dropped,
+the allocator could reuse that address and a new database could inherit the old token's cached
+validation result.
+
+**Solution:** Each cache entry now retains a `Weak` identity-DB guard and the fast path requires
+that guard to upgrade to the exact current `Arc`. Added a regression test that simulates a stale
+entry at the same raw key and requires the new database to reject the session.
+
+**Commits:** `175e686f0` — `fix(bridge): prevent stale session cache aliasing`.
+
+**Test counts:** `cargo test -p kasirmu-bridge`: 1,579 passed, 0 failed; `cargo clippy -p
+kasirmu-bridge --all-targets -- -D warnings`: passed; `cargo fmt --all -- --check`: passed.
+
+**Remaining risks / follow-ups:** The full workspace suite was not rerun after the bridge-only
+repair because the affected crate suite covers the failure and took 13 minutes; the prior full
+workspace run's four failures were all in this crate and are now covered by the green rerun.
+
+## 2026-12-10 — Repair: a superseded session's plan no longer paints on the offline queue
+
+**Problem:** `OfflineQueueScreen` read the tenant's sync plan fire-and-forget —
+`getSyncPlanScoped(sessionToken).then(setSyncPlan).catch(() => setSyncPlan(null))` at two
+sites: the best-effort read in `load` (then `:212`) and the 10-second poll (then `:267`).
+Neither write checked which session it belonged to. After a cashier hot-swap
+(`FastPINOverlay` → `swapSessionToken`, which destroys the old token) both a new
+`load` (deps `[l10n, sessionToken]`) and a new poll (deps `[sessionToken]`) run for the live
+session, while the destroyed session's reads are still in flight — and since they were issued
+FIRST, they are the ones that can answer LAST. When one did, its tenant's plan overwrote the
+row the live session had painted; on the `.catch` arm it erased a plan the live session had
+proved exists. The row carries the free/pro badge and the "Upgrade to sync to the cloud"
+hint — the one screen whose job is sync observability, under the heading "show the tenant's
+plan" — so a wrong value there is a wrong answer to "can this queue sync at all", not a
+cosmetic race.
+
+**Why the poll's own guard did not cover it.** The poll already had the ERR-07
+`gen !== pollGenRef.current` check, and the first instinct is that this is already guarded.
+It is not, and the reason is worth recording: that check sits at `:261`, BEFORE the plan
+read is issued, so it proves the read was allowed to START, never that it is still current
+when it ANSWERS. The `load` site had no guard at all. Both writes needed the same guard,
+which is why the fix is one helper at two call sites rather than a second gen bump.
+
+**Solution:** `sessionTokenRef` (mirrored by an effect declared before the data-loading
+effect, so a new session updates it before any new read can be issued) plus `planWriter`,
+whose two arms decline to write once a newer session has taken over. The RED test that found
+it — `never lets a superseded session's plan read overwrite the current plan row` — holds the
+destroyed session's read pending across a token swap, lets the live session answer honestly
+(`plan: null, ok: false` → no row, the correct rendering), then resolves the stale read with
+`plan: 'pro'` and requires the row to stay absent.
+
+**Commits:** `a839a24b9` — `fix(ui): guard the offline-sync plan read against a superseded session`.
+
+**Test counts:** `npx vitest run src/__tests__/OfflineQueueScreen.test.tsx` → 35 passed,
+0 failed (34 pre-existing + 1 new); `npm run lint` and `npm run typecheck` clean.
+RED proof of the detector: reverting ONLY the poll site to the unguarded form fails the new
+test with `expected <div …>…</div> to be null` while the other 34 stay green, and the
+`load`-only fix does NOT pass it either — which is how the poll turned out to be the site
+the test actually caught. Guarded file restored byte-identically (`cp` back, hash-matched)
+before the green run.
+
+**Remaining risks / follow-ups:** Within ONE session the two reads can still land out of
+order (an older 10s-poll answer overwriting a newer `load` answer), which is harmless while
+the server only changes a plan through billing, but it is the same last-write-wins shape
+with the session guard now missing. The tablet shell's own copy of the plan read was not
+swept in this pass. `null` on the catch arm is now session-guarded but still an
+indistinguishable "unknown" from "never read" in `syncPlan` — not a defect, yet it would
+be useful to separate.
+
+## 2026-12-10 — Repair: a transient cloud store failure no longer strands queued sales
+
+**Problem:** `SyncStore::push_batch`'s per-item fallback loops reported ANY statement error
+that was not a duplicate id as `PushOutcome::Rejected { reason: "database error: …" }`.
+The terminal routes every non-duplicate `Rejected` to `mark_offline_failed`, which
+writes `status = 'failed'` — and nothing in this repo ever writes `status = 'pending'`
+again, while `list_pending_offline` selects pending rows only. One transient store
+condition (`SQLITE_BUSY` / `LOCKED` / `READONLY` / `FULL` / `IOERR`, or a PG
+serialization failure / statement timeout / dropped connection / disk full) during a push page
+therefore permanently stranded every queued sale in that page on the terminal, silently, while
+the cloud had stored nothing. The multirow fast paths were not at fault: they returned `Err`,
+the handler answered 500, and the client kept the rows pending via `undelivered_batch`.
+
+**Solution:** The two fallback loops now distinguish a verdict on the ROW from a failure of the
+STORE. `sqlite_error_is_row_verdict` accepts only
+`rusqlite::ErrorCode::ConstraintViolation`; `pg_error_is_store_failure` accepts SQLSTATE
+classes `08 25 40 53 57 58 XX` plus the no-`DbError` case, and deliberately excludes
+class `23` and `P0` so a CHECK / trigger rejection stays a per-row verdict (an existing
+PG integration test asserts exactly that). A store failure returns `Err` from `push_batch`,
+which rolls the page back and makes the handler answer 500 — the answer every deployed client
+already reads as "never delivered, keep it pending and retry", so no client change is needed.
+Both contract doc comments gained the reasoning, naming `apply_sync_outcomes` /
+`mark_offline_failed` so the next editor cannot re-conflate the two by accident.
+
+**Commits:** `ae3a55857` — `fix(cloud-sync): keep push rows pending when the cloud store cannot write`.
+
+**Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- sync_store::`: 39 passed,
+0 failed, 8 ignored (the PG integration tests skip without `OZ_TEST_PG_URL`); the red proof
+(guard reverted) failed `sqlite_push_batch_aborts_the_page_when_the_store_cannot_write` with the
+expected message before the fix was restored. `rustfmt --check --edition 2024` clean on both
+edited files; clippy and the workspace suite are pre-push only and were not run.
+
+**Remaining risks / follow-ups:** The PG half of the predicate is covered by review and by the
+source-level exclusion of `23`/`P0`, not by a behavioural test — forcing a real PG
+statement timeout in an integration test would be the stronger pin. Separately, `failed` is
+still a terminal queue state with no requeue path (`retry_count` increments but no code
+resets `status = 'pending'`), so any OTHER producer of a wrong `failed` verdict still
+strands rows; that is a product decision, recorded in the register under SYNC-11.
+
+## 2026-12-10 — Repair: historical report labels read the sale-line snapshot (REP-05 residue)
+
+**Problem:** REP-05 rewrite half (`8952c558`) added the `sale_lines.product_name` /
+`product_id` / `category_id` snapshots and rewired only `top_products` and
+`category_breakdown`. Three readers kept resolving identity from the mutable `products`
+row through `LEFT JOIN products p ON sl.sku = p.sku`: `VOIDED_ITEMS_SQL`
+(`crates/kasirmu-core/src/db/reports/sales_summary.rs:132`), `query_sale_lines_with_margin`
+(`crates/kasirmu-reporting/src/margin.rs:89`) and the menu-engineering aggregation
+(`crates/kasirmu-reporting/src/menu_engineering.rs:197`). Renaming a product therefore
+retroactively relabelled every past void, margin line and menu-engineering row, and a deleted
+product whose sku was reused by a new one fused the two sale eras into a single row carrying
+whichever name the current join returned. Money was never affected: all three already read
+cost snapshot-first, so the defect was label-only (P2).
+
+**Solution:** All three readers now resolve the label as
+`COALESCE(sl.product_name, p.name, sl.sku)` (identity likewise for menu engineering:
+`COALESCE(sl.product_id, p.id, sl.sku)`), exactly the rule `top_products` and
+`category_breakdown` already used. The snapshot is also part of the GROUP BY key so two sale
+eras split into two rows instead of being fused under one label, and
+`merge_same_product_rows` keys on `(product_id, sku, currency)` with the reason documented per
+component (currency = C22, product_id = the era split, sku = sale-time sku determinism). Doc
+comments in all three modules name the residue and the rule. `popularity.rs` was
+deliberately left alone: its INNER JOIN is the open REP-06 forecast gap, not this class.
+
+**Commits:** `c0490b0f3` — `fix(reports): keep historical sale labels on the sale-line snapshot`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib voided_items`: 3 passed, 0 failed
+(3,712 filtered). `cargo test -p kasirmu-reporting`: 68 passed, 0 failed, 0 ignored.
+RED was proven first for all five new tests: `voided_items_keeps_snapshot_name_after_rename`
+failed at `crates/kasirmu-core/src/db/reports_tests.rs:1795` (left Caffe Mocha, right Caffe
+Latte), `voided_items_splits_rows_when_sku_is_reused` at `:1832` (left 1, right 2),
+`margin_name_keeps_snapshot_after_rename` at `crates/kasirmu-reporting/src/margin_tests.rs:205`
+(same rename mismatch), `menu_engineering_keeps_snapshot_name_after_rename` at
+`crates/kasirmu-reporting/src/menu_engineering_tests.rs:411`, and
+`menu_engineering_splits_rows_when_sku_is_reused` at `:441` (left 1, right 2).
+`rustfmt --check --edition 2024` clean over all six paths; clippy and the workspace suite are
+pre-push only and were not run.
+
+**Remaining risks / follow-ups:** The snapshot columns are populated at insert time and the
+migration backfilled only from the products row that existed on 2026-08-26, so legacy lines
+still show the pre-migration name if the product was renamed before the backfill ran — the
+same honest limit REP-05 recorded. The five tests cover the rename and sku-reuse paths only;
+a category move on the void report has no direct test (that report does not expose category).
+The REP-06 forecast gap (`popularity.rs` INNER JOIN) remains open and untouched.
+
+## 2026-12-10 — Repair: unreadable kasbon, BOM-cost and stock reads fail closed (COR-25 residue)
+
+**Problem:** three production readers in `crates/kasirmu-core` still ended a `query_row` in
+`.unwrap_or(0)`, the class COR-25 and MSL-28 had already repaired elsewhere — a failed read became a
+plausible number instead of an error. `close_shift` omitted cash collected on receivables from
+`expected_cash` and then persisted that figure while closing the shift
+(`crates/kasirmu-core/src/db/shifts.rs:312-322`). `insert_sale_line` snapshotted a NULL BOM cost, so
+COGS read zero and profit was inflated permanently (`crates/kasirmu-core/src/db/sales.rs:243-252`).
+`stock_at_locations` reported an unreadable `stock_summary` as zero on hand, which surfaced as a
+shortfall dialog for stock the store owns (`crates/kasirmu-core/src/db/sales_checkout.rs:25-31`).
+
+**Solution:** `receivable_cash` and `bom_cost` now propagate with `?` — both are aggregates, so
+`QueryReturnedNoRows` cannot be the legitimate answer. `stock_at_locations` uses `.optional()?` then
+`.unwrap_or(0)`, keeping zero for a genuinely absent location row and propagating every other error.
+Each site carries a comment naming the residue; the register entry is COR-25R.
+
+**Commits:** `084b4b745` — `fix(core-db): fail closed when a money or stock read errors`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib fails_closed_when` → 7 passed. Full crate suite
+`cargo test -p kasirmu-core --lib` → 3718 passed, 0 failed, 0 ignored (123.98s). RED proven first:
+`close_shift_fails_closed_when_receivable_cash_is_unreadable` returned `Ok` with
+`expected_cash_minor: Some(10000)` and `status: "closed"`;
+`insert_sale_line_fails_closed_when_the_bom_cost_read_is_unreadable` returned `Ok(())` with a NULL
+cost; `complete_sale_deduction_fails_closed_when_stock_cannot_be_read` returned
+`Validation{field: "stock"}` naming COFFEE with `primaryQtyAvailable: 0`.
+`rustfmt --check --edition 2024` clean over all five paths; clippy and the workspace suite are
+pre-push only and were not run.
+
+**Remaining risks / follow-ups:** the same shape survives in `row_to_sale_header`
+(`crates/kasirmu-core/src/db/sales_crud.rs:178-183`) for `discount_percent` — display-only, not
+money, not persisted; recorded in the register entry rather than fixed here. The stock test proves the
+`stock_summary` read through `complete_sale_deduction`; the helper is also reached from the
+multi-location path, which the same fix covers but which has no dedicated failing test. Kasbon
+collections with `recorded_by IS NULL` remain credited to every closer in the window — unreachable
+from production (the only caller passes the session user) and unchanged.
+
+
+## 2026-12-10 — A stock count skipped the lines it most needed to reconcile
+
+**Problem:** `complete_stock_count` skipped a count line whose `counted_qty` equalled the line’s
+snapshot `expected_qty` — but that comparison ran before any stock read, while the delta it would
+otherwise have applied was computed against the LIVE baseline (`SUM(stock_summary.qty)`), and the
+adjustment row it writes records `previous_qty` = live, `adjusted_qty` = counted. Whenever stock moved
+while a count was open (a sale, another terminal, a transfer), a line whose count still matched its
+snapshot was dropped without error: the count completed, stock kept the drifted quantity, the count
+reported zero adjustments, and nothing in the data said the reconciliation never happened. The
+variance path already treated completion as “stock becomes the counted quantity”, so the skip was the
+inconsistent half rather than a deliberate variance-only design.
+
+**Solution:** remove the snapshot equality gate and decide the skip after the delta is known —
+`if delta == 0 { continue; }` — with a comment recording why the old gate was wrong. A line that now
+genuinely has no difference still writes nothing, so no zero-quantity adjustment rows appear (the
+integration test `complete_count_no_differences_creates_no_adjustments` still passes).
+
+**Commits:** `e9deca7d3` — `fix(inventory): reconcile a stock count line that matches its snapshot`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::stock_counts::` → 27 passed. Full crate
+suite `cargo test -p kasirmu-core --lib` → 3719 passed, 0 failed, 0 ignored (128.02s).
+`cargo test -p kasirmu-core --test integration stock_count` → 14 passed, 0 failed. RED proven first:
+`complete_stock_count_reconciles_a_line_that_matches_its_snapshot` failed at
+`crates/kasirmu-core/src/db/stock_counts_tests.rs:326` with “stock drifted away from the snapshot, so
+the line is a real difference” (`left: 0, right: 1`). `rustfmt --check --edition 2024` clean; clippy
+and the workspace suite are pre-push only and were not run.
+
+**Remaining risks / follow-ups:** the count engine is still global while the warehouse screen feeds
+location-scoped expectations, so a count started on one location can adjust another — recorded as the
+INV-01 follow-up because making counts location-scoped is feature work (schema + API + screen).
+Completion still calls `bridge_legacy_inventory_into_stock_summary_in_tx` first, so the legacy
+`inventory` aggregate and `stock_summary` cannot disagree inside the count transaction. The
+`validate_non_negative("previous_qty")` guard remains unreachable: `stock_summary.qty` carries
+non-negative triggers (`crates/kasirmu-core/migrations/20261012_stock_summary_qty_nonnegative.sql:61-75`),
+so the aggregate cannot go negative.
+
+## 2026-12-10 — A voided sale could take a DJP e-Faktur number
+
+**Problem:** `stamp_faktur_pajak` decided a sale existed by `SELECT EXISTS(SELECT 1 FROM sales
+WHERE id = ?1)` and never read its status, although its own doc promised "a completed sale" and
+the module doc places the NSFP after settlement. The history screen offered the stamp on every
+sale detail and its filter lists Pending and Voided, so a cashier could attach a DJP-issued
+13-digit NSFP — a finite state series — to a voided or an unsettled sale, and nothing in the app
+can take it back: pengganti only increments the status code. The same `.unwrap_or(false)` turned
+an unreadable `sales` table into `NotFound`, the COR-25R shape.
+
+**Solution:** read `SELECT status …` with `.optional()?` (not-found stays not-found, read errors
+propagate), refuse anything but `completed` with a `Validation` naming the status, and guard the
+UPDATE with `AND status = 'completed'` + `changed != 1`, which covers a void landing between the
+read and the write. Stamp both the core and the screen, which now renders both e-Faktur write
+actions only for `detail.status === 'completed'`. The doc comment gained the deliberate
+pre-upload re-stamp carve-out; the test fixture's `DEFAULT 'Completed'` was corrected to
+`'completed'` with production's status CHECK, because the old default was a value the app cannot
+store.
+
+**Commits:** `9b85a3d16` — `fix(compliance): refuse e-Faktur stamping on a sale that never settled`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib` → 3721 passed, 0 failed, 0 ignored (110.62s);
+`cargo test -p kasirmu-core --lib -- db::faktur_pajak::` → 13 passed;
+`npm run test -- src/__tests__/SalesHistoryScreen.test.tsx` → 56 passed; `npm run typecheck` and
+`npx eslint` clean; `rustfmt --check --edition 2024` clean. RED proven first in all three layers
+(status guard, read-error propagation, screen gate); clippy and the workspace suite are pre-push
+only and were not run.
+
+**Remaining risks / follow-ups:** `sales.faktur_pajak_nsfp` still has no `UNIQUE` index, so a
+second sale can be stamped with the same NSFP — a migration plus an audit of existing duplicates,
+recorded in the register entry. A re-stamp still overwrites the number and resets the pengganti
+status; the screen cannot reach it and the behaviour is now documented as the pre-upload typo
+correction path, but the core accepts it from any caller. The screen's failure toast does not name
+the status that refused the stamp.
+
+## 2026-12-10 — A replicated sale replaced a location's stock with the tenant total
+
+**Problem:** the sync engine's `complete_sale` applier deducted each replicated sale line with the deprecated aggregate writer, `Store::adjust_stock_in_tx`. That writer reads `inventory.qty` (the sum over all locations), applies the delta, and then stamps the result into `stock_summary` at the canonical default location. On an install that keeps per-location rows, a two-unit sale on an install holding 5 at the default and 45 at a branch left the default at 48 and the branch at 45: the locations summed to 93 while `inventory` said 48, and checkout availability reads the per-location rows, so the default location could sell 45 units that were not there. The same loop negated the payload quantity without checking its sign, so `qty: -5` credited five units while the item was receipted as applied.
+
+**Solution:** extracted the stock-writer dispatch shared with the `stock.adjusted` arm into `apply_stock_delta_in_tx`, and routed the sale deduction through a new `apply_sale_line_deduction_in_tx` that refuses a non-positive quantity (`Validation { field: "qty" }`) and then lets the dispatch pick the writer by install shape: per-location rows present → the canonical per-location writer at the default location (which recomputes `inventory` as `SUM(stock_summary)`), legacy install → the aggregate writer. Two RED-first tests pin the per-location arithmetic and the sign refusal; the adversarial oversell test still pins the floor, now reported as the per-location refusal rather than the legacy aggregate one.
+
+**Commits:** `176325683` — `fix(sync): deduct a replicated sale through the per-location writer`.
+
+**Test counts:** `cargo test -p platform-sync` → 501 unit passed (4 ignored), `adversarial_paths` 4 passed, `convergence_replay` 3 passed, `stock_readings` 3 passed, 0 failed; `integration_test` 22 and `pg_integration` 2 ignored (need `OZ_TEST_PG_URL`). `rustfmt --check --edition 2024` clean on all four touched files. Neither new test was ever green before the fix.
+
+**Remaining risks / follow-ups:** the payload still carries no location, so a peer cannot reproduce the origin's deduction; the default location is a documented compromise and a replicated sale whose default holds less than the sold quantity now dead-letters instead of over-deducting. Payload `deduction_locations` is the real repair and needs producer, applier and wire-compatibility work. Clippy and the workspace suite are pre-push only and were not run.
+
+## 2026-12-10 — A retried webhook delivery was answered “duplicate”, and the paid licence was never minted
+
+**Problem:** both payment webhooks recorded the provider event id on FIRST SIGHT, before the work it acknowledges. `paddleDedup.seen(ev.EventID)` inserted the id into a 24h in-process map (`paddle_webhook.go:622`, formerly the writer), and the switch that follows runs `paddleProvision` (`:638`), which answers 500 for an unmapped price, an unresolvable email, or a provisioning failure. Midtrans had the same shape (`midtrans_webhook.go:342` `seen` before `:346` `midtransProvision`). The handlers’ own response contract says a 500 makes the provider retry until the operator fixes the config (`paddle_webhook.go:581-587`), and the store doc reasoned the id could be remembered immediately because provisioning is idempotent (`:66-69`). The retry never reached provisioning: it matched the recorded id and got `200 {"status":"duplicate"}`, so the provider stopped retrying and the customer’s paid licence was never minted. Recording before doing turns the retry a 500 promises into a silent drop.
+
+**Solution:** `seen` is now check-only on both stores (it still prunes expired entries) and a separate `remember` is the only writer. Paddle routes every success through one closure — `acknowledge := func(payload map[string]any) error { paddleDedup.remember(ev.EventID); return e.JSON(http.StatusOK, payload) }`, defined immediately after the duplicate check — and all nine former `{"status": "ok"}` returns call it, so no future 200 can forget to record; the duplicate branch keeps its literal 200 because that id is already recorded. Midtrans calls `remember` only after `midtransProvision` returns nil. Both store docs now state the rule the old comment got backwards: the TTL means the provider may stop retrying, so it may only be written once a retry would be pointless.
+
+**Commits:** `4ecbb82b6` — `fix(license): record webhook dedupe only after provisioning succeeds`.
+
+**Test counts:** `GOTOOLCHAIN=go1.25.0 go test -count=1 ./...` → `ok github.com/kasirmu/license-server 137.661s`. The two new tests were RED first, both failing for the right reason (the retry answered 200 duplicate): `TestPaddleWebhook_FailedProvisioningDoesNotBurnEventID` and `TestMidtransWebhook_FailedProvisioningDoesNotBurnTransactionID`. The tests that pin the opposite direction stayed green: `TestPaddleWebhook_DuplicateEventID_Noop` and `TestMidtransWebhook_DuplicateReplay`. `gofmt -l` and `go vet ./...` clean.
+
+**Remaining risks / follow-ups:** the dedupe map is in-process, so two replicas of the licence server hold separate windows — unchanged by this fix and only ever able to cause a repeated (idempotent) provision, never a second charge. The `GOTOOLCHAIN=go1.25.0` pin is load-bearing: under the host Go 1.27.4, PocketBase 0.39.6 stack-overflows while decoding its own collection JSON, reproduced in isolation on tests this change never touched.
+
+## 2026-12-10 — A revoked machine kept consuming the tenant’s seat
+
+**Problem:** `machineLimitExceeded` counted every `tenant_machines` row for the tenant (`activate.go:270-276`) and refused a new machine once `len(machines) >= max`. Revocation only stamps `revoked_at` (`web_dashboard.go:220-225`, `admin_tenant_lifecycle.go:394-410`) — the row is never deleted — so each retired device held its seat forever. On the free tier, whose cap is one machine (`maxMachinesForTier`, `expiry.go:62-77`), revoking the only device left the tenant unable to activate any replacement, while `SCHEMA.md:104` says a revoked machine no longer counts and the over-quota detector already applied exactly that rule (`quota_effect.go:93-95`). Both enforcement call sites were affected: first activation (`activate.go:866`) and re-activation (`:443`).
+
+**Solution:** the query now filters `tenant_id = {:tenant_id} && revoked_at = null`. The spelling is the point — SQL’s `IS NULL` is rejected by PocketBase’s filter parser, a trap `quota_effect.go:80-95` documents after the dashboard’s active-device statistic silently read zero for months. The function doc now records the rule and why the already-registered lookup compares the record ID: `registerMachine` sets that ID to the machine fingerprint (`activate.go:299-303`).
+
+**Commits:** `d75576be3` — `fix(license): stop counting revoked machines against the seat quota`.
+
+**Test counts:** `GOTOOLCHAIN=go1.25.0 go test -count=1 ./...` → `ok 143.563s`; the activation/machine subset (`-run \"Activate|Activation|Machine|StatusHandler|TrialLock\"`) → `ok 25.793s`. Two new tests in `machine_limit_test.go`, both RED first: `TestMachineLimitCountsOnlyUnrevokedMachines` failed with `machine limit reached (2 machines allowed on plus tier)` while one of the two rows was revoked, and `TestMachineLimitAllowsANewMachineWhenEverySeatWasRevoked` failed with `machine limit reached (1 machines allowed on free tier)` with both rows revoked. Both green after the predicate; the same test keeps the opposite direction pinned (at a cap of one, a new machine is still refused and re-activating the live machine is still allowed). `gofmt -l` clean.
+
+**Remaining risks / follow-ups:** the query error is still discarded (`machines, _ := …`), so an unreadable `tenant_machines` reads as zero seats and admits the activation — a documented trade-off now, not a decided one. Filed in the same pass and fixed before the round closed (`LIC-03`, the entry below): the enterprise approval code was marked redeemed after the key was minted, and a failed mark was ignored (`enterprise_trial.go:189-194` at the time), so a failed save let every replay mint another 30-day Enterprise key.
+
+## 2026-12-10 — A failed redemption write was “non-fatal”, so one approval code could mint unlimited Enterprise keys
+
+**Problem:** the self-serve enterprise trial mints a 30-day key first (`enterprise_trial.go:170-187`) and only then marks the approval code redeemed. That second write was allowed to fail: `codeRec.Set("status", "redeemed"); if saveErr := app.Save(codeRec); saveErr != nil { log.Printf(…); // Non-fatal }` (`:191-194` at the time). A failed save leaves the code `unused`, so the one-time gate at `:120-124` passes again and every replay mints another key — the mutex at `:110-111` only serializes the critical section inside one process, so this is durability, not a race. The handler’s own package doc (`:16-19`, `:48-51`) says the code is redeemed exactly once.
+
+**Solution:** the failed redeem write fails closed — the freshly minted key is deleted (`app.Delete(keyRec)`, now `:197`) and the request answers 500 (`:201-203`), so the code stays `unused`, the client retries, and exactly one key can ever exist per code. The mint-before-mark order was kept on purpose: claiming the code first would leave it redeemed with no key if the mint failed, trading an entitlement leak for a locked-out customer.
+
+**Commits:** `7c028d617` — `fix(license): roll back the minted key when a redemption cannot be recorded`.
+
+**Test counts:** `GOTOOLCHAIN=go1.25.0 go test -run TestEnterpriseTrial -count=1 ./...` → ok 4.759s; full package `GOTOOLCHAIN=go1.25.0 go test -count=1 ./...` → ok 150.539s; `gofmt -l` clean. New pin `TestEnterpriseTrial_FailedRedeemSaveRollsBackTheMintedKey` in `enterprise_trial_test.go` forces the save failure with an `OnRecordUpdateExecute("enterprise_approvals")` hook that errors on the first redemption: 500, zero `license_keys`, code still `unused`, then a disarmed-hook retry answers 200 with exactly one key. RED first: `enterprise_trial_test.go:348: a failed redemption write must answer 500, got 200: {"status":"trial_key_minted",…}`.
+
+**Remaining risks / follow-ups:** if `app.Delete` itself fails, the key survives behind a 500 and a later retry mints a second one; repairing that needs a durable per-code marker or a transactional store the PocketBase record API does not expose. The `GOTOOLCHAIN=go1.25.0` pin remains required — under the host Go 1.27.4 the package stack-overflows in PocketBase’s collection JSON decode before any test runs.
+
+## 2026-12-10 — The Postgres cutover left six RLS-protected tables unreachable
+
+**Problem:** `scripts/rls-cutover.sql` created the `oz_app` role and granted it DML on the tables
+named in its step 2 (22 tables), step 2b (6 — `sale_lines`, `inventory`, `stock_movements`,
+`stock_summary`, `categories`, `roles`) and step 2e (2 — `processed_webhooks`, `payments`).
+The generator's curated `RLS_TABLES` (`scripts/generate-pg-migration.py`) names **29** protected
+tenant tables. The grants covered **23** of them, so six had no `oz_app` grant at all:
+`sale_idempotency`, `locations`, `edc_terminals`, `receipt_number_counters`,
+`entity_index_cursors` and `entity_index_tombstones`. This is precisely the drift the register
+already predicted in prose — `audit-open-findings.md:191` flags *"scripts/rls-cutover.sql role
+grants may lag the curated RLS_TABLES list"* — and nothing checked it, because no test anywhere
+compares the cutover's GRANT set against the generator's table list.
+
+**Why it is not a documented deferral.** `scripts/rls-cutover-force-remaining.sql` is the separate
+completion script that FORCEs those same seven tables. Its own header states the run order is
+`rls-cutover.sql` FIRST — *"it creates the roles and the grants"* — and it contains no GRANT
+statement of any kind. So the two questions are independent: FORCE is an owner-bypass decision that
+stays in the completion script, GRANT is a reachability decision the cutover owns. Step 2b's comment
+had coupled them, arguing `sale_lines`' *"FORCE (and main-list grant move) is deferred … same
+deferral bucket as locations / media_assets / user_location_access"*, which is how the six ended up
+grant-less: the reasoning error was the coupling, not any individual table.
+
+**Why it mattered on the money path.** `build_router_with_plan_cache`
+(`apps/cloud-server/src/main.rs:937`) merges the whole `kasirmu_api::router`, which mounts
+`POST /api/v1/sales` (`crates/kasirmu-api/src/lib.rs:378`). On the PG branch that route calls
+`claim_sale_idempotency` (`crates/kasirmu-api/src/routes/sales.rs:311`) and the helper inserts
+`INSERT INTO sale_idempotency (tenant_id, key, sale_id) VALUES ($1, $2, $3)`
+(`crates/kasirmu-api/src/pg/sales.rs:317`) before any sale row is written. The insert is correctly
+GUC-scoped (`set_config` at `pg/sales.rs:311` precedes it), so tenant isolation held — but with no
+GRANT, a retried idempotent write answered `permission denied for table sale_idempotency` instead
+of returning the original receipt. The same shape blocked per-location stock writes (`locations`)
+and EDC terminal reads (`edc_terminals`). After the cutover, none of those words reach a reader in
+the ordinary logs: the request fails, the sale is not written, and no error line names the cause.
+
+**Solution:** RED first, per the procedure. New test
+`rls_cutover_grants_cover_every_protected_table` (`apps/cloud-server/src/db_tests.rs:109`) — a
+NON-PG `include_str!` test, so it runs without a cluster: it parses `RLS_TABLES` out of the
+generator, parses every `FOREACH t IN ARRAY ARRAY[...]` block whose EXECUTE format string carries
+`TO oz_app` out of both cutover scripts, and requires every protected name to be granted. Red,
+verbatim: *"RLS_TABLES names 29 protected tables, but the documented cutover sequence
+(rls-cutover.sql, then rls-cutover-force-remaining.sql) grants oz_app DML on only 23 of them —
+MISSING: ["edc_terminals", "entity_index_cursors", "entity_index_tombstones",
+"receipt_number_counters", "sale_idempotency", "locations"]"*. The GREEN fix is a new step **2f** in
+`scripts/rls-cutover.sql` (after step 2e, before step 3) granting
+`GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app` on the six missing tables, with a comment
+recording the measured 29/23 gap, the grant/FORCE decoupling, and the `sale_idempotency` money
+path with its file:line citations. Step 2b's coupling comment was corrected in the same commit.
+
+**Commits:** `083814bc5` — `fix(pg): grant oz_app DML on the six protected tables the cutover
+missed` (2 files, +196/-6).
+
+**Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud` (whole bin) → **415 passed /
+0 failed / 40 ignored** in 8.23s; `rls_cutover` filter → 2 passed / 0 failed / 2 ignored; `db::` →
+33/0/8; `rls` → 12/0/6 (includes `db_rls_tests`' pin that the generator still names 29);
+`cargo test -p kasirmu-api` → 374 passed / 0 failed / 14 ignored, idempotency filter 10 passed (the
+SQLite half of the same contract untouched). `rustfmt --edition 2024 --check` clean on
+`db_tests.rs`. `cargo test -p kasirmu-cloud --tests` → every `pg_*` suite ignored (no cluster);
+the two tests that execute the cutover verbatim (`apps/cloud-server/src/sync_store_tests.rs:1600`
+and `apps/cloud-server/src/webhooks_tests.rs:964`) are pg-gated and therefore not exercised here —
+the added SQL is idempotent and structurally identical to the blocks they already run.
+`cargo clippy -p kasirmu-cloud --all-targets` → one pre-existing `clippy::err_expect` warning at
+`apps/cloud-server/src/sync_store_tests.rs:2804`, in a file this commit does not touch; noted for
+the owner, not fixed.
+
+**Remaining risks / follow-ups:** the FORCE decision for the six tables is still deferred to
+`scripts/rls-cutover-force-remaining.sql` (unchanged, and deliberately so — a deferred FORCE is a
+documented owner-bypass state, while a missing GRANT was an accident). The new test is static and
+non-PG, so it proves the SQL files' content, not that a live role can read the tables; the pg-gated
+cutover roundtrip suites are the only thing that can prove that, and they need a cluster. Clippy's
+one pre-existing warning is not mine. Bug-hunt sweep area 2 of 10 is now harvested; areas 3-10
+remain.
+
+**Re-derive, verbatim:**
+
+    cargo test -p kasirmu-cloud --bin kasirmu-cloud rls_cutover_grants_cover_every_protected_table
+    grep -n "GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app" scripts/rls-cutover.sql
+
+## 2026-12-10 — The updater's pre-update safety backup is never reachable, and wiring it naively would destroy post-update data
+
+**Problem:** `queue_pre_update_restore_candidate` (`crates/kasirmu-bridge/src/data.rs`) is the bridge
+half of C8/S6: it validates the just-made backup and writes the **same**
+`<db>.restore-request.json` the boot consumer already reads. It has **no caller anywhere** — grep
+over `apps`, `ui` and `crates` (`--include=*.rs --include=*.ts --include=*.tsx`) returns only its own
+definition, its two bridge tests, and one shell test. The updater never queues:
+`handleInstall` (`ui/src/app/UpdateBanner.tsx:153`) calls the ungated `create_backup()` at :172 and
+stops, then persists
+`updater.previous_version` / `updater.last_backup_path` into **localStorage** while the tablet twin
+writes the same two settings into the store. So the pre-update backup is exactly what defect review
+14.1 item 4 already named — a file no restore path offers and a setting no code consults. The code
+comment on the function asserted otherwise (`// wired by the updater lane; the boot consumer is the
+reader`), and a plan doc still asserts the same:
+`docs/plans/_active/manager-codebase-review-checklist.md:103` says "S6 IS IMPLEMENTED (2026-09-26)",
+true of the bridge half and false of the wiring half. Both are now corrected/documented; the plan doc
+belongs to another lane and was deliberately left alone.
+
+**Why it is not simply wired.** The boot consumer runs from the setup closure before `AppState::new`
+opens anything — `consume_pending_restore` at desktop
+`apps/desktop-tauri/src/lib.rs:179` and tablet `apps/mobile-tauri/src/lib.rs:238` — and
+`apps/mobile-tauri/src/lib.rs:238` — and promotes the backup with no knowledge of whether the update
+it preceded succeeded. `Outcome::Restored { candidate, snapshot }`
+(`apps/desktop-tauri/src/recovery.rs`) is a full database swap, so an unconditional queue would
+restore the PRE-update backup on the first successful boot and discard every write made since. The
+tablet's window is unbounded: `prepare_and_launch_update`
+(`apps/mobile-tauri/src/commands/updater.rs:463-526`) returns to its caller and the APK is launched
+by hand later, so a queued request would sit on disk across arbitrary post-update use — and
+`apps/mobile-tauri/src/lib.rs:32` notes the boot module's body is compiled out unless `cfg(test)`, so
+the tablet consumer is test-only today and the naive wiring could not be validated on device at all.
+Completing it needs a success discriminator (record that the new build booted, and only then consume
+the request) — a design decision for the owner, not a one-line call site. That is why this round
+DOCUMENTED the hazard and corrected the false comment instead of adding the call.
+
+**Why it mattered.** The one thing the missing wiring does not do is lose data: the ordinary boot
+simply never restores, and `list_restore_candidates`
+(`crates/kasirmu-bridge/src/data/restore.rs:124`) still enumerates the backup generations beside the
+db — verdict per generation, `Corrupt` included — so an operator can hand-restore through the gated
+`restore_prepare`. Hence P2 in reachability, not P1. The actual damage was the comment: the single
+place a future reader would trust to learn that this path is inert asserted it was wired.
+
+**Solution:** correct the claim and record the hazard where the next reader will look. The stale
+attribute comment became `#[allow(dead_code)] // no caller yet; the hazard that blocks wiring is
+recorded under UPDR-01` and data.rs gained a `# Why nothing calls it yet (UPDR-01)` doc section
+naming the zero caller count, the UpdateBanner stop, the localStorage/store divergence, the
+boot-consumer hazard with both shell lines, the unbounded tablet window and the required success
+discriminator.
+
+**Commits:** `67348e96a` — `docs(bridge): correct the stale wiring claim on
+queue_pre_update_restore_candidate and record the hazard that keeps it unwired` (1 file, +36/-3).
+
+**Test counts:** `cargo test -p kasirmu-bridge --lib` → **1587 passed / 0 failed / 1 ignored**
+(915.61s; a full bridge run takes over 15 minutes and belongs in a background job);
+`cargo check -p kasirmu-bridge` → exit 0; `rustfmt --edition 2024 --check
+crates/kasirmu-bridge/src/data.rs` → 0 diffs (the two pre-existing rustfmt diffs are in
+`data_tests.rs`, another lane's dirty file, never staged). One concurrent lane's new test in that
+dirty file was run alone and passes (`import_data_reimport_keeps_a_live_accounts_active_flag`, 1
+passed); its production arm is the `is_active` rule at `crates/kasirmu-bridge/src/data.rs:769`.
+
+**Remaining risks / follow-ups:** the wiring itself is owner-design work (the success discriminator
+above). The plan doc at `docs/plans/_active/manager-codebase-review-checklist.md:103` still claims S6
+is implemented and was left untouched because it is another lane's file. The related gate question —
+that the UNGATED `create_backup` is registered on desktop at
+`apps/desktop-tauri/src/lib.rs:1458-1461` and allowlisted at `scripts/verify-scoped-coverage.sh:379`, while the tablet registers no updater plugin at all — stays
+open as the BR-S1 register row, which ADR #49 forbids repairing inside an extraction.
+
+**Re-derive, verbatim:**
+
+    grep -rn 'queue_pre_update_restore_candidate' --include=*.rs --include=*.ts --include=*.tsx apps ui crates
+    git show --stat 67348e96a
+
+## 2026-12-10 — Repair: the tablet updater no longer installs on top of a failed pre-update backup (UPD-01)
+
+**Problem:** `prepare_and_launch_update` (`apps/mobile-tauri/src/commands/updater.rs:463`) — the
+tablet's own updater, gated `SETTINGS_EDIT` — takes its pre-update `VACUUM INTO` snapshot at
+`:497` and, when that write failed, emitted a `tracing::warn!` at `:501`, set
+`backup_path_opt = None` and still answered `ready: true` (`:520-525`). The APK then installed
+with no recovery point, and because the two settings writes (`SETTING_PREVIOUS_VERSION` at `:26`,
+`SETTING_LAST_BACKUP_PATH` at `:29`) never ran either, nothing could later name the missing backup.
+The desktop shell refuses in exactly this situation — `handleInstall`
+(`ui/src/app/UpdateBanner.tsx:153`) keeps its pre-update backup call inside a try whose catch
+records a banner error and leaves the banner up — so the tablet was the fail-open twin of a rule the other
+shell already enforces.
+
+**Why it mattered:** the pre-update backup is the only rollback a tablet has. UPDR-01 (the entry
+above) records that nothing ever queues it for restore, so its entire value is that an operator
+can hand-restore through the gated `restore_prepare`; an update installed over a failed backup
+destroys that value silently, on the shell where the recovery window is unbounded because the APK
+is launched by hand after the command returns.
+
+**Solution (RED first):** the decision was extracted into `require_pre_update_backup`
+(`apps/mobile-tauri/src/commands/updater.rs:452`), stubbed with today's fail-open body
+(`Ok(())`), and `a_failed_pre_update_backup_refuses_the_update`
+(`apps/mobile-tauri/src/commands/updater_tests.rs:127`) was written against it — RED, verbatim:
+`panicked at … an update whose pre-update safety backup could not be written must be refused: ()`
+(8 passed / 1 failed). Green: the body matches on `backup_error` and returns
+`AppError::Internal(…)`, called at the `VACUUM INTO` site (`:503`) so the refusal happens before
+`backup_path_opt` is derived and before either settings row is written (9 passed / 0 failed).
+`executeInstall` (`ui/src/features/settings/screens/UpdateSettingsCard.tsx:207`) already renders
+this command's error as a localized message and installs nothing — it wraps `prepareAndLaunchUpdate`
+at `ui/src/features/settings/screens/UpdateSettingsCard.tsx:220` — so the operator reads one
+sentence instead of losing the rollback.
+
+**Commits:** `8a5f5c822` — `fix(mobile): refuse an update whose pre-update safety backup could not
+be written` (4 files, +66/-11 — the guard and its call site, the Red test, the vocabulary
+exemption, and the regenerated ledger).
+
+**Test counts:** `cargo test -p kasirmu-mobile --lib` → **724 passed / 0 failed**, exit 0, 156.32s;
+`cargo test -p kasirmu-mobile --lib drift_pin` → 9 passed / 0 failed;
+`rustfmt --edition 2024 --check` clean on all four paths.
+
+**Remaining risks / follow-ups:** the three drift pins that turned red on the full run were
+repair-driven, and one of them was NOT mine: `branding::set_brand_logo_path_scoped` had been paid
+off by round-2's BR-S2 commit `2111993e7` without its ledger row ever being regenerated, so the
+full suite had been red on that pin since then and only a full run (not a filter) sees it. The
+regeneration removed that row and nothing else (`KASIRMU_REGENERATE_GATE_LEDGER=1 cargo test -p
+kasirmu-mobile --lib drift_pin_generated_ledger_is_the_sweeps_own_output -- --nocapture` → 91 debt
+rows / 437 registered). The new guard went in as a vocabulary EXEMPTION rather than a
+`GUARD_MARKERS` entry (`apps/mobile-tauri/src/commands/registration_gate_tests.rs`), because it
+is a fail-closed preflight and not a per-user permission check — the command's real gate is
+`require_permission_for_session(.., SETTINGS_EDIT)` at `apps/mobile-tauri/src/commands/updater.rs:470`.
+UPDR-01's wiring stays open as owner-design work.
+
+**Re-derive, verbatim:**
+
+    git show --stat 8a5f5c822
+    grep -n 'require_pre_update_backup' apps/mobile-tauri/src/commands/updater.rs
+    grep -n 'branding::set_brand_logo_path_scoped' apps/mobile-tauri/src/commands/registration_gate_debt.generated.rs
+

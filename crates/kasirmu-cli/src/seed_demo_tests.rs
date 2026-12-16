@@ -113,3 +113,180 @@ fn store_db_filename_excludes_wal_and_shm() {
     // siblings end with -wal/-shm AFTER the .sqlite extension.
     assert!(is_store_db_filename("store-abc.sqlite"));
 }
+
+/* ── the seeder is one transaction ─────────────────────────────────── */
+
+/// A refused write halfway through the seed must leave NOTHING behind.
+///
+/// The seeder runs ~10k raw INSERTs on a demo database; before this test
+/// the two seed functions wrote in autocommit, so a failure on the nth
+/// row kept every row before it and produced a half-seeded database that
+/// looks populated (categories, products, some sales) while the sale
+/// graph is inconsistent. AGENTS.md requires SQLite writes inside a
+/// rusqlite transaction.
+fn assert_seed_is_atomic(seed: fn(&Connection, u32) -> Result<()>, trigger: &str) {
+    let mut conn = Connection::open_in_memory().expect("in-memory demo db");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate the demo db");
+    conn.execute_batch(trigger)
+        .expect("install the refusal trigger");
+
+    let err = seed(&conn, 1).expect_err("a refused write must fail the seed");
+    assert!(
+        !format!("{err}").is_empty(),
+        "the seed must report the refused write, got an empty error"
+    );
+
+    for table in [
+        "categories",
+        "products",
+        "customers",
+        "inventory",
+        "sales",
+        "sale_lines",
+        "payments",
+    ] {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap_or_else(|e| panic!("counting {table}: {e}"));
+        assert_eq!(
+            rows, 0,
+            "{table} kept {rows} rows from a seed that failed — the seeder is not atomic"
+        );
+    }
+}
+
+#[test]
+fn seed_retail_is_one_transaction() {
+    assert_seed_is_atomic(
+        seed_retail,
+        "CREATE TRIGGER seed_demo_refuse_payment BEFORE INSERT ON payments BEGIN SELECT RAISE(ABORT, 'seeded payment refused'); END;",
+    );
+}
+
+#[test]
+fn seed_restaurant_is_one_transaction() {
+    assert_seed_is_atomic(
+        seed_restaurant,
+        "CREATE TRIGGER seed_demo_refuse_payment BEFORE INSERT ON payments BEGIN SELECT RAISE(ABORT, 'seeded payment refused'); END;",
+    );
+}
+
+/* ── the seeder can actually finish ─────────────────────────────────── */
+
+/// Every method the schema allows on `payments.method`
+/// (crates/kasirmu-core/migrations/20261107_payments_gift_card_method.sql).
+const PAYMENT_METHODS: &[&str] = &[
+    "cash",
+    "card",
+    "card_debit",
+    "card_credit",
+    "qris_manual",
+    "qris",
+    "bank_transfer",
+    "ewallet",
+    "open_bill",
+    "credit",
+    "pay_later",
+    "gift_card",
+    "other",
+];
+
+/// Seed a fresh migrated DB the way `run_seed_demo` does (FKs off during the
+/// bulk insert) and assert the slice finished with schema-valid tenders.
+fn assert_seed_finishes_and_tenders_balance(seed: fn(&Connection, u32) -> Result<()>) {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("seed-happy.db");
+    let mut conn = Connection::open(&path).expect("open seeded db");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .expect("relax fks during bulk seed");
+
+    seed(&conn, 1).expect("the demo seeder must be able to finish a one-day slice");
+
+    let payments: i64 = conn
+        .query_row("SELECT COUNT(*) FROM payments", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        payments > 0,
+        "a one-day slice must record at least one payment"
+    );
+
+    let mut stmt = conn
+        .prepare("SELECT method, amount_minor FROM payments")
+        .unwrap();
+    let rows: Vec<(String, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    let mut tendered: i64 = 0;
+    for (method, amount) in &rows {
+        assert!(
+            PAYMENT_METHODS.contains(&method.as_str()),
+            "payments.method = {method:?} is not in the schema CHECK"
+        );
+        tendered += amount;
+    }
+
+    let completed_total: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(total_minor), 0) FROM sales WHERE status = 'completed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        tendered, completed_total,
+        "the tenders recorded for completed sales must sum to their totals"
+    );
+}
+
+#[test]
+fn seed_retail_finishes_with_schema_valid_tenders() {
+    assert_seed_finishes_and_tenders_balance(seed_retail);
+}
+
+#[test]
+fn seed_restaurant_finishes_with_schema_valid_tenders() {
+    assert_seed_finishes_and_tenders_balance(seed_restaurant);
+}
+
+/* ── demo_tender_rows ───────────────────────────────────────────────── */
+
+#[test]
+fn demo_tender_rows_speaks_the_payments_check_vocabulary() {
+    for classifier in ["cash", "qris", "debit", "split", ""] {
+        for total in [0i64, 1, 2, 7, 123_456] {
+            let rows = demo_tender_rows(classifier, total);
+            assert!(!rows.is_empty(), "{classifier}/{total} produced no tender");
+            let sum: i64 = rows.iter().map(|(_, amount)| *amount).sum();
+            assert_eq!(
+                sum, total,
+                "{classifier}/{total} tenders must sum to the total"
+            );
+            for (method, amount) in rows {
+                assert!(
+                    PAYMENT_METHODS.contains(&method),
+                    "{classifier} maps to {method:?}, which payments.method rejects"
+                );
+                assert!(amount >= 0, "{classifier}/{total} wrote a negative tender");
+            }
+        }
+    }
+}
+
+#[test]
+fn demo_tender_rows_splits_a_split_sale_in_two() {
+    assert_eq!(
+        demo_tender_rows("split", 10_001),
+        vec![("cash", 5_000), ("card_debit", 5_001)],
+        "an odd total must not lose the odd minor unit"
+    );
+    assert_eq!(
+        demo_tender_rows("split", 1),
+        vec![("cash", 1)],
+        "a one-minor-unit total cannot carry two non-zero tenders"
+    );
+}

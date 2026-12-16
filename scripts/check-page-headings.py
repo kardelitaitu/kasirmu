@@ -308,7 +308,7 @@ def _shell_mounted_screens(root=None) -> list[Path]:
             # Only a real dialog ROLE disqualifies it. A substring test on
             # "aria-modal" would also match a hotkey guard's COMMENT about one --
             # which is exactly what hid RetailPosScreen from this check on its
-            # first run (RetailPosScreen.tsx:1835 mentions aria-modal in prose).
+            # first run (RetailPosScreen.tsx:1933 mentions aria-modal in prose).
             if DIALOG_ROLE_RE.search(body) and ARIA_MODAL_RE.search(body):
                 continue
             found.add(candidate.resolve())

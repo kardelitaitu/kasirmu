@@ -1,0 +1,107 @@
+//! Cloud connectivity phases for the desktop shell: debug auto-provision,
+//! server-origin attestation (ADR #55) and the background sync daemon.
+//!
+//! Extracted from `run()`'s setup closure (2026-12-10, SC-3). The
+//! auto-provision half is `cfg(debug_assertions)` only — release builds never
+//! touch `sync_bootstrap`, which is why the module stays compiled but
+//! `#[allow(dead_code)]`.
+
+use crate::commands;
+use crate::state::AppState;
+use tauri::Manager;
+
+pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // ── Auto-provision cloud sync (debug builds only) ────────
+    // A fresh dev DB ships with an empty `sync_server_url` and sync
+    // disabled, so the background daemon silently no-ops until the
+    // user manually configures Settings → Sync. If the cloud server
+    // (`DEBUG_SYNC_ORIGIN` — the local Docker stack) is up, request a JWT and
+    // persist the connection. Spawned BEFORE the sync daemon so the
+    // daemon's first tick (60–120s out) sees the fresh config. Never
+    // runs in release builds — an existing configuration is never
+    // touched.
+    #[cfg(debug_assertions)]
+    {
+        let bootstrap_db = app.state::<AppState>().db.clone();
+        platform_startup::spawn_once("sync auto-provision", async move {
+            crate::sync_bootstrap::auto_provision_local_sync(bootstrap_db).await;
+        });
+    }
+
+    // ── Attest the server origin (ADR #55) ──────────────────────
+    // The cascade is what makes `main -> fallback` real: it asks each
+    // compiled origin to prove it holds the license keypair and caches the
+    // winner for the process, which `license_server_url()` then prefers.
+    // Fire-and-forget on purpose: boot is never blocked on a probe, and an
+    // unreachable MAIN degrades to the canonical default exactly as it does
+    // today until the cascade resolves to the fallback.
+    // Captured by the attestation coroutine below; cloned here because
+    // `app` is still borrowed by later closures in this block.
+    let derive_db = app.state::<AppState>().db.clone();
+    platform_startup::spawn_once("server origin attestation", async move {
+        let nonce = kasirmu_core::attestation::generate_nonce();
+        match kasirmu_core::attestation::resolve_attested_origin(&nonce).await {
+            Some(resolved) => tracing::info!(
+                origin = %resolved.url,
+                source = resolved.source.as_str(),
+                "server origin attested"
+            ),
+            None => tracing::warn!(
+                "no server origin could be attested; staying on the compiled default"
+            ),
+        }
+        // ── Point sync at the origin we just resolved ─────────
+        // Auth and sync are one host (ADR #55), so the sync URL is a
+        // fact this device already holds. This is NOT the debug-only
+        // `sync auto-provision` above: that one writes a loopback URL
+        // and a token, and is gated off in release. This writes the
+        // real attested origin and nothing else — no credential, and
+        // deliberately not `enabled`, because the status probe asks a
+        // public endpoint and enabling sync without a working
+        // credential would draw a green pill over failing pushes.
+        // `derive_sync_url_if_unset` leaves an operator's URL alone.
+        let conn = derive_db.lock().await;
+        let origin = kasirmu_core::attestation::resolved_origin().url;
+        if let Err(e) = kasirmu_core::derive_sync_url_if_unset(&conn, &origin) {
+            tracing::warn!(
+                error = %e,
+                "could not derive the sync server URL from the attested origin;                          sync settings left untouched"
+            );
+        }
+    });
+    // ── Background sync daemon ────────────────────────────────
+    let db = app.state::<AppState>().db.clone();
+    let app_handle = app.handle().clone();
+    // SYNC-10: a settings change made on ANOTHER terminal and pulled
+    // by either daemon is re-emitted as the `settings_updated` Tauri
+    // event — the same wire shape the frontend SettingsContext
+    // listens for — so the UI refetches the changed scope. Local
+    // saves already publish the domain event; this closes the loop
+    // for the sync-applied path. The sink is shared by the SQLite
+    // and PostgreSQL daemons.
+    // R10 #3: the sink emits through the bridge's EventSink seam, built
+    // from the running AppState's BridgeCtx, not a raw handle.
+    let settings_sink =
+        commands::sync::settings_changed_sink(app.state::<AppState>().bridge_ctx().emitter.clone());
+    let sqlite_sink = settings_sink.clone();
+    let pg_sink = settings_sink.clone();
+    platform_startup::spawn_daemon("sync daemon", async move {
+        let state = app_handle.state::<AppState>();
+        state.sync_daemon.start_with_sink(db, sqlite_sink).await;
+    });
+
+    // ── Background PostgreSQL sync daemon ─────────────────────
+    // The optional PG transport. The daemon no-ops on every tick
+    // while `pg_sync.enabled` is off and re-reads the connection
+    // settings each cycle, so this unconditional spawn mirrors the
+    // SQLite daemon's — the pg_sync_start / pg_sync_stop commands
+    // control the same instance.
+    let pg_db = app.state::<AppState>().db.clone();
+    let pg_app_handle = app.handle().clone();
+    platform_startup::spawn_daemon("pg sync daemon", async move {
+        let state = pg_app_handle.state::<AppState>();
+        state.pg_sync_daemon.start_with_sink(pg_db, pg_sink).await;
+    });
+
+    Ok(())
+}

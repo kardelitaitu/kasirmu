@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties } from 'react';
 import { usePosState } from '@/features/sales/usePosState';
 import { useBarcodeScanner } from '@/features/sales/useBarcodeScanner';
 import { useAuth } from '@/contexts/AuthContext';
@@ -21,7 +21,7 @@ import { useInvalidSession } from '@/hooks/useInvalidSession';
 import { useFeatures, FEATURES } from '@/hooks/useFeatures';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { lookupProductBySkuScoped, lookupByBarcodeScoped, createProductScoped, createCategoryScoped, updateProductScoped, adjustStockScoped, recordProductSearchScoped, type ProductDto, type CategoryDto } from '@/api/products';
-import { hasGrantedPermission } from '@/registries/page-registry';
+import { hasGrantedPermission, getPage, isPageAccessible } from '@/registries/page-registry';
 import { openProductImagesOnTablet, openProductImagesScoped } from '@/api/browser';
 import { isTabletShell } from '@/utils/shellKind';
 import { loadCatalog, invalidateCatalog } from '@/utils/catalog-cache';
@@ -34,11 +34,11 @@ import type { CartTaxCacheState } from '@/hooks/useCartTax';
 import type { CartLineTaxInput } from '@/api/tax';
 import { CartTaxWatcher, createIdleTaxState } from '@/features/pos/components/CartTaxWatcher';
 import { recordMark } from '@/utils/perf-metrics';
-import { defaultTenderPresets, DEFAULT_LOW_STOCK_THRESHOLD, parseMoneyInput, type CartId, type CartLine, type CourseId, type LineId, type ModifierSelection, type Money, type Product, type Sku } from '@/types/domain';
+import { defaultTenderPresets, DEFAULT_LOW_STOCK_THRESHOLD, getProductModifierGroups, parseMoneyInput, type CartId, type CartLine, type CourseId, type LineId, type ModifierSelection, type Money, type Product, type Sku } from '@/types/domain';
 import { useSound } from '@/components/useSound';
-import { useOptionalTheme } from '@/app/ThemeProvider';
 import RetailFnBar from './RetailFnBar';
 import RetailHeader from './RetailHeader';
+import { RetailSidebar, type RetailSidebarActions, type RetailSidebarProfile } from './RetailSidebar';
 import RetailCartPanel from './RetailCartPanel';
 import { RETAIL_CART_WIDTH_MIN, RETAIL_CART_WIDTH_DEFAULT, RETAIL_CART_WIDTH_MAX_CAP, clampRetailCartWidth } from './RetailCartPanel.constants';
 import RetailProductGrid, { type SortField, type SortOrder } from './RetailProductGrid';
@@ -61,6 +61,10 @@ function toProduct(p: ProductDto): Product {
     createdAt: p.created_at,
     priceUpdatedAt: p.price_updated_at,
     productType: p.product_type as Product['productType'],
+    // Modifier groups live in the product's notes as JSON (same contract as
+    // the restaurant menu editor -> getProductModifierGroups). Dropping notes
+    // here made the retail cart's Modifiers button open an empty dialog.
+    notes: p.notes ?? null,
   };
 }
 
@@ -137,7 +141,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   const {
     lines, total, subtotal, discountPercent, discountLabel, discountAmount,
     tipAmount, serviceChargeAmount,
-    addProduct, removeLine, updateQty, changeQty, updateLinePrice, assignCourse, setDiscount, resetCart,
+    addProduct, removeLine, updateQty, changeQty, updateLinePrice, updateLineModifiers, setDiscount, resetCart,
   } = usePosState();
 
   const lineCount = lines.reduce((a, l) => a + l.qty, 0);
@@ -199,7 +203,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         // re-fetch only happens on the next explicit cart mutation.
         for (const sku of missing) pendingTrackFetchRef.current.delete(sku);
       });
-    // sessionToken is read at :184. Without it, a cart mutation after a cashier hot-swap re-ran
+    // sessionToken is read at :189 by the batch call below. Without it, a cart mutation after a cashier hot-swap re-ran
     // this effect against the destroyed token, hit the catch above, and left trackSerialMap
     // undefined for those SKUs -- which per the comment just above keeps the serial-capture UI
     // hidden. Serial-tracked products would silently stop capturing serial numbers mid-shift,
@@ -250,17 +254,13 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   }, [quickReturnBarcode, addToast, l10n, playError, sessionToken]);
 
 
-  // P0-1 (retail theming audit, archived by d0fe74814 — the doc is gone): replace the
-  // shadow useState that read a per-component localStorage key and matched
-  // the OS dark-mode preference on mount but never updated afterwards.
-  // useOptionalTheme()?.theme returns Theme | undefined — Theme when
-  // AppProviders' ThemeProvider wraps, undefined for unwrapped renders
-  // (React strips undefined from JSX attributes; CSS falls back to :root
-  // via cascade).
-  // Implicitly also closes the P0-3 storage-key shadow, the P2-6 dead
-  // setter, and the P2-7 missing-useTheme import by deleting the
-  // shadow state entirely.
-  const theme = useOptionalTheme()?.theme;
+  // Theme comes from ThemeProvider on <html data-theme>, never from a local
+  // attribute or a shadow useState. A local theme attribute on the retail root
+  // re-declared the static token block at that node, which OUTRANKED the
+  // inline --color-accent-fg that applyThemeContrasts() / applyAccentPalette()
+  // write on <html> (measured 2026-12-16: --color-accent-fg stayed #1C2B45 on
+  // #147EFB = 3.65:1 while the html value was #ffffff; a custom brand colour
+  // was likewise ignored). The root now inherits the global tokens.
 
 
   // ── Cart panel resize state ───────────────────────────────────────
@@ -458,6 +458,11 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   // ── Keyboard shortcut overlay ────────────────────────────────────
   const [showShortcuts, setShowShortcuts] = useState(false);
 
+  // ── Left sidebar panel (mirrors the Restaurant POS sidebar) ──────
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarButtonRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLDivElement>(null);
+
   // ── Barcode scan flash ───────────────────────────────────────────
   const [scanFlash, setScanFlash] = useState(false);
   const scanFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -577,6 +582,21 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     });
     return m;
   }, [categories]); // l10n via ref
+
+  // The category strip is scoped to this workspace: the store catalog also holds
+  // restaurant categories (Food, Hot Drinks, ...) that the retail grid cannot
+  // sell, and showing them as empty tabs was a dev-mock leak that also happens in
+  // production whenever a store runs both a shop and a kitchen. Keep a category
+  // when it has NO products (so operators still see a freshly created empty tab)
+  // or when at least one sellable retail/service product files under it.
+  const retailCategories = useMemo(() => {
+    return categories.filter((c) => {
+      const inCat = products.filter((p) =>
+        p.category === c.name || p.category === c.id || p.category?.toLowerCase() === c.name.toLowerCase());
+      if (inCat.length === 0) return true;
+      return inCat.some((p) => p.product_type === 'retail' || p.product_type === 'service');
+    });
+  }, [categories, products]);
 
   const lowStockCount = useMemo(
     () => products.filter((p) => {
@@ -944,11 +964,6 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     // being a delta makes two batched taps accumulate to two increments.
     changeQty(line.id, 1);
   }, [products, changeQty, addToast, l10n]);
-
-  /** Open the modifier editor for a cart line. */
-  const handleEditModifiers = useCallback((line: CartLine) => {
-    setModifierLine(line);
-  }, []);
 
   // ── SKU / Barcode input ──────────────────────────────────────
 
@@ -1360,6 +1375,11 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
 
   // ── Modifier modal state ──────────────────────────────────────
   const [modifierLine, setModifierLine] = useState<CartLine | null>(null);
+  const [modifierProduct, setModifierProduct] = useState<Product | null>(null);
+  const modifierGroups = useMemo(
+    () => (modifierProduct ? getProductModifierGroups(modifierProduct) : []),
+    [modifierProduct],
+  );
 
   // Moved below [selectedCustomer, setSelectedCustomer] so it can reset
   // discount and customer on cart clear (was previously defined before
@@ -1372,8 +1392,62 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     setSerialNumbers({});
     setSelectedCustomer(null);
     setModifierLine(null);
+    setModifierProduct(null);
     setShowClearConfirm(false);
-  }, [resetCart, setDiscount, setSelectedCustomer, setModifierLine]);
+  }, [resetCart, setDiscount, setSelectedCustomer]);
+
+  /**
+   * Open the modifier editor for a cart line. A product with no configured
+   * modifier groups gets an info toast instead of an empty modal (the
+   * restaurant POS's handleEditModifiers does the same).
+   */
+  const handleEditModifiers = useCallback(async (line: CartLine) => {
+    const dto = products.find((p) => p.sku === line.sku);
+    let prod: Product | null = dto ? toProduct(dto) : null;
+    if (!prod && sessionToken) {
+      try {
+        const found = await lookupProductBySkuScoped(sessionToken, line.sku);
+        if (found) prod = { ...toProduct(found), category: found.category ?? 'Uncategorized' };
+      } catch { /* fall through to the not-found toast */ }
+    }
+    if (!prod) {
+      addToast({ message: requiredLocalized(l10n, 'pos-toast-product-not-found'), type: 'error' });
+      return;
+    }
+    if (getProductModifierGroups(prod).length === 0) {
+      addToast({ message: requiredLocalized(l10n, 'pos-toast-no-modifiers'), type: 'info' });
+      return;
+    }
+    setModifierProduct(prod);
+    setModifierLine(line);
+  }, [products, sessionToken, addToast, l10n]);
+
+  const handleConfirmModifiers = useCallback(
+    (selections: ModifierSelection[], totalPriceMinor: number) => {
+      if (!modifierLine) return;
+      const applied = updateLineModifiers(
+        modifierLine.id,
+        selections,
+        { minor_units: totalPriceMinor, currency: modifierLine.unit_price.currency },
+      );
+      if (!applied) {
+        // Leave the modal open so the operator can correct, and say why.
+        addToast({
+          message: requiredLocalized(l10n, 'pos-toast-line-price-currency-mismatch'),
+          type: 'error',
+        });
+        return;
+      }
+      setModifierLine(null);
+      setModifierProduct(null);
+    },
+    [modifierLine, updateLineModifiers, addToast, l10n],
+  );
+
+  const closeModifierModal = useCallback(() => {
+    setModifierLine(null);
+    setModifierProduct(null);
+  }, []);
 
   const ensureCart = useCallback(async (currency: string): Promise<CartId | null> => {
     if (cartId) return cartId;
@@ -1798,6 +1872,30 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     }
   }, [onNavigate, setActiveWorkspace]);
 
+  // ── Sidebar actions (same operations as the function bar) ────────
+  const retailProfile: RetailSidebarProfile | undefined = session
+    ? { displayName: session.display_name, roleName: session.role_name }
+    : undefined;
+
+  const retailSidebarActions: RetailSidebarActions = {
+    shiftLoading,
+    hasActiveShift: activeShift !== null,
+    onOpenShift: () => { setSidebarOpen(false); setShowOpenShift(true); },
+    onCloseShift: () => { setSidebarOpen(false); setShowCloseShift(true); },
+    onOpenHistory: () => { setSidebarOpen(false); goToSubView(setShowSalesHistory); },
+    onOpenCustomers: () => { setSidebarOpen(false); setShowCustomerSearch(true); },
+    onOpenStock: () => { setSidebarOpen(false); goToSubView(setShowStockInquiry); },
+    showTables: isEnabled(FEATURES.TABLE_MANAGEMENT),
+    onOpenTables: () => { setSidebarOpen(false); goToSubView(setShowTables); },
+    showKitchenDisplay:
+      isEnabled(FEATURES.KITCHEN_DISPLAY) &&
+      isPageAccessible(getPage('kds'), session?.role_name ?? '', session?.permissions),
+    onOpenKitchenDisplay: () => { setSidebarOpen(false); onNavigate?.('kds'); },
+    onOpenOptions: () => { setSidebarOpen(false); handleOpenSettings(); },
+    onOpenShortcuts: () => { setSidebarOpen(false); setShowShortcuts(true); },
+    onRequestExit: goToWorkspacePicker,
+  };
+
   // ── Keyboard shortcuts ────────────────────────────────────────
 
   // KEY-04: shared modal-ownership check (modal-guard.ts) so AppShell and the
@@ -1807,11 +1905,11 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     []);
 
   const isAnyOverlayOpen = useCallback(() =>
-    showCustomerSearch || showHeldCartsList || showQuickReturn ||
+    sidebarOpen || showCustomerSearch || showHeldCartsList || showQuickReturn ||
     showDiscount || showQtyPicker || showShortcuts || showCreditList || showClearConfirm ||
     showOpenShift || (showCloseShift && !closedShiftSummary) || !!closedShiftSummary ||
     !!editingProduct || isAddCategoryOpen || isAddProductOpen || !!deleteHeldTarget,
-  [showCustomerSearch, showHeldCartsList, showQuickReturn, showDiscount, showQtyPicker,
+  [sidebarOpen, showCustomerSearch, showHeldCartsList, showQuickReturn, showDiscount, showQtyPicker,
     showShortcuts, showCreditList, showClearConfirm, showOpenShift, showCloseShift,
     closedShiftSummary, editingProduct, isAddCategoryOpen, isAddProductOpen, deleteHeldTarget]);
 
@@ -1863,6 +1961,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         if (showCustomerSearch) { setShowCustomerSearch(false); return; }
         if (showHeldCartsList) { setShowHeldCartsList(false); return; }
         if (showShortcuts) { setShowShortcuts(false); return; }
+        if (sidebarOpen) { setSidebarOpen(false); return; }
         return;
       }
 
@@ -1917,7 +2016,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
   // handleOpenSettings deliberately excluded — F10 removed (handled by AppShell).
-  }, [isAnyModalOpen, isAnyOverlayOpen, saleViewVisible, showPayment, total, showOpenShift, showCloseShift, showDiscount, showQtyPicker, showShortcuts, showCustomerSearch, showClearConfirm, showCreditList, showSalesHistory, showStockInquiry, showTables, showHeldCartsList, showQuickReturn, closedShiftSummary, editingProduct, isAddCategoryOpen, isAddProductOpen, handlePay, lines.length, handleRequestClear, handleHold, handleResume, showHeldCartList, heldCartId, activeShift, session, addToast, onNavigate, goToSubView,
+  }, [isAnyModalOpen, isAnyOverlayOpen, saleViewVisible, showPayment, total, showOpenShift, showCloseShift, showDiscount, showQtyPicker, showShortcuts, sidebarOpen, showCustomerSearch, showClearConfirm, showCreditList, showSalesHistory, showStockInquiry, showTables, showHeldCartsList, showQuickReturn, closedShiftSummary, editingProduct, isAddCategoryOpen, isAddProductOpen, handlePay, lines.length, handleRequestClear, handleHold, handleResume, showHeldCartList, heldCartId, activeShift, session, addToast, onNavigate, goToSubView,
     // Esc is the manifest's `close` action (see its block above). Each of these
     // state SETTERS is read by that branch, so they belong here — the flags are
     // already listed, and a setter omitted from a deps array is the stale-closure
@@ -1970,7 +2069,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   if (showSalesHistory) {
     return (
       <LocalizedErrorBoundary onReset={() => setShowSalesHistory(false)}>
-        <SalesHistoryView theme={theme} onBack={() => setShowSalesHistory(false)} />
+        <SalesHistoryView onBack={() => setShowSalesHistory(false)} />
       </LocalizedErrorBoundary>
     );
   }
@@ -1979,7 +2078,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   if (showTables) {
     return (
       <LocalizedErrorBoundary onReset={() => setShowTables(false)}>
-        <TableManagementView theme={theme} onBack={() => setShowTables(false)} />
+        <TableManagementView onBack={() => setShowTables(false)} />
       </LocalizedErrorBoundary>
     );
   }
@@ -1988,7 +2087,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   if (showStockInquiry) {
     return (
       <LocalizedErrorBoundary onReset={() => setShowStockInquiry(false)}>
-        <StockInquiryView theme={theme} onBack={() => setShowStockInquiry(false)} onAddProduct={handleAdd} />
+        <StockInquiryView onBack={() => setShowStockInquiry(false)} onAddProduct={handleAdd} />
       </LocalizedErrorBoundary>
     );
   }
@@ -2010,7 +2109,10 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         </button>
       </div>
     )}
-    <div className="retail-pos" data-theme={theme}>
+    <div
+      className="retail-pos"
+      style={{ '--retail-cart-width': `${retailCartWidth}px` } as CSSProperties}
+    >
       {/* ── F2-3: cart-tax watcher — the key-bump remount below is the
            banner retry; the banner itself renders in RetailCartPanel ── */}
       <CartTaxWatcher
@@ -2031,19 +2133,29 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         shiftLoading={shiftLoading}
         shiftLoadFailed={shiftLoadFailed}
         activeShift={activeShift}
-        displayName={session?.display_name ?? ''}
         dateStr={dateStr}
         timeStr={timeStr}
         shiftDuration={shiftDuration}
-        onWorkspacePicker={goToWorkspacePicker}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        sidebarToggleRef={sidebarButtonRef}
       />
 
-
       {/* ── Main area ───────────────────────── */}
-      <div id="retail-main" className="retail-main" ref={retailPosRef}>
+      <div id="retail-main" className={`retail-main${sidebarOpen ? ' retail-main--sidebar-open' : ''}`} ref={retailPosRef}>
+        {/* Left sidebar panel — mirrors the Restaurant POS sidebar */}
+        <RetailSidebar
+          open={sidebarOpen}
+          onOpenChange={setSidebarOpen}
+          sidebarRef={sidebarRef}
+          triggerRef={sidebarButtonRef}
+          profile={retailProfile}
+          actions={retailSidebarActions}
+        />
         {/* Screen-reader announcement (visually hidden) */}
         <div ref={announceRef} className="retail-sr-only" data-testid="retail-sr-announce" role="status" aria-live="polite" aria-atomic="true" />
-        {/* Left: product grid */}
+        {/* Left: product grid (with its status strips stacked above it) */}
+        <div className="retail-products-column">
         {filterLowStock && (
           <div className="retail-filter-indicator" role="status" aria-label={requiredLocalized(l10n, 'retail-filter-indicator-aria')}>
             <svg viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true">
@@ -2084,7 +2196,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
           data={{
             productsLoading,
             categoriesLoading,
-            categories,
+            categories: retailCategories,
             activeCategory,
             searchQuery,
             filteredProducts,
@@ -2126,6 +2238,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
           catHue={catHue}
           skuInputRef={skuInputRef}
         />
+        </div>
 
         {/* ── Resize handle ────────────────── */}
         <RetailCartPanel
@@ -2134,6 +2247,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
           taxSeverity={taxState.severity}
           onRetryTaxEstimate={() => setTaxRetryNonce((n) => n + 1)}
           selectedCustomer={selectedCustomer}
+          onClearCustomer={() => setSelectedCustomer(null)}
           totals={{
             subtotal,
             total,
@@ -2161,14 +2275,12 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
           onResizeWidth={setRetailCartWidth}
           onStartResize={startResize}
           cartSwipe={cartSwipe as Record<string, unknown>}
-          showCourseSelector={true}
           lineActions={{
             onRemoveLine: handleRemoveLine,
             onIncreaseQty: handleIncreaseQty,
             onUpdateQty: updateQty,
             onSerialChange: handleSerialChange,
             onSetOverrideTarget: setOverrideTarget,
-            onAssignCourse: (lineId, courseId) => { assignCourse(lineId, courseId); },
             onEditModifiers: handleEditModifiers,
           }}
           panelActions={{
@@ -2340,32 +2452,20 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       />
 
       {/* ── Item modifier modal ──────────── */}
-      {/*
-       * NOT WIRED, and deliberately left inert rather than half-wired.
-       *
-       * `groups={[]}` means the modal has nothing to select, so Confirm has
-       * nothing to return -- and onConfirm discards both arguments anyway.
-       * The retail Modifiers button in RetailCartPanel.tsx:305-315 therefore
-       * opens a dialog that cannot change the cart.
-       *
-       * The data is missing end to end, which is why this cannot be fixed
-       * here: `ProductDto` has no modifier field, `toProduct` (:49-61) cannot
-       * carry one, and crates/kasirmu-bridge/src/products.rs returns none.
-       * RetailMenu is the working reference -- RestaurantMenu.tsx:642 feeds
-       * real groups from `getProductModifierGroups` and :263 applies the
-       * returned price AND selections to the cart line.
-       *
-       * Wiring the button to an always-empty dialog is worse than the stub:
-       * it looks finished. Leave it inert until the backend read exists.
-       */}
+      {/* Same contract as the restaurant POS: groups come from
+          `getProductModifierGroups` (product.notes JSON produced by the menu
+          editor, or product.modifierGroups), initial selections from the cart
+          line, and confirm writes the returned selections + price back through
+          `updateLineModifiers`. */}
       <ItemModifierModal
         open={!!modifierLine}
-        productName={modifierLine?.name ?? modifierLine?.sku ?? ''}
-        basePriceMinor={modifierLine?.unit_price.minor_units ?? 0}
-        currency={modifierLine?.unit_price.currency ?? 'IDR'}
-        groups={[]}
-        onConfirm={() => setModifierLine(null)}
-        onClose={() => setModifierLine(null)}
+        productName={modifierProduct?.name ?? modifierLine?.name ?? modifierLine?.sku ?? ''}
+        basePriceMinor={modifierProduct?.price.minor_units ?? modifierLine?.unit_price.minor_units ?? 0}
+        currency={modifierProduct?.price.currency ?? modifierLine?.unit_price.currency ?? 'IDR'}
+        groups={modifierGroups}
+        initialSelections={modifierLine?.modifiers}
+        onConfirm={handleConfirmModifiers}
+        onClose={closeModifierModal}
       />
     </div>
   </>

@@ -4,9 +4,32 @@ description: "An honest POS software comparison for 2026. Comparing Moka, Majoo,
 target: "pos software comparison 2026"
 commercialParent: "perbandingan"
 pair: "perbandingan-aplikasi-kasir-2026"
-updated: "2026-10-26"
+updated: "2026-12-08"
 order: 12
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (2 findings).
+     FINDING 1 — "an unlimited Free tier with zero product or transaction ceilings". There is no
+     transaction ceiling, but there is a product one: `max_products`
+     (`crates/kasirmu-core/src/subscription/tier.rs:147`) returns Some(200) for Free and
+     OneTime, and the published matrix prints 200 / 500 / 1000 / 10000 / Unlimited at
+     `featureRows` (`website/src/content/pricing/en.ts:138`). The bullet now claims only the
+     transaction half, which is true — no per-tier transaction cap exists anywhere in the tree.
+     FINDING 2 — "Operates smoothly on consumer Android smartphones, low-cost tablets, or
+     Windows PCs", and the table row "Universal (Android / PC)". The repo's own published stance
+     is narrower: the installation page lists Android as "Coming soon" and `README.md` states
+     the Windows 10/11 desktop build is the only production-ready one, with the Android APK in
+     active development. Both the bullet and the table row now say Windows today, Android in
+     progress, and point at the installation page as the live source of truth — which is where a
+     reader should check, not this comparison table.
+     VERIFIED AND KEPT: the Free tier at Rp0 forever and paid plans from Rp49.000/bulan against
+     `pricing` (`website/src/content/pricing/id.ts:36`); the "no hidden revenue percentage"
+     claim, which is a genuine negative (no commission or take-rate symbol exists in the tree);
+     Bluetooth receipt printing and on-device stock depletion, both shipped in the HAL; and the
+     absence of a marketplace inventory connector, also a genuine negative.
+     NOT MEASURED, left as written: every Moka, Majoo and Olsera figure, and the FX conversions
+     around them. They are competitor claims no repository artifact can confirm or refute.
+     · Convention note: user-facing Astro page; the footer below is stripped from the built site. -->
 
 Selecting the right Point of Sale (POS) application for a restaurant, cafe, convenience mart, or boutique retail store in Indonesia can feel overwhelming. Every software vendor claims their solution is the fastest, most feature-rich, and most affordable on the market. In the Indonesian retail technology landscape, three established market leaders dominate buyer searches: **Moka POS**, **Majoo**, and **Olsera**, alongside modern local-first challengers like **kasir.mu**.
 
@@ -44,8 +67,8 @@ Unlike traditional platforms anchored to centralized remote cloud servers, kasir
 
 - **Key Strengths:**
   1. **100% Uninterrupted Offline Operations:** Order processing, Bluetooth receipt printing, on-device inventory depletion, and Kitchen Display System (KDS) coordination operate without relying on external internet connectivity. Explore the technical design in our [offline POS app guide](/en/guides/offline-pos-app/).
-  2. **Zero-Margin Erosion (Transparent Pricing):** An unlimited Free tier with zero product or transaction ceilings. Paid plans are fixed at an accessible Rp0 to Rp49,000/month, with zero hidden transaction cuts or revenue percentages.
-  3. **Complete Hardware Freedom:** Operates smoothly on consumer Android smartphones, low-cost tablets, or Windows PCs without proprietary hardware locks.
+  2. **Zero-Margin Erosion (Transparent Pricing):** A Free tier with no transaction ceiling and no revenue cut. The Free tier is Rp0 forever, and paid plans start at Rp49,000/month, with zero hidden transaction cuts or revenue percentages.
+  3. **Complete Hardware Freedom:** Runs on the Windows 10/11 PC you already own, with no proprietary hardware lock. The Android tablet build is in progress; the [installation page](/en/docs/installation/) is the current source of truth for supported platforms.
 - **Drawbacks & Trade-Offs:** Currently does not offer direct third-party e-commerce marketplace inventory sync like Olsera.
 - **Best Suited For:** Independent warungs, neighborhood groceries, quick-serve coffee shops, and small businesses that demand instant checkout speed and zero vulnerability to internet blackouts.
 
@@ -55,10 +78,10 @@ For a comprehensive feature breakdown, consult our full [POS software comparison
 
 | Operational Metric | Moka POS | Majoo | Olsera | kasir.mu |
 |---|---|---|---|---|
-| **Monthly Subscription** | ~Rp249k–Rp299k / outlet | From ~Rp199k / month | From ~Rp199k / month | **Rp0 (Free) to Rp49k** |
+| **Monthly Subscription** | ~Rp249k–Rp299k / outlet | From ~Rp199k / month | From ~Rp199k / month | **Rp0 (Free); paid from Rp49k** |
 | **Free Tier Transaction Limits** | No free tier | No free tier | Limited trial only | **Unlimited lifetime** |
 | **Offline Reliability** | Limited (queueing only) | Limited | Limited | **Full (Local SQLite DB)** |
-| **Hardware Flexibility** | Recommended models | Recommended models | Open | **Universal (Android / PC)** |
+| **Hardware Flexibility** | Recommended models | Recommended models | Open | **Open (Windows 10/11 today; Android in progress)** |
 | **Optimal Business Fit** | Mid-to-High F&B | Multi-Service & Services | Omnichannel Boutiques | **Independent Retail & Cafes** |
 
 ## Summary Verdict: Which POS Fits Your Business?
@@ -69,3 +92,5 @@ For a comprehensive feature breakdown, consult our full [POS software comparison
 4. **Choose kasir.mu** if your number-one priority is zero checkout downtime during internet outages, lightning-fast counter operations, and protecting store cash flow from aggressive monthly recurring fees.
 
 For a realistic assessment of total counter equipment expenses, examine our complete breakdown in [POS system costs for small shops](/en/guides/pos-system-costs-small-shops/). Investing in the right POS software safeguards your store's margins and empowers your staff to serve customers with speed and confidence.
+
+> last audited 08-12-26 by docs-auditor

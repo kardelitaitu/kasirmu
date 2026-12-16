@@ -28,6 +28,42 @@ pub const SETTING_PREVIOUS_VERSION: &str = "updater.previous_version";
 /// Settings key for storing the pre-update backup snapshot path.
 pub const SETTING_LAST_BACKUP_PATH: &str = "updater.last_backup_path";
 
+/// How many pre-update backups a tablet keeps in its cache directory.
+///
+/// The updater writes one VACUUM INTO snapshot per install attempt and nothing
+/// ever removed them, so the directory grew without a bound. That was merely
+/// untidy while an install could only be attempted once per downloaded APK --
+/// and became a real leak once cancelling the OS installer started handing the
+/// card back to the ready step for a retry: every retry is a fresh vault-sized
+/// file in app-private storage.
+///
+/// Three, not one: the newest may belong to an install that is still running,
+/// and the one before it is the recovery point for the build being replaced.
+/// A fourth exists only because something went wrong twice.
+pub const PRE_UPDATE_BACKUP_RETENTION: usize = 3;
+
+/// How long the APK download may go without receiving a byte before it fails.
+///
+/// The manifest check has always had a 10 s ceiling, but the download client was
+/// built with `Client::new()` and so had NO timeout of any kind. A connection
+/// that completes its handshake and then stops sending -- a dropped Wi-Fi link
+/// that the socket layer has not noticed yet, a proxy that holds the response
+/// open, a server that died mid-body -- left `response.chunk()` pending
+/// forever. The command never returned, so the tablet sat on the downloading
+/// step with a frozen progress bar and no cancel control: the only escape was
+/// to kill the app.
+///
+/// This is a per-read ceiling, NOT a whole-request one: a total timeout would
+/// abort a perfectly healthy 105 MB download on a slow link. Each poll of the
+/// stream gets a fresh budget, and progress is what refreshes it.
+pub const DOWNLOAD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the APK download may spend establishing its TCP connection.
+///
+/// Separate from `read_timeout`, which only starts once a response exists: an
+/// unreachable host can otherwise stall inside `send()`.
+pub const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 // ── Manifest and DTO types ──────────────────────────────────────────
 
 /// Platform asset metadata inside latest-android.json.
@@ -63,7 +99,19 @@ pub struct AndroidUpdateManifest {
 }
 
 /// Result returned to frontend upon update check.
+///
+/// camelCase on the wire, because this struct exists only to be handed to the
+/// renderer and ui/src/api/updater.ts types the answer that way. It used to
+/// serialise snake_case while the TypeScript declared camelCase, so the tablet
+/// card read undefined for every field: the check reported "Your application
+/// is up to date." with an update published, and the download button had no URL.
+/// updater_tests.rs pins the keys now.
+///
+/// The field NAMES also moved to meet the UI (notes -> release_notes,
+/// size_bytes -> file_size_bytes, target_platform -> abi_matched) rather than
+/// making the renderer learn a second vocabulary for the same three facts.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateCheckResult {
     /// Whether a strictly newer version is available.
     pub update_available: bool,
@@ -74,19 +122,40 @@ pub struct UpdateCheckResult {
     /// Remote release date.
     pub release_date: Option<String>,
     /// Remote changelog and release notes.
-    pub notes: Option<String>,
+    pub release_notes: Option<String>,
     /// Download URL for the resolved device ABI.
     pub download_url: Option<String>,
     /// Size of the APK binary in bytes.
-    pub size_bytes: Option<u64>,
+    pub file_size_bytes: Option<u64>,
     /// Expected SHA-256 digest of the APK.
     pub sha256: Option<String>,
     /// Matched platform key (e.g. "android-arm64-v8a").
-    pub target_platform: Option<String>,
+    pub abi_matched: Option<String>,
+    /// Minimum version the release still supports, echoed from the manifest.
+    pub min_supported_version: Option<String>,
+    /// True when the running build is BELOW `min_supported_version`.
+    ///
+    /// This is the manifest's force-upgrade signal, and it was dead: the
+    /// generator emitted the field, `mergeManifest` kept the lowest value across
+    /// fragments, and this struct parsed it into `min_supported_version` — and
+    /// then nothing read it. A tablet below the floor was told "up to date" like
+    /// any other, so a release that genuinely needed a reinstall could not say so.
+    /// It is computed here rather than in the renderer so the two shells (and the
+    /// dev-mock) cannot disagree about it.
+    pub below_min_supported: bool,
+    /// True when a newer release exists but carries no asset for this device's
+    /// ABI — so there is nothing installable here, and "up to date" would be
+    /// false. Distinct from `update_available: false`, which most often means
+    /// the running build IS current.
+    pub release_without_asset: bool,
 }
 
 /// Download progress payload emitted via `update-download-progress`.
+/// camelCase on the wire: the renderer listener (UpdateSettingsCard.tsx) reads
+/// speedBytesPerSec and divides it, so a snake_case payload rendered the
+/// literal string "NaN MB/s".
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadProgressPayload {
     /// Number of bytes received so far.
     pub received_bytes: u64,
@@ -101,7 +170,10 @@ pub struct DownloadProgressPayload {
 }
 
 /// Result of preparing an update (after pre-update backup).
+///
+/// camelCase on the wire, matching ui/src/api/updater.ts.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct PrepareUpdateResult {
     /// Whether preparation and backup succeeded.
     pub ready: bool,
@@ -149,23 +221,211 @@ pub fn select_platform_asset(
     None
 }
 
+/// Parse a version string into its numeric components.
+///
+/// One parser for both rules below, so "is there an update" and "is this build
+/// still supported" cannot disagree about what `0.0.42` means.
+fn parse_version(v: &str) -> Vec<u32> {
+    v.trim_start_matches('v')
+        .split('.')
+        .filter_map(|part| part.parse::<u32>().ok())
+        .collect()
+}
+
 /// Compare two semver version strings (e.g. "0.0.41" and "0.0.42").
 /// Returns true if remote is strictly newer than current.
 pub fn is_version_newer(current: &str, remote: &str) -> bool {
-    let parse = |v: &str| -> Vec<u32> {
-        v.trim_start_matches('v')
-            .split('.')
-            .filter_map(|part| part.parse::<u32>().ok())
-            .collect()
+    parse_version(remote) > parse_version(current)
+}
+
+/// Whether `current` is older than `minimum`.
+///
+/// Fail-OPEN on a version it cannot parse: `parse_version` yields an empty Vec
+/// for anything non-numeric, and an empty Vec compares below every real one. A
+/// manifest that ships a typo in `min_supported_version` must not lock every
+/// tablet in the field out of the update flow — the operator can still install.
+/// Returns false when the manifest states no minimum at all.
+pub fn is_below_min_supported(current: &str, minimum: Option<&str>) -> bool {
+    let Some(minimum) = minimum else {
+        return false;
     };
-    let cur = parse(current);
-    let rem = parse(remote);
-    rem > cur
+    if minimum.trim().is_empty() {
+        return false;
+    }
+    let floor = parse_version(minimum);
+    if floor.is_empty() {
+        return false;
+    }
+    let running = parse_version(current);
+    if running.is_empty() {
+        return false;
+    }
+    running < floor
 }
 
 /// Resolve updates cache directory: `$APPCACHE/updates/`.
 pub fn get_updates_dir(cache_root: &Path) -> PathBuf {
     cache_root.join("updates")
+}
+
+/// Filename prefix the APK downloader gives every file it writes.
+const APK_FILE_PREFIX: &str = "kasirmu-";
+
+/// Whether `name` is an APK download this module wrote, finished or partial.
+fn is_downloaded_apk(name: &str) -> bool {
+    name.starts_with(APK_FILE_PREFIX) && (name.ends_with(".apk") || name.ends_with(".apk.part"))
+}
+
+/// Resolve a renderer-supplied download file name to a name this module owns.
+///
+/// The renderer names every download `kasirmu-<version>-<abi>.apk`, and the
+/// pruner only recognises that prefix. Filtering the characters was not enough:
+/// `.` and `..` survive the filter (dot is allowed for the extension), so a
+/// name of `..` resolved `updates_dir.join("..")` to the cache directory
+/// itself, and a name without the prefix would create a file the cache-bound
+/// rule would never retire. Refuse anything that is not already a clean
+/// download name rather than silently rewriting it to something else.
+fn safe_apk_file_name(file_name: &str) -> Result<String, AppError> {
+    let sanitized: String = file_name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    if sanitized != file_name || !sanitized.ends_with(".apk") || !is_downloaded_apk(&sanitized) {
+        return Err(AppError::Invalid(format!(
+            "Refusing APK file name outside the updater's downloads: {file_name}"
+        )));
+    }
+    Ok(sanitized)
+}
+
+/// Whether `path` is a finished APK this module downloaded into `updates_dir`.
+///
+/// `prepare_and_launch_update` used to accept ANY existing path handed to it by
+/// the renderer. It requires SETTINGS_EDIT and the renderer only ever passes
+/// the result of `start_apk_download`, but the command itself did not verify
+/// that, so any session holding the permission could name an arbitrary file,
+/// take a vault snapshot and report it as ready to install. Canonicalise both
+/// sides first: on Android the cache directory is reachable through more than
+/// one path (`/data/user/0/...` and `/data/data/...`), so a lexical prefix
+/// check would reject the real file on some devices. The file must also sit
+/// directly in the updates directory under a finished download name.
+async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
+    let (Ok(real_path), Ok(real_dir)) = (
+        tokio::fs::canonicalize(path).await,
+        tokio::fs::canonicalize(updates_dir).await,
+    ) else {
+        return false;
+    };
+    if real_path.parent() != Some(real_dir.as_path()) {
+        return false;
+    }
+    let Some(name) = real_path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    name.starts_with(APK_FILE_PREFIX) && name.ends_with(".apk")
+}
+
+/// Delete every downloaded APK except the one a download is about to use.
+///
+/// The renderer names each download after the version and ABI it carries
+/// (`kasirmu-<version>-<abi>.apk`), so every release lands in the cache under a
+/// NEW name and nothing ever removed the previous one: an arm64 APK is ~27 MB
+/// and a universal one is ~105 MB, left in app-private storage for the life of
+/// the install. Android reclaims app cache only under storage pressure, which
+/// on a till with a full local vault is exactly when it must not be disturbed.
+///
+/// Only names this module wrote are eligible — the prefix is checked, so an
+/// operator's own file in the cache directory is never taken. Deletion is best
+/// effort for the same reason the backup pruner's is: a stale APK that will not
+/// delete is not a reason to fail a download the operator asked for.
+async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(updates_dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path == keep || path == keep_part {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_downloaded_apk(name) {
+            continue;
+        }
+        if let Err(error) = tokio::fs::remove_file(&path).await {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "could not delete a superseded update download"
+            );
+        }
+    }
+}
+
+/// Turn a fetched manifest into the answer the renderer acts on.
+///
+/// Pure, and separated from the command on purpose: the command's job is the
+/// network and the session check, and every rule below is a decision a test has
+/// to be able to reach. It also made one real defect impossible to repeat — the
+/// command used to compute `below_min_supported` and nothing pinned that it did,
+/// so replacing the call with `false` restored the original bug (the manifest
+/// floor silently ignored) and the suite stayed green.
+///
+/// Three independent signals, deliberately not collapsed:
+///
+/// - `update_available`: a strictly newer release exists AND an asset matches
+///   this device's ABI. Without an asset there is nothing to install, so saying
+///   "update available" would offer a button that cannot work.
+/// - `below_min_supported`: this build is under the manifest's floor. It does
+///   NOT suppress `download_url` — the devices furthest behind are the ones that
+///   most need the download, and stranding them would be the worst reading.
+/// - `latest_version` is echoed even when nothing is available, because the
+///   card's "Available Version" badge is informational.
+pub fn decide_update(
+    manifest: AndroidUpdateManifest,
+    current_version: &str,
+    device_abi: &str,
+) -> UpdateCheckResult {
+    let newer = is_version_newer(current_version, &manifest.version);
+    let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
+
+    let (abi_matched, download_url, file_size_bytes, sha256) = match selected_asset {
+        Some((platform, asset)) => (
+            Some(platform),
+            Some(asset.url),
+            Some(asset.size_bytes),
+            Some(asset.sha256),
+        ),
+        None => (None, None, None, None),
+    };
+
+    let below_min_supported =
+        is_below_min_supported(current_version, manifest.min_supported_version.as_deref());
+
+    // `abi_matched` is None when the release carries no asset for THIS device's
+    // ABI. That is a real state, not a missing answer: the manifest was fetched
+    // and it named a newer version, but a build for this tablet is not in it.
+    // The card used to reach it with `update_available: false` and no way to
+    // tell it apart from "you are current", so a device left behind by an
+    // arm64-only publish read "Your application is up to date" forever — the
+    // one sentence that stops an operator looking further.
+    let release_without_asset = newer && abi_matched.is_none();
+
+    UpdateCheckResult {
+        update_available: newer && download_url.is_some(),
+        current_version: current_version.to_string(),
+        latest_version: manifest.version,
+        release_date: manifest.release_date,
+        release_notes: manifest.notes,
+        download_url,
+        file_size_bytes,
+        sha256,
+        abi_matched,
+        min_supported_version: manifest.min_supported_version,
+        below_min_supported,
+        release_without_asset,
+    }
 }
 
 // ── Tauri Commands ──────────────────────────────────────────────────
@@ -207,32 +467,73 @@ pub async fn check_app_update(
         .await
         .map_err(|e| AppError::Internal(format!("Invalid update manifest JSON: {e}")))?;
 
-    let current_version = env!("CARGO_PKG_VERSION");
-    let newer = is_version_newer(current_version, &manifest.version);
-    let device_abi = detect_device_abi();
-    let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
+    Ok(decide_update(
+        manifest,
+        env!("CARGO_PKG_VERSION"),
+        detect_device_abi(),
+    ))
+}
 
-    let (target_platform, download_url, size_bytes, sha256) = match selected_asset {
-        Some((platform, asset)) => (
-            Some(platform),
-            Some(asset.url),
-            Some(asset.size_bytes),
-            Some(asset.sha256),
-        ),
-        None => (None, None, None, None),
-    };
+/// What an in-flight download should do with a response, given whether it asked
+/// the server to continue a partial file.
+#[derive(Debug, PartialEq, Eq)]
+enum RangePlan {
+    /// Abort: the response cannot be turned into a usable file.
+    Fail {
+        /// The status that caused the refusal.
+        status: reqwest::StatusCode,
+    },
+    /// Write the body as a fresh file from byte zero.
+    RestartFromZero,
+    /// Append the body to the existing partial file.
+    Resume,
+}
 
-    Ok(UpdateCheckResult {
-        update_available: newer && download_url.is_some(),
-        current_version: current_version.to_string(),
-        latest_version: manifest.version,
-        release_date: manifest.release_date,
-        notes: manifest.notes,
-        download_url,
-        size_bytes,
-        sha256,
-        target_platform,
-    })
+/// Decide what to do with `status` for a download that asked for `attempted_offset`.
+///
+/// A 416 is the case that used to brick the updater: when the partial file is
+/// already at least as long as the server's copy — a truncated previous
+/// download that overshot, or a file re-uploaded shorter — the server answers
+/// `416 Range Not Satisfiable`, which is neither a success nor a 206, so the
+/// old code returned an error and KEPT the partial file. Every retry then asked
+/// for the same unsatisfiable range and failed the same way, with no way out
+/// short of clearing the app's storage. The partial file is worthless in that
+/// state, so it is discarded and the download restarts from zero.
+///
+/// A 206 with no range requested is a misbehaving server: its body is a
+/// fragment, so writing it as the whole APK would produce a file that only
+/// fails later at the checksum. Refuse it by name instead.
+fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> RangePlan {
+    if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        return if attempted_offset > 0 {
+            RangePlan::Resume
+        } else {
+            RangePlan::Fail { status }
+        };
+    }
+    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && attempted_offset > 0 {
+        return RangePlan::RestartFromZero;
+    }
+    if status.is_success() {
+        return RangePlan::RestartFromZero;
+    }
+    RangePlan::Fail { status }
+}
+
+/// Build the HTTP client used for the APK download.
+///
+/// Split out from the command body only so a test can hand it millisecond
+/// budgets and prove the ceiling really fires; production always passes
+/// [`DOWNLOAD_READ_TIMEOUT`] and [`DOWNLOAD_CONNECT_TIMEOUT`].
+fn build_download_client(
+    read_timeout: std::time::Duration,
+    connect_timeout: std::time::Duration,
+) -> Result<reqwest::Client, AppError> {
+    reqwest::Client::builder()
+        .read_timeout(read_timeout)
+        .connect_timeout(connect_timeout)
+        .build()
+        .map_err(|e| AppError::Internal(format!("Download client build: {e}")))
 }
 
 /// Download APK streaming with resume and SHA-256 verification.
@@ -258,10 +559,7 @@ pub async fn start_apk_download(
         .await
         .map_err(|e| AppError::Internal(format!("Create updates dir: {e}")))?;
 
-    let safe_file_name = file_name
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
-        .collect::<String>();
+    let safe_file_name = safe_apk_file_name(&file_name)?;
     let part_path = updates_dir.join(format!("{safe_file_name}.part"));
     let target_path = updates_dir.join(&safe_file_name);
 
@@ -284,13 +582,16 @@ pub async fn start_apk_download(
             }
             let digest = hex::encode(hasher.finalize());
             if read_ok && digest.eq_ignore_ascii_case(&expected_sha256) {
+                // A verified copy is already here, so nothing below will run;
+                // this exit path still owns the cache-bound rule.
+                prune_other_apks(&updates_dir, &target_path, &part_path).await;
                 return Ok(target_path.to_string_lossy().to_string());
             }
         }
         let _ = tokio::fs::remove_file(&target_path).await;
     }
 
-    let client = reqwest::Client::new();
+    let client = build_download_client(DOWNLOAD_READ_TIMEOUT, DOWNLOAD_CONNECT_TIMEOUT)?;
     let mut initial_offset = 0u64;
 
     if part_path.exists()
@@ -309,15 +610,29 @@ pub async fn start_apk_download(
         .await
         .map_err(|e| AppError::Internal(format!("Download request failed: {e}")))?;
 
-    let status = response.status();
-    let is_resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
-
-    if !status.is_success() && !is_resumed {
-        return Err(AppError::Internal(format!(
-            "Server returned HTTP {} on download",
-            status
-        )));
-    }
+    let is_resumed = match range_response_plan(response.status(), initial_offset) {
+        RangePlan::Resume => true,
+        RangePlan::RestartFromZero => {
+            if initial_offset > 0 {
+                // Either the server ignored the range or refused it as
+                // unsatisfiable. Both mean the bytes already on disk cannot be
+                // the right prefix, so the partial file is dropped rather than
+                // left to wedge every future attempt.
+                tracing::warn!(
+                    attempted_offset = initial_offset,
+                    status = %response.status(),
+                    "discarding a partial download the server would not continue"
+                );
+                let _ = tokio::fs::remove_file(&part_path).await;
+            }
+            false
+        }
+        RangePlan::Fail { status } => {
+            return Err(AppError::Internal(format!(
+                "Server returned HTTP {status} on download"
+            )));
+        }
+    };
 
     let mut file = if is_resumed {
         tokio::fs::OpenOptions::new()
@@ -327,6 +642,9 @@ pub async fn start_apk_download(
             .await
             .map_err(|e| AppError::Internal(format!("Open part file: {e}")))?
     } else {
+        // Both non-resume arms start the file over, and the byte counter with
+        // it: a leftover offset would report progress above 100% and a
+        // negative remaining time for a download that has not begun.
         initial_offset = 0;
         tokio::fs::OpenOptions::new()
             .create(true)
@@ -349,11 +667,13 @@ pub async fn start_apk_download(
     let mut last_received_sample = received_bytes;
     let mut last_sample_time = Instant::now();
 
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| AppError::Internal(format!("Error reading download stream: {e}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        // The partial file is deliberately left in place: the next attempt
+        // resumes from it by Range rather than starting 100 MB over.
+        AppError::Internal(format!(
+            "Download stalled or failed after {received_bytes} of {total_bytes} bytes: {e}"
+        ))
+    })? {
         file.write_all(&chunk)
             .await
             .map_err(|e| AppError::Internal(format!("Write chunk error: {e}")))?;
@@ -432,7 +752,237 @@ pub async fn start_apk_download(
         .await
         .map_err(|e| AppError::Internal(format!("Rename part to target: {e}")))?;
 
+    // ONLY on success, and only now. The renderer names each download after the
+    // version and ABI it carries (`kasirmu-<version>-<abi>.apk`), so every
+    // release lands in the cache under a new name and nothing removed the
+    // previous one: ~27 MB per arm64 APK, ~105 MB universal, kept for the life
+    // of the install. Pruning BEFORE the transfer is the tempting placement and
+    // it is wrong — a download that then fails on a flaky link would have taken
+    // the known-good APK with it, leaving the operator nothing to sideload.
+    prune_other_apks(&updates_dir, &target_path, &part_path).await;
+
     Ok(target_path.to_string_lossy().to_string())
+}
+
+/// Filename prefix the pre-update writer uses, and the only prefix the pruner
+/// may delete. `parse_pre_update_snapshot` strips this same constant to order
+/// snapshots, so the writer and the pruner cannot drift.
+const PRE_UPDATE_BACKUP_PREFIX: &str = "pre_update_";
+
+/// Whether `name` is a pre-update snapshot this module wrote.
+fn is_pre_update_snapshot(name: &str) -> bool {
+    name.starts_with(PRE_UPDATE_BACKUP_PREFIX) && name.ends_with(".db")
+}
+
+/// Whether an existing file at `candidate` can serve as this attempt's
+/// pre-update snapshot.
+///
+/// `VACUUM INTO` refuses to overwrite an existing destination, so a second
+/// preparation inside the same second lands on the file the first attempt just
+/// wrote. Reuse it only when it still opens read-only, passes
+/// `PRAGMA integrity_check` and carries a schema through
+/// `kasirmu_core::db::validate_candidate`: an empty or truncated file left by an
+/// interrupted write must never be reported as a recovery point.
+fn existing_snapshot_is_reusable(candidate: &Path) -> bool {
+    if !candidate.is_file() {
+        return false;
+    }
+    let report = kasirmu_core::db::validate_candidate(candidate);
+    // `is_restorable` alone would accept a zero-byte file: SQLite opens it as
+    // an empty database and `PRAGMA integrity_check` answers ok. A snapshot of
+    // the store always carries `schema_migrations`, so require a schema id too.
+    report.verdict.is_restorable() && report.candidate_schema.is_some()
+}
+
+/// Which backup path an attempt may report after `VACUUM INTO`.
+///
+/// `written` is `Some` only when the snapshot was created by this call.
+/// When it is `None`, an existing file at `backup_target` is reused only if
+/// `existing_snapshot_is_reusable` accepts it; every other failure goes
+/// through `require_pre_update_backup`, which fails closed.
+fn backup_path_for_attempt(
+    written: Option<String>,
+    backup_target: &Path,
+    backup_error: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    if let Some(path) = written {
+        return Ok(Some(path));
+    }
+    if existing_snapshot_is_reusable(backup_target) {
+        tracing::info!(
+            path = %backup_target.display(),
+            "reusing the existing pre-update snapshot for this attempt"
+        );
+        return Ok(Some(backup_target.to_string_lossy().to_string()));
+    }
+    if let Some(error) = backup_error {
+        tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
+    }
+    require_pre_update_backup(backup_error)?;
+    Ok(None)
+}
+
+/// Delete all but the newest `keep` pre-update backups in `backup_dir`.
+///
+/// Ordering is by the timestamp PARSED OUT of the name, never by the name and
+/// never by modification time. Parse, because the name is
+/// `pre_update_<version>_<timestamp>.db` and the version sorts before the
+/// timestamp: comparing names ranks every snapshot of a newer version above
+/// every snapshot of an older one, so the first attempt after an update would
+/// rank the backup it just wrote BELOW older pre-update files and delete it.
+/// Parse rather than use mtime, because mtime is a filesystem property that a
+/// copy, a restore or a clock step can move; the stamp in the name is the
+/// writer's own record of when it ran. Anything unparseable, and anything that
+/// does not carry the prefix, is left alone -- this may only delete files it
+/// wrote.
+///
+/// Best effort by design: the backup this call runs after has already been
+/// verified, and failing an update because an OLD snapshot could not be deleted
+/// would trade a real upgrade for tidiness. Errors are logged, never returned.
+async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
+    if keep == 0 {
+        // `snapshots.len() - keep` below would underflow, and a caller asking
+        // for zero would be asking to delete a snapshot it just verified. The
+        // bound has no meaning without at least one survivor.
+        tracing::warn!("pre-update backup retention of 0 ignored; keeping at least one");
+        return;
+    }
+
+    let Ok(mut entries) = tokio::fs::read_dir(backup_dir).await else {
+        return;
+    };
+
+    let mut snapshots: Vec<PreUpdateSnapshot> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if let Some(snapshot) = parse_pre_update_snapshot(&name) {
+            snapshots.push(snapshot);
+        }
+    }
+
+    if snapshots.len() <= keep {
+        return;
+    }
+    snapshots.sort_by_key(|left| left.written_at);
+
+    // Oldest first, and only the surplus: the newest `keep` are the ones that
+    // may still be needed.
+    let surplus = snapshots.len() - keep;
+    for stale in snapshots.into_iter().take(surplus) {
+        let stale = backup_dir.join(&stale.name);
+        if let Err(error) = tokio::fs::remove_file(&stale).await {
+            tracing::warn!(
+                path = %stale.display(),
+                %error,
+                "could not delete a stale pre-update backup"
+            );
+        } else {
+            tracing::info!(
+                path = %stale.display(),
+                "deleted a stale pre-update backup"
+            );
+        }
+    }
+}
+
+/// Whether an update may proceed when its pre-update safety backup could not be
+/// written. `None` means the backup exists; `Some(_)` carries the writer's error.
+///
+/// Fail closed, for the same reason the desktop shell does: `createBackup()` in
+/// `ui/src/hooks/useUpdaterInstall.ts:153` rejects and the banner stays up with the error
+/// instead of installing, and this command takes the tablet's ONLY pre-update backup — the one whose
+/// only recovery route is by hand (UPDR-01). A tablet update that installs with no
+/// recovery point is the state UPDR-01 in `docs/records/findings/audit-open-findings.md`
+/// exists to describe, and a logcat warning is not a refusal anyone can act on.
+///
+/// The refusal is cheap: `executeInstall` in
+/// `ui/src/features/settings/screens/UpdateSettingsCard.tsx` already turns this command's
+/// error into a localized message and installs nothing, so the operator reads one
+/// sentence instead of losing the ability to roll back an APK swap.
+fn require_pre_update_backup(backup_error: Option<&str>) -> Result<(), AppError> {
+    match backup_error {
+        None => Ok(()),
+        Some(error) => Err(AppError::Internal(format!(
+            "the pre-update safety backup failed ({error}); refusing to install an update with no recovery point"
+        ))),
+    }
+}
+
+/// A pre-update snapshot, as the pruner and the lookup see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreUpdateSnapshot {
+    /// The snapshot's own file name.
+    name: String,
+    /// The instant encoded in the name, used for ordering.
+    written_at: chrono::NaiveDateTime,
+}
+
+/// Parse a snapshot name into its ordering key.
+///
+/// The writer names a snapshot `pre_update_<version>_<timestamp>.db` with
+/// `%Y%m%d_%H%M%S`; this pulls the timestamp back out. Ordering by the parsed
+/// instant, never by the file name, because the version sits BEFORE the
+/// timestamp in the name: after an update to 0.0.42, lexical order ranks every
+/// 0.0.42 snapshot above every 0.0.41 one, so a name comparison calls an old
+/// 0.0.42 file newer than the 0.0.41 backup the current attempt just wrote.
+/// Returns `None` for anything this module did not write, which keeps the
+/// pruner from deleting files it does not own.
+fn parse_pre_update_snapshot(name: &str) -> Option<PreUpdateSnapshot> {
+    if !is_pre_update_snapshot(name) {
+        return None;
+    }
+    let stem = name
+        .strip_prefix(PRE_UPDATE_BACKUP_PREFIX)?
+        .strip_suffix(".db")?;
+    // The stamp itself contains an underscore (`%Y%m%d_%H%M%S`), so it is the
+    // last TWO underscore-separated segments, and the version is everything
+    // before them.
+    let mut tail = stem.rsplitn(3, '_');
+    let time = tail.next()?;
+    let date = tail.next()?;
+    let written_at =
+        chrono::NaiveDateTime::parse_from_str(&format!("{date}_{time}"), "%Y%m%d_%H%M%S").ok()?;
+    Some(PreUpdateSnapshot {
+        name: name.to_string(),
+        written_at,
+    })
+}
+
+/// Persist the two rollback markers for an install attempt, atomically.
+///
+/// `updater.previous_version` and `updater.last_backup_path` are a PAIR: the
+/// banner reads the version and the backup path as one recovery point. They used
+/// to be written with two bare `execute` calls outside any transaction, so a
+/// failure on the second write (or a process kill between them) left the version
+/// naming the replaced build while the backup path still named an older,
+/// possibly pruned file — a recovery point that cannot be restored. One
+/// transaction makes the pair all-or-nothing, the same rule every other DB write
+/// in this workspace follows.
+fn save_pre_update_markers(
+    conn: &rusqlite::Connection,
+    previous_version: &str,
+    backup_path: Option<&str>,
+) -> Result<(), AppError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        rusqlite::params![SETTING_PREVIOUS_VERSION, previous_version],
+    )
+    .map_err(|e| AppError::Internal(format!("Save previous version: {e}")))?;
+    if let Some(bp) = backup_path {
+        tx.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            rusqlite::params![SETTING_LAST_BACKUP_PATH, bp],
+        )
+        .map_err(|e| AppError::Internal(format!("Save last backup path: {e}")))?;
+    }
+    tx.commit()
+        .map_err(|e| AppError::Internal(format!("Commit updater markers: {e}")))?;
+    Ok(())
 }
 
 /// Create safety SQLite backup snapshot before installing update.
@@ -458,6 +1008,13 @@ pub async fn prepare_and_launch_update(
         .app_cache_dir()
         .map_err(|e| AppError::Internal(format!("Resolve cache dir: {e}")))?;
 
+    let updates_dir = get_updates_dir(&cache_dir);
+    if !is_managed_apk_path(&path, &updates_dir).await {
+        return Err(AppError::Invalid(format!(
+            "Refusing to install an APK outside the updater's downloads: {apk_path}"
+        )));
+    }
+
     let backup_dir = cache_dir.join("backups");
     let _ = tokio::fs::create_dir_all(&backup_dir).await;
 
@@ -473,27 +1030,34 @@ pub async fn prepare_and_launch_update(
 
     let backup_result = db_guard.execute("VACUUM INTO ?1", rusqlite::params![backup_str]);
 
-    let backup_path_opt = match backup_result {
-        Ok(_) => Some(backup_str.clone()),
-        Err(e) => {
-            tracing::warn!("VACUUM INTO pre-update backup warning: {e}");
-            None
-        }
-    };
+    // `VACUUM INTO` refuses a destination that already exists. Two preparations
+    // inside the same clock second share a file name, so a retry after an
+    // interrupted handoff used to fail closed even though the first attempt's
+    // snapshot was sitting on disk. Reuse an existing file only when it still
+    // validates as a restorable snapshot; every other failure stays fail-closed.
+    let backup_error = backup_result.as_ref().err().map(ToString::to_string);
+    let written = backup_result.ok().map(|_| backup_str.clone());
+    let backup_path_opt =
+        backup_path_for_attempt(written, &backup_target, backup_error.as_deref())?;
 
-    // Save previous version and backup path in settings
-    let _ = db_guard.execute(
-        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        rusqlite::params![SETTING_PREVIOUS_VERSION, current_version],
-    );
-    if let Some(ref bp) = backup_path_opt {
-        let _ = db_guard.execute(
-            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            rusqlite::params![SETTING_LAST_BACKUP_PATH, bp],
-        );
-    }
+    // Save previous version and backup path in settings as ONE transaction.
+    // Both writes are fail-closed, and deliberately so: `require_pre_update_backup`
+    // above refuses an update whose backup could not be taken, and the symmetric
+    // refusal here is for the metadata that names it. Discarding the error (the
+    // old `let _ =`) left a backup on disk with no settings row pointing at it,
+    // so the rollback path would find no previous version and no last backup path
+    // — silent, one round later. The pair is also atomic (save_pre_update_markers
+    // uses one transaction): a failure on the second write used to leave the
+    // version naming a recovery point the backup path did not.
+    save_pre_update_markers(&db_guard, &current_version, backup_path_opt.as_deref())?;
+    drop(db_guard);
+
+    // Bound the cache directory. The snapshot just written is now the newest, so
+    // pruning here keeps the recovery point that matters and discards only older
+    // attempts. Deliberately after the two settings writes: those name the backup
+    // this call produced, and a prune that ran first could delete a file the same
+    // call was about to depend on.
+    prune_pre_update_backups(&backup_dir, PRE_UPDATE_BACKUP_RETENTION).await;
 
     Ok(PrepareUpdateResult {
         ready: true,

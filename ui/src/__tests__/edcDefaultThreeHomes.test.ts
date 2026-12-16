@@ -38,7 +38,7 @@ const ROOT = (() => {
   for (let up = 0; up < 6; up += 1) {
     if (
       fs.existsSync(path.join(dir, 'todo-restaurant-pos-reliability.md')) ||
-      fs.existsSync(path.join(dir, 'done-todo-restaurant-pos-reliability.md'))
+      fs.existsSync(path.join(dir, 'docs/plans/_done/done-todo-restaurant-pos-reliability.md'))
     ) return dir;
     const parent = path.dirname(dir);
     if (parent === dir) break;
