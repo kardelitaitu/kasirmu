@@ -100,8 +100,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  min-width: var(--space-11);
-  min-height: var(--space-11);
+  min-width: var(--touch-target-min);
+  min-height: var(--touch-target-min);
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -173,6 +173,7 @@
 }
 
 .price-override-input {
+  min-height: var(--touch-target-min);
   padding: var(--space-2) var(--space-3);
   font-size: var(--text-xl);
   font-weight: var(--font-weight-bold);
@@ -200,6 +201,7 @@
 }
 
 .price-override-cancel-btn {
+  min-height: var(--touch-target-min);
   padding: var(--space-1_5) var(--space-3);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-bold);
@@ -229,21 +231,24 @@
 }
 
 .price-override-next-btn {
+  min-height: var(--touch-target-min);
   padding: var(--space-1_5) var(--space-4);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-bold);
   font-family: var(--font-sans);
   color: var(--color-pos-on-primary);
-  background: var(--color-success-pos);
-  border: 1px solid var(--color-success-pos);
+  /* White on raw --color-success-pos (#10b981) is 2.53:1 in both themes (live
+   * axe). 70% success mixed with ink reads 4.82:1 and the darker hover 6.72:1. */
+  background: color-mix(in srgb, var(--color-success-pos) 70%, var(--color-ink));
+  border: 1px solid color-mix(in srgb, var(--color-success-pos) 70%, var(--color-ink));
   border-radius: var(--radius-md);
   cursor: pointer;
   transition: background-color var(--duration-100) var(--ease-out);
 }
 
 .price-override-next-btn:hover:not(:disabled) {
-  background: var(--color-success-pos-darker);
-  border-color: var(--color-success-pos-darker);
+  background: color-mix(in srgb, var(--color-success-pos-darker) 70%, var(--color-ink));
+  border-color: color-mix(in srgb, var(--color-success-pos-darker) 70%, var(--color-ink));
 }
 
 .price-override-next-btn:focus-visible {
@@ -271,6 +276,7 @@
 }
 
 .price-override-username-input {
+  min-height: var(--touch-target-min);
   padding: var(--space-2) var(--space-3);
   font-size: var(--text-base);
   color: var(--color-fg);
@@ -291,7 +297,9 @@
 .price-override-error {
   padding: var(--space-1_5) var(--space-3);
   font-size: var(--text-sm);
-  color: var(--color-danger);
+  /* Light-theme danger text on its own tint measured below AA; same 65% mix as
+   * the refund and retail sheets keeps the red readable. */
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   background: var(--color-danger-bg);
   border: 1px solid var(--color-danger-dim);
   border-radius: var(--radius-md);
@@ -403,14 +411,15 @@
 .price-override-pin-key--clear,
 .price-override-pin-key--backspace {
   font-size: var(--text-sm);
-  color: var(--color-fg-tertiary);
+  /* Light-theme fg-tertiary (#8e8e93) on the key face is 3.26:1 (live axe). */
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 /* ── Loading state ─────────────────────────────────── */
 
 .price-override-loading {
   font-size: var(--text-sm);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   text-align: center;
   padding: var(--space-1) 0;
 }

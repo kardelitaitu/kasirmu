@@ -19,6 +19,7 @@ const HISTORY = readFileSync(resolve(UI_SRC, 'features/sales/SalesHistoryScreen.
 const LOOKUP = readFileSync(resolve(UI_SRC, 'features/products/ProductLookupScreen.css'), 'utf-8');
 const RETAIL = readFileSync(resolve(UI_SRC, 'features/retail/RetailPosScreen.css'), 'utf-8');
 const REFUND = readFileSync(resolve(UI_SRC, 'features/sales/RefundModal.css'), 'utf-8');
+const PRICE_OVERRIDE = readFileSync(resolve(UI_SRC, 'features/sales/PriceOverrideModal.css'), 'utf-8');
 
 /** The first rule block (brace-matched) for a selector, whitespace-collapsed. */
 function ruleBody(sheet: string, selector: string): string {
@@ -245,6 +246,39 @@ describe('Store POS function bar keeps all 13 buttons in one row', () => {
   it('folds the keycap chips below 1120 so the last button fits', () => {
     const block = containerBlock(1120);
     expect(block).toMatch(/\.retail-fn-btn \.retail-fn-key\s*\{[^}]*display:\s*none/);
+  });
+});
+
+// Round 52: the two-step price override dialog (shared by retail and restaurant
+// POS, opened from a cart line's Override link) still sized its close 39px,
+// price input 42px, username input 34px and Cancel/Next 28px at 960x600. Its
+// Next/Confirm button was white on raw --color-success-pos (#10b981) = 2.53:1
+// in both themes, and the light-theme key legend was 3.26:1.
+describe('PriceOverride dialog controls sit on the 44px touch floor', () => {
+  const FLOORED = [
+    '.price-override-close',
+    '.price-override-input',
+    '.price-override-username-input',
+    '.price-override-cancel-btn',
+    '.price-override-next-btn',
+  ];
+  it.each(FLOORED)('%s declares a touch-target floor', (selector) => {
+    const body = ruleBody(PRICE_OVERRIDE, selector);
+    expect(body, selector + ' lost its 44px floor — see round 52').toMatch(
+      /(min-height|height|width):\s*var\(--touch-target-min\)/,
+    );
+  });
+
+  it('darkens the green Next fill so white text clears AA, with a matching hover', () => {
+    const next = ruleBody(PRICE_OVERRIDE, '.price-override-next-btn');
+    expect(next).toMatch(/background:\s*color-mix\(in srgb, var\(--color-success-pos\) 70%, var\(--color-ink\)\)/);
+    const hover = ruleBody(PRICE_OVERRIDE, '.price-override-next-btn:hover:not(:disabled)');
+    expect(hover).toMatch(/background:\s*color-mix\(in srgb, var\(--color-success-pos-darker\) 70%, var\(--color-ink\)\)/);
+  });
+
+  it('keeps the light-theme Clear/Backspace legend above AA', () => {
+    const clear = ruleBody(PRICE_OVERRIDE, '.price-override-pin-key--clear,\n.price-override-pin-key--backspace');
+    expect(clear).toMatch(/color:\s*color-mix\(in srgb, var\(--color-fg-tertiary\) 70%, var\(--color-fg\)\)/);
   });
 });
 
