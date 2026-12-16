@@ -116,8 +116,8 @@ function StatusItem({ kind, tone, label, tooltip, onClick, align = 'center' }: S
  * yellow 1–3 s, red >= 3 s (or unreachable). While checking, the icon
  * slowly blinks grey. Hovering shows a native tooltip; clicking a service
  * pill re-probes it now instead of waiting for the next scheduled poll —
- * the user-triggered retry the service-health contracts ask for. Only the
- * version icon keeps the informational toast (there is nothing to retry).
+ * the user-triggered retry the service-health contracts ask for. The version
+ * icon is retryable too: clicking it toasts and calls resetVersionStatus().
  *
  * When `bare` is set the surrounding pill/box chrome is omitted so the icon
  * row can sit inline inside a larger container (e.g. the shell StatusBar).
