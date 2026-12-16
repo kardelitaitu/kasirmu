@@ -226,9 +226,20 @@ verify_asset() { # <url> <name> -> prints ONLY the verified file path on stdout
 
 # ── Delegate to the native installer ─────────────────────────────────────
 if [ "$OS" = "Darwin" ]; then
-    DMG="$(verify_asset "$ASSET_URL" "$ASSET_NAME")"
+    # The manifest's darwin-* entry names the in-app UPDATE payload
+    # (*.app.tar.gz), not a DMG — hdiutil cannot mount a tarball. The real
+    # installer is the *.dmg asset release.yml attaches alongside it and
+    # lists in SHA256SUMS.txt (prefer the universal build when present).
+    DMG_NAME="$(awk '$2 ~ /_universal\.dmg$/ {print $2; exit}' "$TMPDIR/SHA256SUMS.txt")"
+    if [ -z "$DMG_NAME" ]; then
+        DMG_NAME="$(awk '$2 ~ /\.dmg$/ {print $2; exit}' "$TMPDIR/SHA256SUMS.txt")"
+    fi
+    if [ -z "$DMG_NAME" ]; then
+        die "Release $MANIFEST_VERSION has no macOS DMG in SHA256SUMS.txt — cannot install." 2
+    fi
+    DMG="$(verify_asset "$RELEASE_BASE/$DMG_NAME" "$DMG_NAME")"
     if [ "$DRY_RUN" = 1 ]; then
-        echo "    Dry run: would mount $ASSET_NAME and copy kasir.mu.app to /Applications."
+        echo "    Dry run: would mount $DMG_NAME and copy kasir.mu.app to /Applications."
         exit 0
     fi
     echo "==> Installing kasir.mu $MANIFEST_VERSION (DMG -> /Applications)"
