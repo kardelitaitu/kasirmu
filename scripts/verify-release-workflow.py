@@ -101,17 +101,26 @@ WF = ROOT / ".github" / "workflows" / "release.yml"
 # The same archive is named again in the attestation step as the STAGED copy
 # under release-assets/ (`release-assets/*.app.tar.gz`). That is not a docker
 # residue either, so the exemption covers the two exact spellings.
+#
+# The publish job resolves the payload from the DOWNLOADED artifacts with a
+# name-based find (`find artifacts -type f -name '*.app.tar.gz'` and its
+# `.sig` sibling) because upload-artifact roots those entries at `macos/`.
+# Those three find expressions are the third spelling, matched whole so the
+# rule cannot be widened by accident.
 _UPDATER_ARCHIVE_RE = re.compile(
     r"[^\s'\"]*/bundle/macos/[^\s'\"]*\.app\.tar\.gz"
-    r"|release-assets/\*\.app\.tar\.gz")
+    r"|release-assets/\*\.app\.tar\.gz"
+    r"|(?:\$\(|< ?\()find artifacts -type f -name '\*\.app\.tar\.gz(?:\.sig)?'[^)]*\)")
 
 
 def strip_updater_archive(line: str) -> str:
     """Drop macOS updater-archive paths so the `.tar` residue rule can still bite.
 
-    Returns the line with every `.../bundle/macos/*.app.tar.gz` path removed.
-    Everything else -- including any other `.tar` spelling, and including a
-    `.tar.gz` this workflow has no business naming -- survives and is graded.
+    Returns the line with every `.../bundle/macos/*.app.tar.gz` path, the staged
+    `release-assets/*.app.tar.gz` glob, and the publish job's two name-based
+    `find artifacts ... '*.app.tar.gz'` expressions removed. Everything else --
+    including any other `.tar` spelling, and including a `.tar.gz` this
+    workflow has no business naming -- survives and is graded.
     """
     return _UPDATER_ARCHIVE_RE.sub("", line)
 
@@ -598,6 +607,35 @@ def validate(text: str, root=None) -> list[str]:
                     "unsigned windows-unsigned candidate can still be picked "
                     "up by find")
 
+    # ── The macOS payload must be found by NAME, not by a bundle/ path ──
+    #
+    # upload-artifact roots a multi-path artifact at the least common ancestor
+    # of its search paths. The macOS upload names .../bundle/dmg/*.dmg and
+    # .../bundle/macos/*.app.tar.gz, so the root is .../bundle and the ZIP
+    # entries are dmg/... and macos/... -- no bundle/ component survives the
+    # round trip. download-artifact then unpacks each artifact under its own
+    # name (artifacts/desktop-macos/macos/...). A find that expects
+    # */bundle/macos/* matches NOTHING: MAC_SIG stays empty, the darwin keys are
+    # never emitted, and the release dies later at the inventory gate with an
+    # error that names the missing payload instead of the bad find. Grade the
+    # find expressions themselves; the artifact layout cannot be exercised here.
+    mac_finds = [line.strip() for line in text.splitlines()
+                 if not line.lstrip().startswith("#")
+                 and "find artifacts" in line
+                 and (".app.tar.gz" in line or "bundle/macos" in line)]
+    if not mac_finds:
+        problems.append(
+            "release-publish no longer locates the macOS updater payload at "
+            "all -- darwin-* entries would be missing from latest.json")
+    for line in mac_finds:
+        if "bundle/macos" in line:
+            problems.append(
+                "release-publish locates the macOS payload with a "
+                "*/bundle/macos/ path -- upload-artifact roots the macOS "
+                "artifact at .../bundle (least common ancestor of dmg/ and "
+                "macos/), so downloaded entries are <artifact>/macos/... and "
+                "this find matches nothing; match by name instead")
+
     # ── Ordering and privilege ────────────────────────────────────────
     if jobs.get("release-publish", {}).get("needs") != "release-build":
         problems.append("release-publish does not need release-build")
@@ -739,6 +777,19 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("submit a nested ZIP the SignPath configuration cannot match",
      "          name: windows-unsigned\n          path: signpath-candidate/",
      "          name: windows-unsigned\n          path: ${{ matrix.upload_path }}"),
+    # upload-artifact roots a multi-path artifact at the LCA of its search
+    # paths, so the downloaded macOS payload lives at <artifact>/macos/... and a
+    # */bundle/macos/ find matches nothing -- the darwin keys vanish silently
+    # and the release dies at the inventory gate naming the wrong cause.
+    ("look for the macOS payload under bundle/macos",
+     "          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' | head -1)",
+     "          MAC_SIG=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)"),
+    ("look for the macOS payload under bundle/macos at verify time",
+     "          MAC_PAYLOAD=$(find artifacts -type f -name '*.app.tar.gz' | head -1)",
+     "          MAC_PAYLOAD=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)"),
+    ("look for the macOS payload under bundle/macos in the checksum pass",
+     "          done < <(find artifacts -type f -name '*.app.tar.gz.sig' -print0)",
+     "          done < <(find artifacts -path '*/bundle/macos/*.sig' -type f -print0)"),
 ]
 
 
@@ -872,6 +923,12 @@ def self_test(*, _ladder_owner=None) -> int:
         "          for ext in AppImage exe; do\n"
         "            echo \"$ext\"\n"
         "          done\n"
+        # The publish job must also locate the macOS payload by NAME: a
+        # */bundle/macos/ find matches nothing after upload-artifact's
+        # least-common-ancestor rooting, so the control fixture carries the
+        # name-based form the new rule demands.
+        "      - run: |\n"
+        "          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' | head -1)\n"
         # The publish job must also carry the latest.json/asset cross-check,
         # because the gate requires it to EXIST and to FAIL: the clean fixture
         # is the control that proves those two rules are satisfied rather than
@@ -1061,6 +1118,8 @@ def _shell_ladder_body() -> int:
         "          for ext in AppImage exe; do\n"
         "            echo \"$ext\"\n"
         "          done\n"
+        "      - run: |\n"
+        "          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' | head -1)\n"
         # GOOD must be sound on EVERY other family, not just the inventory one.
         # It was missing the latest.json/asset cross-check, so rung 1's fixture
         # earned two findings -- its own 'zst' demand AND this absent gate -- and

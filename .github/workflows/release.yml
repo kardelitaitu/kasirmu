@@ -701,7 +701,11 @@ jobs:
 
           LINUX_SIG=$(find artifacts -type f -name '*.AppImage.sig' | head -1)
           WIN_SIG=$(find artifacts -type f -name '*.exe.sig' | head -1)
-          MAC_SIG=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)
+          # Look the macOS signature up by name, not by `bundle/macos` path:
+          # upload-artifact roots a multi-path artifact at the search paths' least
+          # common ancestor (.../bundle), so the downloaded entries are
+          # artifacts/desktop-macos/macos/... with no bundle/ component.
+          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' | head -1)
           echo "Signatures found: linux=$LINUX_SIG windows=$WIN_SIG macos=$MAC_SIG"
 
           if [ -n "$LINUX_SIG" ]; then emit linux-x86_64 "$LINUX_SIG"; fi
@@ -778,8 +782,7 @@ jobs:
           LINUX_DEB_PAYLOAD=$(find artifacts -type f -name '*.deb' | head -1)
           WIN_PAYLOAD=$(find artifacts -type f -name '*.exe' | head -1)
           WIN_MSI_PAYLOAD=$(find artifacts -type f -name '*.msi' | head -1)
-          MAC_PAYLOAD=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)
-          MAC_PAYLOAD="${MAC_PAYLOAD%.sig}"
+          MAC_PAYLOAD=$(find artifacts -type f -name '*.app.tar.gz' | head -1)
           for pair in "$LINUX_PAYLOAD|linux-x86_64" "$LINUX_DEB_PAYLOAD|linux-x86_64-deb" "$WIN_PAYLOAD|windows-x86_64" "$WIN_MSI_PAYLOAD|windows-x86_64-msi" "$MAC_PAYLOAD|darwin-aarch64" "$MAC_PAYLOAD|darwin-x86_64"; do
             PAYLOAD="${pair%%|*}"; KEY="${pair##*|}"
             [ -n "$PAYLOAD" ] || continue
@@ -800,7 +803,7 @@ jobs:
           # needs no separate asset -- it travels inline in latest.json.
           while IFS= read -r -d '' sig; do
             cp "${sig%.sig}" release-assets/
-          done < <(find artifacts -path '*/bundle/macos/*.sig' -type f -print0)
+          done < <(find artifacts -type f -name '*.app.tar.gz.sig' -print0)
           cp latest.json beta.json release-assets/
           # Windows install scripts ship as release assets so the one-liner
           # `irm .../releases/latest/download/install.ps1 | iex` resolves, and
