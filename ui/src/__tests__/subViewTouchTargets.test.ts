@@ -324,3 +324,14 @@ describe('Store POS quantity picker steppers sit on the 44px touch floor', () =>
   });
 });
 
+// Round 62: a serial-tracked cart line rendered its serial field 18.6px tall
+// at 8.75px text; only the coarse-pointer catch-all grew it. Floor it base-wide
+// so desktop terminal staff can read and tap it too.
+describe('Store POS serial-capture field sits on the 44px touch floor', () => {
+  it('floors the field and lifts its text to the small body size', () => {
+    const body = ruleBody(RETAIL, '.retail-cart-serial-input');
+    expect(body).toMatch(/min-height:\s*var\(--touch-target-min\)/);
+    expect(body).toMatch(/font-size:\s*var\(--text-sm\)/);
+  });
+});
+

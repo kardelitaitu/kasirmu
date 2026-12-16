@@ -3516,9 +3516,14 @@ body:has([aria-modal="true"]) .retail-reminder-popup {
 
 /* Serial-number input inside a cart line */
 .retail-cart-serial-input {
+  /* Round 62: a serial-tracked cart line used to render this field at 18.6px
+     tall with 8.75px text — below the 44px touch floor until the coarse
+     catch-all grew it. Floor it in both pointer modes so it is readable and
+     tappable on the desktop terminal too. */
   margin-top: var(--space-1);
-  padding: var(--space-0_5) var(--space-1);
-  font-size: var(--text-xs);
+  min-height: var(--touch-target-min);
+  padding: 0 var(--space-1_5);
+  font-size: var(--text-sm);
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--color-border);
