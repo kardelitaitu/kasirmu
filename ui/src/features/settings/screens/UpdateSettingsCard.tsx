@@ -153,6 +153,25 @@ export function UpdateSettingsCard() {
   const [syncingOffline, setSyncingOffline] = useState(false);
   /** Synchronous mirror of `syncingOffline` — see the re-entry guard in `handleSyncOffline`. */
   const syncingOfflineRef = useRef(false);
+  /**
+   * Re-entry guard for the two expensive legs: the APK download and the
+   * pre-update backup + installer handoff.
+   *
+   * Both buttons stay mounted until React re-renders the next step, and both
+   * handlers await the offline-queue gate BEFORE they do anything visible, so a
+   * double-tap reaches `executeDownload` / `executeInstall` twice before the
+   * step changes. On the download leg that means two writers on one `.part`
+   * file; on the install leg two `VACUUM INTO` snapshots of the vault and two
+   * backup-marker writes, then two installer handoffs for the same APK. The
+   * desktop shell has the same guard in `useUpdaterInstall` (`running`); the
+   * tablet card had none.
+   *
+   * A ref, read at CALL time, because the click's second event can arrive
+   * before any state update from the first has rendered. Set at the top of the
+   * handler and cleared in `finally`, so a failed attempt leaves the button
+   * usable and the retry paths still work.
+   */
+  const operationInFlightRef = useRef(false);
 
   // Unlisten ref for download events
   const unlistenRef = useRef<UnlistenFn | null>(null);
@@ -243,6 +262,8 @@ export function UpdateSettingsCard() {
   // Execute actual download after safety check
   const executeDownload = useCallback(async () => {
     if (!sessionToken || !updateInfo?.downloadUrl || !updateInfo?.sha256) return;
+    if (operationInFlightRef.current) return;
+    operationInFlightRef.current = true;
 
     setStep('downloading');
     setErrorMessage(null);
@@ -311,12 +332,16 @@ export function UpdateSettingsCard() {
       // had failed that the app could not reach the server — a different problem
       // with a different remedy, and one this leg never attempted.
       setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-download-failed'));
+    } finally {
+      operationInFlightRef.current = false;
     }
   }, [sessionToken, updateInfo, l10n]);
 
   // Execute actual install after safety check
   const executeInstall = useCallback(async () => {
     if (!sessionToken || !downloadedApkPath) return;
+    if (operationInFlightRef.current) return;
+    operationInFlightRef.current = true;
 
     if (!canRequestInstall()) {
       // The permission really is missing as of this click, so refresh the state
@@ -325,6 +350,7 @@ export function UpdateSettingsCard() {
       // device policy revokes it).
       setInstallPermission(false);
       openPermissionSettings();
+      operationInFlightRef.current = false;
       return;
     }
 
@@ -392,6 +418,8 @@ export function UpdateSettingsCard() {
       // the time it can fail, the manifest was read and the APK verified, so
       // "could not check for updates" described work that had already succeeded.
       setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-install-failed'));
+    } finally {
+      operationInFlightRef.current = false;
     }
     // `preparedRef` is deliberately absent: it is a ref, so it is read when the
     // callback RUNS rather than captured when it is created. That is the whole

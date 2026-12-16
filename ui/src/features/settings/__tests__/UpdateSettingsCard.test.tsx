@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { UpdateSettingsCard } from '../screens/UpdateSettingsCard';
 import { isTabletShell } from '@/utils/shellKind';
@@ -933,4 +933,90 @@ describe('UpdateSettingsCard', () => {
     // The retry re-arms the SAME ready step, with the failure sentence gone so
     // the operator can see the attempt was taken.
     expect(prepareCallsAfter).toBe(prepareCallsBefore);
+  });
+
+  it('downloads ONCE when Download is double-tapped', async () => {
+    // Both the offline gate and the download itself await, and the Download
+    // button stays mounted until the step changes, so two taps land twice
+    // before any re-render. A replay runs two writers on the same `.part`
+    // file. The desktop shell's install flow already guards this; the tablet
+    // card did not.
+    const user = userEvent.setup();
+    let downloads = 0;
+    let release: ((path: string) => void) | undefined;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') {
+        downloads += 1;
+        return new Promise<string>((resolve) => { release = resolve; });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    const downloadBtn = await screen.findByTestId('updater-download-btn');
+    await act(async () => {
+      fireEvent.click(downloadBtn);
+      fireEvent.click(downloadBtn);
+    });
+    release?.('/cache/updates/app.apk');
+    await waitFor(() => expect(downloads).toBe(1));
+  });
+
+  it('hands the APK to the installer ONCE when Install is double-tapped', async () => {
+    const user = userEvent.setup();
+    const launchSpy = vi.fn().mockReturnValue(true);
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => true,
+      launchPackageInstaller: launchSpy,
+    };
+    let prepares = 0;
+    let release: (() => void) | undefined;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        prepares += 1;
+        return new Promise((resolve) => {
+          release = () => resolve({
+            ready: true,
+            backupPath: '/cache/backups/backup.db',
+            apkPath: '/cache/updates/app.apk',
+            previousVersion: '0.0.41',
+          });
+        });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+    const installBtn = await screen.findByTestId('updater-install-btn');
+    await act(async () => {
+      fireEvent.click(installBtn);
+      fireEvent.click(installBtn);
+    });
+    release?.();
+    await waitFor(() => expect(launchSpy).toHaveBeenCalledTimes(1));
+    expect(prepares).toBe(1);
   });
