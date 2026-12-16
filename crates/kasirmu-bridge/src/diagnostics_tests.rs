@@ -274,8 +274,8 @@ async fn export_diagnostics_refuses_a_staff_session_that_still_holds_operations(
 // the UNGATEDNESS is. Unlike `export_diagnostics`, this command takes NO
 // session token -- deliberately, because the front end installs its crash
 // reporter at APPLICATION STARTUP, before any session exists, and it is registered
-// in BOTH shells (`apps/desktop-tauri/src/lib.rs:1518`,
-// `apps/mobile-tauri/src/lib.rs:1128`). The install site is cited by ROLE rather
+// in BOTH shells (`apps/desktop-tauri/src/app_builder.rs:180`,
+// `apps/mobile-tauri/src/app_builder.rs:180`). The install site is cited by ROLE rather
 // than by path on purpose: ADR #53 keeps a Rust layer's reasoning from binding to
 // one renderer, so the renderer file is deliberately not named here.
 // A panic therefore has no session to resolve, and requiring one would drop

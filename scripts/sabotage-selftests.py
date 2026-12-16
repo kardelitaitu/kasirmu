@@ -591,7 +591,7 @@ SELF_TEST_FLAG = re.compile(r"""["']--self-test["']""")
 #:       (109 specs under ui/e2e/ against the feature files); the instrument
 #:       five records under docs/records/audits/ were written with.
 #:   extract-updater-seed.py -- recovers the Ed25519 seed behind the updater
-#:       pubkey pinned at apps/desktop-tauri/tauri.conf.json:73, the secret
+#:       pubkey pinned at apps/desktop-tauri/tauri.conf.json:74, the secret
 #:       the live release.yml updater signing consumes.
 #:
 #: self_test() holds this list to the criterion with census_carriers() and

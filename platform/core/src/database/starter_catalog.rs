@@ -115,10 +115,10 @@ pub fn ensure_starter_catalog_in_store(
         // no longer EMPTY, it is inert, which is arguably worse because it looks
         // stocked.
         //
-        // `provisioning.rs:642` writes both in one transaction for exactly this
-        // reason, and this mirrors it. NULL qty when the global row is absent, so
-        // an unstocked sample stays visibly unavailable rather than silently
-        // selling from a stock count nobody set.
+        // `crates/kasirmu-core/src/db/provisioning.rs:746-755` writes both in one
+        // transaction for exactly this reason, and this mirrors it. NULL qty when
+        // the global row is absent, so an unstocked sample stays visibly
+        // unavailable rather than silently selling from a stock count nobody set.
         tx.execute(
             "INSERT OR REPLACE INTO inventory (product_id, qty, updated_at)
              VALUES (?1, ?2, ?3)",

@@ -2111,7 +2111,7 @@ def ipc_command_names(root: Path, from_disk: Path | None, reader) -> set[str]:
     the WebView over IPC, so it has no Rust call site by construction. Measured
     2026-12-14, the chain walk reported
     '`prepare_and_launch_update` reaches `prepare_and_launch_update`
-    (apps/mobile-tauri/src/commands/updater.rs:463) with no transaction anywhere
+    (apps/mobile-tauri/src/commands/updater.rs:990) with no transaction anywhere
     on the chain' - which reads as self-recursion and is really a registered
     command (apps/mobile-tauri/src/app_builder.rs:550). The walk cannot follow
     IPC, so it must say so rather than let the reader assume a caller is missing.
@@ -2643,7 +2643,7 @@ def main(argv: list[str] | None = None) -> int:
         # A no-tx terminal and a root terminal are DIFFERENT findings and used to
         # print the same sentence, which made the second one read like a
         # self-referential gap: 'prepare_and_launch_update reaches
-        # prepare_and_launch_update (commands/updater.rs:463) with no transaction
+        # prepare_and_launch_update (commands/updater.rs:990) with no transaction
         # anywhere on the chain' is a frame with NO RUST CALLER (it is a Tauri
         # command the WebView invokes), not a frame whose caller forgot a
         # transaction. A reader who believes the old sentence greps a name that is
