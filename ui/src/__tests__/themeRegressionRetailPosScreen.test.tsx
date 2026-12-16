@@ -5,9 +5,10 @@
 // initialised from an opted-out localStorage key, a one-shot
 // `prefers-color-scheme` read, an underscore-prefixed dead setter, and
 // a missing import from the global `ThemeProvider` family. This file
-// fails loudly if any of the four reappear, AND asserts the positive
-// consumer pattern is still wired, so a future refactor that drops
-// the global theme coupling fails in the other direction too.
+// fails loudly if any of the four reappear, AND asserts the retail root
+// does not re-declare data-theme (see the 2026-12-16 note at the bottom):
+// a local theme attribute outranked the inline contrast and brand-colour
+// overrides ThemeProvider writes on <html>.
 //
 // We deliberately run in the default happy-dom env (NOT node), because
 // the project-wide test-setup.ts calls `localStorage.clear()` in a
