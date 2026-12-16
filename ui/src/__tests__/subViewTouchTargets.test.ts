@@ -162,3 +162,35 @@ describe('Store POS product dialogs keep their action bar in view', () => {
   });
 });
 
+// Round 45: the function bar must stay one row at the 960px minimum window.
+// The original comment claimed the compact tier below 1180 was what kept all
+// 13 buttons on-screen; with quick-return and table-management both enabled
+// (the real-backend feature set; the dev mock returns five unrelated keys) the
+// bar measured scrollWidth 1121 vs clientWidth 960 at 960, 97px overflow at
+// 1024, 17px at 1280. The compact tier now starts at 1320 and the keycap
+// chips fold below 1120, where the extra empty margin used to hide the last
+// button.
+describe('Store POS function bar keeps all 13 buttons in one row', () => {
+  const containerBlock = (limit: number): string => {
+    const at = RETAIL.indexOf('@container (max-width: ' + limit + 'px) {');
+    if (at === -1) throw new Error('no @container (max-width: ' + limit + 'px) block');
+    const open = RETAIL.indexOf('{', at);
+    let depth = 0;
+    for (let i = open; i < RETAIL.length; i++) {
+      if (RETAIL[i] === '{') depth++;
+      else if (RETAIL[i] === '}') { depth--; if (depth === 0) return RETAIL.slice(open + 1, i); }
+    }
+    throw new Error('unbalanced container block at ' + limit);
+  };
+
+  it('compacts the buttons at 1320 (the 13-button bar overflows at 1280 otherwise)', () => {
+    const block = containerBlock(1320);
+    expect(block).toMatch(/\.retail-fn-btn\s*\{[^}]*font-size:\s*var\(--text-xs\)/);
+  });
+
+  it('folds the keycap chips below 1120 so the last button fits', () => {
+    const block = containerBlock(1120);
+    expect(block).toMatch(/\.retail-fn-btn \.retail-fn-key\s*\{[^}]*display:\s*none/);
+  });
+});
+

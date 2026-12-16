@@ -1515,8 +1515,13 @@
 
 /* The bar must stay one row at the narrowest window (960px): labels step down
    to the compact size and the cluster rules give up their margins, which is
-   what keeps all 13 buttons on-screen without horizontal scrolling. */
-@container (max-width: 1180px) {
+   what keeps all 13 buttons on-screen without horizontal scrolling. With all
+   thirteen buttons enabled (quick-return + table-management on a real
+   backend) the compact size still overflowed at 1280 (scrollWidth 1297) and
+   the full-size bar at 960 overflowed by 161px; the keycap chips fold at 1120
+   and the compact tier starts at 1320 (measured: overflow 0 at 960/1024/1100/
+   1120/1280/1440). */
+@container (max-width: 1320px) {
   .retail-fn-btn {
     height: var(--space-8);
     padding: 0 var(--space-2);
@@ -1526,6 +1531,18 @@
 
   .retail-fn-sep {
     margin: 0 var(--space-0_5);
+  }
+}
+
+/* All thirteen buttons (quick-return + table-management on a real backend)
+   overflow the bar by 161px at 960 and 97px at 1024 with the keycaps kept.
+   Below 1120 the keycap chips fold; the key stays the button's
+   aria-keyshortcuts, and the whole label is the accessible name again. The
+   selector is one compound deeper than the base .retail-fn-key rule (which
+   sits later in the sheet) so the fold wins on specificity, not order. */
+@container (max-width: 1120px) {
+  .retail-fn-btn .retail-fn-key {
+    display: none;
   }
 }
 
