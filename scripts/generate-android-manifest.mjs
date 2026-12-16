@@ -36,7 +36,7 @@
 //
 // ── THE CONTRACT IS OWNED BY THE RUST STRUCT, NOT BY THIS FILE ─────────
 //
-// `AndroidUpdateManifest` (updater.rs:46-63) is what actually parses this
+// `AndroidUpdateManifest` (updater.rs:82-99) is what actually parses this
 // output. Its field names ARE the JSON keys (no serde rename anywhere), so
 // `--self-test` reads updater.rs and fails when this script emits a key the
 // struct does not declare, when the struct gains a required field this script
@@ -57,8 +57,8 @@ const UPDATER_RS = resolve(ROOT, "apps/mobile-tauri/src/commands/updater.rs");
 /**
  * The ABI keys the client can ask for.
  *
- * Mirrors `detect_device_abi()` (updater.rs:119-136) and
- * `select_platform_asset()` (:139-150), which falls back to
+ * Mirrors `detect_device_abi()` (updater.rs:191-208) and
+ * `select_platform_asset()` (:211-222), which falls back to
  * `android-universal` when the device's own key is absent. `--self-test`
  * re-reads those functions so this constant cannot rot silently.
  */
@@ -552,7 +552,7 @@ try {
 }
 
 // version_code: explicit flag, else the CLI-written properties file, else refuse.
-// The client parses this field (updater.rs:41-43) even though it does not enforce
+// The client parses this field (updater.rs:85-87) even though it does not enforce
 // it yet, and a null there would be a manifest that lies about its own build.
 let versionCode = opts.versionCode === undefined ? undefined : Number(opts.versionCode);
 if (versionCode !== undefined && !Number.isInteger(versionCode)) {

@@ -2702,8 +2702,8 @@ brace-balanced `} else {`. With it: 24 findings -> 22, cleared 35 -> 37, desktop
 clean, self-test PASS.
 
 **The class the walk cannot see: a desktop-only SUBTREE.** `create_backup` is called from
-`createBackup()` at `ui/src/app/UpdateBanner.tsx:166`, graded an unguarded tablet call. It is not. The mount
-chain is:
+`createBackup()` at `ui/src/hooks/useUpdaterInstall.ts:153` (the historical location was `ui/src/app/UpdateBanner.tsx:166` dead-ref: ok: before the install flow moved into the hook), graded an
+unguarded tablet call. It is not. The mount chain is:
 
 ```
 main.mobile.tsx -> TabletAppShell -> TabletAppLayout      (no UpdateBanner anywhere)

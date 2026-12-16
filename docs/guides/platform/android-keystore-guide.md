@@ -63,9 +63,9 @@ Add these secrets to the repository (Settings → Secrets and variables → Acti
 
 | Secret Name | Value | Required |
 |-------------|-------|----------|
-| `ANDROID_KEYSTORE_BASE64` | Contents of your keystore's `.b64` (e.g. `kasirmu-release.keystore.b64`) | **For a signed APK** — the live `android.yml` reads it (`:140`), but the decode step is guarded (`:138`), so an absent secret yields an UNSIGNED apk rather than a failure |
-| `KEYSTORE_PASSWORD` | The `-storepass` value (also used as key password — the Tauri v2 `keystore.properties` route has a single `password` field for both; generate the keystore with matching `-storepass`/`-keypass`) | **For a signed APK** — read at `:141` |
-| `KEY_ALIAS` | The `-alias` value (e.g. `kasirmu-key`) | **For a signed APK** — read at `:142` |
+| `ANDROID_KEYSTORE_BASE64` | Contents of your keystore's `.b64` (e.g. `kasirmu-release.keystore.b64`) | **For a signed APK** — the live `android.yml` reads it (`:179`), but the decode step is guarded (`:177`), so an absent secret yields an UNSIGNED apk rather than a failure |
+| `KEYSTORE_PASSWORD` | The `-storepass` value (also used as key password — the Tauri v2 `keystore.properties` route has a single `password` field for both; generate the keystore with matching `-storepass`/`-keypass`) | **For a signed APK** — read at `:180` |
+| `KEY_ALIAS` | The `-alias` value (e.g. `kasirmu-key`) | **For a signed APK** — read at `:181` |
 
 > ⚠️ **HISTORICAL — this paragraph's opening claim was true when written and no
 > longer is; the table above and the correction below are the current state.** The retired `android.yml`
@@ -80,8 +80,8 @@ Add these secrets to the repository (Settings → Secrets and variables → Acti
 > `a9dca0610` (ci(android): restore the Android build workflow, corrected
 > and documented) brought back a live `.github/workflows/android.yml`, and
 > it DOES read these secrets — `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`
-> and `KEY_ALIAS` are consumed at `:140-142`, where it writes the generated
-> `keystore.properties` (`:146-148`). Re-derived 2026-10-11: the file has grown, so the
+> and `KEY_ALIAS` are consumed at `:179-181`, where it writes the generated
+> `keystore.properties` (`:185-187`). Re-derived 2026-12-16: the SDK setup fix grew the file, so the
 > 2026-09-29 coordinates (`:31-34` / `:133-138`) had drifted into comment lines. NOTE that
 > `KEY_PASSWORD` is NOT consumed — it appears once, in the header's optional-secrets list
 > (`:33`), and the workflow writes the same `KEYSTORE_PASSWORD` value to both
@@ -93,7 +93,7 @@ Add these secrets to the repository (Settings → Secrets and variables → Acti
 ## 4. Verify Signing
 
 > ℹ️ **Three secrets, not four (measured 2026-10-11).** `android.yml` header also names
-> `KEY_PASSWORD` (`:33`), describing it as defaulting to `KEYSTORE_PASSWORD`, but the
+> `KEY_PASSWORD` (`:33`, now marked as not read), but the
 > workflow does not read it as a secret — the table above is the complete set it consumes.
 > Do not create a `KEY_PASSWORD` secret expecting it to take effect.
 

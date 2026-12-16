@@ -80,7 +80,7 @@ required secret is missing.
 |---|---|---|---|
 | `UPDATER_PRIVATE_KEY` | ✅ | Ed25519 **seed** — 64 hex chars, or base64 of the 32-byte seed | `release-build`: wrapped into the Tauri signing key (`updater-key-from-seed.py`) so `cargo tauri build` signs the updater payload |
 | `UPDATER_CERT` | optional | base64-encoded PFX (Authenticode) | Windows `signtool.exe` installer signing |
-| `UPDATER_CERT_PASSWORD` | optional | PFX password | documented in the workflow header; **not currently consumed** by the import step |
+| `UPDATER_CERT_PASSWORD` | optional | PFX password | `release-build`: `Import-PfxCertificate` consumes it in the Windows import step (`release.yml:383-428`) |
 | `SIGNPATH_API_TOKEN` | optional* | SignPath API token (submitter) | Windows installer code-signing via **SignPath** (free public trust for OSS) |
 | `SIGNPATH_ORGANIZATION_ID` / `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` | optional* | repo **variables** (not secrets) | identify the SignPath org / project / signing policy |
 | `APPLE_SIGNING_IDENTITY` | optional | Developer ID Application identity, e.g. `Developer ID Application: NAME (TEAMID)` | `release-build`: macOS codesign; must be set together with `APPLE_CERTIFICATE` |
@@ -173,17 +173,17 @@ private key. The import now passes `UPDATER_CERT_PASSWORD`, so:
 
 | Secret | Required | Format |
 |---|---|---|
-| `ANDROID_KEYSTORE_BASE64` | ✅ | base64-encoded `.keystore` file |
-| `KEYSTORE_PASSWORD` | ✅ | keystore master password |
-| `KEY_PASSWORD` | ✅ (falls back to `KEYSTORE_PASSWORD`) | key password |
-| `KEY_ALIAS` | ✅ | key alias in the keystore |
+| `ANDROID_KEYSTORE_BASE64` | For a signed APK | base64-encoded `.keystore` file |
+| `KEYSTORE_PASSWORD` | For a signed APK | keystore master password |
+| `KEY_ALIAS` | For a signed APK | key alias in the keystore |
 
 The workflow decodes the keystore into `apps/mobile-tauri/gen/android/` and
 writes `keystore.properties` (password / keyAlias / storeFile) from
 `KEYSTORE_PASSWORD` / `KEY_ALIAS` — the official Tauri v2 signing route
 consumed by the tracked `build.gradle.kts` `signingConfigs` block (the CLI
-has no keystore flags). Without the keystore the APK/AAB build is not
-signed.
+has no keystore flags). Without the secret the decode step is skipped and the
+APK is simply unsigned (`android.yml:176-187`). `KEY_PASSWORD` is NOT read: the
+single `password` key feeds both `storePassword` and `keyPassword`.
 
 ### iOS (`ios.yml` — ⚠️ retired; nothing runs. Design to restore, not current state)
 
