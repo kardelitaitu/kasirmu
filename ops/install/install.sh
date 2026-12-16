@@ -283,10 +283,21 @@ else
             if ! $SUDO dpkg -i "$DEB"; then
                 $SUDO apt-get install -f -y >/dev/null 2>&1 || true
             fi
-            if ! dpkg -s kasir.mu >/dev/null 2>&1; then
-                die "dpkg did not register the kasir.mu package — install failed." 5
+            # tauri-bundler writes the Debian package name through
+            # heck::AsKebabCase(productName), so the productName "kasir.mu"
+            # becomes the package "kasir-mu" (not "kasir.mu"). Read the name
+            # the downloaded .deb actually declares instead of guessing it;
+            # checking the wrong name made every .deb install die at exit 5
+            # after dpkg had already installed successfully.
+            DEB_PACKAGE="kasir-mu"
+            if command -v dpkg-deb >/dev/null 2>&1; then
+                DEB_PACKAGE="$(dpkg-deb -f "$DEB" Package 2>/dev/null || true)"
+                [ -n "$DEB_PACKAGE" ] || DEB_PACKAGE="kasir-mu"
             fi
-            echo "    Installed via dpkg (kasir.mu)."
+            if ! dpkg -s "$DEB_PACKAGE" >/dev/null 2>&1; then
+                die "dpkg did not register the $DEB_PACKAGE package — install failed." 5
+            fi
+            echo "    Installed via dpkg ($DEB_PACKAGE)."
         else
             APPIMAGE="$(verify_asset "$ASSET_URL" "$ASSET_NAME")"
             if [ "$DRY_RUN" = 1 ]; then

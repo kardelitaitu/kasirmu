@@ -33,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..', '..');
 const INSTALL_SH = join(ROOT, 'ops', 'install', 'install.sh');
+const UNINSTALL_SH = join(ROOT, 'ops', 'install', 'uninstall.sh');
 
 /**
  * Resolve a bash that is actually bash, not WSL (see pipefail.test.mjs).
@@ -322,6 +323,165 @@ describe('ops/install/install.sh macOS installer resolution', () => {
       const r = runInstall(fx);
       assert.strictEqual(r.status, 2, 'expected exit 2: ' + r.stdout + r.stderr);
       assert.match(r.stderr + r.stdout, /no macOS DMG/);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * Linux --system fixture. tauri-bundler writes the Debian Package field
+ * through heck::AsKebabCase(productName), so "kasir.mu" becomes "kasir-mu"
+ * (not "kasir.mu"). The fake dpkg records the package name the .deb declares
+ * when dpkg -i runs and only answers dpkg -s for THAT name: a script that
+ * checks the wrong name dies at exit 5 after a successful install.
+ */
+const DEB_BYTES = Buffer.from('kasir.mu deb fixture payload');
+
+function makeLinuxSystemFixture(packageName = 'kasir-mu') {
+  const root = mkdtempSync(join(tmpdir(), 'kasirmu-install-deb-'));
+  const bin = join(root, 'bin');
+  const srv = join(root, 'srv');
+  const home = join(root, 'home');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(srv, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  const state = join(root, 'dpkg.state');
+
+  writeFileSync(join(bin, 'uname'), [
+    '#!/bin/sh',
+    'case "$1" in',
+    '  -s) echo Linux ;;',
+    '  -m) echo x86_64 ;;',
+    '  *) echo Linux ;;',
+    'esac',
+    '',
+  ].join('\n'));
+  writeFileSync(join(bin, 'curl'), [
+    '#!/bin/sh',
+    'out=""',
+    'url=""',
+    'while [ $# -gt 0 ]; do',
+    '  case "$1" in',
+    '    -o) out="$2"; shift 2 ;;',
+    '    -*) shift ;;',
+    '    *) url="$1"; shift ;;',
+    '  esac',
+    'done',
+    'base=$(basename "$url")',
+    'if [ -f "' + srv + '/$base" ]; then',
+    '  cp "' + srv + '/$base" "$out"',
+    'else',
+    '  exit 22',
+    'fi',
+    '',
+  ].join('\n'));
+  writeFileSync(join(bin, 'sudo'), [
+    '#!/bin/sh',
+    'exec "$@"',
+    '',
+  ].join('\n'));
+  writeFileSync(join(bin, 'dpkg-deb'), [
+    '#!/bin/sh',
+    'if [ "$1" = "-f" ]; then echo "' + packageName + '"; exit 0; fi',
+    'exit 1',
+    '',
+  ].join('\n'));
+  writeFileSync(join(bin, 'dpkg'), [
+    '#!/bin/sh',
+    'if [ "$1" = "-i" ]; then echo "' + packageName + '" > "' + state + '"; exit 0; fi',
+    'if [ "$1" = "-s" ]; then',
+    '  [ -f "' + state + '" ] && [ "$(cat "' + state + '")" = "$2" ] && exit 0',
+    '  exit 1',
+    'fi',
+    'if [ "$1" = "-r" ]; then',
+    '  [ -f "' + state + '" ] && [ "$(cat "' + state + '")" = "$2" ] && rm -f "' + state + '" && exit 0',
+    '  exit 1',
+    'fi',
+    'exit 1',
+    '',
+  ].join('\n'));
+  writeFileSync(join(bin, 'apt-get'), '#!/bin/sh\nexit 0\n');
+  for (const name of ['uname', 'curl', 'sudo', 'dpkg-deb', 'dpkg', 'apt-get']) {
+    chmodSync(join(bin, name), 0o755);
+  }
+
+  writeFileSync(join(srv, 'kasir.mu_0.0.42_amd64.AppImage'), PAYLOAD_BYTES);
+  writeFileSync(join(srv, 'kasir.mu_0.0.42_amd64.deb'), DEB_BYTES);
+  writeFileSync(
+    join(srv, 'SHA256SUMS.txt'),
+    sha256(PAYLOAD_BYTES) + '  kasir.mu_0.0.42_amd64.AppImage\n' +
+      sha256(DEB_BYTES) + '  kasir.mu_0.0.42_amd64.deb\n',
+  );
+  writeFileSync(join(srv, 'latest.json'), [
+    '{',
+    '  "version": "0.0.42",',
+    '  "notes": "fixture",',
+    '  "pub_date": "2026-01-01T00:00:00Z",',
+    '  "platforms": {',
+    '    "linux-x86_64": {',
+    '      "signature": "fixture",',
+    '      "url": "https://example.test/kasir.mu_0.0.42_amd64.AppImage"',
+    '    }',
+    '  }',
+    '}',
+    '',
+  ].join('\n'));
+
+  return { root, bin, srv, home, state };
+}
+
+function runUninstall(fixture, args = []) {
+  return spawnSync(BASH, [UNINSTALL_SH, ...args], {
+    cwd: fixture.root,
+    env: {
+      ...process.env,
+      HOME: fixture.home,
+      PATH: fixture.bin + ':' + (process.env.PATH ?? ''),
+    },
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+}
+
+describe('ops/install Linux .deb package name', () => {
+  it('accepts the kebab-cased package name tauri-bundler writes (kasir-mu)', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const r = runInstall(fx, ['--system']);
+      assert.strictEqual(r.status, 0, 'install --system failed: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /Installed via dpkg \(kasir-mu\)/);
+      assert.strictEqual(readFileSync(fx.state, 'utf8').trim(), 'kasir-mu');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the package name from the .deb instead of guessing it', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('some-future-name');
+    try {
+      const r = runInstall(fx, ['--system']);
+      assert.strictEqual(r.status, 0, 'install --system failed: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /Installed via dpkg \(some-future-name\)/);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('uninstalls the kasir-mu package dpkg actually registered', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      writeFileSync(fx.state, 'kasir-mu\n');
+      const r = runUninstall(fx);
+      assert.strictEqual(r.status, 0, 'uninstall.sh failed: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /Removing kasir-mu package/);
+      assert.ok(!existsSync(fx.state), 'the kasir-mu package was not removed');
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }

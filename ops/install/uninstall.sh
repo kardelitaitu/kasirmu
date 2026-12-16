@@ -5,7 +5,7 @@
 # create, rather than guessing install paths:
 #
 #   Linux  per-user  ~/.local/bin/kasir.mu.AppImage + ~/.local/share/applications/kasir.mu.desktop
-#   Linux  system    dpkg -r kasir.mu (Debian/Ubuntu), else /opt/kasir.mu +
+#   Linux  system    dpkg -r kasir-mu (Debian/Ubuntu; legacy kasir.mu too), else /opt/kasir.mu +
 #                    /usr/local/bin/kasir.mu + /usr/share/applications/kasir.mu.desktop
 #   macOS            /Applications/kasir.mu.app
 #
@@ -66,15 +66,20 @@ else
         if [ -e "$f" ]; then rm -f "$f"; echo "Removing $f"; found=1; fi
     done
 
-    # System footprint (Debian/Ubuntu .deb install).
-    if command -v dpkg >/dev/null 2>&1 && dpkg -s kasir.mu >/dev/null 2>&1; then
-        echo "Removing kasir.mu package"
-        if ! $SUDO dpkg -r kasir.mu >/dev/null 2>&1; then
-            echo "ERROR: dpkg -r kasir.mu failed (run it manually)." >&2
-            exit 2
+    # System footprint (Debian/Ubuntu .deb install). tauri-bundler kebab-cases
+    # the productName, so the package is `kasir-mu`; the `kasir.mu` spelling
+    # is kept as a legacy alias so older installs still uninstall.
+    for DEB_PACKAGE in kasir-mu kasir.mu; do
+        if command -v dpkg >/dev/null 2>&1 && dpkg -s "$DEB_PACKAGE" >/dev/null 2>&1; then
+            echo "Removing $DEB_PACKAGE package"
+            if ! $SUDO dpkg -r "$DEB_PACKAGE" >/dev/null 2>&1; then
+                echo "ERROR: dpkg -r $DEB_PACKAGE failed (run it manually)." >&2
+                exit 2
+            fi
+            found=1
+            break
         fi
-        found=1
-    fi
+    done
     # System footprint (AppImage -> /opt fallback install).
     if [ -d /opt/kasir.mu ]; then
         echo "Removing /opt/kasir.mu"
