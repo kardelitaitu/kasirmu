@@ -38,7 +38,9 @@ the platform supports it (`.deb`/`/opt` on Linux, MSI on Windows).
 
 1. **Resolve** — read `latest.json` / `beta.json` from the release (the
    same signed manifest the in-app updater trusts); no GitHub API, no rate
-   limits.
+   limits. The manifest's `darwin-*` entry names the in-app update payload
+   (`*.app.tar.gz`), so on macOS the installer picks the release `*.dmg`
+   from `SHA256SUMS.txt` instead.
 2. **Verify** — the installer and the script itself (when run from disk)
    are SHA-256 checked against `SHA256SUMS.txt` from the same release over
    HTTPS. Mismatch aborts before anything executes.
