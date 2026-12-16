@@ -132,6 +132,16 @@
   align-items: center;
   gap: var(--space-1_5);
   min-height: var(--touch-target-min);
+  /* The shared .btn--primary fill is the raw accent; white text on the dark
+     default accent (#147EFB) is 3.88:1. Mix with ink so the fill clears
+     AA-normal in both themes without changing the global button. */
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
+  border-color: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
+}
+
+.sales-history-header-actions .sales-history-export-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
+  border-color: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
 }
 
 /* ── Filter bar ──────────────────────────────────────────── */
@@ -219,7 +229,7 @@
 
 .sales-history-chip:hover {
   border-color: var(--color-accent);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   background: var(--color-bg-hover);
 }
 
@@ -229,14 +239,14 @@
 }
 
 .sales-history-chip--active {
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   border-color: var(--color-accent);
   box-shadow: var(--shadow-sm);
 }
 
 .sales-history-chip--active:hover {
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   opacity: 0.92;
 }
@@ -346,7 +356,7 @@
 
 .sales-history-clear-filters-btn:hover {
   border-color: var(--color-danger);
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   background: var(--color-bg-hover);
 }
 
@@ -514,7 +524,7 @@
   padding: var(--space-2) var(--space-3);
   background: var(--color-bg-surface);
   font-weight: var(--font-weight-semibold);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   font-size: var(--text-2xs);
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -541,7 +551,7 @@
 
 .sales-history-cell-subid {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   margin-top: 1px;
 }
 
@@ -624,7 +634,7 @@
 .sales-history-action-btn:hover {
   background: var(--color-bg-hover);
   border-color: var(--color-accent);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
 }
 .sales-history-action-btn:focus-visible {
   outline: 2px solid var(--color-border-focus);
@@ -771,7 +781,7 @@
 
 .sales-history-stamp-preview {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   margin-top: var(--space-1);
 }
 
@@ -830,7 +840,7 @@
 
 .sales-history-efaktur-empty {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   margin-top: var(--space-1);
 }
 
@@ -906,7 +916,7 @@
 .sales-history-lines-table th {
   font-weight: var(--font-weight-semibold);
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 /* The detail modal's Line Items heading was an unstyled default h3: it touched
@@ -936,7 +946,7 @@
 
 .sales-history-page-info {
   font-size: var(--text-sm);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   margin-left: var(--space-2);
 }
 
@@ -959,7 +969,7 @@
   font-family: var(--font-sans);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-medium);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   background: var(--color-bg-primary);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -990,7 +1000,7 @@
 
 .sales-history-page-size-label {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   white-space: nowrap;
 }
 
@@ -1036,7 +1046,7 @@
   background: var(--color-warning-bg);
   border: 1px solid var(--color-warning-dim);
   border-radius: var(--radius-md);
-  color: var(--color-warning);
+  color: color-mix(in srgb, var(--color-warning) 65%, var(--color-fg));
   font-size: var(--text-sm);
 }
 
@@ -1058,7 +1068,7 @@
   background: var(--color-warning-bg);
   border: 1px solid var(--color-warning-dim);
   border-radius: var(--radius-md);
-  color: var(--color-warning);
+  color: color-mix(in srgb, var(--color-warning) 65%, var(--color-fg));
   font-size: var(--text-sm);
 }
 
@@ -1080,7 +1090,7 @@
   background: var(--color-warning-bg);
   border: 1px solid var(--color-warning-dim);
   border-radius: var(--radius-md);
-  color: var(--color-warning);
+  color: color-mix(in srgb, var(--color-warning) 65%, var(--color-fg));
   font-size: var(--text-sm);
 }
 
@@ -1114,7 +1124,7 @@
 
 .sales-history-refund-total {
   font-weight: var(--font-weight-bold);
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   font-family: var(--font-mono);
 }
 
@@ -1162,7 +1172,7 @@
   background: var(--color-danger-bg);
   border: 1px solid var(--color-danger-dim);
   border-radius: var(--radius-md);
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   font-size: var(--text-sm);
   font-weight: var(--font-weight-medium);
   line-height: var(--leading-normal);
@@ -1183,7 +1193,7 @@
   font-family: var(--font-sans);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
-  color: var(--color-accent-fg);
+  color: var(--color-danger-fg);
   background: var(--color-danger);
   border: none;
   border-radius: var(--radius-md);
@@ -1247,7 +1257,7 @@
 }
 
 .sales-history-cell-negative {
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
 }
 
 /* ── Narrow-container tier (ADR-0001 T2 / Slice 5) ──────────────────
@@ -1398,7 +1408,7 @@
 
 .sales-history-statutory-invoice-empty {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   margin-top: var(--space-1);
 }
 
@@ -1416,7 +1426,7 @@
 }
 
 .sales-history-detail-discount {
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
 }
 
 .sales-history-detail-discount-label {
@@ -1429,7 +1439,7 @@
 }
 
 .sales-history-detail-tip {
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
 }
 
 /* Line items modifiers & courses */
@@ -1442,7 +1452,7 @@
   font-size: 0.6875rem;
   font-weight: var(--font-weight-semibold);
   text-transform: capitalize;
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   background: var(--color-accent-dim);
   padding: 1px var(--space-1_5);
   border-radius: var(--radius-sm);
