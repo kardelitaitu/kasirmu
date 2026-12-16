@@ -33,7 +33,7 @@ import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import UpdateBanner from '@/app/UpdateBanner';
 import { setShellKind } from '@/utils/shellKind';
-import { resetUpdaterInstall } from '@/hooks/useUpdaterInstall';
+import { DOWNLOAD_TIMEOUT_MS, resetUpdaterInstall } from '@/hooks/useUpdaterInstall';
 
 type DownloadEvent =
   | { event: 'Started'; data: { contentLength?: number } }
@@ -345,6 +345,34 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
 
     release?.();
     await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(1));
+  });
+
+  it('gives the desktop download a finite total timeout so a dead socket cannot hang the install forever', async () => {
+    // Without a timeout option the plugin keeps Update.timeout = None and the
+    // reqwest client has none of its own; a socket that connects and stops
+    // sending leaves downloadAndInstall pending, the shared store stuck on
+    // installing: true and every surface's Install button disabled, with no
+    // cancel control. The option is a TOTAL deadline (ClientBuilder::timeout),
+    // so the pin checks it is passed at all rather than its exact value.
+    const downloadAndInstall = vi.fn(
+      (_onEvent?: (e: DownloadEvent) => void, _options?: { timeout?: number }) => Promise.resolve(),
+    );
+    const instance = {
+      rawJson: { version: '9.9.9' },
+      downloadAndInstall,
+    };
+    mocks.version.state = 'update';
+    mocks.version.availableVersion = '9.9.9';
+    mocks.version.instance = instance;
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+
+    await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(1));
+    expect(downloadAndInstall.mock.calls[0]?.[1]).toMatchObject({ timeout: DOWNLOAD_TIMEOUT_MS });
+    expect(Number.isFinite(downloadAndInstall.mock.calls[0]?.[1]?.timeout)).toBe(true);
   });
 
   it('says the update is installed when the plugin RESOLVES without exiting', async () => {

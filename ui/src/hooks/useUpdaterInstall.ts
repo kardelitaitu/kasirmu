@@ -40,6 +40,31 @@ import {
   persistUpdaterSetting,
 } from '@/utils/updater-manifest';
 
+/**
+ * Total budget for one desktop payload download, in milliseconds.
+ *
+ * The plugin's JS `DownloadOptions.timeout` maps to `ClientBuilder::timeout`
+ * (tauri-plugin-updater 2.10.1 commands.rs:175-177 -> updater.rs:670-672),
+ * a TOTAL deadline from connect through the last body byte — not a per-read
+ * inactivity ceiling. `useVersionStatus` already passes `CHECK_TIMEOUT_MS`
+ * for its 15 s manifest request; this is the download's equivalent. Without
+ * it `Update.timeout` stays `None` and the reqwest client has no timeout of
+ * any kind, so a socket that connects and then stops sending leaves
+ * `downloadAndInstall()` pending forever. The shared store then stays
+ * `installing: true` on every surface (banner and Settings card), the Install
+ * button is disabled on both, and there is no cancel control: the only escape
+ * is killing the app.
+ *
+ * 30 minutes is generous on purpose: this is a whole-request deadline, so the
+ * value has to cover a real payload on a slow shop link rather than only a
+ * healthy one (a 100 MB payload needs ~0.9 Mbit/s to fit in 15 minutes). It is
+ * still finite: a dead connection surfaces as a retryable error instead of a
+ * permanent spinner. The per-read ceiling the Android downloader uses
+ * (`DOWNLOAD_READ_TIMEOUT`, 30 s) cannot be set from JS — `DownloadOptions`
+ * exposes only this total deadline.
+ */
+export const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
+
 /** What an install attempt is doing right now. */
 export interface UpdaterInstallSnapshot {
   /** Install handed off (or attempting to); the app may restart. */
@@ -178,7 +203,7 @@ async function runInstall({
       // one (spinner-as-0%, or bytes-only) is worse than none.
       if (total <= 0) return;
       patch({ downloadPercent: Math.min(100, Math.round((received / total) * 100)) });
-    });
+    }, { timeout: DOWNLOAD_TIMEOUT_MS });
 
     // 6. The payload is verified and INSTALLED. On Windows the plugin already
     //    exited the process above (this line is unreachable there); on macOS
