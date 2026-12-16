@@ -203,6 +203,24 @@ describe('RetailPosScreen — rendering', () => {
     expect(screen.getByText('F10')).toBeInTheDocument();
   });
 
+  it('exposes one main landmark and one named function-bar region (axe region/landmark-one-main)', async () => {
+    // Measured 2026-12-16 on the dev mock at 1440x900 with ?memos=2: axe
+    // reported landmark-one-main plus 101 region nodes because #retail-main was
+    // a div outside any landmark, and the function bar sat outside one too.
+    // Every control and the whole product table must be inside a landmark.
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getByText('F1')).toBeInTheDocument());
+    const main = screen.getByRole('main');
+    expect(main.id).toBe('retail-main');
+    expect(main.querySelector('.retail-products-column')).not.toBeNull();
+    expect(main.querySelector('.retail-cart')).not.toBeNull();
+    const region = screen.getByRole('region', { name: 'Function bar' });
+    expect(region.querySelector('.retail-fn-bar')).not.toBeNull();
+    // The cart totals card is inside <main>, so it must not become a page footer
+    // (contentinfo must stay top-level).
+    expect(document.querySelectorAll('footer')).toHaveLength(0);
+  });
+
   // A store switch must not let a SLOWER earlier shift read win (guard added in
   // 116803906). The sink is the header shift badge, one of three distinct strings.
   //

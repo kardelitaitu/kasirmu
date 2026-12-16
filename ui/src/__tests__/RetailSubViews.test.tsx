@@ -102,6 +102,11 @@ describe('RetailSubViews', () => {
       // Check that SalesHistoryScreen is rendered — with hideTitle so the
       // sub-view header is the only page heading (no "History" + "Sales History" stack)
       expect(screen.getByTestId('sales-history-screen')).toBeInTheDocument();
+      // The sub-view body is the page's main landmark (axe marketing: a
+      // fullscreen retail screen kept no <main> when it replaced the POS).
+      const main = screen.getByRole('main');
+      expect(main.id).toBe('retail-subview-main');
+      expect(main.querySelector('[data-testid="sales-history-screen"]')).not.toBeNull();
       expect(vi.mocked(SalesHistoryScreen).mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({ hideTitle: true }),
       );
@@ -148,6 +153,7 @@ describe('RetailSubViews', () => {
       expect(vi.mocked(TableManagementScreen).mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({ hideTitle: true }),
       );
+      expect(screen.getByRole('main').id).toBe('retail-subview-main');
     });
   });
 
@@ -173,6 +179,7 @@ describe('RetailSubViews', () => {
 
       // Check that ProductLookupScreen is rendered
       expect(screen.getByTestId('product-lookup-screen')).toBeInTheDocument();
+      expect(screen.getByRole('main').id).toBe('retail-subview-main');
 
       // Verify that ProductLookupScreen received the onAddProduct prop
       const productLookupCalls = vi.mocked(ProductLookupScreen).mock.calls;

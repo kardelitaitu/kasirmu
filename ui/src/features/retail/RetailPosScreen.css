@@ -1433,6 +1433,11 @@
    family. The keycap is a small outlined mono chip instead of the old
    glow-on-navy treatment. */
 
+.retail-fn-region {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
 .retail-fn-bar {
   display: flex;
   align-items: center;

@@ -23,9 +23,9 @@ export function SalesHistoryView({ onBack }: SalesHistoryViewProps) {
         onBack={onBack}
         skipTarget="retail-subview-main"
       />
-      <div id="retail-subview-main">
+      <main id="retail-subview-main">
         <SalesHistoryScreen hideTitle />
-      </div>
+      </main>
     </div>
   );
 }
@@ -47,9 +47,9 @@ export function TableManagementView({ onBack }: TableManagementViewProps) {
         onBack={onBack}
         skipTarget="retail-subview-main"
       />
-      <div id="retail-subview-main">
+      <main id="retail-subview-main">
         <TableManagementScreen hideTitle />
-      </div>
+      </main>
     </div>
   );
 }
@@ -72,7 +72,7 @@ export function StockInquiryView({ onBack, onAddProduct }: StockInquiryViewProps
         onBack={onBack}
         skipTarget="retail-subview-main"
       />
-      <div id="retail-subview-main">
+      <main id="retail-subview-main">
         <ProductLookupScreen onAddProduct={(p) => onAddProduct({
           sku: p.sku, name: p.name, category: p.category,
           price: p.price, barcode: p.barcode ?? null,
@@ -80,7 +80,7 @@ export function StockInquiryView({ onBack, onAddProduct }: StockInquiryViewProps
           product_type: p.productType,
           tax_rate_ids: [], created_at: p.createdAt ?? '', price_updated_at: p.priceUpdatedAt ?? '',
         })} />
-      </div>
+      </main>
     </div>
   );
 }

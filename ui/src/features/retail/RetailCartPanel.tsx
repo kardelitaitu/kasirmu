@@ -333,7 +333,9 @@ export default function RetailCartPanel({
               </div>
             )}
 
-            <footer className="retail-cart-footer">
+            {/* A plain div, not <footer>: contentinfo must be top-level, and this
+                card sits inside <main>. */}
+            <div className="retail-cart-footer">
               <div className="retail-cart-totals">
                 <div className="retail-total-row">
                   <span>{l10n.getString('pos-cart-subtotal')}</span>
@@ -427,7 +429,7 @@ export default function RetailCartPanel({
                   {l10n.getString('sale-pay-button')}
                 </button>
               </div>
-            </footer>
+            </div>
           </>
         )}
       </div>

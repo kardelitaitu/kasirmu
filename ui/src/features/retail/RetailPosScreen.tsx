@@ -2142,7 +2142,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       />
 
       {/* ── Main area ───────────────────────── */}
-      <div id="retail-main" className={`retail-main${sidebarOpen ? ' retail-main--sidebar-open' : ''}`} ref={retailPosRef}>
+      <main id="retail-main" className={`retail-main${sidebarOpen ? ' retail-main--sidebar-open' : ''}`} ref={retailPosRef}>
         {/* Left sidebar panel — mirrors the Restaurant POS sidebar */}
         <RetailSidebar
           open={sidebarOpen}
@@ -2295,9 +2295,10 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
           onDismissUndo={handleDismissUndo}
           onEnsureCart={ensureCart}
         />
-      </div>
+      </main>
 
       {/* ── Function bar (bottom) ──────────── */}
+      <section className="retail-fn-region" aria-label={requiredLocalized(l10n, 'retail-fn-bar-aria')}>
       <RetailFnBar
         linesLength={lines.length}
         heldCartId={heldCartId}
@@ -2316,6 +2317,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         onNavigateKds={() => onNavigate?.('kds')}
         skuInputRef={skuInputRef}
       />
+      </section>
       <RetailReminderPopup
         lowStockCount={lowStockCount}
         creditCount={creditSales.length}
