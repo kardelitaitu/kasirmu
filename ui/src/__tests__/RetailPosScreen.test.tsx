@@ -6,7 +6,7 @@
 // the payment modal or long-press timers. 24 tests.
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, renderWithProvidersSync, rerenderWithProviders } from '@/__tests__/test-utils/render';
 import { createUsePosStateMock } from '@/__tests__/test-utils/mocks/usePosState';
@@ -316,6 +316,44 @@ describe('RetailPosScreen — rendering', () => {
   it('displays "No shift" badge when no active shift', async () => {
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
     await waitFor(() => expect(screen.getByText(/No shift/)).toBeInTheDocument());
+  });
+
+  it('re-enables the function bar after closing the shift and dismissing its summary', async () => {
+    // Measured on the dev mock 2026-12-17 at 960x600: after Close Shift -> Done
+    // the function bar's Customer / Open Shift buttons did nothing because the
+    // closed-shift form gate (showCloseShift) was never reset on success, so
+    // isAnyOverlayOpen() stayed true forever.
+    const shifts = await import('@/api/shifts');
+    const now = new Date().toISOString();
+    const openShift = {
+      id: 'shift-1', userId: 'user-1', terminalId: null,
+      openedAt: now, closedAt: null,
+      openingBalanceMinor: 100000, closingBalanceMinor: null,
+      expectedCashMinor: null, cashDifferenceMinor: null,
+      totalSalesMinor: 50000, totalCashMinor: 50000, totalCardMinor: 0,
+      totalOtherMinor: 0, totalVoidsMinor: 0, totalRefundsMinor: 0,
+      totalPayoutsMinor: 0, notes: '', status: 'open',
+      createdAt: now, updatedAt: now,
+    };
+    vi.mocked(shifts.getActiveShiftScoped).mockResolvedValue(openShift as never);
+    vi.mocked(shifts.closeShiftScoped).mockResolvedValueOnce({
+      ...openShift, status: 'closed', closedAt: now,
+      closingBalanceMinor: 500000, expectedCashMinor: 50000, cashDifferenceMinor: 0,
+    } as never);
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    const closeBtn = await screen.findByRole('button', { name: /Close Shift/i });
+    await userEvent.click(closeBtn);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(dialog.querySelector('input')!, { target: { value: '500000' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Close$/i }));
+    await waitFor(() => expect(shifts.closeShiftScoped).toHaveBeenCalled());
+    await screen.findByText('Shift Closed');
+    await userEvent.click(screen.getByRole('button', { name: /^Done$/i }));
+    await waitFor(() => expect(screen.queryByText('Shift Closed')).not.toBeInTheDocument(), { timeout: 1500 });
+
+    await userEvent.click(screen.getByRole('button', { name: /Customer/i }));
+    await waitFor(() => expect(screen.getByText('Select Customer')).toBeInTheDocument());
   });
 
   // A REJECTED active-shift read is not "no shift open" — the bridge answers

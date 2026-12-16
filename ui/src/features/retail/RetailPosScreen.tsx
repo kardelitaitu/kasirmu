@@ -1254,6 +1254,12 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       const s = await closeShiftScoped(sessionToken, activeShift.id, val, shiftNotes || null);
       setClosedShiftSummary(s);
       setActiveShift(null);
+      // The closed-shift form is replaced by the summary; leaving showCloseShift
+      // true after the summary closes (it is the summary's sibling gate) made
+      // isAnyOverlayOpen() stay true forever, which silently disabled every
+      // function-bar modal (Customer, Discount, Open Shift) for the rest of the
+      // terminal session until reload.
+      setShowCloseShift(false);
     } catch (e) {
       setCloseShiftError((e instanceof Error ? e.message : String(e)) ?? (requiredLocalized(l10n, 'pos-close-shift-failed')));
     } finally {
