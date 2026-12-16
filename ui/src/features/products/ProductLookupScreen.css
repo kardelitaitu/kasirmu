@@ -122,6 +122,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 
 .product-search-input {
   width: 100%;
+  min-height: var(--touch-target-min);
   padding: var(--space-2_5) var(--space-3) var(--space-2_5) var(--space-9);
   font-family: var(--font-sans);
   font-size: var(--text-base);
@@ -153,6 +154,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 
 .product-barcode-input {
   width: 10rem;
+  min-height: var(--touch-target-min);
   padding: var(--space-2_5) var(--space-3);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
@@ -181,6 +183,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
   align-items: center;
   justify-content: center;
   gap: var(--space-1_5);
+  min-height: var(--touch-target-min);
   padding: var(--space-2) var(--space-3);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
@@ -511,6 +514,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 /* ── Empty state ────────────────────────────────── */
 .product-retry-btn {
   margin-top: var(--space-2);
+  min-height: var(--touch-target-min);
   padding: var(--space-2) var(--space-4);
   font: inherit;
   font-size: var(--text-sm);
@@ -556,6 +560,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 /* EMPTY-05: clear/reset action in the no-results state. */
 .product-empty-clear-search {
   margin-top: var(--space-2);
+  min-height: var(--touch-target-min);
   padding: var(--space-2) var(--space-4);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-medium);
