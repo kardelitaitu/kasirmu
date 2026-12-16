@@ -40,7 +40,7 @@ Options:
 
 The default install is **per-user, no elevation**: the Tauri NSIS installer
 is compiled with `installMode=currentUser`, so it installs to
-`%LOCALAPPDATA%\Programs\kasir.mu`, creates the Start Menu shortcut and the
+`%LOCALAPPDATA%\kasir.mu` (executable `kasirmu-app.exe`), creates the Start Menu shortcut and the
 HKCU uninstall registry entry, and never shows a UAC prompt. Running the
 script again over an existing install upgrades in place.
 
@@ -54,10 +54,10 @@ irm https://github.com/kardelitaitu/kasirmu/releases/latest/download/uninstall.p
 ```
 
 The script locates the uninstall entry the installer itself wrote to the
-registry (HKCU for per-user, HKLM for per-machine), stops a running kasir.mu,
-and runs the uninstaller silently. `-Purge` additionally removes
+registry (HKCU for per-user, HKLM for per-machine), stops a running kasirmu-app
+(the Cargo binary name), and runs the uninstaller silently. `-Purge` additionally removes
 `%APPDATA%\mu.kasir.app` / `%LOCALAPPDATA%\mu.kasir.app` and the install
-directory — it cannot be undone.
+directory (`%LOCALAPPDATA%\kasir.mu`) — it cannot be undone.
 
 ## How it works (security model)
 

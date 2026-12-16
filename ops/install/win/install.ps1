@@ -18,7 +18,7 @@
          fail — the checksum is the integrity guarantee.
       4. Runs the Tauri NSIS installer silently (/S). The installer is
          compiled with installMode=currentUser, so it installs to
-         %LOCALAPPDATA%\Programs\kasir.mu with no UAC prompt.
+         %LOCALAPPDATA%\kasir.mu (kasirmu-app.exe) with no UAC prompt.
       5. With -System, installs per-machine to Program Files via the MSI
          asset (msiexec /qn — a UAC prompt is expected there).
 
@@ -193,7 +193,7 @@ try {
         else { Write-Warn "Authenticode status: $($sig.Status) — checksum already verified." }
 
         if ($DryRun) {
-            Write-Ok "Dry run: would run '$exeName /S' (per-user, %LOCALAPPDATA%\Programs\kasir.mu)."
+            Write-Ok "Dry run: would run '$exeName /S' (per-user, %LOCALAPPDATA%\kasir.mu)."
             exit 0
         }
         Write-Step "Installing kasir.mu $($manifest.version) (silent)..."
@@ -202,7 +202,12 @@ try {
         Write-Ok 'Install complete.'
 
         if (-not $NoLaunch) {
-            $appExe = Join-Path $env:LOCALAPPDATA 'Programs\kasir.mu\kasir.mu.exe'
+            # Tauri's NSIS currentUser mode installs to
+            # $LOCALAPPDATA\${PRODUCTNAME} (tauri-bundler installer.nsi:
+            # `StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"`) and copies the
+            # Cargo main binary unchanged, so the executable is
+            # kasirmu-app.exe (Cargo [[bin]] name), not kasir.mu.exe.
+            $appExe = Join-Path $env:LOCALAPPDATA 'kasir.mu\kasirmu-app.exe'
             if (Test-Path $appExe) { Start-Process $appExe; Write-Ok 'Launching kasir.mu.' }
             else { Write-Warn "App not found at $appExe — launch kasir.mu from the Start Menu." }
         }

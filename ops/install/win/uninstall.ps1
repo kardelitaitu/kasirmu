@@ -64,7 +64,11 @@ if (-not $command) { Fail 'Uninstall entry found but it carries no uninstall com
 Write-Host "Uninstall command: $command"
 
 # ── Stop a running app (NSIS aborts uninstall if the app is running) ─────
-Get-Process -Name 'kasir.mu' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# The installed executable is kasirmu-app.exe (Cargo [[bin]] name); older
+# builds may still run as kasir.mu.exe, so stop both names.
+foreach ($processName in @('kasirmu-app', 'kasir.mu')) {
+    Get-Process -Name $processName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
 
 # ── Run the uninstaller silently ─────────────────────────────────────────
 # UninstallString is usually a quoted exe path + args ("C:\...\uninstall.exe");
@@ -96,6 +100,9 @@ if ($Purge) {
     $dirs = @(
         (Join-Path $env:APPDATA 'mu.kasir.app'),
         (Join-Path $env:LOCALAPPDATA 'mu.kasir.app'),
+        # Tauri's NSIS currentUser install directory, plus the old guessed
+        # Programs\ path that no Tauri version ever produced.
+        (Join-Path $env:LOCALAPPDATA 'kasir.mu'),
         (Join-Path $env:LOCALAPPDATA 'Programs\kasir.mu')
     )
     foreach ($d in $dirs) {

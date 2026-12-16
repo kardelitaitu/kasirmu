@@ -29,7 +29,7 @@ curl -fsSL https://github.com/kardelitaitu/kasirmu/releases/latest/download/inst
 ```
 
 Both installers default to a **per-user, no-elevation** install:
-`%LOCALAPPDATA%\Programs\kasir.mu` on Windows (NSIS `currentUser`),
+`%LOCALAPPDATA%\kasir.mu` on Windows (NSIS `currentUser`),
 `~/.local/bin` + launcher entry on Linux (AppImage), `/Applications` on
 macOS (DMG). `--system` / `-System` opts into a per-machine install where
 the platform supports it (`.deb`/`/opt` on Linux, MSI on Windows).
