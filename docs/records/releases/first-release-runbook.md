@@ -458,8 +458,9 @@ or first run the app:
 2. **SignPath — `release.yml` (public free route).** Free code signing for
    qualifying open-source projects, cloud-HSM key, publicly trusted chain.
    The workflow now uploads the Windows NSIS/MSI installers unsigned, submits
-   them to SignPath (`signpath/github-action-submit-signing-request@v2`),
-   and uploads the signed result — a **no-op until** `SIGNPATH_API_TOKEN`
+   them to SignPath (`signpath/github-action-submit-signing-request@v3.0`,
+   pinned to its commit SHA), re-signs the updater payloads over the signed
+   bytes, and uploads the signed result — a **no-op until** `SIGNPATH_API_TOKEN`
    (secret) plus the three `SIGNPATH_*` variables are configured. This is the
    only free route that removes SmartScreen for **end users**.
 3. **Paid `UPDATER_CERT` (OV/EV).** Existing optional path; unchanged.
@@ -485,9 +486,10 @@ Summary of the one-time setup:
 1. Apply for free open-source signing at signpath.org (org + project +
    signing policy must be approved; GitHub App or API token required).
 2. Configure the SignPath **Artifact Configuration** as `<zip-file>` root —
-   `actions/upload-artifact@v4` uploads ZIP archives by default, and SignPath
+   `actions/upload-artifact@v7.0.1` uploads ZIP archives by default, and SignPath
    needs the artifact configuration to unwrap them (SignPath docs note this
-   explicitly).
+   explicitly). The candidate is staged flat (`signpath-candidate/`), so the
+   configuration's `*.exe`/`*.msi` paths match at the ZIP root.
 3. Set `SIGNPATH_API_TOKEN` as a **secret**; the three `SIGNPATH_*` values as
    **variables**.
 4. Verify the workflow's "Sign installers with SignPath" step runs on the

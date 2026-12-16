@@ -28,7 +28,7 @@
 
 ## 0. What SignPath signs and how (the mechanics)
 
-`actions/upload-artifact@v4` uploads the NSIS `.exe` + MSI `.msi` as a
+`actions/upload-artifact@v7.0.1` uploads the NSIS `.exe` + MSI `.msi` as a
 **ZIP archive**. The action then submits a signing request referencing that
 artifact's ID; SignPath unwraps the ZIP, signs each matching element with a
 **cloud-HSM** certificate, and the action downloads the signed files. This
@@ -44,6 +44,14 @@ The workflow's Windows job (`.github/workflows/release.yml`, steps in the
 `desktop-windows` matrix row) does the upload → sign → re-upload dance with
 `continue-on-error: true`, so a SignPath outage degrades to the unsigned
 fallback rather than failing the release.
+
+SignPath rewrites the bytes of the .exe/.msi when it adds the Authenticode
+signature, which invalidates the updater `.sig` tauri produced over the
+unsigned file. The workflow therefore runs `cargo tauri signer sign
+--app-version` on the signed installers before uploading them; the candidate
+artifact is staged flat (`signpath-candidate/`) so the `*.exe` / `*.msi`
+paths in the Artifact Configuration match at the ZIP root, and the publish job
+downloads only the `desktop-*` target artifacts (never the unsigned candidate).
 
 ---
 

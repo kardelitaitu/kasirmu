@@ -198,7 +198,7 @@ that operators must know how to rotate safely (audit finding **L-4**).
    - `UPDATER_CERT` (paid OV/EV cert, optional) — classic signtool signing.
    - **SignPath** (free public-trust signing for qualifying OSS projects) —
      the workflow uploads the Windows installers unsigned, submits them to
-     `signpath/github-action-submit-signing-request@v2` (gated on the
+     `signpath/github-action-submit-signing-request@v3.0` (gated on the
      `SIGNPATH_API_TOKEN` secret + three `SIGNPATH_*` variables), and
      uploads the signed result. This is the route that removes SmartScreen
      "unknown publisher" for **end users** without buying a certificate.
