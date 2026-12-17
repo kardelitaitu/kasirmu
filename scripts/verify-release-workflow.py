@@ -731,7 +731,7 @@ MUTATIONS: list[tuple[str, str, str]] = [
     # against the emitted keys, which is the only thing that catches a bundler
     # that silently stopped signing a package type.
     ("trust an emit that never fired",
-     '            if [ -n "$(find artifacts -type f -name "*.$bundle" | head -1)" ]; then',
+     '            if [ -n "$(find artifacts -type f -name "*.$bundle" -print -quit)" ]; then',
      '            if false; then'),
     # The attestation step lists subjects by hand. Dropping a class (the macOS
     # updater payload or the checksum file) still produces a valid attestation
@@ -782,10 +782,10 @@ MUTATIONS: list[tuple[str, str, str]] = [
     # */bundle/macos/ find matches nothing -- the darwin keys vanish silently
     # and the release dies at the inventory gate naming the wrong cause.
     ("look for the macOS payload under bundle/macos",
-     "          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' | head -1)",
+     "          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' -print -quit)",
      "          MAC_SIG=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)"),
     ("look for the macOS payload under bundle/macos at verify time",
-     "          MAC_PAYLOAD=$(find artifacts -type f -name '*.app.tar.gz' | head -1)",
+     "          MAC_PAYLOAD=$(find artifacts -type f -name '*.app.tar.gz' -print -quit)",
      "          MAC_PAYLOAD=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)"),
     ("look for the macOS payload under bundle/macos in the checksum pass",
      "          done < <(find artifacts -type f -name '*.app.tar.gz.sig' -print0)",
@@ -928,7 +928,7 @@ def self_test(*, _ladder_owner=None) -> int:
         # least-common-ancestor rooting, so the control fixture carries the
         # name-based form the new rule demands.
         "      - run: |\n"
-        "          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' | head -1)\n"
+        "          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' -print -quit)\n"
         # The publish job must also carry the latest.json/asset cross-check,
         # because the gate requires it to EXIST and to FAIL: the clean fixture
         # is the control that proves those two rules are satisfied rather than
@@ -1119,7 +1119,7 @@ def _shell_ladder_body() -> int:
         "            echo \"$ext\"\n"
         "          done\n"
         "      - run: |\n"
-        "          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' | head -1)\n"
+        "          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' -print -quit)\n"
         # GOOD must be sound on EVERY other family, not just the inventory one.
         # It was missing the latest.json/asset cross-check, so rung 1's fixture
         # earned two findings -- its own 'zst' demand AND this absent gate -- and

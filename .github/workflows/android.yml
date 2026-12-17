@@ -226,7 +226,7 @@ jobs:
         continue-on-error: true
         run: |
           APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -1)
-          APK=$(find apps/mobile-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
+          APK=$(find apps/mobile-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print -quit)
           echo "apksigner: $APKSIGNER"
           "$APKSIGNER" verify --print-certs "$APK"
 
