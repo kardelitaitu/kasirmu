@@ -312,3 +312,17 @@ not when the checklist above is full.
   src/__tests__/subViewTouchTargets.test.ts` 3 files / 102 tests passed. The full `bash
   scripts/check.sh` and `cd ui && npm run check:all` were not re-run on the day. §3.2 (Windows
   lane rebuild/digests) and §3.4 (tablet timing) remain open; no push.
+
+- **2026-12-17 (late) — 175 in-window commits and the record backfilled.** Nine more commits landed
+  after the first 2026-12-17 log entry: `53223d468`, `d2157a38f`, `dcdd70eb7`, `514472517`,
+  `6ca164341`, `ac876da97`, `d37f7bf02`, `eb153e0db`, `e50ef048e` (updater resume/checksum bounds,
+  Linux cache purge, Android NDK pipefail, docs). `git log --since 2026-12-15T00:00:00+07:00` now
+  shows 175 commits in-window before this session's three: Dec 15 = 80, Dec 16 = 49, Dec 17 = 46.
+  **Record repair this session:** re-anchored three stale comment citations and pragma'd the three
+  deliberate gate fixtures (`d67019192`, `281837a2c`; `node scripts/check-comment-citations.mjs`
+  now 0 findings / 1387 citations / 2232 files at HEAD); closed `SET-WRITE-TX-01` in the register
+  (`2b2ec862d`, repair already in `a0d7b3e84`, `cargo test -p modules-settings` 23 passed + 1
+  doctest); backfilled the 2026-12-15 and 2026-12-16 journal entries plus this late-day note.
+  **Still open:** full `bash scripts/check.sh` and `cd ui && npm run check:all` not re-run since the
+  last full pass; §3.2 (Windows lane) and §3.4 (tablet timing); `TOP-PIN-01` and `TENANT-UNIQUE-01`
+  owner rulings; no push.

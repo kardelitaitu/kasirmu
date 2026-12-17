@@ -5280,3 +5280,83 @@ Open objectives carried verbatim: UPDR-01 wiring stays OPEN as owner-design work
 discriminator); PLG-LINETARGET-01 implementation stays OPEN as owner-design work (the sale model has
 no per-line discount field). The PR/push decision is the user (branch 0.0.42 has no upstream and no
 open PR).
+
+## 2026-12-15 — Store POS retail UX refactor: 80 commits (backfilled 2026-12-17)
+
+**What landed.** A day-long Store POS retail pass, 80 commits, by theme:
+Store POS shell & layout — left sidebar (`692c8a042`), header and cart aligned with Restaurant POS
+(`0927cb356`), function bar as shortcut chips (`f2060aadf`, `592e8447a`, `4bbe4f7f9`), sub-view
+header/back chip (`031d3ea41`, `c46647bc4`), cart empty state and wording (`cff5033c3`, `018b05ef7`),
+sidebar copyright contrast (`d848e83f0`); product table/tiles/category strip — `ccc073f58`,
+`b4d439357`, `d05507463`, `381fe432c`, `1cc241e05`, `181c1b51b`, `6d9745235`, `c43629156`,
+`889bfcbfc`, `942f62b23`, `8cd82c551`, `35322e2ca`, `83a703595`, `eecc374d0`, `086f551ea`; cart line
+modifiers & chips (`9c14e6e38`, `338fad4ae`, `55d4a462f`, `1e1a4d3ab`, `b18d75e79`, `ec703ddaa`);
+touch targets to the 44px floor (`f79158ea3`, `0bb6628dd`, `cc5bec35b`, `ab14c229c`, `61e93628d`);
+modals (shift/product/customer/held/discount/payment) (`e364de4f7`, `7be4d0b76`, `5635b3dca`,
+`4587ed2e9`, `684418e34`, `5ba8ab28d`, `d16c34e3f`, `142cb9880`, `4d72378ee`, `27bd72f30`); overlay
+stacking & Escape (`05bab409a`, `a82ecd63d`, `f690f9f67`, `711bea398`, `4bfd38860`, `3713fa4f3`,
+`3f785f849`, `e1f68ad68`); retail wording/catalog (`5b61df4ba`, `6a7fe6569`, `315c5252a`); licence
+verdict opens the web dashboard (`f169b8014`, `94d69c90d`, `886dde9bf`, ADR `1674c8cb5`); mobile
+snapshot collision (`379b4cdeb`), APK download confinement (`52a249631`), bounded updater check
+(`011e1ae00`, `96afa1f5e`), release signing/attestation docs (`c6527fd39`, `9e9fe9c69`, `3868d4dee`,
+`0254ae927`, `05b9c1d21`, `635bd3b17`, `0c3bb324d`, `0805cafc2`, `ab0fa5f04`, `6ddc5f714`), misc
+(`1c31a24dd`, `109eac38d`, `5fd21e48e`).
+
+**Per-type/area counts:** refactor retail 26, fix retail 17, fix ui 8, docs release 4, fix mobile 3,
+feat retail 3, refactor sales 2, fix settings 2, fix scripts 2, fix release 2, docs ci 2, test ui 1.
+
+**Verification note:** no full `bash scripts/check.sh` or `cd ui && npm run check:all` was run that
+day; the day's verification is per-commit targeted suites recorded in each commit. Journal entry
+backfilled 2026-12-17 because no 2026-12-15 entry existed.
+
+MEDIA REFS: none.
+
+## 2026-12-16 — a11y floors, release/updater signing, and the install fixes: 49 commits (backfilled 2026-12-17)
+
+**What landed.** 49 commits: a11y — heading order and main landmark (`2af78cff2`, `dab9571da`),
+contrast AA in both themes (`625e07ffe`), 44px touch floor (`b91fb9dfa`, `855ce6a96`), gridcell
+roles (`fe6ae6652`), cart header banner (`ca9fb7c58`), category strip tablist keys (`8d706fb83`);
+ui — stacking/animation (`309e2ed0d`, `054fbb470`), update sentinel (`52e1ff94d`), kiosk idle guard
+(`4b2738d04`), theme token inheritance (`4c4c0287b`), jsdom Storage on Node 24 (`9caba224a`);
+release/updater signing — macOS payload by name (`0f3f0378a`), signing seed pubkey refusal
+(`d01a45dee`), post-SignPath re-sign (`90ea8baa4`), min_version normalization (`320f93c8e`), docs
+(`ad87f3477`, `83a78e3e3`, `419291e3d`); install — macOS DMG mount (`9303d7a85`), Windows exe launch
+(`975e65adb`), Debian package name (`fb0bf3b06`, `fa72a6468`), verified-path stdout (`e728f7817`);
+mobile — permission box after revoked grant (`8dd4ed4fb`), double-tap downloads (`7cb9c5ab7`),
+rollback markers in one transaction (`e72de5a4b`); PR #136 unblock (`074c366dc`, `88a906a8e`) and
+Android CI docs/run (`24c26b0e6`, `1fe78bd8a`, `1bf8561d9`); docs/skills/citations (`97ca3acfa`,
+`6be215f33`, `3141796f2`, `782a10e75`, `b8f119496`, `7adcaebed`, `41313e212`, `06e7288f5`,
+`77d9bc4d2`, `6371b9476`, `b5176fa87`, `93eb31303`, `982888b45`).
+
+**Per-type/area counts:** fix ui 7, fix install 4, fix ci 4, fix a11y 4, fix release 3, fix mobile 3,
+docs install 3, refactor retail 2, fix retail 2, docs release 2, test ui 1, test retail 1.
+
+**Verification note:** no full `bash scripts/check.sh` or `cd ui && npm run check:all` was run that
+day; per-commit targeted suites. Journal entry backfilled 2026-12-17.
+
+MEDIA REFS: none.
+
+## 2026-12-17 (late) — updater resume bounds, install purge, and the freeze-window close-out
+
+**Nine commits before close-out:** `53223d468` (surface APK checksum read errors),
+`d2157a38f` (install README correction), `dcdd70eb7` (Android NDK pipefail),
+`514472517` (purge Linux app cache), `6ca164341` (release desktop Update handle after install),
+`ac876da97` (resumed APK totals from Content-Range), `d37f7bf02` (docs), `eb153e0db` (refuse a
+resumed 206 at the wrong offset), `e50ef048e` (docs).
+
+**Close-out by this session:** re-anchored three stale comment citations and added the gate's own
+pragma to the three deliberate fixtures the comment-citations gate grades
+(`d67019192`, `281837a2c` — `node scripts/check-comment-citations.mjs` now 0 findings, 1387
+citations in 2232 files); closed `SET-WRITE-TX-01` in the register with the repair already landed
+in `a0d7b3e84` and re-verified `cargo test -p modules-settings` 23 passed + 1 doctest
+(`2b2ec862d`); backfilled the Dec 15/16 journal entries above.
+
+**Open:** full `bash scripts/check.sh` and `cd ui && npm run check:all` still not re-run since the
+last full pass; freeze-plan §3.2 (Windows lane rebuild/digests) and §3.4 (tablet timing) open;
+`TOP-PIN-01` and `TENANT-UNIQUE-01` need owner rulings; no push.
+
+MEDIA REFS: none.
+Open objectives carried verbatim: UPDR-01 wiring stays OPEN as owner-design work (needs a success
+discriminator); PLG-LINETARGET-01 implementation stays OPEN as owner-design work (the sale model has
+no per-line discount field). The PR/push decision is the user (branch 0.0.42 has no upstream and no
+open PR).
