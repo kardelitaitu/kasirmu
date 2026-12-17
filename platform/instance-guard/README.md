@@ -23,6 +23,7 @@ startup crate that had to allow its own deny would misstate its stance, so the
 | `acquire()` | Claim the instance. Call it first in the shell entry point. |
 | `Acquisition` | The result. `Acquisition::AlreadyRunning` means exit the process. |
 | `InstanceGuard` | Holds the claim for the process lifetime. |
+| `try_lock_exclusive`, `ExclusiveFileLock`, `FileLockError` | Cross-platform exclusive advisory file lock (`flock` / `LockFileEx`), released when the handle closes or the process dies. |
 | `get_disk_space`, `is_storage_low`, `LOW_STORAGE_THRESHOLD_BYTES`, `DiskSpace` | Volume capacity queries. |
 
 ## Invariants
