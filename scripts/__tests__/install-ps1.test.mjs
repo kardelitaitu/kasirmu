@@ -192,3 +192,48 @@ describe('ops/install/win/uninstall.ps1 process and purge targets', () => {
     }
   });
 });
+
+describe('ops/install/win/uninstall.ps1 MSI uninstall string parsing', () => {
+  function runUninstallWith(entryProperties) {
+    const root = mkdtempSync(join(tmpdir(), 'kasirmu-uninstall-msi-'));
+    const calls = join(root, 'calls.log');
+    const harness = join(root, 'harness.ps1');
+    const propertyLines = [
+      "DisplayName = 'kasir.mu'",
+      ...Object.entries(entryProperties).map(
+        ([key, value]) => key + " = '" + String(value).replace(/'/g, "''") + "'",
+      ),
+    ].join('; ');
+    writeFileSync(harness, [
+      "$ErrorActionPreference = 'Stop'",
+      '$script:logPath = ' + psQuote(calls),
+      'function Log { param([string]$m) Add-Content -LiteralPath $script:logPath -Value $m }',
+      'function Test-Path { param([string]$Path) return $true }',
+      "function Get-ChildItem { param([string]$Path) return @([pscustomobject]@{ PSPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\kasir.mu' }) }",
+      'function Get-ItemProperty { param([string]$Path) return [pscustomobject]@{ ' + propertyLines + ' } }',
+      'function Get-Process { param([string]$Name) return @() }',
+      'function Stop-Process { param([Parameter(ValueFromPipeline=$true)]$InputObject,[switch]$Force) process { } }',
+      'function Start-Process { param([string]$FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) Log ($FilePath + " | " + (@($ArgumentList) -join " ")); if ($PassThru) { return [pscustomobject]@{ ExitCode = 0 } } }',
+      ". '" + UNINSTALL_PS1 + "'",
+    ].join('\n'));
+    const r = runPs1(harness, []);
+    const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
+    rmSync(root, { recursive: true, force: true });
+    return { r, log };
+  }
+
+  it('splits an unquoted MsiExec.exe /I{GUID} entry into exe + args', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+    const { r, log } = runUninstallWith({ UninstallString: 'MsiExec.exe /I{11111111-2222-3333-4444-555555555555}' });
+    const out = r.stdout + r.stderr;
+    assert.strictEqual(r.status, 0, 'uninstall.ps1 failed: ' + out);
+    assert.match(log, /MsiExec\.exe \| \/I\{11111111-2222-3333-4444-555555555555\} \/qn/, 'msiexec must run with its product code and /qn:\n' + log);
+  });
+
+  it('splits an unquoted msiexec /x /qn QuietUninstallString into exe + args', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+    const { r, log } = runUninstallWith({ QuietUninstallString: 'MsiExec.exe /X{11111111-2222-3333-4444-555555555555} /qn' });
+    assert.strictEqual(r.status, 0, 'uninstall.ps1 failed: ' + r.stdout + r.stderr);
+    assert.match(log, /MsiExec\.exe \| \/X\{11111111-2222-3333-4444-555555555555\} \/qn/, 'msiexec must keep its /X argument and stay one /qn:\n' + log);
+  });
+});

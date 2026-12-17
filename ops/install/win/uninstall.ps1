@@ -77,8 +77,19 @@ if ($command -match '"([^"]+)"') {
     $exePath = $matches[1]
     $installArgs = ($command -replace '^\s*"[^"]+"\s*', '')
 } else {
-    $exePath = $command
-    $installArgs = ''
+    # Windows Installer writes an UNQUOTED command (MsiExec.exe /I{GUID}).
+    # Treating the whole value as an exe path made Start-Process look for a
+    # file literally named "MsiExec.exe /I{GUID}", so an MSI install could
+    # never be uninstalled by this script. Split the first token off as the
+    # executable and keep the rest as its arguments.
+    $firstSpace = $command.IndexOf(' ')
+    if ($firstSpace -gt 0) {
+        $exePath = $command.Substring(0, $firstSpace)
+        $installArgs = $command.Substring($firstSpace + 1).TrimStart()
+    } else {
+        $exePath = $command
+        $installArgs = ''
+    }
 }
 # msiexec uses /qn for silent, NSIS uninstallers use /S.
 if ($exePath -match '(?i)msiexec') {
