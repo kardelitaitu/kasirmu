@@ -102,14 +102,24 @@ try {
     $manifest = Invoke-RestMethod -Uri $manifestUrl
     # PSObject.Properties guard: under Set-StrictMode a plain property
     # access on a missing key throws, so test presence first.
-    if (-not $manifest.platforms.PSObject.Properties[$platformKey]) {
+    #
+    # -System installs the MSI named by SHA256SUMS.txt and never downloads the
+    # manifest's NSIS exe, so a manifest with no entry for this platform must
+    # not stop that path: only the per-user NSIS install needs the platform
+    # entry. The version check still applies to both.
+    $hasPlatformEntry = [bool]$manifest.platforms.PSObject.Properties[$platformKey]
+    if (-not $hasPlatformEntry -and -not $System) {
         Fail "Release $($manifest.version) has no $platformKey build yet — try the latest release or a newer version." 2
     }
     if ($Version -and $manifest.version -ne $Version) {
         Fail "Version mismatch: requested $Version but $manifestFile describes $($manifest.version)." 1
     }
-    $exeUrl = $manifest.platforms.$platformKey.url
-    $exeName = Split-Path -Leaf $exeUrl
+    $exeUrl = $null
+    $exeName = $null
+    if ($hasPlatformEntry) {
+        $exeUrl = $manifest.platforms.$platformKey.url
+        $exeName = Split-Path -Leaf $exeUrl
+    }
     Write-Ok "Latest: kasir.mu $($manifest.version) ($platformKey)"
 } catch {
     Fail "Could not fetch the release manifest ($manifestUrl): $($_.Exception.Message)" 4

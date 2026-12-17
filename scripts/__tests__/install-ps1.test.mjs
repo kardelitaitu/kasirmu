@@ -152,6 +152,56 @@ describe('ops/install/win/install.ps1 post-install launch', () => {
   });
 });
 
+describe('ops/install/win/install.ps1 -System without a manifest platform entry', () => {
+  /** Fixture whose latest.json has no windows-x86_64 entry but ships an MSI. */
+  function makeSystemFixture() {
+    const fx = makeInstallFixture();
+    const msiName = 'kasir.mu_0.0.42_x64_en-US.msi';
+    const msiBytes = Buffer.from('kasir.mu windows msi fixture');
+    writeFileSync(join(fx.srv, msiName), msiBytes);
+    writeFileSync(join(fx.srv, 'latest.json'), JSON.stringify({
+      version: '0.0.42',
+      notes: 'fixture',
+      platforms: {},
+    }, null, 2));
+    const installBytes = readFileSync(INSTALL_PS1);
+    writeFileSync(join(fx.srv, 'SHA256SUMS.txt'), [
+      sha256(msiBytes) + '  ' + msiName,
+      sha256(installBytes) + '  install.ps1',
+      '',
+    ].join('\n'));
+    return fx;
+  }
+
+  it('installs the MSI from SHA256SUMS even when latest.json omits the platform entry', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeSystemFixture();
+    try {
+      const r = runInstall(fx, ['-System', '-DryRun']);
+      const out = r.stdout + r.stderr;
+      assert.strictEqual(r.status, 0, 'install.ps1 -System should find the MSI without a manifest entry: ' + out);
+      assert.match(out, /Dry run: would run 'msiexec \/i /, 'it should verify and select the MSI:\n' + out);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('still refuses a per-user install when the manifest omits the platform entry', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeSystemFixture();
+    try {
+      const r = runInstall(fx, ['-DryRun']);
+      const out = r.stdout + r.stderr;
+      assert.match(out, /has no windows-x86_64 build yet/, 'the NSIS path needs the manifest exe entry: ' + out);
+      assert.doesNotMatch(readCalls(fx), /START /, 'it must not run an installer: ' + readCalls(fx));
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('ops/install/win/uninstall.ps1 process and purge targets', () => {
   it('stops both the real process name and the legacy one, and purges the real install dir', (t) => {
     if (!PWSH) return t.skip('pwsh not found on PATH');
