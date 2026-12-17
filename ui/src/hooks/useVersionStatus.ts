@@ -7,13 +7,16 @@
 //! "there is nothing newer" are different facts, and rendering both as the same
 //! green tick is how a fleet silently believes it is current.
 //!
-//! **ONE probe per app session, shared by every consumer.** `updater.check()`
+//! **One settled answer at a time, shared by every consumer.** `updater.check()`
 //! walks every endpoint in `tauri.conf.json` and logs an error per endpoint
 //! that does not answer with a success status, so a per-component probe
 //! multiplied that noise by the number of mounted consumers — and by
-//! `React.StrictMode`'s double-invoke in dev. The check now runs once, its
+//! `React.StrictMode`'s double-invoke in dev. The check runs once and its
 //! settled result is reused, and the update handle is exposed so the update
 //! banner can consume this hook instead of issuing a second probe of its own.
+//! A settled `latest` or `update` stands for the running process; an `unknown`
+//! answer is re-asked on reconnect or when a visible app returns after
+//! `UNKNOWN_RETRY_MS`, and `resetVersionStatus` drops any answer on demand.
 
 import { useSyncExternalStore } from 'react';
 import { getVersion } from '@/api/tauri';
@@ -374,7 +377,7 @@ export function resetVersionStatus(): void {
 }
 
 /**
- * Check for update availability once per app session.
+ * Check for update availability, sharing one settled answer across consumers.
  *
  * - `checking` — initial state before the probe answers.
  * - `latest` — `check()` returned null: an endpoint answered and named no newer
