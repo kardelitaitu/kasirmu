@@ -33,7 +33,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { execFileSync, execSync } from 'node:child_process';
-import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -187,26 +187,22 @@ describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
 
   it('no live workflow step pipes find into head, which fails under pipefail once the buffer fills', (t) => {
     if (!BASH) return t.skip('no non-WSL bash resolved -- shell semantics cannot be exercised');
-    // Measured: when a directory holds enough long names that `find | head -1`
+    // Measured: when a directory holds enough long names that find | head -1
     // emits more than a pipe buffer before head exits, find dies with SIGPIPE
-    // (141) and GitHub's implicit `bash -eo pipefail` fails the step -- even
-    // though the pipeline printed the right path. `find ... -print -quit`
-    // stops on the first match itself, so there is no pipe to break.
-    const big = 'pf-find-' + process.pid;
-    mkdirSync(join('/tmp', big), { recursive: true });
-    try {
-      for (let i = 0; i < 4000; i++) {
-        writeFileSync(join('/tmp', big, 'file_with_a_rather_long_name_to_fill_the_pipe_buffer_' + i), '');
-      }
-      const piped = statusOf(runWithPipefailFlags,
-        'cd /tmp/' + big + ' && x=$(find . -type f -name "file_*" | head -1)');
-      assert.strictEqual(piped, 141, 'CONTROL: find | head must report SIGPIPE 141 under pipefail');
-      const quit = statusOf(runWithPipefailFlags,
-        'cd /tmp/' + big + ' && x=$(find . -type f -name "file_*" -print -quit); [ -n "$x" ]');
-      assert.strictEqual(quit, 0, 'find -print -quit must stop on its own and exit 0');
-    } finally {
-      rmSync(join('/tmp', big), { recursive: true, force: true });
-    }
+    // (141) and GitHub's implicit bash -eo pipefail fails the step -- even
+    // though the pipeline printed the right path. find ... -print -quit stops
+    // on the first match itself, so there is no pipe to break.
+    //
+    // The directory is made INSIDE bash (mktemp -d), not by Node: on Windows
+    // Node's '/tmp' is a drive-root path while Git bash maps /tmp elsewhere.
+    const plant = 'd=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' EXIT; ' +
+      'i=0; while [ "$i" -lt 4000 ]; do : > "$d/file_with_a_rather_long_name_to_fill_the_pipe_buffer_$i"; i=$((i+1)); done; ';
+    const piped = statusOf(runWithPipefailFlags,
+      plant + 'x=$(find "$d" -type f -name "file_*" | head -1); [ -n "$x" ]');
+    assert.strictEqual(piped, 141, 'CONTROL: find | head must report SIGPIPE 141 under pipefail');
+    const quit = statusOf(runWithPipefailFlags,
+      plant + 'x=$(find "$d" -type f -name "file_*" -print -quit); [ -n "$x" ]');
+    assert.strictEqual(quit, 0, 'find -print -quit must stop on its own and exit 0');
 
     const offenders = [];
     let stepBlocks = 0;
