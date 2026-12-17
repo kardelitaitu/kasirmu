@@ -286,3 +286,29 @@ not when the checklist above is full.
   round-2 `check.sh` line drift was repointed in the same pass:
   `docs/operations/agent-gates.md` `scripts/check.sh:417-418` → `:446-448`
   (`c6ccedd35`); `check-cite-lines` is 512/512 OK after it.
+
+### Window (2026-12-15 → 12-31)
+
+- **2026-12-17 — window burn-down: the instance lock, crash-safe restore, the updater bounds, the
+  retail/sales/tables a11y and touch floors, and Round 70.** Thirty-two commits from other lanes
+  landed during the day before this session's repair, and `git log --since 2026-12-15` shows 164
+  in-window commits. The day's named work: the cross-platform exclusive advisory file lock
+  `f4b0d0e73` and the crash-safe boot restore `139b6aba5` (docs `4f2431e59`, `3e7b0e11a`); the
+  updater total download timeout `46d8ee6b8`, the tablet shell no longer probing the desktop
+  updater plugin `059eadfa7`, and superseded desktop Update handles released `35393f8c5` (doc
+  `15745320b`); 22 UI commits for touch targets, contrast, landmarks, labels and layout across
+  retail (14), sales (6), Tables (1) and the toast region (1) — `7f29797f2`, `e1c302b98`,
+  `9a51f3feb`, `df2440396`, `3c31d822f`, `5d26a4033`, `cdac3b1e7`, `ddae0127c`, `ecb8829ce`,
+  `420e03318`, `3c4660854`, `85e6cd361`, `0cb728dac`, `008c27aba`, `0a651a227`, `f6dd965c2`,
+  `9857dee18`, `e05187a66`, `e8c72c0cb`, `a43e07be7`, `24e1bf547`, `517041127`; docs `7296c885c`,
+  `6afb376ff`. Same-day tooling: `61df6e4dc` (cite-lines symbol attribution), `6c7aa2e33`
+  (verify-core-size per-file 1000-line budget), `6f841c373` (register close + citations), and
+  `a5335db14` (Round 70: a path-qualified same-name wrapper is a caller, not a cycle; 146 checker
+  directions, gate rc 0, chain walk 198 terminals / 0 cycle, stale baseline row removed).
+  **Verification run:** `cargo test -p platform-instance-guard` 11 passed; `cargo test -p
+  kasirmu-mobile --lib recovery` 9 passed; `cargo test -p kasirmu-app --lib recovery` 12 passed
+  (clang segfault on the first attempt, retry green); `cd ui && npx vitest run
+  src/__tests__/RetailCartPanel.test.tsx src/__tests__/useVersionStatus.test.tsx
+  src/__tests__/subViewTouchTargets.test.ts` 3 files / 102 tests passed. The full `bash
+  scripts/check.sh` and `cd ui && npm run check:all` were not re-run on the day. §3.2 (Windows
+  lane rebuild/digests) and §3.4 (tablet timing) remain open; no push.
