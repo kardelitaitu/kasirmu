@@ -520,6 +520,47 @@ fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> Ra
     RangePlan::Fail { status }
 }
 
+/// Read the complete representation length out of a `Content-Range` header.
+///
+/// A `206 Partial Content` response is required to carry
+/// `Content-Range: bytes <start>-<end>/<total>` (RFC 9110 §14.4). Only the
+/// total after the slash is used here; a `*` total means the server does not
+/// know it, and a non-bytes unit or a malformed value is ignored rather than
+/// guessed at.
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    let (unit, rest) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (_, total) = rest.trim().split_once('/')?;
+    total.trim().parse::<u64>().ok()
+}
+
+/// The full size of the APK being downloaded, for the progress payload.
+///
+/// A resumed 206 response can omit `Content-Length` (chunked transfer, or a
+/// transparently decoded gzip body, where reqwest reports no length), and the
+/// old arithmetic `initial_offset + content_length.unwrap_or(0)` then returned
+/// the offset already on disk as the total: the card showed 100% and zero
+/// seconds remaining before a single new byte arrived. The total from
+/// `Content-Range` is authoritative for a 206; the content-length sum remains
+/// the fallback for a server that does not send the header.
+fn response_total_bytes(
+    is_resumed: bool,
+    initial_offset: u64,
+    content_length: Option<u64>,
+    content_range: Option<&str>,
+) -> u64 {
+    if is_resumed {
+        if let Some(total) = content_range.and_then(parse_content_range_total) {
+            return total;
+        }
+        initial_offset + content_length.unwrap_or(0)
+    } else {
+        content_length.unwrap_or(0)
+    }
+}
+
 /// Build the HTTP client used for the APK download.
 ///
 /// Split out from the command body only so a test can hand it millisecond
@@ -665,12 +706,17 @@ pub async fn start_apk_download(
             .map_err(|e| AppError::Internal(format!("Create part file: {e}")))?
     };
 
-    let total_bytes = if is_resumed {
-        let content_length = response.content_length().unwrap_or(0);
-        initial_offset + content_length
-    } else {
-        response.content_length().unwrap_or(0)
-    };
+    let content_range = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let total_bytes = response_total_bytes(
+        is_resumed,
+        initial_offset,
+        response.content_length(),
+        content_range.as_deref(),
+    );
 
     let mut received_bytes = initial_offset;
     let mut last_progress_emit = Instant::now();
@@ -705,7 +751,7 @@ pub async fn start_apk_download(
             // branch that duplicates what the type system can express.
             let eta = remaining.checked_div(speed).unwrap_or(0);
             let percentage = if total_bytes > 0 {
-                (received_bytes as f64 / total_bytes as f64) * 100.0
+                ((received_bytes as f64 / total_bytes as f64) * 100.0).min(100.0)
             } else {
                 0.0
             };

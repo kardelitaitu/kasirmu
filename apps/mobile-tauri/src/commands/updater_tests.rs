@@ -1404,3 +1404,79 @@ fn the_download_path_propagates_checksum_read_errors() {
         "the verify loop swallows read errors again, deleting resumable .part files as checksum mismatches"
     );
 }
+
+#[test]
+fn content_range_total_is_parsed_from_the_last_slash_segment() {
+    assert_eq!(parse_content_range_total("bytes 100-199/200"), Some(200));
+    assert_eq!(
+        parse_content_range_total("bytes 0-4/104857600"),
+        Some(104_857_600)
+    );
+    assert_eq!(parse_content_range_total("BYTES 1-2/3"), Some(3));
+    assert_eq!(parse_content_range_total("bytes 1-2/*"), None);
+    assert_eq!(parse_content_range_total("items 1-2/3"), None);
+    assert_eq!(parse_content_range_total("bytes 1-2"), None);
+    assert_eq!(parse_content_range_total(""), None);
+}
+
+#[test]
+fn a_resumed_download_without_content_length_uses_the_content_range_total() {
+    // A resumed 206 can omit Content-Length (chunked, or a decoded gzip body).
+    // The old initial_offset + unwrap_or(0) formula then reported the bytes
+    // already on disk as the WHOLE total, so the progress bar sat at 100% with
+    // zero seconds remaining before a single new byte arrived.
+    assert_eq!(
+        response_total_bytes(true, 1_000, None, Some("bytes 1000-1999/2000")),
+        2_000,
+        "the Content-Range total must beat the missing Content-Length sum"
+    );
+    // Without the header (or with a malformed one), the old fallback remains:
+    assert_eq!(response_total_bytes(true, 1_000, Some(1_000), None), 2_000);
+    assert_eq!(
+        response_total_bytes(true, 1_000, Some(1_000), Some("junk")),
+        2_000
+    );
+    // A fresh 200 response has no offset to add:
+    assert_eq!(response_total_bytes(false, 0, Some(5_000), None), 5_000);
+    assert_eq!(
+        response_total_bytes(false, 0, None, Some("bytes 0-9/10")),
+        0
+    );
+}
+
+#[test]
+fn a_download_total_never_reports_above_the_known_total() {
+    // A server that sends more bytes than its own Content-Range claimed must
+    // not drive the rendered progress bar past 100%.
+    let total = response_total_bytes(true, 100, Some(50), Some("bytes 100-149/150"));
+    assert_eq!(total, 150);
+    let percentage = ((200_f64 / total as f64) * 100.0).min(100.0);
+    assert_eq!(percentage, 100.0);
+}
+
+#[test]
+fn the_download_command_takes_its_total_from_the_content_range_helper() {
+    // The unit tests above prove the helper; this pin proves the command
+    // actually calls it. Deleting the call site would compile and leave every
+    // helper test green while the resumed-206 progress bug returned.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter()
+            .any(|line| line.contains("response_total_bytes(")),
+        "start_apk_download must derive total_bytes through response_total_bytes"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("reqwest::header::CONTENT_RANGE")),
+        "the download must read the Content-Range header"
+    );
+    assert!(
+        live.iter()
+            .all(|line| line.trim() != "initial_offset + content_length"),
+        "the old missing-header formula must not sit in the command"
+    );
+}
