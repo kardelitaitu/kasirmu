@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-17 · updater lane · status: ACCURATE AFTER REPAIR (6) · version lock: 0.0.42 · Repaired 2026-12-17: (1) §8.6 and §11.3 logging init cited apps/*/src/lib.rs — both shells initialise logging in app_setup.rs:32; (2) §11.3 boot consumer cited apps/*/src/lib.rs:116-159 / :98-140 — both shells call consume_pending_restore from app_setup.rs:48-82; (3) §11.1 RESTORE_REQUEST_SUFFIX and RestoreRequest line cites shifted after the advisory-lock change (:31/:36 → :33/:38, :58-67 → :67-69); (4) §11.5 lock described as create_new and removed on drop — now an OS advisory lock via platform-instance-guard try_lock_exclusive; the lock file stays on disk and is inert; pinned by refuses_a_double_boot_holding_the_lock and a_leftover_lock_file_from_a_crashed_boot_does_not_block; (5) §11.7 test range and read_candidate_path line cite, and the claim error text updated; (6) §11.1 instance-guard cite lib.rs:117-122 → :121-126. · Earlier stamps below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Full pass over the most-cited document in the tree (the 2026-09-29 stamp records nineteen files referencing it); the 2026-09-29, 2026-09-08 and 2026-08-31 bodies are merged at the bottom as original evidence. · MAJOR (a documented response field that does not exist): §1's \`GET /health\` sample and the prose beneath it both named \`db_kind\`. The wire field is **\`db\`** — \`HealthResponse\` is \`struct HealthResponse { ... db: String, ... }\` (\`apps/cloud-server/src/main.rs:630\`, serialized with the derived name \`db\`, and the handler builds it at \`:831\` from a local named \`db_kind\` at \`:693\`). So the page documented the VARIABLE and not the FIELD, which is why it read as authoritative: a reader alerting on \`db_kind\` gets a missing-key error, not a wrong value. The sample and the sentence now say \`db\`, and the sentence names the variable-vs-field trap explicitly so the next editor does not "correct" it back. The other four fields in the sample (\`status\`, \`version\`, \`sync_queue_depth\`, \`last_sync_at\`) are real, and the sample gained \`db_connected\` and \`rls_posture\`, which the response also carries and the page never listed. · MINOR (same class, three occurrences): §11.2's line-number citations had drifted. \`apps/desktop-tauri/src/lib.rs:971-973\` → the registrations are at **\`:1416-1418\`** (\`:971-973\` is now a comment about the LAN PSK tolerance — following it lands in unrelated code); \`apps/mobile-tauri/src/lib.rs:644-656\` (both occurrences) → the \`commands::data::\` block is at **\`:1090-1102\`** (\`:644-656\` is the sync-wakeup loop). Every CLAIM those citations supported is right and was re-verified: desktop registers all three restore commands, tablet registers none, and the three per-permission lines in \`commands/data.rs\` (\`:177\`, \`:196\`, \`:228\`) are still exact. A note recording the correction and the re-derive grep was added to the §10-11 tail blockquote, which is already the section's convention for stating a correction with its command. · VERIFIED AND LEFT ALONE: the §1-2 monitoring surface (\`/health\` fields \`sync_queue_depth\`/\`db_latency_us\`/\`last_sync_at\` are all real per the struct and its OpenAPI schema; \`health_checks_total\`/\`health_check_failures_total\` are real counters in \`metrics.rs:227,235\`; \`apps/unified/healthcheck.sh\` exists; \`/api/sync/status\` is real); the §8 deployment table (service name, the two-name origin model that the 2026-09-29 stamp established is the documented alias rather than rebrand drift, \`ops/docker/Dockerfile.unified\`, single \`/data\` volume); the §8 env table (\`OZ_HEALTH_SMTP_MAX_FAILS\`, \`OZ_HEALTH_PADDLE_MAX_FAILS\`, \`OZ_WEB_SESSION_TTL\`, \`OZ_DISCORD_WEBHOOK\`, \`OZ_WEB_ALLOWED_ORIGINS\` all read by the license server; \`OZ_APPLY_SCHEMA\`/\`OZ_DB_POOL_SIZE\`/\`OZ_REDIRECT_ONLY\` by the cloud server); the ADR #54 route list (\`google/start\`, \`google/callback\`, \`desktop/link/consume\`, \`email/request\`, \`email/consume\` are the registered paths at \`apps/license-server/main.go:392-400\`, so the "404 by design" note is correct); \`scripts/verify-deployment.py\` exists with the documented default base \`https://license.kasir.mu\` (\`:116\`); and the footer, now at line 1809, is the LAST non-empty line of the file (checked per the §13 rule added to the skill this round). · NOT re-measured: any command, probe interval, rollback step, credential procedure or SLA. A runbook is verified by running it against a deployment, which a checkout-based audit cannot do; what this pass establishes is that its load-bearing identifiers, field names and citations still point at the things that exist. · Prior evidence retained verbatim below. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
@@ -816,9 +817,10 @@ sync); all write to the container's stdout/stderr, which Northflank
 captures and surfaces in **Dashboard → service → Logs**.
 
 **Client logs are on the device since 2026-09-29 — this section says where.**
-Both Tauri apps initialise logging as the FIRST statement of their `setup`
- closure via `kasirmu_logging::try_init_with_file_or_stdout(dir, "kasirmu", 30)`
-(`apps/desktop-tauri/src/lib.rs`, `apps/mobile-tauri/src/lib.rs`). The helper
+Both Tauri apps initialise logging near the top of their `setup` closure
+(`app_setup::configure`, wired in `app_builder.rs`) via
+`kasirmu_logging::try_init_with_file_or_stdout(dir, "kasirmu", 30)`
+(`apps/desktop-tauri/src/app_setup.rs:32`, `apps/mobile-tauri/src/app_setup.rs:32`). The helper
 resolves `app.path().app_log_dir()`, runs the LOG-2 writability pre-flight and
 starts an hourly rolling file sink with 30-day retention; if the directory
 cannot be prepared it reports on stderr and falls back to stdout rather than
@@ -1528,21 +1530,21 @@ recovery surface.
 
 A restore is **requested, not performed in-process**. The live connection is an
 `Arc<Mutex<Connection>>` cloned into daemons spawned detached with no handle registry
-(`apps/desktop-tauri/src/lib.rs:117-122`), so an in-process swap would fight every one of them. <!-- dead-ref: ok: verified 2026-10-19; :117-122 is the instance-guard acquisition block the sentence names -->
+(`apps/desktop-tauri/src/lib.rs:121-126`), so an in-process swap would fight every one of them. <!-- dead-ref: ok: :121-126 is the instance-guard acquisition block the sentence names -->
 The swap therefore happens at boot, before anything opens the database.
 
 The request is a file beside the live database:
 
 - **`<db>.restore-request.json`** — writer `crates/kasirmu-bridge/src/data/restore.rs:184-262`
-  (constant `:41`); consumers `RESTORE_REQUEST_SUFFIX` at `apps/desktop-tauri/src/recovery.rs:31` and
-  `apps/mobile-tauri/src/recovery.rs:36`. The suffix exists as two copies on purpose (the
+  (constant `:41`); consumers `RESTORE_REQUEST_SUFFIX` at `apps/desktop-tauri/src/recovery.rs:33` and
+  `apps/mobile-tauri/src/recovery.rs:38`. The suffix exists as two copies on purpose (the
   bridge's is private) and is pinned against the **consumer's own literal** by a bridge test
   (`crates/kasirmu-bridge/src/data_tests.rs:995-1002`). <!-- dead-ref: ok: verified 2026-10-19; :995-1002 is the assertion block naming Kopi Senja -->
 - **Shape** — five keys (`crates/kasirmu-bridge/src/data/restore.rs:228-235`): `candidate_path`, <!-- dead-ref: ok: verified 2026-10-19; cites an Ok(space) probe inside the fn, not the fn signature -->
   `requested_at`, `verdict`, `candidate_schema`, `confirmed_store_name`. The boot path
   deserializes **only** `candidate_path` and re-validates everything itself, so a verdict
   written by an earlier process is never trusted
-  (`RestoreRequest` at `apps/desktop-tauri/src/recovery.rs:58-67`).
+  (`RestoreRequest` at `apps/desktop-tauri/src/recovery.rs:67-69`).
 
 ### 11.2 How a restore is requested
 
@@ -1688,8 +1690,8 @@ file. See §11.8.
 ### 11.3 What the operator sees on the next boot
 
 The consumer runs from the setup closure **before** `AppState::new` opens and migrates the
-database (desktop `apps/desktop-tauri/src/lib.rs:116-159`; tablet <!-- dead-ref: ok: verified 2026-10-19; :116-159 is the boot/logging band the sentence names -->
-`apps/mobile-tauri/src/lib.rs:98-140`). It never fails the boot: every outcome is a value the
+database (desktop `apps/desktop-tauri/src/app_setup.rs:48-82`; tablet <!-- dead-ref: ok: the range names the consume_pending_restore match arm; AppState::new is cited on the line above -->
+`apps/mobile-tauri/src/app_setup.rs:48-82`). It never fails the boot: every outcome is a value the
 caller logs, and the app starts on the existing database either way.
 
 | Outcome | What happened | Log line |
@@ -1701,14 +1703,14 @@ caller logs, and the app starts on the existing database either way.
 
 > **Where these lines live:** in a log file on the device. Both shells
 > initialise logging in their `setup` closure via
-> `kasirmu_logging::try_init_with_file_or_stdout(...)` (desktop and tablet
-> `apps/*/src/lib.rs`), which writes hourly rolling files into the platform log
+> `kasirmu_logging::try_init_with_file_or_stdout(...)` (desktop
+> `apps/desktop-tauri/src/app_setup.rs:32`, tablet `apps/mobile-tauri/src/app_setup.rs:32`), which writes hourly rolling files into the platform log
 > directory — §8.6 has the per-platform table — and falls back to stdout only
 > when that directory cannot be prepared. `apps/cloud-server` stays on
 > `try_init_json()` (stdout) because the container already collects it.
 
 A `Refused` reason always carries the verdict name and the validator's own sentence
-(`apps/desktop-tauri/src/recovery.rs:127-135`), e.g.
+(`apps/desktop-tauri/src/recovery.rs:130-138`), e.g.
 `candidate '<path>' is Corrupt: '<path>' failed integrity_check: ...`.
 
 ### 11.4 The verdict enum — never a bare bool
@@ -1737,31 +1739,36 @@ compose: the file §10 protects is a legal restore candidate under §11.
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
 - **`<db>.restore-boot.lock`** — the single-consumer claim:
-  `apps/desktop-tauri/src/recovery.rs:34` and the tablet twin
-  `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:39`.
+  `apps/desktop-tauri/src/recovery.rs:36` and the tablet twin
+  `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:41`.
 
 > ⚠️ **The lock is `<db>.restore-boot.lock`, not `<db>.restore.lock`.** The design note in
 > `docs/plans/_active/manager-codebase-review-checklist.md:112` names `<db>.restore.lock`; the constant that
 > actually ships in both shells is `.restore-boot.lock`. Documenting the design name would send
 > an operator to a file that never exists.
 
-The claim is created with `create_new` so exactly one boot can win it
-(`apps/desktop-tauri/src/recovery.rs:220-236`), and it is removed on **every** exit path,
-success or refusal, because a stale lock would refuse the *next* restore request rather than a
-concurrent boot (`:211-218`, `:239-243`; pinned by `recovery_tests.rs:99-102` and `:132-135`).
+The claim is an exclusive OS advisory lock held on the open lock file
+(`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
+`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:226`; tablet twin
+`apps/mobile-tauri/src/recovery.rs:231`). The lock lives as long as the boot's open handle:
+it is released on **every** exit path, success or refusal, and by the kernel if the process
+dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
+boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
+(`apps/desktop-tauri/src/recovery_tests.rs:237-261`) and
+`a_leftover_lock_file_from_a_crashed_boot_does_not_block` (`:266-280`).
 The request file is re-checked *under* the claim, so a request consumed between the existence
-check and the lock is not consumed twice (`:111-115`). After a successful swap the request is
-archived as **`<db>.restore-request.json.done`** (`:196-200`).
+check and the lock is not consumed twice (`:113-118`). After a successful swap the request is
+archived as **`<db>.restore-request.json.done`** (`:199-204`).
 
 ### 11.6 The one behavioural consequence: a restore is REFUSED, not queued
 
 There is no queue, no retry loop and no background worker anywhere in this path. Two distinct
 cases, and they are not the same:
 
-- **Another boot holds `<db>.restore-boot.lock`.** This boot returns `AlreadyClaimed`, logs the
-  warning, and leaves the request untouched. Nothing is queued — the *next* boot re-attempts the
-  whole thing, because the file is still there. A lock left behind by a killed process is
-  therefore not a wedge, just one boot's deferral.
+- **Another live boot holds the OS lock on `<db>.restore-boot.lock`.** This boot returns
+  `AlreadyClaimed`, logs the warning, and leaves the request untouched. Nothing is queued — the
+  *next* boot re-attempts the whole thing, because the request file is still there. A lock file
+  left behind by a killed process holds no lock and is inert, so it does not even defer a boot.
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
   stages a copy beside the live file and renames over it
@@ -1776,8 +1783,8 @@ cases, and they are not the same:
 
 A refusal changes **not one byte** of the live database or its sidecars — the module's stated
 invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20-21` <!-- dead-ref: ok: the invariant is prose in a module doc; no symbol lives there -->), pinned on both shells
-(`consumes_a_request_and_restores_the_candidate` at `apps/desktop-tauri/src/recovery_tests.rs:116-135`,
-`apps/mobile-tauri/src/recovery_tests.rs:79`).
+(`consumes_a_request_and_restores_the_candidate` at `apps/desktop-tauri/src/recovery_tests.rs:108-146`,
+`apps/mobile-tauri/src/recovery_tests.rs:79-121`).
 
 1. **Read the request** — plain JSON beside the database, naming what was asked for and under
    which verdict:
@@ -1796,9 +1803,9 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
      newer build, or restore an older generation.
    - "the restore request names the relative path …" or "… a path containing '..'" — the request
      file was hand-edited or written by something else; the boot path treats it as untrusted
-     input (`read_candidate_path` at `apps/desktop-tauri/src/recovery.rs:152-189`).
-   - "cannot claim the restore lock …" — the lock file could not be created at all (permissions,
-     read-only volume). The request was not attempted.
+     input (`read_candidate_path` at `apps/desktop-tauri/src/recovery.rs:161-192`).
+   - "cannot open lock file …" or "cannot lock …" — the lock file could not be opened or its
+     advisory lock taken (permissions, read-only volume). The request was not attempted.
 4. **Abandon the request** if you are not going to retry — delete it. Nothing has happened yet,
    and deleting it is the only way to stop the next boot re-attempting the same candidate:
    ```bash
@@ -1909,4 +1916,4 @@ read, not re-measured. What that means concretely:
   explicit `dead-ref: ok:` suppressions, and none of that catches a wrong NUMBER, which is how
   both §10.2 defects survived four prior stamps.
 
-> last audited 09-12-26 by docs-auditor
+> last audited 17-12-26 by docs-auditor
