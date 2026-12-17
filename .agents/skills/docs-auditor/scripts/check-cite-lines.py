@@ -410,8 +410,8 @@ def main() -> int:
             ("`crates/kasirmu-core/src/lib.rs:%d` `%s`\n`%s`"
              % (nline + 50, ok_sym, ok_sym), "DRIFTED"),
             # A symbol in the NEXT SENTENCE of the same line is a different claim.
-            # comment-citation: allow: deliberate worked example of the DRIFTED class
             # Borrowing it reported a correct citation as DRIFTED on 2026-12-09
+            # comment-citation: allow: deliberate worked example of the DRIFTED class
             # ("at `rekey.rs:590`. `credential-deltas` says ..." -> :690, where the
             # name it grabbed from the second sentence happens to live).
             ("`crates/kasirmu-core/src/lib.rs:1`. `%s` is another claim." % ok_sym,
