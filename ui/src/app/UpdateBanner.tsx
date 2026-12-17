@@ -25,10 +25,11 @@ const DEFAULT_MIN_VERSION = '0.0.1';
  * The releases index — where a previous version can actually be found.
  *
  * Deliberately the index rather than `releases/tag/v<version>`: the version in
- * the rollback marker is the build that was running, not a tag anything
- * published, and a tag URL built from it 404s. Measured 2026-12-14 against the
- * live repository (v0.0.41 and v0.0.42 both 404; v0.0.5 is the only published
- * release).
+ * the rollback marker is the build that was running, not necessarily a tag
+ * anything published, and a tag URL built from it can 404. Measured
+ * 2026-12-14 against the live repository: releases/tag/v0.0.41 responded 404
+ * while the releases index resolved. The index always lists whatever was
+ * actually published.
  */
 const RELEASES_URL = 'https://github.com/kardelitaitu/kasirmu/releases';
 
@@ -212,13 +213,12 @@ export default function UpdateBanner() {
   const handleRollback = useCallback(() => {
     // Open the releases INDEX, not `releases/tag/v<previousVersion>`.
     //
-    // The tag page is a 404 for every version this product has ever shipped:
-    // measured 2026-12-14, v0.0.41 -> 404 and v0.0.42 -> 404, and the repository's
-    // only published release is v0.0.5. `previousVersion` is whatever build was
-    // running before the install, which is a version number, not a published tag,
+    // The tag page can be a 404: measured 2026-12-14, releases/tag/v0.0.41
+    // responded 404. `previousVersion` is whatever build was running before
+    // the install, which is a version number, not necessarily a published tag,
     // so building a tag URL from it produced a dead link exactly when the
-    // operator was already dealing with a failed update. The index always
-    // resolves and lists whatever was actually published.
+    // operator was already dealing with a failed update. The index resolves and
+    // lists whatever was actually published.
     //
     // Routed through `openExternalUrl` rather than `window.open` — see the note
     // there. `openUrl` hands the URL to the OS browser, which also focuses it,

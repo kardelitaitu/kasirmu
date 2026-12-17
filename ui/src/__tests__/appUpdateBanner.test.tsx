@@ -572,11 +572,11 @@ describe('rollback marker lifecycle', () => {
     expect(window.localStorage.getItem('updater.previous_version')).toBe('0.0.41');
   });
 
-  // The rollback action did not do what it said, and its link did not resolve.
-  // Measured 2026-12-14 against the live repository: releases/tag/v0.0.41 and
-  // releases/tag/v0.0.42 both 404 (v0.0.5 is the only published release), while
-  // the releases index answers 200. Nothing asserted either fact, so a dead link
-  // under a "Restore Previous Version" button shipped.
+  // The rollback action did not do what it said, and its link could not be
+  // trusted to resolve. Measured 2026-12-14 against the live repository:
+  // releases/tag/v0.0.41 responded 404, while the releases index answered 200.
+  // Nothing asserted the link target, so a dead link under a "Restore Previous
+  // Version" button shipped.
   it('sends the rollback to the releases index, which resolves, and promises no in-place restore', async () => {
     window.localStorage.setItem('updater.previous_version', '0.0.41');
     mocks.version.currentVersion = '0.0.40';
