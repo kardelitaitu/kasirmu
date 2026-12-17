@@ -154,6 +154,37 @@ describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
     runWithPipefailFlags('true | tee /tmp/oz-pf-ok.log');
   });
 
+  it('a bare yes producer fails a pipeline that exits early, and (yes || true) does not', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved -- shell semantics cannot be exercised');
+    // The android.yml NDK step is `sdkmanager --install ...` behind a `yes`
+    // stream. sdkmanager exits after reading its answer; the kernel then
+    // delivers SIGPIPE to `yes`, and GitHub's implicit `bash -eo pipefail`
+    // turns that 141 into a failed step even though the install succeeded.
+    const bare = statusOf(runWithPipefailFlags, 'yes | head -c 1 > /dev/null');
+    assert.strictEqual(bare, 141, 'CONTROL: bare `yes |` must report 141 under pipefail');
+    const wrapped = statusOf(runWithPipefailFlags, '(yes || true) | head -c 1 > /dev/null');
+    assert.strictEqual(wrapped, 0, '(yes || true) must swallow the producer SIGPIPE');
+  });
+
+  it('no live workflow step pipes a bare yes into a consumer under the implicit pipefail shell', () => {
+    const offenders = [];
+    let stepBlocks = 0;
+    for (const { name, text } of liveWorkflows()) {
+      for (const step of splitSteps(text)) {
+        stepBlocks++;
+        for (const line of step.split('\n')) {
+          if (/^\s*#/.test(line)) continue;
+          if (/(^|[|&;(])\s*yes\s+\|(?!\|)/.test(line)) {
+            offenders.push(`${name}: ${line.trim()}`);
+          }
+        }
+      }
+    }
+    console.log(`    scanned ${stepBlocks} live step block(s); ${offenders.length} bare yes-pipe site(s)`);
+    assert.deepStrictEqual(offenders, [],
+      'bare `yes |` fails under the default pipefail shell when the consumer exits early; wrap it as (yes || true)');
+  });
+
   it('scans a non-empty live surface, so the guard below cannot pass by seeing nothing', () => {
     const wf = liveWorkflows();
     const sh = liveScripts();

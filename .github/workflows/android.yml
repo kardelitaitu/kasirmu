@@ -128,7 +128,7 @@ jobs:
       # (30.0.14904198); cargo-ndk needs ANDROID_NDK_HOME to point at it.
       - name: Install Android NDK
         run: |
-          yes | sdkmanager --install "ndk;30.0.14904198" > /dev/null
+          (yes || true) | sdkmanager --install "ndk;30.0.14904198" > /dev/null  # yes gets SIGPIPE (141) when sdkmanager exits; pipefail would fail the step
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/30.0.14904198" >> "$GITHUB_ENV"
 
       # ── Rust toolchain ──────────────────────────────────────────
