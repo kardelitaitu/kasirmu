@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => ({
       body?: string | undefined;
       rawJson?: Record<string, unknown>;
       downloadAndInstall: (onEvent?: (e: unknown) => void) => Promise<void>;
+      close?: () => Promise<void>;
     } | null,
   },
 }));
@@ -140,6 +141,7 @@ function setUpdate(options: {
   rawJson?: Record<string, unknown>;
   version?: string;
   downloadAndInstall?: (onEvent?: (e: DownloadEvent) => void) => Promise<void>;
+  close?: () => Promise<void>;
 } = {}) {
   mocks.version.state = 'update';
   mocks.version.availableVersion = options.version ?? '9.9.9';
@@ -147,6 +149,7 @@ function setUpdate(options: {
     body: options.notes,
     rawJson: options.rawJson ?? { version: options.version ?? '9.9.9' },
     downloadAndInstall: options.downloadAndInstall ?? vi.fn(() => Promise.resolve()),
+    close: options.close ?? vi.fn(() => Promise.resolve()),
   };
 }
 
@@ -485,6 +488,43 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
     await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(2));
   });
 
+
+  it('releases the Update resource after a successful install', async () => {
+    // download_and_install does not close the update handle on the Rust side,
+    // and Resource has no finalizer, so the rid stays in the webview's resource
+    // table until the next probe reset. A successful install has no use for it.
+    const close = vi.fn(() => Promise.resolve());
+    setUpdate({ close });
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+
+    await waitFor(() => expect(screen.getByText(/Update installed/i)).toBeInTheDocument());
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  });
+
+  it('keeps the Update resource when an install fails, so the retry uses the same handle', async () => {
+    const close = vi.fn(() => Promise.resolve());
+    const downloadAndInstall = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce(undefined);
+    setUpdate({ downloadAndInstall, close });
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+    await screen.findByRole('button', { name: /retry downloading and installing/i });
+    expect(close).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /retry downloading and installing/i }));
+    });
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  });
 
   it('treats a release with no min_version as compatible', async () => {
     setUpdate({ notes: 'Plain text release notes' });

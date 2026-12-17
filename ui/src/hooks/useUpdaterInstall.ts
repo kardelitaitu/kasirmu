@@ -32,6 +32,7 @@
 
 import { useCallback, useSyncExternalStore } from 'react';
 import type { Update } from '@tauri-apps/plugin-updater';
+import { releaseUpdateHandle } from '@/utils/updater-handle';
 import { createBackup } from '@/api/data';
 import { plainErrorMessage } from '@/utils/app-error';
 import {
@@ -212,6 +213,14 @@ async function runInstall({
     //    that keeps offering one that already happened.
     running = false;
     patch({ installing: false, downloadPercent: null, installed: true });
+
+    // The plugin's download_and_install never closes the Update resource it was
+    // handed, and JS Resource has no finalizer, so the handle stays in the
+    // webview's resource table until the next probe reset. A successful install
+    // has no further use for this handle; release it now. Failures keep it on
+    // purpose: the retry button re-enters with the SAME handle, and a released
+    // rid cannot be downloaded from again.
+    releaseUpdateHandle(instance);
   } catch (err) {
     // Installation failed — the surface stays usable for a retry.
     running = false;
