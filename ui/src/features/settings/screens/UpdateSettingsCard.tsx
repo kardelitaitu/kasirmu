@@ -407,6 +407,17 @@ export function UpdateSettingsCard() {
         // returns to this same WebView, and the visibilitychange effect above
         // rewinds it to 'ready' so the install can be retried.
         setStep('installer_open');
+      } else {
+        // Unlike the download leg (which reads the manifest and then errors),
+        // this arm had no refusal: on a non-tablet shell it fell straight out
+        // of the try block, leaving `step` on 'installing' -- a spinner with
+        // no control and no message, forever. The card only reaches 'ready'
+        // on the tablet shell, so this is a guard for a shell that changed
+        // under a mounted card rather than a path the UI offers; the refusal
+        // is the same sentence the check and download legs give.
+        setStep('error');
+        setFailedStep('install');
+        setErrorMessage(l10n.getString('settings-updater-android-only'));
       }
     } catch (err: unknown) {
       setStep('error');

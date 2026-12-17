@@ -782,6 +782,45 @@ describe('UpdateSettingsCard', () => {
       expect.anything(),
     );
   });
+  it('refuses the INSTALL leg on a non-tablet shell instead of leaving the spinner up', async () => {
+    // The check and download legs each refused a non-tablet shell, but the
+    // install leg had no else: it set step 'installing', skipped the tablet
+    // branch, and returned, leaving the spinner forever with no control.
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+          fileSizeBytes: 1024,
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') {
+        return Promise.resolve('/cache/updates/kasirmu-0.0.42-arm64-v8a.apk');
+      }
+      return Promise.reject(new Error('Unhandled command: ' + cmd));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+    await screen.findByTestId('updater-install-btn');
+
+    // The shell changes between the download and the tap (or the card was
+    // driven by a stale closure): the install leg must refuse rather than spin.
+    vi.mocked(isTabletShell).mockReturnValue(false);
+    await user.click(screen.getByTestId('updater-install-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/settings-updater-android-only/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/settings-updater-backup-creating/)).not.toBeInTheDocument();
+  });
+
   it('warns that the build is unsupported when the manifest floor is above it', async () => {
     // `min_supported_version` was parsed on both sides and read by neither, so a
     // tablet below the release floor was told the same thing as one that was
