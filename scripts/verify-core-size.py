@@ -21,6 +21,21 @@ FAILS when the measured count RISES above it and prints the delta; it does not
 fail when the count falls, but it does REPORT the headroom so lowering the ceiling
 stays a deliberate, visible edit -- exactly how a retired namespace edge leaves
 scripts/namespace-governance-baseline.json.
+
+SECOND BUDGET, PER FILE (bug-hunt SC-3, 2026-12-10). AGENTS.md §6.2 also bounds
+one FILE: "Production `.rs` files under 1,000 lines (preferably < 600)". The
+whole-crate ratchet cannot grade that rule -- a file can be enormous while the
+crate total is flat, and the SC-3 harvest proved it: the row named two files
+measured with `wc -l` (raw lines, comments and blanks included), while the two
+files that actually break the rule were never named. The two budgets share the
+classifier above (mask, strip, count) because a per-file count that let
+comments count would fail a documented file for its own documentation.
+
+The per-file limit and its exceptions live in scripts/file-size-baseline.json.
+The checker FAILS when a production file exceeds its limit and lists every
+offender with its count and delta. An exception entry must name its reason in
+the baseline; a reason is a sentence a reader can check, which is the only thing
+that keeps the escape hatch from becoming the gate.
 """
 
 from __future__ import annotations
@@ -32,6 +47,14 @@ from pathlib import Path
 
 BASELINE_NAME = "core-size-baseline.json"
 SOURCE_DIR = Path("crates/kasirmu-core/src")
+
+#: AGENTS.md §6.2, the per-file bound: "under 1,000 lines (preferably < 600)".
+PER_FILE_LIMIT = 1000
+#: The per-file budget's own baseline, so the escape hatch is a reviewed file
+#: rather than an argument in a commit message.
+PER_FILE_BASELINE_NAME = "file-size-baseline.json"
+#: Directories that are never production source: never compiled, or generated.
+PER_FILE_SKIP_DIRS = frozenset({"target", "node_modules", ".git"})
 
 
 def configure_streams() -> None:
@@ -232,6 +255,51 @@ def production_sources(root: Path) -> list[Path]:
     return sorted(path for path in source_dir.rglob("*.rs") if not is_test_file(path, source_dir))
 
 
+def repo_production_sources(root: Path) -> list[Path]:
+    """Every production `.rs` in the checkout, by the same test-file rule.
+
+    Deliberately NOT `SOURCE_DIR`-scoped: §6.2's bound is per file and applies
+    to every crate and app, and the SC-3 harvest's two misses lived outside
+    kasirmu-core. `benches/` is skipped because a criterion bench is
+    measurement scaffolding, not production code, and `tests/` because the
+    rule's own exception covers it.
+    """
+    out: list[Path] = []
+    for path in sorted(root.rglob("*.rs")):
+        rel = path.relative_to(root)
+        parts = rel.parts
+        if any(part in PER_FILE_SKIP_DIRS for part in parts):
+            continue
+        if "benches" in parts[:-1] or "tests" in parts[:-1]:
+            continue
+        if path.name.endswith("_tests.rs") or path.name == "tests.rs":
+            continue
+        out.append(path)
+    return out
+
+
+def per_file_measure(root: Path, limit: int, exceptions: dict) -> tuple[list[tuple[str, int, int]], int]:
+    """(rows, over_limit) for the per-file budget. rows: (rel path, count, allowed).
+
+    `allowed` is the exception's own limit when one is recorded and the plain
+    limit otherwise, so an exception RAISES a file's ceiling deliberately
+    instead of deleting the row.
+    """
+    rows: list[tuple[str, int, int]] = []
+    over = 0
+    for path in repo_production_sources(root):
+        rel = str(path.relative_to(root)).replace("\\", "/")
+        allowed = limit
+        entry = exceptions.get(rel)
+        if isinstance(entry, dict) and isinstance(entry.get("limit"), int):
+            allowed = int(entry["limit"])
+        count = count_lines(path, path.parent)
+        rows.append((rel, count, allowed))
+        if count > allowed:
+            over += 1
+    return rows, over
+
+
 #: The crate's database layer, measured separately from everything else.
 #:
 #: WHY TWO BUDGETS (ADR-67). `db/` is one `impl Store<'_>` surface -- inherent methods on
@@ -295,6 +363,9 @@ def main(argv=None, root=None) -> int:
     parser.add_argument("--emit-baseline", action="store_true", help="Rewrite the baseline from the current count.")
     parser.add_argument("--self-test", action="store_true", help="Run the built-in classifier tests and exit.")
     parser.add_argument("--files", action="store_true", help="List per-file counts (report-only).")
+    parser.add_argument("--per-file", action="store_true", help="Grade the AGENTS.md §6.2 per-file budget only (the whole-crate ratchet still runs otherwise).")
+    parser.add_argument("--per-file-baseline-file", type=Path, help="Per-file baseline JSON path.")
+    parser.add_argument("--emit-per-file-baseline", action="store_true", help="Rewrite the per-file baseline from the current tree (no exceptions).")
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -303,7 +374,52 @@ def main(argv=None, root=None) -> int:
     root = Path(root).resolve() if root is not None else (
         args.root or Path(__file__).resolve().parent.parent)
     baseline_path = args.baseline_file or (root / "scripts" / BASELINE_NAME)
+    per_file_baseline_path = args.per_file_baseline_file or (root / "scripts" / PER_FILE_BASELINE_NAME)
     total, file_count, per_file, db_total, non_db_total = measure(root)
+
+    # ── the per-file budget (AGENTS.md §6.2) ─────────────────────────────────
+    # Its own baseline, loaded FIRST so --emit-per-file-baseline can write it
+    # without needing the whole-crate baseline to exist.
+    per_file_baseline = load_json(per_file_baseline_path, "per-file baseline")
+    if per_file_baseline is None:
+        # A missing per-file baseline is NOT a silent pass: with no baseline the
+        # limit is still read from the constant, so the check stays live and the
+        # report says what to create.
+        per_file_baseline = {}
+    per_file_limit = int(per_file_baseline.get("limit", PER_FILE_LIMIT))
+    per_file_exceptions = per_file_baseline.get("files") or {}
+    per_file_rows, per_file_over = per_file_measure(root, per_file_limit, per_file_exceptions)
+    worst = max((count for _rel, count, _allowed in per_file_rows), default=0)
+
+    if args.emit_per_file_baseline:
+        document = {
+            "schema_version": 1,
+            "description": (
+                "Per-file production line budget (AGENTS.md §6.2: production .rs files under 1,000 lines, "
+                "preferably < 600). scripts/verify-core-size.py fails when a production file exceeds its limit, "
+                "or the limit recorded for it under 'files'. An exception must name its reason."
+            ),
+            "measure": "non-blank lines per production .rs file, masked and test-stripped (same classifier as the whole-crate ratchet)",
+            "limit": PER_FILE_LIMIT,
+            "files": {},
+        }
+        per_file_baseline_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        print(f"verify-core-size: wrote per-file baseline (limit {PER_FILE_LIMIT}, no exceptions, {len(per_file_rows)} production files)")
+        return 0
+
+    if args.per_file:
+        for rel, count, allowed in sorted(per_file_rows, key=lambda row: -row[1]):
+            mark = "OVER" if count > allowed else "    "
+            print(f"{mark} {count:6d} / {allowed:5d}  {rel}")
+        print(f"{worst:6d} longest; {per_file_over} file(s) over limit (limit {per_file_limit})")
+        if per_file_over:
+            return fail(
+                f"{per_file_over} production .rs file(s) exceed the {per_file_limit}-line AGENTS.md §6.2 budget: "
+                + ", ".join(f"{rel} ({count})" for rel, count, allowed in per_file_rows if count > allowed)
+                + ". Split the file, or record a reviewed exception with its reason in "
+                f"{_rel(per_file_baseline_path, root)}."
+            )
+        return 0
 
     if args.emit_baseline:
         document = {
@@ -366,6 +482,18 @@ def main(argv=None, root=None) -> int:
             "non_db_delta": non_db_delta,
             "ok": delta <= 0 and (db_delta is None or db_delta <= 0)
                   and (non_db_delta is None or non_db_delta <= 0),
+            # The per-file budget: `longest` is the biggest production file and
+            # `over` the count of offenders, so a reader sees the §6.2 health of
+            # the tree without re-deriving it from the whole-crate numbers.
+            "per_file": {
+                "limit": per_file_limit,
+                "longest": worst,
+                "over": per_file_over,
+                "offenders": [
+                    {"file": rel, "count": count, "limit": allowed}
+                    for rel, count, allowed in per_file_rows if count > allowed
+                ],
+            },
         }
         print(json.dumps(payload, indent=2))
     else:
@@ -382,6 +510,17 @@ def main(argv=None, root=None) -> int:
         if split:
             line += f" (ceiling {non_db_ceiling}, {non_db_delta:+d})"
         print(line)
+        # The per-file half, on the same run: the longest production file and the
+        # number of offenders, so a green whole-crate line cannot be read as
+        # "§6.2 is clean".
+        if per_file_over:
+            print(
+                f"  per-file: {per_file_over} file(s) over the {per_file_limit}-line §6.2 limit — "
+                + ", ".join(f"{rel} ({count})" for rel, count, allowed in per_file_rows if count > allowed),
+                file=sys.stderr,
+            )
+        else:
+            print(f"  per-file: longest {worst} lines, 0 over the {per_file_limit}-line §6.2 limit")
 
     if delta > 0:
         return fail(
@@ -410,6 +549,17 @@ def main(argv=None, root=None) -> int:
             f"{non_db_ceiling}-line budget. This is the population Phase 3 P3.4 polices: logic "
             "that could live in a module landing back in core. Extract it into its module, or "
             f"raise non_db_ceiling in {_rel(baseline_path, root)} in a commit that says why."
+        )
+    # The per-file budget is graded on every run, not only under --per-file, because
+    # the SC-3 harvest's miss was invisible to a walk-down caller: the two files that
+    # broke §6.2 were never in the list anyone was looking at. A check that only runs
+    # when asked is the TG-1 shape -- green because nothing called it.
+    if per_file_over:
+        return fail(
+            f"{per_file_over} production .rs file(s) exceed the {per_file_limit}-line AGENTS.md §6.2 budget: "
+            + ", ".join(f"{rel} ({count})" for rel, count, allowed in per_file_rows if count > allowed)
+            + ". Split the file, or record a reviewed exception with its reason in "
+            f"{_rel(per_file_baseline_path, root)}."
         )
     return 0
 
@@ -558,6 +708,36 @@ def self_test() -> int:
                                check=_emit_wrote_fixture)
     check("--emit-baseline exits 0", rc, 0)
     check("--emit-baseline writes the FIXTURE's baseline", ceiling, 2)
+
+    # ── the per-file budget (SC-3) ───────────────────────────────────────────
+    # The classifier is shared, so the cases that matter here are the ones the
+    # whole-crate arm never grades: which files the per-file walk even SEES, and
+    # that an exception raises a ceiling instead of deleting the row.
+    pf_root = Path(tempfile.mkdtemp())
+    try:
+        (pf_root / "crates" / "x" / "src").mkdir(parents=True)
+        (pf_root / "crates" / "x" / "src" / "big.rs").write_text(
+            "".join(f"pub fn f{i}() {{}}\n" for i in range(1001)), encoding="utf-8")
+        (pf_root / "crates" / "x" / "src" / "big_tests.rs").write_text(
+            "".join(f"pub fn f{i}() {{}}\n" for i in range(2000)), encoding="utf-8")
+        (pf_root / "crates" / "x" / "benches").mkdir()
+        (pf_root / "crates" / "x" / "benches" / "bench.rs").write_text(
+            "".join(f"pub fn f{i}() {{}}\n" for i in range(2000)), encoding="utf-8")
+        rows, over = per_file_measure(pf_root, 1000, {})
+        seen = {rel for rel, _count, _allowed in rows}
+        check("a production file is seen", "crates/x/src/big.rs" in seen, True)
+        check("a *_tests.rs file is not seen", "crates/x/src/big_tests.rs" not in seen, True)
+        check("a bench file is not seen", "crates/x/benches/bench.rs" not in seen, True)
+        check("a 1001-line file is over", over, 1)
+        rows_exc, over_exc = per_file_measure(
+            pf_root, 1000, {"crates/x/src/big.rs": {"limit": 1200, "reason": "reviewed"}})
+        check("an exception raises that file's ceiling", over_exc, 0)
+        check("the exception keeps the row", any(rel == "crates/x/src/big.rs" for rel, _c, _a in rows_exc), True)
+        check("the raised ceiling is the recorded one",
+              [a for rel, _c, a in rows_exc if rel == "crates/x/src/big.rs"], [1200])
+    finally:
+        import shutil
+        shutil.rmtree(pf_root, ignore_errors=True)
 
     if failures:
         print(f"verify-core-size --self-test: {failures}/{cases} FAILED", file=sys.stderr)
@@ -748,6 +928,66 @@ def _ladder_body() -> int:
         written = json.loads(written_path.read_text(encoding="utf-8"))
     rung("rung 7: --emit-baseline exits 0", rc, 0)
     rung("rung 7: --emit-baseline writes the FIXTURE's ceiling", written.get("ceiling"), 2)
+
+    # RUNGS 8-11 -- the PER-FILE budget (SC-3). The whole-crate rungs grade a
+    # number a per-file defect cannot move, so without these rungs the §6.2 arm
+    # could be deleted and the ladder would stay green. Rung 8 is the killing
+    # rung: a fixture with ONE over-limit file must exit 1 naming that file, on
+    # a VERDICT rather than a crash or a scope refusal.
+
+    def pf_run(files, per_file_baseline, argv=()):
+        """Drive main() over a tempdir with an explicit per-file baseline."""
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            for rel, content in files.items():
+                dst = base / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(content, encoding="utf-8")
+            pf_path = base / "scripts" / PER_FILE_BASELINE_NAME
+            pf_path.parent.mkdir(parents=True, exist_ok=True)
+            pf_path.write_text(json.dumps(per_file_baseline), encoding="utf-8")
+            call = ["--per-file", "--per-file-baseline-file", str(pf_path), *argv]
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stderr(err), redirect_stdout(out):
+                rc = main(argv=call, root=base)
+            return rc, out.getvalue() + err.getvalue(), pf_path
+
+    LIMIT = {"schema_version": 1, "limit": 1000, "files": {}}
+    big = "".join(f"pub fn f{i}() {{}}\n" for i in range(1001))
+    small = "".join(f"pub fn f{i}() {{}}\n" for i in range(10))
+    rc, text, _ = pf_run({"crates/x/src/big.rs": big}, LIMIT)
+    rung("rung 8: a 1001-line file exits 1", rc, 1)
+    rung("rung 8: the verdict names the file", "crates/x/src/big.rs" in text, True)
+    rung("rung 8: the verdict names the delta/over state", "1001" in text, True)
+    rung("rung 8: the kill is a verdict, not a refusal",
+         any(m in text for m in ("baseline missing", "cannot read", "No such file", "Traceback")), False)
+    rc, text, _ = pf_run({"crates/x/src/small.rs": small}, LIMIT)
+    rung("rung 9: a compliant tree exits 0", rc, 0)
+    rung("rung 9: the report says 0 over", "0 file(s) over limit" in text, True)
+    rc, text, _ = pf_run({"crates/x/src/big.rs": big},
+                         {"schema_version": 1, "limit": 1000,
+                          "files": {"crates/x/src/big.rs": {"limit": 1200, "reason": "reviewed"}}})
+    rung("rung 10: a reviewed exception is honoured", rc, 0)
+    rc, text, _ = pf_run({"crates/x/src/big.rs": big}, {})
+    rung("rung 11: a missing per-file baseline is not a silent pass", rc, 1)
+    # --emit-per-file-baseline writes the FIXTURE's file, with no exceptions.
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        dst = base / "crates/x/src/small.rs"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(small, encoding="utf-8")
+        scripts = base / "scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        written = scripts / PER_FILE_BASELINE_NAME
+        written.write_text("{}", encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stderr(err), redirect_stdout(out):
+            rc = main(argv=["--per-file", "--emit-per-file-baseline",
+                            "--per-file-baseline-file", str(written)], root=base)
+        emitted = json.loads(written.read_text(encoding="utf-8"))
+    rung("rung 12: --emit-per-file-baseline exits 0", rc, 0)
+    rung("rung 12: it writes the constant limit", emitted.get("limit"), PER_FILE_LIMIT)
+    rung("rung 12: it writes no exceptions", emitted.get("files"), {})
 
     if failures:
         print(f"verify-core-size ladder: {failures}/{cases} rung(s) FAILED", file=sys.stderr)
