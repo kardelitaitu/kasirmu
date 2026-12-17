@@ -458,7 +458,11 @@ describe('LicenseSettings — EN', () => {
       // device far from renewal makes no licence call at all from this screen.
       const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
       mockGetLicenseStatus.mockResolvedValue({
-        payload: JSON.stringify(makePayload({ expires_at: days(90) })),
+        // Relative to the REAL clock: the component gates with Date.now(), so a fixed
+        // NOW-based date turns into a time bomb on the day it crosses the 3-day window.
+        payload: JSON.stringify(
+          makePayload({ expires_at: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString() }),
+        ),
         tier: 'pro',
         status: 'active',
       });

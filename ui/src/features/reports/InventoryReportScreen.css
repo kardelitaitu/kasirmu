@@ -4,7 +4,7 @@
      the shell grants this screen — not the viewport. UNNAMED on purpose, the
      same choice PosScreen.css, RetailPosScreen.css, EodReportScreen.css and
      TransitAuditScreen.css each record and for the same reason: the shell's slot
-     carries the name `app-content` (AppLayout.css:515, tablet.css:179), but a
+     carries the name `app-content` (AppLayout.css:581, tablet.css:286), but a
      named query would find no container at all in every mount that does not go
      through the shell (tests, e2e harness, the screen rendered standalone),
      while an unnamed query against the nearest container is the same
@@ -12,7 +12,7 @@
      No `margin-inline: auto` companion here, unlike EodReportScreen.css: that
      sheet needed one because container-type suppressed its block-level stretch
      under a `max-width`. This root declares no max-width and is stretched
-     either way — as a flex item of .app-content-inner (AppLayout.css:569)
+     either way — as a flex item of .app-content-inner (AppLayout.css:579)
      inside the shell, and as a block-level box outside it. */
   container-type: inline-size;
 }
@@ -241,20 +241,20 @@
    `var(--space-2)` gaps add 24px. The run is therefore about 323px, and
    `.inventory-report-controls` declares no `flex-wrap` — so below that it
    overflows the line it was given, and `.app-content`'s `overflow-x: hidden`
-   (AppLayout.css:509) clips the last button rather than scrolling to it. 336 is
+   (AppLayout.css:575) clips the last button rather than scrolling to it. 336 is
    that 323px estimate rounded up to the next `var(--space-4)` (16px) step, so
    the wrap is already in force before the run reaches its own minimum instead of
    engaging exactly on it.
 
    THE NARROW SHELL, measured rather than assumed. In a 640px tablet shell the
    queried box is 640 - 2x16 (`.tablet-shell .app-content-inner`,
-   tablet.css:177-182, `padding: var(--tablet-spacing)` = 1rem) - 2x16 (this
+   tablet.css:284-289, `padding: var(--tablet-spacing)` = 1rem) - 2x16 (this
    root) = 576px, so neither tier matches there and the page renders its wide
    layout — deliberately. At 576px the Product lane has 576 - 268 = 308px, well
    above the 112px floor, and the controls have 576px for a 323px run: there is
    nothing to fold at the tablet's own narrow case. These tiers claim only the
    boxes below it (a phone-sized viewport, where the shell hands the page about
-   296px). Both sit below the shell's own narrow tier (AppLayout.css:587,
+   296px). Both sit below the shell's own narrow tier (AppLayout.css:597,
    `max-width: 1023px`) and are declared widest-first, so the 336px block can
    still match inside the 380px one.
 

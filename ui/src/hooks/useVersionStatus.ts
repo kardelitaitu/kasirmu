@@ -77,7 +77,7 @@ let inFlight: Promise<void> | null = null;
  * the first one spent.
  *
  * It exists because the plugin's own default is NO TIMEOUT AT ALL: `check()`
- * builds its client with `timeout: None` (updater.rs:553) over a reqwest
+ * builds its client with `timeout: None` (tauri-plugin-updater/src/updater.rs:553) over a reqwest
  * builder whose `connect_timeout`, `read_timeout` and `timeout` all default
  * to `None`. A socket that connects and then goes silent therefore leaves the
  * promise pending forever — and the probe has no other waiter. `state` stays
