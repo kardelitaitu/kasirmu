@@ -48,7 +48,7 @@ pub mod lan_server;
 pub mod local_api;
 /// Boot-time consumer of a pending restore request (C8, slice S4a).
 ///
-/// Runs from the setup closure below, BEFORE [`state::AppState::new`] opens the
+/// Runs from `app_setup::configure` (the setup closure), BEFORE [`state::AppState::new`] opens the
 /// database — the only moment a restore swap is safe, because nothing has yet
 /// cloned the connection into the detached daemons that cannot be forced closed.
 mod recovery;

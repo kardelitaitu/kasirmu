@@ -36,15 +36,15 @@ pub mod error;
 mod image_download;
 /// Boot-time consumer of a pending restore request (C8, slice S4b).
 ///
-/// Runs from the setup closure below, BEFORE [`state::AppState::new`] opens the
+/// Runs from `app_setup::configure` (the setup closure), BEFORE [`state::AppState::new`] opens the
 /// database — the only moment a restore swap is safe, because nothing has yet
 /// cloned the connection into the detached daemons that cannot be forced closed.
 /// The tablet twin of `apps/desktop-tauri/src/recovery.rs` (slice S4a).
 ///
-/// The `run()` body is compiled out under `#[cfg(not(test))]` below, so in a test
+/// `mod app_setup` is compiled out under `#[cfg(not(test))]` above, so in a test
 /// build nothing calls `consume_pending_restore` and the module is test-only
-/// reachable. `allow(dead_code)` is the same treatment
-/// `apps/desktop-tauri/src/lib.rs:64` gives its own test-only-reachable module.
+/// reachable — hence the `allow(dead_code)` below. The desktop shell compiles
+/// `app_setup` in test builds and needs no attribute.
 #[cfg_attr(test, allow(dead_code))]
 mod recovery;
 /// Global application state (DB, kernel, sync daemon).
