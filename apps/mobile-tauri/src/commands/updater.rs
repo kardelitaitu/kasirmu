@@ -536,6 +536,35 @@ fn parse_content_range_total(value: &str) -> Option<u64> {
     total.trim().parse::<u64>().ok()
 }
 
+/// Read the first byte position out of a `Content-Range` header.
+///
+/// `Content-Range: bytes <start>-<end>/<total>` names the first byte of the
+/// response body. A `206` whose start does not equal the offset we asked for is
+/// not a continuation of the partial file on disk — appending it would put the
+/// bytes at the wrong position and guarantee a checksum failure.
+fn parse_content_range_start(value: &str) -> Option<u64> {
+    let (unit, rest) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range, _) = rest.trim().split_once('/')?;
+    let (start, _) = range.split_once('-')?;
+    start.trim().parse::<u64>().ok()
+}
+
+/// True when a resumed `206` continues from the offset already on disk.
+///
+/// Only a parseable start that disagrees refuses the resume. A missing or
+/// malformed `Content-Range` keeps the old lenient behaviour: the server said
+/// `206`, we asked for `Range: bytes=<offset>-`, and the checksum still verifies
+/// the finished APK. Refusing there would break servers that omit the header.
+fn resume_matches_requested_offset(content_range: Option<&str>, offset: u64) -> bool {
+    match content_range.and_then(parse_content_range_start) {
+        Some(start) => start == offset,
+        None => true,
+    }
+}
+
 /// The full size of the APK being downloaded, for the progress payload.
 ///
 /// A resumed 206 response can omit `Content-Length` (chunked transfer, or a
@@ -661,8 +690,35 @@ pub async fn start_apk_download(
         .await
         .map_err(|e| AppError::Internal(format!("Download request failed: {e}")))?;
 
+    let content_range = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+
     let is_resumed = match range_response_plan(response.status(), initial_offset) {
-        RangePlan::Resume => true,
+        RangePlan::Resume => {
+            if resume_matches_requested_offset(content_range.as_deref(), initial_offset) {
+                true
+            } else {
+                // A 206 that starts somewhere other than the offset we asked
+                // for is not a continuation of the partial file. Appending it
+                // would put the bytes at the wrong position and guarantee a
+                // checksum failure, and taking the fragment as a fresh start
+                // would fail the same way. Drop the partial so the next
+                // attempt has no Range to resume from, then refuse this one.
+                tracing::warn!(
+                    attempted_offset = initial_offset,
+                    content_range = content_range.as_deref().unwrap_or(""),
+                    "discarding a partial download whose Content-Range does not match the request"
+                );
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err(AppError::Internal(format!(
+                    "Server returned a partial range that does not continue the download (asked for offset {initial_offset}, got {})",
+                    content_range.as_deref().unwrap_or("no Content-Range")
+                )));
+            }
+        }
         RangePlan::RestartFromZero => {
             if initial_offset > 0 {
                 // Either the server ignored the range or refused it as
@@ -706,11 +762,6 @@ pub async fn start_apk_download(
             .map_err(|e| AppError::Internal(format!("Create part file: {e}")))?
     };
 
-    let content_range = response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
     let total_bytes = response_total_bytes(
         is_resumed,
         initial_offset,

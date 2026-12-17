@@ -1480,3 +1480,61 @@ fn the_download_command_takes_its_total_from_the_content_range_helper() {
         "the old missing-header formula must not sit in the command"
     );
 }
+
+#[test]
+fn content_range_start_is_parsed_before_the_dash() {
+    assert_eq!(
+        parse_content_range_start("bytes 1000-1999/2000"),
+        Some(1000)
+    );
+    assert_eq!(parse_content_range_start("BYTES 0-9/10"), Some(0));
+    assert_eq!(parse_content_range_start("bytes */2000"), None);
+    assert_eq!(parse_content_range_start("items 1-2/3"), None);
+    assert_eq!(parse_content_range_start("bytes 1-2"), None);
+    assert_eq!(parse_content_range_start(""), None);
+}
+
+#[test]
+fn a_resumed_download_refuses_a_206_from_a_different_offset() {
+    // A 206 that starts somewhere other than the offset we asked for is not a
+    // continuation of the partial file: appending it shifts the whole body and
+    // guarantees a checksum failure. A matching start (or a missing/malformed
+    // header, for servers that send none) still resumes.
+    assert!(resume_matches_requested_offset(
+        Some("bytes 1000-1999/2000"),
+        1000
+    ));
+    assert!(!resume_matches_requested_offset(
+        Some("bytes 0-999/2000"),
+        1000
+    ));
+    assert!(!resume_matches_requested_offset(
+        Some("bytes 500-1499/2000"),
+        1000
+    ));
+    assert!(resume_matches_requested_offset(None, 1000));
+    assert!(resume_matches_requested_offset(Some("junk"), 1000));
+}
+
+#[test]
+fn the_download_command_checks_the_resumed_range_start_against_its_offset() {
+    // Unit tests above prove resume_matches_requested_offset; this pin proves
+    // the resumed arm of start_apk_download actually calls it. Deleting the
+    // check would compile and leave every helper test green while an offset-
+    // shifted 206 was appended and failed at the checksum.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter()
+            .any(|line| line.contains("resume_matches_requested_offset(")),
+        "the resumed arm must compare the 206 Content-Range start with initial_offset"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("does not continue the download")),
+        "an offset-shifted 206 must be refused, not appended"
+    );
+}
