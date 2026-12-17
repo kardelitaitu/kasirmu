@@ -536,6 +536,31 @@ fn build_download_client(
         .map_err(|e| AppError::Internal(format!("Download client build: {e}")))
 }
 
+/// Stream a file through SHA-256 and return its hex digest.
+///
+/// Read failures are returned as errors rather than silently ending the hash.
+/// Callers treat an error as "this file cannot be verified": the existing
+/// target is re-downloaded and a partial file is left for the next resume.
+async fn sha256_file(path: &Path) -> Result<String, AppError> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| AppError::Internal(format!("Verify open error: {e}")))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .await
+            .map_err(|e| AppError::Internal(format!("Verify read error: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// Download APK streaming with resume and SHA-256 verification.
 #[command]
 pub async fn start_apk_download(
@@ -565,28 +590,13 @@ pub async fn start_apk_download(
 
     // If final file already exists and valid, return early
     if target_path.exists() {
-        if let Ok(mut existing_file) = tokio::fs::File::open(&target_path).await {
-            let mut hasher = Sha256::new();
-            let mut buf = [0u8; 8192];
-            let mut read_ok = true;
-            use tokio::io::AsyncReadExt;
-            loop {
-                match existing_file.read(&mut buf).await {
-                    Ok(0) => break,
-                    Ok(n) => hasher.update(&buf[..n]),
-                    Err(_) => {
-                        read_ok = false;
-                        break;
-                    }
-                }
-            }
-            let digest = hex::encode(hasher.finalize());
-            if read_ok && digest.eq_ignore_ascii_case(&expected_sha256) {
-                // A verified copy is already here, so nothing below will run;
-                // this exit path still owns the cache-bound rule.
-                prune_other_apks(&updates_dir, &target_path, &part_path).await;
-                return Ok(target_path.to_string_lossy().to_string());
-            }
+        if let Ok(digest) = sha256_file(&target_path).await
+            && digest.eq_ignore_ascii_case(&expected_sha256)
+        {
+            // A verified copy is already here, so nothing below will run;
+            // this exit path still owns the cache-bound rule.
+            prune_other_apks(&updates_dir, &target_path, &part_path).await;
+            return Ok(target_path.to_string_lossy().to_string());
         }
         let _ = tokio::fs::remove_file(&target_path).await;
     }
@@ -726,20 +736,12 @@ pub async fn start_apk_download(
         .map_err(|e| AppError::Internal(format!("Flush error: {e}")))?;
     drop(file);
 
-    // Compute full SHA-256
-    let mut verify_file = tokio::fs::File::open(&part_path)
-        .await
-        .map_err(|e| AppError::Internal(format!("Verify open error: {e}")))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 8192];
-    use tokio::io::AsyncReadExt;
-    while let Ok(n) = verify_file.read(&mut buf).await {
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let computed_digest = hex::encode(hasher.finalize());
+    // Compute full SHA-256. A read failure is propagated, not hashed as a
+    // shorter file: the old `while let Ok(n) = read(...)` loop ended on an
+    // error, reported the partial digest as a checksum mismatch and deleted
+    // the resumable `.part` file. The failed read keeps the partial file so
+    // the next attempt can resume.
+    let computed_digest = sha256_file(&part_path).await?;
 
     if !computed_digest.eq_ignore_ascii_case(&expected_sha256) {
         let _ = tokio::fs::remove_file(&part_path).await;

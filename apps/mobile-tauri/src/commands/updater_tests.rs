@@ -1351,3 +1351,56 @@ fn the_install_path_saves_the_markers_in_one_transaction() {
         "the raw settings INSERTs must exist only inside save_pre_update_markers, not inline in the command"
     );
 }
+
+#[tokio::test]
+async fn sha256_file_digests_the_whole_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("payload.apk");
+    tokio::fs::write(&path, b"abc")
+        .await
+        .expect("write fixture");
+    let digest = sha256_file(&path).await.expect("digest");
+    assert_eq!(
+        digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "sha256_file must hash every byte of the file"
+    );
+}
+
+#[tokio::test]
+async fn sha256_file_reports_a_read_failure_instead_of_a_short_digest() {
+    // A directory cannot be hashed: opening or reading it fails. The old
+    // `while let Ok(n) = read(...)` loop treated that error as EOF, returned
+    // the digest of whatever had been hashed (the empty digest for a first-read
+    // failure), and the download path then deleted the resumable `.part` file
+    // under a "Checksum mismatch" error. The helper must surface the failure.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let result = sha256_file(dir.path()).await;
+    let error = result.expect_err("a directory must not produce a digest");
+    let message = error.to_string();
+    assert!(
+        message.contains("Verify open error") || message.contains("Verify read error"),
+        "expected a verification error, got: {message}"
+    );
+}
+
+#[test]
+fn the_download_path_propagates_checksum_read_errors() {
+    // Source pin: a deleted `?` or a reverted loop would compile and pass every
+    // other test, so pin the call site and the absence of the old swallow.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter()
+            .any(|line| line.contains("let computed_digest = sha256_file(&part_path).await?;")),
+        "the download path no longer propagates the checksum read error"
+    );
+    assert!(
+        !live
+            .iter()
+            .any(|line| line.contains("while let Ok(n) = verify_file.read")),
+        "the verify loop swallows read errors again, deleting resumable .part files as checksum mismatches"
+    );
+}
