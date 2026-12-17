@@ -1,6 +1,7 @@
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 4 minor) · Full audit; the prior 2026-09-29 body is merged at the bottom as original evidence. · MAJOR — THE EMERGENCY-REVOCATION STEP SENT AN OPERATOR TO A FILE THAT DOES NOT EXIST. Under "If the private key is compromised mid-release", step 1 said to publish an advisory "via the project's SECURITY.md contact channel". There is no SECURITY.md at any path in this repository (the only hits are inside node_modules). The standing procedure and the on-call contact live in docs/security/INCIDENT_RESPONSE.md, whose Security Lead row names the address — repointed, with the missing-file fact recorded so the next reader does not re-hunt. · MINORS, all live paths a reader follows: docs/releases/CHANGELOG-<version>.md -> docs/records/releases/ (the 2026-10-02 move); apps/desktop-client/tauri.conf.json -> apps/desktop-tauri/tauri.conf.json in the rotation procedure; `oz-cloud-server.exe` and the `oz` CLI at crates/oz-cli -> `kasirmu-cloud.exe` and the `kasir` CLI at crates/kasirmu-cli (both renames complete in the tree); and the two cross-links in the closing paragraph, whose RELATIVE targets were already correct. · VERIFIED AND LEFT ALONE: workflow release.yml is LIVE with the three jobs the §3 table names; scripts/verify-release-workflow.py, bump-version.ps1, release.sh, check-release-version.mjs, check-updater-compat.mjs and generate-latest-json.mjs all exist; the UPDATER_PRIVATE_KEY hard-fail and the unsigned-Windows warning both match the workflow; the pubkey-rotation procedure's six steps are sound; the rollback section's immutability point is still true. · NOT re-measured: the tag conventions, the version-bump steps' effect on real manifests, and whether the pipeline produces installers — that needs a real tag push. The prior 2026-09-29 body follows. -->
 <!-- PRIOR AUDIT BODY (2026-09-29, preserved as plain text; delimiters stripped) — Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file: 184 lines, carrying a prior stamp and footer that this pass re-verified rather than redid. · The process document describes how a release is cut, and the parts of it that name live infrastructure were checked: the release trigger workflow exists, and the changelog-per-version convention it describes is visible in this very directory. · A STRUCTURAL OBSERVATION ABOUT THIS DIRECTORY, made here because the release process is what puts files in it. `docs/releases/` contains four per-version changelogs that stop at 0.0.34 while the branch is `0.0.40`, plus two operational documents (the first-release runbook and the mobile checklist) that this campaign has separately found carrying stale instructions — the checklist's iOS build trigger names a workflow that now exists only as an inert `.bak`. A release process that produces dated records and one that maintains live runbooks need two different review cadences, and stamping both identically treats the second as if it were the first. Not a defect in this document, which describes the cutting of a release rather than the maintenance of the documents that follow from one; recorded once so the distinction is available to whoever owns the process. · NOT re-measured: the individual commands, tag conventions and version-bump steps, which are this document's subject and were verified by the prior stamp against HEAD. Stamp and footer retained and re-dated; the prior evidence is not disturbed. -->
 # Release Process — kasir.mu
+<!-- Audit stamp: 2026-12-17 · updater lane · status: ACCURATE (one added paragraph) · Round 29 — added the Content-Range progress-total paragraph above; no existing claim re-audited. Prior stamps kept verbatim below. -->
 
 <!-- Superseded audit marker (2026-09-04, body kept verbatim) · DSH · status: ACCURATE · version lock: 0.0.36 · supersedes the same-day STALE-BY-INFRA-CHANGE stamp. Its central claim ("as of 2026-09-02 this triggers nothing") was accurate when written and was overtaken by R36-11: release.yml is live again, desktop-only. Step 3 rewritten to describe what the restored pipeline actually does, including the two failure modes that are easy to miss -- a missing UPDATER_PRIVATE_KEY hard-fails by design, and unsigned Windows installers only WARN. Mobile (android.yml/ios.yml) and release-time Docker images remain unautomated and are called out as such rather than implied -->
 
@@ -180,6 +181,16 @@ that operators must know how to rotate safely (audit finding **L-4**).
     their own test, because dropping either half of the condition left the
     suite green until those cases existed.
 
+    **A resumed tablet download no longer reports its own offset as the total.**
+    A `206 Partial Content` response may omit `Content-Length` (chunked transfer,
+    or a body reqwest decoded transparently from gzip), and the total was
+    computed as `initial_offset + content_length.unwrap_or(0)`. With no
+    length that is just the bytes already on disk, so the card showed 100% and
+    zero seconds remaining before a single new byte arrived. The total now
+    comes from the `Content-Range: bytes <start>-<end>/<total>` header when the
+    response is a resumed 206, falling back to the old sum only when that header
+    is absent or malformed; the rendered percentage is clamped at 100.
+
     The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate
@@ -334,4 +345,4 @@ See [`docs/records/releases/checklist.md`](./checklist.md) and
 operational pre-release checks. Both are referenced from
 `scripts/release.sh`.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 17-12-26 by docs-auditor
