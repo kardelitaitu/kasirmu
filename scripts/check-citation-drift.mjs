@@ -25,8 +25,9 @@
 // is past the end of the target file, or a range overruns it. NOT graded, and why: a line
 // that exists but holds something else. That class needs the symbol the comment MEANS, which
 // a line number does not carry, and the measured false-positive rate is real:
-// `crates/kasirmu-core/src/db/regional_tests.rs:176` cites `db/regional.rs:114`, which really
-// is the literal empty string inside the org-layer COALESCE array. Punctuation is sometimes
+// `crates/kasirmu-core/src/db/regional_tests.rs` line 176 cites the empty-string literal of the
+// org-layer COALESCE array (db/regional.rs, around line 114), which really is the claim.
+// Punctuation is sometimes
 // the claim. Only a LEADING comment line is scanned, which is the shape the UI gate grades
 // too; a trailing `// note` beside code is out of scope until someone measures it.
 //

@@ -340,7 +340,7 @@ We believe in radical transparency:
 
 ### Prerequisites
 - [Rust](https://rustup.rs/) (1.88+ — `rust-version = "1.88"` in `Cargo.toml`)
-- [Node.js](https://nodejs.org/) (22+ LTS; CI pins **24**, `.github/workflows/dev-ci.yml:224`)
+- [Node.js](https://nodejs.org/) (22+ LTS; CI pins **24** through `node-version` at `.github/workflows/dev-ci.yml:224`)
 - OS: **Windows 10/11 (Primary production platform)**; macOS or Linux for development
 
 ### 4-step setup
