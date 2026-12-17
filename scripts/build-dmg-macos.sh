@@ -41,11 +41,25 @@
 #   on CI) and tauri uses it; notarization additionally needs APPLE_ID +
 #   APPLE_PASSWORD + APPLE_TEAM_ID, or the APPLE_API_KEY trio.
 #
+# UPDATER ARTIFACTS (bundle list + signing key)
+#
+#   apps/desktop-tauri/tauri.conf.json commits createUpdaterArtifacts: true, so
+#   the macOS build archives the .app into the updater payload (*.app.tar.gz)
+#   and signs it with TAURI_SIGNING_PRIVATE_KEY. That only happens when the
+#   bundle list includes `app`: a Dmg target alone builds the .app but never
+#   adds PackageType::MacOsBundle, so `--bundles dmg` emits a DMG and NO
+#   updater payload at all. This script therefore passes --bundles app,dmg,
+#   the same list release.yml uses, and fails closed before compiling when the
+#   signing key is missing (wrap the seed with scripts/updater-key-from-seed.py).
+#   Pass --skip-updater-signing to build a DMG-only local copy with
+#   createUpdaterArtifacts disabled instead.
+#
 # USAGE
 #   bash scripts/build-dmg-macos.sh
-#   bash scripts/build-dmg-macos.sh --skip-frontend      # reuse existing ui/dist
+#   bash scripts/build-dmg-macos.sh --skip-frontend          # reuse existing ui/dist
+#   bash scripts/build-dmg-macos.sh --skip-updater-signing   # DMG only, no updater payload
 #   bash scripts/build-dmg-macos.sh --target universal-apple-darwin
-#   bash scripts/build-dmg-macos.sh --no-verify          # skip the DMG checks
+#   bash scripts/build-dmg-macos.sh --no-verify              # skip the DMG checks
 #
 # EXIT CODES
 #   0 = DMG built (and verified, unless --no-verify)
@@ -80,16 +94,18 @@ fi
 
 TARGET="$HOST_TRIPLE"
 SKIP_FRONTEND=0
+SKIP_UPDATER_SIGNING=0
 VERIFY=1
 
 usage() {
-  sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
   exit 0
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --skip-frontend) SKIP_FRONTEND=1 ;;
+    --skip-updater-signing) SKIP_UPDATER_SIGNING=1 ;;
     --no-verify)     VERIFY=0 ;;
     --target)        shift; TARGET="${1:?--target needs a value}" ;;
     -h|--help)       usage ;;
@@ -212,6 +228,21 @@ else
   PREFLIGHT_FAILED=1
 fi
 
+if [ "$SKIP_UPDATER_SIGNING" -eq 1 ]; then
+  warn "updater artifact signing skipped (--skip-updater-signing): DMG-only build"
+elif [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+  bad "TAURI_SIGNING_PRIVATE_KEY is not set
+         The committed bundle.createUpdaterArtifacts: true makes the macOS build
+         archive and sign the updater payload, and the bundler fails without the
+         key. Set it (wrap the Ed25519 seed with:
+           python scripts/updater-key-from-seed.py --pubkey-file kasirmu-updater.key.pub --out /tmp/tauri-updater.key
+         then export TAURI_SIGNING_PRIVATE_KEY=\"\$(cat /tmp/tauri-updater.key)\"),
+         or pass --skip-updater-signing for a DMG-only build."
+  PREFLIGHT_FAILED=1
+else
+  ok "TAURI_SIGNING_PRIVATE_KEY is set (updater payload will be signed)"
+fi
+
 if [ "$PREFLIGHT_FAILED" -ne 0 ]; then
   printf '\nPreflight FAILED - fix the [FAIL] lines above, then re-run.\n' >&2
   exit 1
@@ -261,9 +292,14 @@ export TMP="$BUILD_TMP"
 export TEMP="$BUILD_TMP"
 export TMPDIR="$BUILD_TMP"
 
-TAURI_ARGS="build --bundles dmg --target $TARGET"
+# app,dmg -- "app" makes the bundler archive+sign the updater payload; see the
+# UPDATER ARTIFACTS note at the top of this file.
+TAURI_ARGS="build --bundles app,dmg --target $TARGET"
 if [ "$SKIP_FRONTEND" -eq 1 ]; then
   TAURI_ARGS="$TAURI_ARGS -c {\"build\":{\"beforeBuildCommand\":null}}"
+fi
+if [ "$SKIP_UPDATER_SIGNING" -eq 1 ]; then
+  TAURI_ARGS="$TAURI_ARGS -c {\"bundle\":{\"createUpdaterArtifacts\":false}}"
 fi
 
 printf '  $ cd apps/desktop-tauri && cargo tauri %s\n\n' "$TAURI_ARGS"
@@ -300,6 +336,22 @@ DMG_SIZE="$(du -h "$DMG" | awk '{print $1}')"
 DMG_SHA="$(shasum -a 256 "$DMG" | awk '{print $1}')"
 ok "$DMG ($DMG_SIZE)"
 printf '   sha256: %s\n' "$DMG_SHA"
+
+if [ "$SKIP_UPDATER_SIGNING" -eq 1 ]; then
+  printf '   (updater payload skipped: --skip-updater-signing)\n'
+else
+  UPDATER_PAYLOAD="$(ls -t "$BUNDLE_DIR"/macos/*.app.tar.gz 2>/dev/null | head -1 || true)"
+  if [ -z "$UPDATER_PAYLOAD" ] || [ ! -f "$UPDATER_PAYLOAD" ] || [ ! -f "$UPDATER_PAYLOAD.sig" ]; then
+    bad "the DMG was built but the signed macOS updater payload (*.app.tar.gz + .sig) is missing under $BUNDLE_DIR/macos
+         The build promises an updater payload; do not ship this DMG as a release artifact."
+    exit 2
+  fi
+  UPDATER_SIZE="$(du -h "$UPDATER_PAYLOAD" | awk '{print $1}')"
+  UPDATER_SHA="$(shasum -a 256 "$UPDATER_PAYLOAD" | awk '{print $1}')"
+  ok "$UPDATER_PAYLOAD ($UPDATER_SIZE)"
+  printf '   sha256: %s\n' "$UPDATER_SHA"
+  printf '   signature: %s\n' "$UPDATER_PAYLOAD.sig"
+fi
 
 if [ "$VERIFY" -eq 0 ]; then
   printf '\n(--no-verify: skipped the mount/plist/spctl checks)\n'

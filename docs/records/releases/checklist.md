@@ -111,12 +111,18 @@
 - [ ] Desktop **installers** build (raw `cargo build --release` is not a release artifact):
   - Linux: `cargo tauri build --bundles appimage,deb` (needs `TAURI_SIGNING_PRIVATE_KEY`; wrap the seed with `scripts/updater-key-from-seed.py`)
   - Windows: `cargo tauri build --bundles nsis,msi` (code-signed when `UPDATER_CERT` is set; also needs `TAURI_SIGNING_PRIVATE_KEY`)
-  - macOS: `bash scripts/build-dmg-macos.sh` — wraps `cargo tauri build --bundles dmg`
+  - macOS: `bash scripts/build-dmg-macos.sh` — wraps `cargo tauri build --bundles app,dmg`
     with `CI=true` (the bundler's own non-interactive path, which makes create-dmg skip
     its Finder AppleScript) and then verifies the DMG: hdiutil checksum, mount, bundle id,
     version parity, Applications symlink, exec arch, and signing posture. The raw command
     fails at the last step on any host that has not granted Automation access to Finder
-    (`AppleEvent timed out (-1712)`), after spending the full compile.
+    (`AppleEvent timed out (-1712)`), after spending the full compile. The bundle list
+    includes `app` on purpose: with `dmg` alone the bundler builds the .app but emits no
+    updater payload (`*.app.tar.gz`), so `latest.json` would have nothing to point at.
+    The script fails closed before compiling when `TAURI_SIGNING_PRIVATE_KEY` is unset
+    (wrap the seed with `scripts/updater-key-from-seed.py`) and checks the signed payload
+    exists after the build; `--skip-updater-signing` builds a DMG-only local copy with
+    `createUpdaterArtifacts` disabled.
     Locally the build is ad-hoc signed and not notarized unless you export a Developer ID
     (`APPLE_SIGNING_IDENTITY`; notarization additionally needs either the
     `APPLE_API_KEY`/`APPLE_API_ISSUER`/`APPLE_API_KEY_PATH` trio or
