@@ -144,7 +144,6 @@ impl Store<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// Adjust stock with an explicit reason at a specific location (ADR-19 §3.1 canonical API).
     ///
     /// This is the **canonical core function** that all sale deduction / void /
