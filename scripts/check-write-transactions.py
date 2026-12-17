@@ -1644,16 +1644,32 @@ def caller_sites(rel: str, code: str, name: str) -> list[dict[str, str]]:
         if is_test_frame(code, start):
             continue
         if re.sub(r"^fn\s+", "", span_head.strip()) == name:
-            out.append(
-                {
-                    "file": rel,
-                    "line": str(line_of(code, at)),
-                    "fn": span_head.strip(),
-                    "callee": name,
-                    "kind": "self",
-                }
+            # A same-named enclosing fn is not proof of recursion: the call may
+            # be path-qualified to a DIFFERENT definition. Measured over HEAD:
+            # the Tauri wrapper apps/desktop-tauri/src/commands/settings.rs:142
+            # `fn get_hardware_settings` calls
+            # `kasirmu_bridge::settings::get_hardware_settings(&ctx, &base_dir)`
+            # at :147 - a caller of the bridge door, not a self-call. Grading it
+            # `self` turned that real call site into a phantom cycle in the
+            # chain walk. Only an unqualified call, a dot-receiver call, or a
+            # `self::` / `Self::` path names the enclosing definition itself;
+            # every other path head is another module and is graded normally.
+            before = code[max(0, at - 200) : at]
+            path = re.search(
+                r"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::\s*$",
+                before,
             )
-            continue
+            if path is None or path.group(1).split("::", 1)[0] in ("self", "Self"):
+                out.append(
+                    {
+                        "file": rel,
+                        "line": str(line_of(code, at)),
+                        "fn": span_head.strip(),
+                        "callee": name,
+                        "kind": "self",
+                    }
+                )
+                continue
         sig = code[start : start + 500].split("{")[0]
         offset = at - start
         opened = any(m.start() < offset for m in OWN_TX.finditer(code[start:end]))
@@ -3289,6 +3305,41 @@ def self_test() -> int:
             "2026-12-14",
         ).startswith("caller-held"),
         True,
+    )
+    want(
+        "a path-qualified call inside a same-named wrapper is not a self-call",
+        [
+            s["kind"]
+            for s in caller_sites(
+                "apps/desktop-tauri/src/commands/settings.rs",
+                """
+pub async fn get_hardware_settings(state: State<'_, AppState>) -> Result<(), ()> {
+    kasirmu_bridge::settings::get_hardware_settings(&ctx, &base_dir)
+}
+""",
+                "get_hardware_settings",
+            )
+        ],
+        ["no-tx"],
+    )
+    want(
+        "a Self:: call inside the fn is still a self-call",
+        [
+            s["kind"]
+            for s in caller_sites(
+                "a.rs",
+                """
+impl Store {
+    fn create_user_in_tx(&self) -> rusqlite::Result<()> {
+        Self::create_user_in_tx(self)?;
+        Ok(())
+    }
+}
+""",
+                "create_user_in_tx",
+            )
+        ],
+        ["self"],
     )
     # The kill direction: a mutant that ignores the call sites and always claims
     # caller-held must be red. This is the one assertion that would pass under
