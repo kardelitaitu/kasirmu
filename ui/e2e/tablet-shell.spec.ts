@@ -205,7 +205,7 @@ test.describe('Tablet Shell Entry (index.mobile.html)', () => {
     // THE 44px FLOOR IS A COARSE-POINTER RULE, so it is keyed off the MEASURED pointer and
     // not the project name — the same branch this file's touch-target case already makes for
     // the login screen. The floor comes from the `@media (pointer: coarse)` catch-all
-    // (theme/components.css:1773), so a fine-pointer run (the desktop project) is not
+    // (theme/components.css:1775), so a fine-pointer run (the desktop project) is not
     // subject to it and asserting it there fails on controls that are deliberately compact
     // for a mouse. Measured 2026-10-17: the desktop project reports 12 controls under 44px,
     // every one of them on a fine pointer.

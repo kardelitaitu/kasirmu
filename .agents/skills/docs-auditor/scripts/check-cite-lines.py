@@ -98,6 +98,7 @@ WINDOW = 8
 BLOCK_START = re.compile(r"^\s*(?:[-*+]|\d+[.)]|#{1,6}\s|\|)")
 
 # The same mistake inside ONE line, but only where it is unambiguous: a citation
+# comment-citation: allow: deliberate worked example of the DRIFTED class
 # that ENDS its sentence. On "at `rekey.rs:590`. `credential-deltas` says ..." the
 # second sentence's symbol was used to grade the first sentence's citation and
 # "drifted" to :690. The scope stops at that terminator and nothing after it can
@@ -210,6 +211,7 @@ def anchors_on(line: str, cite: str, strip_other: bool = True):
     for m in BACKTICK.finditer(line[:scope]):
         if m.start() == here or (strip_other and CITE.fullmatch(m.group(0))):
             # ...and no citation on the line is a symbol. A filename fragment of a
+            # comment-citation: allow: deliberate worked example of the DRIFTED class
             # SECOND coordinate (`PCI-DSS_CHECKLIST.md:111` next to the :117 cite)
             # anchored the first citation on `CHECKLIST`, a word that is in no
             # source file -- reported as SYMBOL-GONE on a correct line, 2026-12-09.
@@ -408,6 +410,7 @@ def main() -> int:
             ("`crates/kasirmu-core/src/lib.rs:%d` `%s`\n`%s`"
              % (nline + 50, ok_sym, ok_sym), "DRIFTED"),
             # A symbol in the NEXT SENTENCE of the same line is a different claim.
+            # comment-citation: allow: deliberate worked example of the DRIFTED class
             # Borrowing it reported a correct citation as DRIFTED on 2026-12-09
             # ("at `rekey.rs:590`. `credential-deltas` says ..." -> :690, where the
             # name it grabbed from the second sentence happens to live).
