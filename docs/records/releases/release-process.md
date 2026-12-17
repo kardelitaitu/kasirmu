@@ -191,6 +191,10 @@ that operators must know how to rotate safely (audit finding **L-4**).
     response is a resumed 206, falling back to the old sum only when that header
     is absent or malformed; the rendered percentage is clamped at 100.
 
+    A `206` that names a start other than the offset requested is refused after
+    the partial is dropped: appending a fragment at the wrong position could
+    only fail at the checksum, and the next attempt has no `Range` left to send.
+
     The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate
