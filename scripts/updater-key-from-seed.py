@@ -58,8 +58,8 @@ Usage:
 
 Exit codes: 0 = key written, 1 = bad input, 2 = usage/environment problem.
 
-Requires Python 3.6+ with hashlib.scrypt (OpenSSL), the same floor as
-scripts/extract-updater-seed.py.
+Requires Python 3.6+ with hashlib.scrypt (OpenSSL), the same floor as the
+updater-seed extraction script beside this one.
 """
 
 import argparse

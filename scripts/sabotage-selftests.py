@@ -868,6 +868,13 @@ CENSUS_NAMED = (
     # "census misses self-tested script(s)" until it was named here. Its sibling
     # test-typecheck-tripwire.sh declares no --self-test, so it stays out of every ledger.
     "test-typecheck-gate.sh",
+    # Two self-tested, check.sh-wired scripts that landed 2026-12-15/16 outside
+    # the convention prefixes (generate-, updater-): the Android updater manifest
+    # generator (check.sh "android updater manifest generator") and the updater
+    # seed-to-key wrapper (check.sh "updater key from seed self-test"). Both
+    # carry --self-test; flag_carriers() saw them and account_carriers() reported
+    # them unaccounted until they were named here.
+    "generate-android-manifest.mjs", "updater-key-from-seed.py",
 )
 
 
