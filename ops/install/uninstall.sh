@@ -98,7 +98,12 @@ else
     done
 
     if [ "$PURGE" = 1 ]; then
-        for d in "$HOME/.local/share/mu.kasir.app" "$HOME/.config/mu.kasir.app"; do
+        # ~/.cache/mu.kasir.app is the Tauri app_cache_dir on Linux (product
+        # images and updater downloads). The macOS and Windows uninstallers
+        # already purge their cache roots under --purge; this one did not, so
+        # "Local app data purged" left the cache behind on Linux only.
+        for d in "$HOME/.local/share/mu.kasir.app" "$HOME/.config/mu.kasir.app" \
+                 "$HOME/.cache/mu.kasir.app"; do
             if [ -d "$d" ]; then rm -rf "$d"; echo "Removing $d"; fi
         done
     fi

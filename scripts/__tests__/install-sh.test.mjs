@@ -487,3 +487,61 @@ describe('ops/install Linux .deb package name', () => {
     }
   });
 });
+
+describe('ops/install Linux --purge cache directory', () => {
+  /**
+   * Tauri's app_cache_dir on Linux is $XDG_CACHE_HOME/<identifier>, so the
+   * desktop app keeps product images, updater downloads and pre-update
+   * backups under ~/.cache/mu.kasir.app. --purge used to remove only
+   * ~/.local/share/mu.kasir.app and ~/.config/mu.kasir.app, claiming
+   * "Local app data purged." while leaving the cache behind. The macOS and
+   * Windows uninstallers already purge their cache roots.
+   */
+  it('removes ~/.cache/mu.kasir.app when --purge is passed', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const binFile = join(fx.home, '.local', 'bin', 'kasir.mu.AppImage');
+      const cacheFile = join(fx.home, '.cache', 'mu.kasir.app', 'updates', 'kasirmu-0.0.42.apk');
+      const dataFile = join(fx.home, '.local', 'share', 'mu.kasir.app', 'kasir.db');
+      const configFile = join(fx.home, '.config', 'mu.kasir.app', 'settings.json');
+      for (const f of [binFile, cacheFile, dataFile, configFile]) {
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, 'fixture');
+      }
+
+      const r = runUninstall(fx, ['--purge']);
+      assert.strictEqual(r.status, 0, 'uninstall.sh --purge failed: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /Removing .*mu\.kasir\.app/);
+      assert.match(r.stdout, /Local app data purged\./);
+      assert.ok(!existsSync(cacheFile), 'the Linux app cache directory was not purged');
+      assert.ok(!existsSync(dataFile), 'the local data directory was not purged');
+      assert.ok(!existsSync(configFile), 'the config directory was not purged');
+      assert.ok(!existsSync(binFile), 'the per-user AppImage was not removed');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the cache when --purge is not passed', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const binFile = join(fx.home, '.local', 'bin', 'kasir.mu.AppImage');
+      const cacheFile = join(fx.home, '.cache', 'mu.kasir.app', 'images', 'abc.webp');
+      for (const f of [binFile, cacheFile]) {
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, 'fixture');
+      }
+
+      const r = runUninstall(fx);
+      assert.strictEqual(r.status, 0, 'uninstall.sh failed: ' + r.stdout + r.stderr);
+      assert.ok(!existsSync(binFile), 'the per-user AppImage was not removed');
+      assert.ok(existsSync(cacheFile), 'the app cache must survive an uninstall without --purge');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
