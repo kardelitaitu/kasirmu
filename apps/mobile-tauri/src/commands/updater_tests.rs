@@ -1538,3 +1538,53 @@ fn the_download_command_checks_the_resumed_range_start_against_its_offset() {
         "an offset-shifted 206 must be refused, not appended"
     );
 }
+
+#[test]
+fn a_clean_stream_that_ends_short_is_not_a_finished_download() {
+    // A body that ends without a socket error but short of the length the
+    // response header promised is an incomplete transfer, not a complete APK.
+    assert!(download_ended_early(99, 100));
+    assert!(download_ended_early(0, 1));
+    // The exact length, and a server that sent more than promised, are not
+    // "early" -- the checksum stays the arbiter for those.
+    assert!(!download_ended_early(100, 100));
+    assert!(!download_ended_early(101, 100));
+    // No advertised length (total 0) means there is nothing to compare with;
+    // the checksum is the only arbiter, and the old behaviour must remain.
+    assert!(!download_ended_early(0, 0));
+    assert!(!download_ended_early(10, 0));
+}
+
+#[test]
+fn the_download_command_refuses_an_early_eof_before_hashing_it() {
+    // The unit test above proves the helper; this pin proves the command calls
+    // it and at the right place. An early clean EOF used to fall through to
+    // the checksum mismatch branch, which DELETES the .part file -- throwing
+    // away every received byte and forcing a 100 MB restart. The guard must
+    // sit between the chunk loop and the digest.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let guard = live
+        .iter()
+        .position(|line| line.contains("if download_ended_early(received_bytes, total_bytes)"));
+    let hash = live
+        .iter()
+        .position(|line| line.contains("let computed_digest = sha256_file(&part_path).await?;"));
+    assert!(
+        guard.is_some(),
+        "start_apk_download must check for a body shorter than its advertised length"
+    );
+    assert!(hash.is_some(), "the checksum call must still exist");
+    assert!(
+        guard.unwrap() < hash.unwrap(),
+        "the early-EOF guard must run before the checksum, whose mismatch branch deletes the resumable .part"
+    );
+    assert!(
+        live.iter().any(|line| line
+            .contains("Download ended early after {received_bytes} of {total_bytes} bytes")),
+        "the early-EOF error must name the received and advertised lengths"
+    );
+}

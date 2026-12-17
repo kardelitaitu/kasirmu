@@ -590,6 +590,22 @@ fn response_total_bytes(
     }
 }
 
+/// True when a body stream ended cleanly before delivering its promised length.
+///
+/// `total_bytes` is `0` when neither `Content-Length` nor `Content-Range`
+/// gave a length; there is nothing to compare against then, and the checksum
+/// stays the only arbiter. A non-zero total is a promise the server made in
+/// its own headers, so a clean stream end short of it means the transfer was
+/// cut short without a socket error (a proxy closing the connection, a server
+/// that died after its Content-Length). Hashing that partial file would fail
+/// the checksum and the verification path would DELETE the `.part` file,
+/// discarding every byte received so far and forcing a 100 MB restart on a
+/// link that had almost finished. The partial is kept instead, so the next
+/// attempt resumes it with a `Range` request.
+fn download_ended_early(received_bytes: u64, total_bytes: u64) -> bool {
+    total_bytes > 0 && received_bytes < total_bytes
+}
+
 /// Build the HTTP client used for the APK download.
 ///
 /// Split out from the command body only so a test can hand it millisecond
@@ -826,6 +842,19 @@ pub async fn start_apk_download(
             last_received_sample = received_bytes;
             last_sample_time = Instant::now();
         }
+    }
+
+    if download_ended_early(received_bytes, total_bytes) {
+        // The stream ended without an Err, but short of the length the
+        // response promised. Do NOT fall through to the checksum: its mismatch
+        // branch deletes the `.part` file, which would throw away every byte
+        // received so far and force the next attempt to start from zero. Keep
+        // the partial (flushed first) so the next request resumes it by Range.
+        let _ = file.flush().await;
+        drop(file);
+        return Err(AppError::Internal(format!(
+            "Download ended early after {received_bytes} of {total_bytes} bytes"
+        )));
     }
 
     file.flush()
