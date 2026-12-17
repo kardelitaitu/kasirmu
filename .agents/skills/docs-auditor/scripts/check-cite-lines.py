@@ -90,6 +90,33 @@ HIST_NAME = re.compile(r"(^|/)(todo-|plan-|done-|prd-)")
 
 WINDOW = 8
 
+
+# A new list item, heading or table row starts a NEW claim. Its symbol belongs to
+# that claim, never to a citation on the line above it. Measured 2026-12-09: three
+# correct citations were reported DRIFTED by borrowing the next bullet's name --
+# `cli.rs:33` was graded against the `Export` bullet below it and "drifted" to :74.
+BLOCK_START = re.compile(r"^\s*(?:[-*+]|\d+[.)]|#{1,6}\s|\|)")
+
+# The same mistake inside ONE line, but only where it is unambiguous: a citation
+# that ENDS its sentence. On "at `rekey.rs:590`. `credential-deltas` says ..." the
+# second sentence's symbol was used to grade the first sentence's citation and
+# "drifted" to :690. The scope stops at that terminator and nothing after it can
+# anchor the citation. A citation in the MIDDLE of a sentence keeps every token on
+# the line, because audit-stamp lines carry many citations in one long sentence and
+# the earlier, wider rule made 24 of their verdicts change at once.
+SENTENCE_END = re.compile(r"^[\s)\]]*[.!?](?:\s+|$)")
+
+# A backticked token is a PATH (not a symbol) when it starts with a path prefix or
+# carries a source extension. Everything else splits into names: keywords, the
+# left-hand side of an assignment, and quoted values are all fine.
+PATHISH = re.compile(
+    r"^(?:\.{0,2}/|/)"                       # ./x, ../x, /x
+    # ...or anything ending in a source extension, with or without a directory:
+    # `tests/boundary_contract.rs` is a path, not two names. Missing this made
+    # `boundary_contract` and `tests` into anchors and moved 4 ungraded rows on
+    # the pre-fix docs to DRIFTED (2026-12-09 measurement).
+    r"|^(?:.*/)?[^/`\s]*\.(?:rs|ts|tsx|sql|py|mjs|sh|go|css|json|ftl|toml|md|yml|yaml|js|astro)\b")
+
 # A doc line longer than this is prose (an audit stamp, a paragraph), not a
 # citation, so bare identifiers on it are not trusted as anchors.
 BARE_LINE_MAX = 160
@@ -152,7 +179,7 @@ def suppressed(lines, idx) -> bool:
     return PRAGMA in here or PRAGMA in above
 
 
-def anchors_on(line: str, cite: str):
+def anchors_on(line: str, cite: str, strip_other: bool = True):
     """Symbol candidates on a doc line, excluding the citation itself.
 
     Filters, each learned by getting it wrong:
@@ -171,21 +198,83 @@ def anchors_on(line: str, cite: str):
       correct citation as DRIFTED. The token an author places adjacent to the
       line number is the one the line number refers to.
 
+    A token AFTER the sentence the citation ends is not part of that claim. Grading
+    a citation against the next sentence's symbol produced confident drift reports
+    on correct lines (2026-12-09).
+
     Returns (symbol, distance_in_chars) pairs, nearest first.
     """
-    rest = line.replace(cite, " ")
+    here = line.find(cite)
+    scope = citation_scope_end(line, cite)
     cands = []
-    for m in BACKTICK.finditer(rest):
+    for m in BACKTICK.finditer(line[:scope]):
+        if m.start() == here or (strip_other and CITE.fullmatch(m.group(0))):
+            # ...and no citation on the line is a symbol. A filename fragment of a
+            # SECOND coordinate (`PCI-DSS_CHECKLIST.md:111` next to the :117 cite)
+            # anchored the first citation on `CHECKLIST`, a word that is in no
+            # source file -- reported as SYMBOL-GONE on a correct line, 2026-12-09.
+            continue
         tok = m.group(1).strip()
-        # a backticked token that is itself a path is not a symbol
-        if re.search(r"[/\\]", tok) or tok.endswith((".rs", ".ts", ".tsx", ".sql")):
+        # a backticked token that is itself a PATH is not a symbol. "Contains a
+        # slash" was too wide: `SESSION_PATH = '/__oz/session'` is a symbol with a
+        # slash in its VALUE, and dropping it whole left a correct citation at
+        # worker.ts:70 ungraded on 2026-12-09.
+        if PATHISH.match(tok):
             continue
         # `AppState::new` -> AppState ; `pub mod` -> nothing (keywords dropped)
         for part in re.split(r"[^A-Za-z0-9_]+", tok):
             if len(part) >= 4 and part not in KEYWORDS:
                 # distance from this token to the citation itself
-                cands.append((part, abs(m.start() - (line.find(cite) + len(cite)))))
+                cands.append((part, abs(m.start() - here)))
     return sorted(set(cands), key=lambda t: t[1])
+
+
+def citation_scope_end(line: str, cite: str) -> int:
+    """Where the citation's claim stops on this line.
+
+    A citation that ends its sentence closes the claim at that terminator; anything
+    after it describes something else. A citation in mid-sentence keeps the whole
+    line, because that is how stamp lines and tables carry several citations in one
+    sentence. When `cite` is not on the line the whole line is in scope, so a caller
+    passing a neighbour line still sees all of it.
+    """
+    start = line.find(cite)
+    if start < 0:
+        return len(line)
+    # ONLY a line with ONE citation has an unambiguous claim to end. An audit-stamp
+    # or summary line carries 4-7 coordinates in one 2,000-character record; there
+    # the sentence break separates nothing this tool can identify, and cutting at it
+    # changed 5 stamp verdicts (2 DRIFTED, 3 NO-ANCHOR) on the 2026-12-09 tree. Those
+    # lines keep the whole-line behaviour they have always had.
+    if len(CITE.findall(line)) != 1:
+        return len(line)
+    end = start + len(cite)
+    m = SENTENCE_END.match(line[end:])
+    return end + m.end() if m else len(line)
+
+
+def _grade_anchors(tlines, anchors, n):
+    """("OK" | "DRIFTED" | "SYMBOL-GONE", line) for one citation.
+
+    Test EVERY anchor and let a near hit anywhere win. An earlier version broke on
+    the first symbol it found present in the file, so a citation of `.filter(...)`
+    at :249 lost to a function name 55 chars further along the same cell that is
+    defined at :190 -- and a correct citation was reported as drift. The question
+    is "is ANY named symbol near line N", not "is the closest-named one".
+    """
+    lo, hi = max(1, n - WINDOW), n + WINDOW
+    far = None
+    for sym, _dist in anchors:
+        pat = re.compile(r"\b%s\b" % re.escape(sym))
+        where = [j + 1 for j, l in enumerate(tlines) if pat.search(l)]
+        if not where:
+            continue
+        if [w for w in where if lo <= w <= hi]:
+            return "OK", n
+        cand = min(where, key=lambda w: abs(w - n))
+        if far is None or abs(cand - n) < abs(far - n):
+            far = cand
+    return ("DRIFTED", far) if far is not None else ("SYMBOL-GONE", 0)
 
 
 def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
@@ -215,10 +304,21 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
             # and win, so a line carrying its own symbol can never be re-pointed
             # by something adjacent. Neighbour anchors carry a large distance
             # penalty for the same reason.
+            # ...and a neighbour that STARTS A NEW BLOCK is not a neighbour for this
+            # purpose: a bullet, heading or table row announces its own claim. The
+            # 2026-12-09 false drift on `cli.rs:33` came from exactly this -- the
+            # bullet below it began "- `Export` documents ...", so `Export` (real, at
+            # :74) was graded against a citation that points at the `db` field (:33).
+            # The bullet ABOVE is still a neighbour when this line is its wrapped
+            # continuation -- that is the ordinary shape "- `name` ..." / "  at
+            # `path:N`.". A bullet above a line that is ITSELF a bullet is a sibling
+            # claim and is refused.
             nbrs = []
-            if i > 0:
+            if i > 0 and not (BLOCK_START.match(lines[i - 1]) and BLOCK_START.match(lines[i])):
                 nbrs.append((-1, lines[i - 1]))
-            if i + 1 < len(lines):
+            # A bullet BELOW always starts a new claim: the citation's own sentence
+            # ended. This is the `Export` false drift of 2026-12-09.
+            if i + 1 < len(lines) and not BLOCK_START.match(lines[i + 1]):
                 nbrs.append((1, lines[i + 1]))
             # A neighbour anchor is used ONLY when the doc line carries no other
             # backticked token at all. Without this gate the neighbour recovers
@@ -233,34 +333,21 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
             if not own and (has_other_backtick or not any(anchors_on(nb, full) for _, nb in nbrs)):
                 results.append((rel, i + 1, target, n, "NO-ANCHOR", "", full))
                 continue
-            verdict, hit = "SYMBOL-GONE", 0
-            lo, hi = max(1, n - WINDOW), n + WINDOW
-            # Test EVERY anchor and let a near hit anywhere win. An earlier
-            # version broke on the first symbol it found present in the file,
-            # so a citation of `.filter(...)` at :249 lost to a function name
-            # 55 chars further along the same cell that is defined at :190 —
-            # and a correct citation was reported as drift. The question is
-            # "is ANY named symbol near line N", not "is the closest-named one".
-            far = None
             search = list(own)
             if not own:
                 for off, nb in nbrs:
                     for sym, dist in anchors_on(nb, full):
                         search.append((sym, dist + abs(off) * 100000))
-            for sym, _dist in search:
-                pat = re.compile(r"\b%s\b" % re.escape(sym))
-                where = [j + 1 for j, l in enumerate(tlines) if pat.search(l)]
-                if not where:
-                    continue
-                near = [w for w in where if lo <= w <= hi]
-                if near:
-                    verdict, hit, far = "OK", n, None
-                    break
-                cand = min(where, key=lambda w: abs(w - n))
-                if far is None or abs(cand - n) < abs(far - n):
-                    far = cand
-            if far is not None and verdict != "OK":
-                verdict, hit = "DRIFTED", far
+            verdict, hit = _grade_anchors(tlines, search, n)
+            if verdict == "DRIFTED" and len(CITE.findall(line)) > 1:
+                # The near hit came from a name this same rule REMOVED, i.e. a
+                # fragment of another coordinate on the line: `state.rs:279`
+                # contributed "state" to a citation of kasirmu-api lib.rs:302-393.
+                # An accusation built on a fragment the line does not really offer
+                # is not evidence. Grade the citation as unanchored instead.
+                lax = anchors_on(line, full, strip_other=False)
+                if _grade_anchors(tlines, lax, n)[0] == "OK":
+                    verdict, hit = "NO-ANCHOR", 0
             results.append((rel, i + 1, target, n, verdict, hit, full))
     return results
 
@@ -320,6 +407,21 @@ def main() -> int:
             # symbol that happens to sit at that line must not rescue it.
             ("`crates/kasirmu-core/src/lib.rs:%d` `%s`\n`%s`"
              % (nline + 50, ok_sym, ok_sym), "DRIFTED"),
+            # A symbol in the NEXT SENTENCE of the same line is a different claim.
+            # Borrowing it reported a correct citation as DRIFTED on 2026-12-09
+            # ("at `rekey.rs:590`. `credential-deltas` says ..." -> :690, where the
+            # name it grabbed from the second sentence happens to live).
+            ("`crates/kasirmu-core/src/lib.rs:1`. `%s` is another claim." % ok_sym,
+             "NO-ANCHOR"),
+            # A symbol on the NEXT BULLET is a different claim too. This is the other
+            # 2026-12-09 false drift: `cli.rs:33` took `Export` from the bullet below
+            # and "drifted" to :74, where `Export` really is.
+            ("The coordinate ends here\n  at `crates/kasirmu-core/src/lib.rs:%d`.\n"
+             "- `%s` is the next bullet." % (nline + 50, ok_sym), "NO-ANCHOR"),
+            # ...but a neighbour that CONTINUES the sentence still anchors, and a
+            # same-sentence symbol before a wrapped citation still grades.
+            ("The module that owns it is\n`%s`, cited at `crates/kasirmu-core/src/lib.rs:%d`."
+             % (ok_sym, ok_line), "OK"),
         ]
         bad = 0
         for line, want in cases:
