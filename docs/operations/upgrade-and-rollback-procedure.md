@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: rollback Step 3 Method B showed a two-key restore-request JSON (candidate_path + requested_at) while the writer records five (crates/kasirmu-bridge/src/data/dto.rs:195-206). The example now lists all five and says the boot reader acts on candidate_path and re-validates. Earlier header note kept below. -->
 <!-- Audit stamp: 2026-12-17 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-17: rollback Step 3 item 3 told the operator to clear <db>.restore-boot.lock after a crash. Since 139b6aba5 the boot claim is an OS advisory lock on an open handle (platform-instance-guard try_lock_exclusive), the file stays on disk inert, and deleting it is unnecessary. Earlier header note kept below. -->
 <!-- Audit stamp: 2026-12-16 · updater lane · status: ACCURATE AFTER REPAIR (5) · version lock: 0.0.42 · Repaired 2026-12-16: (1) Windows install path was %PROGRAMFILES%\kasir.mu regardless of installer kind — the default per-user NSIS install (bundle.windows.nsis.installMode=currentUser, what install.ps1 runs without -System) is %LOCALAPPDATA%\kasir.mu and only the per-machine MSI is in Program Files; (2) the pre-rebrand data-dir claim named %LOCALAPPDATA%\kasirmu, which nothing migrates — the single copy migration in resolve_db_path is from %APPDATA%\com.ozpos.app\oz-pos.db; (3) the Android DB path had a files/ level Tauri does not add (app_data_dir() = getDataDir = the package dir); (4) first-boot schema refusal was attributed to the recovery validator's OlderButAcceptable/NewerThanThisBuild — the migration runner's check_not_forward_migrated (platform/core/src/database/migrations.rs:410) is what refuses a forward-migrated DB, and validate_candidate only grades restore candidates; (5) the post-upgrade check pointed at an About page that was deleted (AboutSection) — the version reading lives in Settings -> System Diagnostics, the update banner, and the desktop status bar's version pill. Earlier header note kept below. -->
 <!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 P1, 1 P2, 1 P3) · version lock: 0.0.42 · P1: the DB path named a directory no install uses and the rollback stopped a process that does not exist (and swallowed the miss); P2: the whole procedure was re-stamped from the 0.0.41 lock; P3: the request-file key renamed to the one the writer records -->
@@ -174,9 +175,17 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
      ```json
      {
        "candidate_path": "%APPDATA%\\mu.kasir.app\\pre_upgrade_0.0.42.db",
-       "requested_at": "2026-12-08T00:00:00.000Z"
+       "requested_at": "2026-12-08T00:00:00.000Z",
+       "verdict": "OlderButAcceptable",
+       "candidate_schema": null,
+       "confirmed_store_name": "Contoh Store"
      }
      ```
+     The writer records all five keys (`crates/kasirmu-bridge/src/data/dto.rs:195-206`);
+     `verdict`, `candidate_schema` and `confirmed_store_name` are what the operator
+     confirmed in the app. The boot reader acts on `candidate_path` only and
+     re-validates the candidate itself, so a hand-written request carrying
+     `candidate_path` alone is accepted and a stale verdict can never be trusted.
      On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`), creates `<db>.pre-restore.db` as a safety net, swaps the candidate in place, and archives the request as `<db>.restore-request.json.done`.
 3. No lock cleanup is needed. `<db>.restore-boot.lock` is claimed through an OS advisory
    lock held on an open handle, so the kernel releases it when the process exits and a lock
@@ -193,4 +202,4 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
    - Sync daemon reconnects to the sync relay server (`/api/sync/status`).
    - Audit hash chain verifies with zero broken links.
 
-> last audited 17-12-26 by docs-auditor
+> last audited 18-12-26 by docs-auditor
