@@ -101,6 +101,28 @@ function buildFragment({ version, notes, platform, signature, url, minVersion })
 }
 
 function mergeManifest(existing, fragment) {
+  const existingPlatforms = existing.platforms || {};
+  const platforms = {
+    ...existingPlatforms,
+    ...fragment.platforms,
+  };
+  // A fragment is built by buildFragment, which puts min_version at the TOP
+  // LEVEL only. Spreading the fragment's platform entry over the existing one
+  // would therefore drop a per-platform min_version the existing manifest
+  // carried, silently raising that platform's floor on the next merge. Carry
+  // the existing value forward when the incoming entry does not state one.
+  for (const [key, entry] of Object.entries(fragment.platforms || {})) {
+    const previous = existingPlatforms[key];
+    if (
+      entry &&
+      previous &&
+      entry.min_version === undefined &&
+      typeof previous.min_version === "string" &&
+      previous.min_version.trim()
+    ) {
+      platforms[key] = { ...entry, min_version: normalizeVersion(previous.min_version) };
+    }
+  }
   return {
     ...existing,
     ...fragment,
@@ -108,10 +130,7 @@ function mergeManifest(existing, fragment) {
     // min_version any of them asked for: taking the newest would raise the
     // floor past what an earlier platform's release notes promised.
     min_version: lowestVersion([existing.min_version, fragment.min_version]),
-    platforms: {
-      ...(existing.platforms || {}),
-      ...fragment.platforms,
-    },
+    platforms,
   };
 }
 
@@ -235,6 +254,37 @@ function selfTest() {
   // the lowest floor: compareSemver must strip the prefix before parsing.
   if (lowestVersion(["v1.0.0", "0.0.42"]) !== "0.0.42") {
     console.error("FAIL lowestVersion sorted a v-prefixed version wrongly");
+    process.exit(1);
+  }
+
+  // A merge must not drop a per-platform min_version: the fragment carries
+  // min_version only at the top level, and replacing the platform entry used
+  // to discard the existing platform's floor.
+  const merged = mergeManifest(
+    {
+      version: "0.0.41",
+      min_version: "0.0.40",
+      platforms: {
+        "linux-x86_64": { signature: "old", url: "https://example.test/old", min_version: "v0.0.39" },
+        "darwin-aarch64": { signature: "mac", url: "https://example.test/mac" },
+      },
+    },
+    {
+      version: "0.0.42",
+      min_version: "0.0.41",
+      platforms: { "linux-x86_64": { signature: "new", url: "https://example.test/new" } },
+    }
+  );
+  if (merged.platforms["linux-x86_64"].min_version !== "0.0.39") {
+    console.error(
+      "FAIL mergeManifest dropped the existing per-platform min_version (got " +
+        JSON.stringify(merged.platforms["linux-x86_64"]) +
+        ")"
+    );
+    process.exit(1);
+  }
+  if (merged.min_version !== "0.0.40") {
+    console.error("FAIL mergeManifest raised the top-level floor");
     process.exit(1);
   }
 

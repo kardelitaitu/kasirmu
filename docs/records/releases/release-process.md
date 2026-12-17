@@ -82,6 +82,9 @@ that operators must know how to rotate safely (audit finding **L-4**).
     instead. Keep the value numeric (`0.0.40`, not `v0.0.40`): the client's
     `knownVersion` rejects a non-numeric string, which would silently disable
     the block; the generator now strips the prefix, and the self-test pins it.
+    On a merge, a per-platform `min_version` already in the manifest is carried
+    forward when the incoming fragment states none, so re-emitting one platform
+    no longer silently raises another platform's floor.
 
     **A tablet keeps only the three newest pre-update backups.** Each install
     attempt takes a `VACUUM INTO` snapshot of the store database into the app
