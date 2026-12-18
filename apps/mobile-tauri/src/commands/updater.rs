@@ -615,6 +615,72 @@ fn download_ended_early(received_bytes: u64, total_bytes: u64) -> bool {
     total_bytes > 0 && received_bytes < total_bytes
 }
 
+/// Headroom kept free after an APK download completes (100 MiB).
+///
+/// The download stages a `.part` file and the verified APK coexists with the
+/// pre-update SQLite snapshot the install step takes next, so the updater
+/// refuses to begin when the cache volume cannot hold twice the APK plus this
+/// margin. Matches the contract in docs/plans/_done/done-todo-android-updater.md
+/// section 5.2: `(APK_SIZE * 2) + 100 MB`.
+const DOWNLOAD_STORAGE_HEADROOM_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Free bytes an APK download requires before it may start, or `None` when
+/// the manifest reported no size.
+///
+/// `None` is deliberate: a manifest without `size_bytes` must not be turned
+/// into an invented requirement that blocks every download. A genuine size is
+/// doubled with `saturating_mul` so an absurd manifest value saturates at
+/// `u64::MAX` instead of wrapping to a tiny requirement that would let any
+/// download start.
+pub fn required_storage_bytes(apk_size_bytes: u64) -> Option<u64> {
+    if apk_size_bytes == 0 {
+        return None;
+    }
+    Some(
+        apk_size_bytes
+            .saturating_mul(2)
+            .saturating_add(DOWNLOAD_STORAGE_HEADROOM_BYTES),
+    )
+}
+
+/// Decide whether `available_bytes` can hold an APK download of `apk_size_bytes`.
+///
+/// Returns the typed shortfall in whole MiB: `required_mb` is rounded up (never
+/// understate what the operator must free) and `available_mb` rounded down
+/// (never overstate what is free).
+fn check_download_storage(available_bytes: u64, apk_size_bytes: u64) -> Result<(), AppError> {
+    let Some(required_bytes) = required_storage_bytes(apk_size_bytes) else {
+        return Ok(());
+    };
+    if available_bytes < required_bytes {
+        const MIB: u64 = 1024 * 1024;
+        return Err(AppError::InsufficientStorage {
+            required_mb: required_bytes.div_ceil(MIB),
+            available_mb: available_bytes / MIB,
+        });
+    }
+    Ok(())
+}
+
+/// Refuse an APK download the cache volume cannot hold.
+///
+/// Runs after the already-verified-target early return and before any HTTP
+/// request or `.part` file is opened or truncated, so a low-storage refusal
+/// leaves an existing resumable partial intact. Fails OPEN when the
+/// filesystem probe itself fails, matching the backup/restore pre-flight in
+/// `kasirmu-bridge`: an unreadable statvfs must not block an update the OS
+/// could still complete. A known shortfall is refused with
+/// [`AppError::InsufficientStorage`].
+fn ensure_storage_for_download(updates_dir: &Path, apk_size_bytes: u64) -> Result<(), AppError> {
+    if required_storage_bytes(apk_size_bytes).is_none() {
+        return Ok(());
+    }
+    let Ok(space) = platform_instance_guard::get_disk_space(updates_dir) else {
+        return Ok(());
+    };
+    check_download_storage(space.available_bytes, apk_size_bytes)
+}
+
 /// Build the HTTP client used for the APK download.
 ///
 /// Split out from the command body only so a test can hand it millisecond
@@ -663,6 +729,7 @@ pub async fn start_apk_download(
     url: String,
     expected_sha256: String,
     file_name: String,
+    expected_size_bytes: u64,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
@@ -695,6 +762,12 @@ pub async fn start_apk_download(
         }
         let _ = tokio::fs::remove_file(&target_path).await;
     }
+
+    // Storage pre-flight: the download must not begin (or truncate an existing
+    // `.part`) unless the cache volume can hold the APK plus its headroom.
+    // The verified-target return above skips this deliberately: a copy already
+    // on disk needs no new space.
+    ensure_storage_for_download(&updates_dir, expected_size_bytes)?;
 
     let client = build_download_client(DOWNLOAD_READ_TIMEOUT, DOWNLOAD_CONNECT_TIMEOUT)?;
     let mut initial_offset = 0u64;

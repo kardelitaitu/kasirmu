@@ -54,12 +54,15 @@ describe('parseAppError', () => {
     expect(parseAppError(e)).toEqual({ kind: 'permissionDenied', message: 'owner only' });
   });
 
-  it('handles all six Rust AppError kinds', () => {
+  it('handles every Rust AppError kind', () => {
     expect(parseAppError({ kind: 'core', subKind: 'Db', message: 'x' })?.kind).toBe('core');
     expect(parseAppError({ kind: 'hardware', subKind: 'Timeout', message: 'x' })?.kind).toBe('hardware');
     expect(parseAppError({ kind: 'invalid', message: 'x' })?.kind).toBe('invalid');
     expect(parseAppError({ kind: 'permissionDenied', message: 'x' })?.kind).toBe('permissionDenied');
     expect(parseAppError({ kind: 'invalidSession' })?.kind).toBe('invalidSession');
+    expect(parseAppError({ kind: 'insufficientStorage', requiredMb: 350, availableMb: 40 })?.kind).toBe(
+      'insufficientStorage',
+    );
     expect(parseAppError({ kind: 'internal', message: 'x' })?.kind).toBe('internal');
   });
 
@@ -85,10 +88,11 @@ describe('classifyRetry', () => {
     expect(classifyRetry({ kind: 'core', subKind: 'NotFound', message: 'missing' })).toBe('non-retryable');
   });
 
-  it('validation/permission/session/internal are never retryable', () => {
+  it('validation/permission/session/insufficientStorage/internal are never retryable', () => {
     expect(classifyRetry({ kind: 'invalid', message: 'x' })).toBe('non-retryable');
     expect(classifyRetry({ kind: 'permissionDenied', message: 'x' })).toBe('non-retryable');
     expect(classifyRetry({ kind: 'invalidSession' })).toBe('non-retryable');
+    expect(classifyRetry({ kind: 'insufficientStorage', requiredMb: 350, availableMb: 40 })).toBe('non-retryable');
     expect(classifyRetry({ kind: 'internal', message: 'x' })).toBe('non-retryable');
   });
 
@@ -124,6 +128,9 @@ describe('userErrorKey / userErrorMessage', () => {
     expect(userErrorKey({ kind: 'invalid', message: 'sqlite: bad' })).toBe('app-error-validation');
     expect(userErrorKey({ kind: 'permissionDenied', message: 'owner only' })).toBe('app-error-permission');
     expect(userErrorKey({ kind: 'invalidSession' })).toBe('app-error-session');
+    expect(userErrorKey({ kind: 'insufficientStorage', requiredMb: 350, availableMb: 40 })).toBe(
+      'app-error-insufficient-storage',
+    );
     expect(userErrorKey({ kind: 'core', subKind: 'Conflict', message: 'x' })).toBe('app-error-conflict');
     expect(userErrorKey({ kind: 'core', subKind: 'Conflict', message: 'conflict: category already exists (name)' })).toBe('app-error-duplicate');
     expect(userErrorKey({ kind: 'core', subKind: 'Conflict', message: 'conflict: product already exists (sku or barcode)' })).toBe('app-error-duplicate');
@@ -138,6 +145,9 @@ describe('userErrorKey / userErrorMessage', () => {
     expect(userErrorMessage({ kind: 'internal', message: 'sqlite: constraint failed' }, getString)).toBe(
       'Something went wrong. Please try again.',
     );
+    expect(
+      userErrorMessage({ kind: 'insufficientStorage', requiredMb: 350, availableMb: 40 }, getString),
+    ).toBe('Not enough free storage for this update. Free up space and try again.');
     expect(userErrorMessage({ kind: 'permissionDenied', message: 'admin required' }, getString)).toBe(
       "You don't have permission to do this.",
     );

@@ -31,7 +31,7 @@ function describeSpawnError(e: unknown): string {
   const typed = parseAppError(e);
   if (typed) {
     const sub = 'subKind' in typed && typed.subKind ? `${typed.subKind}: ` : '';
-    return `${sub}${typed.message ?? typed.kind}`;
+    return `${sub}${'message' in typed && typed.message ? typed.message : typed.kind}`;
   }
   return e instanceof Error ? e.message : String(e);
 }

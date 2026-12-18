@@ -127,6 +127,7 @@ app-error-not-found = Item yang diminta tidak ditemukan.
 app-error-offline = Anda tampaknya luring. Periksa koneksi Anda dan coba lagi.
 app-error-hardware = Perangkat keras tidak merespons. Periksa perangkat dan coba lagi.
 app-error-subscription = Tindakan ini tidak termasuk dalam paket Anda saat ini.
+app-error-insufficient-storage = Ruang penyimpanan tidak cukup untuk pembaruan ini. Kosongkan ruang penyimpanan lalu coba lagi.
 app-error-global = Terjadi hal yang tidak terduga. Jika ini terus berlanjut, mulai ulang aplikasi.
 
 # Theme toggle

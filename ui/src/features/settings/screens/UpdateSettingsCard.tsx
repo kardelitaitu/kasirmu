@@ -301,6 +301,7 @@ export function UpdateSettingsCard() {
           updateInfo.downloadUrl,
           updateInfo.sha256,
           fileName,
+          updateInfo.fileSizeBytes ?? 0,
         );
 
         if (unlistenRef.current) {

@@ -1119,3 +1119,44 @@ describe('UpdateSettingsCard', () => {
     await waitFor(() => expect(launchSpy).toHaveBeenCalledTimes(1));
     expect(prepares).toBe(1);
   });
+
+  it('passes the manifest APK size to the storage pre-flight and surfaces its refusal', async () => {
+    // The Rust download pre-flight refuses to open the .part file when the
+    // cache volume cannot hold (APK * 2) + 100 MB. The renderer must hand it
+    // the manifest's advertised size, and a typed InsufficientStorage
+    // rejection must reach the operator as the dedicated low-storage copy
+    // rather than the generic "check your connection" fallback.
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+          fileSizeBytes: 52428800,
+          abiMatched: 'android-arm64-v8a',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') {
+        return Promise.reject({ kind: 'insufficientStorage', requiredMb: 350, availableMb: 40 });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/app-error-insufficient-storage/)).toBeInTheDocument();
+    });
+    const downloadCall = mockInvoke.mock.calls.find(([cmd]) => cmd === 'start_apk_download');
+    expect(downloadCall).toBeDefined();
+    expect(downloadCall?.[1]).toMatchObject({
+      sessionToken: 'mock-session-token',
+      expectedSizeBytes: 52428800,
+    });
+  });

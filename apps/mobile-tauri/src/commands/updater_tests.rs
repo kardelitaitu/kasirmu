@@ -1604,6 +1604,89 @@ fn a_clean_stream_that_ends_short_is_not_a_finished_download() {
 }
 
 #[test]
+fn download_storage_requirement_is_twice_the_apk_plus_headroom() {
+    // Plan 5.2: available cache partition must be >= (APK_SIZE * 2) + 100 MB.
+    assert_eq!(required_storage_bytes(0), None);
+    assert_eq!(
+        required_storage_bytes(25 * 1024 * 1024),
+        Some(2 * 25 * 1024 * 1024 + 100 * 1024 * 1024)
+    );
+    // An absurd manifest value saturates rather than wrapping to a tiny floor.
+    assert_eq!(required_storage_bytes(u64::MAX), Some(u64::MAX));
+}
+
+#[test]
+fn a_low_storage_volume_is_refused_with_typed_shortfall() {
+    let apk = 25 * 1024 * 1024;
+    let required = required_storage_bytes(apk).unwrap();
+    assert!(check_download_storage(required, apk).is_ok());
+    assert!(check_download_storage(required + 1, apk).is_ok());
+
+    let err = check_download_storage(required - 1, apk)
+        .expect_err("one byte short of the requirement must be refused");
+    match err {
+        AppError::InsufficientStorage {
+            required_mb,
+            available_mb,
+        } => {
+            assert_eq!(required_mb, required.div_ceil(1024 * 1024));
+            assert_eq!(available_mb, (required - 1) / (1024 * 1024));
+            assert!(available_mb < required_mb);
+        }
+        other => panic!("expected InsufficientStorage, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_manifest_without_a_size_never_blocks_on_storage() {
+    // size_bytes is Option in the manifest; a missing (or zero) value means
+    // there is no advertised requirement to pre-flight against, so the
+    // download proceeds and the transfer is the arbiter.
+    assert!(required_storage_bytes(0).is_none());
+    assert!(check_download_storage(0, 0).is_ok());
+}
+
+#[test]
+fn the_download_command_preflights_storage_before_touching_the_partial_or_http() {
+    // The helpers above prove the arithmetic; this pin proves
+    // start_apk_download actually calls them, after the already-verified-target
+    // early return (a copy on disk needs no new space) and before any request
+    // opens or truncates the .part file.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let verified = live
+        .iter()
+        .position(|line| line.contains("if target_path.exists()"));
+    let preflight = live.iter().position(|line| {
+        line.contains("ensure_storage_for_download(&updates_dir, expected_size_bytes)")
+    });
+    let client = live
+        .iter()
+        .position(|line| line.contains("let client = build_download_client(DOWNLOAD_READ_TIMEOUT"));
+    assert!(
+        verified.is_some(),
+        "the verified-target early return is gone"
+    );
+    assert!(
+        preflight.is_some(),
+        "start_apk_download must run the storage pre-flight"
+    );
+    assert!(client.is_some(), "the bounded download client call is gone");
+    assert!(
+        verified.unwrap() < preflight.unwrap() && preflight.unwrap() < client.unwrap(),
+        "storage pre-flight must sit after the verified-target return and before the HTTP client"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("platform_instance_guard::get_disk_space")),
+        "the pre-flight must measure the real volume via platform_instance_guard"
+    );
+}
+
+#[test]
 fn the_download_command_refuses_an_early_eof_before_hashing_it() {
     // The unit test above proves the helper; this pin proves the command calls
     // it and at the right place. An early clean EOF used to fall through to

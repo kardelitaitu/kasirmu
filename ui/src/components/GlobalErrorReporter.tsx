@@ -35,6 +35,7 @@ export function GlobalErrorReporter() {
       'app-error-offline',
       'app-error-hardware',
       'app-error-subscription',
+      'app-error-insufficient-storage',
     ]);
 
     const handleFailure = (err: unknown, source: string) => {

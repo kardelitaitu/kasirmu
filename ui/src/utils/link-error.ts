@@ -40,8 +40,9 @@ export function linkFailedMessageKey(err: unknown): string {
   // Read the message from the typed shape when there is one, falling back to the raw value.
   // Safe because nothing here renders it: it only selects a key from the fixed table below.
   const typed = parseAppError(err);
+  const typedMessage = typed && 'message' in typed ? typed.message : undefined;
   const message =
-    typed?.message ?? (err instanceof Error ? err.message : typeof err === 'string' ? err : '');
+    typedMessage ?? (err instanceof Error ? err.message : typeof err === 'string' ? err : '');
 
   const refused = REFUSED_RE.exec(message);
   const byReason = refused?.[1] ? REASON_KEYS[refused[1]] : undefined;

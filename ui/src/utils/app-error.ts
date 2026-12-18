@@ -155,6 +155,7 @@ export function classifyRetry(err: AppError | unknown): RetryClass {
     case 'invalid':
     case 'permissionDenied':
     case 'invalidSession':
+    case 'insufficientStorage':
     case 'internal':
     default:
       return 'non-retryable';
@@ -265,6 +266,8 @@ export function userErrorKey(err: AppError | unknown): string {
       return 'app-error-permission';
     case 'invalidSession':
       return 'app-error-session';
+    case 'insufficientStorage':
+      return 'app-error-insufficient-storage';
     case 'core': {
       const sub = (appErrorSubKind(typed) ?? '').toLowerCase();
       if (sub === 'conflict') {
@@ -304,6 +307,7 @@ export const USER_ERROR_FALLBACKS: Record<string, string> = {
   'app-error-offline': 'You appear to be offline. Check your connection and try again.',
   'app-error-hardware': 'A hardware device did not respond. Check it and try again.',
   'app-error-subscription': 'This action is not included in your current plan.',
+  'app-error-insufficient-storage': 'Not enough free storage for this update. Free up space and try again.',
 };
 
 /**
@@ -378,7 +382,7 @@ export function errorDetail(err: unknown): string | null {
   if (typed) {
     parts.push(`Kind: ${typed.kind}`);
     if ('subKind' in typed && typed.subKind) parts.push(`SubKind: ${typed.subKind}`);
-    if (typed.message) parts.push(`Server: ${redactDiagnostic(typed.message)}`);
+    if ('message' in typed && typed.message) parts.push(`Server: ${redactDiagnostic(typed.message)}`);
   } else if (err instanceof Error) {
     parts.push(`Error: ${redactDiagnostic(err.message)}`);
     if (err.stack) {

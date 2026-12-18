@@ -45,6 +45,7 @@ app-error-not-found = The requested item could not be found.
 app-error-offline = You appear to be offline. Check your connection and try again.
 app-error-hardware = A hardware device did not respond. Check it and try again.
 app-error-subscription = This action is not included in your current plan.
+app-error-insufficient-storage = Not enough free storage for this update. Free up space and try again.
 app-error-global = Something unexpected happened. If this keeps happening, restart the app.
 
 # Navigation

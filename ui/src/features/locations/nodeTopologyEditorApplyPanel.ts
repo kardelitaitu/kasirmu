@@ -264,7 +264,8 @@ export function useTopologyEditorApplyPanel(deps: TopologyApplyPanelDeps) {
         // Show both the localized error category AND the raw backend detail
         // so the user (and developer) can see exactly what failed.
         const typed = parseAppError(err);
-        const rawMsg = typed?.message ?? plainErrorMessage(err);
+        const rawMsg =
+          typed && 'message' in typed && typed.message ? typed.message : plainErrorMessage(err);
         const userMsg = plainErrorMessage(err);
         addToast({
           message: `${l10n.getString('topology-toast-save-error')}: ${userMsg}${rawMsg !== userMsg ? ` (${rawMsg})` : ''}`,

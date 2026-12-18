@@ -50,6 +50,21 @@ pub enum AppError {
     #[error("invalid or expired session")]
     InvalidSession,
 
+    /// Too little free storage to safely stage an update download.
+    ///
+    /// Raised by the Android in-app updater's storage pre-flight, which needs
+    /// room for the APK plus a verified copy and headroom before it opens the
+    /// `.part` file. Carrying the numbers to the renderer lets the card name
+    /// how much space to free instead of failing mid-write with an opaque IO
+    /// error after truncating a resumable partial.
+    #[error("insufficient storage: {available_mb} MB available, {required_mb} MB required")]
+    InsufficientStorage {
+        /// Free storage the download requires, rounded up to whole MiB.
+        required_mb: u64,
+        /// Free storage currently available on the download volume.
+        available_mb: u64,
+    },
+
     /// Catch-all for unexpected internal errors. Logged with full context.
     #[error("internal error: {0}")]
     Internal(String),
@@ -105,6 +120,12 @@ impl Serialize for AppError {
                 message: &'a str,
             },
             InvalidSession,
+            InsufficientStorage {
+                #[serde(rename = "requiredMb")]
+                required_mb: u64,
+                #[serde(rename = "availableMb")]
+                available_mb: u64,
+            },
             Internal {
                 message: &'a str,
             },
@@ -116,6 +137,13 @@ impl Serialize for AppError {
             AppError::Invalid(message) => AppErrorDto::Invalid { message },
             AppError::PermissionDenied(message) => AppErrorDto::PermissionDenied { message },
             AppError::InvalidSession => AppErrorDto::InvalidSession,
+            AppError::InsufficientStorage {
+                required_mb,
+                available_mb,
+            } => AppErrorDto::InsufficientStorage {
+                required_mb: *required_mb,
+                available_mb: *available_mb,
+            },
             AppError::Internal(message) => AppErrorDto::Internal { message },
         };
         dto.serialize(serializer)
