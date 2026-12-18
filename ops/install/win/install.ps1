@@ -95,7 +95,13 @@ if ($Version) {
 $manifestUrl = "$releaseBase/$manifestFile"
 Write-Step "Resolving release manifest: $manifestUrl"
 
-$work = Join-Path $env:TEMP 'kasirmu-install'
+# A UNIQUE per-run work dir. A fixed $env:TEMP\kasirmu-install was shared
+# by every concurrent run (two terminals, or a retry while the first is still
+# downloading): each run's finally block deleted the OTHER run's download, and
+# two runs wrote the same SHA256SUMS.txt / installer path at once. The random
+# suffix makes the directory ours alone, so the cleanup below can never touch
+# anything another process is using.
+$work = Join-Path $env:TEMP ('kasirmu-install-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 try {

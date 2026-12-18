@@ -5,9 +5,11 @@
     NSIS (per-user) or MSI (per-machine) installer.
 
 .DESCRIPTION
-    Finds the kasir.mu uninstall entry in the registry (HKCU for per-user
-    installs, HKLM/WOW6432Node for per-machine), stops a running app, and
-    runs the uninstaller silently (/S for NSIS; msiexec /x for MSI).
+    Finds every kasir.mu uninstall entry in the registry (HKCU for per-user
+    installs, HKLM/WOW6432Node for per-machine), stops a running app, and runs
+    each distinct uninstaller silently (/S for NSIS; /qn appended for msiexec).
+    A machine that carries both a per-user NSIS install and a per-machine MSI
+    install has both removed; duplicate registry views of one product run once.
     Local app data (databases, settings) is preserved unless -Purge is given.
 
 .EXAMPLE
@@ -49,19 +51,34 @@ foreach ($root in $roots) {
         if ($props.PSObject.Properties['DisplayName'] -and $props.DisplayName -like 'kasir.mu*') { $props }
     }
 }
-$entry = $found | Select-Object -First 1
-if (-not $entry) {
+if ($found.Count -eq 0) {
     Write-Host 'kasir.mu is not installed (no uninstall entry found).'
     exit 1
 }
-Write-Host "Found: $($entry.DisplayName)"
 
-# Guard under Set-StrictMode: either property may be absent on the entry.
-$command = ''
-if ($entry.PSObject.Properties['QuietUninstallString']) { $command = $entry.QuietUninstallString }
-if (-not $command -and $entry.PSObject.Properties['UninstallString']) { $command = $entry.UninstallString }
-if (-not $command) { Fail 'Uninstall entry found but it carries no uninstall command.' 1 }
-Write-Host "Uninstall command: $command"
+# ── Collect every distinct uninstall action ──────────────────────────────
+# A machine can legally carry TWO kasir.mu installs: a per-user NSIS install
+# (HKCU) and a per-machine MSI install (HKLM). Selecting only the first entry
+# uninstalled one and left the other installed, so a following reinstall kept
+# the old registry/product state around and the user still saw kasir.mu in
+# Apps & features. Dedupe by the command itself: the same product can appear
+# under more than one registry view (HKLM and WOW6432Node) and must be run once.
+$seenCommands = @{}
+$actions = @()
+foreach ($entry in $found) {
+    # Guard under Set-StrictMode: either property may be absent on the entry.
+    $command = ''
+    if ($entry.PSObject.Properties['QuietUninstallString']) { $command = $entry.QuietUninstallString }
+    if (-not $command -and $entry.PSObject.Properties['UninstallString']) { $command = $entry.UninstallString }
+    if (-not $command) { Fail "Uninstall entry '$($entry.DisplayName)' carries no uninstall command." 1 }
+    if ($seenCommands.ContainsKey($command)) { continue }
+    $seenCommands[$command] = $true
+    $actions += [pscustomobject]@{ DisplayName = $entry.DisplayName; Command = $command }
+}
+if ($actions.Count -eq 0) {
+    Write-Host 'kasir.mu is not installed (no uninstall entry found).'
+    exit 1
+}
 
 # ── Stop a running app (NSIS aborts uninstall if the app is running) ─────
 # The installed executable is kasirmu-app.exe (Cargo [[bin]] name); older
@@ -70,39 +87,53 @@ foreach ($processName in @('kasirmu-app', 'kasir.mu')) {
     Get-Process -Name $processName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-# ── Run the uninstaller silently ─────────────────────────────────────────
-# UninstallString is usually a quoted exe path + args ("C:\...\uninstall.exe");
-# QuietUninstallString (NSIS) is already the silent form.
-if ($command -match '"([^"]+)"') {
-    $exePath = $matches[1]
-    $installArgs = ($command -replace '^\s*"[^"]+"\s*', '')
-} else {
-    # Windows Installer writes an UNQUOTED command (MsiExec.exe /I{GUID}).
-    # Treating the whole value as an exe path made Start-Process look for a
-    # file literally named "MsiExec.exe /I{GUID}", so an MSI install could
-    # never be uninstalled by this script. Split the first token off as the
-    # executable and keep the rest as its arguments.
-    $firstSpace = $command.IndexOf(' ')
-    if ($firstSpace -gt 0) {
-        $exePath = $command.Substring(0, $firstSpace)
-        $installArgs = $command.Substring($firstSpace + 1).TrimStart()
+$failed = @()
+foreach ($action in $actions) {
+    Write-Host "Found: $($action.DisplayName)"
+    $command = $action.Command
+    Write-Host "Uninstall command: $command"
+
+    # UninstallString is usually a quoted exe path + args ("C:\...\uninstall.exe");
+    # QuietUninstallString (NSIS) is already the silent form.
+    if ($command -match '"([^"]+)"') {
+        $exePath = $matches[1]
+        $installArgs = ($command -replace '^\s*"[^"]+"\s*', '')
     } else {
-        $exePath = $command
-        $installArgs = ''
+        # Windows Installer writes an UNQUOTED command (MsiExec.exe /I{GUID}).
+        # Treating the whole value as an exe path made Start-Process look for a
+        # file literally named "MsiExec.exe /I{GUID}", so an MSI install could
+        # never be uninstalled by this script. Split the first token off as the
+        # executable and keep the rest as its arguments.
+        $firstSpace = $command.IndexOf(' ')
+        if ($firstSpace -gt 0) {
+            $exePath = $command.Substring(0, $firstSpace)
+            $installArgs = $command.Substring($firstSpace + 1).TrimStart()
+        } else {
+            $exePath = $command
+            $installArgs = ''
+        }
+    }
+    # msiexec uses /qn for silent, NSIS uninstallers use /S.
+    if ($exePath -match '(?i)msiexec') {
+        if ($installArgs -notmatch '(?i)/(qn|qb|quiet)') { $installArgs = ("$installArgs /qn").Trim() }
+    } elseif ($installArgs -notmatch '(?i)/S') {
+        $installArgs = ("$installArgs /S").Trim()
+    }
+
+    Write-Host "Running: $exePath $installArgs"
+    $p = Start-Process -FilePath $exePath -ArgumentList $installArgs -Wait -PassThru
+    # 0 = success, 3010 = success, reboot required (MSI).
+    if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
+        # Keep going: the OTHER install may still uninstall cleanly, and
+        # stopping now is what left a half-removed machine before.
+        $failed += "Uninstaller for '$($action.DisplayName)' exited with code $($p.ExitCode)."
+        continue
     }
 }
-# msiexec uses /qn for silent, NSIS uninstallers use /S.
-if ($exePath -match '(?i)msiexec') {
-    if ($installArgs -notmatch '(?i)/(qn|qb|quiet)') { $installArgs = "$installArgs /qn" }
-} elseif ($installArgs -notmatch '(?i)/S') {
-    $installArgs = "$installArgs /S"
-}
 
-Write-Host "Running: $exePath $installArgs"
-$p = Start-Process -FilePath $exePath -ArgumentList $installArgs -Wait -PassThru
-# 0 = success, 3010 = success, reboot required (MSI).
-if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
-    Fail "Uninstaller exited with code $($p.ExitCode)." 2
+if ($failed.Count -gt 0) {
+    foreach ($m in $failed) { Write-Host "ERROR: $m" -ForegroundColor Red }
+    exit 2
 }
 Write-Host 'kasir.mu uninstalled.'
 

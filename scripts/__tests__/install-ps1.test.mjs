@@ -91,7 +91,7 @@ function makeInstallFixture() {
     '$script:logPath = ' + psQuote(calls),
     'function Log { param([string]$m) Add-Content -LiteralPath $script:logPath -Value $m }',
     "function Invoke-RestMethod { param([string]$Uri) Log ('REST ' + $Uri); return (Get-Content -Raw -LiteralPath " + psQuote(join(srv, 'latest.json')) + " | ConvertFrom-Json) }",
-    "function Invoke-WebRequest { param([string]$Uri, [string]$OutFile) Log ('WEB ' + $Uri); $leaf = Split-Path -Leaf $Uri; Copy-Item -LiteralPath (Join-Path " + psQuote(srv) + " $leaf) -Destination $OutFile }",
+    "function Invoke-WebRequest { param([string]$Uri, [string]$OutFile) Log ('WEB ' + $Uri + ' | ' + $OutFile); $leaf = Split-Path -Leaf $Uri; Copy-Item -LiteralPath (Join-Path " + psQuote(srv) + " $leaf) -Destination $OutFile }",
     "function Start-Process { param([string]$FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) Log ('START ' + $FilePath + ' | ' + (@($ArgumentList) -join ' ')); if ($PassThru) { return [pscustomobject]@{ ExitCode = 0 } } }",
     "function Get-AuthenticodeSignature { param([string]$LiteralPath) return [pscustomobject]@{ Status = 'NotSigned' } }",
     ". '" + INSTALL_PS1 + "'",
@@ -285,5 +285,159 @@ describe('ops/install/win/uninstall.ps1 MSI uninstall string parsing', () => {
     const { r, log } = runUninstallWith({ QuietUninstallString: 'MsiExec.exe /X{11111111-2222-3333-4444-555555555555} /qn' });
     assert.strictEqual(r.status, 0, 'uninstall.ps1 failed: ' + r.stdout + r.stderr);
     assert.match(log, /MsiExec\.exe \| \/X\{11111111-2222-3333-4444-555555555555\} \/qn/, 'msiexec must keep its /X argument and stay one /qn:\n' + log);
+  });
+});
+
+describe('ops/install/win/install.ps1 work directory isolation', () => {
+  it('uses a unique per-run temp directory and cleans it up', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeInstallFixture();
+    try {
+      const r1 = runInstall(fx, ['-DryRun']);
+      assert.strictEqual(r1.status, 0, 'first run failed: ' + r1.stdout + r1.stderr);
+      const calls1 = readCalls(fx);
+      const web1 = calls1.match(/^WEB .* \| (.+)$/m);
+      assert.ok(web1, 'the harness should log the download path:\n' + calls1);
+      const work1 = dirname(web1[1]);
+      assert.ok(work1.startsWith(fx.root), 'the work dir should live under TEMP: ' + work1);
+      assert.notStrictEqual(work1, join(fx.root, 'kasirmu-install'), 'the fixed shared work dir was used: ' + work1);
+      assert.ok(!existsSync(work1), 'the per-run work dir should be cleaned up after the run: ' + work1);
+
+      // A second run must pick a DIFFERENT directory: two concurrent
+      // installers must never share one work dir, or one run's finally block
+      // deletes the other run's verified download.
+      const callsBefore = readCalls(fx);
+      const r2 = runInstall(fx, ['-DryRun']);
+      assert.strictEqual(r2.status, 0, 'second run failed: ' + r2.stdout + r2.stderr);
+      const added = readCalls(fx).slice(callsBefore.length);
+      const web2 = added.match(/^WEB .* \| (.+)$/m);
+      assert.ok(web2, 'the second run should log its download path:\n' + added);
+      const work2 = dirname(web2[1]);
+      assert.notStrictEqual(work2, work1, 'two runs shared one work directory: ' + work1);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ops/install/win/uninstall.ps1 removes every kasir.mu install entry', () => {
+  const HKLM_UNINSTALL = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall';
+  const WOW_UNINSTALL = 'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall';
+
+  function psArray(items) {
+    if (items.length === 0) return '@()';
+    return '@(' + items.join(', ') + ')';
+  }
+
+  function makeMultiFixture(entries) {
+    const root = mkdtempSync(join(tmpdir(), 'kasirmu-uninstall-multi-'));
+    const calls = join(root, 'calls.log');
+    const harness = join(root, 'harness.ps1');
+    const childCases = Object.entries(entries).map(([rootPath, e]) =>
+      '    ' + psQuote(rootPath) + ' { return @([pscustomobject]@{ PSPath = ' + psQuote(e.psPath) + ' }) }');
+    const propCases = Object.entries(entries).map(([, e]) => {
+      const props = ['DisplayName = ' + psQuote(e.properties.DisplayName)];
+      if (e.properties.QuietUninstallString) props.push('QuietUninstallString = ' + psQuote(e.properties.QuietUninstallString));
+      if (e.properties.UninstallString) props.push('UninstallString = ' + psQuote(e.properties.UninstallString));
+      return '    ' + psQuote(e.psPath) + ' { return [pscustomobject]@{ ' + props.join('; ') + ' } }';
+    });
+    const exitCases = Object.entries(entries).map(([, e]) =>
+      '  if ($FilePath -like ' + psQuote('*' + (e.exitMatch || '')) + ') { return [pscustomobject]@{ ExitCode = ' + (e.exitCode ?? 0) + ' } }');
+    writeFileSync(harness, [
+      "$ErrorActionPreference = 'Stop'",
+      '$script:logPath = ' + psQuote(calls),
+      'function Log { param([string]$m) Add-Content -LiteralPath $script:logPath -Value $m }',
+      'function Test-Path { param([string]$Path) return ($Path -like "*Uninstall") }',
+      'function Get-ChildItem { param([string]$Path) switch ($Path) {',
+      ...childCases,
+      '    default { return @() }',
+      '  } }',
+      'function Get-ItemProperty { param([string]$Path) switch ($Path) {',
+      ...propCases,
+      '    default { throw "unknown PSPath $Path" }',
+      '  } }',
+      'function Get-Process { param([string]$Name) return @() }',
+      'function Stop-Process { param([Parameter(ValueFromPipeline=$true)]$InputObject,[switch]$Force) process { } }',
+      'function Start-Process { param([string]$FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) Log ($FilePath + " | " + (@($ArgumentList) -join " "));',
+      ...exitCases,
+      '  return [pscustomobject]@{ ExitCode = 0 } }',
+      ". '" + UNINSTALL_PS1 + "'",
+      'exit $LASTEXITCODE',
+    ].join('\n'));
+    return { root, calls, run: () => runPs1(harness, []) };
+  }
+
+  function nsEntry(suffix, exitCode = 0) {
+    return {
+      psPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + suffix,
+      properties: {
+        DisplayName: 'kasir.mu',
+        QuietUninstallString: '"C:\\Users\\tester\\AppData\\Local\\kasir.mu\\uninstall.exe"',
+      },
+      exitMatch: 'uninstall.exe',
+      exitCode,
+    };
+  }
+
+  function msiEntry(suffix, exitCode = 0) {
+    return {
+      psPath: HKLM_UNINSTALL + '\\' + suffix,
+      properties: {
+        DisplayName: 'kasir.mu (machine)',
+        UninstallString: 'MsiExec.exe /I{' + suffix + '}',
+      },
+      exitMatch: 'msiexec',
+      exitCode,
+    };
+  }
+
+  const HKCU_UNINSTALL = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall';
+  const MSI_GUID = '11111111-2222-3333-4444-555555555555';
+
+  it('runs both the per-user NSIS and the per-machine MSI uninstallers', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+    const fx = makeMultiFixture({ [HKCU_UNINSTALL]: nsEntry('kasir.mu'), [HKLM_UNINSTALL]: msiEntry(MSI_GUID) });
+    try {
+      const r = fx.run();
+      assert.strictEqual(r.status, 0, 'uninstall.ps1 failed: ' + r.stdout + r.stderr);
+      const log = readFileSync(fx.calls, 'utf8');
+      assert.match(log, /uninstall\.exe \| \/S/, 'the NSIS uninstaller must run:\n' + log);
+      assert.match(log, new RegExp('MsiExec\\.exe \\| \\/I\\{' + MSI_GUID + '\\} \\/qn'), 'the MSI uninstaller must run:\n' + log);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('runs a command seen in two registry views only once', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+    const dup = msiEntry(MSI_GUID);
+    const wow = { psPath: WOW_UNINSTALL + '\\' + MSI_GUID, properties: dup.properties, exitMatch: 'msiexec', exitCode: 0 };
+    const fx = makeMultiFixture({ [HKLM_UNINSTALL]: dup, [WOW_UNINSTALL]: wow });
+    try {
+      const r = fx.run();
+      assert.strictEqual(r.status, 0, 'uninstall.ps1 failed: ' + r.stdout + r.stderr);
+      const log = readFileSync(fx.calls, 'utf8');
+      const runs = log.split('\n').filter((l) => l.startsWith('MsiExec.exe '));
+      assert.strictEqual(runs.length, 1, 'the same uninstall command must run once:\n' + log);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('still uninstalls the other entry when one uninstaller fails, then exits 2', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+    const fx = makeMultiFixture({
+      [HKCU_UNINSTALL]: nsEntry('kasir.mu', 1602),
+      [HKLM_UNINSTALL]: msiEntry(MSI_GUID, 0),
+    });
+    try {
+      const r = fx.run();
+      assert.strictEqual(r.status, 2, 'a failed uninstaller must exit 2: ' + r.stdout + r.stderr);
+      const log = readFileSync(fx.calls, 'utf8');
+      assert.match(log, new RegExp('MsiExec\\.exe \\| \\/I\\{' + MSI_GUID + '\\} \\/qn'), 'the other entry must still be uninstalled:\n' + log);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
   });
 });
