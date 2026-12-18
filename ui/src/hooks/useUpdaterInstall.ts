@@ -234,6 +234,22 @@ async function runInstall({
 }
 
 /**
+ * Whether an install attempt is currently running.
+ *
+ * Exported for surfaces that can ask the shared version probe to reset — the
+ * status bar's version pill. Resetting mid-install drops the store's Update
+ * handle, makes the banner's `updateAvailable` false so the banner disappears
+ * while the download/install continues, and starts a fresh probe whose answer
+ * can only describe the build before the install finishes. The desktop
+ * Settings card already disables its own Check again control while
+ * `installing || backingUp`; `running` is true for that same whole span,
+ * including the backup, so the pill can use the same guard synchronously.
+ */
+export function isUpdaterInstallRunning(): boolean {
+  return running;
+}
+
+/**
  * Drop the shared install state.
  *
  * Test seam: the store is a module singleton, so without this the first case's

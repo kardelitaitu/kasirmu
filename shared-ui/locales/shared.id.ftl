@@ -78,6 +78,7 @@ statusbar-version-latest-msg = Versi terbaru
 statusbar-version-unknown-msg = Status pembaruan tidak diketahui - pemeriksaan tidak menjawab
 statusbar-version-update-msg = Pembaruan tersedia
 statusbar-version-checking-again = Memeriksa pembaruan…
+statusbar-version-install-in-progress = Pemasangan pembaruan sedang berlangsung. Coba periksa lagi setelah selesai.
 statusbar-version-check-again-hint = Klik untuk memeriksa lagi
 # Kontrak kesehatan layanan (saas-3): pill pembayaran + konektivitas perangkat
 statusbar-payment-label = Pembayaran

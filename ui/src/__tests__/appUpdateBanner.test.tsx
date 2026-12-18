@@ -33,7 +33,11 @@ import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import UpdateBanner from '@/app/UpdateBanner';
 import { setShellKind } from '@/utils/shellKind';
-import { DOWNLOAD_TIMEOUT_MS, resetUpdaterInstall } from '@/hooks/useUpdaterInstall';
+import {
+  DOWNLOAD_TIMEOUT_MS,
+  isUpdaterInstallRunning,
+  resetUpdaterInstall,
+} from '@/hooks/useUpdaterInstall';
 
 type DownloadEvent =
   | { event: 'Started'; data: { contentLength?: number } }
@@ -488,6 +492,27 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
     await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(2));
   });
 
+
+  it('reports the shared install guard as running for the whole install attempt', async () => {
+    // The status bar's version pill checks this synchronous mirror to refuse a
+    // probe reset while a backup/download/install is in flight.
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    setUpdate({ downloadAndInstall: vi.fn(() => pending) });
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+    await waitFor(() => expect(isUpdaterInstallRunning()).toBe(true));
+
+    await act(async () => {
+      finish();
+    });
+    await waitFor(() => expect(isUpdaterInstallRunning()).toBe(false));
+  });
 
   it('releases the Update resource after a successful install', async () => {
     // download_and_install does not close the update handle on the Rust side,

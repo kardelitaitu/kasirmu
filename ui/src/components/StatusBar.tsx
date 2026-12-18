@@ -9,6 +9,7 @@ import { usePaymentConnection } from '@/hooks/usePaymentConnection';
 import { useDevicesConnection } from '@/hooks/useDevicesConnection';
 import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
 import type { VersionStatusInfo } from '@/hooks/useVersionStatus';
+import { isUpdaterInstallRunning } from '@/hooks/useUpdaterInstall';
 import { isTabletShell } from '@/utils/shellKind';
 import './StatusBar.css';
 
@@ -258,6 +259,19 @@ export default function StatusBar({ bare = false }: { bare?: boolean }) {
    * way for an operator to ask again short of restarting the app.
    */
   const recheckVersion = () => {
+    // A reset during an in-flight install clears the shared probe's state: the
+    // banner (whose `updateAvailable` reads that state) vanishes while the
+    // download/install keeps running, and the fresh probe cannot describe the
+    // post-install build. The Settings card already disables its Check again
+    // control for this window; the pill sits outside that card and was the one
+    // reachable control that could still reset the probe mid-install.
+    if (isUpdaterInstallRunning()) {
+      addToast({
+        type: 'info',
+        message: requiredLocalized(l10n, 'statusbar-version-install-in-progress'),
+      });
+      return;
+    }
     addToast({
       type: 'info',
       message: requiredLocalized(l10n, 'statusbar-version-checking-again'),

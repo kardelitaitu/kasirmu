@@ -446,6 +446,8 @@ statusbar-version-unknown-msg = Update status unknown - the check did not answer
 statusbar-version-update-msg = Update available
 # Clicking the version pill re-runs the update check; this is what it announces.
 statusbar-version-checking-again = Checking for updates…
+# The pill refuses to reset the shared probe while an in-app install is running.
+statusbar-version-install-in-progress = An update install is in progress. Try checking again when it finishes.
 # Appended to the version tooltip so the click affordance is discoverable — an
 # icon that silently re-runs a network check is a secret.
 statusbar-version-check-again-hint = Click to check again
