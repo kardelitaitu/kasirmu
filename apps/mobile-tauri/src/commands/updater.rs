@@ -380,6 +380,9 @@ async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
 /// - `below_min_supported`: this build is under the manifest's floor. It does
 ///   NOT suppress `download_url` — the devices furthest behind are the ones that
 ///   most need the download, and stranding them would be the worst reading.
+/// - `update_available` requires the device ABI to be present in the manifest.
+///   A newer release with no asset for this tablet is `release_without_asset`,
+///   not "up to date"; the card reads the two fields separately.
 /// - `latest_version` is echoed even when nothing is available, because the
 ///   card's "Available Version" badge is informational.
 pub fn decide_update(
