@@ -288,7 +288,13 @@ else
             fi
             echo "==> Installing kasir.mu $MANIFEST_VERSION (.deb, per-machine)"
             if ! $SUDO dpkg -i "$DEB"; then
-                $SUDO apt-get install -f -y >/dev/null 2>&1 || true
+                # dpkg leaves the package unpacked but unconfigured when a
+                # dependency is missing; apt-get can finish it. If apt-get
+                # cannot either, the install failed and must say so — the old
+                # `|| true` let the script continue and claim success.
+                if ! $SUDO apt-get install -f -y >/dev/null 2>&1; then
+                    die "dpkg -i and apt-get install -f both failed for $DEB_NAME — install failed." 5
+                fi
             fi
             # tauri-bundler writes the Debian package name through
             # heck::AsKebabCase(productName), so the productName "kasir.mu"
@@ -301,8 +307,13 @@ else
                 DEB_PACKAGE="$(dpkg-deb -f "$DEB" Package 2>/dev/null || true)"
                 [ -n "$DEB_PACKAGE" ] || DEB_PACKAGE="kasir-mu"
             fi
-            if ! dpkg -s "$DEB_PACKAGE" >/dev/null 2>&1; then
-                die "dpkg did not register the $DEB_PACKAGE package — install failed." 5
+            # `dpkg -s` exits 0 for ANY known package state, including
+            # `half-configured` and `unpacked` — a dpkg -i that registered the
+            # package and then failed its postinst still read as a success.
+            # Require the exact installed status instead.
+            DEB_STATUS="$(dpkg -s "$DEB_PACKAGE" 2>/dev/null | awk -F': ' '/^Status:/{print $2; exit}')" || true
+            if [ "$DEB_STATUS" != "install ok installed" ]; then
+                die "dpkg reports status '${DEB_STATUS:-not installed}' for $DEB_PACKAGE (expected 'install ok installed') — install failed." 5
             fi
             echo "    Installed via dpkg ($DEB_PACKAGE)."
         else

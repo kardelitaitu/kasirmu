@@ -413,10 +413,22 @@ function makeLinuxSystemFixture(packageName = 'kasir-mu') {
   ].join('\n'));
   writeFileSync(join(bin, 'dpkg'), [
     '#!/bin/sh',
-    'if [ "$1" = "-i" ]; then echo "' + packageName + '" >> "' + state + '"; exit 0; fi',
+    'if [ "$1" = "-i" ]; then',
+    '  if [ -n "$FAKE_DPKG_INSTALL_FAIL" ]; then',
+    '    echo "dpkg: dependency problems prevent configuration" >&2',
+    '    [ -n "$FAKE_DPKG_UNPACKED" ] && echo "' + packageName + '" >> "' + state + '"',
+    '    exit 1',
+    '  fi',
+    '  echo "' + packageName + '" >> "' + state + '"; exit 0',
+    'fi',
     'if [ "$1" = "-s" ]; then',
-    '  [ -f "' + state + '" ] && grep -qx "$2" "' + state + '" && exit 0',
-    '  exit 1',
+    '  [ -f "' + state + '" ] && grep -qx "$2" "' + state + '" || exit 1',
+    '  if [ -n "$FAKE_DPKG_HALF_CONFIGURED" ]; then',
+    '    echo "Status: install ok half-configured"',
+    '  else',
+    '    echo "Status: install ok installed"',
+    '  fi',
+    '  exit 0',
     'fi',
     'if [ "$1" = "-r" ]; then',
     '  if [ -f "' + state + '" ] && grep -qx "$2" "' + state + '"; then',
@@ -430,7 +442,12 @@ function makeLinuxSystemFixture(packageName = 'kasir-mu') {
     'exit 1',
     '',
   ].join('\n'));
-  writeFileSync(join(bin, 'apt-get'), '#!/bin/sh\nexit 0\n');
+  writeFileSync(join(bin, 'apt-get'), [
+    '#!/bin/sh',
+    'if [ -n "$FAKE_APT_FAIL" ]; then echo "apt-get: unmet dependencies" >&2; exit 100; fi',
+    'exit 0',
+    '',
+  ].join('\n'));
   for (const name of ['uname', 'curl', 'sudo', 'dpkg-deb', 'dpkg', 'apt-get']) {
     chmodSync(join(bin, name), 0o755);
   }
@@ -496,6 +513,54 @@ describe('ops/install Linux .deb package name', () => {
       const r = runInstall(fx, ['--system']);
       assert.strictEqual(r.status, 0, 'install --system failed: ' + r.stdout + r.stderr);
       assert.match(r.stdout, /Installed via dpkg \(some-future-name\)/);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when dpkg leaves the package half-configured', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const r = spawnSync(BASH, [INSTALL_SH, '--system'], {
+        cwd: fx.root,
+        env: {
+          ...process.env,
+          HOME: fx.home,
+          PATH: fx.bin + ':' + (process.env.PATH ?? ''),
+          FAKE_DPKG_HALF_CONFIGURED: '1',
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      assert.strictEqual(r.status, 5, 'half-configured must exit 5: ' + r.stdout + r.stderr);
+      assert.match(r.stderr + r.stdout, /half-configured/);
+      assert.doesNotMatch(r.stdout + r.stderr, /Installed via dpkg/);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when dpkg -i fails and apt-get cannot repair the dependencies', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const r = spawnSync(BASH, [INSTALL_SH, '--system'], {
+        cwd: fx.root,
+        env: {
+          ...process.env,
+          HOME: fx.home,
+          PATH: fx.bin + ':' + (process.env.PATH ?? ''),
+          FAKE_DPKG_INSTALL_FAIL: '1',
+          FAKE_APT_FAIL: '1',
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      assert.strictEqual(r.status, 5, 'unrepaired dpkg failure must exit 5: ' + r.stdout + r.stderr);
+      assert.match(r.stderr + r.stdout, /dpkg -i and apt-get install -f both failed/);
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
