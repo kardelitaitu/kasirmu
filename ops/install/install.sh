@@ -316,6 +316,15 @@ else
                 die "dpkg reports status '${DEB_STATUS:-not installed}' for $DEB_PACKAGE (expected 'install ok installed') — install failed." 5
             fi
             echo "    Installed via dpkg ($DEB_PACKAGE)."
+            if [ "$NO_LAUNCH" != 1 ]; then
+                # tauri-bundler installs every packaged binary under usr/bin,
+                # so the desktop binary is /usr/bin/kasirmu-app. Ask dpkg
+                # where it actually landed rather than guessing the path.
+                APP_BIN="$(dpkg -L "$DEB_PACKAGE" 2>/dev/null | awk '/\/kasirmu-app$/ {print}')" || true
+                [ -n "$APP_BIN" ] || APP_BIN="/usr/bin/kasirmu-app"
+                nohup "$APP_BIN" >/dev/null 2>&1 &
+                echo "    Launching kasir.mu."
+            fi
         else
             APPIMAGE="$(verify_asset "$ASSET_URL" "$ASSET_NAME")"
             if [ "$DRY_RUN" = 1 ]; then
@@ -344,6 +353,10 @@ StartupWMClass=kasir.mu
 EOF
             $SUDO install -m755 "$DESKTOP_FILE" /usr/share/applications/kasir.mu.desktop
             echo "    Installed to /opt/kasir.mu (launcher: kasir.mu)."
+            if [ "$NO_LAUNCH" != 1 ]; then
+                nohup /opt/kasir.mu/kasir.mu.AppImage >/dev/null 2>&1 &
+                echo "    Launching kasir.mu."
+            fi
         fi
     else
         # Per-user AppImage -> ~/.local/bin + .desktop entry, no elevation.

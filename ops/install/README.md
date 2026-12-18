@@ -2,6 +2,7 @@
 
 <!-- dead-ref-prefix-ok: install/uninstall · this is the English phrase "One-line install/uninstall", not a path; `install/` is a top-level prefix so the checker extracts it. Suppressed at the page head, where check-dead-refs.py reads the opt-out (first 40 lines). Every other reference on this page is still checked. -->
 
+<!-- Audit stamp: 2026-12-19 · updater lane · install.sh --system now launches the installed app (and honours `--no-launch`) on both system branches, each guarded by `NO_LAUNCH` at `ops/install/install.sh:319` and `ops/install/install.sh:356`. The .deb branch resolves the packaged binary through `dpkg -L` (falling back to /usr/bin/kasirmu-app) at `ops/install/install.sh:323`; the /opt branch launches /opt/kasir.mu/kasir.mu.AppImage. Line anchors moved: --system :276-360, .deb :283-327, /opt AppImage :328-360, per-user :361-389. `scripts/__tests__/install-sh.test.mjs` covers launch, --no-launch, and the dpkg -L fallback. -->
 <!-- Audit stamp: 2026-12-19 · updater lane · uninstall.sh now reports a refused removal of the system launcher/symlink instead of hiding it behind `|| true`: `ops/install/uninstall.sh:53` defines `remove_system_file`, the system-file loop calls it at `ops/install/uninstall.sh:118`, and `SYS_FAILED` turns into exit 2 at `ops/install/uninstall.sh:137`. `scripts/__tests__/install-sh.test.mjs` covers the helper and the end-to-end failure. -->
 <!-- Audit stamp: 2026-12-19 · updater lane · install.sh --system AppImage branch now writes the /usr/share/applications/kasir.mu.desktop launcher with explicit mode 755 and StartupWMClass (was a non-executable root-redirection heredoc without the WM class); scripts/__tests__/install-sh.test.mjs covers the /opt fallback. Line anchors moved by +19 after line 325: --system :276-347, /opt AppImage :320-347, per-user :349-376. -->
 <!-- Audit stamp: 2026-12-18 · updater lane · install.sh now requires dpkg status 'install ok installed' and fails exit 5 when apt-get install -f cannot repair a failed dpkg -i; tests in scripts/__tests__/install-sh.test.mjs pin both. -->
@@ -69,7 +70,10 @@ on Linux, MSI on Windows).
    `StartupWMClass`, like the per-user launcher). The uninstaller removes the
    system symlink and launcher too and now reports a refused deletion
    (a declined `sudo`, a read-only `/usr`) with exit 2 instead of
-   swallowing it and still claiming success.
+   swallowing it and still claiming success. Every branch — macOS
+   `open`, per-user AppImage, and both `--system` installs (the `.deb`
+   binary under `/usr/bin/kasirmu-app`, or the `/opt` AppImage) —
+   launches kasir.mu after installing unless `--no-launch` is passed.
 
 The `--channel beta` / `-Channel beta` flag reads `beta.json` instead of
 `latest.json`. `release.yml` copies `latest.json` to `beta.json`, so the two

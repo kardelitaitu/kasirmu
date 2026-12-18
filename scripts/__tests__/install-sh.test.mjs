@@ -430,6 +430,13 @@ function makeLinuxSystemFixture(packageName = 'kasir-mu') {
     '  fi',
     '  exit 0',
     'fi',
+    'if [ "$1" = "-L" ]; then',
+    '  if [ -n "$FAKE_DPKG_NO_LIST" ]; then exit 1; fi',
+    '  echo "/usr/bin"',
+    '  echo "/usr/bin/kasirmu-app"',
+    '  echo "/usr/share/applications/kasir.mu.desktop"',
+    '  exit 0',
+    'fi',
     'if [ "$1" = "-r" ]; then',
     '  if [ -f "' + state + '" ] && grep -qx "$2" "' + state + '"; then',
     '    if [ -n "$FAKE_DPKG_FAIL_PACKAGE" ] && [ "$2" = "$FAKE_DPKG_FAIL_PACKAGE" ]; then exit 1; fi',
@@ -448,7 +455,13 @@ function makeLinuxSystemFixture(packageName = 'kasir-mu') {
     'exit 0',
     '',
   ].join('\n'));
-  for (const name of ['uname', 'curl', 'sudo', 'dpkg-deb', 'dpkg', 'apt-get']) {
+  writeFileSync(join(bin, 'nohup'), [
+    '#!/bin/sh',
+    'echo "$@" >> "' + join(root, 'nohup.log') + '"',
+    'exit 0',
+    '',
+  ].join('\n'));
+  for (const name of ['uname', 'curl', 'sudo', 'dpkg-deb', 'dpkg', 'apt-get', 'nohup']) {
     chmodSync(join(bin, name), 0o755);
   }
 
@@ -570,7 +583,13 @@ function makeLinuxOptFixture() {
     '}',
     '',
   ].join('\n'));
-  for (const name of ['uname', 'curl', 'sudo']) {
+  writeFileSync(join(bin, 'nohup'), [
+    '#!/bin/sh',
+    'echo "$@" >> "' + join(root, 'nohup.log') + '"',
+    'exit 0',
+    '',
+  ].join('\n'));
+  for (const name of ['uname', 'curl', 'sudo', 'nohup']) {
     chmodSync(join(bin, name), 0o755);
   }
   return { root, bin, srv, home, rootfs };
@@ -600,6 +619,32 @@ function runUninstall(fixture, args = []) {
     encoding: 'utf8',
     timeout: 30_000,
   });
+}
+
+/** Spawn install.sh without the baked-in --no-launch of runInstall. */
+function spawnInstall(fixture, args, extraEnv = {}) {
+  return spawnSync(BASH, [INSTALL_SH, ...args], {
+    cwd: fixture.root,
+    env: {
+      ...process.env,
+      HOME: fixture.home,
+      PATH: fixture.bin + ':' + (process.env.PATH ?? ''),
+      ...extraEnv,
+    },
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+}
+
+/** The launch runs in a background subshell; wait briefly for its log. */
+function waitForNohupLog(fixture, timeoutMs = 2000) {
+  const log = join(fixture.root, 'nohup.log');
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (existsSync(log) && readFileSync(log, 'utf8').trim() !== '') return readFileSync(log, 'utf8');
+    if (Date.now() > deadline) return existsSync(log) ? readFileSync(log, 'utf8') : '';
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  }
 }
 
 describe('ops/install Linux .deb package name', () => {
@@ -824,6 +869,63 @@ describe('ops/install Linux --system AppImage (/opt fallback)', () => {
       const text = readFileSync(launcher, 'utf8');
       assert.match(text, /^Exec=\/opt\/kasir\.mu\/kasir\.mu\.AppImage$/m);
       assert.match(text, /^StartupWMClass=kasir\.mu$/m);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ops/install Linux --system launch follows --no-launch', () => {
+  /**
+   * The help promises '-n, --no-launch  Do not launch kasir.mu after install',
+   * and the macOS and per-user branches launch unless it is passed. Both
+   * --system branches used to ignore the flag and never launch at all, so a
+   * plain 'install.sh --system' finished without starting the app.
+   */
+  it('launches the dpkg-installed binary unless --no-launch is given', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const r = spawnInstall(fx, ['--system']);
+      assert.strictEqual(r.status, 0, 'install --system failed: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /Launching kasir\.mu\./);
+      assert.strictEqual(waitForNohupLog(fx).trim(), '/usr/bin/kasirmu-app');
+      const quiet = spawnInstall(fx, ['--system', '--no-launch']);
+      assert.strictEqual(quiet.status, 0, 'install --system --no-launch failed: ' + quiet.stdout + quiet.stderr);
+      assert.doesNotMatch(quiet.stdout, /Launching kasir\.mu\./);
+      assert.strictEqual(readFileSync(join(fx.root, 'nohup.log'), 'utf8').trim(), '/usr/bin/kasirmu-app');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to /usr/bin/kasirmu-app when dpkg cannot list the package files', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const r = spawnInstall(fx, ['--system'], { FAKE_DPKG_NO_LIST: '1' });
+      assert.strictEqual(r.status, 0, 'install --system failed: ' + r.stdout + r.stderr);
+      assert.strictEqual(waitForNohupLog(fx).trim(), '/usr/bin/kasirmu-app');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('launches the /opt AppImage unless --no-launch is given', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxOptFixture();
+    try {
+      const r = spawnInstall(fx, ['--system']);
+      assert.strictEqual(r.status, 0, 'install --system (AppImage) failed: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /Launching kasir\.mu\./);
+      assert.strictEqual(waitForNohupLog(fx).trim(), '/opt/kasir.mu/kasir.mu.AppImage');
+      const quiet = spawnInstall(fx, ['--system', '--no-launch']);
+      assert.strictEqual(quiet.status, 0, 'install --system --no-launch failed: ' + quiet.stdout + quiet.stderr);
+      assert.doesNotMatch(quiet.stdout, /Launching kasir\.mu\./);
+      assert.strictEqual(readFileSync(join(fx.root, 'nohup.log'), 'utf8').trim(), '/opt/kasir.mu/kasir.mu.AppImage');
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
