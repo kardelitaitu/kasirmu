@@ -2,6 +2,7 @@
 
 <!-- dead-ref-prefix-ok: install/uninstall · this is the English phrase "One-line install/uninstall", not a path; `install/` is a top-level prefix so the checker extracts it. Suppressed at the page head, where check-dead-refs.py reads the opt-out (first 40 lines). Every other reference on this page is still checked. -->
 
+<!-- Audit stamp: 2026-12-19 · updater lane · uninstall.sh now reports a refused removal of the system launcher/symlink instead of hiding it behind `|| true`: `ops/install/uninstall.sh:53` defines `remove_system_file`, the system-file loop calls it at `ops/install/uninstall.sh:118`, and `SYS_FAILED` turns into exit 2 at `ops/install/uninstall.sh:137`. `scripts/__tests__/install-sh.test.mjs` covers the helper and the end-to-end failure. -->
 <!-- Audit stamp: 2026-12-19 · updater lane · install.sh --system AppImage branch now writes the /usr/share/applications/kasir.mu.desktop launcher with explicit mode 755 and StartupWMClass (was a non-executable root-redirection heredoc without the WM class); scripts/__tests__/install-sh.test.mjs covers the /opt fallback. Line anchors moved by +19 after line 325: --system :276-347, /opt AppImage :320-347, per-user :349-376. -->
 <!-- Audit stamp: 2026-12-18 · updater lane · install.sh now requires dpkg status 'install ok installed' and fails exit 5 when apt-get install -f cannot repair a failed dpkg -i; tests in scripts/__tests__/install-sh.test.mjs pin both. -->
 <!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (0 new findings; re-measured after uninstall.sh / install.sh fixes) · version lock: 0.0.42 · Re-measured at HEAD: install.sh self-verify :185-201, delegation macOS DMG :228-274, --system :276-347, per-user :349-376; install.ps1 self-verify :146-162; release.yml copies the four scripts at :812 and :815, requires them in the inventory at :827 and again on the published release at :892; matrix bundle_ext "AppImage deb" :127, "exe msi" :140, "dmg" :165; tauri.conf.json nsis.installMode=currentUser :53. install.sh now resolves the DMG's bundle with `find ... -print -quit` (preferring kasir.mu.app) so a DMG carrying a second .app no longer dies with SIGPIPE from `ls | head`; uninstall.sh removes BOTH package names (kasir-mu and legacy kasir.mu) instead of breaking on the first. The go-live note stands: tags v0.0.5 and v0.0.42 exist, gh release list is empty (no release published), so releases/latest/download URLs still 404. Not re-measured: an end-to-end install on any platform. -->
@@ -65,7 +66,10 @@ on Linux, MSI on Windows).
    non-Debian distro `--system` falls back to the AppImage: it installs to
    `/opt/kasir.mu` with a `/usr/local/bin/kasir.mu` symlink and an
    executable `/usr/share/applications/kasir.mu.desktop` launcher (with
-   `StartupWMClass`, like the per-user launcher).
+   `StartupWMClass`, like the per-user launcher). The uninstaller removes the
+   system symlink and launcher too and now reports a refused deletion
+   (a declined `sudo`, a read-only `/usr`) with exit 2 instead of
+   swallowing it and still claiming success.
 
 The `--channel beta` / `-Channel beta` flag reads `beta.json` instead of
 `latest.json`. `release.yml` copies `latest.json` to `beta.json`, so the two

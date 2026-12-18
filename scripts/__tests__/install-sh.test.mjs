@@ -829,3 +829,79 @@ describe('ops/install Linux --system AppImage (/opt fallback)', () => {
     }
   });
 });
+
+describe('ops/install/uninstall.sh system file removal failures', () => {
+  /**
+   * /usr/local/bin/kasir.mu and the system .desktop launcher are removed by
+   * plain `$SUDO rm -f`. The loop used to append `|| true`, so a refused
+   * deletion (sudo declined, read-only /usr) still printed "uninstalled" and
+   * exited 0 with the files behind. The helper reports the failure and the
+   * script turns it into exit 2, like the dpkg half already does.
+   */
+  const script = readFileSync(UNINSTALL_SH, 'utf8');
+  const fnStart = script.indexOf('remove_system_file() {');
+  const fnEnd = script.indexOf('if [ "$OS" = "Darwin" ]');
+  const fnSource = script.slice(fnStart, fnEnd);
+
+  it('defines the helper and routes every system file through it', () => {
+    assert.ok(fnStart > 0 && fnEnd > fnStart, 'remove_system_file helper missing from uninstall.sh');
+    assert.match(script, /if ! remove_system_file "\$f"; then/);
+    assert.ok(script.includes('SYS_FAILED=1'), 'a failed system removal must be remembered');
+    assert.ok(
+      script.includes('[ "$DEB_FAILED" = 1 ] || [ "$SYS_FAILED" = 1 ]'),
+      'SYS_FAILED must turn into exit 2 alongside DEB_FAILED',
+    );
+    // Comment lines explain the old removal on purpose; only code counts.
+    const code = script
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith('#'))
+      .join('\n');
+    assert.doesNotMatch(code, /\$SUDO rm -f "\$f" 2>\/dev\/null \|\| true/, 'the swallowed rm failure must stay gone');
+  });
+
+  it('reports a refused removal and clears found only on success', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const root = mkdtempSync(join(tmpdir(), 'kasirmu-uninstall-fn-'));
+    try {
+      const present = join(root, 'kasir.mu.desktop');
+      const absent = join(root, 'absent.desktop');
+      writeFileSync(present, 'fixture');
+      const base = 'set -uo pipefail; eval "$1"; ';
+
+      // SUDO=false makes the removal command itself fail, proving the helper
+      // does not claim success.
+      const failed = spawnSync(
+        BASH,
+        ['-c', base + 'found=0; SUDO=false; remove_system_file "$2"; echo "RC=$? FOUND=$found"', '_', fnSource, present],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      assert.strictEqual(failed.status, 0, 'helper probe failed: ' + failed.stdout + failed.stderr);
+      assert.match(failed.stderr, /could not remove/);
+      assert.match(failed.stdout, /RC=1 FOUND=0/);
+      assert.ok(existsSync(present), 'the file must remain when the removal is refused');
+
+      // With SUDO empty the helper really removes the file and marks found.
+      const removed = spawnSync(
+        BASH,
+        ['-c', base + 'found=0; SUDO=""; remove_system_file "$2"; echo "RC=$? FOUND=$found"', '_', fnSource, present],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      assert.strictEqual(removed.status, 0, 'helper probe failed: ' + removed.stdout + removed.stderr);
+      assert.match(removed.stdout, /Removing /);
+      assert.match(removed.stdout, /RC=0 FOUND=1/);
+      assert.ok(!existsSync(present), 'the file must be gone after a successful removal');
+
+      // An absent path is not an error and must not mark found.
+      const missing = spawnSync(
+        BASH,
+        ['-c', base + 'found=0; SUDO=false; remove_system_file "$2"; echo "RC=$? FOUND=$found"', '_', fnSource, absent],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      assert.strictEqual(missing.status, 0, 'helper probe failed: ' + missing.stdout + missing.stderr);
+      assert.match(missing.stdout, /RC=0 FOUND=0/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

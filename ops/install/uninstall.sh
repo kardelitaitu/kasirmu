@@ -41,6 +41,28 @@ fi
 
 found=0
 DEB_FAILED=0
+SYS_FAILED=0
+
+# Remove one root-owned system file, reporting a failure instead of hiding it.
+#
+# The loop below used to run `$SUDO rm -f "$f" 2>/dev/null || true`, so a
+# refused deletion (sudo declined, a read-only /usr, a permission error) still
+# printed "kasir.mu uninstalled." and exited 0 while the launcher stayed behind.
+# The dpkg half already distinguishes "nothing to remove" (1) from "could not
+# remove" (2); this brings the plain-file half in line.
+remove_system_file() { # <path>
+    local f="$1"
+    if [ ! -e "$f" ]; then
+        return 0
+    fi
+    if ! $SUDO rm -f "$f" 2>/dev/null; then
+        echo "ERROR: could not remove $f (run it manually with sudo)." >&2
+        return 1
+    fi
+    echo "Removing $f"
+    found=1
+    return 0
+}
 
 if [ "$OS" = "Darwin" ]; then
     APP="/Applications/kasir.mu.app"
@@ -95,9 +117,8 @@ else
     # per-user installs.
     for f in /usr/local/bin/kasir.mu /usr/local/bin/oz-pos \
              /usr/share/applications/kasir.mu.desktop /usr/share/applications/oz-pos.desktop; do
-        if [ -e "$f" ]; then
-            $SUDO rm -f "$f" 2>/dev/null || true
-            found=1
+        if ! remove_system_file "$f"; then
+            SYS_FAILED=1
         fi
     done
 
@@ -113,7 +134,7 @@ else
     fi
 fi
 
-if [ "$DEB_FAILED" = 1 ]; then
+if [ "$DEB_FAILED" = 1 ] || [ "$SYS_FAILED" = 1 ]; then
     exit 2
 fi
 
