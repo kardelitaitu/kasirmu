@@ -399,6 +399,74 @@ def validate(text: str, root=None) -> list[str]:
             "the latest.json/asset cross-check no longer fails on a missing "
             "asset -- it must exit non-zero, not warn")
 
+    # ── Android assets must be attached before the draft is published ──
+    #
+    # The desktop inventory above never names Android files, so without this
+    # wait the draft can be flipped to published before android.yml uploads
+    # latest-android.json + the APK. Every tablet's check then 404s on
+    # releases/latest/download/latest-android.json until the upload lands -- or
+    # forever when the Android job failed. The publish step must (a) wait for
+    # BOTH files with a bounded poll and hard-fail when they never arrive, and
+    # (b) verify every URL in latest-android.json names an attached asset,
+    # exactly as the desktop manifest cross-check above.
+    android_wait = re.search(
+        r"for attempt in \$\(seq 1 (\d+)\); do(.*?)done", text, re.S)
+    if not android_wait:
+        problems.append(
+            "release.yml no longer waits for android.yml's APK and "
+            "latest-android.json before publishing the draft -- the release "
+            "can flip public while every tablet still gets a 404 on its manifest")
+    else:
+        _attempts = int(android_wait.group(1))
+        _body = android_wait.group(2)
+        if _attempts < 90:
+            problems.append(
+                f"the Android-asset wait polls only {_attempts} times (want >= 90 "
+                "at 20s = 30 min) -- a slow Android build would be abandoned early")
+        elif "latest-android.json" not in _body or ".apk" not in _body:
+            problems.append(
+                "the Android-asset wait does not look for BOTH latest-android.json "
+                "and the .apk -- waiting for one alone still publishes a manifest "
+                "naming an unattached APK")
+        elif "sleep 20" not in _body or "seq 1" not in android_wait.group(0):
+            problems.append(
+                "the Android-asset wait no longer sleeps between attempts -- the "
+                "bounded poll would burn through its attempts immediately")
+    if not re.search(
+            r'\[\s*"\$android_attached"\s*-eq\s*1\s*\]\s*\|\|\s*\{[^}]*exit 1',
+            text):
+        problems.append(
+            "the Android-asset wait does not hard-fail when the APK and "
+            "latest-android.json never arrive -- the draft would publish anyway")
+    # Structural, like the desktop cross-check: locate the read loop that feeds
+    # from /tmp/android-payloads.txt and grade its BODY, so deleting the loop
+    # cannot pass by leaving the file NAME behind in the line that writes it.
+    # The desktop loop also starts `while IFS= read -r name; do`, so pin the
+    # search to the LAST such loop before the android file -- a plain non-greedy
+    # regex from the first occurrence would swallow the desktop loop and its
+    # `exit 1` into the Android body, passing a softened android check.
+    android_done = text.find("done < /tmp/android-payloads.txt")
+    android_while = (text.rfind("while IFS= read -r name; do", 0, android_done)
+                     if android_done >= 0 else -1)
+    android_body = (text[android_while:android_done]
+                    if android_while >= 0 else "")
+    if android_done < 0 or android_while < 0:
+        problems.append(
+            "release.yml no longer cross-checks latest-android.json's APK URLs "
+            "against the attached release assets -- a manifest naming an "
+            "unattached APK 404s every tablet, silently")
+    elif "exit 1" not in android_body:
+        problems.append(
+            "the latest-android.json/asset cross-check no longer fails on a "
+            "missing asset -- it must exit non-zero, not warn")
+    flip = text.find('gh release edit "$TAG" --draft=false')
+    if flip < 0:
+        problems.append("release.yml no longer flips the draft to published")
+    elif android_done >= 0 and android_done > flip:
+        problems.append(
+            "the latest-android.json/asset cross-check runs AFTER the draft is "
+            "published -- publishing before the gate proves nothing")
+
     # ── Attestation must cover every published asset class ─────────────
     #
     # The publish job creates a provenance attestation for the release
@@ -679,6 +747,31 @@ _FIXTURE_RELEASE_FLOW = (
     "          exit 1\n"
 )
 
+# Shared release-publish queued-passage for the Android release gate: the
+# wait loop, its hard-fail, and the latest-android.json/asset cross-check
+# must all be present in the control fixtures so the new rules are satisfied
+# by a sound workflow rather than merely absent from the fixture.
+_FIXTURE_ANDROID_GATE = (
+    "      - run: |\n"
+    "          android_attached=0\n"
+    "          for attempt in $(seq 1 90); do\n"
+    "            gh release view \"$TAG\" --json assets --jq '.assets[].name' > /tmp/attached.txt\n"
+    "            if grep -qx latest-android.json /tmp/attached.txt && grep -qE '\\.apk$' /tmp/attached.txt; then\n"
+    "              android_attached=1\n"
+    "              break\n"
+    "            fi\n"
+    "            sleep 20\n"
+    "          done\n"
+    "          [ \"$android_attached\" -eq 1 ] || { echo \"android assets missing\"; exit 1; }\n"
+    "          cat > /tmp/android-payloads.txt <<'FX'\n"
+    "          fx-android.apk\n"
+    "          FX\n"
+    "          while IFS= read -r name; do\n"
+    "            grep -qx \"$name\" /tmp/attached.txt || { echo \"no such Android asset is attached: $name\"; exit 1; }\n"
+    "          done < /tmp/android-payloads.txt\n"
+    "          gh release edit \"$TAG\" --draft=false\n"
+)
+
 
 MUTATIONS: list[tuple[str, str, str]] = [
     ("demand an artifact nothing builds",
@@ -704,8 +797,8 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "      - name: Install cargo-nextest",
      "      - name: Scan docker image\n        if: matrix.target == 'docker-cloud'\n        run: echo trivy\n      - name: Install cargo-nextest"),
     ("publish stops waiting for build",
-     "    needs: release-build\n    runs-on: ubuntu-latest\n    timeout-minutes: 30",
-     "    runs-on: ubuntu-latest\n    timeout-minutes: 30"),
+     "    needs: release-build\n    runs-on: ubuntu-latest\n    timeout-minutes: 60",
+     "    runs-on: ubuntu-latest\n    timeout-minutes: 60"),
     # The manifest/asset cross-check is the one gate that catches a URL naming a
     # file nobody attached. Softening it back to a warning is the exact shape of
     # the bug it prevents (a silent 404 on every client of one platform).
@@ -790,6 +883,18 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("look for the macOS payload under bundle/macos in the checksum pass",
      "          done < <(find artifacts -type f -name '*.app.tar.gz.sig' -print0)",
      "          done < <(find artifacts -path '*/bundle/macos/*.sig' -type f -print0)"),
+    # The Android update manifest is produced by a SEPARATE workflow that polls
+    # for the draft. Without the wait the draft flips public before the APK and
+    # latest-android.json exist, and every tablet checks a URL that 404s.
+    ("publish before the Android assets arrive",
+     '          [ "$android_attached" -eq 1 ] || { echo "::error::latest-android.json and the APK never arrived after 30 min \u2014 android.yml likely failed"; exit 1; }',
+     '          echo "Android assets not waited for"'),
+    ("stop waiting for the Android assets",
+     "          for attempt in $(seq 1 90); do",
+     "          for attempt in $(seq 1 1); do"),
+    ("skip the Android manifest URL cross-check",
+     '            grep -qx "$name" /tmp/attached.txt || { echo "::error::latest-android.json points at $name but no such asset is attached \u2014 every tablet would get a 404"; exit 1; }',
+     '            grep -qx "$name" /tmp/attached.txt || echo "::warning::latest-android.json names $name which is not attached"'),
 ]
 
 
@@ -939,7 +1044,8 @@ def self_test(*, _ladder_owner=None) -> int:
         "          FX\n"
         "          while IFS= read -r name; do\n"
         "            grep -qx \"$name\" /tmp/attached.txt || { echo \"no such asset is attached: $name\"; exit 1; }\n"
-        "          done < /tmp/manifest-payloads.txt\n")
+        "          done < /tmp/manifest-payloads.txt\n"
+        + _FIXTURE_ANDROID_GATE)
     src, stext = _shell(CLEAN)
     if src != 0 or "release.yml validates" not in stext:
         shell_bad.append("a clean fixture must exit 0 (src=%d text=%r)" % (src, stext[:200]))
@@ -1132,7 +1238,8 @@ def _shell_ladder_body() -> int:
         "          FX\n"
         "          while IFS= read -r name; do\n"
         "            grep -qx \"$name\" /tmp/attached.txt || { echo \"no such asset is attached: $name\"; exit 1; }\n"
-        "          done < /tmp/manifest-payloads.txt\n")
+        "          done < /tmp/manifest-payloads.txt\n"
+        + _FIXTURE_ANDROID_GATE)
 
     with tempfile.TemporaryDirectory(dir=fixture_root(),
                                      ignore_cleanup_errors=True) as td:

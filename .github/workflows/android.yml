@@ -299,7 +299,9 @@ jobs:
       # idempotent instead of a duplicate-asset failure.
       #
       # Deliberately NOT publishing the release here. release.yml owns draft ->
-      # published, and it flips that switch only after its own inventory gate.
+      # published; its publish step waits (bounded) for these two files to
+      # appear, cross-checks the manifest's URL against the attached assets,
+      # and only then flips the draft.
       - name: Attach the APK and manifest to the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:

@@ -606,7 +606,7 @@ jobs:
     name: Publish Release
     needs: release-build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: write
       id-token: write
@@ -928,6 +928,57 @@ jobs:
             [ -n "$name" ] || continue
             grep -qx "$name" /tmp/attached.txt || { echo "::error::latest.json points at $name but no such asset is attached — every client on that platform would get a 404"; exit 1; }
           done < /tmp/manifest-payloads.txt
+
+          # Android assets are attached by a SEPARATE workflow (android.yml),
+          # which polls for this draft to exist. Without this wait the draft can
+          # be flipped to published before android.yml uploads anything, and every
+          # tablet's check then 404s on latest-android.json until it attaches --
+          # or forever if the Android job failed. A release that names no Android
+          # manifest silently strands every tablet, the same failure mode the
+          # desktop manifest/asset cross-check above exists to prevent.
+          android_attached=0
+          for attempt in $(seq 1 90); do
+            gh release view "$TAG" --json assets --jq '.assets[].name' > /tmp/attached.txt
+            if grep -qx latest-android.json /tmp/attached.txt && grep -qE '\.apk$' /tmp/attached.txt; then
+              android_attached=1
+              break
+            fi
+            [ $((attempt % 10)) -eq 0 ] && echo "Waiting for Android APK and latest-android.json (attempt $attempt/90)..."
+            sleep 20
+          done
+          [ "$android_attached" -eq 1 ] || { echo "::error::latest-android.json and the APK never arrived after 30 min — android.yml likely failed"; exit 1; }
+
+          # The Android manifest asserts one URL per platform; every URL must name
+          # an asset that is ACTUALLY attached to this release, exactly as for the
+          # desktop manifest above. A manifest pointing at an unattached APK is a
+          # silent 404 on every tablet, and the draft is the last place to catch it.
+          mkdir -p /tmp/android-release
+          gh release download "$TAG" -p latest-android.json -D /tmp/android-release --clobber
+          node -e '
+            const fs = require("node:fs");
+            const m = JSON.parse(fs.readFileSync("/tmp/android-release/latest-android.json", "utf8"));
+            const platforms = Object.entries(m.platforms || {});
+            if (platforms.length === 0) {
+              console.error("::error::latest-android.json lists no platform entry — nothing for a tablet to update from");
+              process.exit(1);
+            }
+            const names = [];
+            for (const [key, entry] of platforms) {
+              const url = (entry && entry.url) || "";
+              const name = url.split("/").pop();
+              if (!name) {
+                console.error(`::error::latest-android.json platform ${key} has no APK URL`);
+                process.exit(1);
+              }
+              names.push(name);
+            }
+            fs.writeFileSync("/tmp/android-payloads.txt", [...new Set(names)].join("\n") + "\n");
+            console.log(`latest-android.json names ${new Set(names).size} payload(s): ${[...new Set(names)].join(", ")}`);
+          '
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            grep -qx "$name" /tmp/attached.txt || { echo "::error::latest-android.json points at $name but no such asset is attached — every tablet would get a 404"; exit 1; }
+          done < /tmp/android-payloads.txt
 
           echo "Release asset count: $(wc -l < /tmp/attached.txt)"
           echo "Publishing draft release $TAG"
