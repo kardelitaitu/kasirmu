@@ -260,6 +260,32 @@ describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
       'these pipe into tee without pipefail, so a failing command would report success');
   });
 
+  it('no live shell script pipes git log into head under pipefail', () => {
+    // `scripts/release.sh` sets `set -euo pipefail` and built the changelog
+    // with `git log "$LAST_TAG..HEAD" --pretty=format:"- %s" --no-merges | head -100`.
+    // Once the history holds enough commits that head closes the pipe while
+    // git is still writing, git dies with SIGPIPE (141) and pipefail turns
+    // that into an aborted release -- measured on this checkout with 152
+    // commits since v0.0.42. -n caps the output inside git itself; sed reads
+    // the whole stream, so it does not break the pipe early.
+    const offenders = [];
+    let pipefailScripts = 0;
+    for (const { name, text } of liveScripts()) {
+      if (!/set\s+-[a-z]*p[a-z]*\s*pipefail|\bpipefail\b/.test(text)) continue;
+      pipefailScripts++;
+      for (const line of text.split('\n')) {
+        if (/^\s*#/.test(line)) continue;
+        if (/\bgit\s+log\b[^|\n]*\|\s*head\b/.test(line)) {
+          offenders.push(`${name}: ${line.trim()}`);
+        }
+      }
+    }
+    console.log(`    scanned ${pipefailScripts} pipefail script(s); ${offenders.length} git-log-into-head site(s)`);
+    assert.ok(pipefailScripts >= 1, 'expected at least one pipefail script to scan');
+    assert.deepStrictEqual(offenders, [],
+      'git log piped into head fails under pipefail once history exceeds the pipe buffer; use git log -n instead');
+  });
+
   it('runs the report-flaky.sh script under set -euo pipefail', (t) => {
     const p = resolve(ROOT, 'scripts/report-flaky.sh');
     if (!existsSync(p)) return t.skip('report-flaky.sh no longer present');

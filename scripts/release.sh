@@ -97,9 +97,15 @@ echo ""
 echo "[3/5] Generating changelog..."
 
 if [ "$LAST_TAG" != "none" ]; then
-  CHANGELOG=$(git log "$LAST_TAG..HEAD" --pretty=format:"- %s" --no-merges | head -100)
-  if [ "$(git log "$LAST_TAG..HEAD" --pretty=format:"- %s" --no-merges | wc -l)" -gt 100 ]; then
-    echo "  Warning: more than 100 commits, changelog truncated. Review manually."
+  # `git log ... | head -100` dies with SIGPIPE (exit 141) under this script's
+  # `set -o pipefail` as soon as head closes the pipe, and the command
+  # substitution turns that into an aborted release. -n caps the output inside
+  # git itself, and rev-list counts the range without a pipe (and without the
+  # off-by-one a trailing-newline-less `git log | wc -l` had).
+  COMMIT_COUNT=$(git rev-list --count --no-merges "$LAST_TAG..HEAD")
+  CHANGELOG=$(git log "$LAST_TAG..HEAD" --pretty=format:"- %s" --no-merges -n 100)
+  if [ "$COMMIT_COUNT" -gt 100 ]; then
+    echo "  Warning: more than 100 commits ($COMMIT_COUNT), changelog truncated. Review manually."
   fi
 else
   CHANGELOG=$(git log --pretty=format:"- %s" --no-merges)
@@ -138,7 +144,9 @@ EOF
   fi
 else
   echo "  DRY RUN: changelog preview (first 10 entries):"
-  echo "$CHANGELOG" | head -10
+  # sed reads the whole input, so it cannot hand the producer a SIGPIPE the way
+  # head did under pipefail.
+  printf '%s\n' "$CHANGELOG" | sed -n '1,10p'
 fi
 
 # ── Step 3b: AUDIT-28 RELEASE-05 version gate ─────────────────────
