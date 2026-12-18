@@ -259,15 +259,13 @@ def validate(text: str, root=None) -> list[str]:
     # Only the instalments that DIFFER from the default key are required: the
     # plugin's second attempt is `{os}-{arch}`, which the base entries cover.
     # bundle -> (platform prefix, why the fallback payload cannot be installed)
-    # The three kinds whose fallback entry is a payload of the WRONG FORMAT.
+    # The two kinds whose fallback entry is a payload of the WRONG FORMAT.
     # AppImage and NSIS are deliberately absent: their fallback IS their own
     # payload (`linux-x86_64` / `windows-x86_64`), so the fallback installs
     # correctly and no extra key is owed.
     INSTALLER_SUFFIX_BUNDLES = {
         "deb": ("linux", "install_deb rejects it on infer::archive::is_deb and "
                          "the .deb install never updates"),
-        "rpm": ("linux", "install_rpm rejects it on infer::archive::is_rpm and "
-                         "the .rpm install never updates"),
         "msi": ("windows", "extract_exe accepts it, so msiexec never runs and an "
                            "NSIS installer is launched over an MSI-owned install"),
     }

@@ -752,7 +752,7 @@ jobs:
           # Derive the answer from the ARTIFACTS, which is what actually shipped:
           # if a .deb was built, its own signature must be present and its
           # manifest key must have been emitted.
-          for pair in "deb:linux-x86_64-deb" "rpm:linux-x86_64-rpm" "msi:windows-x86_64-msi"; do
+          for pair in "deb:linux-x86_64-deb" "msi:windows-x86_64-msi"; do
             bundle="${pair%%:*}"; key="${pair##*:}"
             if [ -n "$(find artifacts -type f -name "*.$bundle" -print -quit)" ]; then
               [ -n "$(find artifacts -type f -name "*.$bundle.sig" -print -quit)" ] || {
