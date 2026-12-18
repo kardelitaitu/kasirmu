@@ -248,7 +248,14 @@ if [ "$OS" = "Darwin" ]; then
     if ! hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG" >/dev/null; then
         die "Failed to mount the DMG." 5
     fi
-    APP="$(ls -d "$MOUNT"/*.app 2>/dev/null | head -1 || true)"
+    # `find ... -print -quit` rather than `ls ... | head -1`: under the
+    # implicit `set -o pipefail` here, a DMG carrying more than one .app makes
+    # `ls` die with SIGPIPE (141) once head stops reading. -print -quit stops
+    # find itself without a pipe, so the first bundle is always returned.
+    APP="$(find "$MOUNT" -maxdepth 1 -name 'kasir.mu.app' -print -quit 2>/dev/null || true)"
+    if [ -z "$APP" ]; then
+        APP="$(find "$MOUNT" -maxdepth 1 -name '*.app' -print -quit 2>/dev/null || true)"
+    fi
     if [ -z "$APP" ]; then
         hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
         die "No .app bundle found inside the DMG." 5

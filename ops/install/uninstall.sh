@@ -40,6 +40,7 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
 fi
 
 found=0
+DEB_FAILED=0
 
 if [ "$OS" = "Darwin" ]; then
     APP="/Applications/kasir.mu.app"
@@ -69,15 +70,18 @@ else
     # System footprint (Debian/Ubuntu .deb install). tauri-bundler kebab-cases
     # the productName, so the package is `kasir-mu`; the `kasir.mu` spelling
     # is kept as a legacy alias so older installs still uninstall.
+    # A machine can carry BOTH packages (a rename leaves the old one behind),
+    # so every installed one is removed. Breaking on the first match used to
+    # leave the other installed while still reporting success.
     for DEB_PACKAGE in kasir-mu kasir.mu; do
         if command -v dpkg >/dev/null 2>&1 && dpkg -s "$DEB_PACKAGE" >/dev/null 2>&1; then
             echo "Removing $DEB_PACKAGE package"
             if ! $SUDO dpkg -r "$DEB_PACKAGE" >/dev/null 2>&1; then
                 echo "ERROR: dpkg -r $DEB_PACKAGE failed (run it manually)." >&2
-                exit 2
+                DEB_FAILED=1
+                continue
             fi
             found=1
-            break
         fi
     done
     # System footprint (AppImage -> /opt fallback install).
@@ -107,6 +111,10 @@ else
             if [ -d "$d" ]; then rm -rf "$d"; echo "Removing $d"; fi
         done
     fi
+fi
+
+if [ "$DEB_FAILED" = 1 ]; then
+    exit 2
 fi
 
 if [ "$found" = 0 ]; then

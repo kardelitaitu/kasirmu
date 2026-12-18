@@ -196,7 +196,7 @@ function makeDarwinFixture() {
     '      esac',
     '    done',
     '    case "$src" in',
-    '      *.dmg) mkdir -p "$mp/kasir.mu.app"; exit 0 ;;',
+    '      *.dmg) mkdir -p "$mp/kasir.mu.app"; if [ -n "$FAKE_TWO_APPS" ]; then mkdir -p "$mp/kasir.mu Helper.app"; fi; exit 0 ;;',
     '      *) echo "hdiutil: attach failed - not recognized" >&2; exit 1 ;;',
     '    esac ;;',
     '  detach) exit 0 ;;',
@@ -311,6 +311,30 @@ describe('ops/install/install.sh macOS installer resolution', () => {
     }
   });
 
+  it('still resolves the app bundle when the DMG carries two .app directories', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeDarwinFixture();
+    try {
+      const r = spawnSync(BASH, [INSTALL_SH, '--no-launch'], {
+        cwd: fx.root,
+        env: {
+          ...process.env,
+          HOME: fx.home,
+          PATH: fx.bin + ':' + (process.env.PATH ?? ''),
+          FAKE_TWO_APPS: '1',
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      assert.strictEqual(r.status, 0, 'install.sh failed with two .app bundles: ' + r.stdout + r.stderr);
+      const ditto = readFileSync(fx.dittoLog, 'utf8');
+      assert.match(ditto, /ditto .*\/Applications\/kasir\.mu\.app/);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
   it('fails with a clear message when the release has no DMG asset', (t) => {
     if (!BASH) return t.skip('no non-WSL bash resolved');
 
@@ -389,13 +413,18 @@ function makeLinuxSystemFixture(packageName = 'kasir-mu') {
   ].join('\n'));
   writeFileSync(join(bin, 'dpkg'), [
     '#!/bin/sh',
-    'if [ "$1" = "-i" ]; then echo "' + packageName + '" > "' + state + '"; exit 0; fi',
+    'if [ "$1" = "-i" ]; then echo "' + packageName + '" >> "' + state + '"; exit 0; fi',
     'if [ "$1" = "-s" ]; then',
-    '  [ -f "' + state + '" ] && [ "$(cat "' + state + '")" = "$2" ] && exit 0',
+    '  [ -f "' + state + '" ] && grep -qx "$2" "' + state + '" && exit 0',
     '  exit 1',
     'fi',
     'if [ "$1" = "-r" ]; then',
-    '  [ -f "' + state + '" ] && [ "$(cat "' + state + '")" = "$2" ] && rm -f "' + state + '" && exit 0',
+    '  if [ -f "' + state + '" ] && grep -qx "$2" "' + state + '"; then',
+    '    if [ -n "$FAKE_DPKG_FAIL_PACKAGE" ] && [ "$2" = "$FAKE_DPKG_FAIL_PACKAGE" ]; then exit 1; fi',
+    '    grep -vx "$2" "' + state + '" > "' + state + '.tmp" || true',
+    '    mv "' + state + '.tmp" "' + state + '"',
+    '    exit 0',
+    '  fi',
     '  exit 1',
     'fi',
     'exit 1',
@@ -481,7 +510,50 @@ describe('ops/install Linux .deb package name', () => {
       const r = runUninstall(fx);
       assert.strictEqual(r.status, 0, 'uninstall.sh failed: ' + r.stdout + r.stderr);
       assert.match(r.stdout, /Removing kasir-mu package/);
-      assert.ok(!existsSync(fx.state), 'the kasir-mu package was not removed');
+      assert.ok(!readFileSync(fx.state, 'utf8').includes('kasir-mu'), 'the kasir-mu package was not removed');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ops/install Linux .deb removal leaves nothing behind', () => {
+  it('removes BOTH kasir-mu and the legacy kasir.mu package when both are installed', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      writeFileSync(fx.state, 'kasir-mu\nkasir.mu\n');
+      const r = runUninstall(fx);
+      assert.strictEqual(r.status, 0, 'uninstall.sh failed: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /Removing kasir-mu package/);
+      assert.match(r.stdout, /Removing kasir\.mu package/);
+      assert.strictEqual(readFileSync(fx.state, 'utf8').trim(), '', 'both packages must be removed');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps removing the other package when one dpkg -r fails, then exits 2', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      writeFileSync(fx.state, 'kasir-mu\nkasir.mu\n');
+      const r = spawnSync(BASH, [UNINSTALL_SH], {
+        cwd: fx.root,
+        env: {
+          ...process.env,
+          HOME: fx.home,
+          PATH: fx.bin + ':' + (process.env.PATH ?? ''),
+          FAKE_DPKG_FAIL_PACKAGE: 'kasir-mu',
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      assert.strictEqual(r.status, 2, 'failed package must surface as exit 2: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /Removing kasir\.mu package/);
+      assert.ok(!readFileSync(fx.state, 'utf8').includes('kasir.mu'), 'the other package must still be removed');
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
