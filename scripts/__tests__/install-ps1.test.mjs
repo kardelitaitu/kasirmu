@@ -291,6 +291,84 @@ describe('ops/install/win/uninstall.ps1 MSI uninstall string parsing', () => {
   });
 });
 
+describe('ops/install/win/install.ps1 -System launch follows -NoLaunch', () => {
+  /**
+   * The docstring documents the MSI as per-machine in Program Files; Tauri's
+   * main.wxs puts the Cargo main binary at <INSTALLDIR>\kasirmu-app.exe under
+   * ProgramFiles64Folder. The -System ran msiexec /qn and stopped there, so a
+   * plain 'install.ps1 -System' finished without starting the app while the
+   * per-user branch launched unless -NoLaunch was passed.
+   */
+  function makeSystemLaunchFixture() {
+    const fx = makeInstallFixture();
+    const msiName = 'kasir.mu_0.0.42_x64_en-US.msi';
+    const msiBytes = Buffer.from('kasir.mu windows msi fixture');
+    writeFileSync(join(fx.srv, msiName), msiBytes);
+    writeFileSync(join(fx.srv, 'latest.json'), JSON.stringify({
+      version: '0.0.42',
+      notes: 'fixture',
+      platforms: {},
+    }, null, 2));
+    const installBytes = readFileSync(INSTALL_PS1);
+    writeFileSync(join(fx.srv, 'SHA256SUMS.txt'), [
+      sha256(msiBytes) + '  ' + msiName,
+      sha256(installBytes) + '  install.ps1',
+      '',
+    ].join('\n'));
+    const programFiles = join(fx.root, 'programfiles');
+    mkdirSync(join(programFiles, 'kasir.mu'), { recursive: true });
+    const appExe = join(programFiles, 'kasir.mu', 'kasirmu-app.exe');
+    writeFileSync(appExe, 'stub app');
+    // The harness sets the Program Files env vars before dot-sourcing; make
+    // the helper carry them for every runInstall call.
+    const base = readFileSync(fx.harness, 'utf8').split('\n');
+    const insertAt = base.findIndex((l) => l.startsWith(". '"));
+    base.splice(insertAt, 0, '$env:ProgramFiles = ' + psQuote(programFiles), '$env:ProgramW6432 = ' + psQuote(programFiles));
+    writeFileSync(fx.harness, base.join('\n'));
+    return { ...fx, appExe, programFiles };
+  }
+
+  it('launches the MSI-installed binary under Program Files unless -NoLaunch is given', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeSystemLaunchFixture();
+    try {
+      const r = runInstall(fx, ['-System']);
+      const out = r.stdout + r.stderr;
+      assert.strictEqual(r.status, 0, 'install.ps1 -System failed: ' + out);
+      const calls = readCalls(fx);
+      assert.match(calls, /START msiexec\.exe \| \/i .* \/qn \/norestart/, 'msiexec must still run quietly:\n' + calls);
+      assert.ok(calls.includes('START ' + fx.appExe + ' |'), 'the installed app should be launched:\n' + calls);
+      assert.match(out, /Launching kasir\.mu\./);
+
+      const before = readCalls(fx);
+      const quiet = runInstall(fx, ['-System', '-NoLaunch']);
+      assert.strictEqual(quiet.status, 0, 'install.ps1 -System -NoLaunch failed: ' + quiet.stdout + quiet.stderr);
+      const added = readCalls(fx).slice(before.length);
+      assert.match(added, /START msiexec\.exe/, 'the MSI installer must still run with -NoLaunch:\n' + added);
+      assert.doesNotMatch(added, /START .*kasirmu-app\.exe/, '-NoLaunch must not launch the app:\n' + added);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('warns instead of failing when the installed app is missing', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeSystemLaunchFixture();
+    try {
+      rmSync(fx.appExe);
+      const r = runInstall(fx, ['-System']);
+      const out = r.stdout + r.stderr;
+      assert.strictEqual(r.status, 0, 'a missing app must not fail the install: ' + out);
+      assert.match(out, /App not found at /);
+      assert.match(readCalls(fx), /START msiexec\.exe/, 'msiexec must still run:\n' + readCalls(fx));
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('ops/install/win/install.ps1 work directory isolation', () => {
   it('uses a unique per-run temp directory and cleans it up', (t) => {
     if (!PWSH) return t.skip('pwsh not found on PATH');

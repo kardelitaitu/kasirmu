@@ -20,7 +20,8 @@
          compiled with installMode=currentUser, so it installs to
          %LOCALAPPDATA%\kasir.mu (kasirmu-app.exe) with no UAC prompt.
       5. With -System, installs per-machine to Program Files via the MSI
-         asset (msiexec /qn — a UAC prompt is expected there).
+         asset (msiexec /qn — a UAC prompt is expected there). Both install
+         modes launch kasir.mu afterwards unless -NoLaunch is passed.
 
 .EXAMPLE
     irm https://github.com/kardelitaitu/kasirmu/releases/latest/download/install.ps1 | iex
@@ -222,6 +223,17 @@ try {
         $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') -Wait -PassThru
         if ($p.ExitCode -ne 0) { Fail "msiexec failed with exit code $($p.ExitCode)." 5 }
         Write-Ok 'kasir.mu installed to Program Files.'
+
+        if (-not $NoLaunch) {
+            # Tauri's MSI installs the Cargo main binary as
+            # <INSTALLDIR>\kasirmu-app.exe, with INSTALLDIR directly under the
+            # 64-bit Program Files folder. ProgramW6432 is that folder even
+            # from a 32-bit PowerShell process; -NoLaunch keeps the app closed.
+            $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+            $appExe = Join-Path $programFiles 'kasir.mu\kasirmu-app.exe'
+            if (Test-Path $appExe) { Start-Process $appExe; Write-Ok 'Launching kasir.mu.' }
+            else { Write-Warn "App not found at $appExe — launch kasir.mu from the Start Menu." }
+        }
     } else {
         $exe = Get-VerifiedAsset -Url $exeUrl -FileName $exeName
 
