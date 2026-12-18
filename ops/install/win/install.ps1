@@ -37,7 +37,7 @@
 
 .NOTES
     Exit codes: 0 success | 1 generic error | 2 unsupported OS/arch |
-    3 checksum mismatch | 4 download failure | 5 installer failure.
+    3 checksum mismatch | 4 download or manifest failure | 5 installer failure.
 
     Security model: the installer binary is verified against SHA256SUMS.txt
     published on the same GitHub Release (HTTPS). When run from disk, the
@@ -95,41 +95,65 @@ if ($Version) {
 $manifestUrl = "$releaseBase/$manifestFile"
 Write-Step "Resolving release manifest: $manifestUrl"
 
+try {
+    $manifest = Invoke-RestMethod -Uri $manifestUrl
+} catch {
+    Fail "Could not fetch the release manifest ($manifestUrl): $($_.Exception.Message)" 4
+}
+
+# Validation is deliberately OUTSIDE the fetch try/catch above. A manifest that
+# downloaded fine but is malformed is NOT a fetch failure: reporting it as
+# "Could not fetch ..." (exit 4) sent the operator to check their network for a
+# broken release. Under Set-StrictMode every property read is guarded with
+# PSObject.Properties, because a plain read of a missing key throws.
+if (-not ($manifest -is [pscustomobject])) {
+    Fail "Invalid release manifest ($manifestUrl): expected a JSON object." 4
+}
+$versionProperty = $manifest.PSObject.Properties['version']
+if (-not $versionProperty -or -not ($versionProperty.Value -is [string]) -or [string]::IsNullOrWhiteSpace($versionProperty.Value)) {
+    Fail "Invalid release manifest ($manifestUrl): missing a 'version' string." 4
+}
+$platformsProperty = $manifest.PSObject.Properties['platforms']
+if (-not $platformsProperty -or -not ($platformsProperty.Value -is [pscustomobject])) {
+    Fail "Invalid release manifest ($manifestUrl): missing a 'platforms' object." 4
+}
+
+# -System installs the MSI named by SHA256SUMS.txt and never downloads the
+# manifest's NSIS exe, so a manifest with no entry for this platform must
+# not stop that path: only the per-user NSIS install needs the platform
+# entry. The version check still applies to both.
+$platformEntry = $manifest.platforms.PSObject.Properties[$platformKey]
+if (-not $platformEntry -and -not $System) {
+    Fail "Release $($manifest.version) has no $platformKey build yet — try the latest release or a newer version." 2
+}
+if ($Version -and $manifest.version -ne $Version) {
+    Fail "Version mismatch: requested $Version but $manifestFile describes $($manifest.version)." 1
+}
+$exeUrl = $null
+$exeName = $null
+if ($platformEntry) {
+    $urlProperty = $platformEntry.Value.PSObject.Properties['url']
+    if ($urlProperty -and ($urlProperty.Value -is [string]) -and -not [string]::IsNullOrWhiteSpace($urlProperty.Value)) {
+        $exeUrl = $urlProperty.Value
+        $exeName = Split-Path -Leaf $exeUrl
+    }
+    if (-not $System -and (-not $exeUrl -or -not $exeName)) {
+        Fail "Invalid release manifest ($manifestUrl): the $platformKey entry has no 'url' string." 4
+    }
+}
+Write-Ok "Latest: kasir.mu $($manifest.version) ($platformKey)"
+
 # A UNIQUE per-run work dir. A fixed $env:TEMP\kasirmu-install was shared
 # by every concurrent run (two terminals, or a retry while the first is still
 # downloading): each run's finally block deleted the OTHER run's download, and
 # two runs wrote the same SHA256SUMS.txt / installer path at once. The random
 # suffix makes the directory ours alone, so the cleanup below can never touch
 # anything another process is using.
+#
+# Created only after the manifest validated, so a failed fetch or a malformed
+# manifest leaves nothing behind on disk.
 $work = Join-Path $env:TEMP ('kasirmu-install-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
-
-try {
-    $manifest = Invoke-RestMethod -Uri $manifestUrl
-    # PSObject.Properties guard: under Set-StrictMode a plain property
-    # access on a missing key throws, so test presence first.
-    #
-    # -System installs the MSI named by SHA256SUMS.txt and never downloads the
-    # manifest's NSIS exe, so a manifest with no entry for this platform must
-    # not stop that path: only the per-user NSIS install needs the platform
-    # entry. The version check still applies to both.
-    $hasPlatformEntry = [bool]$manifest.platforms.PSObject.Properties[$platformKey]
-    if (-not $hasPlatformEntry -and -not $System) {
-        Fail "Release $($manifest.version) has no $platformKey build yet — try the latest release or a newer version." 2
-    }
-    if ($Version -and $manifest.version -ne $Version) {
-        Fail "Version mismatch: requested $Version but $manifestFile describes $($manifest.version)." 1
-    }
-    $exeUrl = $null
-    $exeName = $null
-    if ($hasPlatformEntry) {
-        $exeUrl = $manifest.platforms.$platformKey.url
-        $exeName = Split-Path -Leaf $exeUrl
-    }
-    Write-Ok "Latest: kasir.mu $($manifest.version) ($platformKey)"
-} catch {
-    Fail "Could not fetch the release manifest ($manifestUrl): $($_.Exception.Message)" 4
-}
 
 # ── Checksums (SHA256SUMS.txt covers every release asset) ────────────────
 Write-Step 'Fetching SHA256SUMS.txt'

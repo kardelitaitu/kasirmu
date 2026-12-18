@@ -110,6 +110,9 @@ function runInstall(fx, args) {
   // Replace the trailing dot-source line with one carrying the flags.
   const lines = base.slice(0, -1);
   lines.push(". '" + INSTALL_PS1 + "' " + args.join(' '));
+  // Dot-sourcing does not propagate the script's `exit N` to this process, so
+  // forward $LASTEXITCODE or every failure would read as exit 0.
+  lines.push('exit $LASTEXITCODE');
   writeFileSync(harness, lines.join('\n'));
   return runPs1(harness, []);
 }
@@ -436,6 +439,87 @@ describe('ops/install/win/uninstall.ps1 removes every kasir.mu install entry', (
       assert.strictEqual(r.status, 2, 'a failed uninstaller must exit 2: ' + r.stdout + r.stderr);
       const log = readFileSync(fx.calls, 'utf8');
       assert.match(log, new RegExp('MsiExec\\.exe \\| \\/I\\{' + MSI_GUID + '\\} \\/qn'), 'the other entry must still be uninstalled:\n' + log);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ops/install/win/install.ps1 manifest validation vs fetch', () => {
+  function writeManifest(fx, manifest) {
+    writeFileSync(join(fx.srv, 'latest.json'), JSON.stringify(manifest, null, 2));
+  }
+
+  it('reports a manifest without platforms as invalid, not as a fetch failure', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeInstallFixture();
+    try {
+      writeManifest(fx, { version: '0.0.42' });
+      const r = runInstall(fx, ['-DryRun']);
+      const out = r.stdout + r.stderr;
+      assert.strictEqual(r.status, 4, 'a malformed manifest must fail closed with the manifest error class: ' + out);
+      assert.match(out, /missing a 'platforms' object/);
+      assert.doesNotMatch(out, /Could not fetch the release manifest/, 'a malformed manifest is not a network failure:\n' + out);
+      assert.doesNotMatch(readCalls(fx), /^(WEB|START) /m, 'no download may run for a malformed manifest');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a manifest without a version string as invalid', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeInstallFixture();
+    try {
+      writeManifest(fx, { platforms: {} });
+      const r = runInstall(fx, ['-DryRun']);
+      const out = r.stdout + r.stderr;
+      assert.strictEqual(r.status, 4, out);
+      assert.match(out, /missing a 'version' string/);
+      assert.doesNotMatch(out, /Could not fetch the release manifest/);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a platform entry without a url string as invalid', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeInstallFixture();
+    try {
+      writeManifest(fx, { version: '0.0.42', platforms: { 'windows-x86_64': { signature: 'x' } } });
+      const r = runInstall(fx, ['-DryRun']);
+      const out = r.stdout + r.stderr;
+      assert.strictEqual(r.status, 4, out);
+      assert.match(out, /has no 'url' string/);
+      assert.doesNotMatch(out, /Could not fetch the release manifest/);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('still reports a network failure with the fetch error class', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeInstallFixture();
+    try {
+      const harness = join(fx.root, 'run-fetch-fail.ps1');
+      const base = readFileSync(fx.harness, 'utf8').split('\n');
+      const lines = base.map((line) =>
+        line.startsWith('function Invoke-RestMethod')
+          ? "function Invoke-RestMethod { param([string]$Uri) throw 'connection refused' }"
+          : line,
+      );
+      const last = lines.pop();
+      lines.push(". '" + INSTALL_PS1 + "' -DryRun");
+      lines.push('exit $LASTEXITCODE');
+      writeFileSync(harness, lines.join('\n'));
+      const r = runPs1(harness, []);
+      const out = r.stdout + r.stderr;
+      assert.strictEqual(r.status, 4, out);
+      assert.match(out, /Could not fetch the release manifest/);
+      assert.match(out, /connection refused/);
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
