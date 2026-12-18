@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: step 4/5 said the draft publishes after the desktop inventory alone and Android attaches afterwards; release-publish now waits (up to 30 min) for the APK + latest-android.json and cross-checks the Android manifest URLs against attached assets before publishing. Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 4 minor) · Full audit; the prior 2026-09-29 body is merged at the bottom as original evidence. · MAJOR — THE EMERGENCY-REVOCATION STEP SENT AN OPERATOR TO A FILE THAT DOES NOT EXIST. Under "If the private key is compromised mid-release", step 1 said to publish an advisory "via the project's SECURITY.md contact channel". There is no SECURITY.md at any path in this repository (the only hits are inside node_modules). The standing procedure and the on-call contact live in docs/security/INCIDENT_RESPONSE.md, whose Security Lead row names the address — repointed, with the missing-file fact recorded so the next reader does not re-hunt. · MINORS, all live paths a reader follows: docs/releases/CHANGELOG-<version>.md -> docs/records/releases/ (the 2026-10-02 move); apps/desktop-client/tauri.conf.json -> apps/desktop-tauri/tauri.conf.json in the rotation procedure; `oz-cloud-server.exe` and the `oz` CLI at crates/oz-cli -> `kasirmu-cloud.exe` and the `kasir` CLI at crates/kasirmu-cli (both renames complete in the tree); and the two cross-links in the closing paragraph, whose RELATIVE targets were already correct. · VERIFIED AND LEFT ALONE: workflow release.yml is LIVE with the three jobs the §3 table names; scripts/verify-release-workflow.py, bump-version.ps1, release.sh, check-release-version.mjs, check-updater-compat.mjs and generate-latest-json.mjs all exist; the UPDATER_PRIVATE_KEY hard-fail and the unsigned-Windows warning both match the workflow; the pubkey-rotation procedure's six steps are sound; the rollback section's immutability point is still true. · NOT re-measured: the tag conventions, the version-bump steps' effect on real manifests, and whether the pipeline produces installers — that needs a real tag push. The prior 2026-09-29 body follows. -->
 <!-- PRIOR AUDIT BODY (2026-09-29, preserved as plain text; delimiters stripped) — Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file: 184 lines, carrying a prior stamp and footer that this pass re-verified rather than redid. · The process document describes how a release is cut, and the parts of it that name live infrastructure were checked: the release trigger workflow exists, and the changelog-per-version convention it describes is visible in this very directory. · A STRUCTURAL OBSERVATION ABOUT THIS DIRECTORY, made here because the release process is what puts files in it. `docs/releases/` contains four per-version changelogs that stop at 0.0.34 while the branch is `0.0.40`, plus two operational documents (the first-release runbook and the mobile checklist) that this campaign has separately found carrying stale instructions — the checklist's iOS build trigger names a workflow that now exists only as an inert `.bak`. A release process that produces dated records and one that maintains live runbooks need two different review cadences, and stamping both identically treats the second as if it were the first. Not a defect in this document, which describes the cutting of a release rather than the maintenance of the documents that follow from one; recorded once so the distinction is available to whoever owns the process. · NOT re-measured: the individual commands, tag conventions and version-bump steps, which are this document's subject and were verified by the prior stamp against HEAD. Stamp and footer retained and re-dated; the prior evidence is not disturbed. -->
 # Release Process — kasir.mu
@@ -258,11 +259,15 @@ that operators must know how to rotate safely (audit finding **L-4**).
    (`tauri-plugin-updater` 2.10.1 → `minisign-verify 0.2.5`), proving the
    emitted signatures are accepted by the real client verifier. The release is
    created as a draft and only published after the asset inventory check
-   passes.
+   passes. Before flipping it, `release-publish` also waits (up to 30 minutes)
+   for `android.yml` to attach the APK and `latest-android.json` and checks
+   every URL in `latest-android.json` against the attached assets, so a failed
+   Android job leaves the draft unpublished rather than stranding every tablet
+   on a 404.
 5. **Mobile** — `android.yml` (tag-triggered) uploads the APK and
    `latest-android.json` into the same GitHub Release via `gh release upload`,
-   polling up to 30 minutes for `release.yml` to create it. iOS has no workflow:
-   `ios.yml` is retired and an IPA is attached by hand.
+   polling up to 30 minutes for `release.yml` to create the draft. iOS has no
+   workflow: `ios.yml` is retired and an IPA is attached by hand.
 6. **Announce** — publish the release notes (mirroring the new
    `CHANGELOG.md` section).
 
@@ -352,4 +357,4 @@ See [`docs/records/releases/checklist.md`](./checklist.md) and
 operational pre-release checks. Both are referenced from
 `scripts/release.sh`.
 
-> last audited 17-12-26 by docs-auditor
+> last audited 18-12-26 by docs-auditor
