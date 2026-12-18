@@ -1138,6 +1138,68 @@ fn require_pre_update_backup(backup_error: Option<&str>) -> Result<(), AppError>
     }
 }
 
+/// Headroom kept free alongside the pre-update snapshot (50 MiB).
+///
+/// Matches the backup/restore pre-flight in `kasirmu-bridge`: the snapshot is
+/// about the size of the live database, and leaving a margin means a nearly
+/// full cache volume is refused with a readable shortfall instead of a SQLite
+/// "database or disk is full" error halfway through `VACUUM INTO`.
+const PRE_UPDATE_BACKUP_HEADROOM_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Free bytes the pre-update snapshot needs for a database of `db_size_bytes`.
+///
+/// Saturating rather than wrapping: a huge or corrupt page count must produce
+/// a huge requirement, never a tiny one that lets the snapshot start.
+pub fn required_backup_storage_bytes(db_size_bytes: u64) -> u64 {
+    db_size_bytes.saturating_add(PRE_UPDATE_BACKUP_HEADROOM_BYTES)
+}
+
+/// Size of the live database in bytes, read from SQLite's own page counters.
+///
+/// `PRAGMA page_count` reflects the current connection's view (including a WAL
+/// written by another connection), so this is the size `VACUUM INTO` will
+/// write rather than a possibly stale file length.
+fn current_database_size_bytes(conn: &rusqlite::Connection) -> u64 {
+    let page_count: i64 = conn
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap_or(0);
+    let page_size: i64 = conn
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .unwrap_or(4096);
+    (page_count.max(0) as u64).saturating_mul(page_size.max(0) as u64)
+}
+
+/// Decide whether `available_bytes` can hold a pre-update snapshot of
+/// `db_size_bytes`.
+///
+/// Returns the same typed shortfall as the download pre-flight, in whole MiB
+/// (required rounded up, available rounded down), so the operator gets one
+/// localized "free up space" message for both phases.
+pub fn check_backup_storage(available_bytes: u64, db_size_bytes: u64) -> Result<(), AppError> {
+    let required_bytes = required_backup_storage_bytes(db_size_bytes);
+    if available_bytes < required_bytes {
+        const MIB: u64 = 1024 * 1024;
+        return Err(AppError::InsufficientStorage {
+            required_mb: required_bytes.div_ceil(MIB),
+            available_mb: available_bytes / MIB,
+        });
+    }
+    Ok(())
+}
+
+/// Refuse a pre-update snapshot the cache volume cannot hold.
+///
+/// Fails OPEN when the filesystem probe itself fails, matching the download
+/// pre-flight and the bridge backup/restore pre-flight: an unreadable statvfs
+/// must not block an update the OS could still complete. A known shortfall is
+/// refused with [`AppError::InsufficientStorage`], before `VACUUM INTO` starts.
+fn ensure_storage_for_backup(backup_dir: &Path, db_size_bytes: u64) -> Result<(), AppError> {
+    let Ok(space) = platform_instance_guard::get_disk_space(backup_dir) else {
+        return Ok(());
+    };
+    check_backup_storage(space.available_bytes, db_size_bytes)
+}
+
 /// A pre-update snapshot, as the pruner and the lookup see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreUpdateSnapshot {
@@ -1252,6 +1314,22 @@ pub async fn prepare_and_launch_update(
     let backup_target = backup_dir.join(&backup_filename);
 
     let backup_str = backup_target.to_string_lossy().to_string();
+
+    // Pre-flight the cache volume before taking the snapshot: the download
+    // pre-flight covered the download phase only, and the vault can grow
+    // between download and install. A reusable snapshot already at this
+    // attempt's path needs no new space, so the check is skipped for it (the
+    // same rule the download pre-flight applies to an already-verified APK).
+    // Read the size under the connection lock and DROP it before the
+    // filesystem probe, so statvfs never stalls every other command waiting
+    // on the connection (BR-C4).
+    if !existing_snapshot_is_reusable(&backup_target) {
+        let db_size_bytes = {
+            let conn = state.db.lock().await;
+            current_database_size_bytes(&conn)
+        };
+        ensure_storage_for_backup(&backup_dir, db_size_bytes)?;
+    }
 
     // Perform safe SQLite snapshot via global db connection
     let db_guard = state.db.lock().await;

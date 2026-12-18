@@ -1719,3 +1719,92 @@ fn the_download_command_refuses_an_early_eof_before_hashing_it() {
         "the early-EOF error must name the received and advertised lengths"
     );
 }
+
+#[test]
+fn backup_storage_requirement_adds_fifty_mib_headroom() {
+    // Matches the bridge backup/restore pre-flight: live database size plus a
+    // 50 MiB margin. A huge size saturates instead of wrapping to a tiny floor.
+    assert_eq!(required_backup_storage_bytes(0), 50 * 1024 * 1024);
+    assert_eq!(
+        required_backup_storage_bytes(200 * 1024 * 1024),
+        250 * 1024 * 1024
+    );
+    assert_eq!(required_backup_storage_bytes(u64::MAX), u64::MAX);
+}
+
+#[test]
+fn a_low_storage_volume_refuses_the_pre_update_backup_with_typed_shortfall() {
+    let db = 200 * 1024 * 1024;
+    let required = required_backup_storage_bytes(db);
+    assert!(check_backup_storage(required, db).is_ok());
+    assert!(check_backup_storage(required + 1, db).is_ok());
+
+    let err = check_backup_storage(required - 1, db)
+        .expect_err("one byte short of the snapshot requirement must be refused");
+    match err {
+        AppError::InsufficientStorage {
+            required_mb,
+            available_mb,
+        } => {
+            assert_eq!(required_mb, required.div_ceil(1024 * 1024));
+            assert_eq!(available_mb, (required - 1) / (1024 * 1024));
+            assert!(available_mb < required_mb);
+        }
+        other => panic!("expected InsufficientStorage, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_live_database_size_comes_from_sqlite_page_counters() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("vault.db");
+    let conn = rusqlite::Connection::open(&path).expect("open db");
+    conn.execute_batch("PRAGMA page_size = 4096; CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+        .expect("seed db");
+    let size = current_database_size_bytes(&conn);
+    assert!(
+        size >= 4096 && size % 4096 == 0,
+        "page_count * page_size must be a positive page multiple, got {size}"
+    );
+}
+
+#[test]
+fn the_prepare_command_preflights_backup_storage_before_vacuum() {
+    // The download pre-flight only covers the download phase; the vault can
+    // grow before install. The snapshot pre-flight must run before VACUUM INTO
+    // and after the managed-path guard, with the connection lock released
+    // around the filesystem probe (BR-C4).
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let guard = live
+        .iter()
+        .position(|line| line.contains("if !is_managed_apk_path(&path, &updates_dir).await"));
+    let reusable = live
+        .iter()
+        .position(|line| line.contains("if !existing_snapshot_is_reusable(&backup_target)"));
+    let preflight = live
+        .iter()
+        .position(|line| line.contains("ensure_storage_for_backup(&backup_dir, db_size_bytes)?;"));
+    let vacuum = live.iter().position(|line| line.contains("VACUUM INTO ?1"));
+    assert!(guard.is_some(), "the managed-APK guard is gone");
+    assert!(reusable.is_some(), "the reusable-snapshot skip is gone");
+    assert!(
+        preflight.is_some(),
+        "prepare_and_launch_update must pre-flight backup storage"
+    );
+    assert!(vacuum.is_some(), "the VACUUM INTO call is gone");
+    assert!(
+        guard.unwrap() < reusable.unwrap()
+            && reusable.unwrap() < preflight.unwrap()
+            && preflight.unwrap() < vacuum.unwrap(),
+        "backup storage pre-flight must run after the path guard and before VACUUM INTO"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("current_database_size_bytes(&conn)")),
+        "the pre-flight must size the live database through SQLite's page counters"
+    );
+}
