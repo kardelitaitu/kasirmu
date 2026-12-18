@@ -80,10 +80,10 @@ fn an_unsatisfiable_range_restarts_instead_of_failing_forever() {
     // server's copy. It must discard the partial and start over, not fail.
     assert_eq!(
         range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 500),
-        RangePlan::RestartFromZero
+        RangePlan::ReRequestFromZero
     );
-    // 416 with nothing on disk is a server-side oddity, but there is no partial
-    // file to trust either, so it also restarts rather than failing.
+    // 416 with nothing on disk is a server-side oddity: there is no partial to
+    // discard and no range was requested, so it is a plain failure.
     assert_eq!(
         range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 0),
         RangePlan::Fail {
@@ -112,6 +112,54 @@ fn a_server_that_ignores_the_range_starts_the_file_over() {
         RangePlan::Fail {
             status: StatusCode::PARTIAL_CONTENT
         }
+    );
+}
+
+#[test]
+fn the_download_retries_a_416_without_writing_its_error_body() {
+    // A 416's body is an error page, not the APK. The plan must say RE-REQUEST,
+    // not "restart from zero", so the loop issues a fresh request without a
+    // Range header instead of hashing the explanation as the download.
+    use reqwest::StatusCode;
+    assert_eq!(
+        range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 500),
+        RangePlan::ReRequestFromZero
+    );
+    // A 200 to a ranged request is already the complete representation: that
+    // arm must keep consuming the response, not re-request it.
+    assert_eq!(
+        range_response_plan(StatusCode::OK, 500),
+        RangePlan::RestartFromZero
+    );
+
+    // Source pin: the ReRequestFromZero arm must actually continue the loop
+    // (and reset the offset) after deleting the partial. Reverting it to a
+    // break/fall-through compiles and the unit test above stays green.
+    let src = include_str!("updater.rs");
+    let live = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let arm_start = live
+        .find("RangePlan::ReRequestFromZero => {")
+        .expect("the download must handle the re-request plan");
+    let arm_end = live[arm_start..]
+        .find("RangePlan::Fail")
+        .map(|offset| arm_start + offset)
+        .expect("the Fail arm must follow the re-request arm");
+    let arm = &live[arm_start..arm_end];
+    assert!(
+        arm.contains("let _ = tokio::fs::remove_file(&part_path).await;"),
+        "the 416 arm must discard the stale partial before retrying"
+    );
+    assert!(
+        arm.contains("initial_offset = 0;"),
+        "the 416 arm must clear the offset so the retry sends no Range header"
+    );
+    assert!(
+        arm.contains("continue;"),
+        "the 416 arm must continue to the fresh request instead of breaking out with the error body"
     );
 }
 

@@ -483,8 +483,16 @@ enum RangePlan {
         /// The status that caused the refusal.
         status: reqwest::StatusCode,
     },
-    /// Write the body as a fresh file from byte zero.
+    /// Write the body as a fresh file from byte zero (a 2xx answer to a ranged
+    /// request: the server ignored the Range and is sending the whole file).
     RestartFromZero,
+    /// Discard the partial and issue the download again WITHOUT a Range header.
+    ///
+    /// A 416 response body is the server's explanation, not the APK; writing it
+    /// into the just-truncated `.part` file produced a misleading checksum
+    /// mismatch and discarded the partial a second time. The second request is
+    /// what actually starts the transfer over.
+    ReRequestFromZero,
     /// Append the body to the existing partial file.
     Resume,
 }
@@ -498,7 +506,8 @@ enum RangePlan {
 /// old code returned an error and KEPT the partial file. Every retry then asked
 /// for the same unsatisfiable range and failed the same way, with no way out
 /// short of clearing the app's storage. The partial file is worthless in that
-/// state, so it is discarded and the download restarts from zero.
+/// state, so it is discarded and the download is re-requested without a Range
+/// header (the 416 body itself is an error page, never the APK).
 ///
 /// A 206 with no range requested is a misbehaving server: its body is a
 /// fragment, so writing it as the whole APK would produce a file that only
@@ -512,7 +521,7 @@ fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> Ra
         };
     }
     if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && attempted_offset > 0 {
-        return RangePlan::RestartFromZero;
+        return RangePlan::ReRequestFromZero;
     }
     if status.is_success() {
         return RangePlan::RestartFromZero;
@@ -696,27 +705,32 @@ pub async fn start_apk_download(
         initial_offset = metadata.len();
     }
 
-    let mut request = client.get(&url);
-    if initial_offset > 0 {
-        request = request.header("Range", format!("bytes={initial_offset}-"));
-    }
+    // Two requests at most: a ranged continuation, and -- when the server
+    // answers 416 Range Not Satisfiable -- one fresh request without a Range
+    // header. The 416 response body is the server's explanation, not the APK;
+    // it must never be written into the `.part` file.
+    let (mut response, content_range, is_resumed) = loop {
+        let mut request = client.get(&url);
+        if initial_offset > 0 {
+            request = request.header("Range", format!("bytes={initial_offset}-"));
+        }
 
-    let mut response = request
-        .send()
-        .await
-        .map_err(|e| AppError::Internal(format!("Download request failed: {e}")))?;
+        let candidate = request
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("Download request failed: {e}")))?;
 
-    let content_range = response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
+        let candidate_range = candidate
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
 
-    let is_resumed = match range_response_plan(response.status(), initial_offset) {
-        RangePlan::Resume => {
-            if resume_matches_requested_offset(content_range.as_deref(), initial_offset) {
-                true
-            } else {
+        match range_response_plan(candidate.status(), initial_offset) {
+            RangePlan::Resume => {
+                if resume_matches_requested_offset(candidate_range.as_deref(), initial_offset) {
+                    break (candidate, candidate_range, true);
+                }
                 // A 206 that starts somewhere other than the offset we asked
                 // for is not a continuation of the partial file. Appending it
                 // would put the bytes at the wrong position and guarantee a
@@ -725,35 +739,48 @@ pub async fn start_apk_download(
                 // attempt has no Range to resume from, then refuse this one.
                 tracing::warn!(
                     attempted_offset = initial_offset,
-                    content_range = content_range.as_deref().unwrap_or(""),
+                    content_range = candidate_range.as_deref().unwrap_or(""),
                     "discarding a partial download whose Content-Range does not match the request"
                 );
                 let _ = tokio::fs::remove_file(&part_path).await;
                 return Err(AppError::Internal(format!(
                     "Server returned a partial range that does not continue the download (asked for offset {initial_offset}, got {})",
-                    content_range.as_deref().unwrap_or("no Content-Range")
+                    candidate_range.as_deref().unwrap_or("no Content-Range")
                 )));
             }
-        }
-        RangePlan::RestartFromZero => {
-            if initial_offset > 0 {
-                // Either the server ignored the range or refused it as
-                // unsatisfiable. Both mean the bytes already on disk cannot be
-                // the right prefix, so the partial file is dropped rather than
-                // left to wedge every future attempt.
+            RangePlan::RestartFromZero => {
+                if initial_offset > 0 {
+                    // The server ignored the range and is sending the complete
+                    // representation: the bytes on disk cannot be its prefix.
+                    tracing::warn!(
+                        attempted_offset = initial_offset,
+                        status = %candidate.status(),
+                        "discarding a partial download the server would not continue"
+                    );
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                }
+                initial_offset = 0;
+                break (candidate, candidate_range, false);
+            }
+            RangePlan::ReRequestFromZero => {
+                // The partial is already at least as long as the server's copy.
+                // A 416's body is an error page, not the APK, so drop the
+                // partial and ask again without a Range header; the next
+                // iteration consumes that fresh response as the whole file.
                 tracing::warn!(
                     attempted_offset = initial_offset,
-                    status = %response.status(),
+                    status = %candidate.status(),
                     "discarding a partial download the server would not continue"
                 );
                 let _ = tokio::fs::remove_file(&part_path).await;
+                initial_offset = 0;
+                continue;
             }
-            false
-        }
-        RangePlan::Fail { status } => {
-            return Err(AppError::Internal(format!(
-                "Server returned HTTP {status} on download"
-            )));
+            RangePlan::Fail { status } => {
+                return Err(AppError::Internal(format!(
+                    "Server returned HTTP {status} on download"
+                )));
+            }
         }
     };
 
