@@ -322,10 +322,26 @@ if [ "$TARGET" = "$HOST_TRIPLE" ]; then
   CANDIDATE_DIRS="$CANDIDATE_DIRS $ROOT/target/release/bundle"
 fi
 
+# Newest file matching "$1"/*."$2" by mtime, without a pipe.
+# `ls -t ... | head -1` dies with SIGPIPE (141) once a directory holds
+# enough matches that `ls` writes after `head` has exited; this script runs
+# under `set -euo pipefail`, so the assignment dies with the shell. A glob loop
+# is Bash 3.2 compatible and never spawns a pipeline.
+newest_matching() {
+  local dir="$1" suffix="$2" newest="" f
+  for f in "$dir"/*."$suffix"; do
+    [ -f "$f" ] || continue
+    if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then
+      newest="$f"
+    fi
+  done
+  printf '%s' "$newest"
+}
+
 DMG=""
 BUNDLE_DIR=""
 for d in $CANDIDATE_DIRS; do
-  CAND="$(ls -t "$d"/dmg/*.dmg 2>/dev/null | head -1 || true)"
+  CAND="$(newest_matching "$d/dmg" dmg)"
   if [ -n "$CAND" ] && [ -f "$CAND" ]; then
     DMG="$CAND"
     BUNDLE_DIR="$d"
@@ -340,7 +356,15 @@ printf '   sha256: %s\n' "$DMG_SHA"
 if [ "$SKIP_UPDATER_SIGNING" -eq 1 ]; then
   printf '   (updater payload skipped: --skip-updater-signing)\n'
 else
-  UPDATER_PAYLOAD="$(ls -t "$BUNDLE_DIR"/macos/*.app.tar.gz 2>/dev/null | head -1 || true)"
+  # `*.app.tar.gz` has a compound suffix, so spell out the loop rather than
+  # call newest_matching (which appends a single `$suffix`).
+  UPDATER_PAYLOAD=""
+  for f in "$BUNDLE_DIR"/macos/*.app.tar.gz; do
+    [ -f "$f" ] || continue
+    if [ -z "$UPDATER_PAYLOAD" ] || [ "$f" -nt "$UPDATER_PAYLOAD" ]; then
+      UPDATER_PAYLOAD="$f"
+    fi
+  done
   if [ -z "$UPDATER_PAYLOAD" ] || [ ! -f "$UPDATER_PAYLOAD" ] || [ ! -f "$UPDATER_PAYLOAD.sig" ]; then
     bad "the DMG was built but the signed macOS updater payload (*.app.tar.gz + .sig) is missing under $BUNDLE_DIR/macos
          The build promises an updater payload; do not ship this DMG as a release artifact."
@@ -379,7 +403,10 @@ cleanup() {
 trap cleanup EXIT
 
 if hdiutil attach "$DMG" -mountpoint "$MOUNT" -nobrowse -quiet >/dev/null 2>&1; then
-  APP="$(ls -d "$MOUNT"/*.app 2>/dev/null | head -1 || true)"
+  APP="$(find "$MOUNT" -maxdepth 1 -name 'kasir.mu.app' -print -quit 2>/dev/null || true)"
+  if [ -z "$APP" ]; then
+    APP="$(find "$MOUNT" -maxdepth 1 -name '*.app' -print -quit 2>/dev/null || true)"
+  fi
   if [ -z "$APP" ]; then
     bad "the DMG mounts but contains no .app"
     VERIFY_FAILED=1
@@ -408,7 +435,12 @@ if hdiutil attach "$DMG" -mountpoint "$MOUNT" -nobrowse -quiet >/dev/null 2>&1; 
       warn "no Applications symlink in the DMG"
     fi
 
-    ARCH="$(file -b "$APP/Contents/MacOS/"* 2>/dev/null | head -1)"
+    ARCH=""
+    for exe in "$APP"/Contents/MacOS/*; do
+      [ -f "$exe" ] || continue
+      ARCH="$(file -b "$exe" 2>/dev/null || true)"
+      break
+    done
     ok "executable arch: $ARCH"
 
     SIG="$(codesign -dv "$APP" 2>&1 | sed -n 's/^Signature=//p')"

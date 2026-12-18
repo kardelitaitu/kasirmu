@@ -13,8 +13,9 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -55,6 +56,47 @@ describe('build-dmg-macos.sh updater artifacts', () => {
     assert.ok(SRC.includes('macos/*.app.tar.gz'));
     assert.ok(SRC.includes('UPDATER_PAYLOAD.sig'));
     assert.ok(SRC.includes('the DMG was built but the signed macOS updater payload'));
+  });
+
+  it('picks the newest artifact without a pipe that dies on SIGPIPE', (t) => {
+    if (process.platform === 'win32') return t.skip('bash fixture; Windows uses Git bash by full path');
+
+    // `ls -t "$dir"/*.dmg | head -1` exits 141 under `set -o pipefail` once
+    // the directory holds enough matches that `ls` keeps writing after head
+    // closes. The helper loops over the glob instead, and this fixture proves
+    // it selects the newest file even with a large directory.
+    const fnSource = SRC.slice(SRC.indexOf('newest_matching() {'), SRC.indexOf('DMG=""'));
+    assert.ok(fnSource.includes('newest_matching'), 'newest_matching helper missing from the script');
+
+    const root = mkdtempSync(join(tmpdir(), 'kasirmu-dmg-test-'));
+    try {
+      const dir = join(root, 'dmg');
+      mkdirSync(dir, { recursive: true });
+      const old = join(dir, 'kasir.mu_0.0.41_x64.dmg');
+      const fresh = join(dir, 'kasir.mu_0.0.42_aarch64.dmg');
+      writeFileSync(old, 'old');
+      writeFileSync(fresh, 'new');
+      utimesSync(old, new Date(1_000_000), new Date(1_000_000));
+      utimesSync(fresh, new Date(2_000_000), new Date(2_000_000));
+      for (let i = 0; i < 1200; i++) {
+        writeFileSync(join(dir, `pad-${i}.dmg`), 'pad');
+        utimesSync(join(dir, `pad-${i}.dmg`), new Date(500_000), new Date(500_000));
+      }
+
+      const r = spawnSync('bash', ['-c', 'set -euo pipefail; eval "$1"; newest_matching "$2" dmg', '_', fnSource, dir], {
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      assert.strictEqual(r.status, 0, 'newest_matching failed: ' + r.stdout + r.stderr);
+      assert.strictEqual(r.stdout, fresh, 'newest .dmg by mtime must win');
+      const codeLines = SRC.split('\n').filter((line) => !line.trimStart().startsWith('#'));
+      assert.ok(
+        !codeLines.some((line) => /ls -t[^\n]*\|\s*head/.test(line)),
+        'the script must not pipe ls -t into head under pipefail',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('rejects a missing signing key without starting the build', (t) => {
