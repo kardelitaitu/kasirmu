@@ -55,13 +55,13 @@ that operators must know how to rotate safely (audit finding **L-4**).
         configured**, and the build only emits a warning. Check the release page
         for a real publisher, not just for attached assets.
 
-    **Mobile is half automated.** `android.yml` is live (a `v*` tag or
+    **Android is automated; iOS is manual.** `android.yml` is live (a `v*` tag or
     `workflow_dispatch`): it builds the APK, generates `latest-android.json`, and
     attaches both to the release `release.yml` creates. `ios.yml` is still retired
     at `attic/ios.yml.bak`, so an IPA needs the manual route below. The Android
-    manifest is what the in-app updater polls, so a release that skips the attach
-    step does not fail anything — it just leaves every tablet on its current
-    version.
+    manifest is what the in-app updater polls; `release.yml` waits for the APK
+    and `latest-android.json` and fails the draft rather than publishing without
+    them.
 
     **The Android downgrade floor is `vars.MIN_VERSION`, the same repository
     variable the desktop manifest uses.** Set it and `android.yml` passes

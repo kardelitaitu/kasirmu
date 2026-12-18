@@ -56,7 +56,7 @@ const RELEASES_URL = 'https://github.com/kardelitaitu/kasirmu/releases';
  * order in `tauri.conf.json`), and it is worth being precise about what that
  * buys, because the comment here used to call it "staged rollout (beta →
  * stable)". It is not: `release.yml` copies `latest.json` to `beta.json` on
- * every release (`:713`, and both are attached at `:752`), so the two serve
+ * every release (`release.yml:769`, and both are attached at `release.yml:807`), so the two serve
  * IDENTICAL bytes. The endpoints are tried in order, so the second
  * (`latest.json`) is a FALLBACK for a client whose first request fails — not a
  * channel that can lag the first. A genuine staged rollout would need the two

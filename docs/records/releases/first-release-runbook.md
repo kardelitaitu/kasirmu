@@ -27,12 +27,12 @@
 > for a few hours.** `3b10ea3a2` restored `release.yml` the same day — desktop only,
 > validate/build/publish, running on `v*` tags — and the banner was never updated.
 >
-> Current state, verified 08-09-26 against the workflow files:
+> Current state, verified 18-12-26 against the workflow files:
 >
 > | Workflow | Live? | What it produces |
 > |---|---|---|
 > | `release.yml` | ✅ **LIVE** (`v*` tags) | Signed desktop installers + `latest.json`/`beta.json` updater manifests + provenance |
-> | `android.yml` | ✅ **LIVE** (`v*` tags + `workflow_dispatch`) | compiles the Android APK and uploads `kasirmu-tablet-aarch64`; an absent keystore yields an **UNSIGNED** apk by design |
+> | `android.yml` | ✅ **LIVE** (`v*` tags + `workflow_dispatch`) | compiles the Android APK, writes `latest-android.json`, uploads both as the `kasirmu-tablet-aarch64` artifact and attaches them to the tag release; an absent keystore yields an **UNSIGNED** apk by design. `release.yml` holds the published release until both assets arrive |
 > | `ios.yml` | ❌ retired — now `attic/ios.yml.bak` | nothing — IPA is a manual build |
 >
 > A stale "this does not work" warning is not the safe kind of stale: an operator who
