@@ -326,7 +326,13 @@ else
             $SUDO mkdir -p /opt/kasir.mu
             $SUDO install -m755 "$APPIMAGE" /opt/kasir.mu/kasir.mu.AppImage
             $SUDO ln -sf /opt/kasir.mu/kasir.mu.AppImage /usr/local/bin/kasir.mu
-            $SUDO sh -c 'cat > /usr/share/applications/kasir.mu.desktop' <<EOF
+            # Write the launcher into TMPDIR first and install it with an
+            # explicit mode: the old root-redirection heredoc left the
+            # .desktop non-executable (the per-user branch chmod +x's it) and
+            # without StartupWMClass, so the desktop shell could not match the
+            # running window to its launcher. install -m755 fixes both.
+            DESKTOP_FILE="$TMPDIR/kasir.mu.desktop"
+            cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=kasir.mu
@@ -334,7 +340,9 @@ Comment=kasir.mu point-of-sale
 Exec=/opt/kasir.mu/kasir.mu.AppImage
 Terminal=false
 Categories=Office;Finance;
+StartupWMClass=kasir.mu
 EOF
+            $SUDO install -m755 "$DESKTOP_FILE" /usr/share/applications/kasir.mu.desktop
             echo "    Installed to /opt/kasir.mu (launcher: kasir.mu)."
         fi
     else

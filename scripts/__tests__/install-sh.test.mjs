@@ -24,7 +24,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { spawnSync, execSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -477,6 +477,118 @@ function makeLinuxSystemFixture(packageName = 'kasir-mu') {
   return { root, bin, srv, home, state };
 }
 
+/**
+ * Linux --system AppImage fixture: a non-Debian distro (no .deb in
+ * SHA256SUMS.txt, dpkg absent) so install.sh --system takes the /opt AppImage
+ * branch. The sudo stub remaps the absolute /opt and /usr paths into the
+ * fixture's rootfs so the script can run unprivileged while still exercising
+ * install -m755 and the launcher file it writes.
+ */
+function makeLinuxOptFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'kasirmu-install-opt-'));
+  const bin = join(root, 'bin');
+  const srv = join(root, 'srv');
+  const home = join(root, 'home');
+  const rootfs = join(root, 'rootfs');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(srv, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  mkdirSync(join(rootfs, 'opt'), { recursive: true });
+  mkdirSync(join(rootfs, 'usr', 'local', 'bin'), { recursive: true });
+  mkdirSync(join(rootfs, 'usr', 'share', 'applications'), { recursive: true });
+
+  writeFileSync(join(bin, 'uname'), [
+    '#!/bin/sh',
+    'case "$1" in',
+    '  -s) echo Linux ;;',
+    '  -m) echo x86_64 ;;',
+    '  *) echo Linux ;;',
+    'esac',
+    '',
+  ].join('\n'));
+  writeFileSync(join(bin, 'curl'), [
+    '#!/bin/sh',
+    'out=""',
+    'url=""',
+    'while [ $# -gt 0 ]; do',
+    '  case "$1" in',
+    '    -o) out="$2"; shift 2 ;;',
+    '    -*) shift ;;',
+    '    *) url="$1"; shift ;;',
+    '  esac',
+    'done',
+    'base=$(basename "$url")',
+    'if [ -f "' + srv + '/$base" ]; then',
+    '  cp "' + srv + '/$base" "$out"',
+    'else',
+    '  exit 22',
+    'fi',
+    '',
+  ].join('\n'));
+  writeFileSync(join(bin, 'sudo'), [
+    '#!/bin/sh',
+    'root="' + rootfs + '"',
+    'cmd="$1"; shift',
+    'case "$cmd" in',
+    '  mkdir)',
+    '    for a in "$@"; do',
+    '      case "$a" in /*) mkdir -p "$root$a" ;; esac',
+    '    done ;;',
+    '  install)',
+    '    if [ "$1" = "-m755" ]; then shift; fi',
+    '    src="$1"; dst="$2"',
+    '    case "$dst" in /*) dst="$root$dst" ;; esac',
+    '    mkdir -p "$(dirname "$dst")"',
+    '    cp "$src" "$dst" && chmod 755 "$dst" ;;',
+    '  ln)',
+    '    shift; for a in "$@"; do case "$a" in -*) shift ;; *) break ;; esac; done',
+    '    src="$1"; dst="$2"',
+    '    case "$dst" in /*) dst="$root$dst" ;; esac',
+    '    ln -sf "$src" "$dst" ;;',
+    '  *)',
+    '    echo "sudo stub: unsupported command: $cmd $*" >&2; exit 1 ;;',
+    'esac',
+    '',
+  ].join('\n'));
+
+  writeFileSync(join(srv, 'kasir.mu_0.0.42_amd64.AppImage'), PAYLOAD_BYTES);
+  writeFileSync(
+    join(srv, 'SHA256SUMS.txt'),
+    sha256(PAYLOAD_BYTES) + '  kasir.mu_0.0.42_amd64.AppImage\n',
+  );
+  writeFileSync(join(srv, 'latest.json'), [
+    '{',
+    '  "version": "0.0.42",',
+    '  "notes": "fixture",',
+    '  "pub_date": "2026-01-01T00:00:00Z",',
+    '  "platforms": {',
+    '    "linux-x86_64": {',
+    '      "signature": "fixture",',
+    '      "url": "https://example.test/kasir.mu_0.0.42_amd64.AppImage"',
+    '    }',
+    '  }',
+    '}',
+    '',
+  ].join('\n'));
+  for (const name of ['uname', 'curl', 'sudo']) {
+    chmodSync(join(bin, name), 0o755);
+  }
+  return { root, bin, srv, home, rootfs };
+}
+
+function runOptInstall(fixture, args = []) {
+  return spawnSync(BASH, [INSTALL_SH, '--no-launch', ...args], {
+    cwd: fixture.root,
+    env: {
+      ...process.env,
+      HOME: fixture.home,
+      PATH: fixture.bin + ':' + (process.env.PATH ?? ''),
+    },
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+}
+
 function runUninstall(fixture, args = []) {
   return spawnSync(BASH, [UNINSTALL_SH, ...args], {
     cwd: fixture.root,
@@ -677,6 +789,41 @@ describe('ops/install Linux --purge cache directory', () => {
       assert.strictEqual(r.status, 0, 'uninstall.sh failed: ' + r.stdout + r.stderr);
       assert.ok(!existsSync(binFile), 'the per-user AppImage was not removed');
       assert.ok(existsSync(cacheFile), 'the app cache must survive an uninstall without --purge');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ops/install Linux --system AppImage (/opt fallback)', () => {
+  /**
+   * On a non-Debian distro install.sh --system falls back to the AppImage:
+   * /opt/kasir.mu + /usr/local/bin/kasir.mu + a desktop launcher. The launcher
+   * was written with a root-redirection heredoc and never chmod +x'd (the
+   * per-user branch does chmod +x), and it had no StartupWMClass, so the
+   * desktop shell could not match the window to the launcher.
+   */
+  it('installs an executable AppImage, symlink, and an executable launcher', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxOptFixture();
+    try {
+      const r = runOptInstall(fx, ['--system']);
+      assert.strictEqual(r.status, 0, 'install --system (AppImage) failed: ' + r.stdout + r.stderr);
+      const appImage = join(fx.rootfs, 'opt', 'kasir.mu', 'kasir.mu.AppImage');
+      assert.deepStrictEqual(readFileSync(appImage), PAYLOAD_BYTES, 'the verified AppImage was not installed');
+      assert.ok((statSync(appImage).mode & 0o111) !== 0, 'the installed AppImage must be executable');
+
+      const link = join(fx.rootfs, 'usr', 'local', 'bin', 'kasir.mu');
+      assert.ok(lstatSync(link).isSymbolicLink(), '/usr/local/bin/kasir.mu must be a symlink');
+      assert.strictEqual(readlinkSync(link), '/opt/kasir.mu/kasir.mu.AppImage');
+
+      const launcher = join(fx.rootfs, 'usr', 'share', 'applications', 'kasir.mu.desktop');
+      assert.ok(existsSync(launcher), 'the system .desktop launcher was not written');
+      assert.ok((statSync(launcher).mode & 0o111) !== 0, 'the system .desktop launcher must be executable');
+      const text = readFileSync(launcher, 'utf8');
+      assert.match(text, /^Exec=\/opt\/kasir\.mu\/kasir\.mu\.AppImage$/m);
+      assert.match(text, /^StartupWMClass=kasir\.mu$/m);
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
