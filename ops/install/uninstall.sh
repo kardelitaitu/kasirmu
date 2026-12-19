@@ -42,6 +42,7 @@ fi
 found=0
 DEB_FAILED=0
 SYS_FAILED=0
+USER_FAILED=0
 
 # Remove one root-owned system file, reporting a failure instead of hiding it.
 #
@@ -74,19 +75,38 @@ if [ "$OS" = "Darwin" ]; then
         found=1
     fi
     if [ "$PURGE" = 1 ]; then
-            for d in \
+        for d in \
             "$HOME/Library/Application Support/mu.kasir.app" \
             "$HOME/Library/Caches/mu.kasir.app"; do
-            if [ -d "$d" ]; then rm -rf "$d"; echo "Removing $d"; fi
+            if [ -d "$d" ]; then
+                if rm -rf "$d" 2>/dev/null; then
+                    echo "Removing $d"
+                else
+                    echo "ERROR: could not purge $d." >&2
+                    USER_FAILED=1
+                fi
+            fi
         done
-        rm -f "$HOME/Library/Preferences/mu.kasir.app.plist"
+        PLIST="$HOME/Library/Preferences/mu.kasir.app.plist"
+        if [ -e "$PLIST" ] && ! rm -f "$PLIST" 2>/dev/null; then
+            echo "ERROR: could not remove $PLIST." >&2
+            USER_FAILED=1
+        fi
     fi
 else
     # Per-user footprint (no elevation).
     for f in "$HOME/.local/bin/kasir.mu.AppImage" "$HOME/.local/bin/oz-pos.AppImage" \
              "$HOME/.local/share/applications/kasir.mu.desktop" \
              "$HOME/.local/share/applications/oz-pos.desktop"; do
-        if [ -e "$f" ]; then rm -f "$f"; echo "Removing $f"; found=1; fi
+        if [ -e "$f" ]; then
+            if rm -f "$f" 2>/dev/null; then
+                echo "Removing $f"
+                found=1
+            else
+                echo "ERROR: could not remove $f." >&2
+                USER_FAILED=1
+            fi
+        fi
     done
 
     # System footprint (Debian/Ubuntu .deb install). tauri-bundler kebab-cases
@@ -129,12 +149,19 @@ else
         # "Local app data purged" left the cache behind on Linux only.
         for d in "$HOME/.local/share/mu.kasir.app" "$HOME/.config/mu.kasir.app" \
                  "$HOME/.cache/mu.kasir.app"; do
-            if [ -d "$d" ]; then rm -rf "$d"; echo "Removing $d"; fi
+            if [ -d "$d" ]; then
+                if rm -rf "$d" 2>/dev/null; then
+                    echo "Removing $d"
+                else
+                    echo "ERROR: could not purge $d." >&2
+                    USER_FAILED=1
+                fi
+            fi
         done
     fi
 fi
 
-if [ "$DEB_FAILED" = 1 ] || [ "$SYS_FAILED" = 1 ]; then
+if [ "$DEB_FAILED" = 1 ] || [ "$SYS_FAILED" = 1 ] || [ "$USER_FAILED" = 1 ]; then
     exit 2
 fi
 

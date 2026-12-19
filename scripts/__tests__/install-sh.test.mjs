@@ -1007,3 +1007,68 @@ describe('ops/install/uninstall.sh system file removal failures', () => {
     }
   });
 });
+
+describe('ops/install/uninstall.sh per-user removals report failure', () => {
+  /**
+   * The per-user loop and the --purge loops used to run `rm -f` / `rm -rf`
+   * bare under `set -euo pipefail`, so ONE refused deletion (a locked file, a
+   * read-only directory) aborted the whole uninstaller at exit 1 before the
+   * remaining files, the system footprint or --purge were even attempted, and
+   * printed no reason. They now report the path, keep going, and exit 2.
+   */
+  function refuseRm(fixture, pattern) {
+    writeFileSync(join(fixture.bin, 'rm'), [
+      '#!/bin/sh',
+      'case "$*" in',
+      '  *' + pattern + '*) echo "rm: Permission denied" >&2; exit 1 ;;',
+      'esac',
+      'exec /bin/rm "$@"',
+      '',
+    ].join('\n'));
+    chmodSync(join(fixture.bin, 'rm'), 0o755);
+  }
+
+  it('continues after a refused per-user rm, keeps the file, and exits 2', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const binFile = join(fx.home, '.local', 'bin', 'kasir.mu.AppImage');
+      const desktopFile = join(fx.home, '.local', 'share', 'applications', 'kasir.mu.desktop');
+      for (const f of [binFile, desktopFile]) {
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, 'fixture');
+      }
+      refuseRm(fx, 'kasir.mu.AppImage');
+      const r = runUninstall(fx);
+      assert.strictEqual(r.status, 2, 'a refused removal must exit 2: ' + r.stdout + r.stderr);
+      assert.match(r.stderr, /could not remove .*kasir\.mu\.AppImage/);
+      assert.ok(existsSync(binFile), 'the refused file must remain');
+      assert.ok(!existsSync(desktopFile), 'the remaining files must still be removed');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a refused --purge removal and exits 2', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const binFile = join(fx.home, '.local', 'bin', 'kasir.mu.AppImage');
+      const cacheFile = join(fx.home, '.cache', 'mu.kasir.app', 'updates', 'kasirmu-0.0.42.apk');
+      for (const f of [binFile, cacheFile]) {
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, 'fixture');
+      }
+      refuseRm(fx, 'mu.kasir.app');
+      const r = runUninstall(fx, ['--purge']);
+      assert.strictEqual(r.status, 2, 'a refused purge must exit 2: ' + r.stdout + r.stderr);
+      assert.match(r.stderr, /could not purge .*mu\.kasir\.app/);
+      assert.ok(existsSync(cacheFile), 'the refused cache directory must remain');
+      assert.ok(!existsSync(binFile), 'the app itself must still be removed');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
