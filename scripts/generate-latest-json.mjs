@@ -117,7 +117,23 @@ function buildFragment({ version, notes, platform, signature, url, minVersion })
 }
 
 function mergeManifest(existing, fragment) {
-  const existingPlatforms = existing.platforms || {};
+  // A merge target that is not a manifest is refused, not silently replaced.
+  // Without this a truncated or empty latest.json in the release job merged as
+  // "no previous platforms" — every platform emitted earlier in the same run
+  // vanished from the final manifest with exit 0, and the only symptom was
+  // clients on those platforms never seeing the release. Mirrors
+  // scripts/generate-android-manifest.mjs.
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+    throw new Error("--merge target is not a JSON object");
+  }
+  if (
+    !existing.platforms ||
+    typeof existing.platforms !== "object" ||
+    Array.isArray(existing.platforms)
+  ) {
+    throw new Error("--merge target has no platforms object");
+  }
+  const existingPlatforms = existing.platforms;
   const platforms = {
     ...existingPlatforms,
     ...fragment.platforms,
@@ -304,6 +320,26 @@ function selfTest() {
     process.exit(1);
   }
 
+  // A merge target that is not a manifest is refused, not silently replaced:
+  // `{}` and `[]` used to be accepted and dropped every previously merged
+  // platform from the manifest with exit 0.
+  for (const bad of [{}, [], null, { platforms: null }, { platforms: [] }]) {
+    let rejected = false;
+    try {
+      mergeManifest(bad, {
+        version: "0.0.42",
+        notes: "self-test",
+        platforms: { "linux-x86_64": { signature: "s", url: "https://example.test/x" } },
+      });
+    } catch {
+      rejected = true;
+    }
+    if (!rejected) {
+      console.error(`FAIL mergeManifest accepted a malformed merge target: ${JSON.stringify(bad)}`);
+      process.exit(1);
+    }
+  }
+
   // A flag name without its value is a usage error, not a silently undefined
   // option. `--min-version` losing its value used to drop the compatibility
   // floor from the manifest, and `--merge` lost would emit a single-platform
@@ -452,7 +488,12 @@ if (mergePath) {
     console.error(`Failed to read --merge manifest ${mergePath}: ${e.message}`);
     process.exit(1);
   }
-  manifest = mergeManifest(existing, fragment);
+  try {
+    manifest = mergeManifest(existing, fragment);
+  } catch (e) {
+    console.error(`Invalid --merge manifest ${mergePath}: ${e.message}`);
+    process.exit(1);
+  }
 } else {
   manifest = fragment;
 }
