@@ -1072,3 +1072,68 @@ describe('ops/install/uninstall.sh per-user removals report failure', () => {
     }
   });
 });
+
+describe('ops/install/uninstall.sh remove_app_dir helper', () => {
+  /**
+   * The macOS /Applications bundle and the Linux /opt install used to `exit 2`
+   * on a refused recursive delete, so the remaining system files and --purge
+   * were never attempted. The helper mirrors remove_system_file: report, keep
+   * going, and let the caller turn the failure into exit 2.
+   */
+  const script = readFileSync(UNINSTALL_SH, 'utf8');
+  const fnStart = script.indexOf('remove_app_dir() {');
+  const fnEnd = script.indexOf('if [ "$OS" = "Darwin" ]');
+  const fnSource = script.slice(fnStart, fnEnd);
+
+  it('defines the helper and routes both app trees through it', () => {
+    assert.ok(fnStart > 0 && fnEnd > fnStart, 'remove_app_dir helper missing from uninstall.sh');
+    assert.match(script, /remove_app_dir "\$APP"/);
+    assert.match(script, /remove_app_dir \/opt\/kasir\.mu/);
+  });
+
+  it('reports a refused directory removal and marks found only on success', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const root = mkdtempSync(join(tmpdir(), 'kasirmu-remove-app-dir-'));
+    try {
+      const appDir = join(root, 'kasir.mu.app');
+      mkdirSync(join(appDir, 'Contents'), { recursive: true });
+      writeFileSync(join(appDir, 'Contents', 'Info.plist'), 'fixture');
+      const base = 'set -uo pipefail; eval "$1"; ';
+      // A refusing rm + SUDO=false makes both the plain rm and the sudo fallback fail.
+      const bin = join(root, 'bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, 'rm'), ['#!/bin/sh', 'echo "rm: Permission denied" >&2', 'exit 1', ''].join('\n'));
+      chmodSync(join(bin, 'rm'), 0o755);
+
+      const failed = spawnSync(
+        BASH,
+        ['-c', base + 'found=0; SUDO=false; remove_app_dir "$2"; echo "RC=$? FOUND=$found"', '_', fnSource, appDir],
+        { encoding: 'utf8', timeout: 30_000, env: { ...process.env, PATH: bin + ':' + (process.env.PATH ?? '') } },
+      );
+      assert.strictEqual(failed.status, 0, 'helper probe failed: ' + failed.stdout + failed.stderr);
+      assert.match(failed.stderr, /could not remove/);
+      assert.match(failed.stdout, /RC=1 FOUND=0/);
+      assert.ok(existsSync(appDir), 'the directory must remain when the removal is refused');
+
+      const removed = spawnSync(
+        BASH,
+        ['-c', base + 'found=0; SUDO=""; remove_app_dir "$2"; echo "RC=$? FOUND=$found"', '_', fnSource, appDir],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      assert.strictEqual(removed.status, 0, 'helper probe failed: ' + removed.stdout + removed.stderr);
+      assert.match(removed.stdout, /RC=0 FOUND=1/);
+      assert.ok(!existsSync(appDir), 'the directory must be gone after a successful removal');
+
+      const missing = spawnSync(
+        BASH,
+        ['-c', base + 'found=0; SUDO=false; remove_app_dir "$2"; echo "RC=$? FOUND=$found"', '_', fnSource, join(root, 'absent.app')],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      assert.strictEqual(missing.status, 0, 'helper probe failed: ' + missing.stdout + missing.stderr);
+      assert.match(missing.stdout, /RC=0 FOUND=0/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

@@ -65,14 +65,36 @@ remove_system_file() { # <path>
     return 0
 }
 
+# Remove an application DIRECTORY (macOS bundle, /opt install): try as the
+# user first, then via sudo. Returns non-zero when it is still there, so the
+# caller can record USER_FAILED and keep removing the rest.
+remove_app_dir() { # <path>
+    local d="$1"
+    if [ ! -e "$d" ]; then
+        return 0
+    fi
+    if ! rm -rf "$d" 2>/dev/null; then
+        if ! $SUDO rm -rf "$d" 2>/dev/null; then
+            echo "ERROR: could not remove $d." >&2
+            return 1
+        fi
+    fi
+    if [ -e "$d" ]; then
+        echo "ERROR: could not remove $d." >&2
+        return 1
+    fi
+    found=1
+    return 0
+}
+
 if [ "$OS" = "Darwin" ]; then
     APP="/Applications/kasir.mu.app"
     if [ -d "$APP" ]; then
         echo "Removing $APP"
-        if ! rm -rf "$APP" 2>/dev/null; then
-            $SUDO rm -rf "$APP" || { echo "ERROR: could not remove $APP (is it in use?)." >&2; exit 2; }
+        if ! remove_app_dir "$APP"; then
+            echo "(is it in use? quit kasir.mu and try again)" >&2
+            USER_FAILED=1
         fi
-        found=1
     fi
     if [ "$PURGE" = 1 ]; then
         for d in \
@@ -129,8 +151,9 @@ else
     # System footprint (AppImage -> /opt fallback install).
     if [ -d /opt/kasir.mu ]; then
         echo "Removing /opt/kasir.mu"
-        $SUDO rm -rf /opt/kasir.mu || { echo "ERROR: could not remove /opt/kasir.mu." >&2; exit 2; }
-        found=1
+        if ! remove_app_dir /opt/kasir.mu; then
+            USER_FAILED=1
+        fi
     fi
     # Only invoke sudo when a system-level file actually exists — an
     # unconditional `sudo rm -f` prompts for a password even on purely
