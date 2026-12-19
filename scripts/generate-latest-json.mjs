@@ -103,16 +103,36 @@ function parseArgs(argv) {
 class UsageError extends Error {}
 
 // ── Manifest assembly ──────────────────────────────────────────────
+/**
+ * Release versions are X.Y.Z dotted numbers.
+ *
+ * The plugin parses `version` with semver::Version and rejects the WHOLE
+ * manifest when it is not semver — a typo written here fails the update check
+ * on every desktop client, not just one platform. `min_version` is read by the
+ * UI's knownVersion(), which returns null for a non-dotted value, so a typo
+ * there silently switches the compatibility floor OFF (fail-open). Neither may
+ * leave this generator unvalidated.
+ */
+const RELEASE_VERSION_RE = /^\d+\.\d+\.\d+$/;
+
+function requireReleaseVersion(value, what) {
+  const normalized = normalizeVersion(value);
+  if (!RELEASE_VERSION_RE.test(normalized)) {
+    throw new Error(`${what} '${value}' is not an X.Y.Z semver version`);
+  }
+  return normalized;
+}
+
 function buildFragment({ version, notes, platform, signature, url, minVersion }) {
   const fragment = {
-    version,
+    version: requireReleaseVersion(version, "version"),
     notes,
     pub_date: new Date().toISOString(),
     platforms: {
       [platform]: { signature, url },
     },
   };
-  if (minVersion) fragment.min_version = normalizeVersion(minVersion);
+  if (minVersion) fragment.min_version = requireReleaseVersion(minVersion, "min_version");
   return fragment;
 }
 
@@ -152,7 +172,10 @@ function mergeManifest(existing, fragment) {
       typeof previous.min_version === "string" &&
       previous.min_version.trim()
     ) {
-      platforms[key] = { ...entry, min_version: normalizeVersion(previous.min_version) };
+      platforms[key] = {
+        ...entry,
+        min_version: requireReleaseVersion(previous.min_version, "existing platform min_version"),
+      };
     }
   }
   return {
@@ -172,7 +195,7 @@ function lowestVersion(candidates) {
   // `sort` would keep the PREFIXED one first and merge the HIGHER floor.
   const present = candidates
     .filter((v) => typeof v === "string" && v.trim())
-    .map(normalizeVersion);
+    .map((v) => requireReleaseVersion(v, "min_version"));
   if (present.length === 0) return undefined;
   return present.sort(compareSemver)[0];
 }
@@ -340,6 +363,48 @@ function selfTest() {
     }
   }
 
+  // A non-numeric version or floor is refused: the plugin parses `version`
+  // with semver and fails the WHOLE manifest, and the UI treats a non-dotted
+  // floor as absent (fail-open). `lowestVersion` used to let a typo such as
+  // `banana` sort BELOW a real floor and win the merge.
+  const baseArgs = {
+    version: "0.0.42",
+    notes: "self-test",
+    platform: "linux-x86_64",
+    signature,
+    url: "https://example.test/self-test.bin",
+  };
+  for (const [label, build] of [
+    ["version banana", () => buildFragment({ ...baseArgs, version: "banana" })],
+    ["version empty", () => buildFragment({ ...baseArgs, version: "" })],
+    ["minVersion banana", () => buildFragment({ ...baseArgs, minVersion: "banana" })],
+    ["lowestVersion banana", () => lowestVersion(["banana", "0.0.40"])],
+    [
+      "existing platform min_version banana",
+      () =>
+        mergeManifest(
+          {
+            version: "0.0.41",
+            platforms: {
+              "linux-x86_64": { signature: "old", url: "u", min_version: "banana" },
+            },
+          },
+          buildFragment({ ...baseArgs, version: "0.0.42" })
+        ),
+    ],
+  ]) {
+    let threw = false;
+    try {
+      build();
+    } catch {
+      threw = true;
+    }
+    if (!threw) {
+      console.error(`FAIL non-numeric version accepted (${label})`);
+      process.exit(1);
+    }
+  }
+
   // A flag name without its value is a usage error, not a silently undefined
   // option. `--min-version` losing its value used to drop the compatibility
   // floor from the manifest, and `--merge` lost would emit a single-platform
@@ -477,7 +542,13 @@ if (verifyPubkey) {
 const repo = process.env.REPO || "kardelitaitu/kasirmu";
 const url = `https://github.com/${repo}/releases/download/v${normalizeVersion(version)}/${filename}`;
 
-const fragment = buildFragment({ version: normalizeVersion(version), notes, platform, signature, url, minVersion });
+let fragment;
+try {
+  fragment = buildFragment({ version: normalizeVersion(version), notes, platform, signature, url, minVersion });
+} catch (e) {
+  console.error(`Refusing to build a manifest: ${e.message}`);
+  process.exit(1);
+}
 
 let manifest;
 if (mergePath) {

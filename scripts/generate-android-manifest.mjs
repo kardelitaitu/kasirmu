@@ -169,6 +169,25 @@ export function normalizeVersion(value) {
   return String(value || "").trim().replace(/^v/, "");
 }
 
+/**
+ * Refuse anything that is not an X.Y.Z dotted version.
+ *
+ * `min_supported_version` is read by the Rust client's parse_version, which
+ * filters non-numeric segments to an empty Vec. A malformed floor is therefore
+ * dropped fail-open (never blocks an update) and a malformed `version` compares
+ * against an empty Vec as 'newer than everything'. The desktop side's plugin
+ * parses `version` with semver and rejects the whole manifest. Validating here
+ * keeps a release from shipping a manifest that silently disables its own
+ * downgrade guard.
+ */
+function requireReleaseVersion(value, what) {
+  const normalized = normalizeVersion(value);
+  if (!/^\d+\.\d+\.\d+$/.test(normalized)) {
+    throw new Error(`${what} '${value}' is not an X.Y.Z semver version`);
+  }
+  return normalized;
+}
+
 /** Compare two dotted numeric versions; returns <0, 0, >0. */
 function compareSemver(a, b) {
   const pa = String(a).split(".").map(Number);
@@ -188,7 +207,7 @@ export function lowestVersion(candidates) {
   // `sort` would keep the PREFIXED one first and merge the HIGHER floor.
   const present = candidates
     .filter((v) => typeof v === "string" && v.trim())
-    .map(normalizeVersion);
+    .map((v) => requireReleaseVersion(v, "min_supported_version"));
   if (present.length === 0) return undefined;
   return present.sort(compareSemver)[0];
 }
@@ -210,7 +229,7 @@ export function buildFragment({ version, notes, abi, bytes, url, versionCode, mi
     throw new Error("the APK payload is empty — refusing to publish a zero-byte asset");
   }
   const fragment = {
-    version: normalizeVersion(version),
+    version: requireReleaseVersion(version, "version"),
     release_date: releaseDate || new Date().toISOString(),
     platforms: {
       [abi]: {
@@ -225,7 +244,7 @@ export function buildFragment({ version, notes, abi, bytes, url, versionCode, mi
   // emitting null for a u64 would not be.
   if (Number.isFinite(versionCode)) fragment.version_code = versionCode;
   if (notes) fragment.notes = notes;
-  if (minVersion) fragment.min_supported_version = normalizeVersion(minVersion);
+  if (minVersion) fragment.min_supported_version = requireReleaseVersion(minVersion, "min_supported_version");
   return fragment;
 }
 
@@ -582,6 +601,38 @@ function selfTest() {
     check(badThrew, `parseVersionCode accepted '${bad}'`);
   }
 
+  // 14. Version and floor must be X.Y.Z dotted numbers. parse_version() in
+  //     updater.rs filters non-numeric segments into an empty Vec, so a
+  //     malformed version compares newer than everything and a malformed
+  //     floor is dropped fail-open (never blocks an update). lowestVersion
+  //     would also let a typo such as 'banana' sort BELOW a real floor and win
+  //     the merge, silently disabling the downgrade guard.
+  const versionCases = [
+    ["version banana", () => buildFragment({ version: "banana", abi: "android-arm64-v8a", bytes: Buffer.from("x"), url: "u" })],
+    ["version empty", () => buildFragment({ version: "", abi: "android-arm64-v8a", bytes: Buffer.from("x"), url: "u" })],
+    [
+      "minVersion banana",
+      () =>
+        buildFragment({
+          version: "0.0.42",
+          abi: "android-arm64-v8a",
+          bytes: Buffer.from("x"),
+          url: "u",
+          minVersion: "banana",
+        }),
+    ],
+    ["lowestVersion banana", () => lowestVersion(["banana", "0.0.40"])],
+  ];
+  for (const [label, run] of versionCases) {
+    let versionThrew = false;
+    try {
+      run();
+    } catch {
+      versionThrew = true;
+    }
+    check(versionThrew, `non-numeric version accepted (${label})`);
+  }
+
   if (failures.length > 0) {
     for (const failure of failures) console.error(`FAIL ${failure}`);
     process.exit(1);
@@ -697,16 +748,22 @@ const filename = apkPath.split("/").pop().split("\\").pop();
 const tag = opts.tag || `v${version}`;
 const url = `https://github.com/${repo}/releases/download/${tag}/${filename}`;
 
-const fragment = buildFragment({
-  version,
-  notes: opts.notes || `Release ${tag}`,
-  abi,
-  bytes,
-  url,
-  versionCode,
-  minVersion: opts.minVersion,
-  releaseDate: opts.releaseDate,
-});
+let fragment;
+try {
+  fragment = buildFragment({
+    version,
+    notes: opts.notes || `Release ${tag}`,
+    abi,
+    bytes,
+    url,
+    versionCode,
+    minVersion: opts.minVersion,
+    releaseDate: opts.releaseDate,
+  });
+} catch (e) {
+  console.error(`Refusing to build a manifest: ${e.message}`);
+  process.exit(1);
+}
 console.error(`APK SHA-256: ${fragment.platforms[abi].sha256} (${bytes.length} bytes)`);
 console.error(`ABI: ${abi}  version_code: ${versionCode}  url: ${url}`);
 
