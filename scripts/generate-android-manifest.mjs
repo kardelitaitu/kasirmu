@@ -242,7 +242,11 @@ export function mergeManifest(existing, fragment) {
   if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
     throw new Error("--merge target is not a JSON object");
   }
-  if (!existing.platforms || typeof existing.platforms !== "object") {
+  if (
+    !existing.platforms ||
+    typeof existing.platforms !== "object" ||
+    Array.isArray(existing.platforms)
+  ) {
     throw new Error("--merge target has no platforms object");
   }
   const merged = { ...existing, ...fragment };
@@ -289,6 +293,29 @@ export function rustAbiLiterals(source) {
 export function versionCodeFromProperties(text) {
   const match = String(text).match(/^\s*tauri\.android\.versionCode\s*=\s*(\d+)\s*$/m);
   return match ? Number(match[1]) : null;
+}
+
+/**
+ * Parse one `--version-code` flag value into the integer the manifest emits.
+ *
+ * The Rust field is `Option<u64>`, so a negative number, a fractional value or
+ * a value above u64 makes the WHOLE manifest fail to deserialize on every
+ * tablet — not just this field. `Number.isInteger` alone accepted -1, 0x10 and
+ * 1e3 (Number() parses all three), and a value beyond the safe-integer range
+ * silently rounds. Require plain decimal digits and a safe integer.
+ *
+ * Throws an Error (not UsageError) with the operator-facing sentence; main()
+ * prints it and exits 1.
+ */
+export function parseVersionCode(raw) {
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`--version-code '${raw}' is not a non-negative decimal integer`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`--version-code '${raw}' is outside the safe integer range`);
+  }
+  return value;
 }
 
 // ── Self-test: proves the contract, not just the code path ─────────
@@ -433,13 +460,23 @@ function selfTest() {
   );
 
   // 9. A merge target that is not a manifest is refused, not silently replaced.
-  rejected = false;
-  try {
-    mergeManifest({ version: "0.0.41" }, fragment);
-  } catch {
-    rejected = true;
+  //    `platforms: []` is the shape a naive guard misses: typeof [] is "object",
+  //    so the spread turned the array into `{0: ...}` and emitted a manifest the
+  //    Rust HashMap<String, AndroidPlatformAsset> cannot deserialize at all.
+  for (const bad of [
+    { version: "0.0.41" },
+    { version: "0.0.41", platforms: null },
+    { version: "0.0.41", platforms: [] },
+    { version: "0.0.41", platforms: ["stray"] },
+  ]) {
+    rejected = false;
+    try {
+      mergeManifest(bad, fragment);
+    } catch {
+      rejected = true;
+    }
+    check(rejected, `a malformed merge target was accepted: ${JSON.stringify(bad)}`);
   }
-  check(rejected, "a merge target without platforms was accepted");
 
   // 10. lowestVersion ignores blanks instead of inventing a value.
   check(lowestVersion(["0.0.40", "0.0.42"]) === "0.0.40", "lowestVersion did not take the floor");
@@ -530,6 +567,21 @@ function selfTest() {
   }
   check(threw, "the invalid-argument probes did not run");
 
+  // 13. --version-code must be a non-negative decimal safe integer: the Rust
+  //     field is Option<u64>, so -1, 0x10, 1e3 or a value past 2^53 makes the
+  //     ENTIRE manifest fail to deserialize on every tablet. Number.isInteger
+  //     alone accepted all but the last.
+  check(parseVersionCode("42") === 42, "parseVersionCode rejected a valid decimal code");
+  for (const bad of ["-1", "0x10", "1e3", "42.5", "99999999999999999999", ""] ) {
+    let badThrew = false;
+    try {
+      parseVersionCode(bad);
+    } catch {
+      badThrew = true;
+    }
+    check(badThrew, `parseVersionCode accepted '${bad}'`);
+  }
+
   if (failures.length > 0) {
     for (const failure of failures) console.error(`FAIL ${failure}`);
     process.exit(1);
@@ -591,10 +643,14 @@ try {
 // version_code: explicit flag, else the CLI-written properties file, else refuse.
 // The client parses this field (updater.rs:85-87) even though it does not enforce
 // it yet, and a null there would be a manifest that lies about its own build.
-let versionCode = opts.versionCode === undefined ? undefined : Number(opts.versionCode);
-if (versionCode !== undefined && !Number.isInteger(versionCode)) {
-  console.error(`--version-code '${opts.versionCode}' is not an integer`);
-  process.exit(1);
+let versionCode;
+if (opts.versionCode !== undefined) {
+  try {
+    versionCode = parseVersionCode(opts.versionCode);
+  } catch (e) {
+    console.error(e.message);
+    process.exit(1);
+  }
 }
 if (versionCode === undefined) {
   const propertiesPath =
@@ -663,7 +719,12 @@ if (opts.mergePath) {
     console.error(`Failed to read --merge manifest ${opts.mergePath}: ${e.message}`);
     process.exit(1);
   }
-  manifest = mergeManifest(existing, fragment);
+  try {
+    manifest = mergeManifest(existing, fragment);
+  } catch (e) {
+    console.error(`Invalid --merge manifest ${opts.mergePath}: ${e.message}`);
+    process.exit(1);
+  }
 }
 
 const json = JSON.stringify(manifest, null, 2) + "\n";
