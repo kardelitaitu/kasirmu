@@ -148,11 +148,27 @@ if ($Purge) {
         (Join-Path $env:LOCALAPPDATA 'kasir.mu'),
         (Join-Path $env:LOCALAPPDATA 'Programs\kasir.mu')
     )
+    $purgeFailed = @()
     foreach ($d in $dirs) {
         if (Test-Path $d) {
             Write-Host "Removing $d"
-            Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue
+            # Report a refused deletion instead of hiding it with
+            # -ErrorAction SilentlyContinue: a locked file or a permission
+            # error used to print "Local app data purged." and exit 0 while
+            # the database was still on disk. Keep purging the other roots and
+            # fail at the end, like the Linux uninstaller does.
+            try {
+                Remove-Item -Recurse -Force -LiteralPath $d -ErrorAction Stop
+            } catch {
+                if (Test-Path $d) {
+                    Write-Host "ERROR: could not purge $d ($($_.Exception.Message))." -ForegroundColor Red
+                    $purgeFailed += $d
+                }
+            }
         }
+    }
+    if ($purgeFailed.Count -gt 0) {
+        exit 2
     }
     Write-Host 'Local app data purged.'
 }

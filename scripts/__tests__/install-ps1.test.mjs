@@ -229,7 +229,7 @@ describe('ops/install/win/uninstall.ps1 process and purge targets', () => {
       "function Get-Process { param([string]$Name) Log ('PROCESS ' + $Name); return @([pscustomobject]@{ Id = 4242; ProcessName = $Name }) }",
       "function Stop-Process { param([Parameter(ValueFromPipeline=$true)]$InputObject,[switch]$Force) process { Log ('STOP ' + $InputObject.ProcessName) } }",
       "function Start-Process { param([string]$FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) Log ('START ' + $FilePath + ' | ' + (@($ArgumentList) -join ' ')); if ($PassThru) { return [pscustomobject]@{ ExitCode = 0 } } }",
-      "function Remove-Item { param([string]$Path, [switch]$Recurse, [switch]$Force) Log ('REMOVE ' + $Path) }",
+      "function Remove-Item { param([string]$Path, [string]$LiteralPath, [switch]$Recurse, [switch]$Force) Log ('REMOVE ' + $(if ($LiteralPath) { $LiteralPath } else { $Path })) }",
       ". '" + UNINSTALL_PS1 + "' -Purge",
     ].join('\n'));
     try {
@@ -240,6 +240,47 @@ describe('ops/install/win/uninstall.ps1 process and purge targets', () => {
       assert.match(log, /PROCESS kasir\.mu\nSTOP kasir\.mu/);
       assert.match(log, /REMOVE .*kasir\.mu/, 'the NSIS currentUser install dir must be purged');
       assert.match(log, /REMOVE .*mu\.kasir\.app/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a refused -Purge removal and exits 2 while purging the rest', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const root = mkdtempSync(join(tmpdir(), 'kasirmu-uninstall-purge-fail-'));
+    const local = join(root, 'localappdata');
+    const appdata = join(root, 'appdata');
+    const locked = join(appdata, 'mu.kasir.app');
+    const other = join(local, 'kasir.mu');
+    mkdirSync(locked, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    const calls = join(root, 'calls.log');
+    const harness = join(root, 'harness.ps1');
+    writeFileSync(harness, [
+      "$ErrorActionPreference = 'Stop'",
+      '$env:LOCALAPPDATA = ' + psQuote(local),
+      '$env:APPDATA = ' + psQuote(appdata),
+      '$script:logPath = ' + psQuote(calls),
+      'function Log { param([string]$m) Add-Content -LiteralPath $script:logPath -Value $m }',
+      'function Test-Path { param([string]$Path) if ($Path -like "*Uninstall") { return $true }; return ($Path -eq ' + psQuote(other) + ' -or $Path -eq ' + psQuote(locked) + ') }',
+      "function Get-ChildItem { param([string]$Path) return @([pscustomobject]@{ PSPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\kasir.mu' }) }",
+      "function Get-ItemProperty { param([string]$Path) return [pscustomobject]@{ DisplayName = 'kasir.mu'; QuietUninstallString = '\"C:\\Users\\tester\\AppData\\Local\\kasir.mu\\uninstall.exe\"' } }",
+      'function Get-Process { param([string]$Name) return @() }',
+      'function Stop-Process { param([Parameter(ValueFromPipeline=$true)]$InputObject,[switch]$Force) process { } }',
+      "function Start-Process { param([string]$FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) if ($PassThru) { return [pscustomobject]@{ ExitCode = 0 } } }",
+      "function Remove-Item { param([string]$Path, [string]$LiteralPath, [switch]$Recurse, [switch]$Force) $p = if ($LiteralPath) { $LiteralPath } else { $Path }; Log ('REMOVE ' + $p); if ($p -eq '" + locked.replace(/'/g, "''") + "') { throw 'file is locked' } }",
+      ". '" + UNINSTALL_PS1 + "' -Purge",
+    ].join('\n'));
+    // Harness has the same dot-source exit problem as runInstall: forward $LASTEXITCODE.
+    writeFileSync(harness, readFileSync(harness, 'utf8') + '\nexit $LASTEXITCODE');
+    try {
+      const r = runPs1(harness, []);
+      assert.strictEqual(r.status, 2, 'a refused purge must exit 2: ' + r.stdout + r.stderr);
+      assert.match(r.stdout + r.stderr, /could not purge .*mu\.kasir\.app/);
+      const log = readFileSync(calls, 'utf8');
+      assert.match(log, /REMOVE .*mu\.kasir\.app/);
+      assert.match(log, /REMOVE .*kasir\.mu/, 'the other roots must still be purged');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
