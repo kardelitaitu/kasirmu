@@ -69,22 +69,38 @@ function parseArgs(argv) {
   let mergePath;
   let verifyPubkey;
   const positional = [];
+  // Flags that take a value. A missing value is a usage error, not an empty
+  // string: `--min-version` at the end of argv silently becoming undefined
+  // would drop the compatibility floor from a release manifest with no error,
+  // and `--merge` would emit a single-platform manifest instead of merging.
+  // Mirrors scripts/generate-android-manifest.mjs.
+  const takesValue = new Map([
+    ["--min-version", "minVersion"],
+    ["--merge", "mergePath"],
+    ["--verify-pubkey", "verifyPubkey"],
+  ]);
   for (let i = 2; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--min-version") {
-      minVersion = argv[++i];
-    } else if (arg === "--merge") {
-      mergePath = argv[++i];
-    } else if (arg === "--verify-pubkey") {
-      verifyPubkey = argv[++i];
-    } else if (arg === "--self-test") {
+    if (arg === "--self-test") {
       positional.push("--self-test");
+    } else if (takesValue.has(arg)) {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith("--")) {
+        throw new UsageError(`${arg} requires a value`);
+      }
+      if (takesValue.get(arg) === "minVersion") minVersion = value;
+      else if (takesValue.get(arg) === "mergePath") mergePath = value;
+      else verifyPubkey = value;
+    } else if (arg.startsWith("--")) {
+      throw new UsageError(`unknown option ${arg}`);
     } else {
       positional.push(arg);
     }
   }
   return { minVersion, mergePath, verifyPubkey, positional };
 }
+
+class UsageError extends Error {}
 
 // ── Manifest assembly ──────────────────────────────────────────────
 function buildFragment({ version, notes, platform, signature, url, minVersion }) {
@@ -288,12 +304,48 @@ function selfTest() {
     process.exit(1);
   }
 
+  // A flag name without its value is a usage error, not a silently undefined
+  // option. `--min-version` losing its value used to drop the compatibility
+  // floor from the manifest, and `--merge` lost would emit a single-platform
+  // manifest without merging; both failed open. An unknown flag must also be
+  // refused rather than treated as a positional.
+  const throwsOnMissingValue = (args) => {
+    try {
+      parseArgs(["node", "script", ...args]);
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  if (
+    !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--min-version"]) ||
+    !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--merge"]) ||
+    !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--verify-pubkey"]) ||
+    !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--min-version", "--merge", "m.json"]) ||
+    !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--bogus"])
+  ) {
+    console.error("FAIL parseArgs accepted a missing flag value or an unknown option");
+    process.exit(1);
+  }
+
   console.log("self-test: signature pass-through + version binding + min_version floor PASSED");
   process.exit(0);
 }
 
 // ── Main ───────────────────────────────────────────────────────────
-const { minVersion, mergePath, verifyPubkey, positional } = parseArgs(process.argv);
+let minVersion;
+let mergePath;
+let verifyPubkey;
+let positional;
+try {
+  ({ minVersion, mergePath, verifyPubkey, positional } = parseArgs(process.argv));
+} catch (e) {
+  console.error(`${e.message}\n`);
+  console.error(
+    "Usage: node scripts/generate-latest-json.mjs <version> <notes> <platform> <signature-file> <payload-path> [--min-version <version>] [--merge <manifest.json>] [--verify-pubkey <base64>]"
+  );
+  process.exit(1);
+}
 
 if (positional[0] === "--self-test") {
   selfTest();
