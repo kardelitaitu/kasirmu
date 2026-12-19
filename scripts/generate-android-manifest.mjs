@@ -145,7 +145,7 @@ function parseArgs(argv) {
       opts.selfTest = true;
     } else if (takesValue.has(arg)) {
       const value = argv[++i];
-      if (value === undefined || value.startsWith("--")) {
+      if (value === undefined || value.trim() === "" || value.startsWith("--")) {
         throw new UsageError(`${arg} requires a value`);
       }
       opts[takesValue.get(arg)] = value;
@@ -503,6 +503,32 @@ function selfTest() {
   );
   check(versionCodeFromProperties("tauri.android.versionName=0.0.42\n") === null,
     "versionCodeFromProperties invented a value it did not find");
+
+  // 12. A flag with a missing, blank, or option-like value is a usage error.
+  //     Blank used to fail OPEN: `--min-version ''` was accepted and silently
+  //     dropped the floor (buildFragment skips falsy minVersion), `--merge ''`
+  //     skipped the merge, and `--version-code ' '` became Number(" ") === 0,
+  //     which Number.isInteger accepted and emitted as version_code 0.
+  let threw = false;
+  for (const bad of [
+    ["v0.0.42", "app.apk", "--min-version"],
+    ["v0.0.42", "app.apk", "--min-version", "   "],
+    ["v0.0.42", "app.apk", "--min-version", "--merge", "m.json"],
+    ["v0.0.42", "app.apk", "--merge", ""],
+    ["v0.0.42", "app.apk", "--version-code", " "],
+    ["v0.0.42", "app.apk", "--bogus"],
+  ]) {
+    try {
+      parseArgs(["node", "script", ...bad]);
+      check(false, `parseArgs accepted invalid arguments: ${JSON.stringify(bad)}`);
+    } catch (e) {
+      if (!(e instanceof UsageError)) {
+        check(false, `parseArgs threw ${e} instead of UsageError for ${JSON.stringify(bad)}`);
+      }
+    }
+    threw = true;
+  }
+  check(threw, "the invalid-argument probes did not run");
 
   if (failures.length > 0) {
     for (const failure of failures) console.error(`FAIL ${failure}`);

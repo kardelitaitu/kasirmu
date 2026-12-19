@@ -85,7 +85,7 @@ function parseArgs(argv) {
       positional.push("--self-test");
     } else if (takesValue.has(arg)) {
       const value = argv[++i];
-      if (value === undefined || value.startsWith("--")) {
+      if (value === undefined || value.trim() === "" || value.startsWith("--")) {
         throw new UsageError(`${arg} requires a value`);
       }
       if (takesValue.get(arg) === "minVersion") minVersion = value;
@@ -322,6 +322,8 @@ function selfTest() {
     !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--merge"]) ||
     !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--verify-pubkey"]) ||
     !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--min-version", "--merge", "m.json"]) ||
+    !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--min-version", "   "]) ||
+    !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--verify-pubkey", ""]) ||
     !throwsOnMissingValue(["0.0.42", "notes", "linux-x86_64", "a.sig", "a", "--bogus"])
   ) {
     console.error("FAIL parseArgs accepted a missing flag value or an unknown option");
