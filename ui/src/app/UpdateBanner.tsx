@@ -443,6 +443,7 @@ export default function UpdateBanner() {
           type="button"
           className="update-banner-btn update-banner-btn--dismiss"
           onClick={() => setDismissed(true)}
+          disabled={installing || backingUp}
           aria-label={l10n.getString('update-banner-dismiss-aria')}
         >
           <svg

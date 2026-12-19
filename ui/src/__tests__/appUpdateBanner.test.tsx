@@ -514,6 +514,36 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
     await waitFor(() => expect(isUpdaterInstallRunning()).toBe(false));
   });
 
+  it('keeps the banner mounted while an install is in flight (Dismiss disabled)', async () => {
+    // Dismissing mid-install hides the ONLY surface showing progress, the
+    // "Update installed" restart prompt, and any install error, while the
+    // download/install keeps running in the shared store. The control must stay
+    // inert until the attempt settles so the operator cannot lose sight of it.
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    setUpdate({ downloadAndInstall: vi.fn(() => pending) });
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+    await waitFor(() => expect(isUpdaterInstallRunning()).toBe(true));
+
+    const dismiss = screen.getByRole('button', { name: /dismiss update banner/i });
+    expect(dismiss).toBeDisabled();
+
+    // Clicking it while disabled must not hide the banner.
+    fireEvent.click(dismiss);
+    expect(screen.getByText(/Update available/i)).toBeInTheDocument();
+
+    await act(async () => {
+      finish();
+    });
+    await waitFor(() => expect(screen.getByText(/Update installed/i)).toBeInTheDocument());
+  });
+
   it('releases the Update resource after a successful install', async () => {
     // download_and_install does not close the update handle on the Rust side,
     // and Resource has no finalizer, so the rid stays in the webview's resource
