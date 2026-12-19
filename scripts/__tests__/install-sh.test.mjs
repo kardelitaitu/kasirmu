@@ -840,6 +840,75 @@ describe('ops/install Linux --purge cache directory', () => {
   });
 });
 
+describe('ops/install uninstall.sh --purge removes leftover app data when the app is gone', () => {
+  /**
+   * The --purge loops removed the data/cache dirs but never set the
+   * "something was removed" marker. On a machine where only leftovers remain
+   * (a manual deletion of the AppImage, a crashed uninstall), the script
+   * deleted the user's database and cache and then exited 1 "kasir.mu is not
+   * installed (nothing to remove)" — telling the caller the opposite of what
+   * happened. A successful purge is a successful uninstall.
+   */
+  it('exits 0 when --purge removed leftover app data and no app is installed', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const cacheFile = join(fx.home, '.cache', 'mu.kasir.app', 'updates', 'kasirmu-0.0.42.apk');
+      const dataFile = join(fx.home, '.local', 'share', 'mu.kasir.app', 'kasir.db');
+      for (const f of [cacheFile, dataFile]) {
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, 'fixture');
+      }
+
+      const r = runUninstall(fx, ['--purge']);
+      assert.strictEqual(
+        r.status,
+        0,
+        'purging leftover app data must exit 0: ' + r.stdout + r.stderr,
+      );
+      assert.ok(!existsSync(cacheFile), 'the leftover cache directory was not purged');
+      assert.ok(!existsSync(dataFile), 'the leftover data directory was not purged');
+      assert.match(r.stdout, /Local app data purged\./);
+      assert.doesNotMatch(r.stdout + r.stderr, /not installed/);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps leftover app data and exits 1 when --purge is not passed', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const cacheFile = join(fx.home, '.cache', 'mu.kasir.app', 'images', 'abc.webp');
+      mkdirSync(dirname(cacheFile), { recursive: true });
+      writeFileSync(cacheFile, 'fixture');
+
+      const r = runUninstall(fx);
+      assert.strictEqual(r.status, 1, 'nothing installed and no --purge must exit 1: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /not installed/);
+      assert.ok(existsSync(cacheFile), 'leftover app data must survive without --purge');
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('exits 1 when --purge finds no app and no app data', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      const r = runUninstall(fx, ['--purge']);
+      assert.strictEqual(r.status, 1, 'nothing to remove must still exit 1: ' + r.stdout + r.stderr);
+      assert.match(r.stdout, /nothing to remove/);
+      assert.doesNotMatch(r.stdout, /Local app data purged/);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('ops/install Linux --system AppImage (/opt fallback)', () => {
   /**
    * On a non-Debian distro install.sh --system falls back to the AppImage:

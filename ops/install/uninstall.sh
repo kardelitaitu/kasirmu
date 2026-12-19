@@ -103,6 +103,7 @@ if [ "$OS" = "Darwin" ]; then
             if [ -d "$d" ]; then
                 if rm -rf "$d" 2>/dev/null; then
                     echo "Removing $d"
+                    found=1
                 else
                     echo "ERROR: could not purge $d." >&2
                     USER_FAILED=1
@@ -110,9 +111,14 @@ if [ "$OS" = "Darwin" ]; then
             fi
         done
         PLIST="$HOME/Library/Preferences/mu.kasir.app.plist"
-        if [ -e "$PLIST" ] && ! rm -f "$PLIST" 2>/dev/null; then
-            echo "ERROR: could not remove $PLIST." >&2
-            USER_FAILED=1
+        if [ -e "$PLIST" ]; then
+            if rm -f "$PLIST" 2>/dev/null; then
+                echo "Removing $PLIST"
+                found=1
+            else
+                echo "ERROR: could not remove $PLIST." >&2
+                USER_FAILED=1
+            fi
         fi
     fi
 else
@@ -170,11 +176,16 @@ else
         # images and updater downloads). The macOS and Windows uninstallers
         # already purge their cache roots under --purge; this one did not, so
         # "Local app data purged" left the cache behind on Linux only.
+        # A successful purge is a successful uninstall: if only app data is
+        # left (the app was removed by hand, or an earlier uninstall failed),
+        # the --purge removal must count as "something removed", not fall
+        # through to exit 1 "nothing to remove" after deleting the database.
         for d in "$HOME/.local/share/mu.kasir.app" "$HOME/.config/mu.kasir.app" \
                  "$HOME/.cache/mu.kasir.app"; do
             if [ -d "$d" ]; then
                 if rm -rf "$d" 2>/dev/null; then
                     echo "Removing $d"
+                    found=1
                 else
                     echo "ERROR: could not purge $d." >&2
                     USER_FAILED=1
