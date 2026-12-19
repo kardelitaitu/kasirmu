@@ -51,7 +51,11 @@ foreach ($root in $roots) {
         if ($props.PSObject.Properties['DisplayName'] -and $props.DisplayName -like 'kasir.mu*') { $props }
     }
 }
-if ($found.Count -eq 0) {
+# With -Purge, a machine that has no uninstall entry can still carry
+# leftovers (databases, settings, a hand-deleted app folder) — the purge runs
+# below and its removals count as the uninstall. Without -Purge there is
+# nothing this script can do.
+if ($found.Count -eq 0 -and -not $Purge) {
     Write-Host 'kasir.mu is not installed (no uninstall entry found).'
     exit 1
 }
@@ -75,7 +79,7 @@ foreach ($entry in $found) {
     $seenCommands[$command] = $true
     $actions += [pscustomobject]@{ DisplayName = $entry.DisplayName; Command = $command }
 }
-if ($actions.Count -eq 0) {
+if ($actions.Count -eq 0 -and -not $Purge) {
     Write-Host 'kasir.mu is not installed (no uninstall entry found).'
     exit 1
 }
@@ -136,9 +140,12 @@ if ($failed.Count -gt 0) {
     foreach ($m in $failed) { Write-Host "ERROR: $m" -ForegroundColor Red }
     exit 2
 }
-Write-Host 'kasir.mu uninstalled.'
+if ($actions.Count -gt 0) {
+    Write-Host 'kasir.mu uninstalled.'
+}
 
 # ── Optional data purge ──────────────────────────────────────────────────
+$purgedAny = $false
 if ($Purge) {
     $dirs = @(
         (Join-Path $env:APPDATA 'mu.kasir.app'),
@@ -159,6 +166,7 @@ if ($Purge) {
             # fail at the end, like the Linux uninstaller does.
             try {
                 Remove-Item -Recurse -Force -LiteralPath $d -ErrorAction Stop
+                $purgedAny = $true
             } catch {
                 if (Test-Path $d) {
                     Write-Host "ERROR: could not purge $d ($($_.Exception.Message))." -ForegroundColor Red
@@ -169,6 +177,11 @@ if ($Purge) {
     }
     if ($purgeFailed.Count -gt 0) {
         exit 2
+    }
+    if (-not $purgedAny -and $actions.Count -eq 0) {
+        # Nothing installed and no leftovers purged: still "not installed".
+        Write-Host 'kasir.mu is not installed (nothing to remove).'
+        exit 1
     }
     Write-Host 'Local app data purged.'
 }

@@ -285,6 +285,71 @@ describe('ops/install/win/uninstall.ps1 process and purge targets', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  /**
+   * -Purge with no uninstall entry: the registry lookup used to exit 1 before
+   * the purge loop ran, so on a machine where only leftovers remained (app
+   * folder removed by hand, a failed uninstall) -Purge did nothing at all and
+   * reported "not installed". A successful purge is a successful uninstall;
+   * with nothing to purge the script still exits 1.
+   */
+  function runPurgeOnlyHarness(root, existingDirs) {
+    const local = join(root, 'localappdata');
+    const appdata = join(root, 'appdata');
+    mkdirSync(local, { recursive: true });
+    mkdirSync(appdata, { recursive: true });
+    for (const d of existingDirs) mkdirSync(join(appdata, 'mu.kasir.app'), { recursive: true });
+    const calls = join(root, 'calls.log');
+    const harness = join(root, 'harness.ps1');
+    const checks = existingDirs.map((d) => '$Path -eq ' + psQuote(d)).join(' -or ');
+    writeFileSync(harness, [
+      "$ErrorActionPreference = 'Stop'",
+      '$env:LOCALAPPDATA = ' + psQuote(local),
+      '$env:APPDATA = ' + psQuote(appdata),
+      '$script:logPath = ' + psQuote(calls),
+      'function Log { param([string]$m) Add-Content -LiteralPath $script:logPath -Value $m }',
+      'function Test-Path { param([string]$Path) if ($Path -like "*Uninstall") { return $true }; return (' + (checks || '$false') + ') }',
+      'function Get-ChildItem { param([string]$Path) return @() }',
+      'function Get-ItemProperty { param([string]$Path) return $null }',
+      'function Get-Process { param([string]$Name) return @() }',
+      'function Stop-Process { param([Parameter(ValueFromPipeline=$true)]$InputObject,[switch]$Force) process { } }',
+      "function Start-Process { param([string]$FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) if ($PassThru) { return [pscustomobject]@{ ExitCode = 0 } } }",
+      "function Remove-Item { param([string]$Path, [string]$LiteralPath, [switch]$Recurse, [switch]$Force) Log ('REMOVE ' + $(if ($LiteralPath) { $LiteralPath } else { $Path })) }",
+      ". '" + UNINSTALL_PS1 + "' -Purge",
+      'exit $LASTEXITCODE',
+    ].join('\n'));
+    return { harness, calls };
+  }
+
+  it('exits 0 and purges leftovers when -Purge finds no uninstall entry', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const root = mkdtempSync(join(tmpdir(), 'kasirmu-uninstall-purge-only-'));
+    try {
+      const appdata = join(root, 'appdata');
+      const { harness, calls } = runPurgeOnlyHarness(root, [join(appdata, 'mu.kasir.app')]);
+      const r = runPs1(harness, []);
+      assert.strictEqual(r.status, 0, 'purge-only uninstall must exit 0: ' + r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout + r.stderr, /not installed/);
+      assert.match(readFileSync(calls, 'utf8'), /REMOVE .*mu\.kasir\.app/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('exits 1 when -Purge finds neither an uninstall entry nor app data', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const root = mkdtempSync(join(tmpdir(), 'kasirmu-uninstall-purge-none-'));
+    try {
+      const { harness } = runPurgeOnlyHarness(root, []);
+      const r = runPs1(harness, []);
+      assert.strictEqual(r.status, 1, 'nothing to remove must still exit 1: ' + r.stdout + r.stderr);
+      assert.match(r.stdout + r.stderr, /not installed/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('ops/install/win/uninstall.ps1 MSI uninstall string parsing', () => {
