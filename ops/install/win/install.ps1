@@ -221,7 +221,17 @@ try {
         }
         Write-Step 'Installing per-machine (a UAC prompt may appear)...'
         $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') -Wait -PassThru
-        if ($p.ExitCode -ne 0) { Fail "msiexec failed with exit code $($p.ExitCode)." 5 }
+        # msiexec reports a SUCCESSFUL install that needs a reboot as 3010
+        # (ERROR_SUCCESS_REBOOT_REQUIRED) and, if a reboot was initiated, 1641.
+        # Both mean the app is installed; treating 3010 as a failure made a
+        # plain 'install.ps1 -System' print an error after a good install and
+        # skip the launch. The uninstaller already accepts 3010 for this reason.
+        if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010 -and $p.ExitCode -ne 1641) {
+            Fail "msiexec failed with exit code $($p.ExitCode)." 5
+        }
+        if ($p.ExitCode -eq 3010 -or $p.ExitCode -eq 1641) {
+            Write-Warn 'msiexec requested a reboot; kasir.mu is installed. Reboot when convenient.'
+        }
         Write-Ok 'kasir.mu installed to Program Files.'
 
         if (-not $NoLaunch) {

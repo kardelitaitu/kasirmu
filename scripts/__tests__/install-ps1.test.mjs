@@ -299,7 +299,7 @@ describe('ops/install/win/install.ps1 -System launch follows -NoLaunch', () => {
    * plain 'install.ps1 -System' finished without starting the app while the
    * per-user branch launched unless -NoLaunch was passed.
    */
-  function makeSystemLaunchFixture() {
+  function makeSystemLaunchFixture(msiexecExit = 0) {
     const fx = makeInstallFixture();
     const msiName = 'kasir.mu_0.0.42_x64_en-US.msi';
     const msiBytes = Buffer.from('kasir.mu windows msi fixture');
@@ -325,6 +325,15 @@ describe('ops/install/win/install.ps1 -System launch follows -NoLaunch', () => {
     const insertAt = base.findIndex((l) => l.startsWith(". '"));
     base.splice(insertAt, 0, '$env:ProgramFiles = ' + psQuote(programFiles), '$env:ProgramW6432 = ' + psQuote(programFiles));
     writeFileSync(fx.harness, base.join('\n'));
+    if (msiexecExit !== 0) {
+      // Re-stub Start-Process so the msiexec call reports the requested exit
+      // code; only the msiexec call passes -PassThru.
+      const h = readFileSync(fx.harness, 'utf8');
+      const stub0 = "function Start-Process { param([string]$FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) Log ('START ' + $FilePath + ' | ' + (@($ArgumentList) -join ' ')); if ($PassThru) { return [pscustomobject]@{ ExitCode = 0 } } }";
+      const stubN = "function Start-Process { param([string]$FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) Log ('START ' + $FilePath + ' | ' + (@($ArgumentList) -join ' ')); if ($PassThru) { return [pscustomobject]@{ ExitCode = " + msiexecExit + " } } }";
+      assert.ok(h.includes(stub0), 'Start-Process stub missing from harness');
+      writeFileSync(fx.harness, h.replace(stub0, stubN));
+    }
     return { ...fx, appExe, programFiles };
   }
 
@@ -347,6 +356,24 @@ describe('ops/install/win/install.ps1 -System launch follows -NoLaunch', () => {
       const added = readCalls(fx).slice(before.length);
       assert.match(added, /START msiexec\.exe/, 'the MSI installer must still run with -NoLaunch:\n' + added);
       assert.doesNotMatch(added, /START .*kasirmu-app\.exe/, '-NoLaunch must not launch the app:\n' + added);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('treats msiexec exit 3010 (reboot required) as a successful install', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+
+    const fx = makeSystemLaunchFixture(3010);
+    try {
+      const r = runInstall(fx, ['-System']);
+      const out = r.stdout + r.stderr;
+      assert.strictEqual(r.status, 0, 'a 3010 msiexec result is success, not a failure: ' + out);
+      assert.match(out, /requested a reboot/, 'the operator should be told a reboot was requested:\n' + out);
+      assert.doesNotMatch(out, /msiexec failed/);
+      const calls = readCalls(fx);
+      assert.match(calls, /START msiexec\.exe \| \/i .* \/qn \/norestart/);
+      assert.ok(calls.includes('START ' + fx.appExe + ' |'), 'the installed app should still be launched:\n' + calls);
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
@@ -468,7 +495,10 @@ describe('ops/install/win/uninstall.ps1 removes every kasir.mu install entry', (
         DisplayName: 'kasir.mu (machine)',
         UninstallString: 'MsiExec.exe /I{' + suffix + '}',
       },
-      exitMatch: 'msiexec',
+      // The stub matches with -like, so the pattern needs a trailing
+      // wildcard: 'msiexec' never matched 'MsiExec.exe' and every msiexec
+      // exitCode below was silently ignored (the stub returned 0).
+      exitMatch: 'msiexec*',
       exitCode,
     };
   }
@@ -493,7 +523,7 @@ describe('ops/install/win/uninstall.ps1 removes every kasir.mu install entry', (
   it('runs a command seen in two registry views only once', (t) => {
     if (!PWSH) return t.skip('pwsh not found on PATH');
     const dup = msiEntry(MSI_GUID);
-    const wow = { psPath: WOW_UNINSTALL + '\\' + MSI_GUID, properties: dup.properties, exitMatch: 'msiexec', exitCode: 0 };
+    const wow = { psPath: WOW_UNINSTALL + '\\' + MSI_GUID, properties: dup.properties, exitMatch: 'msiexec*', exitCode: 0 };
     const fx = makeMultiFixture({ [HKLM_UNINSTALL]: dup, [WOW_UNINSTALL]: wow });
     try {
       const r = fx.run();
@@ -503,6 +533,20 @@ describe('ops/install/win/uninstall.ps1 removes every kasir.mu install entry', (
       assert.strictEqual(runs.length, 1, 'the same uninstall command must run once:\n' + log);
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts msiexec 3010 and 1641 (reboot) as successful uninstalls', (t) => {
+    if (!PWSH) return t.skip('pwsh not found on PATH');
+    for (const code of [3010, 1641]) {
+      const fx = makeMultiFixture({ [HKLM_UNINSTALL]: msiEntry(MSI_GUID, code) });
+      try {
+        const r = fx.run();
+        assert.strictEqual(r.status, 0, 'msiexec exit ' + code + ' must count as success: ' + r.stdout + r.stderr);
+        assert.match(readFileSync(fx.calls, 'utf8'), new RegExp('MsiExec\\.exe \\| \\/I\\{' + MSI_GUID + '\\} \\/qn'), 'the MSI uninstaller must run');
+      } finally {
+        rmSync(fx.root, { recursive: true, force: true });
+      }
     }
   });
 

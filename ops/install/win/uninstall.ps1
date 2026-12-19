@@ -122,8 +122,9 @@ foreach ($action in $actions) {
 
     Write-Host "Running: $exePath $installArgs"
     $p = Start-Process -FilePath $exePath -ArgumentList $installArgs -Wait -PassThru
-    # 0 = success, 3010 = success, reboot required (MSI).
-    if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
+    # 0 = success, 3010 = success, reboot required (MSI),
+    # 1641 = success, reboot initiated.
+    if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010 -and $p.ExitCode -ne 1641) {
         # Keep going: the OTHER install may still uninstall cleanly, and
         # stopping now is what left a half-removed machine before.
         $failed += "Uninstaller for '$($action.DisplayName)' exited with code $($p.ExitCode)."
