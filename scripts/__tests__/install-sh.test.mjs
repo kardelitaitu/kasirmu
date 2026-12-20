@@ -894,6 +894,30 @@ describe('ops/install uninstall.sh --purge removes leftover app data when the ap
     }
   });
 
+  it('rejects an unknown option anywhere on the command line, before purging', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved');
+
+    const fx = makeLinuxSystemFixture('kasir-mu');
+    try {
+      for (const args of [['--purge', '--bogus'], ['--bogus', '--purge']]) {
+        const cacheFile = join(fx.home, '.cache', 'mu.kasir.app', 'updates', 'kasirmu-0.0.42.apk');
+        mkdirSync(dirname(cacheFile), { recursive: true });
+        writeFileSync(cacheFile, 'fixture');
+
+        const r = runUninstall(fx, args);
+        assert.strictEqual(
+          r.status,
+          1,
+          args.join(' ') + ' must be rejected: ' + r.stdout + r.stderr,
+        );
+        assert.match(r.stderr + r.stdout, /Unknown option: --bogus/);
+        assert.ok(existsSync(cacheFile), 'a rejected option must not purge app data');
+      }
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
   it('exits 1 when --purge finds no app and no app data', (t) => {
     if (!BASH) return t.skip('no non-WSL bash resolved');
 

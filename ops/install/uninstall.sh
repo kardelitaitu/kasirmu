@@ -20,12 +20,19 @@
 set -euo pipefail
 
 PURGE=0
-case "${1:-}" in
-    "" ) ;;
-    -p|--purge) PURGE=1 ;;
-    -h|--help) echo "Usage: uninstall.sh [--purge]"; exit 0 ;;
-    *) echo "ERROR: Unknown option: $1 (see --help)" >&2; exit 1 ;;
-esac
+# Read EVERY argument, not just the first. The single-argument `case "${1:-}"`
+# silently ignored a second flag: `uninstall.sh --purge --bogus` purged app data
+# and exited 0, and `uninstall.sh --bogus --purge` exited 1 without ever
+# reporting that --bogus was rejected. An unknown option is now rejected wherever
+# it appears, before anything is removed.
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -p|--purge) PURGE=1 ;;
+        -h|--help) echo "Usage: uninstall.sh [--purge]"; exit 0 ;;
+        *) echo "ERROR: Unknown option: $1 (see --help)" >&2; exit 1 ;;
+    esac
+    shift
+done
 
 OS="$(uname -s)"
 case "$OS" in
