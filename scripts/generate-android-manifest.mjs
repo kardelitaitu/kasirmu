@@ -314,6 +314,38 @@ export function versionCodeFromProperties(text) {
   return match ? Number(match[1]) : null;
 }
 
+/** Parse `tauri.android.versionName` out of the CLI-generated properties file. */
+export function versionNameFromProperties(text) {
+  const match = String(text).match(/^\s*tauri\.android\.versionName\s*=\s*([^\r\n]*)$/m);
+  const value = match ? match[1].trim() : "";
+  return value || null;
+}
+
+/**
+ * Refuse a manifest whose version disagrees with the APK the CLI actually built.
+ *
+ * The generator's `version` argument comes from the git tag, while the APK's
+ * versionName comes from tauri.conf.json via the CLI-written tauri.properties.
+ * Nothing else ties the two together: a tag that does not match the version
+ * files would publish a manifest claiming v0.0.43 for an APK built as 0.0.42,
+ * and the tablet would offer an update that never changes the installed
+ * version. Fail closed instead of publishing that pair.
+ */
+export function verifyVersionNameFromProperties(text, version, label = "tauri.properties") {
+  const recorded = versionNameFromProperties(text);
+  if (recorded === null) {
+    throw new Error(
+      `${label} has no tauri.android.versionName — the APK build version cannot be verified against '${version}'`
+    );
+  }
+  if (normalizeVersion(recorded) !== normalizeVersion(version)) {
+    throw new Error(
+      `VERSION MISMATCH: ${label} records tauri.android.versionName=${recorded}, but the manifest is for '${version}'. Publishing it would pair that version with an APK built as '${recorded}'.`
+    );
+  }
+  return recorded;
+}
+
 /**
  * Parse one `--version-code` flag value into the integer the manifest emits.
  *
@@ -559,6 +591,45 @@ function selfTest() {
   );
   check(versionCodeFromProperties("tauri.android.versionName=0.0.42\n") === null,
     "versionCodeFromProperties invented a value it did not find");
+  check(
+    versionNameFromProperties("tauri.android.versionCode=42\ntauri.android.versionName=0.0.42\n") === "0.0.42",
+    "versionNameFromProperties did not read the CLI properties file"
+  );
+  check(
+    versionNameFromProperties("tauri.android.versionCode=42\r\ntauri.android.versionName=0.0.42\r\n") === "0.0.42",
+    "versionNameFromProperties did not handle CRLF or trim the value"
+  );
+  check(
+    versionNameFromProperties("tauri.android.versionCode=42\n") === null,
+    "versionNameFromProperties invented a value it did not find"
+  );
+  // The tag version and the APK build version are separate inputs; the
+  // properties file is the only record of what the APK says its version is.
+  // A mismatch must refuse the manifest, not publish a pair that cannot update.
+  check(
+    verifyVersionNameFromProperties(
+      "tauri.android.versionCode=42\ntauri.android.versionName=0.0.42\n",
+      "v0.0.42"
+    ) === "0.0.42",
+    "verifyVersionNameFromProperties rejected a matching properties file"
+  );
+  rejected = false;
+  try {
+    verifyVersionNameFromProperties(
+      "tauri.android.versionCode=42\ntauri.android.versionName=0.0.42\n",
+      "0.0.43"
+    );
+  } catch {
+    rejected = true;
+  }
+  check(rejected, "verifyVersionNameFromProperties accepted a manifest/APK version mismatch");
+  rejected = false;
+  try {
+    verifyVersionNameFromProperties("tauri.android.versionCode=42\n", "0.0.42");
+  } catch {
+    rejected = true;
+  }
+  check(rejected, "verifyVersionNameFromProperties accepted a properties file with no versionName");
 
   // 12. A flag with a missing, blank, or option-like value is a usage error.
   //     Blank used to fail OPEN: `--min-version ''` was accepted and silently
@@ -703,18 +774,41 @@ if (opts.versionCode !== undefined) {
     process.exit(1);
   }
 }
-if (versionCode === undefined) {
-  const propertiesPath =
-    opts.tauriProperties || resolve(ROOT, "apps/mobile-tauri/gen/android/app/tauri.properties");
-  let properties;
-  try {
-    properties = readFileSync(propertiesPath, "utf8");
-  } catch (e) {
+
+const propertiesPath =
+  opts.tauriProperties || resolve(ROOT, "apps/mobile-tauri/gen/android/app/tauri.properties");
+let properties;
+try {
+  properties = readFileSync(propertiesPath, "utf8");
+} catch (e) {
+  if (versionCode === undefined) {
     console.error(
       `Cannot read ${propertiesPath} to resolve version_code: ${e.message}\n` +
         "That file is written by `cargo tauri android build`, so this generator must run AFTER the build. " +
         "Pass --version-code explicitly if you are assembling a manifest without a build."
     );
+    process.exit(1);
+  }
+  console.warn(
+    `Warning: cannot read ${propertiesPath} (${e.message}); skipping the APK versionName cross-check`
+  );
+}
+
+if (properties !== undefined) {
+  // The tag version and the version Name the APK was built with are separate
+  // inputs; tauri.properties is the only record of the latter. A manifest that
+  // names a different version than the APK cannot ever look like a new update
+  // once installed, and hides itself from the floor check.
+  try {
+    verifyVersionNameFromProperties(properties, version, propertiesPath);
+  } catch (e) {
+    console.error(`Refusing to build a manifest: ${e.message}`);
+    process.exit(1);
+  }
+}
+
+if (versionCode === undefined) {
+  if (properties === undefined) {
     process.exit(1);
   }
   versionCode = versionCodeFromProperties(properties);
