@@ -856,11 +856,15 @@ jobs:
             release-assets/*
 
       # RELEASE-06: provenance attestation for the exact released artifacts.
-      # Covers every published asset class: the AppImage/deb, NSIS/MSI and DMG
-      # installers, the macOS updater payload (*.app.tar.gz) the manifest's
-      # darwin URLs point at, both updater manifests, SHA256SUMS.txt and the
-      # four install scripts. Leaving any of these out ships a file that can be
-      # swapped without breaking provenance for the rest.
+      # Covers the DESKTOP asset classes this job stages: the AppImage/deb,
+      # NSIS/MSI and DMG installers, the macOS updater payload (*.app.tar.gz)
+      # the manifest's darwin URLs point at, both updater manifests,
+      # SHA256SUMS.txt and the four install scripts. The Android APK and
+      # latest-android.json are NOT here: android.yml attaches them after this
+      # job finishes, so android.yml runs its own attestation step over both
+      # files (scripts/verify-release-workflow.py grades that coverage too).
+      # Leaving any class out ships a file that can be swapped without breaking
+      # provenance for the rest.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

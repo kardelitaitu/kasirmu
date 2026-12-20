@@ -86,6 +86,7 @@ def fixture_root():
         os.makedirs(root, exist_ok=True)
     return root
 WF = ROOT / ".github" / "workflows" / "release.yml"
+ANDROID_WF = ROOT / ".github" / "workflows" / "android.yml"
 
 
 #: The macOS updater payload is a `<app>.tar.gz`, and saying so in the workflow
@@ -721,6 +722,72 @@ def validate(text: str, root=None) -> list[str]:
     return problems
 
 
+def validate_android(text: str) -> list[str]:
+    """Grade the Android release path's provenance coverage (RELEASE-06).
+
+    release.yml's release-publish attestation step can only attest the
+    release-assets it stages itself, and android.yml's APK + latest-android.json
+    are attached AFTER that step by a different workflow. So android.yml owes
+    its own attestation over both tag-only files, with the id-token and
+    attestations permissions that action needs. A missing subject or permission
+    publishes Android assets that no attestation covers; nothing at tag time
+    would say so. Returns an empty list when the workflow is sound.
+    """
+    problems: list[str] = []
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        return [f"android.yml does not parse as YAML: {e}"]
+    if not isinstance(doc, dict):
+        return ["android.yml does not parse to a mapping"]
+
+    jobs = doc.get("jobs") or {}
+    top_perms = doc.get("permissions") or {}
+    if top_perms.get("contents") != "read":
+        problems.append(
+            f"top-level permissions.contents is {top_perms.get('contents')!r}, "
+            "want read (CICD-01 least privilege)")
+    job = jobs.get("android-build") or {}
+    perms = job.get("permissions") or {}
+    for need in ("id-token", "attestations"):
+        if perms.get(need) != "write":
+            problems.append(
+                f"android-build lacks permission {need}: write -- the "
+                "attestation step needs it, without it the Android assets ship "
+                "unattested")
+
+    steps = list(job.get("steps") or [])
+    names = [str(s.get("name", "")) for s in steps]
+    attest_at = next((i for i, s in enumerate(steps)
+                      if "attest-build-provenance" in str(s.get("uses", ""))), -1)
+    if attest_at < 0:
+        problems.append(
+            "android-build has no attest-build-provenance step -- the APK and "
+            "latest-android.json are published with no provenance attestation")
+        return problems
+    step = steps[attest_at]
+    if not str(step.get("if", "")).strip():
+        problems.append(
+            "the Android attestation step is not gated to tag pushes -- a "
+            "workflow_dispatch run has no APK/manifest pair to attest")
+    subjects = str((step.get("with") or {}).get("subject-path") or "")
+    for label, needed in (
+            ("the APK", "ANDROID_UPDATE_APK"),
+            ("the Android manifest", "latest-android.json")):
+        if needed not in subjects:
+            problems.append(
+                f"the Android attestation omits {label} ({needed}) from "
+                "subject-path -- that published Android asset would ship "
+                "without provenance")
+    if "Attach the APK and manifest to the release" in names:
+        attach_at = names.index("Attach the APK and manifest to the release")
+        if attest_at > attach_at:
+            problems.append(
+                "the Android attestation runs after the attach step -- the "
+                "assets would be uploaded before their provenance exists")
+    return problems
+
+
 # ── Self-test: does this script actually catch what it claims? ───────
 # Without this, a regression in `validate` would silently turn the gate into a
 # no-op -- the exact failure mode that let 16 fictional gates sit marked
@@ -895,6 +962,32 @@ MUTATIONS: list[tuple[str, str, str]] = [
      '            grep -qx "$name" /tmp/attached.txt || echo "::warning::latest-android.json names $name which is not attached"'),
 ]
 
+#: Mutations for .github/workflows/android.yml's own provenance attestation
+#: (RELEASE-06). release.yml's release-publish attestation cannot cover the APK
+#: and latest-android.json: those files are attached after it finishes, by a
+#: different workflow. Drop a subject, a permission, or the tag gate and the
+#: Android assets publish with no provenance -- nothing at tag time says so.
+ANDROID_MUTATIONS: list[tuple[str, str, str]] = [
+    ("attest Android without the APK",
+     "            ${{ env.ANDROID_UPDATE_APK }}\n            latest-android.json",
+     "            latest-android.json"),
+    ("attest Android without the manifest",
+     "            ${{ env.ANDROID_UPDATE_APK }}\n            latest-android.json",
+     "            ${{ env.ANDROID_UPDATE_APK }}"),
+    ("drop the Android id-token permission",
+     "      id-token: write\n      attestations: write\n    # A cold Android release build",
+     "      attestations: write\n    # A cold Android release build"),
+    ("drop the Android attestations permission",
+     "      id-token: write\n      attestations: write\n    # A cold Android release build",
+     "      id-token: write\n    # A cold Android release build"),
+    ("run the Android attestation off tag",
+     "      - name: Attest build provenance\n        if: startsWith(github.ref, 'refs/tags/v')\n        uses: actions/attest-build-provenance@",
+     "      - name: Attest build provenance\n        uses: actions/attest-build-provenance@"),
+    ("drop the Android attestation step",
+     "        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2\n        with:\n          subject-path: |\n            ${{ env.ANDROID_UPDATE_APK }}\n            latest-android.json",
+     "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2\n        with:\n          path: latest-android.json"),
+]
+
 
 def self_test(*, _ladder_owner=None) -> int:
     """Prove every mutated release.yml is caught, then run the rung ladder.
@@ -952,6 +1045,29 @@ def self_test(*, _ladder_owner=None) -> int:
             rc = 1
             continue
         found = validate(original.replace(old, new, 1))
+        ok = bool(found)
+        print(f"  {'CAUGHT ' if ok else 'MISSED!'} {name:40s} "
+              f"{(found[0][:60] if found else '')}")
+        if not ok:
+            rc = 1
+
+    if not ANDROID_WF.is_file():
+        print(f"FAIL: {ANDROID_WF} not found")
+        return 1
+    android_original = io.open(ANDROID_WF, encoding="utf-8").read()
+    android_base = validate_android(android_original)
+    if android_base:
+        print(f"FAIL: baseline android.yml is not clean ({len(android_base)} problem(s)):")
+        for p in android_base:
+            print(f"    - {p}")
+        return 1
+    print("  baseline: android.yml clean")
+    for name, old, new in ANDROID_MUTATIONS:
+        if old not in android_original:
+            print(f"  SKIP    {name:40s} anchor missing -- test needs updating")
+            rc = 1
+            continue
+        found = validate_android(android_original.replace(old, new, 1))
         ok = bool(found)
         print(f"  {'CAUGHT ' if ok else 'MISSED!'} {name:40s} "
               f"{(found[0][:60] if found else '')}")
@@ -1085,6 +1201,7 @@ def self_test(*, _ladder_owner=None) -> int:
         print("  SHELL    " + "; ".join(shell_bad))
     if rc == 0:
         print(f"\n  self-test: all {len(MUTATIONS)} mutations caught; "
+              f"all {len(ANDROID_MUTATIONS)} android mutations caught; "
               "8 shell cases green")
     else:
         print("\n  self-test: a mutation slipped through -- the gate is weaker than claimed")
@@ -1353,8 +1470,10 @@ def _shell_ladder_body() -> int:
         # 579adfd98 added the ninth. Grade the property (every mutation caught),
         # not a number that has to be edited in two places.
         _caught = "self-test: all %d mutations caught" % len(MUTATIONS)
+        _caught_android = "all %d android mutations caught" % len(ANDROID_MUTATIONS)
         if (rc != 0
                 or _caught not in said
+                or _caught_android not in said
                 or "FAIL" in said
                 or "Traceback" in said
                 or "LADDER OK" in said):
@@ -1383,13 +1502,25 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
         print(f"FAIL: {wf} not found")
         return 1
     problems = validate(io.open(wf, encoding="utf-8").read(), root=root_path)
-    if problems:
-        print(f"verify-release-workflow: {len(problems)} problem(s) in release.yml:")
-        for p in problems:
-            print(f"  - {p}")
+    android_wf = (ANDROID_WF if root_path is None
+                  else root_path / ".github" / "workflows" / "android.yml")
+    android_problems = (validate_android(io.open(android_wf, encoding="utf-8").read())
+                        if android_wf.is_file() else [])
+    if problems or android_problems:
+        if problems:
+            print(f"verify-release-workflow: {len(problems)} problem(s) in release.yml:")
+            for p in problems:
+                print(f"  - {p}")
+        if android_problems:
+            print(f"verify-release-workflow: {len(android_problems)} problem(s) in android.yml:")
+            for p in android_problems:
+                print(f"  - {p}")
         return 1
     print("verify-release-workflow: release.yml validates "
           "(pins, paths, inventory, signing guard, ordering, privileges)")
+    if android_wf.is_file():
+        print("verify-release-workflow: android.yml validates "
+              "(attestation coverage of APK + latest-android.json)")
     return 0
 
 

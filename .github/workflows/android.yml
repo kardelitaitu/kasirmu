@@ -82,9 +82,14 @@ jobs:
     runs-on: ubuntu-latest
     # contents: write lets the tag path attach the APK + latest-android.json to
     # the release release.yml creates. The workflow default stays contents: read
-    # (CICD-01), so this is the one job that widens, and only for that upload.
+    # (CICD-01), so this is the one job that widens. id-token + attestations are
+    # what the build-provenance attestation needs; without them the Android
+    # assets are the only published files release.yml's attestation does not
+    # cover (it runs before these files even exist).
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     # A cold Android release build is slow; the local measurement in
     # apps/mobile-tauri/AGENTS.md is ~2m on a warm tree, but a CI runner starts
     # cold and also builds the Rust dependency graph for a new target.
@@ -292,6 +297,19 @@ jobs:
           echo "--- latest-android.json"
           cat latest-android.json
 
+      # RELEASE-06: each Android asset gets its own provenance attestation here.
+      # release.yml's attestation step cannot cover these: it runs before
+      # android.yml attaches them, and its subject-path is limited to the
+      # desktop assets. Attesting them in this job (from the same files, before
+      # upload) means every published asset class has provenance.
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.ANDROID_UPDATE_APK }}
+            latest-android.json
+
       # The manifest's URLs name the release this tag creates, so both files must
       # land there. release.yml creates the release as a DRAFT after all three
       # desktop matrix legs finish, hence the poll: a fixed sleep would either be
@@ -302,6 +320,10 @@ jobs:
       # published; its publish step waits (bounded) for these two files to
       # appear, cross-checks the manifest's URL against the attached assets,
       # and only then flips the draft.
+      #
+      # The attestation step above runs first, so a failed attestation stops
+      # the upload and release.yml's wait fails the publish rather than
+      # publishing unattested assets.
       - name: Attach the APK and manifest to the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
