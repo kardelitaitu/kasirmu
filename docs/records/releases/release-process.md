@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-20: step 3 now notes android.yml runs its own provenance attestation over the APK and latest-android.json (release.yml attests desktop assets only). Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: corrected the Android 416 recovery paragraph — the retry now re-requests without a Range header instead of writing the 416 error body into the just-truncated .part file; also corrected the workflow-state wording (Android is automated, iOS manual; release.yml waits for the Android assets). Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: step 4/5 said the draft publishes after the desktop inventory alone and Android attaches afterwards; release-publish now waits (up to 30 min) for the APK + latest-android.json and cross-checks the Android manifest URLs against attached assets before publishing. Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 4 minor) · Full audit; the prior 2026-09-29 body is merged at the bottom as original evidence. · MAJOR — THE EMERGENCY-REVOCATION STEP SENT AN OPERATOR TO A FILE THAT DOES NOT EXIST. Under "If the private key is compromised mid-release", step 1 said to publish an advisory "via the project's SECURITY.md contact channel". There is no SECURITY.md at any path in this repository (the only hits are inside node_modules). The standing procedure and the on-call contact live in docs/security/INCIDENT_RESPONSE.md, whose Security Lead row names the address — repointed, with the missing-file fact recorded so the next reader does not re-hunt. · MINORS, all live paths a reader follows: docs/releases/CHANGELOG-<version>.md -> docs/records/releases/ (the 2026-10-02 move); apps/desktop-client/tauri.conf.json -> apps/desktop-tauri/tauri.conf.json in the rotation procedure; `oz-cloud-server.exe` and the `oz` CLI at crates/oz-cli -> `kasirmu-cloud.exe` and the `kasir` CLI at crates/kasirmu-cli (both renames complete in the tree); and the two cross-links in the closing paragraph, whose RELATIVE targets were already correct. · VERIFIED AND LEFT ALONE: workflow release.yml is LIVE with the three jobs the §3 table names; scripts/verify-release-workflow.py, bump-version.ps1, release.sh, check-release-version.mjs, check-updater-compat.mjs and generate-latest-json.mjs all exist; the UPDATER_PRIVATE_KEY hard-fail and the unsigned-Windows warning both match the workflow; the pubkey-rotation procedure's six steps are sound; the rollback section's immutability point is still true. · NOT re-measured: the tag conventions, the version-bump steps' effect on real manifests, and whether the pipeline produces installers — that needs a real tag push. The prior 2026-09-29 body follows. -->
@@ -44,7 +45,8 @@ that operators must know how to rotate safely (audit finding **L-4**).
     attestation covering the installers, the macOS updater payload, both manifests,
     `SHA256SUMS.txt` and the install scripts, and a draft release published only
     after the asset inventory gate
-    passes.
+    passes. (The Android APK and `latest-android.json` are attached later by
+    `android.yml`, which runs its own provenance attestation over both files.)
 
     Two caveats that are easy to get wrong:
       * **`UPDATER_PRIVATE_KEY` must be set as a repository secret.** Without it
@@ -360,4 +362,4 @@ See [`docs/records/releases/checklist.md`](./checklist.md) and
 operational pre-release checks. Both are referenced from
 `scripts/release.sh`.
 
-> last audited 18-12-26 by docs-auditor
+> last audited 20-12-26 by docs-auditor
