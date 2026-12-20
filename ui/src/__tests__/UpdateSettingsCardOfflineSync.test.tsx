@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   pendingCount: vi.fn(),
   retrySync: vi.fn(),
   checkAppUpdate: vi.fn(),
+  startApkDownload: vi.fn(),
   isTabletShell: vi.fn(),
 }));
 
@@ -37,6 +38,7 @@ vi.mock('@/utils/shellKind', () => ({
 }));
 vi.mock('@/api/updater', () => ({
   checkAppUpdate: (...a: unknown[]) => mocks.checkAppUpdate(...a),
+  startApkDownload: (...a: unknown[]) => mocks.startApkDownload(...a),
 }));
 // The render helper mounts its own LocalizationProvider from this module, so only
 // `Localized` is replaced: the card's fallbacks interpolate a JSX child LIST for the
@@ -62,6 +64,7 @@ describe('UpdateSettingsCard — offline safety modal', () => {
   beforeEach(() => {
     mocks.pendingCount.mockReset().mockResolvedValue(3);
     mocks.retrySync.mockReset().mockResolvedValue(undefined);
+    mocks.startApkDownload.mockReset().mockResolvedValue('/cache/updates/kasirmu-0.0.42-universal.apk');
     mocks.isTabletShell.mockReset().mockReturnValue(true);
     mocks.checkAppUpdate.mockReset().mockResolvedValue({
       updateAvailable: true,
@@ -94,5 +97,37 @@ describe('UpdateSettingsCard — offline safety modal', () => {
 
     release?.();
     await waitFor(() => expect(mocks.retrySync).toHaveBeenCalledTimes(1));
+  });
+
+  // Cancelling the safety modal while Sync Now is draining must cancel the
+  // deferred download too. The pending action used to live in state, so the
+  // in-flight sync closure kept its own copy: when the queue reached zero the
+  // modal closed and the download started even though the operator had pressed
+  // Cancel. The ref is cleared by every close path, so the drain finds nothing.
+  it('cancelling the modal stops the deferred download after the queue drains', async () => {
+    mocks.pendingCount.mockReset().mockResolvedValueOnce(3).mockResolvedValueOnce(0);
+    renderCard();
+    fireEvent.click(await screen.findByTestId('updater-check-btn'));
+    fireEvent.click(await screen.findByTestId('updater-download-btn'));
+
+    await screen.findByTestId('updater-offline-sync-btn');
+    let release: (() => void) | undefined;
+    mocks.retrySync.mockReturnValue(new Promise<void>((res) => { release = res; }));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('updater-offline-sync-btn'));
+    });
+    fireEvent.click(screen.getByText('Cancel'));
+
+    await act(async () => {
+      release?.();
+    });
+
+    // Give the drain's awaits a tick to settle, then prove no download started.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.startApkDownload).not.toHaveBeenCalled();
   });
 });

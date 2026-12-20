@@ -150,7 +150,17 @@ export function UpdateSettingsCard() {
   // Safety gate: pending offline transactions
   const [offlineModalOpen, setOfflineModalOpen] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
-  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
+  /**
+   * The download/install action deferred behind the offline safety modal.
+   *
+   * A REF, not state: no render reads it, and the handlers that consume it run
+   * after an await (the sync drain), where a value captured by a closure would
+   * be stale. It is also the only way Cancel can reliably stop a deferred
+   * action: clearing state during an in-flight `handleSyncOffline` would not
+   * change the closure that call already captured, so a cancelled modal still
+   * fired the download the moment the queue drained.
+   */
+  const pendingActionRef = useRef<(() => void) | null>(null);
   const [syncingOffline, setSyncingOffline] = useState(false);
   /** Synchronous mirror of `syncingOffline` — see the re-entry guard in `handleSyncOffline`. */
   const syncingOfflineRef = useRef(false);
@@ -472,7 +482,7 @@ export function UpdateSettingsCard() {
           const count = await pendingOfflineCountScoped(sessionToken);
           if (count > 0) {
             setPendingCount(count);
-            setPendingAction(() => action);
+            pendingActionRef.current = action;
             setOfflineModalOpen(true);
           } else {
             action();
@@ -555,10 +565,9 @@ export function UpdateSettingsCard() {
       setPendingCount(remaining);
       if (remaining === 0) {
         setOfflineModalOpen(false);
-        if (pendingAction) {
-          pendingAction();
-          setPendingAction(null);
-        }
+        const action = pendingActionRef.current;
+        pendingActionRef.current = null;
+        action?.();
       }
     } catch {
       // keep modal open so user can choose to proceed anyway
@@ -566,15 +575,26 @@ export function UpdateSettingsCard() {
       syncingOfflineRef.current = false;
       setSyncingOffline(false);
     }
-  }, [sessionToken, pendingAction]);
+  }, [sessionToken]);
 
   const handleIgnoreOfflineAndProceed = useCallback(() => {
     setOfflineModalOpen(false);
-    if (pendingAction) {
-      pendingAction();
-      setPendingAction(null);
-    }
-  }, [pendingAction]);
+    const action = pendingActionRef.current;
+    pendingActionRef.current = null;
+    action?.();
+  }, []);
+
+  /**
+   * Close the safety modal without running the deferred action.
+   *
+   * Used by the Cancel button, the close (X), Escape and the overlay click.
+   * Dropping the action here is what keeps a cancelled sync from starting a
+   * download once the queue drains.
+   */
+  const handleOfflineCancel = useCallback(() => {
+    pendingActionRef.current = null;
+    setOfflineModalOpen(false);
+  }, []);
 
   // The latest-version badge must only claim an AVAILABLE version when the
   // manifest actually reports one newer than this build. A normal up-to-date
@@ -944,11 +964,11 @@ export function UpdateSettingsCard() {
       {/* Offline Unsynced Transactions Safety Modal */}
       <Modal
         open={offlineModalOpen}
-        onClose={() => setOfflineModalOpen(false)}
+        onClose={handleOfflineCancel}
         title={l10n.getString('settings-updater-offline-warning-title')}
         footer={
           <div className="update-modal-actions">
-            <Button variant="secondary" onClick={() => setOfflineModalOpen(false)}>
+            <Button variant="secondary" onClick={handleOfflineCancel}>
               <Localized id="settings-updater-cancel">Cancel</Localized>
             </Button>
             <Button
