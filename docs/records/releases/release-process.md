@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (2) · Repaired 2026-12-20: the tag-push paragraph now records that android.yml runs its own tag version gate (check-release-version.mjs) before building, because release.yml's release-validate is a separate workflow. Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-20: step 3 now notes android.yml runs its own provenance attestation over the APK and latest-android.json (release.yml attests desktop assets only). Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: corrected the Android 416 recovery paragraph — the retry now re-requests without a Range header instead of writing the 416 error body into the just-truncated .part file; also corrected the workflow-state wording (Android is automated, iOS manual; release.yml waits for the Android assets). Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: step 4/5 said the draft publishes after the desktop inventory alone and Android attaches afterwards; release-publish now waits (up to 30 min) for the APK + latest-android.json and cross-checks the Android manifest URLs against attached assets before publishing. Earlier stamps kept below. -->
@@ -46,7 +47,9 @@ that operators must know how to rotate safely (audit finding **L-4**).
     `SHA256SUMS.txt` and the install scripts, and a draft release published only
     after the asset inventory gate
     passes. (The Android APK and `latest-android.json` are attached later by
-    `android.yml`, which runs its own provenance attestation over both files.)
+    `android.yml`, which runs its own provenance attestation over both files and
+    runs `check-release-version.mjs` before building, because release.yml's
+    `release-validate` is a separate workflow and cannot gate the Android job.)
 
     Two caveats that are easy to get wrong:
       * **`UPDATER_PRIVATE_KEY` must be set as a repository secret.** Without it
