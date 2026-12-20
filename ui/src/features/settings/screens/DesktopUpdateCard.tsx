@@ -4,7 +4,7 @@ import { Button } from '@/components/Button';
 import { LocaleContext } from '@/i18n/locale-context';
 import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
-import { useUpdaterInstall } from '@/hooks/useUpdaterInstall';
+import { isUpdaterInstallRunning, useUpdaterInstall } from '@/hooks/useUpdaterInstall';
 import { formatDisplayVersion } from '@/build-id';
 import { isBelowManifestFloor, minVersionFromManifest } from '@/utils/updater-manifest';
 import './DesktopUpdateCard.css';
@@ -60,7 +60,12 @@ export function DesktopUpdateCard() {
   // the active locale: a bare origin lands on the Astro root, which 404s.
   const locale = useContext(LocaleContext)?.locale ?? 'en';
 
+  // A re-check calls resetVersionStatus(), which releases the shared Update
+  // handle a running install is holding (StatusBar's pill guard does the same
+  // for the same reason). The buttons are disabled while install works, but a
+  // programmatic click or a state change from the banner must not slip past.
   const handleCheckAgain = useCallback(() => {
+    if (isUpdaterInstallRunning()) return;
     resetVersionStatus();
   }, []);
 
@@ -165,6 +170,7 @@ export function DesktopUpdateCard() {
               <Button
                 variant="secondary"
                 onClick={handleCheckAgain}
+                disabled={installing || backingUp}
                 data-testid="desktop-updater-recheck-btn"
               >
                 <Localized id="settings-desktop-updater-check-again">Check again</Localized>

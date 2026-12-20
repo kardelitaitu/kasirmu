@@ -259,6 +259,35 @@ describe('DesktopUpdateCard', () => {
     release?.();
   });
 
+  it('refuses to re-check while an install holds the shared update handle', async () => {
+    // A re-check calls resetVersionStatus(), which releases the shared Update
+    // handle the running downloadAndInstall is holding. The re-check button is
+    // disabled while installing, but the guard must also hold when the click
+    // arrives through a code path that ignores the disabled attribute.
+    const user = userEvent.setup();
+    setUpdate();
+    let release: (() => void) | undefined;
+    mocks.version.instance = {
+      rawJson: { version: '9.9.9' },
+      downloadAndInstall: vi.fn(
+        () => new Promise<void>((res) => { release = res; }),
+      ),
+    };
+    const { resetVersionStatus } = await import('@/hooks/useVersionStatus');
+
+    render(<DesktopUpdateCard />, { wrapper });
+    await user.click(screen.getByTestId('desktop-updater-install-btn'));
+    await waitFor(() =>
+      expect(mocks.version.instance?.downloadAndInstall).toHaveBeenCalledTimes(1),
+    );
+
+    const recheck = screen.getByTestId('desktop-updater-recheck-btn');
+    expect(recheck).toBeDisabled();
+    await user.click(recheck);
+    expect(resetVersionStatus).not.toHaveBeenCalled();
+    release?.();
+  });
+
   it('surfaces a failed install instead of silently keeping the button', async () => {
     const user = userEvent.setup();
     setUpdate();
