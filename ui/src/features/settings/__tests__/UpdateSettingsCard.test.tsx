@@ -93,6 +93,32 @@ describe('UpdateSettingsCard', () => {
       sessionToken: 'mock-session-token',
       customManifestUrl: null,
     });
+    // Up to date means latestVersion reports THIS build. Rendering the
+    // Available Version badge then claimed an update that did not exist.
+    expect(screen.queryByText(/settings-updater-latest-version/)).not.toBeInTheDocument();
+  });
+
+  it('shows the available version badge only for a genuinely newer release', async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockResolvedValueOnce({
+      updateAvailable: true,
+      currentVersion: '0.0.41',
+      latestVersion: '0.0.42',
+      releaseNotes: '',
+      downloadUrl: 'https://example.com/app.apk',
+      sha256: 'abc123sha',
+      fileSizeBytes: 1024,
+      abiMatched: 'arm64-v8a',
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/settings-updater-latest-version/)).toBeInTheDocument();
+    });
+    // The badge must name the NEWER manifest version, not the running one.
+    expect(screen.getByText(/settings-updater-latest-version/).textContent).toContain('version=0.0.42');
   });
 
   it('shows update available and initiates download when cart and offline queue are clean', async () => {

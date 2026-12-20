@@ -17,6 +17,7 @@ import {
 } from '@/api/updater';
 import { pendingOfflineCountScoped, retryOfflineSyncScoped } from '@/api/offline';
 import { isTabletShell } from '@/utils/shellKind';
+import { compareVersions, knownVersion } from '@/utils/updater-manifest';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import './UpdateSettingsCard.css';
 
@@ -575,6 +576,19 @@ export function UpdateSettingsCard() {
     }
   }, [pendingAction]);
 
+  // The latest-version badge must only claim an AVAILABLE version when the
+  // manifest actually reports one newer than this build. A normal up-to-date
+  // check returns latestVersion === currentVersion, and rendering that next to
+  // the current badge read "Available Version: v0.0.41" for a device already on
+  // 0.0.41 — there was nothing available. Both sides go through knownVersion so
+  // the probe's '0.0.0' sentinel cannot manufacture a newer version either.
+  const latestVersion = knownVersion(updateInfo?.latestVersion);
+  const runningVersion = knownVersion(updateInfo?.currentVersion ?? currentVersion);
+  const hasNewerRelease =
+    latestVersion !== null &&
+    runningVersion !== null &&
+    compareVersions(latestVersion, runningVersion) > 0;
+
   return (
     <div className="update-settings-card" data-testid="update-settings-card">
       <div className="update-settings-header">
@@ -605,13 +619,13 @@ export function UpdateSettingsCard() {
               Current Version: v0.0.41
             </Localized>
           </span>
-          {updateInfo?.latestVersion && (
+          {hasNewerRelease && latestVersion && (
             <span className="update-badge update-badge--latest">
               <Localized
                 id="settings-updater-latest-version"
-                vars={{ version: updateInfo.latestVersion }}
+                vars={{ version: latestVersion }}
               >
-                Available Version: v{updateInfo.latestVersion}
+                Available Version: v{latestVersion}
               </Localized>
             </span>
           )}
