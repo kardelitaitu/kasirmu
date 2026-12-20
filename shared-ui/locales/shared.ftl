@@ -168,7 +168,7 @@ update-banner-version-blocked-action = Download from the website
 update-banner-version-blocked-aria = Open the download page in your browser
 update-banner-version-blocked-desc = Your version { $current } is below the minimum { $minimum } required. Please reinstall from the website.
 update-banner-rollback-title = Update may have failed
-update-banner-rollback-desc = This app is running version { $version }, which is older than the version it just updated from. Open the download page to install the previous version over it.
+update-banner-rollback-desc = This app is running version { $current }, which is older than version { $previous }, the version that started the update. Open the download page to install that version over this one.
 update-banner-rollback = Get the previous version
 update-banner-rollback-aria = Open the GitHub releases page in your browser
 

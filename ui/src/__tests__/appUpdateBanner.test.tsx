@@ -104,7 +104,7 @@ const FTL = [
   'update-banner-version-blocked-action = Download from the website',
   'update-banner-version-blocked-aria = Open the download page in your browser',
   'update-banner-rollback-title = Update may have failed:',
-  'update-banner-rollback-desc = This app is running version { $version }, older than the build it updated from.',
+  'update-banner-rollback-desc = This app is running version { $current }, which is older than version { $previous }, the version that started the update.',
   'update-banner-rollback = Get the previous version',
   'update-banner-rollback-aria = Open the GitHub releases page in your browser',
 ].join('\n');
@@ -625,6 +625,14 @@ describe('rollback marker lifecycle', () => {
     );
     // The marker survives: the operator has not resolved anything yet.
     expect(window.localStorage.getItem('updater.previous_version')).toBe('0.0.41');
+
+    // The sentence names BOTH versions correctly: the running build (0.0.40) and
+    // the one the marker recorded before the install (0.0.41). Passing the
+    // marker alone as "the running version" inverted both halves of the report.
+    const desc = readable(document.querySelector('.update-banner-text')?.textContent);
+    expect(desc).toContain('running version 0.0.40');
+    expect(desc).toContain('older than version 0.0.41');
+    expect(desc).not.toContain('running version 0.0.41');
   });
 
   // The rollback action did not do what it said, and its link could not be

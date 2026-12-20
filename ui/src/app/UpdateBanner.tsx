@@ -262,11 +262,18 @@ export default function UpdateBanner() {
           </svg>
           <span className="update-banner-text">
             <Localized id="update-banner-rollback-title"><strong>Update may have failed:</strong></Localized>{' '}
-            {/* The FTL message carries the version; the child is the fallback
-                only, and states what the button does (opens a page) rather than
-                claiming an in-place restore this banner cannot perform. */}
-            <Localized id="update-banner-rollback-desc" vars={{ version: previousVersion }}>
-              <span>This app is running version {previousVersion}, which is older than the version it just updated from.</span>
+            {/* The FTL message carries BOTH versions: the one running now and the
+                one the marker recorded before the install. On this branch they
+                differ — currentVersion is the OLDER build — so passing only the
+                marker as "the running version" states the opposite of what the
+                comparison above just found. The child is the fallback only, and
+                states what the button does (opens a page) rather than claiming
+                an in-place restore this banner cannot perform. */}
+            <Localized
+              id="update-banner-rollback-desc"
+              vars={{ current: currentVersion, previous: previousVersion }}
+            >
+              <span>This app is running version {currentVersion}, which is older than version {previousVersion}, the version that started the update. Open the download page to install that version over this one.</span>
             </Localized>
           </span>
         </div>
