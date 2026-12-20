@@ -172,6 +172,21 @@ export function UpdateSettingsCard() {
    * usable and the retry paths still work.
    */
   const operationInFlightRef = useRef(false);
+  /**
+   * Synchronous mirror of "the offline-queue safety gate is still awaiting its
+   * answer".
+   *
+   * The gate awaits `pendingOfflineCountScoped` BEFORE it calls the download or
+   * install leg, and the step stays `available` / `ready` for that whole wait —
+   * so the row's other button, "Check for Updates", is still mounted and live.
+   * A click on it starts a second manifest check whose answer can overwrite the
+   * step (for example to `up_to_date`) while the action the gate is about to
+   * fire carries on in the background. The gate therefore claims the same
+   * synchronous guard the two legs use and releases it in `finally` (including
+   * when the action was deferred to the offline modal, whose Proceed button
+   * then runs the leg directly).
+   */
+  const gateInFlightRef = useRef(false);
 
   // Unlisten ref for download events
   const unlistenRef = useRef<UnlistenFn | null>(null);
@@ -232,6 +247,10 @@ export function UpdateSettingsCard() {
   // 1. Check for updates
   const handleCheckUpdate = useCallback(async () => {
     if (!sessionToken) return;
+    // A download or install is being prepared or is running: re-checking now
+    // would overwrite the step while the other operation continues, leaving
+    // the card claiming "up to date" during an active download.
+    if (gateInFlightRef.current || operationInFlightRef.current) return;
     setStep('checking');
     setErrorMessage(null);
 
@@ -441,22 +460,28 @@ export function UpdateSettingsCard() {
   // Safety Gate: check offline queue before proceeding with download or install
   const checkSafetyAndProceed = useCallback(
     async (action: () => void) => {
-      if (!sessionToken) {
-        action();
-        return;
-      }
+      if (gateInFlightRef.current || operationInFlightRef.current) return;
+      gateInFlightRef.current = true;
       try {
-        const count = await pendingOfflineCountScoped(sessionToken);
-        if (count > 0) {
-          setPendingCount(count);
-          setPendingAction(() => action);
-          setOfflineModalOpen(true);
-        } else {
+        if (!sessionToken) {
+          action();
+          return;
+        }
+        try {
+          const count = await pendingOfflineCountScoped(sessionToken);
+          if (count > 0) {
+            setPendingCount(count);
+            setPendingAction(() => action);
+            setOfflineModalOpen(true);
+          } else {
+            action();
+          }
+        } catch {
+          // If offline check cannot be read, proceed directly
           action();
         }
-      } catch {
-        // If offline check cannot be read, proceed directly
-        action();
+      } finally {
+        gateInFlightRef.current = false;
       }
     },
     [sessionToken],

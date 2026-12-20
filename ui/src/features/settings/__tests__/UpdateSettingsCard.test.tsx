@@ -949,7 +949,55 @@ describe('UpdateSettingsCard', () => {
     expect(screen.queryByText(/up to date/i)).not.toBeInTheDocument();
   });
 
-});
+  it('does not let a re-check race a download still awaiting the offline gate', async () => {
+    const user = userEvent.setup();
+    let offlineGateCalls = 0;
+    let releaseGate: ((count: number) => void) | undefined;
+    let downloadCalls = 0;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+          fileSizeBytes: 1024,
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') {
+        offlineGateCalls += 1;
+        if (offlineGateCalls === 1) {
+          return new Promise<number>((resolve) => {
+            releaseGate = resolve;
+          });
+        }
+        return Promise.resolve(0);
+      }
+      if (cmd === 'start_apk_download') {
+        downloadCalls += 1;
+        return Promise.resolve('/cache/updates/app.apk');
+      }
+      return Promise.reject(new Error('Unhandled command: ' + cmd));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+
+    // The gate is awaiting its answer, so the card is still on 'available' and
+    // its Check button is mounted. Re-checking now used to start a second
+    // manifest check that overwrote the step while the download was pending.
+    await user.click(screen.getByText('Check for Updates'));
+    expect(
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === 'check_app_update'),
+    ).toHaveLength(1);
+    expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument();
+
+    releaseGate?.(0);
+    await waitFor(() => expect(downloadCalls).toBe(1));
+  });
+
   it('offers the next step that has a chance when the installer never opened', async () => {
     // By the time `launchPackageInstaller` is asked, `prepare_and_launch_update`
     // has already written the pre-update backup AND the two rollback-marker
@@ -1160,3 +1208,4 @@ describe('UpdateSettingsCard', () => {
       expectedSizeBytes: 52428800,
     });
   });
+});
