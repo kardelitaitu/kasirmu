@@ -102,6 +102,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
+      # ── Tag ↔ app version parity, before anything is built ──────
+      # release.yml's release-validate runs this same gate, but android.yml is
+      # a separate workflow triggered by the same tag. Without its own gate a
+      # tag whose version files disagree would still build an APK and attach
+      # latest-android.json for a version the app does not report; the manifest
+      # generator also refuses a tauri.properties versionName mismatch, and this
+      # fails faster (before the Rust/Gradle build) on the same condition.
+      # Tag-only: on workflow_dispatch the ref is a branch, not a release tag.
+      - name: Validate tag vs app versions + changelog heading
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/check-release-version.mjs "${GITHUB_REF_NAME}"
+
       # ── JDK 21, matching apps/mobile-tauri/AGENTS.md ────────────
       # ADAPTED: the retired file pinned JDK 17. The repo now pins 21
       # (`JAVA_HOME` must be JDK 21, never Android Studio's JBR), and CI should

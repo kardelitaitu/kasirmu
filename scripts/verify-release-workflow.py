@@ -758,6 +758,35 @@ def validate_android(text: str) -> list[str]:
 
     steps = list(job.get("steps") or [])
     names = [str(s.get("name", "")) for s in steps]
+
+    # The tag version gate must run in this workflow too, before the build:
+    # release.yml's release-validate is a different workflow, so android.yml
+    # alone could otherwise build and attach a manifest for a tag whose app
+    # versions disagree (the generator also refuses a tauri.properties
+    # versionName mismatch, but only after the whole Android build has run).
+    version_gate_at = next(
+        (i for i, s in enumerate(steps)
+         if "check-release-version.mjs" in str(s.get("run", ""))), -1)
+    if version_gate_at < 0:
+        problems.append(
+            "android-build has no check-release-version.mjs step -- a tag whose "
+            "version files disagree would still build and attach an Android update")
+    else:
+        gate_step = steps[version_gate_at]
+        if "refs/tags/v" not in str(gate_step.get("if", "")):
+            problems.append(
+                "the Android version gate is not gated to tag pushes -- a "
+                "workflow_dispatch run on a branch has no release tag to compare")
+        if "GITHUB_REF_NAME" not in str(gate_step.get("run", "")):
+            problems.append(
+                "the Android version gate does not pass the pushed tag "
+                "(GITHUB_REF_NAME) to check-release-version.mjs")
+        build_at = names.index("Build Android APK") if "Build Android APK" in names else -1
+        if build_at >= 0 and version_gate_at > build_at:
+            problems.append(
+                "the Android version gate runs after Build Android APK -- a "
+                "mismatched tag would pay for the whole build first")
+
     attest_at = next((i for i, s in enumerate(steps)
                       if "attest-build-provenance" in str(s.get("uses", ""))), -1)
     if attest_at < 0:
@@ -986,6 +1015,19 @@ ANDROID_MUTATIONS: list[tuple[str, str, str]] = [
     ("drop the Android attestation step",
      "        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2\n        with:\n          subject-path: |\n            ${{ env.ANDROID_UPDATE_APK }}\n            latest-android.json",
      "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2\n        with:\n          path: latest-android.json"),
+    # The Android tag path builds and attaches its own manifest. release.yml's
+    # release-validate checks the tag against the app versions, but it is a
+    # different workflow: without the same gate here, android.yml alone could
+    # attach a manifest for a tag whose tauri.conf.json says otherwise.
+    ("drop the Android tag version gate",
+     '      - name: Validate tag vs app versions + changelog heading\n        if: startsWith(github.ref, \'refs/tags/v\')\n        run: node scripts/check-release-version.mjs "${GITHUB_REF_NAME}"\n\n',
+     ""),
+    ("run the Android version gate off tag",
+     '        if: startsWith(github.ref, \'refs/tags/v\')\n        run: node scripts/check-release-version.mjs "${GITHUB_REF_NAME}"',
+     '        run: node scripts/check-release-version.mjs "${GITHUB_REF_NAME}"'),
+    ("drop the tag argument from the Android version gate",
+     'run: node scripts/check-release-version.mjs "${GITHUB_REF_NAME}"',
+     'run: node scripts/check-release-version.mjs --self-test'),
 ]
 
 
