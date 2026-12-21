@@ -3685,7 +3685,7 @@ cargo test -p kasirmu-app --lib -- only_a_missing_row
 cargo test -p kasirmu-mobile --lib -- only_a_missing_row
 ```
 
-**Follow-up:** the sibling `list_sync_conflicts_scoped` still decodes the body without looking at the status, so a `403 plan_required` there surfaces as "conflict list decode failed" rather than "your plan does not include this" — same class, different sentence, and the screen shows no rows either way. Filed here rather than fixed because the list's copy is a product decision (it is the one place a Free tenant could be told to upgrade). The same status-collapsing shape was not audited in the other cloud-backed commands.
+**Follow-up:** the sibling `list_sync_conflicts_scoped` used to decode the body without looking at the status, so a `403 plan_required` there surfaced as "conflict list decode failed" rather than a plan refusal — **closed 2026-12-22** in `e60eebcdd` (CONFLICT-LIST-STATUS below). The same status-collapsing shape was not audited in the other cloud-backed commands.
 
 ## TENANT-UNIQUE-01 — The hub's barcode and staff-identity uniqueness rules are cross-tenant (`OPEN 2026-12-10`, filed 2026-12-10 round 28)
 
@@ -5795,3 +5795,45 @@ pre-existing test-style warnings in unrelated files (no finding in `kds_orders.r
 `kds_tests.rs`, or either `setup_lan.rs`).
 
 **Remaining risk / follow-up:** none recorded.
+
+## CONFLICT-LIST-STATUS — a refused conflict list surfaced as "conflict list decode failed" (`CLOSED 2026-12-22`, landed in `e60eebcdd`, added 2026-12-22 round 9)
+
+**Was:** both shells' `list_sync_conflicts_scoped` called `response.json()` unconditionally
+and mapped every error to `AppError::Internal("conflict list decode failed: …")`. A
+`403 {"error":"plan_required"}` from the sync plan middleware
+(`apps/cloud-server/src/sync_api.rs:449` `plan_middleware`) therefore reached the screen as
+an internal error — the UI's generic "Something went wrong" copy — instead of the
+subscription refusal. The resolve command had already been fixed (CONFLICT-RESOLVE-01);
+this is its sibling.
+
+**Fix:** both shells now read the status before decoding through
+`conflict_list_http_outcome(status, body) -> Result<(), AppError>`: `2xx` proceeds,
+`403` + `plan_required` is `CoreErrorKind::SubscriptionUpgradeRequired` (rendered as the
+subscription copy), anything else names the HTTP status. The UI's `userErrorKey` now maps
+`subscriptionupgraderequired` (as well as the two existing subscription subkinds) to
+`app-error-subscription`.
+
+**Proven by** `conflict_list_reports_a_refusal_by_status_not_as_a_decode_failure` on both
+shells (`apps/desktop-tauri/src/commands/sync_test_pins.rs`,
+`apps/mobile-tauri/src/commands/sync_tests.rs`) and the `SubscriptionUpgradeRequired` case
+in `ui/src/__tests__/app-error.test.ts`. The tests pin: 200 proceeds; 403 plan_required is
+the typed subscription error; 403/401/500/502 each name the HTTP status.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-app --lib -- conflict_list
+cargo test -p kasirmu-mobile --lib -- conflict_list
+cd ui && npx vitest run src/__tests__/app-error.test.ts
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-app --lib -- commands::sync` 4 passed /
+0 failed; `cargo test -p kasirmu-mobile --lib -- commands::sync` 29 passed / 0 failed;
+`npx vitest run src/__tests__/app-error.test.ts` 20 passed; `cargo fmt --all -- --check`
+clean; `npx eslint` clean on both changed TS files. `cargo clippy -p kasirmu-app -p
+kasirmu-mobile --all-targets -- -D warnings` reports only a pre-existing loop-index test
+lint at `apps/desktop-tauri/src/commands/topology/topology_command_tests.rs:843`, unrelated
+to this change.
+
+**Remaining risk / follow-up:** the same status-collapsing shape was not audited in the
+other cloud-backed commands.

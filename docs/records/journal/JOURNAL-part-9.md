@@ -5542,3 +5542,24 @@ current enum.
 **Test counts:** `cargo test -p kasirmu-crypto --lib` 44 passed / 0 failed;
 `cargo clippy -p kasirmu-crypto --all-targets -- -D warnings` clean;
 `cargo fmt --all -- --check` clean. No push.
+
+## 2026-12-22 — CONFLICT-LIST-STATUS: a refused conflict list now reports the refusal
+
+**Problem:** `list_sync_conflicts_scoped` on both shells decoded the response body without
+checking the HTTP status, so a `403 plan_required` (Free tenant) surfaced as
+"conflict list decode failed" — a generic internal error — instead of the subscription
+refusal. The resolve command (CONFLICT-RESOLVE-01) had already been fixed; this is its
+sibling.
+
+**Solution:** both shells check the status through a
+`conflict_list_http_outcome(status, body)` helper before decoding: 2xx proceeds,
+403 `plan_required` maps to `CoreErrorKind::SubscriptionUpgradeRequired`, anything else
+names the status. `ui/src/utils/app-error.ts` maps `subscriptionupgraderequired` to the
+subscription copy.
+
+**Commit:** `e60eebcdd` — fix(sync): report a refused conflict list by status, not as a
+decode failure (6 files, +153/−5).
+
+**Test counts:** `cargo test -p kasirmu-app --lib -- commands::sync` 4 passed / 0 failed;
+`cargo test -p kasirmu-mobile --lib -- commands::sync` 29 passed / 0 failed; UI
+`app-error.test.ts` 20 passed; `cargo fmt --all -- --check` clean; eslint clean. No push.
