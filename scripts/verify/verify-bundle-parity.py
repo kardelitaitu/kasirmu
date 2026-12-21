@@ -116,8 +116,10 @@ EXIT CODES
 LIMITATIONS
 ===========
 
-  * `--staged-only PATH …` reads the FULL post-stage file content
-    (not the diff vs. HEAD). Staged files that touch a feature
+  * `--staged-only PATH …` reads the FULL staged INDEX content
+    (not the diff vs. HEAD, and not the working copy). GI-3: a file staged
+    half-way and then edited on disk is judged on the staged blob. Staged
+    files that touch a feature
     containing a 78-baseline-missing key WILL fail-closed — the
     gate is a forcing-function toward incremental baseline
     repair by any contributor who edits that feature. To strictly
@@ -162,6 +164,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -415,8 +418,28 @@ def extract_dynamic_id_literals(text: str) -> list[tuple[str, int]]:
     return found
 
 
+def staged_index_text(base: Path, rel: str) -> str | None:
+    """The bytes the INDEX holds for `rel`, or None when they cannot be read.
+
+    GI-3: `--staged-only` used to scan the working copy under a staged name,
+    so a file staged half-way was judged on content no commit contains. The
+    commit is the index, so the gate reads the blot from there.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "show", f":{rel}"],
+            cwd=str(base), capture_output=True, text=True, check=True,
+        )
+    except Exception as exc:
+        print(f"warning: --staged-only cannot read the index blob for {rel}: {exc}",
+              file=sys.stderr)
+        return None
+    return proc.stdout
+
+
 def extract_ids_from_source(
     path: Path,
+    text: str | None = None,
 ) -> tuple[list[tuple[str, int]], int]:
     """Return ([(id, line_number), ...], untracked_count) for one file.
 
@@ -435,7 +458,7 @@ def extract_ids_from_source(
     from literal id to variable visibly drops coverage rather than
     doing so silently.
     """
-    text = strip_comments(path.read_text(encoding="utf-8"))
+    text = strip_comments(path.read_text(encoding="utf-8") if text is None else text)
     results: list[tuple[str, int]] = []
     open_count = sum(1 for _ in LOCALIZED_OPEN_PATTERN.finditer(text))
     literal_count = 0
@@ -475,6 +498,7 @@ KIND_LABELS = {
 def extract_sites_from_source(
     path: Path,
     kinds: set[str],
+    text: str | None = None,
 ) -> tuple[list[tuple[str, str, int]], int, int]:
     """Return ([(kind, id, line)], untracked_localized, dynamic_getstring).
 
@@ -482,12 +506,13 @@ def extract_sites_from_source(
     numbers always point at the literal itself, never at the enclosing
     call, so `[file:line]` in the report is directly clickable.
     """
-    text = strip_comments(path.read_text(encoding="utf-8"))
+    raw = path.read_text(encoding="utf-8") if text is None else text
+    text = strip_comments(raw)
     sites: list[tuple[str, str, int]] = []
 
     untracked_localized = 0
     if "localized" in kinds:
-        ids, untracked_localized = extract_ids_from_source(path)
+        ids, untracked_localized = extract_ids_from_source(path, raw)
         sites.extend(("localized", id_, line) for id_, line in ids)
 
     dynamic_getstring = 0
@@ -664,6 +689,7 @@ def shell_ladder() -> int:
     """
     import contextlib
     import io
+    import subprocess
     import tempfile
 
     def run(root, *argv):
@@ -734,12 +760,23 @@ def shell_ladder() -> int:
             return 1
         shell += 1
         # rung 5: --staged-only joins the positional under the FIXTURE and
-        # grades it strictly -- no warning, no informational zero
+        # grades it strictly -- no warning, no informational zero. GI-3: the
+        # fixture stages the file in a real git index and then CLEANS the
+        # working copy, so only an index reader can still fail closed.
         root = build(tmp, code=BROKEN_CODE)
+        git = ["git", "-C", str(root)]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "ui/src/features/demo.tsx"], check=True)
+        for staged in ("shared-ui/locales/demo.ftl", "shared-ui/locales/demo.id.ftl"):
+            subprocess.run(git + ["add", staged], check=True)
+        (root / "ui" / "src" / "features" / "demo.tsx").write_text(
+            '<Localized id="app-title" />\n', encoding="utf-8", newline="\n"
+        )
         rc, said = run(root, "--staged-only", "ui/src/features/demo.tsx")
         if rc != 1 or "1 missing key(s)." not in said \
                 or "none are eligible" in said:
             print("  x rung 5: a staged fixture path must grade strictly rc 1 "
+                  "from index bytes after the working copy is cleaned "
                   "(rc=%r said=%r)" % (rc, said[-220:]), file=sys.stderr)
             return 1
         shell += 1
@@ -787,8 +824,9 @@ def main(argv=None, root=None) -> int:
         action="store_true",
         help="Scan only files passed positionally (intended for the "
              "pre-commit hook). Bypasses the full ui/src/features/ "
-             "rglob. Files outside FEATURE_DIR or nonexistent are "
-             "skipped with a warning; if NO eligible feature files "
+             "rglob. Files are judged from their staged INDEX blob (not the "
+             "working copy); files outside FEATURE_DIR or absent from the "
+             "index are skipped with a warning; if NO eligible feature files "
              "are found, exit 0 (informational: nothing verified, no "
              "regression introduced). When at least one eligible file "
              "is found, fail-closed on any missing key the same as "
@@ -969,16 +1007,14 @@ def main(argv=None, root=None) -> int:
     # every path was filtered out, exit 0 loudly; otherwise proceed
     # with the eligible subset under the same strict-mode semantics
     # as the default scan.
+    staged_texts: dict[str, str] = {}
     if args.staged_only:
         staged: list[Path] = []
         for raw in args.paths:
             path = base / raw
-            if not path.exists():
-                print(
-                    f"warning: --staged-only path not found, skipping: {raw}",
-                    file=sys.stderr,
-                )
-                continue
+            # GI-3: a staged path exists in the INDEX even when the working
+            # copy has been cleaned — its existence is judged by the blob read
+            # below, not by `path.exists()`.
             if not any(_is_descendant(path, d) for d in scan_dirs):
                 print(
                     f"warning: --staged-only path outside "
@@ -986,6 +1022,12 @@ def main(argv=None, root=None) -> int:
                     file=sys.stderr,
                 )
                 continue
+            # GI-3: judge the INDEX bytes, not the working copy. A staged file
+            # cleaned on disk after staging still grades what the commit holds.
+            blob = staged_index_text(base, path.relative_to(base).as_posix())
+            if blob is None:
+                continue
+            staged_texts[path.relative_to(base).as_posix()] = blob
             staged.append(path)
         if not staged:
             print(
@@ -1007,10 +1049,12 @@ def main(argv=None, root=None) -> int:
             }
         )
     for path in source_files:
-        extracted, untracked, dynamic_gs = extract_sites_from_source(path, kinds)
+        relpath = path.relative_to(base).as_posix()
+        extracted, untracked, dynamic_gs = extract_sites_from_source(
+            path, kinds, staged_texts.get(relpath)
+        )
         untracked_total += untracked
         dynamic_getstring_total += dynamic_gs
-        relpath = path.relative_to(base).as_posix()
         for kind, id_, line in extracted:
             sites.append((kind, id_, relpath, line))
 
