@@ -19,7 +19,7 @@
 -- This file closes the remaining 7. It is deliberately SEPARATE from
 -- scripts/db/rls-cutover.sql because that script is executed VERBATIM by two tests
 -- (include_str! at apps/cloud-server/src/db_tests.rs:955 and
--- src/webhooks_tests.rs:964), and both pin its current behaviour — editing it in
+-- src/webhooks_tests.rs:973), and both pin its current behaviour — editing it in
 -- place would change what those tests prove, in the same commit that changes
 -- what production runs. Two files make the delta reviewable.
 --
