@@ -2559,7 +2559,7 @@ cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-bridge --lib impo
 cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-cli -- kasirpkg_imports_a_products_only
 ```
 
-**Follow-up (recorded, not fixed):** the categories arm still runs before the users arm but roles are NOT an exported type, so a package whose users carry a custom `role_id` the target store lacks still aborts the whole import on the `users.role_id` foreign key; the CLI test helper only exists because the target is hand-seeded with `role-1` (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:858-866`). Whether custom role ids are reachable from production is not established, so it was left open rather than guessed at. Separately, the five `serde_json::from_value::<T>` arms in the CLI import still swallow decode failures with `if let Ok(..)` and count nothing, so a package written by a build whose row shape drifted imports zero rows of that type and still exits 0 — the export side was already hardened against that shape by O-M50, the import side is not.
+**Follow-up (recorded, not fixed):** the categories arm still runs before the users arm but roles are NOT an exported type, so a package whose users carry a custom `role_id` the target store lacks still aborts the whole import on the `users.role_id` foreign key; the CLI test helper only exists because the target is hand-seeded with `role-1` (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:865-873`). Whether custom role ids are reachable from production is not established, so it was left open rather than guessed at. The separate decode-swallow half is now closed as **IMPORT-04** below (`bc204bd51`): all five arms in both lanes abort with the arm name and row position, so a drifted package cannot import zero rows and report success.
 
 ## REP-03R — Menu engineering bucketed its days in UTC, so a WIB store saw the wrong day of takings (`CLOSED 2026-12-10`, landed in `cd08e44ab`, added 2026-12-10 round 11)
 
@@ -5669,3 +5669,26 @@ propagates its error. What that grep cannot see is a **transaction boundary**, w
 of a function's signature rather than of a statement's error handling. The next census of a
 write-heavy area should diff the two arms' signatures against each other: a pair that mirrors in
 error handling and disagrees in transaction shape is the shape of this defect.
+
+
+## IMPORT-04 — an undecodable `.kasirpkg` row was silently skipped in both import lanes, and the import reported success (`CLOSED 2026-12-21`, landed in `bc204bd51`, added 2026-12-21)
+
+**Was:** all five row-decoding arms in both lanes — `crates/kasirmu-cli/src/commands/kasirpkg.rs` (categories/products/sales/customers/users) and its twin `crates/kasirmu-bridge/src/data.rs` — wrapped the decode in `if let Ok(row) = serde_json::from_value::<T>(val)`. A row written by a build whose shape had drifted, or a hand-edited row, was dropped without a count, without a warning and without an error: the package imported zero rows of that type and the CLI exited 0 / the bridge returned `Ok` with a short `*_imported` count. The export side had already been hardened against this failure shape by O-M50; the import side had not. The coupling case is real and tested: `User::pin_hash` has no `#[serde(default)]`, so a user row omitting it failed the decode and every user vanished while the command reported success (`platform/core/src/staff_tests.rs::user_deserialization_requires_pin_hash` already pinned the deserialization half).
+
+**Fix:** each arm now binds the decoded row through `decode_import_row<T: DeserializeOwned>(val, arm, row)` — `crates/kasirmu-cli/src/commands/kasirpkg.rs:322` and `crates/kasirmu-bridge/src/data.rs:545` — which propagates the decode error through `?` with the arm name and the 1-based row index in the message. Because every arm runs inside the import transaction, the `?` rolls the whole package back instead of partially importing it: no rows are committed from a package that cannot be decoded. The bridge maps the failure to `BridgeError::Invalid` (a bad package is a bad request, not an internal error).
+
+**Proven by** (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`, `crates/kasirmu-bridge/src/data_tests.rs`):
+- `kasirpkg_import_reports_a_row_that_cannot_be_decoded` (CLI) — a package with one valid product and one malformed product row must fail with `products` and `row 2` in the error, and the categories/products counts must be 0 (whole-transaction rollback). RED against the old `if let Ok(..)`: the import returned `Ok(())`, printed `import complete — 2 records written.`, and the assertion failed on `()` (error was absent).
+- `kasirpkg_import_reports_a_user_row_missing_pin_hash` (CLI) — a user row missing `pin_hash` must fail naming `users` and `pin_hash`, with 0 users written. RED before the fix (same silent-success output).
+- `import_data_reports_a_row_that_cannot_be_decoded` (bridge) — one good product plus two malformed customer rows must return `Err` naming `customers` and `row 1`, and the product arm that ran first must be rolled back to 0. RED returned `ImportDataResult { products_imported: 1, customers_imported: 0, ... }` with `Ok`.
+
+**Re-derive, verbatim:**
+
+```bash
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-cli --lib kasirpkg_import_reports_a_
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-bridge --lib import_data_reports_a_row_that_cannot_be_decoded
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-cli --lib` → **172 passed / 0 failed**; `cargo test -p kasirmu-bridge --lib data::` → **64 passed / 0 failed**; `cargo test -p platform-core --lib user_deserialization_requires_pin_hash` → 1 passed; scoped `cargo clippy -p kasirmu-cli -p kasirmu-bridge --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean.
+
+**Scope note / remaining risk:** the bridge's two batch quota gates in `crates/kasirmu-bridge/src/data/helpers.rs:199,247` still `filter_map(..ok())` while counting rows for the pre-transaction quota check. A malformed row is not counted there, but the import loop now aborts on that same row before committing, so the gate can only under-count a batch that will be refused anyway — fail-closed rather than fail-open. Not changed here to keep this slice on the import loop; the gate's count remains a lower bound on the decoded rows.

@@ -3,9 +3,9 @@
 //! These prove the CONTRACT, not any lane's behaviour. Two of the three
 //! funnelled accessors do have production callers now — `set_with_policy` from
 //! sync ingest (`platform/sync/src/queue.rs:531` and `:702`, RemoteSync) and
-//! from the bridge restore door (`crates/kasirmu-bridge/src/data.rs:704`,
+//! from the bridge restore door (`crates/kasirmu-bridge/src/data.rs:934`,
 //! PortablePackage), and `load_exportable` from the bridge export door
-//! (`data.rs:401`) — while `set_batch_with_policy` still has none, because the
+//! (`data.rs:428`) — while `set_batch_with_policy` still has none, because the
 //! CLI `.kasirpkg` lane asks the policy directly and has no platform-core
 //! dependency edge. Each of those lanes pins its own behaviour in its own
 //! suite, so the questions here are only (a) does a refusal refuse, (b) is it

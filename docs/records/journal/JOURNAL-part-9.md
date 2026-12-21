@@ -5360,3 +5360,37 @@ Open objectives carried verbatim: UPDR-01 wiring stays OPEN as owner-design work
 discriminator); PLG-LINETARGET-01 implementation stays OPEN as owner-design work (the sale model has
 no per-line discount field). The PR/push decision is the user (branch 0.0.42 has no upstream and no
 open PR).
+
+## 2026-12-21 — IMPORT-04: undecodable .kasirpkg rows are now a hard error in both import lanes
+
+**Problem:** The five row-decoding arms in `crates/kasirmu-cli/src/commands/kasirpkg.rs` and
+their twins in `crates/kasirmu-bridge/src/data.rs` were `if let Ok(row) =
+serde_json::from_value::<T>(val)`. A package written by a build whose row shape drifted, or a
+hand-edited package, imported zero rows of that type, counted none, and reported success (CLI
+exit 0, bridge `Ok` with a short `*_imported` count). The export side had been hardened against
+this shape by O-M50; the import side had not. The IMP-01 register follow-up recorded this exact
+residue.
+
+**Solution:** `decode_import_row<T: DeserializeOwned>(val, arm, row)` (CLI
+`crates/kasirmu-cli/src/commands/kasirpkg.rs:322`, bridge `crates/kasirmu-bridge/src/data.rs:545`)
+propagates the decode error through `?` with the arm name and 1-based row index. Since every arm
+runs inside the import transaction, the `?` rolls the whole package back. The bridge maps to
+`BridgeError::Invalid`. Grounded in Red-before-Green on three tests: two in
+`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs` (malformed product row; user row missing
+`pin_hash`) and one in `crates/kasirmu-bridge/src/data_tests.rs` (malformed customer row after a
+good product arm), each observed failing with the retired silent-skip behaviour first. Stale
+comments claiming the arms swallow decode failures were updated in the same commit.
+
+**Commits:** `bc204bd51` — fix(import): abort loudly on an undecodable kasirpkg row.
+
+**Test counts:** `cargo test -p kasirmu-cli --lib` 172 passed / 0 failed; `cargo test -p
+kasirmu-bridge --lib data::` 64 passed / 0 failed; `cargo test -p platform-core --lib
+user_deserialization_requires_pin_hash` 1 passed; scoped clippy clean; `cargo fmt --all --
+--check` clean.
+
+**Remaining risks / follow-ups:** the bridge batch quota gates in
+`crates/kasirmu-bridge/src/data/helpers.rs:199,247` still `filter_map(..ok())` when counting
+rows pre-transaction. A malformed row is under-counted there, but the import loop now aborts on
+that row before committing, so the gate under-counts only a batch that will be refused anyway
+(fail-closed); left unchanged to keep the slice on the import loop. The custom-`role_id` FK half
+of the IMP-01 follow-up remains open. No push.
