@@ -3,10 +3,10 @@
 # Usage — run these from the repo ROOT. `--project-directory .` is load-bearing: Compose
 # otherwise takes this file's own directory as the project dir and ignores the repo-root
 # .env, which is where OZ_LICENSE_PRIVATE_KEY and the Google keys live. Every
-# ops/docker recipe already passes it (scripts/verify-docker-all.sh:80).
+# ops/docker recipe already passes it (scripts/verify/verify-docker-all.sh:80).
 #
 # Usage:
-#   1. Generate keys:  .\scripts\generate-license-keys.ps1  (PowerShell)
+#   1. Generate keys:  .\scripts\release\generate-license-keys.ps1  (PowerShell)
 #   2. Start server:   docker compose --project-directory . -f apps/license-server/docker-compose.yml up -d
 #   3. Create admin:   docker compose --project-directory . -f apps/license-server/docker-compose.yml exec license-server \
 #                        /pb/pocketbase superuser upsert admin@ozpos.my.id password123
@@ -47,8 +47,8 @@ services:
       - "8080:8080"
     environment:
       # REQUIRED — Compose fails fast if unset (DOCKER-04). Generate keys:
-      # bash scripts/generate-license-keys.sh / .\scripts\generate-license-keys.ps1
-      OZ_LICENSE_PRIVATE_KEY: "${OZ_LICENSE_PRIVATE_KEY:?OZ_LICENSE_PRIVATE_KEY is required (generate: bash scripts/generate-license-keys.sh)}"
+      # bash scripts/release/generate-license-keys.sh / .\scripts\release\generate-license-keys.ps1
+      OZ_LICENSE_PRIVATE_KEY: "${OZ_LICENSE_PRIVATE_KEY:?OZ_LICENSE_PRIVATE_KEY is required (generate: bash scripts/release/generate-license-keys.sh)}"
 
       # Google sign-in (ADR #54), for exercising the flow locally — see the header. Compose
       # passes ONLY what this list names, so a variable set on the host is dropped otherwise.

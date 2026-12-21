@@ -57,8 +57,8 @@ export function formatPaymentMethodLabel(
  *
  * Kept as plain string literals, deliberately NOT built from a template: the
  * pre-commit Fluent gates pattern-match on source text —
- * scripts/verify-bundle-parity.py --include-getstring (code -> bundle) and
- * scripts/verify-ftl-orphans.py (bundle -> code, "a reference you delete must
+ * scripts/verify/verify-bundle-parity.py --include-getstring (code -> bundle) and
+ * scripts/verify/verify-ftl-orphans.py (bundle -> code, "a reference you delete must
  * not strand a key"). Composing these names at runtime would make
  * eod-tag-over / eod-tag-short orphans on paper and invite a real key deletion.
  * Pinned by __tests__/salesLiteralSingleSource.test.ts.

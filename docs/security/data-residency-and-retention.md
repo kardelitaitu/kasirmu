@@ -47,7 +47,7 @@ the contract it must satisfy.
 ## 2. Data inventory (what syncs, what stays)
 
 Cloud Postgres (row-level-security enforced on all tenant-bearing tables —
-`scripts/generate-pg-migration.py` `RLS_TABLES`, fail-closed exemption gate
+`scripts/db/generate-pg-migration.py` `RLS_TABLES`, fail-closed exemption gate
 `07197574`):
 
 - **Sales data**: `sales`, `sale_lines`, `refunds` — pushed from devices

@@ -154,7 +154,7 @@ fn sqlite_error_is_row_verdict(e: &rusqlite::Error) -> bool {
 /// `oz.tenant_id` GUC **locally** (`set_config(..., is_local := true)`), so
 /// it auto-resets when the transaction ends — a leaked session-level
 /// setting on a recycled pooled connection could expose the previous
-/// borrower's tenant once RLS is FORCEd (see `scripts/rls-cutover.sql`).
+/// borrower's tenant once RLS is FORCEd (see `scripts/db/rls-cutover.sql`).
 /// While the app still connects as the table owner (which bypasses RLS)
 /// this is a no-op; at cutover it becomes the per-request `SET LOCAL
 /// oz.tenant_id` the `tenant_isolation` policy keys on.

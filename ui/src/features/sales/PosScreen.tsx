@@ -904,7 +904,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           // branch whenever no workspace session existed, the invoke was rejected as an
           // unknown command, and the `catch` below silently rendered the raw location id.
           // Gate the fallback on the shell as well as the token. Found by
-          // scripts/verify-ipc-parity.py; see
+          // scripts/verify/verify-ipc-parity.py; see
           // docs/records/audits/2026-10-19-ipc-door-missing-and-root-debris.md.
           const info =
             sessionToken || !isTabletShell()

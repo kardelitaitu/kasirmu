@@ -1584,7 +1584,7 @@ fn drift_pin_no_computed_command_names_in_ui() {
 /// what a mock is for, not a screen assembling one.
 ///
 /// Grounded in the extractor both gates exist to agree with, so this is a rule and not a
-/// convenience: `scripts/verify-ipc-parity.py` names seven production roots (`UI_SCAN_DIRS`,
+/// convenience: `scripts/verify/verify-ipc-parity.py` names seven production roots (`UI_SCAN_DIRS`,
 /// :83) and its walks drop any `__tests__` path (:149 for the command extractor, :274 for the
 /// second pass). The parity surface is production source only, so a test file cannot skew it
 /// in either direction and is not what the computed-name ban protects.

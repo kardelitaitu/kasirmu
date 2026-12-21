@@ -732,7 +732,7 @@ describe('AnalyticsScreen layout shell', () => {
   // helper, so a wrong isoDaysAgo could never be caught here. That is the
   // R36-01 defect class, and the sibling screen tests (Dashboard, SalesReport,
   // CustomReport, MenuEngineering) all avoid it deliberately.
-  // scripts/check-tz-invariance.py replays this file under four host zones; if
+  // scripts/checks/check-tz-invariance.py replays this file under four host zones; if
   // the range ever depended on the device calendar these would diverge.
   it('applies quick range presets to the custom date pickers', () => {
     renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);

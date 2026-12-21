@@ -266,7 +266,7 @@ describe('AppShell — T3 declared-layout render branches', () => {
     expect(pageNode().parentElement?.className).toBe(CONTENT_INNER);
   });
 
-  // WHY THIS CASE EXISTS: scripts/check-page-headings.py proves every registered
+  // WHY THIS CASE EXISTS: scripts/checks/check-page-headings.py proves every registered
   // page SOURCE contains an <h1>. It cannot see the shell, and the shell renders
   // the page. If a shell ever grows a heading of its own, every page silently
   // becomes a two-h1 page and the source-level gate stays green -- the same

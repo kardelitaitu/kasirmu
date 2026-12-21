@@ -317,7 +317,7 @@ fn test_deserialize_manifest_json() {
 /// can report them.
 ///
 /// This is the CLIENT half of a contract whose other half is
-/// `scripts/generate-android-manifest.mjs`. The generator's `--self-test` reads
+/// `scripts/android/generate-android-manifest.mjs`. The generator's `--self-test` reads
 /// this file and fails when the two disagree, so the pair is checked from both
 /// ends rather than trusted from one. The failure it prevents does not look like
 /// a failure: a manifest keyed `android-arm64` instead of `android-arm64-v8a`
@@ -369,7 +369,7 @@ fn a_universal_only_manifest_reaches_an_arm64_device() {
 
 /// The manifest the generator emits uses these exact JSON keys, and
 /// `AndroidUpdateManifest` is what parses them. This fixture is the serialized
-/// shape `scripts/generate-android-manifest.mjs` produces — including
+/// shape `scripts/android/generate-android-manifest.mjs` produces — including
 /// `release_date`, `version_code`, `min_supported_version` and the
 /// `android-universal` key — so a divergence fails here as well as in the
 /// generator's own self-test.
@@ -831,7 +831,7 @@ fn test_prepare_update_result_wire_keys_are_camel_case() {
 fn test_manifest_still_parses_snake_case_keys() {
     // The inverse contract, pinned beside the three above so a well-meaning
     // `rename_all` cannot be added to the manifest structs "for consistency".
-    // This is the shape scripts/generate-android-manifest.mjs writes.
+    // This is the shape scripts/android/generate-android-manifest.mjs writes.
     let json_data = r#"{
         "version": "0.0.42",
         "release_date": "2026-12-14T00:00:00Z",

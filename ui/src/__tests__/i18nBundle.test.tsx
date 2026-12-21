@@ -421,7 +421,7 @@ describe('withFluentLocale integration', () => {
 // hard-failing CI would block every PR until translators finish
 // the work, which is a disproportionate maintenance cost. Instead
 // these tests emit a `[i18n]`-prefixed `console.warn` whenever
-// the condition is detected, and `scripts/lint-i18n.sh` greps the
+// the condition is detected, and `scripts/dev/lint-i18n.sh` greps the
 // captured output for that prefix and exits non-zero. That script runs as
 // the `i18n` job of `.github/workflows/dev-ci.yml` and as a pre-commit
 // gate. Translator engagement is async, but the gate IS blocking: it was
@@ -464,11 +464,11 @@ describe('i18n translation completeness', () => {
 // it checks is worse than no test: the name is what a reader trusts.
 //
 //   * DIRECTION — en → id only. The reverse is NOT unowned, contrary to
-//     what this comment used to imply: scripts/verify-bundle-parity.py
+//     what this comment used to imply: scripts/verify/verify-bundle-parity.py
 //     checks each locale separately and reports "missing in en .ftl
 //     only" at getString, <Localized id> and i18nKey sites alike. It is
 //     the authoritative whole-tree check in BOTH directions, and
-//     scripts/verify-ftl-orphans.py:341 records that a test here
+//     scripts/verify/verify-ftl-orphans.py:341 records that a test here
 //     claiming otherwise was tried and is false.
 //   * SCOPE — shared, sales and multi-location, because those are the
 //     three bundles this test file imports. Extending it to all

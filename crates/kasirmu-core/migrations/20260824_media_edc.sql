@@ -4,7 +4,7 @@
 --
 -- All three tables are tenant-scoped for cloud parity: they carry a
 -- `tenant_id` column and are listed in the PG RLS policy array (see
--- scripts/generate-pg-migration.py RLS_SQL + the hand-ported block in
+-- scripts/db/generate-pg-migration.py RLS_SQL + the hand-ported block in
 -- 20260813_init.pg.sql). Local single-tenant SQLite rows use the
 -- 'default' tenant.
 

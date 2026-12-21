@@ -98,7 +98,7 @@ cadangan SQLite sebelum memasang (`:62`). Bagian ini sekarang memisahkan keduany
 
 **Dipertahankan setelah diperiksa:** nama penginstal `kasir.mu_<versi>_x64-setup.exe` cocok dengan
 `productName` di `apps/desktop-tauri/tauri.conf.json:3` dan target NSIS+MSI; verifikasi tanda tangan
-nyata (`pubkey` di `tauri.conf.json:68-77`, `scripts/verify-updater-signature.mjs`); tidak ada tombol
+nyata (`pubkey` di `tauri.conf.json:68-77`, `scripts/verify/verify-updater-signature.mjs`); tidak ada tombol
 rollback; WebView2 tersedia di Windows 10/11; wizard penyiapan dan "paket gratis mulai saat peluncuran
 pertama" tetap cocok dengan `setup-wizard` dan `activation`.
 

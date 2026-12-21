@@ -72,7 +72,7 @@ fn sqlite3_cli_available() -> bool {
 /// does not path-translate (it only rewrites paths that are standalone argv
 /// elements), so a POSIX absolute path fails with a bare `cannot open
 /// "/c/..."` and no file is written. Windows callers already pass a backslash
-/// path, which sqlite3 accepts. `scripts/backup-db.sh` hit the same trap in
+/// path, which sqlite3 accepts. `scripts/db/backup-db.sh` hit the same trap in
 /// shell form; see `sqlite3_dot_arg` there for the `cygpath` translation.
 fn sqlite3_backup(source_path: &str, backup_path: &str) -> Result<(), String> {
     let output = Command::new("sqlite3")

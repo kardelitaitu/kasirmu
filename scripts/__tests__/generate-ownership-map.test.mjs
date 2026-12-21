@@ -2,7 +2,7 @@
 /**
  * scripts/__tests__/generate-ownership-map.test.mjs
  *
- * Tests the REFUSALS and the FORMATTING of scripts/generate-ownership-map.mjs.
+ * Tests the REFUSALS and the FORMATTING of scripts/dev/generate-ownership-map.mjs.
  *
  * Two claims this module makes and nothing used to check:
  *
@@ -32,9 +32,9 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import { parseSource, render, compareWithTarget, writeTarget } from '../generate-ownership-map.mjs';
+import { parseSource, render, compareWithTarget, writeTarget } from '../dev/generate-ownership-map.mjs';
 
-const SCRIPT = join(dirname(dirname(fileURLToPath(import.meta.url))), 'generate-ownership-map.mjs');
+const SCRIPT = join(dirname(dirname(fileURLToPath(import.meta.url))), 'dev', 'generate-ownership-map.mjs');
 // Newlines are built, never typed: an escape inside a regex literal is exactly
 // the kind of invisible detail this file is pinning, and it bit once already.
 const NL = String.fromCharCode(10);
@@ -217,7 +217,7 @@ describe('the live generator', () => {
       const res = check(target);
       assert.strictEqual(res.status, 1, res.stdout + res.stderr);
       assert.match(res.stderr, /ownership map drift:/);
-      assert.match(res.stderr, /run: node scripts\/generate-ownership-map\.mjs/);
+      assert.match(res.stderr, /run: node scripts\/dev\/generate-ownership-map\.mjs/);
       assert.strictEqual(res.stdout, '', 'drift must not print the ok: line');
     });
   });

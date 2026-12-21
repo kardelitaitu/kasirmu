@@ -6,7 +6,7 @@
      VERIFIED — the call: `try_init_with_file_or_stdout` (`apps/desktop-tauri/src/app_setup.rs:32`).
      NOT RE-MEASURED — an actual Windows run; there is no Windows host in this checkout's environment, so the path shape rests on the resolver's documented behaviour plus the two in-repo statements above. -->
 
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 0 minor) · Repaired: NINE operational references to the built executable named `kasir.mu.exe` — the portable EXE path, the log-redirect command, the Task Manager row, the Event Viewer search, the firewall rule and the double-click launch step. The binary target is `kasirmu-app` (`apps/desktop-tauri/Cargo.toml` [[bin]] name), which is what `scripts/build-exe-release.ps1:193/:211` actually produces; `kasir.mu` is the BUNDLE product name (`tauri.conf.json` productName), so it names the installer, not the portable EXE. The Linux sibling in the same matched set already used `kasirmu-app` throughout — the drift was one-sided, which is what the matched-set rule exists to catch. Also repaired: the seed-block comment called the CLI "the oz CLI"; the binary is `kasir` (crates/kasirmu-cli/Cargo.toml [[bin]] name). The prior stamp's own claim that the binary path "matches the script" was TRUE and referred to `kasirmu-app.exe`, but the body below it had never been updated to match. · VERIFIED AND LEFT ALONE: the seed-correction block's dated `[[bin]]` list (11 targets) is exact; `-BuildConfig` (:5) and `-NoInstaller` (:11) params exist; the three pre-restructure package names in the 2026-09-09 block are dated evidence and stay; productName `kasir.mu` / identifier `mu.kasir.app` confirmed; window 1280x800; all related links resolve. · NOT re-measured: whether the app launches, what the smoke checks assert, or any timing threshold.
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 0 minor) · Repaired: NINE operational references to the built executable named `kasir.mu.exe` — the portable EXE path, the log-redirect command, the Task Manager row, the Event Viewer search, the firewall rule and the double-click launch step. The binary target is `kasirmu-app` (`apps/desktop-tauri/Cargo.toml` [[bin]] name), which is what `scripts/release/build-exe-release.ps1:193/:211` actually produces; `kasir.mu` is the BUNDLE product name (`tauri.conf.json` productName), so it names the installer, not the portable EXE. The Linux sibling in the same matched set already used `kasirmu-app` throughout — the drift was one-sided, which is what the matched-set rule exists to catch. Also repaired: the seed-block comment called the CLI "the oz CLI"; the binary is `kasir` (crates/kasirmu-cli/Cargo.toml [[bin]] name). The prior stamp's own claim that the binary path "matches the script" was TRUE and referred to `kasirmu-app.exe`, but the body below it had never been updated to match. · VERIFIED AND LEFT ALONE: the seed-correction block's dated `[[bin]]` list (11 targets) is exact; `-BuildConfig` (:5) and `-NoInstaller` (:11) params exist; the three pre-restructure package names in the 2026-09-09 block are dated evidence and stay; productName `kasir.mu` / identifier `mu.kasir.app` confirmed; window 1280x800; all related links resolve. · NOT re-measured: whether the app launches, what the smoke checks assert, or any timing threshold.
 
 Prior stamps, retained verbatim (delimiters stripped — a markdown comment cannot nest):
   Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · Supersedes the 2026-09-29 marker below, kept verbatim. Repaired: the seed-section correction note described the workspace's 11 `[[bin]]` targets as `oz`, `oz-cloud-server`, `oz-pos-app`, `oz-pos-tablet` + seven bins — every one of those names is gone. Measured from every `[[bin]]` block: the targets are `kasir` (the CLI), `kasirmu-cloud`, `kasirmu-app`, `kasirmu-mobile`, and the seven `tools/fuzz` bins. The note now carries the current names, which is what makes its "there is no `seeder` binary" conclusion re-checkable. · Repaired against branch `0.0.41` at `134aaed1b`.
@@ -14,11 +14,11 @@ Prior stamps, retained verbatim (delimiters stripped — a markdown comment cann
 -->
 
 # Windows Desktop Launch Test — kasir.mu
-<!-- Superseded audit marker (2026-09-09, body kept verbatim) · DSH · status: ACCURATE (re-verified 2026-09-18: binary path and lib/bin names re-pointed to kasirmu-app / kasirmu_app_lib after the T3-2 rename), 1 precision note (seed references flagged, not fixed) . Verified-true: scripts/build-exe-release.ps1 exists with -BuildConfig (line 5) and -NoInstaller (line 11) params; expected binary path apps/desktop-tauri/target/release/kasirmu-app.exe matches the script (scripts/build-exe-release.ps1:211); Tauri productName kasir.mu (apps/desktop-tauri/tauri.conf.json) so installer is kasir.mu_0.0.X_x64-setup.exe; window 1280x800 confirmed; internal doc links resolve (../../records/releases/checklist.md; ../operations/vps-migration.md, docker-deployment.md, runbook.md tracked); Rust MSRV 1.88 (rust-toolchain.toml), Node>=22/npm>=11 (ui/package.json:80-82). FLAGGED not fixed: Option A runs cargo run --bin seeder (line 30) but no seeder binary exists in the repo (git grep name=seeder empty; apps/desktop-tauri/Cargo.toml defines only kasirmu-app and kasirmu_app_lib); Settings to Database to Seed Sample Data (line 34) and login error No staff accounts found (line 44) do not exist in code (absent from ui/src/features/settings/ and all .rs). Doc claims about a seed path that does not exist; left for the doc owner under code/config drift rule D. -->
+<!-- Superseded audit marker (2026-09-09, body kept verbatim) · DSH · status: ACCURATE (re-verified 2026-09-18: binary path and lib/bin names re-pointed to kasirmu-app / kasirmu_app_lib after the T3-2 rename), 1 precision note (seed references flagged, not fixed) . Verified-true: scripts/release/build-exe-release.ps1 exists with -BuildConfig (line 5) and -NoInstaller (line 11) params; expected binary path apps/desktop-tauri/target/release/kasirmu-app.exe matches the script (scripts/release/build-exe-release.ps1:211); Tauri productName kasir.mu (apps/desktop-tauri/tauri.conf.json) so installer is kasir.mu_0.0.X_x64-setup.exe; window 1280x800 confirmed; internal doc links resolve (../../records/releases/checklist.md; ../operations/vps-migration.md, docker-deployment.md, runbook.md tracked); Rust MSRV 1.88 (rust-toolchain.toml), Node>=22/npm>=11 (ui/package.json:80-82). FLAGGED not fixed: Option A runs cargo run --bin seeder (line 30) but no seeder binary exists in the repo (git grep name=seeder empty; apps/desktop-tauri/Cargo.toml defines only kasirmu-app and kasirmu_app_lib); Settings to Database to Seed Sample Data (line 34) and login error No staff accounts found (line 44) do not exist in code (absent from ui/src/features/settings/ and all .rs). Doc claims about a seed path that does not exist; left for the doc owner under code/config drift rule D. -->
 
 > **Status:** Implemented (2026-07-20)
 > **Target audience:** QA / developers testing on Windows 10/11
-> **Related:** [Release Checklist](../../records/releases/checklist.md) · [Build Script](https://github.com/kardelitaitu/kasirmu/blob/main/scripts/build-exe-release.ps1) · [Tauri Config](https://github.com/kardelitaitu/kasirmu/blob/main/apps/desktop-tauri/tauri.conf.json)
+> **Related:** [Release Checklist](../../records/releases/checklist.md) · [Build Script](https://github.com/kardelitaitu/kasirmu/blob/main/scripts/release/build-exe-release.ps1) · [Tauri Config](https://github.com/kardelitaitu/kasirmu/blob/main/apps/desktop-tauri/tauri.conf.json)
 
 This guide covers building the kasir.mu desktop client on Windows and
 running the core POS flow end-to-end on a physical Windows machine.
@@ -115,7 +115,7 @@ winget install Microsoft.VisualStudio.2022.BuildTools
 
 ```powershell
 # From the repository root
-.\scripts\build-exe-release.ps1 -BuildConfig Release
+.\scripts\release\build-exe-release.ps1 -BuildConfig Release
 ```
 
 The script runs three phases:
@@ -144,7 +144,7 @@ cd ..
 # `bundle.createUpdaterArtifacts` is true in tauri.conf.json, so an
 # installer build signs updater payloads during the build and fails
 # without TAURI_SIGNING_PRIVATE_KEY. Set it (wrap the seed with
-# scripts/updater-key-from-seed.py) or disable signing for a local build:
+# scripts/release/updater-key-from-seed.py) or disable signing for a local build:
 #   cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
 cd apps\desktop-tauri
 cargo tauri build
@@ -154,7 +154,7 @@ cd ..\..
 ### Option C — Build Portable EXE Only (No Installer)
 
 ```powershell
-.\scripts\build-exe-release.ps1 -BuildConfig Release -NoInstaller
+.\scripts\release\build-exe-release.ps1 -BuildConfig Release -NoInstaller
 ```
 
 This skips the NSIS installer step and produces just `kasirmu-app.exe`.
@@ -458,7 +458,7 @@ Notes:
 
 ## Related
 
-- [Build Script](https://github.com/kardelitaitu/kasirmu/blob/main/scripts/build-exe-release.ps1) — Automated Windows build
+- [Build Script](https://github.com/kardelitaitu/kasirmu/blob/main/scripts/release/build-exe-release.ps1) — Automated Windows build
 - [Release Checklist](../../records/releases/checklist.md) — Pre-release verification
 - [Tauri Config](https://github.com/kardelitaitu/kasirmu/blob/main/apps/desktop-tauri/tauri.conf.json) — Window size, CSP, bundle settings
 - [VPS Migration Guide](../../operations/vps-migration.md) — Cloud server deployment

@@ -1,5 +1,5 @@
 {
-  "$comment": "Single source of truth for table ownership (plan §7). Consumed by scripts/generate-ownership-map.mjs (-> Rust const in crates/kasirmu-core/src/db/ownership.rs) and by scripts/verify-namespace-governance.py. Do NOT hand-edit the generated copies; run `node scripts/generate-ownership-map.mjs`.",
+  "$comment": "Single source of truth for table ownership (plan §7). Consumed by scripts/dev/generate-ownership-map.mjs (-> Rust const in crates/kasirmu-core/src/db/ownership.rs) and by scripts/verify/verify-namespace-governance.py. Do NOT hand-edit the generated copies; run `node scripts/dev/generate-ownership-map.mjs`.",
   "schema_version": 1,
   "owners": {
     "sales": [

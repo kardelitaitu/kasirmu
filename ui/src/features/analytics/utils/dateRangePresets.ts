@@ -34,7 +34,7 @@ export { monthCalendarGrid } from '../analytics-data';
  * `rangeForGranularity()` and the query cache but no selector button, so
  * `analytics-granularity-daily` does not exist. Adding `'daily'` to this
  * array without adding the key would render a blank button label — a
- * template-built id is invisible to scripts/verify-bundle-parity.py, so this
+ * template-built id is invisible to scripts/verify/verify-bundle-parity.py, so this
  * array plus that test is the only guard.
  */
 export const GRANULARITIES: Granularity[] = ['weekly', 'monthly', 'yearly', 'custom'];

@@ -12,7 +12,7 @@ description: Connect to the kasir.mu Android tablet over wireless ADB and get a 
      content-card instance at `:1104`), `canSeeTools` at `:453`, `canAddWorkspace` at `:423`, and the
      catalogue anchor is `tools.tsx:67` (`TOOL_GROUP_ORDER`). THE BEHAVIOUR IS UNCHANGED — the Tools grid
      is still gated inside a zero-workspace branch, which is the point the section makes. ·
-  MINOR 2 — §7's caveat now records `scripts/android-cdp.mjs` at 428 lines with its adb call at `:46` and
+  MINOR 2 — §7's caveat now records `scripts/android/android-cdp.mjs` at 428 lines with its adb call at `:46` and
      the misleading 'not running' message at `:73`, so the next reader can find the code the workaround
      refers to. ·
   VERIFIED AND LEFT ALONE: all five paths the stamp names exist; the §1 wait loop, the §2 MSYS_NO_PATHCONV
@@ -30,7 +30,7 @@ description: Connect to the kasir.mu Android tablet over wireless ADB and get a 
      session; the §6 home-screen reading came from a real `uiautomator dump` on the tablet. Paths
      tested for existence before publication: ui/src/features/workspaces/WorkspaceHome.tsx,
      ui/src/features/workspaces/tools.tsx, ui/src/app/tablet/TabletAppShell.tsx,
-     scripts/android-cdp.mjs and scripts/android-screen.mjs all exist. NOT re-measured (needs a
+     scripts/android/android-cdp.mjs and scripts/android/android-screen.mjs all exist. NOT re-measured (needs a
      device state this pass never entered): the re-pairing procedure, which stays in
      android-apk-build §5 — no pairing was lost during this pass.
 -->
@@ -189,10 +189,10 @@ When the two platforms differ, suspect **device database state**, not the code.
 | Need | Where |
 |---|---|
 | Build, sign, install; pair or re-pair wireless debugging | `android-apk-build` |
-| Drive the live DOM, tap an element, read the WebView console | `android-ui-automation` (`scripts/android-cdp.mjs`) |
-| A frame when CDP cannot produce one (locked or panel-off tablet) | `scripts/android-screen.mjs` |
+| Drive the live DOM, tap an element, read the WebView console | `android-ui-automation` (`scripts/android/android-cdp.mjs`) |
+| A frame when CDP cannot produce one (locked or panel-off tablet) | `scripts/android/android-screen.mjs` |
 
-### Caveat: `scripts/android-cdp.mjs` may not be able to spawn adb
+### Caveat: `scripts/android/android-cdp.mjs` may not be able to spawn adb
 
 In a sandboxed shell the script's `execFileSync("adb", …)` fails with
 `spawnSync adb EBUSY`, and the script then reports *"mu.kasir.mobile is not
@@ -211,7 +211,7 @@ node is `NAF="true"` with no children, so CDP is the only way to read the
 rendered DOM; and a `location.reload()` closes the CDP target
 (`Inspected target navigated or closed`), so re-attach after one.
 
-  *Re-verified 11-10-26: `scripts/android-cdp.mjs` is 428 lines; its adb call is
+  *Re-verified 11-10-26: `scripts/android/android-cdp.mjs` is 428 lines; its adb call is
   `execFileSync("adb", …)` at `:46` and the misleading message the caveat warns about is at
   `:73`. The EBUSY workaround and both traps above remain accurate as written — they describe
   device/sandbox behaviour that is not re-measurable from the tree.*

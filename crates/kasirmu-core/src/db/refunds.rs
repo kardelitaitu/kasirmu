@@ -353,7 +353,7 @@ impl Store<'_> {
         // resolves a tenant from, and the tenant the sync arm will re-read on
         // the receiving terminal. Not a literal and not a second lookup:
         // `refunds.tenant_id` is NOT NULL DEFAULT 'default' and is RLS-covered
-        // in PostgreSQL (scripts/generate-pg-migration.py RLS_TABLES), so a
+        // in PostgreSQL (scripts/db/generate-pg-migration.py RLS_TABLES), so a
         // hardcoded value files a multi-store refund under the wrong tenant.
         // The value is bound as read, never substituted: a sale with no tenant
         // (unreachable — `sales.tenant_id` is NOT NULL too) binds NULL and the

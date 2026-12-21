@@ -2633,7 +2633,7 @@ fn pg_init_declares_same_table_surface_as_sqlite() {
     assert_eq!(
         table_count(PG_INIT),
         table_count(&sqlite_surface),
-        "Postgres DDL table count drifted from the SQLite registry — regenerate scripts/generate-pg-migration.py"
+        "Postgres DDL table count drifted from the SQLite registry — regenerate scripts/db/generate-pg-migration.py"
     );
     // Same instrument discipline as `table_count`: this asserts the Postgres
     // **DDL** carries no SQLite dialect, so it must not read comments either.

@@ -157,8 +157,8 @@ you do change the scaffold, commit the change.
 >
 > 1. **No CDP.** A release build is not `DEBUGGABLE`, so the WebView never opens
 >    its `webview_devtools_remote_<pid>` socket and `adb forward tcp:9222 …`
->    forwards to nothing. `scripts/android-settings-walk.mjs`,
->    `scripts/android-cdp.mjs` and every ad-hoc probe are dead on it —
+>    forwards to nothing. `scripts/android/android-settings-walk.mjs`,
+>    `scripts/android/android-cdp.mjs` and every ad-hoc probe are dead on it —
 >    `dumpsys package` shows `flags=[HAS_CODE ALLOW_CLEAR_USER_DATA]` with no
 >    `DEBUGGABLE`. Use the release build only for release-behaviour testing, and
 >    never to drive the UI.

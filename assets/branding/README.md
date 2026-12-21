@@ -2,7 +2,7 @@
      ACCURATE — 0 findings" and "EVERY CLAIM RE-DERIVED". Two of those claims were
      false when written and are corrected in the body above:
      (1) the manifest table asserted that `assets.*` holds "the paths the script
-     copies from". `scripts/sync-branding.ps1:176` assigns `$assets = $manifest.assets`
+     copies from". `scripts/release/sync-branding.ps1:176` assigns `$assets = $manifest.assets`
      and never dereferences it — ZERO `$assets.` references in the file; every source
      path is a literal (:238-245 desktop list, :275 web glob, :299 vector glob). A
      tenant whose files are named differently syncs silently and ships a stale icon.
@@ -36,7 +36,7 @@
      audited to ACCURATE on 2026-10-11. That deferral is why a batch-16 finding of exactly this
      class ("the four vector variants" is now five) did not occur here. Do not add a count to
      this page; the single-source deferral is the property that keeps it true. ·
-     NOT re-measured: whether a real `scripts/sync-branding.ps1` run reproduces the patched
+     NOT re-measured: whether a real `scripts/release/sync-branding.ps1` run reproduces the patched
      files (no PowerShell execution this pass), and the raster dimensions of any asset. ·
      Additionally the propagation-destination row for desktop/ now names BOTH shell icon dirs
      (apps/desktop-tauri/icons/ and apps/mobile-tauri/icons/), which the script writes to and
@@ -48,7 +48,7 @@ Every brand asset in the project, keyed by tenant. This directory is the
 copy produced from them.
 
 > **The one rule.** Edit a file here and re-run the sync. Never edit a copy —
-> `scripts/sync-branding.ps1` overwrites its destinations, so a hand-edited copy
+> `scripts/release/sync-branding.ps1` overwrites its destinations, so a hand-edited copy
 > is reverted the next time anyone syncs, silently.
 
 ## The tenants
@@ -74,7 +74,7 @@ by file type:
 | `vector/` | SVG logos | `ui/public/branding/` |
 | `web/` | Favicons, PWA icons, `site.webmanifest` | `ui/public/` |
 | `desktop/` | `.ico`, `.icns`, PNG icon sizes | `apps/desktop-tauri/icons/` and `apps/mobile-tauri/icons/` |
-| `hardware/` | Thermal receipt bitmaps, invoice watermark | **nowhere automatically** — the sync script does not copy these, and no code path reads them. It regenerates `hardware/README.md` (`scripts/sync-branding.ps1:404,431-454`) and, on demand, can cut the three PNGs from `assets/source-icon.png` with ImageMagick (`:451-453`). Getting them onto a receipt or a PDF invoice is a manual step |
+| `hardware/` | Thermal receipt bitmaps, invoice watermark | **nowhere automatically** — the sync script does not copy these, and no code path reads them. It regenerates `hardware/README.md` (`scripts/release/sync-branding.ps1:404,431-454`) and, on demand, can cut the three PNGs from `assets/source-icon.png` with ImageMagick (`:451-453`). Getting them onto a receipt or a PDF invoice is a manual step |
 
 The full required-file list per directory, with sizes, lives in
 [`whitelabel/example-tenant/README.md`](whitelabel/example-tenant/README.md).
@@ -91,11 +91,11 @@ from it**:
 | `appName` | both `apps/*-tauri/tauri.conf.json` (`productName`), `site.webmanifest` |
 | `companyName` | brand tokens |
 | `themeTokens.primaryHsl` / `accentHsl` / `fontFamily` | `ui/src/features/design/brand-tokens.css` (regenerated whole) |
-| `brandId` | the tablet's `tauri.conf.json` **`identifier`** — patched to `mu.kasir.mobile.<brandId>` (`scripts/sync-branding.ps1:349-353`). Not listed here before 2026-10-19, so a tenant could change it without knowing it rewrites the tablet's Android application id |
+| `brandId` | the tablet's `tauri.conf.json` **`identifier`** — patched to `mu.kasir.mobile.<brandId>` (`scripts/release/sync-branding.ps1:349-353`). Not listed here before 2026-10-19, so a tenant could change it without knowing it rewrites the tablet's Android application id |
 | `assets.*` | **nothing — this field is inert today.** See the warning below |
 
 > ⚠️ **`assets.*` is NOT read by the sync script, and a tenant must not rely on it.**
-> `scripts/sync-branding.ps1:176` assigns `$assets = $manifest.assets` and then never
+> `scripts/release/sync-branding.ps1:176` assigns `$assets = $manifest.assets` and then never
 > dereferences it — there are **zero** `$assets.` references in the whole script. Every
 > source path is hardcoded in the script instead: the `desktop/` list is a literal at
 > `:238-245`, `web/*` is copied wholesale at `:275`, and `vector` is a `*.svg` glob at
@@ -121,11 +121,11 @@ Two consequences worth knowing:
 From the repo root:
 
 ```bash
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync-branding.ps1 -Brand default -DryRun
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync-branding.ps1 -Brand default
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/sync-branding.ps1 -Brand default -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/sync-branding.ps1 -Brand default
 ```
 
-`-DryRun` prints the plan and touches nothing. `scripts/whitelabel.ps1` is a thin
+`-DryRun` prints the plan and touches nothing. `scripts/release/whitelabel.ps1` is a thin
 alias for the same script.
 
 After syncing, diff the three patched files (`apps/*/tauri.conf.json`,
@@ -134,8 +134,8 @@ what the manifest actually changed.
 
 ## Related
 
-- `scripts/sync-branding.ps1` — the propagation script.
-- `scripts/generate-tier-badges.ps1` — a DIFFERENT concern. Subscription tier
+- `scripts/release/sync-branding.ps1` — the propagation script.
+- `scripts/release/generate-tier-badges.ps1` — a DIFFERENT concern. Subscription tier
   badges and rasterised logo PNGs; they do not vary per tenant, so they live in
   `assets/tier-badges/`, not here.
 - `assets/source-icon.png` — the master square icon the desktop sizes are cut

@@ -2,7 +2,7 @@
 /**
  * scripts/__tests__/generate-android-manifest.test.mjs
  *
- * Drives scripts/generate-android-manifest.mjs against a throwaway APK and
+ * Drives scripts/android/generate-android-manifest.mjs against a throwaway APK and
  * tauri.properties fixture to prove the manifest's version is cross-checked
  * against the versionName the APK was actually built with.
  *
@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..', '..');
-const GENERATOR = join(ROOT, 'scripts', 'generate-android-manifest.mjs');
+const GENERATOR = join(ROOT, 'scripts', 'android', 'generate-android-manifest.mjs');
 
 function fixture(properties) {
   const dir = mkdtempSync(join(tmpdir(), 'kasirmu-android-manifest-'));

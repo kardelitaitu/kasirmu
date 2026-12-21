@@ -1,6 +1,6 @@
 // ── Dev-mock role holders ────────────────────────────────────────
 //
-// list_role_holders_scoped gained a mock handler so scripts/verify-ipc-parity.py
+// list_role_holders_scoped gained a mock handler so scripts/verify/verify-ipc-parity.py
 // stops reporting it unanswerable: before this, invoke() returned null in
 // browser preview and the role authoring screen rendered its holders-error path
 // for every role, which is the failure mode the gate names explicitly.

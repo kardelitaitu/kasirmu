@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # import-portal.sh — stage the built docs portal into the website's public/ tree.
 #
-# The portal (mdBook, built by scripts/build-docs.sh at the repo root) contains
+# The portal (mdBook, built by scripts/dev/build-docs.sh at the repo root) contains
 # the three doc surfaces we want to serve deep inside the website:
 #
 #   1. Docs     — hand-written guides + ADRs          (docs/book/guides, decisions)
@@ -18,7 +18,7 @@
 #   bash website/scripts/import-portal.sh        # copy (fails if portal not built)
 #   bash website/scripts/import-portal.sh --if-exists   # skip silently if absent
 #
-# Run build-docs.sh first:  bash scripts/build-docs.sh
+# Run build-docs.sh first:  bash scripts/dev/build-docs.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

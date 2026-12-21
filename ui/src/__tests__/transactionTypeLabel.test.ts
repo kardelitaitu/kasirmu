@@ -12,7 +12,7 @@
 // ── Inventory transaction-type label coverage ─────────────────────────
 //
 // These ids were assembled at runtime from a template literal, so
-// scripts/verify-bundle-parity.py could not see them and the mismatch
+// scripts/verify/verify-bundle-parity.py could not see them and the mismatch
 // shipped: `inv-log-type-${'purchase-order-receive'}` names a key that
 // exists in neither bundle. The mapping now lives in
 // INVENTORY_TRANSACTION_TYPE_KEYS, which makes it enumerable — and this

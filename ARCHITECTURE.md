@@ -67,7 +67,7 @@ CRM owns CRM logic.
 Modules communicate exclusively through an event bus. This prevents coupling
 and enables independent testing, loading, and replacement. New production
 module-to-module, upward `kasirmu-core`, and non-composition platform dependencies
-are blocked by `scripts/verify-architecture-boundaries.py`; existing
+are blocked by `scripts/verify/verify-architecture-boundaries.py`; existing
 transitional findings are explicitly baselined with owners and expiry dates.
 
 ```
@@ -676,7 +676,7 @@ Each app crate has an identical command surface, wired through `platform-startup
 
 ### ui/ (React Frontend)
 - **Stack**: React 18 + TypeScript + Vite 6 + `@fluent/react` (i18n) + Vitest (testing).
-- **Architecture rule**: Components never call `invoke()` directly — they go through `ui/src/api/` (or a documented infrastructure adapter). `scripts/verify-architecture-boundaries.py` blocks new production direct calls and tracks existing exceptions in an expiring baseline.
+- **Architecture rule**: Components never call `invoke()` directly — they go through `ui/src/api/` (or a documented infrastructure adapter). `scripts/verify/verify-architecture-boundaries.py` blocks new production direct calls and tracks existing exceptions in an expiring baseline.
 - **i18n rule**: All user-visible strings use `@fluent/react`. No hardcoded English in JSX.
 - **Types**: `ui/src/types/domain.ts` mirrors Rust types with branded TypeScript (CartId, LineId, Sku, Money).
 

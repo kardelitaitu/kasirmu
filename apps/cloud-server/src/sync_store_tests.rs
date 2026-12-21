@@ -1667,8 +1667,8 @@ async fn pg_integration_causally_ordered_pushes_never_flag() {
 ///
 /// That is what makes the GUC in the store's PG arms load-bearing, and this
 /// is the regression guard for the two lists that must stay in sync:
-/// `RLS_TABLES` in scripts/generate-pg-migration.py and the table lists in
-/// scripts/rls-cutover.sql. Drift in either is completely silent — the
+/// `RLS_TABLES` in scripts/db/generate-pg-migration.py and the table lists in
+/// scripts/db/rls-cutover.sql. Drift in either is completely silent — the
 /// tables just stop being protected, or stop being reachable by `oz_app`,
 /// with no compile error and no failing test anywhere else.
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
@@ -1698,7 +1698,7 @@ async fn pg_integration_conflict_tables_enforce_tenant_isolation() {
         .unwrap();
 
     // A non-owner role is subject to RLS without any FORCE; the FORCE above
-    // mirrors what scripts/rls-cutover.sql applies in production.
+    // mirrors what scripts/db/rls-cutover.sql applies in production.
     client
         .batch_execute(&format!("SET ROLE {role}"))
         .await

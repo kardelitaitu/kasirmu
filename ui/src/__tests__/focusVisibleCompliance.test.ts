@@ -263,7 +263,7 @@ function scanCSS(filePath: string): Violation[] {
     // seeds the bare '.btn', '.card', '.modal-panel' and '.toast', so the raw
     // startsWith this line carried waived every .btn-* class in the tree whether or
     // not it had a focus style. Exact-or-boundary is the convention this repo already
-    // chose at scripts/verify-ftl-orphans.py:410, n == p or n.startswith(p + "-").
+    // chose at scripts/verify/verify-ftl-orphans.py:410, n == p or n.startswith(p + "-").
     const boundary = [...covered].some(
       (base) => sel === base || /^[ >+~:.#[,]/.test(sel.slice(base.length)),
     );

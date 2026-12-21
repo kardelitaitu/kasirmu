@@ -35,9 +35,9 @@
  *
  * THE FLUENT HAZARD THE SHAPE HAS TO RESPECT - read before you change it. Two
  * gates pattern-match on source text and both are real blockers: pre-commit step
- * 2 runs scripts/verify-bundle-parity.py with --include-getstring and
+ * 2 runs scripts/verify/verify-bundle-parity.py with --include-getstring and
  * --include-dynamic-literals (does a reference name a key no bundle defines?),
- * and step 7 runs scripts/verify-ftl-orphans.py --staged-only, whose stated job
+ * and step 7 runs scripts/verify/verify-ftl-orphans.py --staged-only, whose stated job
  * includes "a reference you delete must not strand a key". So the single source
  * is a plain object of STRING LITERALS inside the features tree, never a
  * computed or template-built name: the orphan gate searches the whole non-test
@@ -45,8 +45,8 @@
  * line keeps both keys referenced either way. VERIFY, DO NOT ASSUME - from the
  * repo root with nothing staged:
  *
- *     python3 scripts/verify-bundle-parity.py
- *     python3 scripts/verify-ftl-orphans.py --census
+ *     python3 scripts/verify/verify-bundle-parity.py
+ *     python3 scripts/verify/verify-ftl-orphans.py --census
  *
  * and confirm eod-tag-over / eod-tag-short appear in NEITHER the missing-key
  * list NOR the orphan candidate list. If either gate loses sight of a key, fix

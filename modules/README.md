@@ -72,13 +72,13 @@ Use the generator; it writes a crate that compiles and passes its own tests on
 the first run.
 
 ```powershell
-pwsh -File scripts/new-module.ps1 -Id purchasing -Name "Purchasing" `
+pwsh -File scripts/dev/new-module.ps1 -Id purchasing -Name "Purchasing" `
      -Description "Supplier records and purchase orders." `
      -Dependencies inventory
 ```
 
 ```bash
-scripts/new-module.sh --id purchasing --name "Purchasing" \
+scripts/dev/new-module.sh --id purchasing --name "Purchasing" \
     --description "Supplier records and purchase orders." \
     --dependencies inventory
 ```

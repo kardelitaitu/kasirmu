@@ -311,7 +311,7 @@ fn signing_secret_falls_back_only_when_no_secret_is_supplied() {
 // The IPC door (`kasirmu-local-api::mint_token`) clamps to `1..=MAX_TOKEN_HOURS`.
 // The HTTP door called `create_token_full` directly and passed the caller's
 // `expiry_hours` straight through, so the same value was bounded on one path
-// and unbounded on the other -- `scripts/generate-local-api-key.bat` mints a
+// and unbounded on the other -- `scripts/release/generate-local-api-key.bat` mints a
 // ten-year token through it.
 
 /// Hours between `iat` and `exp` on a minted token.

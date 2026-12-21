@@ -95,7 +95,7 @@ before installing (`:62`). The section now separates the two.
 
 **Verified and kept:** the installer name `kasir.mu_<version>_x64-setup.exe` matches `productName` in
 `apps/desktop-tauri/tauri.conf.json:3` and the NSIS+MSI targets; signature verification is real (the
-`pubkey` at `tauri.conf.json:68-77`, `scripts/verify-updater-signature.mjs`); there is no rollback
+`pubkey` at `tauri.conf.json:68-77`, `scripts/verify/verify-updater-signature.mjs`); there is no rollback
 button; WebView2 ships with Windows 10/11; the setup wizard and "the free plan starts on first launch"
 still match `setup-wizard` and `activation`.
 

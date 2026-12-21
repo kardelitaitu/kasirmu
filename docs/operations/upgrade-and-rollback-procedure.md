@@ -17,7 +17,7 @@ All automated updates and release installers are signed with an Ed25519 Minisign
 Before triggering or applying updates, run the updater signature self-test:
 
 ```bash
-node scripts/verify-updater-signature.mjs --self-test
+node scripts/verify/verify-updater-signature.mjs --self-test
 ```
 
 **Acceptance criteria:** Must print `self-test: signature verification (incl. tamper rejection) PASSED` and exit with code 0.
@@ -30,7 +30,7 @@ then `latest.json` — both configured in `tauri.conf.json`, and `release.yml` c
 whose first request fails rather than a separate channel):
 
 ```bash
-node scripts/verify-updater-signature.mjs <manifest.json> <platform> <payload-path>
+node scripts/verify/verify-updater-signature.mjs <manifest.json> <platform> <payload-path>
 ```
 
 The path must be the payload the CLIENT downloads and installs, which is also the
@@ -41,7 +41,7 @@ the `.AppImage`, and Windows installs the `.exe` (or `.msi`) itself
 
 Example for Windows x64:
 ```bash
-node scripts/verify-updater-signature.mjs latest.json windows-x86_64 "kasir.mu_<version>_x64-setup.exe"
+node scripts/verify/verify-updater-signature.mjs latest.json windows-x86_64 "kasir.mu_<version>_x64-setup.exe"
 ```
 
 ---

@@ -2112,7 +2112,7 @@ describe('TableManagementScreen', () => {
   // `updated` and is DROPPED with no message.
   //
   // This is the round-201 `handleSendToKitchen` shape, which is why
-  // scripts/check-state-closure-after-await.py exists and flags exactly this line.
+  // scripts/checks/check-state-closure-after-await.py exists and flags exactly this line.
   // `handleDeleteSection` (:1376) has the same body shape.
   it('keeps a section added while a rename is in flight', async () => {
     mockListTables.mockResolvedValue([makeTable()]);

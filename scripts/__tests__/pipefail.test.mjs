@@ -129,10 +129,18 @@ function liveWorkflows() {
 }
 
 function liveScripts() {
-  const dir = join(ROOT, 'scripts');
-  return readdirSync(dir)
-    .filter((f) => f.endsWith('.sh'))
-    .map((f) => ({ name: f, text: readFileSync(join(dir, f), 'utf8') }));
+  const root = join(ROOT, 'scripts');
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '__pycache__' || entry.name === 'node_modules') continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.sh')) out.push({ name: entry.name, text: readFileSync(full, 'utf8') });
+    }
+  };
+  walk(root);
+  return out;
 }
 
 describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
@@ -261,7 +269,7 @@ describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
   });
 
   it('no live shell script pipes git log into head under pipefail', () => {
-    // `scripts/release.sh` sets `set -euo pipefail` and built the changelog
+    // `scripts/release/release.sh` sets `set -euo pipefail` and built the changelog
     // with `git log "$LAST_TAG..HEAD" --pretty=format:"- %s" --no-merges | head -100`.
     // Once the history holds enough commits that head closes the pipe while
     // git is still writing, git dies with SIGPIPE (141) and pipefail turns
@@ -287,7 +295,7 @@ describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
   });
 
   it('runs the report-flaky.sh script under set -euo pipefail', (t) => {
-    const p = resolve(ROOT, 'scripts/report-flaky.sh');
+    const p = resolve(ROOT, 'scripts/dev/report-flaky.sh');
     if (!existsSync(p)) return t.skip('report-flaky.sh no longer present');
     const script = readFileSync(p, 'utf8');
     assert.ok(script.includes('set -euo pipefail'), 'report-flaky.sh must set -euo pipefail');

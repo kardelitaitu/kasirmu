@@ -119,15 +119,15 @@
 
 - [x] Compile application shells & verify master architecture boundaries — **DONE 2026-11-16**:
   - `cargo check -p kasirmu-app -p kasirmu-mobile` compiled cleanly in 1.05s (0 errors).
-  - `python scripts/check-query-plans.py --check` passed (27 probed queries, none reading LARGE tables in full).
-  - `python scripts/verify-architecture-boundaries.py --strict` passed (41 crates, 603 dependency edges, 0 violations).
-  - `python scripts/census-checker-contracts.py` → 70 of 70 contracted.
+  - `python scripts/checks/check-query-plans.py --check` passed (27 probed queries, none reading LARGE tables in full).
+  - `python scripts/verify/verify-architecture-boundaries.py --strict` passed (41 crates, 603 dependency edges, 0 violations).
+  - `python scripts/tests/census-checker-contracts.py` → 70 of 70 contracted.
   - Re-affirmed zero open P0–P2 bugs against `.github/ISSUE_TEMPLATE/bug_report.md`.
   ```bash
   cargo check -p kasirmu-app -p kasirmu-mobile
-  python scripts/check-query-plans.py --check
-  python scripts/verify-architecture-boundaries.py --strict
-  python scripts/census-checker-contracts.py
+  python scripts/checks/check-query-plans.py --check
+  python scripts/verify/verify-architecture-boundaries.py --strict
+  python scripts/tests/census-checker-contracts.py
   ```
 
 ---
@@ -291,7 +291,7 @@
 - `kasirmu-lan`: `distributed_table_leases_sync_and_reconcile_over_lan` passed in 0.21s verifying distributed table lease collision prevention.
 
 ### Day 2 · Dirty Crash Injection Under Brutal SIGKILL — ✅ 2026-11-16
-- `scripts/test-wal-dirty-shutdown.py` passed 5/5 brutal mid-transaction terminations with zero corruption, `PRAGMA integrity_check: OK`, and atomic rollback.
+- `scripts/tests/test-wal-dirty-shutdown.py` passed 5/5 brutal mid-transaction terminations with zero corruption, `PRAGMA integrity_check: OK`, and atomic rollback.
 
 ### Day 3 · High-Concurrency Shift Stress & Minor-Unit Financial Invariants — ✅ 2026-11-16
 - `offline::test_two_hundred_consecutive_offline_sales_durability` passed in 0.08s with exact `Money` integer arithmetic and cash drawer balance reconciliation.
@@ -411,7 +411,7 @@
 - 89 unit tests, 3 integration suites in `crates/kasirmu-lan` pass (`tests/crdt_replication_tests.rs`, `tests/distributed_lease_tests.rs`, `tests/reconnect_snapshot_tests.rs`).
 
 ### Day 2 · Dirty Shutdown & SQLite WAL Recovery Simulation — ✅ 2026-11-14
-- `python scripts/test-wal-dirty-shutdown.py` passes 5/5 brutal terminations mid-transaction with zero corruption, `PRAGMA integrity_check: OK`.
+- `python scripts/tests/test-wal-dirty-shutdown.py` passes 5/5 brutal terminations mid-transaction with zero corruption, `PRAGMA integrity_check: OK`.
 
 ### Day 3 · High-Volume Shift Stress Simulation (200+ Rapid Transactions) — ✅ 2026-11-14
 - Multi-transaction offline durability suites pass: 200 consecutive offline sales durability and full pilot dry run (50 sales onboarding to sync).
@@ -511,7 +511,7 @@
 - Added 7-rung shell ladder to `verify-core-size.py` (15 assertions); verified mutant kill. Committed `d87bbd4e3`.
 
 ### 7. Contract Ladder Campaign 100% Completion (Rounds 278–299) — ✅ 2026-11-13
-- Contracted all remaining checkers in `scripts/census-checker-contracts.py` (70 of 70, 100% complete).
+- Contracted all remaining checkers in `scripts/tests/census-checker-contracts.py` (70 of 70, 100% complete).
 
 ### 8. Backup / Restore Rehearsal Asserting Ledger Equality — ✅ 2026-11-13
 - Added `recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality` in `recovery_inline_tests.rs`.

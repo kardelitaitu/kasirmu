@@ -11,7 +11,7 @@
  */
 // ── Dev-mock preset features ─────────────────────────────────────
 //
-// `get_preset_features` gained a handler so `scripts/verify-ipc-parity.py` stops failing the
+// `get_preset_features` gained a handler so `scripts/verify/verify-ipc-parity.py` stops failing the
 // whole gate: the UI invoked it (`ui/src/api/settings.ts:266`, from `ProvisioningFlow`'s
 // submit path) and nothing under `ui/src/dev-mock/` answered, so the browser preview rendered
 // the first-run flow's failure path while every test that mocked the wrapper stayed green.

@@ -381,7 +381,7 @@ pub async fn get_image(
             let headers = response.headers_mut();
             // `from_static` instead of `"…".parse().unwrap()`: these are literal
             // ASCII values, so the parse could never fail -- but the unwrap still
-            // read as a panic site to a human and to scripts/scan-unwrap-panic.py.
+            // read as a panic site to a human and to scripts/dev/scan-unwrap-panic.py.
             // from_static is infallible by signature, so the panic is gone rather
             // than merely justified.
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));

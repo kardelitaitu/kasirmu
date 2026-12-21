@@ -3,7 +3,7 @@
 //! The SQLite half of this guard is proven by
 //! kasirmu_core::migrations::tests::stock_summary_negative_guard_is_conditional_on_the_binding.
 //! The Postgres half is a HAND-WRITTEN plpgsql port in
-//! scripts/generate-pg-migration.py (TRIGGER_MAP), carried into
+//! scripts/db/generate-pg-migration.py (TRIGGER_MAP), carried into
 //! 20260813_init.pg.sql by the generator. Nothing executed it: its correctness
 //! rested on the generator's trigger parity check and on resembling the tested
 //! SQLite predicate. A hand-written port of a tested predicate is exactly the

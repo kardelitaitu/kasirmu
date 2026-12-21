@@ -40,7 +40,7 @@
 # and that URL returned 404 until this job started producing the file: the
 # client's resumable download, SHA-256 verification and pre-update VACUUM INTO
 # backup were all complete and all unreachable, because nothing in the tree ever
-# emitted this manifest. scripts/generate-android-manifest.mjs is that producer.
+# emitted this manifest. scripts/android/generate-android-manifest.mjs is that producer.
 #
 # The APK and its manifest are attached to the SAME GitHub Release that
 # release.yml creates for the tag, because the manifest's URLs point at
@@ -112,7 +112,7 @@ jobs:
       # Tag-only: on workflow_dispatch the ref is a branch, not a release tag.
       - name: Validate tag vs app versions + changelog heading
         if: startsWith(github.ref, 'refs/tags/v')
-        run: node scripts/check-release-version.mjs "${GITHUB_REF_NAME}"
+        run: node scripts/checks/check-release-version.mjs "${GITHUB_REF_NAME}"
 
       # ── JDK 21, matching apps/mobile-tauri/AGENTS.md ────────────
       # ADAPTED: the retired file pinned JDK 17. The repo now pins 21
@@ -301,7 +301,7 @@ jobs:
           # than passed empty, so "unset" stays distinguishable from "0.0.0".
           extra=()
           if [ -n "${MIN_VERSION:-}" ]; then extra=(--min-version "$MIN_VERSION"); fi
-          node scripts/generate-android-manifest.mjs "${GITHUB_REF_NAME#v}" "$APK" \
+          node scripts/android/generate-android-manifest.mjs "${GITHUB_REF_NAME#v}" "$APK" \
             --tauri-properties apps/mobile-tauri/gen/android/app/tauri.properties \
             --notes "Release ${GITHUB_REF_NAME}" \
             "${extra[@]+"${extra[@]}"}" \

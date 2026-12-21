@@ -962,7 +962,7 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
     let owner = schema_pool.get().await.expect("owner client");
 
     // ── The real cutover script: roles + FORCE (committed; idempotent) ──
-    const CUTOVER: &str = include_str!("../../../scripts/rls-cutover.sql");
+    const CUTOVER: &str = include_str!("../../../scripts/db/rls-cutover.sql");
     owner
         .batch_execute(CUTOVER)
         .await

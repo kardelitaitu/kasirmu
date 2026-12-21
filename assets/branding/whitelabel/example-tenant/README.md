@@ -7,7 +7,7 @@
      icon.png is documented as 1024x1024 but every shipped tenant measures 256x256
      (default) or 512x512 (acme-tenant). Nothing here is machine-checked, so "matches
      the tree" was a claim about one moment of one directory, not an invariant. -->
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Fresh full audit against branch 0.0.41; the 2026-07-24 Hermes-Agent stamp (79 days old) is merged below as original evidence. · THE REQUIRED-FILE TABLES MATCH THE TREE: the four sections document `vector/` (4 SVGs), `web/` (6 files incl. `icon-maskable-512.png`), `desktop/` (4 files incl. `icon.icns` and `tray-icon.png`) and `hardware/` (3 files); all four subdirectories exist under this template, and the manifest's `assets` block declares paths in exactly these four groups. · THE WARNING IS TRUE AND IS THE POINT OF THE DIRECTORY: "Do not commit placeholder or sample assets" — verified, this template contains ONLY `.gitkeep` files in all four subdirectories plus `manifest.json` and this README, so the "paths document what is expected" reading is the correct one and a reader cannot mistake the template for a working brand. · The two `powershell -File scripts/sync-branding.ps1 -Brand <your-tenant-id>` invocations (plain and `-DryRun`) match the script's real `param()` block. · The recommended sizes are design guidance, not machine-checked anywhere (no gate reads this table) — stated so the numbers are not mistaken for an enforced contract. · NOT re-measured: whether the resize dimensions survive a real sync (no pwsh run this pass). -->
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Fresh full audit against branch 0.0.41; the 2026-07-24 Hermes-Agent stamp (79 days old) is merged below as original evidence. · THE REQUIRED-FILE TABLES MATCH THE TREE: the four sections document `vector/` (4 SVGs), `web/` (6 files incl. `icon-maskable-512.png`), `desktop/` (4 files incl. `icon.icns` and `tray-icon.png`) and `hardware/` (3 files); all four subdirectories exist under this template, and the manifest's `assets` block declares paths in exactly these four groups. · THE WARNING IS TRUE AND IS THE POINT OF THE DIRECTORY: "Do not commit placeholder or sample assets" — verified, this template contains ONLY `.gitkeep` files in all four subdirectories plus `manifest.json` and this README, so the "paths document what is expected" reading is the correct one and a reader cannot mistake the template for a working brand. · The two `powershell -File scripts/release/sync-branding.ps1 -Brand <your-tenant-id>` invocations (plain and `-DryRun`) match the script's real `param()` block. · The recommended sizes are design guidance, not machine-checked anywhere (no gate reads this table) — stated so the numbers are not mistaken for an enforced contract. · NOT re-measured: whether the resize dimensions survive a real sync (no pwsh run this pass). -->
 <!-- Audit stamp: 2026-07-24 · Hermes-Agent · status: ACCURATE (0 findings, template-doc verified) · example-tenant/ has all 4 subdirs (vector/web/desktop/hardware) + manifest.json + README.md; required-file tables (vector/web/desktop/hardware) match actual subdirs; sync-branding.ps1 -Brand/-DryRun documented correctly -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim as original evidence (delimiters stripped so they cannot nest):
@@ -61,7 +61,7 @@ This directory is a **template** for creating a whitelabel tenant brand. Add you
 > (byte-identical to `256x256.png`, 6,859 B), and `acme-tenant`'s is 512×512 — so the
 > shipped tenants disagree with each other as well as with the old number. Only
 > `assets/source-icon.png` (1024×1024) is that large, and it is the source the `.icns`
-> generator reads (`scripts/sync-branding.ps1:206`), not a size the sync copies into
+> generator reads (`scripts/release/sync-branding.ps1:206`), not a size the sync copies into
 > `apps/*/icons/`. **Sizes here are recommendations, not a validated schema** — nothing
 > reads this table (see `assets/branding/README.md` on the inert `assets.*` field).
 
@@ -80,13 +80,13 @@ This directory is a **template** for creating a whitelabel tenant brand. Add you
 Run the sync script to apply the brand:
 
 ```powershell
-powershell -File scripts/sync-branding.ps1 -Brand <your-tenant-id>
+powershell -File scripts/release/sync-branding.ps1 -Brand <your-tenant-id>
 ```
 
 Use `-DryRun` first to preview what would happen:
 
 ```powershell
-powershell -File scripts/sync-branding.ps1 -Brand <your-tenant-id> -DryRun
+powershell -File scripts/release/sync-branding.ps1 -Brand <your-tenant-id> -DryRun
 ```
 
 > last audited 11-10-26 by docs-auditor

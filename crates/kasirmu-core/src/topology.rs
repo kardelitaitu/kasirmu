@@ -12,7 +12,7 @@ next: none | perf: single index pass per validation
 //! `crates/kasirmu-core/src/topologySemantics.json` (embedded via `include_str!`)
 //! so server builds never depend on the UI tree; the UI copy in
 //! `ui/src/features/locations/` is kept byte-identical by a parity test and
-//! `scripts/verify-topology-parity.py`. This module is the domain-level core
+//! `scripts/verify/verify-topology-parity.py`. This module is the domain-level core
 //! of the validation engine: it is Tauri-free and value-level, so any client
 //! (desktop Apply, tablet preview, tooling) can run the same gates.
 //!
@@ -33,7 +33,7 @@ use crate::error::CoreError;
 /// touches the UI tree; `topology.rs` sits next to the file it embeds. The
 /// UI copy stays canonical for the TypeScript side, and
 /// `tests::vendored_contract_matches_ui_canonical` plus
-/// `scripts/verify-topology-parity.py` keep the two byte-identical.
+/// `scripts/verify/verify-topology-parity.py` keep the two byte-identical.
 const SHARED_TOPOLOGY_SEMANTICS_JSON: &str = include_str!("topologySemantics.json");
 
 /// Schema version the evaluator in this module understands.
@@ -375,7 +375,7 @@ fn find_directed_cycle_node(nodes: &[Value], wires: &[Value]) -> Option<String> 
 /// drifted from the frontend's copy of the same rule — and one of its arms was
 /// unreachable, because the caller's pre-filter already skipped the pairs that
 /// arm admitted. Both sides now evaluate the contract file, and
-/// `scripts/verify-topology-parity.py` compares the two evaluators over a
+/// `scripts/verify/verify-topology-parity.py` compares the two evaluators over a
 /// corpus generated from it.
 fn semantic_wire_matches_contract(wire: &Value, from_node: &Value, to_node: &Value) -> bool {
     let (Some(from_port), Some(to_port), Some(relationship)) = (

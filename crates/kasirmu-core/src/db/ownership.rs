@@ -1,8 +1,8 @@
 //! Table ownership map (plan §7) — GENERATED, DO NOT EDIT.
 //!
 //! Generated from `modules/ownership.json` by
-//! `scripts/generate-ownership-map.mjs`. The same source feeds
-//! `scripts/verify-namespace-governance.py`; a parity test fails when
+//! `scripts/dev/generate-ownership-map.mjs`. The same source feeds
+//! `scripts/verify/verify-namespace-governance.py`; a parity test fails when
 //! the two disagree. Change the JSON, re-run the generator, commit both.
 //!
 //! A module that owns no tables (reporting) still appears, with an empty

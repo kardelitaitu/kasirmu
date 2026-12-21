@@ -109,7 +109,7 @@ def npm_script_exists(root, script_name: str, inner=()) -> bool:
         # The named runner must actually reach the inner gate. Two shapes:
         #   (a) it calls another npm script, e.g. "check:all": "... && npm run e2e"
         #   (b) it delegates to a node script whose own gate() list names the leg,
-        #       e.g. check:all -> scripts/check-ui.mjs -> gate("E2E tests (...)")
+        #       e.g. check:all -> scripts/checks/check-ui.mjs -> gate("E2E tests (...)")
         # (b) is the one that matters here and is why a literal substring test on
         # the package.json body was wrong: it reported the genuinely-wired `e2e`
         # gate as unreachable.

@@ -1,6 +1,6 @@
 # IPC failure diagnostics on a device
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · Verified against the tree: `MAX_ENTRIES = 40` and `window.__ipcFailures` carrying `command`/`message`/`userKey`/`at` at `ui/src/components/IpcErrorReporter.tsx:23,28,40,45-51`; `redactedDiagnostic`/`userErrorKey` from `@/utils/app-error`; the 14 `SECTIONS` entries in `scripts/android-settings-walk.mjs` plus the topology route = the 15 claimed, with the delta attribution at `:307` (`slice(prevFailureCount)`); no `invokeFailures` in `scripts/android-homescreen-probe.mjs`; `platform/core/src/database/identity_sync.rs` exists; `python3.12 scripts/verify-ipc-parity.py` runs to exit 0 ("IPC parity: OK"). FINDING, repaired: the `Command <name> not found` row told the reader to run `python scripts/verify-ipc-parity.py`, but this macOS host has no `python` binary at all and `/usr/bin/python3` is 3.9.6, which cannot parse the script (AGENTS.md §5) — the command now names `python3.12`. -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · Verified against the tree: `MAX_ENTRIES = 40` and `window.__ipcFailures` carrying `command`/`message`/`userKey`/`at` at `ui/src/components/IpcErrorReporter.tsx:23,28,40,45-51`; `redactedDiagnostic`/`userErrorKey` from `@/utils/app-error`; the 14 `SECTIONS` entries in `scripts/android/android-settings-walk.mjs` plus the topology route = the 15 claimed, with the delta attribution at `:307` (`slice(prevFailureCount)`); no `invokeFailures` in `scripts/android/android-homescreen-probe.mjs`; `platform/core/src/database/identity_sync.rs` exists; `python3.12 scripts/verify/verify-ipc-parity.py` runs to exit 0 ("IPC parity: OK"). FINDING, repaired: the `Command <name> not found` row told the reader to run `python scripts/verify/verify-ipc-parity.py`, but this macOS host has no `python` binary at all and `/usr/bin/python3` is 3.9.6, which cannot parse the script (AGENTS.md §5) — the command now names `python3.12`. -->
 
 How to name a failing Tauri command from a live tablet or desktop install,
 without a debugger and without guessing.
@@ -68,13 +68,13 @@ directly for that reason.
 
 ## Two scripts that already surface it
 
-- **`scripts/android-settings-walk.mjs`** — walks the settings hub and the topology
+- **`scripts/android/android-settings-walk.mjs`** — walks the settings hub and the topology
   route (**14 `SECTIONS` entries plus `#/topology`, i.e. 15 routes** by default) and
   records `invokeFailures` per route in its `--json` output, attributing only the
   delta since the previous route (`:307`). A failure is therefore attached to the
   screen that caused it, which a flat dump cannot do. (Count clarified 11-10-26:
   `SECTIONS` holds 14 settings sections; the 15th walked route is the topology one.)
-- **`scripts/android-homescreen-probe.mjs`** — the home-screen counterpart the settings
+- **`scripts/android/android-homescreen-probe.mjs`** — the home-screen counterpart the settings
   walk never renders (workspace picker, org selector, tool locks, favorites keys).
   It does **not** mirror `invokeFailures`: its four assertions are the org picker
   appearing *after* the list resolves, per-user favorites keys, a greyed (not merely
@@ -86,7 +86,7 @@ directly for that reason.
 
 | Shape of `message` | Usual cause |
 |---|---|
-| `Command <name> not found` | The UI calls a command the shell does not register. Run `python3.12 scripts/verify-ipc-parity.py`; a name the UI invokes but no shell registers is a parity gap, and the gate fails on stale allowlist entries too. |
+| `Command <name> not found` | The UI calls a command the shell does not register. Run `python3.12 scripts/verify/verify-ipc-parity.py`; a name the UI invokes but no shell registers is a parity gap, and the gate fails on stale allowlist entries too. |
 | `PermissionDenied("user not found")` | The session user is absent from the store DB the command authorizes in. Since 2026-10-08 the session mint replicates the user into the store DB (`platform/core/src/database/identity_sync.rs`). |
 | `PermissionDenied("<permission>")` | The role lacks the key. Check the tool's `access.minimumRole`/`minimumTier` and the route's own gate — the home card is cosmetic, the route gate is authoritative. |
 | anything with `userKey: app-error-generic` | A failure with no merchant-facing wording; `message` is the only signal. |

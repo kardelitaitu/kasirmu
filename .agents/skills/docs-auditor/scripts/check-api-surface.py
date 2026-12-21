@@ -29,7 +29,7 @@ USAGE
 SELF-TEST
   The classification is a pure function of three parsed inputs, so its cases need no
   filesystem and cannot rot when a crate is renamed - which is what took this checker out
-  of scripts/check-auditor-selftests.sh before: it read live paths, and reading live
+  of scripts/checks/check-auditor-selftests.sh before: it read live paths, and reading live
   paths is exactly what breaks when the tree moves.
   The three parsers (registered, defined, documented) are graded the same way:
   synthetic fixtures in a tempdir, never a live path.
@@ -163,7 +163,7 @@ def classify(reg, dfn, doc):
     """Pure: the four drift buckets, from three already-parsed inputs. No filesystem.
 
     Split out of main() so --self-test can drive it with fixtures. The weakness this
-    shape exists to remove is the one scripts/check-auditor-selftests.sh records for this
+    shape exists to remove is the one scripts/checks/check-auditor-selftests.sh records for this
     file: it read live paths, so it could not run at all once apps/desktop-client became
     apps/desktop-tauri, and a checker that cannot run is indistinguishable from one that
     found nothing. Classification touches no path, so it can be tested anywhere.

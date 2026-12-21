@@ -612,7 +612,7 @@ pub(super) fn apply_refund_with_sale_in_tx(
     // the payload and NOT a literal: the payload's tenant would be the
     // originator's claim rather than this database's own scoping, and
     // `refunds.tenant_id` is RLS-covered in PostgreSQL
-    // (scripts/generate-pg-migration.py RLS_TABLES). The value is bound as
+    // (scripts/db/generate-pg-migration.py RLS_TABLES). The value is bound as
     // read, never substituted: a NULL local tenant binds NULL and the column's
     // own NOT NULL constraint refuses the row rather than the refund silently
     // becoming 'default'.

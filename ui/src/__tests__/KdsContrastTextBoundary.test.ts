@@ -16,7 +16,7 @@
 // `export function contrastText` -- so the correct import was available and unused. A
 // faithful copy is the worst case for this pattern: it passes today and silently diverges
 // on the first edit to the real function, with nothing left to tell the two apart.
-// Detected by scripts/verify-test-shadow-copies.py at similarity 1.000.
+// Detected by scripts/verify/verify-test-shadow-copies.py at similarity 1.000.
 
 import { describe, it, expect } from 'vitest';
 import { contrastText } from '@/features/kds/kdsCardColors';

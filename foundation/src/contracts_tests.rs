@@ -395,7 +395,7 @@ fn module_result_error_downcast() {
 // `scripts/handler-classification.json` and "is the string a future generator
 // emits, so the spelling is a compatibility surface, not an internal detail".
 //
-// Nothing graded that claim. scripts/verify-namespace-governance.py fails when a
+// Nothing graded that claim. scripts/verify/verify-namespace-governance.py fails when a
 // handler IMPL is missing from the registry, but it never compares the registry's
 // category keys against what as_str() returns -- so a typo in this match
 // ("command_contrbutor") would keep every gate green while every consumer of the

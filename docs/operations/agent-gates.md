@@ -1,4 +1,4 @@
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (2 major, 1 minor) · Full re-audit of the ops handbook; the 2026-09-29 stamp is merged at the bottom as plain text (delimiters stripped so it cannot nest). Every gate name, script path, command and CI attribution re-derived against .githooks/pre-commit, scripts/check.sh, scripts/gates.json and .github/workflows/ — not inherited. · MAJOR 1 (§The 7 pre-commit steps, step 2): the scan-dirs list named three directories that are not the ones the hook scans. It read `features, components, frontend, contexts, hooks, platform`; the hook passes `--scan-dirs features,components,app,theme,registries,contexts,hooks`, and `ui/src/frontend` and `ui/src/platform` DO NOT EXIST. The checker's own docstring (:139) carries the same correct list, so the page contradicted a file it cites. Repaired to the hook's list. The `Eight surfaces checked` figure is CONFIRMED correct by running the census (`verify-bundle-parity: ... 8 surface(s)`). · MAJOR 2 (step 6, Go gate): its CI backstop was attributed to `dev-ci.yml#static-gates`, but the Go commands run in their OWN job — `dev-ci.yml#go-gate`, split out on 2026-09-24 — and the page's OWN job list 27 lines below already names `go-gate` separately, so the file contradicted itself. Commands were right (`gofmt -l`, `go vet`, `go test -short`); only the job was stale. Repaired. · MINOR (§Writing a checker): `Six of the seven scripts/check-*.py checkers expose --self-test` was wrong in BOTH numbers — there are EIGHT check-*.py files and SEVEN expose the flag (the eighth, `check-replay-fork.py`, keeps its cases in `scripts/test-replay-fork.py`, which the sentence already said). Repaired to seven of eight. · VERIFIED AND LEFT ALONE, each re-derived rather than trusted: the hook has exactly EIGHT `# ──` sections and all eight step names match; every step's command and flags match the hook verbatim, including `--staged-only`, the five `--include-*` flags, `--check-domain-pairs`, and the staged-only rustfmt step's `--check --edition 2024` (check-only, never `-w`); four live workflows with the documented triggers, 11 inert `.bak` in `attic/`; `dev-ci.yml` defines 18 jobs and `northflank-deploy` needs exactly the 13 named; `cargo-clippy` really runs `cargo clippy --workspace --all-targets -- -D warnings`; all six walker suites exist and `motionImportantEscapes` is genuinely a separate suite because `animationCompliance` counts `transitionDecls` as never-read; every referenced script exists; `check-replay-fork.py`'s self-test citation `:44-49` is line-exact and both documented self-test forms run green (2 and 10 cases). · NOT re-measured: whether each gate currently PASSES, the red-suite ownership anecdote's reproduction, and the walker suites' own pass counts — those are runs, not doc claims, and this audit claims only that the enforcement the page describes exists and is correctly attributed. · Superseded 2026-09-29 stamp follows as plain text:
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (2 major, 1 minor) · Full re-audit of the ops handbook; the 2026-09-29 stamp is merged at the bottom as plain text (delimiters stripped so it cannot nest). Every gate name, script path, command and CI attribution re-derived against .githooks/pre-commit, scripts/check.sh, scripts/gates.json and .github/workflows/ — not inherited. · MAJOR 1 (§The 7 pre-commit steps, step 2): the scan-dirs list named three directories that are not the ones the hook scans. It read `features, components, frontend, contexts, hooks, platform`; the hook passes `--scan-dirs features,components,app,theme,registries,contexts,hooks`, and `ui/src/frontend` and `ui/src/platform` DO NOT EXIST. The checker's own docstring (:139) carries the same correct list, so the page contradicted a file it cites. Repaired to the hook's list. The `Eight surfaces checked` figure is CONFIRMED correct by running the census (`verify-bundle-parity: ... 8 surface(s)`). · MAJOR 2 (step 6, Go gate): its CI backstop was attributed to `dev-ci.yml#static-gates`, but the Go commands run in their OWN job — `dev-ci.yml#go-gate`, split out on 2026-09-24 — and the page's OWN job list 27 lines below already names `go-gate` separately, so the file contradicted itself. Commands were right (`gofmt -l`, `go vet`, `go test -short`); only the job was stale. Repaired. · MINOR (§Writing a checker): `Six of the seven scripts/check-*.py checkers expose --self-test` was wrong in BOTH numbers — there are EIGHT check-*.py files and SEVEN expose the flag (the eighth, `check-replay-fork.py`, keeps its cases in `scripts/tests/test-replay-fork.py`, which the sentence already said). Repaired to seven of eight. · VERIFIED AND LEFT ALONE, each re-derived rather than trusted: the hook has exactly EIGHT `# ──` sections and all eight step names match; every step's command and flags match the hook verbatim, including `--staged-only`, the five `--include-*` flags, `--check-domain-pairs`, and the staged-only rustfmt step's `--check --edition 2024` (check-only, never `-w`); four live workflows with the documented triggers, 11 inert `.bak` in `attic/`; `dev-ci.yml` defines 18 jobs and `northflank-deploy` needs exactly the 13 named; `cargo-clippy` really runs `cargo clippy --workspace --all-targets -- -D warnings`; all six walker suites exist and `motionImportantEscapes` is genuinely a separate suite because `animationCompliance` counts `transitionDecls` as never-read; every referenced script exists; `check-replay-fork.py`'s self-test citation `:44-49` is line-exact and both documented self-test forms run green (2 and 10 cases). · NOT re-measured: whether each gate currently PASSES, the red-suite ownership anecdote's reproduction, and the walker suites' own pass counts — those are runs, not doc claims, and this audit claims only that the enforcement the page describes exists and is correctly attributed. · Superseded 2026-09-29 stamp follows as plain text:
 
 Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file, with no prior stamp, footer or marker. It is the operational companion to the root agent guide, and its subtitle is the design statement: TEETH, NOT HISTORY. That distinction is the whole reason the file exists, and it is the sharpest framing this campaign has read on documentation in this repository. · THE ROOT GUIDE STATES THE RULES; THIS FILE STATES WHAT ENFORCES THEM. A reader who has internalised the rule that seven gates run before a commit learns nothing new here, but a reader who wants to know whether the seventh gate can be bypassed learns everything. That is a different question, and answering it is the difference between a policy and a control. The seven steps it enumerates match the list in the root guide exactly — duplication that is a liability when the two drift and an asset when they are checked against each other, which this campaign has done every round. · THE CSS BLIND SPOT IS THE PART MOST WORTH A READER'S ATTENTION, because it is a gate everyone assumes covers something it does not. A stylesheet change passes the lint step, because the lint step runs a tool that does not read stylesheets. The handbook says so plainly, and the companion page audited two rounds ago exists to give the replacement: named walker suites that grade what the linter cannot see, each with its own caveats. A handbook that documents a hole in its own enforcement is worth more than one implying completeness, because the hole is what a reader would otherwise get wrong. · IT REFERS THE READER OUTWARD for the rules themselves rather than restating them, which is the correct division of labour between a root document and an operational one and is one more reason the two stay in sync. · NOT re-measured: whether each gate currently passes, or the CI backstops it names. Running the gates is the original work, and the stamp claims only that the file describes enforcement that exists — the pre-commit hook and the CI workflows are both present, and the hook's own comments corroborate at least one step's history. · No stamp existed; this is the first. -->
 # Agent Ops Handbook
@@ -79,16 +79,16 @@ hides a real one. Both failure modes were live in the same ten minutes.
 
 ## The 9 pre-commit steps (source: `.githooks/pre-commit`)
 
-1. **Line-ending normalization** — strips CR from staged text files (working tree + index). Skips `*.bat`/`*.cmd` (working tree stays CRLF for cmd.exe) and real binaries. CI stand-in only: `dev-ci.yml` runs `scripts/test-eol-guard.sh` (a fixture self-test, not a live CRLF check).
-2. **Bundle parity** — `scripts/verify-bundle-parity.py --staged-only` with all `--include-*` flags, over staged files in `features`, `components`, `app`, `theme`, `registries`, `contexts`, `hooks` (the hook's `--scan-dirs` list, which also matches the checker's own docstring). Eight surfaces checked against `.ftl`/`.id.ftl`. CI: `dev-ci.yml#i18n` via `scripts/lint-i18n.sh`.
-3. **FTL dedupe dry-run** — `scripts/dedupe-ftl.py --dry-run` when `shared-ui/locales/*.ftl` files are staged.
-4. **Migration column-type lint** — `scripts/verify-migration-column-types.py --staged-only` when `crates/kasirmu-core/migrations/*.sql` is staged; exact-decimal columns must be `*_minor`/`*_millionths` integers. CI: `dev-ci.yml#static-gates`, full-tree scan.
-5. **PG schema drift guard** — `scripts/generate-pg-migration.py --check`; `20260813_init.pg.sql` is generated, never hand-edited. Also runs `node scripts/generate-records-index.mjs --check` when `docs/decisions/*.md`, `docs/records/**/*.md`, `scripts/generate-records-index.mjs`, or `docs/records/README.md` are staged. CI: `dev-ci.yml#static-gates`.
+1. **Line-ending normalization** — strips CR from staged text files (working tree + index). Skips `*.bat`/`*.cmd` (working tree stays CRLF for cmd.exe) and real binaries. CI stand-in only: `dev-ci.yml` runs `scripts/tests/test-eol-guard.sh` (a fixture self-test, not a live CRLF check).
+2. **Bundle parity** — `scripts/verify/verify-bundle-parity.py --staged-only` with all `--include-*` flags, over staged files in `features`, `components`, `app`, `theme`, `registries`, `contexts`, `hooks` (the hook's `--scan-dirs` list, which also matches the checker's own docstring). Eight surfaces checked against `.ftl`/`.id.ftl`. CI: `dev-ci.yml#i18n` via `scripts/dev/lint-i18n.sh`.
+3. **FTL dedupe dry-run** — `scripts/dev/dedupe-ftl.py --dry-run` when `shared-ui/locales/*.ftl` files are staged.
+4. **Migration column-type lint** — `scripts/verify/verify-migration-column-types.py --staged-only` when `crates/kasirmu-core/migrations/*.sql` is staged; exact-decimal columns must be `*_minor`/`*_millionths` integers. CI: `dev-ci.yml#static-gates`, full-tree scan.
+5. **PG schema drift guard** — `scripts/db/generate-pg-migration.py --check`; `20260813_init.pg.sql` is generated, never hand-edited. Also runs `node scripts/dev/generate-records-index.mjs --check` when `docs/decisions/*.md`, `docs/records/**/*.md`, `scripts/dev/generate-records-index.mjs`, or `docs/records/README.md` are staged. CI: `dev-ci.yml#static-gates`.
 6. **Go gate** — `apps/license-server/*.go` staged: `gofmt -w` then `go -C apps/license-server vet ./...`; aborts if `go`/`gofmt` are missing. CI: its OWN job, `dev-ci.yml#go-gate` (split out of `static-gates` on 2026-09-24), runs `gofmt -l`, `go -C apps/license-server vet ./...` and `go -C apps/license-server test -short ./...` (note: `-l` reports, `-w` fixes).
-7. **FTL orphan lint** — `scripts/verify-ftl-orphans.py --staged-only` when a `shared-ui/locales/*.ftl` file is staged: a key you add must be referenced, a reference you delete must not strand a key. The diff AND the reference side are read from the INDEX, so a half-staged change is graded against the commit and not against the working copy. CI: `dev-ci.yml#i18n` runs `--range` over a pull request's base..head (blocking, and it re-points the reference side at the range's head so both halves describe one tree), `--self-test` blocking, and `--census` informational.
+7. **FTL orphan lint** — `scripts/verify/verify-ftl-orphans.py --staged-only` when a `shared-ui/locales/*.ftl` file is staged: a key you add must be referenced, a reference you delete must not strand a key. The diff AND the reference side are read from the INDEX, so a half-staged change is graded against the commit and not against the working copy. CI: `dev-ci.yml#i18n` runs `--range` over a pull request's base..head (blocking, and it re-points the reference side at the range's head so both halves describe one tree), `--self-test` blocking, and `--census` informational.
 
 Setup (opt-in per clone, not versioned): `git config core.hooksPath .githooks`.
-Removed 2026-09-13: the `cargo fmt --all` pre-commit step (reformatted other agents' in-flight files). Format is check-only now: `cargo fmt --all -- --check` in pre-push, `dev-ci.yml#rust-fmt`, `scripts/check.sh`, `scripts/release.sh`.
+Removed 2026-09-13: the `cargo fmt --all` pre-commit step (reformatted other agents' in-flight files). Format is check-only now: `cargo fmt --all -- --check` in pre-push, `dev-ci.yml#rust-fmt`, `scripts/check.sh`, `scripts/release/release.sh`.
 8. **Rust format (staged)** — `rustfmt --check --edition 2024` over `git diff --cached
 --name-only --diff-filter=ACM -- '*.rs'`. Check-only (never `-w`), so it cannot rewrite
 another agent's in-flight file, and scoped to the files the committer owns, so drift stops
@@ -98,7 +98,7 @@ a commit that stages one crate. (Added 2026-10-09 — the eighth step; it never 
 which is why the workspace-wide `cargo fmt` check became advisory at the same time.)
 9. **Rust compile (affected crates)** — `cargo check --all-targets` over the crates this commit stages, mapped to their owning crate by the nearest ancestor `Cargo.toml`. Skipped when no `.rs` file is staged. `--all-targets` because the failure this step was written for (a signature grows, one call site is missed) lands in `*_tests.rs` and `benches/` just as readily as in production code. (Added 2026-12-14 — the ninth step. Commit `43c81ba43` added a parameter to `insert_sale_line` and missed two call sites; `HEAD` did not compile for **207 commits**, because all eight steps above are content gates and none of them ran `cargo`. The repository's one `cargo check --workspace` lived in pre-push, and a branch with no upstream never pushes.) CI: `dev-ci.yml#cargo-check` (`cargo check --workspace --all-targets --all-features`) is the workspace-wide backstop.
 
-Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --all -- --check` is now ADVISORY — it reports drift but no longer fails the push. The pre-push verdict is diff-scoped: `rustfmt --check --edition 2024 <the push's own .rs files>` (chunked, 25 per task), with the file list handed over by the hook as `--rust-files`. Rationale: the workspace check was red at HEAD almost every day from other lanes' hunks (8 hunks / 6 files on 2026-10-08), which failed every Rust-touching push for drift it did not introduce. `dev-ci.yml#rust-fmt`, `scripts/check.sh` and `scripts/release.sh` keep the workspace-wide check as-is.
+Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --all -- --check` is now ADVISORY — it reports drift but no longer fails the push. The pre-push verdict is diff-scoped: `rustfmt --check --edition 2024 <the push's own .rs files>` (chunked, 25 per task), with the file list handed over by the hook as `--rust-files`. Rationale: the workspace check was red at HEAD almost every day from other lanes' hunks (8 hunks / 6 files on 2026-10-08), which failed every Rust-touching push for drift it did not introduce. `dev-ci.yml#rust-fmt`, `scripts/check.sh` and `scripts/release/release.sh` keep the workspace-wide check as-is.
 
 ## What CI actually runs
 
@@ -109,14 +109,14 @@ Five live workflows — re-derive with `ls .github/workflows/*.yml`, never quote
 | `dev-ci.yml` | `pull_request` to `main`, `push` to `main`, `workflow_dispatch` |
 | `release.yml` | `push` on `v*` tags (desktop-only) |
 | `android.yml` | `push` on `v*` tags, `workflow_dispatch` — no PR trigger |
-| `website.yml` | `push` to `main` filtered to `website/**`, `prototypes/**`, `scripts/wrangler-deploy.sh` and the workflow file itself, plus `workflow_dispatch` |
+| `website.yml` | `push` to `main` filtered to `website/**`, `prototypes/**`, `scripts/release/wrangler-deploy.sh` and the workflow file itself, plus `workflow_dispatch` |
 | `docker-digest-drift.yml` | `schedule` (Monday 05:00 UTC), `workflow_dispatch` — advisory: it **opens an issue** on pin drift rather than failing a branch, because the pinned images use moving tags and drift is expected. Restored 2026-10-24 (`54d877434`) after seven pins rotted for two months with nothing alerting |
 
 Everything else lives in `.github/workflows/attic/` as inert `.bak`. A push to `main` runs CI, deploys the backend (`northflank-deploy`) and deploys the site; a push to a non-`main` branch runs nothing.
 `dev-ci.yml` jobs (18): `changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `rust-doc`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `release-bridge-test` (push-only, desktop bridge tests in release profile), `ui-test`, `i18n`, `ci-docs-drift`, `static-gates`, `go-gate`, `ipc-parity`, `release-readiness`, `northflank-deploy`.
-`northflank-deploy` needs 13 of them (`changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `ui-test`, `i18n`, `static-gates`, `go-gate`, `ipc-parity`), so it excludes `ci-docs-drift`, `release-readiness` and the push-only `release-bridge-test`. `release.yml` defines three of them, and `android.yml`, `website.yml`, and `docker-digest-drift.yml` one each — the five files together are the live set that `scripts/verify-agents-mirrors.py` polices, so re-derive any total there rather than restating one here.
-`rust-fmt` is `cargo fmt --all -- --check` on its own (~20s, no apt layer and no cargo cache); `cargo-check` is `cargo check --workspace --all-targets --all-features`. **Clippy runs in CI** as `cargo-clippy`, path-gated on Rust changes and running `cargo clippy --workspace --all-targets -- -D warnings`; `scripts/release.sh` still covers the `--all-features` lane CI does not — `scripts/check.sh` runs the CI-identical `--workspace --all-targets` command with no `--all-features`. This section said two workflows were live and that clippy was local-only until 2026-09-29 — both were true when written, and stopped being true on 2026-09-22, 2026-09-24 and 2026-09-25.
-`scripts/verify-agents-mirrors.py` polices mirror claims about gate counts, step names, commit types, version, per-workflow triggers, stated job totals, and the live workflow a "mirrors <workflow>" claim names — but never opens a job's `run:` lines. **Stated job totals are graded only in the four carriers listed in the script's `JOB_PROSE_FILES`** (`docs/operations/agent-lanes.md`, `.agents/skills/pr-repair/SKILL.md`, `.agents/skills/tdd/SKILL.md`, `docs/operations/ci-pipeline.md`) — a job total written anywhere else is ungraded prose that can go stale silently (`docs/operations/agent-gates.md` IS in `PROSE_FILES` for other mirror checks at `scripts/verify-agents-mirrors.py:235`, just not in `JOB_PROSE_FILES`). This sentence claimed the checker polices job totals without that qualifier until 2026-10-11, which told a reader a machine enforces what nothing does. Canonical CI reference: `docs/operations/ci-pipeline.md`.
+`northflank-deploy` needs 13 of them (`changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `ui-test`, `i18n`, `static-gates`, `go-gate`, `ipc-parity`), so it excludes `ci-docs-drift`, `release-readiness` and the push-only `release-bridge-test`. `release.yml` defines three of them, and `android.yml`, `website.yml`, and `docker-digest-drift.yml` one each — the five files together are the live set that `scripts/verify/verify-agents-mirrors.py` polices, so re-derive any total there rather than restating one here.
+`rust-fmt` is `cargo fmt --all -- --check` on its own (~20s, no apt layer and no cargo cache); `cargo-check` is `cargo check --workspace --all-targets --all-features`. **Clippy runs in CI** as `cargo-clippy`, path-gated on Rust changes and running `cargo clippy --workspace --all-targets -- -D warnings`; `scripts/release/release.sh` still covers the `--all-features` lane CI does not — `scripts/check.sh` runs the CI-identical `--workspace --all-targets` command with no `--all-features`. This section said two workflows were live and that clippy was local-only until 2026-09-29 — both were true when written, and stopped being true on 2026-09-22, 2026-09-24 and 2026-09-25.
+`scripts/verify/verify-agents-mirrors.py` polices mirror claims about gate counts, step names, commit types, version, per-workflow triggers, stated job totals, and the live workflow a "mirrors <workflow>" claim names — but never opens a job's `run:` lines. **Stated job totals are graded only in the four carriers listed in the script's `JOB_PROSE_FILES`** (`docs/operations/agent-lanes.md`, `.agents/skills/pr-repair/SKILL.md`, `.agents/skills/tdd/SKILL.md`, `docs/operations/ci-pipeline.md`) — a job total written anywhere else is ungraded prose that can go stale silently (`docs/operations/agent-gates.md` IS in `PROSE_FILES` for other mirror checks at `scripts/verify/verify-agents-mirrors.py:235`, just not in `JOB_PROSE_FILES`). This sentence claimed the checker polices job totals without that qualifier until 2026-10-11, which told a reader a machine enforces what nothing does. Canonical CI reference: `docs/operations/ci-pipeline.md`.
 
 ## CSS has no linter — verify stylesheets with the walker suites
 
@@ -220,7 +220,7 @@ different questions.
 
 Do **not** add a silent skip for a missing server. The panicking arm is the design: a PG test
 that quietly does not run is indistinguishable from one that passed, which is the failure mode
-`scripts/verify-pg-tests-ran.py` exists to catch.
+`scripts/verify/verify-pg-tests-ran.py` exists to catch.
 
 ### `CHECK_FROM` reaches the steps a stopped run never got to
 
@@ -449,7 +449,7 @@ source. Result: 54 with the flag, 3 without —
 | Checker | Why it lacks the flag | Verdict |
 |---|---|---|
 | `verify-website-assets.py` | Documents the decision at :20-27, with the mutation that justified it | **Legitimate exception** |
-| `check-replay-fork.py` | Its proof is a companion test, `scripts/test-replay-fork.py` (form 2) | **Legitimate** |
+| `check-replay-fork.py` | Its proof is a companion test, `scripts/tests/test-replay-fork.py` (form 2) | **Legitimate** |
 | `check-query-plans.py` | Nothing. No self-test, no companion test, no mutation on record. | **Real gap — now fixed** |
 
 `check-query-plans.py` had zero hits for `self.?test` anywhere. Its Rust-side assertions are
@@ -480,7 +480,7 @@ Widening the census to the parser's own scope (92 checkers across `scripts/`,
 | Checker | Declares `--self-test`? | Proof that exists | Runner |
 |---|---|---|---|
 | `check-auditor-selftests.sh` | No | **It IS a runner** — invokes 11 docs checkers' self-tests | `check.sh:260`, `required` |
-| `check-replay-fork.py` | No | Companion test, `scripts/test-replay-fork.py` | wired |
+| `check-replay-fork.py` | No | Companion test, `scripts/tests/test-replay-fork.py` | wired |
 | `verify-website-assets.py` | No | In-file mutation probe, documented at :20-27 | wired |
 | `verify-docker-persistence.sh` | **No** | **Nothing at all** | **Nowhere** |
 
@@ -744,7 +744,7 @@ than a green tick.
 
 #### The whole UI suite, end to end (round 96)
 
-`node scripts/check-ui.mjs` — the `check:all` runner, 460s — reported **3 failures of 9 steps**.
+`node scripts/checks/check-ui.mjs` — the `check:all` runner, 460s — reported **3 failures of 9 steps**.
 Diagnosed one at a time, all three are environmental, and the tree is clean:
 
 | step | verdict | cause |
@@ -830,13 +830,13 @@ that automatic rather than remembered.
 
 #### The two same-named gate-runner checkers are NOT redundant (round 98)
 
-The census flagged `scripts/check-gate-runners.py` and
-`.agents/skills/docs-auditor/scripts/check-gate-runners.py` as a basename collision 600 lines
+The census flagged `scripts/checks/check-gate-runners.py` and
+`.agents/skills/docs-auditor/scripts/checks/check-gate-runners.py` as a basename collision 600 lines
 apart. Reading both headers settles it — they answer different questions:
 
 | file | question it answers |
 |---|---|
-| `scripts/check-gate-runners.py` | does every declared step name RESOLVE? (prefix-matched, because steps carry decorators like `step "clippy workspace"`) |
+| `scripts/checks/check-gate-runners.py` | does every declared step name RESOLVE? (prefix-matched, because steps carry decorators like `step "clippy workspace"`) |
 | `.agents/.../check-gate-runners.py` | can a `required` gate be RUN at all? (a step that literally appears, a runner whose script exists, or a `ci` block naming a real workflow and job) |
 
 Neither subsumes the other: the first tolerates a decorated prefix, the second requires a literal
@@ -910,7 +910,7 @@ would notice if it were not. The complementary test is to break one and watch th
 
 | plant | result |
 |---|---|
-| `self_test() { echo "  PLANTED FAILURE" >&2; return 2 }` in `scripts/verify-scoped-coverage.sh` | **exit 1** — `FAILED verify-scoped-coverage.sh: rc=2 PLANTED FAILURE` |
+| `self_test() { echo "  PLANTED FAILURE" >&2; return 2 }` in `scripts/verify/verify-scoped-coverage.sh` | **exit 1** — `FAILED verify-scoped-coverage.sh: rc=2 PLANTED FAILURE` |
 | `console.error('  PLANTED FAILURE'); process.exit(1)` in `website/scripts/check-password-policy.mjs` | **exit 1** — `FAILED check-password-policy.mjs: rc=1 PLANTED FAILURE` |
 
 Both are in the coverage the widening added. Before round 98 neither failure would have appeared in
@@ -924,7 +924,7 @@ and that it FAILS when the thing it grades breaks. One without the other is a gr
 
 Three checkers carry no `--self-test`; two of them are documented exceptions with a measured
 reason. The third, `check-replay-fork.py`, keeps its cases in a companion test
-(`scripts/test-replay-fork.py`) — the one proof form the sabotage sweep cannot reach, because it
+(`scripts/tests/test-replay-fork.py`) — the one proof form the sabotage sweep cannot reach, because it
 mutates only `main`-adjacent functions in the checker itself and the companion lives elsewhere.
 
 It was untested in a more specific way than "no coverage": the companion grades **`has_control()`,
@@ -1152,7 +1152,7 @@ thing someone re-derives a year later and believes.
 
 > `error: docs/records/README.md has drifted from the generator (3 differing lines; 684 generated vs
 > 687 committed). Generated is authoritative.`
-> `Never hand-edit the index — run: node scripts/generate-records-index.mjs`
+> `Never hand-edit the index — run: node scripts/dev/generate-records-index.mjs`
 
 > **Same gate, wider message since 2026-11-06.** `3a1f132d2` replaced the positional
 > diff behind that count with a content diff, because a measured one-row insertion made
@@ -1267,7 +1267,7 @@ committed **first**, then re-verified. Commit before planting is now the rule.
 
 #### A "fail-fast stub" that had been replaced, and the exemption that still said so (round 120)
 
-`scripts/generate-pg-migration.py`'s `RLS_EXEMPT` map carries a documented reason for every
+`scripts/db/generate-pg-migration.py`'s `RLS_EXEMPT` map carries a documented reason for every
 `tenant_id` table that is not under row-level security. Its own header states the discipline:
 *"every uncovered table must carry a documented reason in RLS_EXEMPT or generation fails (coverage
 debt can neither appear nor vanish silently)"*.
@@ -1842,7 +1842,7 @@ directly in batches, which was both faster and gave a readable result. Final sta
 **The two RC2s are the two exceptions this project has already ruled on**, and each was confirmed
 by running its actual proof form rather than by assuming:
 
-- `check-replay-fork.py` → `python scripts/test-replay-fork.py` → **12 cases OK**. Its proof is a
+- `check-replay-fork.py` → `python scripts/tests/test-replay-fork.py` → **12 cases OK**. Its proof is a
   companion test by design, and the file's own docstring says why.
 - `verify-website-assets.py` → no `--self-test` flag at all (argparse rejects it); its proof is an
   in-file mutation probe at :20-27, and its **live run passes** (`8 file(s), budget 102,400 B`,
@@ -2286,14 +2286,14 @@ nothing and report clean, and it does: breaking BOTH discovery paths yields `rc 
 ## Writing a checker: two self-test forms, and say which you chose
 
 Of the 26 `scripts/check-*.py` checkers, 25 expose `--self-test`; `check-replay-fork.py` keeps
-its cases in `scripts/test-replay-fork.py` instead. (Re-measured 2026-12-08: 26 files, 25 declaring
+its cases in `scripts/tests/test-replay-fork.py` instead. (Re-measured 2026-12-08: 26 files, 25 declaring
 the flag, 1 not — and the earlier "16 files / 13 declaring" had drifted in both halves.)
-`python3 scripts/check-replay-fork.py --self-test` still exits 2 with `unrecognized arguments`. Both of the first two are correct — `check-replay-fork.py` explains why at its
+`python3 scripts/checks/check-replay-fork.py --self-test` still exits 2 with `unrecognized arguments`. Both of the first two are correct — `check-replay-fork.py` explains why at its
 docstring (`:44-49`): it is the gate that would have caught the fork losing the colon rejection, so
 "a checker that cannot fail is worse than none" and it wanted the cases somewhere harder to overlook.
 
 **Two checkers can never carry a flag, and that is a property of what they do, not an oversight.**
-`scripts/verify-docker-persistence.sh` asserts that a container REPLACEMENT leaves data behind: every
+`scripts/verify/verify-docker-persistence.sh` asserts that a container REPLACEMENT leaves data behind: every
 one of its decisions is a live `docker`/HTTP response, so nothing in it can be graded without a
 daemon. `verify-docker-all.sh` used to be the same shape until 2026-10-23, when its log-rotation
 decision — pure text over a rendered config — was extracted and given 4 cases; the rest of that
@@ -2327,11 +2327,11 @@ BECAUSE of the guard.
 
 **What the two gates want:**
 
-- `scripts/verify-scoped-reads.py --shell tablet` grades *unregistered invokes*. It
+- `scripts/verify/verify-scoped-reads.py --shell tablet` grades *unregistered invokes*. It
   walks brace depth (`_platform_guard_excludes_shell`) and treats a call inside
   `if (!isTabletShell()) { ... }` as not-taken by this shell. Adding a guard removes a
   finding. Findings went 27 → 24 when the two call sites were wrapped.
-- `scripts/verify-ipc-parity.py` grades the C40 shape: shared UI that *branches on the
+- `scripts/verify/verify-ipc-parity.py` grades the C40 shape: shared UI that *branches on the
   shell* and calls a command this shell does not register. Its rule reads the branch
   itself as the evidence — "a file that branches on the shell (so this shell runs it)".
   Adding a guard to a call in such a file does not hide the call; it CREATES the
@@ -2362,8 +2362,8 @@ both gates agree rather than trading one for the other.
 breath and read the two verdicts together:
 
 ```
-python scripts/verify-scoped-reads.py --shell tablet
-python scripts/verify-ipc-parity.py
+python scripts/verify/verify-scoped-reads.py --shell tablet
+python scripts/verify/verify-ipc-parity.py
 ```
 
 A guard is a fix only when the shell has a correct thing to do instead. When it does not,
@@ -2744,7 +2744,7 @@ the same label:
 A list that mixes these is a list nobody reads, and the third kind actively misleads: three
 findings that look like shell-parity gaps are symptoms of dead surface.
 
-`scripts/classify-finding-reachability.py` takes the finding list as given and asks the
+`scripts/tests/classify-finding-reachability.py` takes the finding list as given and asks the
 reachability question per finding. It does not re-grade guards -- that is the other gate's job,
 and duplicating it would give two gates that can disagree.
 
@@ -3214,7 +3214,7 @@ Measured 2026-10-25, round 179. Round 178 ended on a self-test that had been red
 "check the gates' own proof". This round I went to build that check, and found it:
 
 ```
-$ python3 scripts/verify-selftest-sweep.py
+$ python3 scripts/verify/verify-selftest-sweep.py
 verify-selftest-sweep: OK — 90 self-test(s) across 93 checker(s); 3 declare none and were skipped.
 ```
 
@@ -3235,7 +3235,7 @@ the third attempt — matching the actual registration, `add_argument("--self-te
 checkers and 0 failures. A text search for a feature is not a measurement of the feature, and this
 file has said so before in a different costume.
 
-**What that leaves for a reader.** Run `scripts/verify-selftest-sweep.py` alone when the question is
+**What that leaves for a reader.** Run `scripts/verify/verify-selftest-sweep.py` alone when the question is
 "are the proof forms green"; do not infer it from a `check.sh` run that stopped early. The 90 it
 covers and the 50 my own filter found differ because the repo's sweep also walks the shell
 checkers, which mine did not — the repo's number is the one to quote.
@@ -3283,9 +3283,9 @@ runs that passed. Round 181 reproduced it on the very next matrix run, then foun
 one experiment:
 
 ```
-$ python scripts/verify-selftest-sweep.py                          # 90/90, OK
-$ python scripts/verify-agents-mirrors.py --self-test               # 40 green, 0 red
-$ TEMP=<repo>/target/.tmp-check  python scripts/verify-agents-mirrors.py --self-test
+$ python scripts/verify/verify-selftest-sweep.py                          # 90/90, OK
+$ python scripts/verify/verify-agents-mirrors.py --self-test               # 40 green, 0 red
+$ TEMP=<repo>/target/.tmp-check  python scripts/verify/verify-agents-mirrors.py --self-test
   MISSED  AGENTS.md  renamed header, no HEAD readable -- the no-git fallback was turned
   count line: 39 green = 31 CAUGHT + 8 CLEAN; 1 red; exit 1
 ```
@@ -3346,7 +3346,7 @@ numbers, then verified each by CONTENT — the needle each comment claims to quo
 the cited line, 8 of 8 matching. `cargo test -p kasirmu-payment` green (18 + 13 + 5 doctests).
 
 **The rule for the next archival.** A plan file that Rust comments cite by `path:line` is a
-published interface. Moving it needs `python3 scripts/check-rust-doc-paths.py` before the commit,
+published interface. Moving it needs `python3 scripts/checks/check-rust-doc-paths.py` before the commit,
 and the line-number shifts need reading the quoted text back, because no checker does that part.
 
 
@@ -3474,7 +3474,7 @@ a flag name: a text search for a shape is not a measurement of it.
 ### Re-run 2026-10-26 (round 243): 94 of 97, and the number keeps growing for a good reason
 
 ```
-$ python scripts/verify-selftest-sweep.py
+$ python scripts/verify/verify-selftest-sweep.py
 verify-selftest-sweep: OK — 94 self-test(s) across 97 checker(s); 3 declare none and were skipped.
 ```
 
@@ -3544,7 +3544,7 @@ measured on THIS gate (2026-11-08: derivation banner + `check-query-plans: OK �
 shape). On a healthy machine it is inert: it derives only when vswhere finds no
 instance.
 
-Since 2026-11-05 `scripts/check-query-plans.py` diagnoses both shapes itself and says
+Since 2026-11-05 `scripts/checks/check-query-plans.py` diagnoses both shapes itself and says
 which one it saw, so the next reader does not have to infer it from a linker command
 line; its self-test grades the diagnosis on synthetic output for both.
 

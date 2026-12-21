@@ -7,7 +7,7 @@
 **Status:** Adopted 2026-09-30; made **strict** 2026-10-03 (Phase 4 P4.5) — an undeclared cross-vertical
 dependency now fails the gate; the one remaining edge is baselined and grant-marked
 **Scope:** Phase 1 of the modular scaffolding plan (`todo-modular-scaffolding.md` §9.2), following ADR-62
-**Enforcement:** `scripts/verify-namespace-governance.py --strict` (gates.json id `namespace-governance`)
+**Enforcement:** `scripts/verify/verify-namespace-governance.py --strict` (gates.json id `namespace-governance`)
 
 ---
 
@@ -38,7 +38,7 @@ against a table owned by another vertical, except through the sanctioned reporti
 Phase 4's `NamespacedStore` will one day reject. Freezing the *set* now means the migration to
 Phase 2 can proceed without a moving target.
 
-**How it is checked:** `scripts/verify-namespace-governance.py` scans production `.rs` files under
+**How it is checked:** `scripts/verify/verify-namespace-governance.py` scans production `.rs` files under
 `modules/`, extracts the tables each one names in SQL, and compares against the table→module
 ownership map in §3. A reference to a table outside the file's own module (and outside the allowlist)
 is a **verdict** (exit 1) *only if it is not already in the frozen baseline*
@@ -157,9 +157,9 @@ schema. Derived from the tree, not from any plan.
 prose and the checker's `TABLE_OWNERS`); Phase 2's runtime `NamespacedStore` check needs a third copy
 in Rust, so the map was reduced to ONE source: `modules/ownership.json`. It is consumed by
 
-- `scripts/generate-ownership-map.mjs` → `crates/kasirmu-core/src/db/ownership.rs`
+- `scripts/dev/generate-ownership-map.mjs` → `crates/kasirmu-core/src/db/ownership.rs`
   (`cargo test -p kasirmu-core --lib ownership`), checked by `--check`;
-- `scripts/verify-namespace-governance.py` `TABLE_OWNERS`, checked by `--check-ownership`.
+- `scripts/verify/verify-namespace-governance.py` `TABLE_OWNERS`, checked by `--check-ownership`.
 
 Do not hand-edit either generated copy; change `modules/ownership.json` and re-run the generator. The
 table below is prose *about* that file and must be updated with it.
@@ -222,7 +222,7 @@ Historical ticket breakdown: `docs/records/superseded/phase4-implementation-tick
 
 Until the remaining frozen loyalty→gift_cards edge in §4 is retired, this document and
 `scripts/namespace-governance-baseline.json` are the frozen record of what is tolerated, and
-`scripts/verify-namespace-governance.py --strict` fails the moment a new violation appears.
+`scripts/verify/verify-namespace-governance.py --strict` fails the moment a new violation appears.
 
 ---
 
@@ -237,7 +237,7 @@ Until the remaining frozen loyalty→gift_cards edge in §4 is retired, this doc
 - `docs/records/superseded/handler-census-phase0.md` §3 (the classified handler population)
 - `todo-modular-scaffolding.md` §9.2 (phased enforcement), §9.5 (reporting facade), §14 (actions)
 - `platform/kernel/src/manifest.rs` (the declaration Rule 3 reads)
-- `scripts/verify-namespace-governance.py` (the checker)
+- `scripts/verify/verify-namespace-governance.py` (the checker)
 - `docs/records/superseded/phase2-implementation-tickets.md` (the Phase 2 tickets these rules feed)
 - `docs/architecture/module-boot-sequence.md` (how a module is registered, gated, loaded, and started)
 - `modules/ownership.json` (the single source of the §3 table map)

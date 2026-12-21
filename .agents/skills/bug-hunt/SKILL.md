@@ -96,23 +96,23 @@ scripts, AGENTS.md §5).
 
 ```bash
 # Harvest — static hunters
-python3.12 scripts/scan-unwrap-panic.py                 # panic surface in production code
-python3.12 scripts/check-state-closure-after-await.py   # stale-closure state setters
-python3.12 scripts/check-reentry-guards.py              # busy-guard is state only
-python3.12 scripts/check-dead-controls.py               # buttons with no handler
-python3.12 scripts/check-query-plans.py                 # 0 clean / 1 finding / 2 probe could not run
-python3.12 scripts/verify-scoped-reads.py               # ambient read the shell never registers
+python3.12 scripts/dev/scan-unwrap-panic.py                 # panic surface in production code
+python3.12 scripts/checks/check-state-closure-after-await.py   # stale-closure state setters
+python3.12 scripts/checks/check-reentry-guards.py              # busy-guard is state only
+python3.12 scripts/checks/check-dead-controls.py               # buttons with no handler
+python3.12 scripts/checks/check-query-plans.py                 # 0 clean / 1 finding / 2 probe could not run
+python3.12 scripts/verify/verify-scoped-reads.py               # ambient read the shell never registers
 
 # Prove the detector after adding or editing a checker
-python3.12 scripts/verify-selftest-sweep.py             # every checker's --self-test, one roster
+python3.12 scripts/verify/verify-selftest-sweep.py             # every checker's --self-test, one roster
 python3.12 scripts/sabotage-selftests.py                # blank the predicate; the self-test must notice
 python3.12 scripts/prove-ladder-kills.py               # the ladder's first rung actually kills
 
 # Loop — scoped verification only
-bash scripts/test-tdd.sh -p <crate-dir>                 # a DIRECTORY, not a package name
-bash scripts/test-tdd.sh -p <crate-dir> --test <filter>
-bash scripts/test-changed.sh --check                    # lists affected crates only
-bash scripts/test-ui-changed.sh
+bash scripts/tests/test-tdd.sh -p <crate-dir>                 # a DIRECTORY, not a package name
+bash scripts/tests/test-tdd.sh -p <crate-dir> --test <filter>
+bash scripts/tests/test-changed.sh --check                    # lists affected crates only
+bash scripts/tests/test-ui-changed.sh
 cd ui && npm run test -- <file>
 ```
 
@@ -134,7 +134,7 @@ cd ui && npm run test -- <file>
 - One line, explicit pathspec, and nothing else: see the single permitted form below.
   Never a bare commit, never `-a`, never amend, never stash (AGENTS.md §7.3).
 - New files go through one chained line whose `add` lists only the untracked paths.
-- `bash scripts/wtree-guard.sh own <your paths>` → `verify <same paths>` → `check`
+- `bash scripts/dev/wtree-guard.sh own <your paths>` → `verify <same paths>` → `check`
   immediately before committing — after the last edit, not before the first. It detects
   foreign hunks; it does not prevent them. All three steps, in that order: a `check`
   reporting "nothing claimed" is a guard that compared zero files, and before round 32's

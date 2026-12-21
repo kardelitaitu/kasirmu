@@ -2,7 +2,7 @@
 /**
  * scripts/__tests__/validate-env.test.mjs
  *
- * Unit tests for scripts/validate-env.mjs — the pre-flight that stands between
+ * Unit tests for scripts/dev/validate-env.mjs — the pre-flight that stands between
  * a poisoned repo-root .env and `docker compose up` (2026-08-31 outage: compose
  * died on "key cannot contain a space" with no line number).
  *
@@ -18,7 +18,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { validateText } from '../validate-env.mjs';
+import { validateText } from '../dev/validate-env.mjs';
 
 /** One-line summary of a problem list, for readable assertion failures. */
 const shape = (problems) => problems.map((p) => `${p.line}:${p.reason}`);

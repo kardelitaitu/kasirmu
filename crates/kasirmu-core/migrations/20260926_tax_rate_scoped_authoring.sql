@@ -31,7 +31,7 @@
 -- the deferred check at COMMIT passes.
 --
 -- Chosen over the RAISE-trigger alternative deliberately: a trigger needs a
--- hand-written plpgsql port per trigger in scripts/generate-pg-migration.py's
+-- hand-written plpgsql port per trigger in scripts/db/generate-pg-migration.py's
 -- TRIGGER_MAP — and BOTH an INSERT arm and an UPDATE arm, because a SQLite
 -- trigger fires on one or the other — whereas the rebuilt table DDL carries the
 -- CHECK into the Postgres mirror with no new mapping and no second enforcement

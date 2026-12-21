@@ -935,7 +935,7 @@ async fn pg_integration_advisory_lock_not_acquired_returns_connection() {
 
 /// RED (TDD): the email report path must be RLS-cutover compatible.
 ///
-/// After `scripts/rls-cutover.sql` (FORCE ROW LEVEL SECURITY), every
+/// After `scripts/db/rls-cutover.sql` (FORCE ROW LEVEL SECURITY), every
 /// query touching a tenant table must run with `SET LOCAL oz.tenant_id`
 /// in a transaction. The webhook path was made oz_app-compatible; the
 /// email analytics path was NOT — `daily_revenue_pg` (and the
@@ -972,7 +972,7 @@ async fn pg_integration_email_analytics_visible_as_restricted_role() {
     let role = "oz_email_rls_probe";
 
     // Set up the restricted role with FORCEd RLS on the tables the email
-    // path touches (mirrors scripts/rls-cutover.sql). sale_lines is a
+    // path touches (mirrors scripts/db/rls-cutover.sql). sale_lines is a
     // non-RLS child table (no tenant_id) — same as the real cutover.
     admin
         .batch_execute(&format!(

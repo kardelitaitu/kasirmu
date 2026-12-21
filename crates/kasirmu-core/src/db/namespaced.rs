@@ -1,7 +1,7 @@
 //! `NamespacedStore` - a module-scoped, runtime-checked view over the shared
 //! connection (plan section 7 Phase 2, P1 of `docs/records/superseded/phase2-implementation-tickets.md`).
 //!
-//! The Phase 1 checker (`scripts/verify-namespace-governance.py`) governs what raw
+//! The Phase 1 checker (`scripts/verify/verify-namespace-governance.py`) governs what raw
 //! SQL a *file* may say. It cannot stop a runtime path that assembles SQL from data.
 //! This module adds a *runtime-checked* route beside it: a module wraps the borrowed
 //! connection, and every statement is validated against the table-ownership map

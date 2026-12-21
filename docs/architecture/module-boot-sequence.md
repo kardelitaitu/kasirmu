@@ -174,7 +174,7 @@ Phase 4 closes both: `raw()` was **removed 2026-10-03** (P4.3) and strict namesp
 (reject unauthorised cross-namespace access) replaces the soft posture. The
 frozen record of what is tolerated until then is
 `scripts/namespace-governance-baseline.json`, checked by
-`scripts/verify-namespace-governance.py`.
+`scripts/verify/verify-namespace-governance.py`.
 
 ## 8. Where each piece is tested
 
@@ -203,7 +203,7 @@ What the namespace firewall as a whole now guarantees — and the one named runt
 - `platform/kernel/src/capability.rs` — the capability vocabulary and registry
 - `foundation/src/contracts.rs` — `Module`, `ModuleContext`, `EventHandler`
 - `platform/startup/src/lib.rs` — the real boot path
-- `scripts/verify-namespace-governance.py` — the checker
+- `scripts/verify/verify-namespace-governance.py` — the checker
 
 ---
 

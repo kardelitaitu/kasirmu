@@ -630,7 +630,7 @@ async fn pg_integration_rest_roundtrip() {
 /// because every tenant-scoped transaction sets `SET LOCAL oz.tenant_id`.
 ///
 /// The init schema enables RLS + the `tenant_isolation` policy on every
-/// table in `RLS_TABLES` (`scripts/generate-pg-migration.py` — the source
+/// table in `RLS_TABLES` (`scripts/db/generate-pg-migration.py` — the source
 /// of truth; do not hardcode the count here), but a non-owner connection
 /// sees nothing until the
 /// `oz.tenant_id` GUC is set. Each REST function now opens a transaction

@@ -400,7 +400,7 @@ const LOCAL_BUILD_CONTEXTS = [
       'ops/docker/Dockerfile.server', '.dockerignore',
       'crates', 'foundation', 'platform', 'modules',
       'apps/cloud-server',
-      'scripts/docker-entrypoint.sh', 'scripts/updater-compat-check',
+      'scripts/dev/docker-entrypoint.sh', 'scripts/updater-compat-check',
     ],
   },
 ];
@@ -712,7 +712,7 @@ async function startDocker() {
   const envPath = `${ROOT}/.env`;
   if (existsSync(envPath)) {
     try {
-      execSync(`node "${ROOT}/scripts/validate-env.mjs" "${envPath}"`, {
+      execSync(`node "${ROOT}/scripts/dev/validate-env.mjs" "${envPath}"`, {
         stdio: 'inherit',
         timeout: 15_000,
       });

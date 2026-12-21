@@ -1,7 +1,7 @@
 // ── Dev-mock Legal Entity round-trips ────────────────────────────
 //
 // The four `*_legal_entit*_scoped` commands were added to the dev mock so
-// scripts/verify-ipc-parity.py stops reporting them as unanswerable — before
+// scripts/verify/verify-ipc-parity.py stops reporting them as unanswerable — before
 // that, `invoke()` returned null in browser preview and callers silently
 // rendered their failure path (the gate calls this out explicitly).
 //

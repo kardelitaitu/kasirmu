@@ -528,8 +528,8 @@ async fn report_rls_posture(
 
     Err(format!(
         "tenant isolation is NOT enforced (rls_posture={}, role={}, {}/{} protected tables forced). \
-         OZ_PRODUCTION=1 requires FORCE ROW LEVEL SECURITY: run scripts/rls-cutover.sql, then \
-         scripts/rls-cutover-force-remaining.sql, and confirm /health reports \
+         OZ_PRODUCTION=1 requires FORCE ROW LEVEL SECURITY: run scripts/db/rls-cutover.sql, then \
+         scripts/db/rls-cutover-force-remaining.sql, and confirm /health reports \
          \"rls_posture\":\"enforced\". To start anyway during a migration window, set \
          OZ_ALLOW_INERT_RLS=1.",
         posture.as_str(),

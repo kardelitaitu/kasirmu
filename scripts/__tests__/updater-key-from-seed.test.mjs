@@ -2,7 +2,7 @@
 /**
  * scripts/__tests__/updater-key-from-seed.test.mjs
  *
- * Drives the live scripts/updater-key-from-seed.py against a throwaway
+ * Drives the live scripts/release/updater-key-from-seed.py against a throwaway
  * keypair fixture and checks the two facts the release build depends on:
  *
  *   1. A seed that derives the committed pubkey writes a signing key.
@@ -30,7 +30,7 @@ import { buildMinisignPubkey, testKeypair } from '../updater-crypto.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..', '..');
-const WRAPPER = join(ROOT, 'scripts', 'updater-key-from-seed.py');
+const WRAPPER = join(ROOT, 'scripts', 'release', 'updater-key-from-seed.py');
 
 // Cheap scrypt params (--opslimit/--memlimit) so the fixture does not spend
 // real release-key cost; the wrapper's own self-test exercises the defaults.

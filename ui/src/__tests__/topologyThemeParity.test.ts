@@ -104,7 +104,7 @@ describe('topology theme parity (ADR #45 §5)', () => {
       .filter(({ token, fallback }) => !RUNTIME_TOKENS.has(token) && !fallback.startsWith('var('));
     expect(
       [...new Set(withFallback.map(({ token, fallback }) => `${token} -> ${fallback}`))].sort(),
-      'stale literal fallbacks found; run scripts/strip-topology-token-fallbacks.py',
+      'stale literal fallbacks found; run scripts/dev/strip-topology-token-fallbacks.py',
     ).toEqual([]);
   });
 

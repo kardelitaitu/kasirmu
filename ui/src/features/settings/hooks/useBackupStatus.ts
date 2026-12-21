@@ -60,7 +60,7 @@ export function useBackupStatus({ sessionToken, triggerFlash }: {
     // skipped here and at the createBackup call below. This page's requiredRole: 'owner'
     // gate (features/settings/register.tsx:31) is a DIFFERENT credential - AppShell.tsx:368
     // reads session?.role_name, never this token - so passing the gate proves nothing
-    // about holding one. Ledger: scripts/verify-scoped-coverage.sh:57, allowlisted at
+    // about holding one. Ledger: scripts/verify/verify-scoped-coverage.sh:57, allowlisted at
     // :100 alongside create_backup. Left OPEN on purpose: gating it would deny backup
     // to installs that can never hold a token (offline, no admin instance). It is now
     // LOUD - event backup_ungated_no_session in crates/kasirmu-bridge/src/data.rs - and

@@ -5,7 +5,7 @@ description: The kasir.mu database system — SQLite via rusqlite, the migration
 
 <!-- Audit stamp: 2026-09-22 · Budak-Korporat · status: REPAIRED — 7 findings, all fixed in place · Audited against branch `0.0.39` at `e56bf8307`, working tree clean. Root cause of most of them: `platform/core/src/database/migrations.rs` was split into `migrations.rs` (now 578 lines) plus `statements.rs` and `proofs.rs`, and `crates/kasirmu-core/src/migrations.rs` grew — so line numbers shifted and the counts this skill teaches as its central lesson went stale. · F1 (HIGH, fixed): the count trap. `pub const ALL` is at `:46`, not `:43`, and holds **63** entries, not 58; `crates/kasirmu-core/migrations/` holds **64** `.sql` files, not 59 (63 non-`.pg.sql`, so the "N files vs N-1 registry" shape still holds and only the numbers moved). Re-counted by extracting the `id: "..."` entries between `pub const ALL` and `];` (63 unique) and by listing the directory (64, of which 1 is `.pg.sql`). The "58 migrations" figure in the `fresh_db()` bullet and the "59 migrations" pitfall were updated to 63 and 64, and the trap now says to re-count rather than quote. · F2 (MEDIUM, fixed): `schema_migrations` DDL cited `platform/core/src/database/migrations.rs:177-181`; the `CREATE TABLE IF NOT EXISTS` now spans `:197-201` inside `ensure_schema_migrations_table`. · F3 (MEDIUM, fixed): the tablet pragma row cited `apps/mobile-tauri/src/state.rs:112-114`, which is a `create_cache` doc comment; the real `foreign_keys`/`journal_mode` calls are at `:172-174`. · F4 (MEDIUM, fixed): `busy_timeout` in `crates/kasirmu-core/src/migrations.rs` is at `:404`, not `:353`. · F5 (MEDIUM, fixed): the "reason `foreign_keys` must be set" citation `:360-362` pointed at a staff-trash migration comment; the actual text is `:411-413` ("SQLite defaults to OFF — the setting is per-connection"). · F6 (LOW, fixed): the column-type whitelist ends at `:169`, not `:170` — 12 entries confirmed by counting `Allowed(` in the block, so the count was right and only the range overshot. · F7 (LOW, recorded): `pub const ALL` and `resolve_db_path` no longer live where a reader of the old text would look — `ALL` is in `crates/kasirmu-core/src/migrations.rs:46` and `resolve_db_path` in `apps/{desktop,mobile}-tauri/src/state.rs` (`:757` / `:382`), not in `platform/core`. No claim cited the latter, so nothing was patched. · Verified still accurate this pass: `Pool::open` `platform/core/src/database/pool.rs:42-43` (WAL then FK) and `open_in_memory` `:52` (FK only, no WAL) — both exact; the desktop row `apps/desktop-tauri/src/state.rs:225-227` — exact; `crates/kasirmu-local-api/src/lib.rs:162-167` FK/WAL/busy_timeout — exact; `crates/kasirmu-core/src/migrations.rs:12-15` really does state that array order is canonical and not lexicographic. · NOT re-measured (would need a live database): the WAL/busy_timeout runtime behaviours and the parity test's own assertions. · NOTE ON PROCESS: two of these repairs (F1 and F2) were applied once, vanished from the working tree, and had to be re-applied — this repo runs many agents in parallel against one checkout. Re-verified present after the second application. -->
 
-<!-- Superseded audit stamp: 2026-09-15 · Budak-Korporat · status: ACCURATE at audit time (superseded by the 2026-09-22 stamp above, which repairs seven stale measurements) (new skill, rev 1 — no predecessor) · verified this pass, by direct measurement rather than by reading another doc: registry entry count 58 (`grep -c 'Migration {'` in crates/kasirmu-core/src/migrations.rs) against 58 non-`.pg.sql` files and 59 total `*.sql` in crates/kasirmu-core/migrations/; `pub const ALL` opens at crates/kasirmu-core/src/migrations.rs:43; the PRAGMA block is crates/kasirmu-core/src/migrations.rs:352-362 (WAL, busy_timeout 5000, synchronous NORMAL, foreign_keys ON); `fresh_db` at crates/kasirmu-core/src/migrations.rs:377-423 (LazyLock snapshot cloned via rusqlite::backup::Backup); `schema_migrations` DDL at platform/core/src/database/migrations.rs:174-178 (id/applied_at/checksum); `resolve_db_path` at apps/desktop-tauri/src/state.rs:757-763; the column-type rules and the 12-entry whitelist at scripts/verify-migration-column-types.py:142-170; the generator's single DST at scripts/generate-pg-migration.py:66 and its `--check` branch at :611; the footer convention across all 13 pre-existing skills. Every connection-opener row in the PRAGMA table below was read out of a repo-wide `PRAGMA|journal_mode|busy_timeout|foreign_keys` grep, not inferred from one example. All 23 filesystem paths cited in this document were tested for existence before publication. · NOT verified this pass, and flagged as such: the count of `unchecked_transaction` sites and the `Store` module count in §10 come from the RUST-08 note at the top of crates/kasirmu-core/src/db/mod.rs, which I read but did not independently recount. · DB-06, DB-07 and DB-09 are absent from the repository; see §6. -->
+<!-- Superseded audit stamp: 2026-09-15 · Budak-Korporat · status: ACCURATE at audit time (superseded by the 2026-09-22 stamp above, which repairs seven stale measurements) (new skill, rev 1 — no predecessor) · verified this pass, by direct measurement rather than by reading another doc: registry entry count 58 (`grep -c 'Migration {'` in crates/kasirmu-core/src/migrations.rs) against 58 non-`.pg.sql` files and 59 total `*.sql` in crates/kasirmu-core/migrations/; `pub const ALL` opens at crates/kasirmu-core/src/migrations.rs:43; the PRAGMA block is crates/kasirmu-core/src/migrations.rs:352-362 (WAL, busy_timeout 5000, synchronous NORMAL, foreign_keys ON); `fresh_db` at crates/kasirmu-core/src/migrations.rs:377-423 (LazyLock snapshot cloned via rusqlite::backup::Backup); `schema_migrations` DDL at platform/core/src/database/migrations.rs:174-178 (id/applied_at/checksum); `resolve_db_path` at apps/desktop-tauri/src/state.rs:757-763; the column-type rules and the 12-entry whitelist at scripts/verify/verify-migration-column-types.py:142-170; the generator's single DST at scripts/db/generate-pg-migration.py:66 and its `--check` branch at :611; the footer convention across all 13 pre-existing skills. Every connection-opener row in the PRAGMA table below was read out of a repo-wide `PRAGMA|journal_mode|busy_timeout|foreign_keys` grep, not inferred from one example. All 23 filesystem paths cited in this document were tested for existence before publication. · NOT verified this pass, and flagged as such: the count of `unchecked_transaction` sites and the `Store` module count in §10 come from the RUST-08 note at the top of crates/kasirmu-core/src/db/mod.rs, which I read but did not independently recount. · DB-06, DB-07 and DB-09 are absent from the repository; see §6. -->
 
 # kasir.mu Database
 
@@ -47,8 +47,8 @@ are named and enforced, and how the PostgreSQL replica is generated.
 | Per-store database files | `platform/core/src/database/manager.rs` |
 | Desktop/tablet connection + path resolution | `apps/desktop-tauri/src/state.rs`, `apps/mobile-tauri/src/state.rs` |
 | Cloud (SQLite + PostgreSQL) | `apps/cloud-server/src/db.rs` |
-| The column-type lint | `scripts/verify-migration-column-types.py` |
-| The PG generator | `scripts/generate-pg-migration.py` |
+| The column-type lint | `scripts/verify/verify-migration-column-types.py` |
+| The PG generator | `scripts/db/generate-pg-migration.py` |
 | The SQLite/PG role contract | `docs/records/sqlite-pg-roles.md` |
 
 ---
@@ -243,13 +243,13 @@ use in a commit message or a review comment.
 | Money | `*_minor` | Minor units, `i64` — cents, sen, paise |
 | Rates, multipliers, ratios | `*_millionths` | Scaled by 10^6, `i64` |
 
-`scripts/verify-migration-column-types.py` enforces this on every `*.sql` under
+`scripts/verify/verify-migration-column-types.py` enforces this on every `*.sql` under
 `crates/kasirmu-core/migrations/` (the PG file included). It strips comments first, then
 looks for a column-name-plus-float-type pair, so naming a float in a comment cannot trip
 it. The gate is wired into `.githooks/pre-commit` as the migration column-type lint and
 runs with `--staged-only` there.
 
-Its whitelist (`scripts/verify-migration-column-types.py:143-173`) has **13 `Allowed(` entries**,
+Its whitelist (`scripts/verify/verify-migration-column-types.py:143-173`) has **13 `Allowed(` entries**,
 each anchored to a file, table, column *and a reason*:
 
 - `loyalty_tiers.earn_multiplier` — historical column, converted to
@@ -278,8 +278,8 @@ does not exist.
 `docs/records/sqlite-pg-roles.md`; read it before touching anything PG-shaped.
 
 - `crates/kasirmu-core/migrations/20260813_init.pg.sql` is **generated**, by
-  `scripts/generate-pg-migration.py`. Its single output path is a module constant at
-  `scripts/generate-pg-migration.py:85` (`DST = MIG_DIR / "20260813_init.pg.sql"`), and the file it writes carries a
+  `scripts/db/generate-pg-migration.py`. Its single output path is a module constant at
+  `scripts/db/generate-pg-migration.py:85` (`DST = MIG_DIR / "20260813_init.pg.sql"`), and the file it writes carries a
   `DO NOT EDIT BY HAND` header. **Never hand-edit it.**
 - The generator parses registry order out of `crates/kasirmu-core/src/migrations.rs`, applies
   every migration to a throwaway in-memory SQLite database, dumps the resulting
@@ -300,7 +300,7 @@ this is the most common way to turn a clean migration into a red gate. The cloud
 auto-applies the PG schema on boot, so it must stay idempotent and deterministic — which
 is why a hand-edit that "works" locally is still wrong.
 
-To re-sync a shared dev database after a PG schema change, use `scripts/reset-dev-pg.sh`.
+To re-sync a shared dev database after a PG schema change, use `scripts/db/reset-dev-pg.sh`.
 
 ---
 
@@ -316,7 +316,7 @@ To re-sync a shared dev database after a PG schema change, use `scripts/reset-de
   `-shm` sidecars**, and only then copies the file in. Skipping the sidecar deletion
   produces a torn restore — the copied file is silently re-mixed with the previous
   database's write-ahead log. Store deletion removes the same sidecars.
-- **Shell wrappers**: `scripts/backup-db.sh` and `scripts/restore-db.sh`.
+- **Shell wrappers**: `scripts/db/backup-db.sh` and `scripts/db/restore-db.sh`.
 - **The one recovery journal** is the cross-database topology Apply journal in
   `crates/kasirmu-bridge/src/topology/persistence.rs`. It is deliberately retained until
   *both* databases are restored, which is what makes compensation retryable after a
@@ -392,8 +392,8 @@ Fast, targeted:
 
 ```bash
 cargo test -p kasirmu-core migrations
-python3.12 scripts/verify-migration-column-types.py
-python3.12 scripts/generate-pg-migration.py --check
+python3.12 scripts/verify/verify-migration-column-types.py
+python3.12 scripts/db/generate-pg-migration.py --check
 ```
 
 Before pushing (these are also pre-commit and pre-push gates):

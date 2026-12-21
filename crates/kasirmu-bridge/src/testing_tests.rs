@@ -63,7 +63,7 @@ fn temp_conn_is_fully_migrated() {
 /// job (`cargo nextest run -p kasirmu-bridge --release`) is gated
 /// `github.event_name == 'push'`, so a pull-request build skips it, and no
 /// `--release` test invocation exists in `scripts/check.sh`,
-/// `scripts/release.sh` or `scripts/run-pre-push.py`. The release-leg
+/// `scripts/release/release.sh` or `scripts/run-pre-push.py`. The release-leg
 /// assertions that make this vocabulary honest therefore run automatically
 /// only after the push. A lane that reads a green PR build as proof the
 /// release arms still hold is reading the wrong box: this file's own blind

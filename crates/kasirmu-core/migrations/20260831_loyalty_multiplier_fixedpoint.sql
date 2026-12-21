@@ -22,7 +22,7 @@
 --
 -- Postgres: intentionally NOT touched. The cloud server has no loyalty
 -- code path — `loyalty_tiers` in init.pg.sql is dormant schema surface,
--- and PG_INIT is a generated artifact (scripts/generate-pg-migration.py
+-- and PG_INIT is a generated artifact (scripts/db/generate-pg-migration.py
 -- maps it from the frozen init.sql). Editing it by hand would be undone
 -- by the next regeneration, exactly like the drift already present from
 -- every incremental migration since 20260813.

@@ -2749,7 +2749,7 @@ fn apply_remote_atomic_refund_credits_stock_once_and_replay_is_noop() {
 /// The replicated refund ROW carries the LOCAL sale's tenant.
 ///
 /// `refunds.tenant_id` is RLS-covered in PostgreSQL
-/// (scripts/generate-pg-migration.py RLS_TABLES), so a refund left at the
+/// (scripts/db/generate-pg-migration.py RLS_TABLES), so a refund left at the
 /// column DEFAULT is invisible to its own tenant — or visible to another one.
 /// The tenant is read from the local `sales` row the arm already requires, the
 /// same source the originator stamped, so both terminals agree.

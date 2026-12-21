@@ -18,7 +18,7 @@
 #   - Docker & Docker Compose
 #   - Node.js >= 22
 #   - Playwright browsers installed (npx playwright install chromium)
-#   - License keys generated (scripts/generate-license-keys.sh)
+#   - License keys generated (scripts/release/generate-license-keys.sh)
 
 set -euo pipefail
 
@@ -83,7 +83,7 @@ if [ "$NO_DOCKER" = false ]; then
       export OZ_LICENSE_PRIVATE_KEY=$(cat "$KEY_FILE")
     else
       echo "    WARNING: OZ_LICENSE_PRIVATE_KEY not set. License server may fail."
-      echo "    Generate keys: bash $ROOT_DIR/scripts/generate-license-keys.sh"
+      echo "    Generate keys: bash $ROOT_DIR/scripts/release/generate-license-keys.sh"
     fi
   fi
 

@@ -14,7 +14,7 @@
  *
  * Driven through KASIRMU_RECORDS_ROOT against a throwaway tree — the live
  * generator, never a copy of its logic (house precedent:
- * scripts/test-records-index-escaping.sh).
+ * scripts/tests/test-records-index-escaping.sh).
  *
  * Run:  node --test scripts/__tests__/generate-records-index.test.mjs
  *   Or: npm run test:scripts   (from ui/)
@@ -29,7 +29,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 
-const GENERATOR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'generate-records-index.mjs');
+const GENERATOR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'dev', 'generate-records-index.mjs');
 
 /** A minimal but real docs tree: one ADR plus one record. */
 function makeTree() {

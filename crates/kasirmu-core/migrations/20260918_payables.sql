@@ -11,7 +11,7 @@
 -- `kasirmu_core::payable::PayableStatus` domain enum so a bad state cannot be
 -- persisted even if a writer bypasses the store. `tenant_id` is stamped by the
 -- store on every write; the table is RLS-exempt on Postgres until its cloud
--- write path lands (see RLS_EXEMPT in scripts/generate-pg-migration.py).
+-- write path lands (see RLS_EXEMPT in scripts/db/generate-pg-migration.py).
 
 CREATE TABLE IF NOT EXISTS payables (
     id              TEXT PRIMARY KEY,

@@ -465,7 +465,7 @@ function banner(title, o, net, force, bootNet) {
   // number that belongs to check-font-bundle.mjs, not to a print), and it asserted the
   // splash was the thing that painted -- false whenever the app was allowed to boot.
   const subject = /splash/i.test(o.element) ? 'the boot splash' : `a different element (${o.element})`;
-  console.log(`  woff2 fetched unprompted (passive) ${bootNet.count} request(s), ${bootNet.kb} KB  <-- the lazy-loading claim: what ${subject} needed before anything forced it; the declared-face census is printed by \`node scripts/check-font-bundle.mjs\`, not duplicated here`);
+  console.log(`  woff2 fetched unprompted (passive) ${bootNet.count} request(s), ${bootNet.kb} KB  <-- the lazy-loading claim: what ${subject} needed before anything forced it; the declared-face census is printed by \`node scripts/checks/check-font-bundle.mjs\`, not duplicated here`);
   console.log(`  woff2 after forcing both families  ${net.count} request(s), ${net.kb} KB  (+${Math.round((net.bytes - bootNet.bytes) / 1024 * 10) / 10} KB pulled only because the probe asked)`);
   if (force) {
     const parts = Object.entries(force.families)

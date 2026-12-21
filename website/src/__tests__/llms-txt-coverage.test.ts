@@ -22,7 +22,7 @@ import {
  *
  * The list is data rather than a Vite glob walk on purpose — a dynamic
  * resolver under `website/src` makes
- * `scripts/verify-website-assets.py` disable its asset-orphan rule for the
+ * `scripts/verify/verify-website-assets.py` disable its asset-orphan rule for the
  * whole tree. Guarding with a test instead keeps that gate active.
  *
  * Strategy matches `src/components/__tests__/footer-links.test.ts`: read the

@@ -6,7 +6,7 @@
 # WHY THIS FILE EXISTS AGAIN. `attic/website.yml.bak` is the retired copy of
 # this pipeline (retired by `23c963303`, 2026-09-02). From then until
 # 2026-09-24 the site deployed only by hand (`npm run deploy` →
-# scripts/wrangler-deploy.sh), so `main` and https://kasir.mu could drift
+# scripts/release/wrangler-deploy.sh), so `main` and https://kasir.mu could drift
 # with nothing noticing a merge that never shipped — runbook §9 recorded
 # exactly that gap. Restored the same way android.yml was: a live file beside
 # its `.bak` copy, which stays in attic/ as the historical record.
@@ -41,7 +41,7 @@ on:
       # `prebuild` copies repo-root prototypes/ into website/public/dev/, so a
       # prototype change changes what is published.
       - 'prototypes/**'
-      - 'scripts/wrangler-deploy.sh'
+      - 'scripts/release/wrangler-deploy.sh'
       - '.github/workflows/website.yml'
   # Manual redeploy (e.g. to pick up a change the paths filter did not see).
   workflow_dispatch:
@@ -158,5 +158,5 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          SKIP_BUILD=1 bash scripts/wrangler-deploy.sh \
+          SKIP_BUILD=1 bash scripts/release/wrangler-deploy.sh \
             --message "GitHub Actions — ${GITHUB_SHA:0:9} (${GITHUB_REF_NAME})"

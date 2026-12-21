@@ -13,7 +13,7 @@
  * Brand-asset integrity — every manifest path resolves, and every tenant is
  * complete.
  *
- * `assets/branding/<tenant>/manifest.json` is an INPUT: `scripts/sync-branding.ps1`
+ * `assets/branding/<tenant>/manifest.json` is an INPUT: `scripts/release/sync-branding.ps1`
  * reads its `assets.*` paths and copies from them. A path that points at a file
  * which no longer exists is therefore not a cosmetic doc error — the sync either
  * skips the asset (leaving the previous brand's file in the destination) or exits

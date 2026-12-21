@@ -1,5 +1,5 @@
 <!-- Audit stamp: 2026-12-17 · updater lane · status: ACCURATE AFTER REPAIR (6) · version lock: 0.0.42 · Repaired 2026-12-17: (1) §8.6 and §11.3 logging init cited apps/*/src/lib.rs — both shells initialise logging in app_setup.rs:32; (2) §11.3 boot consumer cited apps/*/src/lib.rs:116-159 / :98-140 — both shells call consume_pending_restore from app_setup.rs:48-82; (3) §11.1 RESTORE_REQUEST_SUFFIX and RestoreRequest line cites shifted after the advisory-lock change (:31/:36 → :33/:38, :58-67 → :67-69); (4) §11.5 lock described as create_new and removed on drop — now an OS advisory lock via platform-instance-guard try_lock_exclusive; the lock file stays on disk and is inert; pinned by refuses_a_double_boot_holding_the_lock and a_leftover_lock_file_from_a_crashed_boot_does_not_block; (5) §11.7 test range and read_candidate_path line cite, and the claim error text updated; (6) §11.1 instance-guard cite lib.rs:117-122 → :121-126. · Earlier stamps below. -->
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Full pass over the most-cited document in the tree (the 2026-09-29 stamp records nineteen files referencing it); the 2026-09-29, 2026-09-08 and 2026-08-31 bodies are merged at the bottom as original evidence. · MAJOR (a documented response field that does not exist): §1's \`GET /health\` sample and the prose beneath it both named \`db_kind\`. The wire field is **\`db\`** — \`HealthResponse\` is \`struct HealthResponse { ... db: String, ... }\` (\`apps/cloud-server/src/main.rs:630\`, serialized with the derived name \`db\`, and the handler builds it at \`:831\` from a local named \`db_kind\` at \`:693\`). So the page documented the VARIABLE and not the FIELD, which is why it read as authoritative: a reader alerting on \`db_kind\` gets a missing-key error, not a wrong value. The sample and the sentence now say \`db\`, and the sentence names the variable-vs-field trap explicitly so the next editor does not "correct" it back. The other four fields in the sample (\`status\`, \`version\`, \`sync_queue_depth\`, \`last_sync_at\`) are real, and the sample gained \`db_connected\` and \`rls_posture\`, which the response also carries and the page never listed. · MINOR (same class, three occurrences): §11.2's line-number citations had drifted. \`apps/desktop-tauri/src/lib.rs:971-973\` → the registrations are at **\`:1416-1418\`** (\`:971-973\` is now a comment about the LAN PSK tolerance — following it lands in unrelated code); \`apps/mobile-tauri/src/lib.rs:644-656\` (both occurrences) → the \`commands::data::\` block is at **\`:1090-1102\`** (\`:644-656\` is the sync-wakeup loop). Every CLAIM those citations supported is right and was re-verified: desktop registers all three restore commands, tablet registers none, and the three per-permission lines in \`commands/data.rs\` (\`:177\`, \`:196\`, \`:228\`) are still exact. A note recording the correction and the re-derive grep was added to the §10-11 tail blockquote, which is already the section's convention for stating a correction with its command. · VERIFIED AND LEFT ALONE: the §1-2 monitoring surface (\`/health\` fields \`sync_queue_depth\`/\`db_latency_us\`/\`last_sync_at\` are all real per the struct and its OpenAPI schema; \`health_checks_total\`/\`health_check_failures_total\` are real counters in \`metrics.rs:227,235\`; \`apps/unified/healthcheck.sh\` exists; \`/api/sync/status\` is real); the §8 deployment table (service name, the two-name origin model that the 2026-09-29 stamp established is the documented alias rather than rebrand drift, \`ops/docker/Dockerfile.unified\`, single \`/data\` volume); the §8 env table (\`OZ_HEALTH_SMTP_MAX_FAILS\`, \`OZ_HEALTH_PADDLE_MAX_FAILS\`, \`OZ_WEB_SESSION_TTL\`, \`OZ_DISCORD_WEBHOOK\`, \`OZ_WEB_ALLOWED_ORIGINS\` all read by the license server; \`OZ_APPLY_SCHEMA\`/\`OZ_DB_POOL_SIZE\`/\`OZ_REDIRECT_ONLY\` by the cloud server); the ADR #54 route list (\`google/start\`, \`google/callback\`, \`desktop/link/consume\`, \`email/request\`, \`email/consume\` are the registered paths at \`apps/license-server/main.go:392-400\`, so the "404 by design" note is correct); \`scripts/verify-deployment.py\` exists with the documented default base \`https://license.kasir.mu\` (\`:116\`); and the footer, now at line 1809, is the LAST non-empty line of the file (checked per the §13 rule added to the skill this round). · NOT re-measured: any command, probe interval, rollback step, credential procedure or SLA. A runbook is verified by running it against a deployment, which a checkout-based audit cannot do; what this pass establishes is that its load-bearing identifiers, field names and citations still point at the things that exist. · Prior evidence retained verbatim below. -->
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Full pass over the most-cited document in the tree (the 2026-09-29 stamp records nineteen files referencing it); the 2026-09-29, 2026-09-08 and 2026-08-31 bodies are merged at the bottom as original evidence. · MAJOR (a documented response field that does not exist): §1's \`GET /health\` sample and the prose beneath it both named \`db_kind\`. The wire field is **\`db\`** — \`HealthResponse\` is \`struct HealthResponse { ... db: String, ... }\` (\`apps/cloud-server/src/main.rs:630\`, serialized with the derived name \`db\`, and the handler builds it at \`:831\` from a local named \`db_kind\` at \`:693\`). So the page documented the VARIABLE and not the FIELD, which is why it read as authoritative: a reader alerting on \`db_kind\` gets a missing-key error, not a wrong value. The sample and the sentence now say \`db\`, and the sentence names the variable-vs-field trap explicitly so the next editor does not "correct" it back. The other four fields in the sample (\`status\`, \`version\`, \`sync_queue_depth\`, \`last_sync_at\`) are real, and the sample gained \`db_connected\` and \`rls_posture\`, which the response also carries and the page never listed. · MINOR (same class, three occurrences): §11.2's line-number citations had drifted. \`apps/desktop-tauri/src/lib.rs:971-973\` → the registrations are at **\`:1416-1418\`** (\`:971-973\` is now a comment about the LAN PSK tolerance — following it lands in unrelated code); \`apps/mobile-tauri/src/lib.rs:644-656\` (both occurrences) → the \`commands::data::\` block is at **\`:1090-1102\`** (\`:644-656\` is the sync-wakeup loop). Every CLAIM those citations supported is right and was re-verified: desktop registers all three restore commands, tablet registers none, and the three per-permission lines in \`commands/data.rs\` (\`:177\`, \`:196\`, \`:228\`) are still exact. A note recording the correction and the re-derive grep was added to the §10-11 tail blockquote, which is already the section's convention for stating a correction with its command. · VERIFIED AND LEFT ALONE: the §1-2 monitoring surface (\`/health\` fields \`sync_queue_depth\`/\`db_latency_us\`/\`last_sync_at\` are all real per the struct and its OpenAPI schema; \`health_checks_total\`/\`health_check_failures_total\` are real counters in \`metrics.rs:227,235\`; \`apps/unified/healthcheck.sh\` exists; \`/api/sync/status\` is real); the §8 deployment table (service name, the two-name origin model that the 2026-09-29 stamp established is the documented alias rather than rebrand drift, \`ops/docker/Dockerfile.unified\`, single \`/data\` volume); the §8 env table (\`OZ_HEALTH_SMTP_MAX_FAILS\`, \`OZ_HEALTH_PADDLE_MAX_FAILS\`, \`OZ_WEB_SESSION_TTL\`, \`OZ_DISCORD_WEBHOOK\`, \`OZ_WEB_ALLOWED_ORIGINS\` all read by the license server; \`OZ_APPLY_SCHEMA\`/\`OZ_DB_POOL_SIZE\`/\`OZ_REDIRECT_ONLY\` by the cloud server); the ADR #54 route list (\`google/start\`, \`google/callback\`, \`desktop/link/consume\`, \`email/request\`, \`email/consume\` are the registered paths at \`apps/license-server/main.go:392-400\`, so the "404 by design" note is correct); \`scripts/verify/verify-deployment.py\` exists with the documented default base \`https://license.kasir.mu\` (\`:116\`); and the footer, now at line 1809, is the LAST non-empty line of the file (checked per the §13 rule added to the skill this round). · NOT re-measured: any command, probe interval, rollback step, credential procedure or SLA. A runbook is verified by running it against a deployment, which a checkout-based audit cannot do; what this pass establishes is that its load-bearing identifiers, field names and citations still point at the things that exist. · Prior evidence retained verbatim below. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
 Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file: 1,744 lines, with a prior marker re-verified rather than replaced. It is, by a wide margin, the MOST-CITED DOCUMENT IN THE REPOSITORY — nineteen files reference it, including this campaign's own stamps on the migration record, the ADR-55 origin model, the SQLCipher plan and the licence audit. That citation count is the reason this pass checked its load-bearing claims rather than its content. · THE LOAD-BEARING CLAIM IS ABOUT THE ORIGIN, AND IT IS CORRECT IN A WAY THAT MATTERS. The deployment section names the Northflank service and describes the public URL as "two names, one service": the current domain canonical, with the previous one as an alias. That is exactly the main-plus-fallback pair ADR-55 created and that this campaign verified in the code last round — the main and fallback origin constants in the core crate's server-origin module. So the runbook and the code agree, and the several old-domain references a grep finds in it are the documented ALIAS rather than rebrand drift. Filing them would have been the second false positive of this kind in two rounds, and the stamp says so explicitly so the next auditor does not make it. · THE OTHER CLAIM CHECKS OUT TOO. The build trigger is described as a push to main running Dev CI with a deploy job building the linked branch, and that job is live in the current workflow set — the same live-versus-archived distinction the archived CI dashboard, the SAST audit and the regression tracker all turned on, and here the runbook is on the right side of it. · SCOPE, because a 1,744-line operations runbook is a document class this campaign has audited before under a different name. Its content is procedure, and procedure is verified by running it against a deployment, which a checkout-based audit cannot do. What this pass established is narrower and is what a reader of the index actually needs: that the most-cited document in the tree still describes the deployment that exists, on the two facts most likely to have drifted. · NOT re-measured: any command, probe interval, rollback step or credential procedure. A runbook that is wrong about the world is dangerous; a runbook whose commands are unverified by this audit is merely unaudited, and the stamp distinguishes the two. · Prior marker retained; footer re-dated to match the new stamp.
@@ -7,7 +7,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 
 # Operations Runbook — kasir.mu (unified Northflank deployment)
 
-<!-- Superseded audit marker (2026-09-08 · DSH, body kept verbatim) · DSH · status: ACCURATE after repair (4 findings) · SUPERSEDES the 2026-08-31 stamp, which was honest when written — "ACCURATE (0 findings)", verified against HEAD that apps/unified/healthcheck.sh and docs/records/audits/2026-08-15-unify-auth-and-sync.md exist and that the sync-path claims held. It was overtaken by events, and that is the finding: 23c963303 retired ten workflows to .bak on 2026-09-02, two days later, and swept none of the operational docs that named them. · REPAIRED: (1) §8.5 headline claimed "Merges to main now auto-deploy" via deploy.yml — that file is .bak, and its successor northflank-deploy sits in dev-ci.yml, whose on: block has only pull_request + workflow_dispatch, so the job's own push-branch condition is unreachable dead logic (flagged, not fixed: adding push: branches: [main] reinstates automatic production deploys, and that job omits release-readiness from its needs). Deploys are manual-only via Run workflow. (2) The §8 summary table repeated the same false trigger. (3) §8.5 recommended deploy.yml as "the preferred, auditable path" over Northflank native git triggers — the recommended path is gone, leaving the discouraged one as the only automatic option. (4) §9 claimed the website deploys via website.yml → npx wrangler deploy — zero wrangler references exist in any live workflow, and dev-ci.yml#website stops at Build; the deploy is npm run deploy from website/, by hand. · CODE FINDINGS FLAGGED, NOT PATCHED: the dead push branch above, and website/package.json:17 ("deploy": "bash ../scripts/wrangler-deploy.sh") — the only npm script in the repo invoking bare bash, which AGENTS.md records as resolving to WSL on this platform where it hangs until killed or runs Linux node against Windows-built node_modules. AGENTS.md's own env-var section recommends that command while its own Windows section says bare bash hangs: two correct documents, one contradiction, neither wrong when written. · REV 2 (09-09-26, docs-auditor, CI-claim pass) — status: ACCURATE AFTER REPAIR (4 findings) + 3 more stale-CI instructions fixed in the same section, all of them leftovers of the same retirement. Repaired: §9.2 named the PR `check` job and the `deploy` job (both only in `website.yml.bak:71`/`:144`) and §9.5 told the reader to treat a red `deploy` job as an incident (`.github/workflows/website.yml.bak` is inert since `23c963303`, 2026-09-02) — §9.2 now states plainly that nothing deploys the website and that a rejected token no longer has any CI surface at all, and §9.5 pages on the live-site probe instead. Also dead: §9.3 probe #1 (`gh run list --workflow "Website Deploy"` lists no runs — the empty list is the missing workflow, not health), the §9.3 note claiming the fail-fast credential step runs as the deploy job's first step (`website.yml.bak:155`, retired with it), §9.4 step 4's "re-run the last failed run / push a trivial change" (no run exists, and `dev-ci.yml` has no push trigger; `dev-ci.yml:137-163` builds the site and stops), and §9.1/§9.4's "put it in the GitHub secret store" (`git grep -l CLOUDFLARE_API_TOKEN -- .github/workflows` → `website.yml.bak` only; the live consumer is `scripts/wrangler-deploy.sh:42` reading the environment). Verified from the files: live workflows are `dev-ci.yml` + `release.yml` only; `dev-ci.yml` `on:` is `pull_request: branches: [main]` + `workflow_dispatch` with no `push:` and no `schedule:`; `static-gates` has 28 named steps. Nothing weakened: every open recommendation in §9.5 stays open and is now explicitly unbuilt. · STILL TRUE, re-checked not assumed: backup-pb.sh and litestream.yml are server-side artifacts the operator creates under /opt/oz, not repo files, so their absence from the tree is correct and my sweep's flags against them are false positives. · WHY THIS SLIPPED THE NET: verify-ci-docs-drift.py polices ci-pipeline.md, releases/checklist.md and the pre-commit hook — not this runbook. A workflow retirement updates the checked page and leaves the unchecked one naming the dead file. -->
+<!-- Superseded audit marker (2026-09-08 · DSH, body kept verbatim) · DSH · status: ACCURATE after repair (4 findings) · SUPERSEDES the 2026-08-31 stamp, which was honest when written — "ACCURATE (0 findings)", verified against HEAD that apps/unified/healthcheck.sh and docs/records/audits/2026-08-15-unify-auth-and-sync.md exist and that the sync-path claims held. It was overtaken by events, and that is the finding: 23c963303 retired ten workflows to .bak on 2026-09-02, two days later, and swept none of the operational docs that named them. · REPAIRED: (1) §8.5 headline claimed "Merges to main now auto-deploy" via deploy.yml — that file is .bak, and its successor northflank-deploy sits in dev-ci.yml, whose on: block has only pull_request + workflow_dispatch, so the job's own push-branch condition is unreachable dead logic (flagged, not fixed: adding push: branches: [main] reinstates automatic production deploys, and that job omits release-readiness from its needs). Deploys are manual-only via Run workflow. (2) The §8 summary table repeated the same false trigger. (3) §8.5 recommended deploy.yml as "the preferred, auditable path" over Northflank native git triggers — the recommended path is gone, leaving the discouraged one as the only automatic option. (4) §9 claimed the website deploys via website.yml → npx wrangler deploy — zero wrangler references exist in any live workflow, and dev-ci.yml#website stops at Build; the deploy is npm run deploy from website/, by hand. · CODE FINDINGS FLAGGED, NOT PATCHED: the dead push branch above, and website/package.json:17 ("deploy": "bash ../scripts/release/wrangler-deploy.sh") — the only npm script in the repo invoking bare bash, which AGENTS.md records as resolving to WSL on this platform where it hangs until killed or runs Linux node against Windows-built node_modules. AGENTS.md's own env-var section recommends that command while its own Windows section says bare bash hangs: two correct documents, one contradiction, neither wrong when written. · REV 2 (09-09-26, docs-auditor, CI-claim pass) — status: ACCURATE AFTER REPAIR (4 findings) + 3 more stale-CI instructions fixed in the same section, all of them leftovers of the same retirement. Repaired: §9.2 named the PR `check` job and the `deploy` job (both only in `website.yml.bak:71`/`:144`) and §9.5 told the reader to treat a red `deploy` job as an incident (`.github/workflows/website.yml.bak` is inert since `23c963303`, 2026-09-02) — §9.2 now states plainly that nothing deploys the website and that a rejected token no longer has any CI surface at all, and §9.5 pages on the live-site probe instead. Also dead: §9.3 probe #1 (`gh run list --workflow "Website Deploy"` lists no runs — the empty list is the missing workflow, not health), the §9.3 note claiming the fail-fast credential step runs as the deploy job's first step (`website.yml.bak:155`, retired with it), §9.4 step 4's "re-run the last failed run / push a trivial change" (no run exists, and `dev-ci.yml` has no push trigger; `dev-ci.yml:137-163` builds the site and stops), and §9.1/§9.4's "put it in the GitHub secret store" (`git grep -l CLOUDFLARE_API_TOKEN -- .github/workflows` → `website.yml.bak` only; the live consumer is `scripts/release/wrangler-deploy.sh:42` reading the environment). Verified from the files: live workflows are `dev-ci.yml` + `release.yml` only; `dev-ci.yml` `on:` is `pull_request: branches: [main]` + `workflow_dispatch` with no `push:` and no `schedule:`; `static-gates` has 28 named steps. Nothing weakened: every open recommendation in §9.5 stays open and is now explicitly unbuilt. · STILL TRUE, re-checked not assumed: backup-pb.sh and litestream.yml are server-side artifacts the operator creates under /opt/oz, not repo files, so their absence from the tree is correct and my sweep's flags against them are false positives. · WHY THIS SLIPPED THE NET: verify-ci-docs-drift.py polices ci-pipeline.md, releases/checklist.md and the pre-commit hook — not this runbook. A workflow retirement updates the checked page and leaves the unchecked one naming the dead file. -->
 
 One Northflank service, one Docker image. Two functions behind one caddy
 reverse proxy (single public port):
@@ -203,9 +203,9 @@ gzip -f "$SNAP"                                   # then ship to S3/GCS
 find /backups -name 'pb-data-*.db.gz' -mtime +30 -delete
 ```
 
-The generic `scripts/backup-db.sh` also works against any SQLite file
+The generic `scripts/db/backup-db.sh` also works against any SQLite file
 (integrity check → consistent `.backup` → gzip → retention): `bash
-scripts/backup-db.sh /data/pb_data/data.db` with `BACKUP_DIR=/backups`.
+scripts/db/backup-db.sh /data/pb_data/data.db` with `BACKUP_DIR=/backups`.
 
 **RPO ≤ 24 h** (nightly) or **≤ 5 min** (litestream), **RTO ≤ 1 h**.
 
@@ -213,9 +213,9 @@ scripts/backup-db.sh /data/pb_data/data.db` with `BACKUP_DIR=/backups`.
 
 Each POS keeps its own local SQLite store. The shipped scripts handle it:
 
-- Backup: `bash scripts/backup-db.sh [db-path]` (integrity check, consistent
+- Backup: `bash scripts/db/backup-db.sh [db-path]` (integrity check, consistent
   `.backup`, gzip, 30-day retention; `BACKUP_DIR`/`RETENTION_DAYS` env).
-- Restore: `bash scripts/restore-db.sh <backup-file> [db-path]` (verifies the
+- Restore: `bash scripts/db/restore-db.sh <backup-file> [db-path]` (verifies the
   backup, snapshots the current DB as `.pre-restore`, replaces, drops stale
   `-wal`/`-shm` sidecars, final smoke query).
 
@@ -300,13 +300,13 @@ data is exposed:
    until 2026-10-11), and the sync data
    layer opens every transaction with `SET LOCAL oz.tenant_id`.
 2. **Cutover (must be run):** as the DB owner, run
-   `psql "$DATABASE_URL" -f scripts/rls-cutover.sql` — it creates the
+   `psql "$DATABASE_URL" -f scripts/db/rls-cutover.sql` — it creates the
    restricted `oz_app` role, grants DML (including the non-RLS webhook
    tables `processed_webhooks` / `payments`), creates the
    `oz_webhook_resolver` role (NOLOGIN BYPASSRLS — used by the webhook
    handlers for their pre-tenant resolution reads via tx-scoped `SET LOCAL
    ROLE`, so it never needs a password), and `FORCE ROW LEVEL SECURITY`s
-   **22** tables (the array in `scripts/rls-cutover.sql:186-192` — fewer than the <!-- dead-ref: ok: verified 2026-10-19; rls-cutover.sql:186-192 IS the FORCE-list ARRAY (FOREACH t IN ARRAY at :186); the anchor is not on this line -->
+   **22** tables (the array in `scripts/db/rls-cutover.sql:186-192` — fewer than the <!-- dead-ref: ok: verified 2026-10-19; rls-cutover.sql:186-192 IS the FORCE-list ARRAY (FOREACH t IN ARRAY at :186); the anchor is not on this line -->
    schema's 29, and the script's own verification note at `:198` expects 21 rows; read
    both numbers from those files rather than from this sentence) so the table-owner
    bypass no longer applies. Then enable
@@ -317,7 +317,7 @@ data is exposed:
    migration tool as the owner; the app then boots without touching DDL.
    From then on, a missed `WHERE tenant_id = ?` returns zero rows instead
    of leaking. Reversible: `ALTER TABLE ... NO FORCE ROW LEVEL SECURITY`
-   on all **22** FORCE'd tables (`scripts/rls-cutover.sql:186-192`; 29 tables carry
+   on all **22** FORCE'd tables (`scripts/db/rls-cutover.sql:186-192`; 29 tables carry
    RLS, 22 of them are FORCE'd) + `DROP ROLE oz_app` + `DROP ROLE oz_webhook_resolver`.
 
 ### 6.4 Rate limits (self-protection — do not weaken)
@@ -412,7 +412,7 @@ docker volume prune
   biggest consumer with `docker system df -v`; verify log rotation is
   applied (`docker inspect ... .LogPath`)
 - **Escalation:** If a data volume (`oz_cloud_data`/`pb_data`) is the
-  growth source, run `scripts/backup-db.sh` first, then investigate the
+  growth source, run `scripts/db/backup-db.sh` first, then investigate the
   DB size — never delete the volume as a shortcut
 
 ---
@@ -518,9 +518,9 @@ Sessions are in-memory (`web_otp.go:13-19`), so a restart drops admin sessions: 
 
 ### Verification checklist (post-deploy)
 
-**Run one command first.** `python scripts/verify-deployment.py` probes this surface and exits
+**Run one command first.** `python scripts/verify/verify-deployment.py` probes this surface and exits
 non-zero while any ADR #54 route is missing, printing the expected status for each. Its default
-base is `https://license.kasir.mu` (`scripts/verify-deployment.py:299`, where `bases = a.base or [...]` defaults), the canonical name.
+base is `https://license.kasir.mu` (`scripts/verify/verify-deployment.py:299`, where `bases = a.base or [...]` defaults), the canonical name.
 
 **Status measured 2026-09-21: the deployment is COMPLETE.** Every route the verifier checks
 answers — `GET /api/v1/web/me` and `GET /api/v1/web/identities` → 401, `POST
@@ -665,7 +665,7 @@ bridge probe, `FALLBACK_SERVER_ORIGIN` in the desktop debug bootstrap, and the `
 draft), so the earlier claim that it is "never compiled in" no longer holds.
 
 The row this table used to carry for `AUTH_SERVICE_URL` / `VITE_AUTH_SERVICE_URL` was stale:
-grep `ui/src` for either name and neither exists. `node scripts/check-server-origins.mjs` is the
+grep `ui/src` for either name and neither exists. `node scripts/checks/check-server-origins.mjs` is the
 guard that keeps this table honest.
 
 ### 8.5 Automated deploys — token-gated, on merge to `main`
@@ -1223,8 +1223,8 @@ an envelope shape, not a conversion any of the four surfaces above performs.
 The marketing site (Astro, `website/`) deploys to Cloudflare Workers static assets
 (`oz-pos` worker → `https://kasir.mu`) via **`.github/workflows/website.yml`
 ("Website Deploy")**, which runs on a push to main touching `website/**`,
-`prototypes/**` or `scripts/wrangler-deploy.sh` (and on manual dispatch): it
-gates the build, then calls `scripts/wrangler-deploy.sh`. **A manual deploy
+`prototypes/**` or `scripts/release/wrangler-deploy.sh` (and on manual dispatch): it
+gates the build, then calls `scripts/release/wrangler-deploy.sh`. **A manual deploy
 still works** — `npm run deploy` from `website/` (`website/package.json:17`)
 shells out to the same script.
 
@@ -1232,7 +1232,7 @@ shells out to the same script.
 > said the opposite from 08-09-26 (when `.github/workflows/website.yml` was
 > retired to `attic/website.yml.bak`) until 2026-09-24, when that workflow was
 > restored: it builds, runs `check:links` + `check:seo`, then calls
-> `scripts/wrangler-deploy.sh`, so `grep -rn wrangler .github/workflows/*.yml`
+> `scripts/release/wrangler-deploy.sh`, so `grep -rn wrangler .github/workflows/*.yml`
 > is no longer empty. The `dev-ci.yml#website` job is unchanged — PRs only
 > check and build; only `website.yml` deploys, and only on push to main.
 > Everything below about the token holds for both paths; what differs is *who*
@@ -1240,14 +1240,14 @@ shells out to the same script.
 > `CLOUDFLARE_ACCOUNT_ID`, the manual path reads the same **bare** names from `.env`
 > (or the environment). No `KASIRMU_`-prefixed spelling of either exists.
 >
-> ⚠️ **On Windows the documented command can hang.** `scripts/wrangler-deploy.sh` is
-> invoked as `bash ../scripts/wrangler-deploy.sh` — the only npm script in the repo
+> ⚠️ **On Windows the documented command can hang.** `scripts/release/wrangler-deploy.sh` is
+> invoked as `bash ../scripts/release/wrangler-deploy.sh` — the only npm script in the repo
 > that calls bare `bash`. AGENTS.md's "Running CLI Tools on Windows" section records
 > that bare `bash` resolves to `C:\Windows\System32\bash.exe` (WSL), which here either
 > **hangs until killed** or runs the Linux node against the Windows-built
 > `website/node_modules`. <!-- dead-ref: ok: `website/node_modules` is a build artifact created by `npm ci` in `website/`, named here as the tree WSL's Linux node resolves against — not a documentation path and never committed, so it cannot resolve in a clean checkout. --> The script's own usage header shows the same form. Until it
 > is changed, call it through Git's bash explicitly:
-> `& 'C:\Program Files\Git\bin\bash.exe' scripts/wrangler-deploy.sh`. Editing the npm
+> `& 'C:\Program Files\Git\bin\bash.exe' scripts/release/wrangler-deploy.sh`. Editing the npm
 > script is a code change and is deliberately not made here. The deploy authenticates
 with the **`CLOUDFLARE_API_TOKEN`** GitHub Actions repo secret; `CLOUDFLARE_ACCOUNT_ID`
 (the sibling secret) is not a credential — it is the account id shown in the Cloudflare
@@ -1261,7 +1261,7 @@ dashboard and simply names which account the token acts on.
 - Create it at **My Profile → API Tokens → Create Token** (a user token; an Account
   token under Manage Account → API Tokens also works). The secret is **shown only
   once** — copy it straight into wherever the deploy reads it from.
-  `scripts/wrangler-deploy.sh` reads the **bare** `CLOUDFLARE_API_TOKEN` /
+  `scripts/release/wrangler-deploy.sh` reads the **bare** `CLOUDFLARE_API_TOKEN` /
   `CLOUDFLARE_ACCOUNT_ID` (`:52-53`) and exits 1 without them (`:67-71`); there is no
   `KASIRMU_CLOUDFLARE_*` spelling anywhere in the tree. A GitHub Actions secret of the
   same name is exactly what the restored pipeline reads:
@@ -1291,7 +1291,7 @@ dashboard and simply names which account the token acts on.
   outage was noticed.
 - **What replaced that failure mode: a live workflow, since 2026-09-24.**
   `.github/workflows/website.yml` (`name: Website Deploy`, `:34`) deploys on any push to
-  `main` touching `website/**`, `prototypes/**` or `scripts/wrangler-deploy.sh`
+  `main` touching `website/**`, `prototypes/**` or `scripts/release/wrangler-deploy.sh`
   (`:36-47`), and its first step validates the credential and fails in ~1 s when it is
   dead (`:90-131`). So a rotted token DOES have a CI surface again — that part of the
   2026-08-17 lesson is repaired. **What is still missing is a schedule:** a token that
@@ -1337,7 +1337,7 @@ probes (fold probe #3 into the §5 poller or an uptime monitor). The fail-fast s
 this section used to describe — "Validate Cloudflare deploy credentials
 (fail-fast)" — was restored with the workflow on 2026-09-24 as the first step of
 `.github/workflows/website.yml`, so probe #2 now runs automatically before every
-CI deploy; the manual path validates at the top of `scripts/wrangler-deploy.sh`
+CI deploy; the manual path validates at the top of `scripts/release/wrangler-deploy.sh`
 (`:67-71`, exit 1 on a missing credential). Probe #3 remains the ground truth for
 what actually shipped.
 
@@ -1350,7 +1350,7 @@ what actually shipped.
    `"status": "active"`.
 3. **Update BOTH consumers, or half the deploy path keeps a dead token:** the
    `.env` / environment `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` that
-   `scripts/wrangler-deploy.sh` reads (`:52-53`), AND the GitHub Actions secrets of the
+   `scripts/release/wrangler-deploy.sh` reads (`:52-53`), AND the GitHub Actions secrets of the
    same two names (Settings → Secrets and variables → Actions) that `website.yml`
    reads. They are independent copies; rotating one leaves the other stale.
 4. **Confirm with a real deploy:** either re-run the last `Website Deploy` run
@@ -1481,9 +1481,9 @@ first one.
    before that point:
    ```bash
    # repo script: integrity check → consistent .backup → gzip → 30-day retention
-   BACKUP_DIR=/backups bash scripts/backup-db.sh "$DB"
+   BACKUP_DIR=/backups bash scripts/db/backup-db.sh "$DB"
    ```
-   (`scripts/backup-db.sh` usage header; `RETENTION_DAYS` overrides the 30-day default.)
+   (`scripts/db/backup-db.sh` usage header; `RETENTION_DAYS` overrides the 30-day default.)
 5. **Note the store's current schema position**, so "forward" and "backward" are
    distinguishable after the fact:
    ```bash
@@ -1662,7 +1662,7 @@ above: the tablet side must return no line at all.
 
 **Re-check every claim in this table in one command:**
 ```bash
-python3 scripts/verify-ipc-parity.py    # the repo's own parity gate; step "ipc parity" in scripts/check.sh:71
+python3 scripts/verify/verify-ipc-parity.py    # the repo's own parity gate; step "ipc parity" in scripts/check.sh:71
 ```
 It cross-checks each shell's `generate_handler!` against the UI's command strings and the
 registration ledger, and it is what would have caught this section going stale.
@@ -1827,10 +1827,10 @@ same swap as the boot path — one `validate_candidate`, one `restore_from` — 
 §11.4 applies identically. What it does *not* do is use `<db>.restore-request.json`: it performs
 the swap directly, which is why the app must be closed.
 
-> ⚠️ **`scripts/restore-db.sh` is a third, weaker route and should not be used for a kasir.mu
+> ⚠️ **`scripts/db/restore-db.sh` is a third, weaker route and should not be used for a kasir.mu
 > store.** It checks `PRAGMA integrity_check` with the `sqlite3` CLI, snapshots the live file as
 > `<db>.pre-restore` (no `.db` suffix), `mv`s the candidate over the live path and drops the
-> sidecars (`scripts/restore-db.sh:44-98`). It does **not** call `validate_candidate`, so it has <!-- dead-ref: ok: verified 2026-10-19; cites a shell function body in restore-db.sh, no Rust symbol to anchor -->
+> sidecars (`scripts/db/restore-db.sh:44-98`). It does **not** call `validate_candidate`, so it has <!-- dead-ref: ok: verified 2026-10-19; cites a shell function body in restore-db.sh, no Rust symbol to anchor -->
 > no schema-version gate and no rollback: a newer-than-this-build candidate goes straight in and
 > bricks the next boot. §4.3 documents it for the generic SQLite case; for a store, prefer
 > `kasir restore`.
@@ -1864,7 +1864,7 @@ the swap directly, which is why the app must be closed.
 > three** (its five `commands::data` registrations are the export/import/backup set, with no
 > restore command). Re-derive the whole census with <!-- dead-ref: ok: verified 2026-10-19; the tablet's data registrations ARE commands::data::{export_data,import_preview,import_data,…}, the five the note counts -->
 > `grep -rn 'commands::data::\(list_restore_candidates\|restore_status\|restore_prepare\),' apps/*/src --include='*.rs'`
-> (expect three hits, all desktop) or `python3 scripts/verify-ipc-parity.py`. This is the
+> (expect three hits, all desktop) or `python3 scripts/verify/verify-ipc-parity.py`. This is the
 > second correction to this section in one day, so it is stated with its command rather than
 > as a fact to be trusted.
 >

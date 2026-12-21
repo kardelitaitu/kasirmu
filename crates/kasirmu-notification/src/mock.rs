@@ -1,7 +1,7 @@
 /*
 last audited 25-07-26 by RSA-Agent (kasirmu-notification slice A: verified)
 crate: kasirmu-notification | status: SAFE | lint: CLEAN
-findings: clean — mock unwraps are test-support locks only. SAFETY-hygiene fix 2026-10-04 (PAY-10 class): the 13 `// SAFETY:` comments here annotated SAFE `.lock().unwrap()` calls on a Mutex, not `unsafe` blocks — `SAFETY` is the convention for `unsafe`, so they polluted the `grep SAFETY` unsafe audit. Reworded to `// INVARIANT: lock poison is the intended failure signal in a test double.` — `INVARIANT` is an accepted marker for scripts/scan-unwrap-panic.py (ADR #33), so the panic inventory stays documented while `grep SAFETY` finds only real unsafe. (The sibling kasirmu-payment reword dropped the marker word entirely and reddened that gate; repaired there too.)
+findings: clean — mock unwraps are test-support locks only. SAFETY-hygiene fix 2026-10-04 (PAY-10 class): the 13 `// SAFETY:` comments here annotated SAFE `.lock().unwrap()` calls on a Mutex, not `unsafe` blocks — `SAFETY` is the convention for `unsafe`, so they polluted the `grep SAFETY` unsafe audit. Reworded to `// INVARIANT: lock poison is the intended failure signal in a test double.` — `INVARIANT` is an accepted marker for scripts/dev/scan-unwrap-panic.py (ADR #33), so the panic inventory stays documented while `grep SAFETY` finds only real unsafe. (The sibling kasirmu-payment reword dropped the marker word entirely and reddened that gate; repaired there too.)
 next: none | perf: N/A
 */
 //! Mock notification client for testing.

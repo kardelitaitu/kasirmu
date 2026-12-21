@@ -20,7 +20,7 @@ next: none | perf: N/A
 //! After the Wave E/F extraction, `kasirmu-bridge` carries the command logic; this
 //! shell keeps the daemon-residue modules (local_api, pg_sync) and the 453-entry
 //! `tauri::generate_handler` list (measured 2026-09-14) — re-measure it with
-//! `python scripts/verify-ipc-parity.py` instead of trusting the number here.
+//! `python scripts/verify/verify-ipc-parity.py` instead of trusting the number here.
 
 /// Tauri builder chain — plugin list, command registry, boot mapping.
 mod app_builder;
@@ -66,7 +66,7 @@ mod setup_local_api;
 pub mod state;
 
 /// Debug-only bootstrap that connects the desktop client to the local
-/// dev sync server (`scripts/start-local-sync.bat` → `:3099`) without
+/// dev sync server (`scripts/dev/start-local-sync.bat` → `:3099`) without
 /// manual Settings configuration. Excluded from release builds.
 ///
 /// TEMPORARILY DISABLED (2026-08-16): the auto-provision call site in

@@ -1,8 +1,8 @@
-<!-- Audit stamp: 2026-10-19 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · Re-audit of the page's citations and its own headline gate claim. The 2026-10-11 stamp is kept verbatim below as original evidence. · FIXED 1 (a citation that named the wrong symbol at the right file): the Source-of-truth paragraph said `pub const TABLE_OWNERS` was at `db/ownership.rs:49`. Line 49 is `pub fn owner_of`; `TABLE_OWNERS` is declared at :12. Both symbols were named in the same sentence and both citations had slid onto the other one, so the sentence was wrong twice while the file resolved. Now :12 for the const and :49 for the function, and the citation was rewritten to put the backticked token after its own symbol so `check-cite-lines.py` can grade the :12 half. · FIXED 2 (the ceiling, re-measured rather than quoted): the page stated a ceiling of 39068 lines. `python3 scripts/verify-core-size.py` at HEAD prints measured 39069 vs ceiling 39069 (0 lines, headroom 0), exit 0 — the baseline had already been re-emitted at 39069 for a `clippy::type_complexity` declaration in `db/provisioning.rs`, and the page had not followed it. The number AND its explanation were both stale: the recorded analysis (15 files, `db/assignments.rs` at 97 lines, 27% of the delta) explains the 38703 -> 39068 step and does NOT explain the later +1. The page now says which raise each paragraph accounts for, and records that the gate is GREEN. · The ceiling itself was NOT edited: raising or lowering it is a code owner's act, and this pass only made the document agree with what the gate already reports. · Footer re-dated. -->
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 5 minor) · THE MAJOR IS A LIVE RED GATE THIS PAGE CLAIMS IS ENFORCED. §6 quotes a conscious ceiling of "37176 lines across 178 files" and says the core-size-ratchet gate fails if core grows above it — at HEAD the gate IS failing: python3 scripts/verify-core-size.py reports measured 38703 vs ceiling 37176 (+1527 lines), exit 1, with scripts/core-size-baseline.json committed-clean and only a README dirty under crates/kasirmu-core/, so the growth is MERGED work that never got the deliberate ceiling edit the section demands. That is the exact failure mode the same section warns about ("a gate that is permanently red trains people to ignore it"). Recorded in place rather than re-baselined: lowering the ceiling is a code owner's deliberate act, not a docs repair. ALSO REPAIRED: five drifted coordinates (namespaced.rs NamespacedStore 181->212, check_statement 344->374, Posture 251->282, NamespaceError::Foreign 87->149; lifecycle.rs verify_capabilities 245->278) and the §1 table count "14 modules, 30 tables" -> 31 (payments is now owned by sales; verify-namespace-governance.py --check-ownership prints 31 and is green). · VERIFIED UNCHANGED: the single-source ownership chain (ownership.json -> generator -> ownership.rs :12/:49), the facade (facade.rs :36 trait, :91 impl — both exact), grants deriving from manifests, the closed capability vocabulary, the four required gate ids in gates.json, and namespace-governance run as a live check.sh step. · NOT re-measured: whether the four gates pass in CI today beyond the two I ran, and any runtime behaviour. · Prior stamp preserved below as plain text. -->
+<!-- Audit stamp: 2026-10-19 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · Re-audit of the page's citations and its own headline gate claim. The 2026-10-11 stamp is kept verbatim below as original evidence. · FIXED 1 (a citation that named the wrong symbol at the right file): the Source-of-truth paragraph said `pub const TABLE_OWNERS` was at `db/ownership.rs:49`. Line 49 is `pub fn owner_of`; `TABLE_OWNERS` is declared at :12. Both symbols were named in the same sentence and both citations had slid onto the other one, so the sentence was wrong twice while the file resolved. Now :12 for the const and :49 for the function, and the citation was rewritten to put the backticked token after its own symbol so `check-cite-lines.py` can grade the :12 half. · FIXED 2 (the ceiling, re-measured rather than quoted): the page stated a ceiling of 39068 lines. `python3 scripts/verify/verify-core-size.py` at HEAD prints measured 39069 vs ceiling 39069 (0 lines, headroom 0), exit 0 — the baseline had already been re-emitted at 39069 for a `clippy::type_complexity` declaration in `db/provisioning.rs`, and the page had not followed it. The number AND its explanation were both stale: the recorded analysis (15 files, `db/assignments.rs` at 97 lines, 27% of the delta) explains the 38703 -> 39068 step and does NOT explain the later +1. The page now says which raise each paragraph accounts for, and records that the gate is GREEN. · The ceiling itself was NOT edited: raising or lowering it is a code owner's act, and this pass only made the document agree with what the gate already reports. · Footer re-dated. -->
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 5 minor) · THE MAJOR IS A LIVE RED GATE THIS PAGE CLAIMS IS ENFORCED. §6 quotes a conscious ceiling of "37176 lines across 178 files" and says the core-size-ratchet gate fails if core grows above it — at HEAD the gate IS failing: python3 scripts/verify/verify-core-size.py reports measured 38703 vs ceiling 37176 (+1527 lines), exit 1, with scripts/core-size-baseline.json committed-clean and only a README dirty under crates/kasirmu-core/, so the growth is MERGED work that never got the deliberate ceiling edit the section demands. That is the exact failure mode the same section warns about ("a gate that is permanently red trains people to ignore it"). Recorded in place rather than re-baselined: lowering the ceiling is a code owner's deliberate act, not a docs repair. ALSO REPAIRED: five drifted coordinates (namespaced.rs NamespacedStore 181->212, check_statement 344->374, Posture 251->282, NamespaceError::Foreign 87->149; lifecycle.rs verify_capabilities 245->278) and the §1 table count "14 modules, 30 tables" -> 31 (payments is now owned by sales; verify-namespace-governance.py --check-ownership prints 31 and is green). · VERIFIED UNCHANGED: the single-source ownership chain (ownership.json -> generator -> ownership.rs :12/:49), the facade (facade.rs :36 trait, :91 impl — both exact), grants deriving from manifests, the closed capability vocabulary, the four required gate ids in gates.json, and namespace-governance run as a live check.sh step. · NOT re-measured: whether the four gates pass in CI today beyond the two I ran, and any runtime behaviour. · Prior stamp preserved below as plain text. -->
 # Module namespace firewall — completion criteria
 
-<!-- Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · Repaired: the Tickets line cited `docs/architecture/phase4-implementation-tickets.md`, which is not in `docs/architecture/` — the target is `docs/records/superseded/phase4-implementation-tickets.md` (verified present). The completion-criteria claims were re-measured and hold: `scripts/verify-namespace-governance.py --strict` is a live `check.sh` step (`:509`) and its `--check-ownership`/`--check-capabilities` legs are at `:521` and `:532`. · Repaired against branch `0.0.41` at `134aaed1b`. -->
+<!-- Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · Repaired: the Tickets line cited `docs/architecture/phase4-implementation-tickets.md`, which is not in `docs/architecture/` — the target is `docs/records/superseded/phase4-implementation-tickets.md` (verified present). The completion-criteria claims were re-measured and hold: `scripts/verify/verify-namespace-governance.py --strict` is a live `check.sh` step (`:509`) and its `--check-ownership`/`--check-capabilities` legs are at `:521` and `:532`. · Repaired against branch `0.0.41` at `134aaed1b`. -->
 
 
 Status: **Phase 4 (firewall) — mechanically enforced except for one named runtime gap.**
@@ -16,7 +16,7 @@ criteria). Tickets: `docs/records/superseded/phase4-implementation-tickets.md`.
 ## 1. One table, one owner
 
 `modules/ownership.json` is the single source of the table→module map (14 modules, 31
-tables). `scripts/generate-ownership-map.mjs` renders it into
+tables). `scripts/dev/generate-ownership-map.mjs` renders it into
 `crates/kasirmu-core/src/db/ownership.rs` (`pub const TABLE_OWNERS` at :12 and
 `pub fn owner_of` at :49 of that file, fail-closed: an unknown table is `None`,
 not a default). A hand-edit of the generated file is caught by the required gate
@@ -58,7 +58,7 @@ deliberately **not** on the trait: the trait is a READ contract (amended ADR-62 
 
 ## 4. The static namespace gate is strict
 
-`scripts/verify-namespace-governance.py` scans every module source file for SQL literals
+`scripts/verify/verify-namespace-governance.py` scans every module source file for SQL literals
 and fails when a file touches a table owned by another module without a declared
 dependency and a grant marker (`// namespace: cross-vertical read <table> granted
 (<reason>)`). Phase 4 P4.5 (commit `ec280cde9`) flipped the gate to `--strict`: an
@@ -94,12 +94,12 @@ dependency), and `the_real_loyalty_grant_names_a_declared_dependency` pins the i
 
 ## 6. The extraction has a number
 
-`scripts/verify-core-size.py` enforces a ceiling on `crates/kasirmu-core` production lines
+`scripts/verify/verify-core-size.py` enforces a ceiling on `crates/kasirmu-core` production lines
 (`scripts/core-size-baseline.json`). The required gate `core-size-ratchet`
 (`scripts/gates.json`) fails when core grows above the recorded ceiling without a
 deliberate `--emit-baseline` commit. Current ceiling: **41439 lines across 181 files**
 (`scripts/core-size-baseline.json`; re-measured live 2026-12-21 — `python3
-scripts/verify-core-size.py` reports 41438 vs ceiling 41439, headroom 1, exit 0, split
+scripts/verify/verify-core-size.py` reports 41438 vs ceiling 41439, headroom 1, exit 0, split
 db 28169/28170 + non-db 13269/13269. QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
 history (raised 2026-10-24 — 40597 → 40616, +19 attributable to
 `PaymentSplitArg::effective_gateway_status` in `payment.rs`, the ADR-64 tender
@@ -119,11 +119,11 @@ the live reading above is the checker's, not a transcription.
 > **The lesson is that a prose ceiling has no gate.** `verify-core-size.py` polices
 > `core-size-baseline.json` and nothing reads this paragraph, so the number rots
 > silently between doc passes. Re-derive with
-> `python3 scripts/verify-core-size.py --json` rather than quoting either figure,
+> `python3 scripts/verify/verify-core-size.py --json` rather than quoting either figure,
 > including the ones above.
 >
 > **FIFTH recurrence, measured 2026-12-08.** The paragraph above carried 40616/181 while
-> `scripts/core-size-baseline.json` and `python3 scripts/verify-core-size.py` both read
+> `scripts/core-size-baseline.json` and `python3 scripts/verify/verify-core-size.py` both read
 > **40900 across 178 files**. Nothing about the lesson changed — it is now five for five,
 > a prose ceiling has no gate — and the live figure above is the checker's reading, with
 > this history kept as the record of the pattern.

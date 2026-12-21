@@ -17,7 +17,7 @@
 // The real `version` command answers with `env!("CARGO_PKG_VERSION")`, so the
 // browser preview must not invent its own number: the literal here went stale
 // (still 0.0.9 while the app shipped 0.0.37) and made the lock-screen footer
-// look wrong in dev. ui/package.json is bumped by scripts/bump-version.mjs
+// look wrong in dev. ui/package.json is bumped by scripts/release/bump-version.mjs
 // alongside Cargo.toml/tauri.conf.json, so importing it keeps mock and app in
 // lockstep.
 // MOCK_STORE fed the location list and the regional/receipt fallbacks; all
@@ -172,7 +172,7 @@ const entryHandlers: Record<string, MockHandler> = {
   // migrate) now come from createLocationProfileHandlers(), and the
   // regional pair plus the receipt-format trio from createRegionalHandlers()
   // — both registered straight below the literal. They all stay registered
-  // because scripts/verify-ipc-parity.py treats a missing dev-mock handler
+  // because scripts/verify/verify-ipc-parity.py treats a missing dev-mock handler
   // as a hard violation: invoke() would return null and the caller would
   // silently render its failure path instead of erroring. (Legal Entity,
   // Organization-level Phase 1 §G, lives in handlers/locations.ts.)

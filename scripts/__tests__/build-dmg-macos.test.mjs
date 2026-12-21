@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..', '..');
-const SCRIPT = join(ROOT, 'scripts', 'build-dmg-macos.sh');
+const SCRIPT = join(ROOT, 'scripts', 'release', 'build-dmg-macos.sh');
 const SRC = readFileSync(SCRIPT, 'utf8');
 
 describe('build-dmg-macos.sh updater artifacts', () => {

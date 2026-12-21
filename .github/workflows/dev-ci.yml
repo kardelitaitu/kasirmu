@@ -159,7 +159,7 @@ jobs:
           # ui/src/i18n/createEnUsLocalization.ts and the glob in
           # i18n/barePlaceholderScan.ts read across that boundary. A bundle edit
           # can therefore break the suite at import time, so it must route here
-          # as well as to i18n -- which is what scripts/test-ci-routing.sh pins.
+          # as well as to i18n -- which is what scripts/tests/test-ci-routing.sh pins.
           grep -qE '^ui/|^shared-ui/locales/' "$files_file" \
             && echo "ui=true" >> "$GITHUB_OUTPUT" || echo "ui=false" >> "$GITHUB_OUTPUT"
 
@@ -226,7 +226,7 @@ jobs:
       # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -237,7 +237,7 @@ jobs:
           cache: 'npm'
           cache-dependency-path: 'website/package-lock.json'
       - name: Website asset hygiene
-        run: python3 scripts/verify-website-assets.py
+        run: python3 scripts/verify/verify-website-assets.py
       - name: Install dependencies
         run: cd website && npm ci --no-audit --no-fund
       - name: Install Playwright (for Mermaid render)
@@ -521,7 +521,7 @@ jobs:
       # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -595,7 +595,7 @@ jobs:
             --exclude kasirmu-bridge \
             --json --output-path coverage-probe.json
       - name: Grade against the floors
-        run: python3 scripts/verify-coverage-floors.py
+        run: python3 scripts/verify/verify-coverage-floors.py
 
   # ── 3. Cargo Nextest: Fast test execution ────────────────────────────
   cargo-nextest:
@@ -641,7 +641,7 @@ jobs:
       # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -669,7 +669,7 @@ jobs:
       - name: Run Nextest
         run: cargo nextest run --workspace --all-features --partition hash:${{ matrix.shard }}/3
       - name: Check Nextest flake receipt
-        run: python3 scripts/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml
+        run: python3 scripts/verify/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml
 
   # ── 3b. Release-profile bridge tests ─────────────────────────────────
   #
@@ -746,7 +746,7 @@ jobs:
       # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -772,7 +772,7 @@ jobs:
       # which only this job and i18n install.
       # Gate: scripts/gates.json -> "exhaustive-deps-ratchet".
       - name: Exhaustive-deps ratchet
-        run: python3 scripts/verify-exhaustive-deps.py
+        run: python3 scripts/verify/verify-exhaustive-deps.py
       # This gate's own measure() cases, in the same job as the ratchet it proves --
       # the convention stated at "IPC command parity self-test" (7c). Cheap: the cases
       # are pure string parsing and read no file, so they do not need ui/node_modules
@@ -786,7 +786,7 @@ jobs:
       # match turns the first case red with "got (3, 0)", warnings still counted and
       # the rule counted as zero.
       - name: Exhaustive-deps ratchet self-test
-        run: python3 scripts/verify-exhaustive-deps.py --self-test
+        run: python3 scripts/verify/verify-exhaustive-deps.py --self-test
       - name: Run Vitest
         run: cd ui && npm test
       # The suite above produces no coverage, so the floors need their own run.
@@ -799,16 +799,16 @@ jobs:
       - name: UI coverage report
         run: cd ui && npm run test:coverage
       - name: UI coverage floors
-        run: python3 scripts/verify-ui-coverage-floors.py
+        run: python3 scripts/verify/verify-ui-coverage-floors.py
       - name: UI coverage floors self-test
-        run: python3 scripts/verify-ui-coverage-floors.py --self-test
+        run: python3 scripts/verify/verify-ui-coverage-floors.py --self-test
       # GitHub runners are always UTC, so the suite above can never catch a
       # host-timezone dependency. This re-runs the analytics anchor test under
       # four zones and fails if results diverge -- the only CI coverage for the
       # defect that broke PR #95 on a UTC runner.
       # Gate: scripts/gates.json -> "analytics-tz-invariance".
       - name: Analytics timezone invariance
-        run: python3 scripts/check-tz-invariance.py
+        run: python3 scripts/checks/check-tz-invariance.py
       # The gzip size budgets, for BOTH artifacts shipped from one `ui/` tree. Each
       # `bundle:check` script builds before it measures, so these are the first steps in
       # CI that compile the UI at all: until them the budgets lived only behind
@@ -834,15 +834,15 @@ jobs:
       # reported DRIFT on both for a missing instrument and failed the gate --
       # a verdict about the runner, not about the claims.
       - name: Font claims
-        run: node scripts/check-font-claims.mjs
+        run: node scripts/checks/check-font-claims.mjs
 
   # ── 5. i18n: Fluent bundle quality gate ──────────────────────────────
   # Restored by the Fluent page audit. This step used to live in ci.yml, which
   # 23c96330 ("backup full workflows to .bak and introduce streamlined Quick
   # Dev CI") retired without a replacement — so for a while the only thing
   # checking locale integrity was the local pre-commit hook, which a fresh
-  # clone does not get: core.hooksPath is set by scripts/setup-dev.ps1, not by
-  # the repository. scripts/lint-i18n.sh is fail-closed on three categories:
+  # clone does not get: core.hooksPath is set by scripts/dev/setup-dev.ps1, not by
+  # the repository. scripts/dev/lint-i18n.sh is fail-closed on three categories:
   #   * .id.ftl siblings byte-identical to their English source (Indonesian
   #     users see English text on that screen),
   #   * duplicate Fluent keys, which are silently dropped at bundle join with
@@ -870,7 +870,7 @@ jobs:
       # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -883,21 +883,21 @@ jobs:
       - name: Install UI dependencies
         run: cd ui && npm ci --no-audit --no-fund --ignore-scripts
       - name: i18n lint (parity + untranslated siblings + duplicate keys)
-        run: bash scripts/lint-i18n.sh
+        run: bash scripts/dev/lint-i18n.sh
       # Same convention, and the sharper case of it: two of lint-i18n's three
       # categories are exact-string greps over vitest output, and vitest exits 0 when it
       # merely WARNS -- so a reworded warning empties the grep and the gate prints "no
       # issues detected". The falsification runner extracts the patterns FROM the gate
       # and plants each one, so a reworded warning reddens here instead of going quiet.
       - name: i18n lint falsification
-        run: bash scripts/test-lint-i18n.sh
+        run: bash scripts/tests/test-lint-i18n.sh
       - name: FTL duplicate-key dry-run
-        run: python3 scripts/dedupe-ftl.py --dry-run
+        run: python3 scripts/dev/dedupe-ftl.py --dry-run
       # The orphan gate's own liveness cases. Blocking: if the diff parsers or the
       # dynamic-composition rescue break, the pre-commit step silently stops checking
       # anything, and a gate that cannot fail is worse than no gate.
       - name: FTL orphan gate self-test
-        run: python3 scripts/verify-ftl-orphans.py --self-test
+        run: python3 scripts/verify/verify-ftl-orphans.py --self-test
       # The gate itself, over the commit this run exists to grade. Until 2026-12-10 the two
       # orphan rules ran ONLY in the opt-in pre-commit hook, so a pull request from a clone
       # that never ran `git config core.hooksPath .githooks` could add an unreferenced key
@@ -907,7 +907,7 @@ jobs:
       - name: FTL orphan range check
         run: |
           if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
-            python3 scripts/verify-ftl-orphans.py \
+            python3 scripts/verify/verify-ftl-orphans.py \
               --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
           else
             echo "not a pull_request event; nothing to compare a base against"
@@ -925,7 +925,7 @@ jobs:
       # Both are checkout problems, not orphan verdicts -- and until this line either one
       # reddened a job that had labelled itself informational.
       - name: FTL orphan census (informational)
-        run: python3 scripts/verify-ftl-orphans.py --census
+        run: python3 scripts/verify/verify-ftl-orphans.py --census
         continue-on-error: true
 
   # ── 6. CI docs / manifest truthfulness ─────────────────────────────────
@@ -958,7 +958,7 @@ jobs:
       # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -968,7 +968,7 @@ jobs:
       # must never allow. The test extracts the real body, so it cannot drift
       # from what CI runs. Gate: scripts/gates.json -> "ci-routing-test".
       - name: CI path router regression test
-        run: bash scripts/test-ci-routing.sh
+        run: bash scripts/tests/test-ci-routing.sh
       # This job is the one that decides whether every other job is documented
       # truthfully, so it needs the same proof it demands of others: a mutation
       # test showing it can still fail. Without it, "drift: 0 items" is
@@ -976,7 +976,7 @@ jobs:
       # that let the manifest rot in the first place.
       # Gate: scripts/gates.json -> "ci-docs-drift".
       - name: Drift checker self-test
-        run: python3 scripts/verify-ci-docs-drift.py --self-test
+        run: python3 scripts/verify/verify-ci-docs-drift.py --self-test
       # gates.json is the declared source of truth for which step enforces which
       # gate, so a label naming a step that no longer exists is a false guarantee --
       # and the checker used to accept it, because its runner test was any-of over
@@ -984,7 +984,7 @@ jobs:
       # notice, and first proves the fixture is live at all.
       # Gate: scripts/gates.json -> "runner-labels".
       - name: Runner label integrity
-        run: python3 scripts/test-runner-labels.py
+        run: python3 scripts/tests/test-runner-labels.py
       - name: Verify CI docs agree with gates.json and the workflows
         id: drift
         run: |
@@ -996,7 +996,7 @@ jobs:
           # -- which is exactly how the manifest rotted in the first place.
           # The step summary is kept because a bare exit code tells a reader
           # nothing about WHICH contract broke.
-          if python3 scripts/verify-ci-docs-drift.py > drift.log 2>&1; then
+          if python3 scripts/verify/verify-ci-docs-drift.py > drift.log 2>&1; then
             status="PASS"
             count=0
           else
@@ -1032,8 +1032,8 @@ jobs:
       # Gate: scripts/gates.json -> "agents-mirrors".
       - name: AGENTS.md mirror truthfulness
         run: |
-          python3 scripts/verify-agents-mirrors.py
-          python3 scripts/verify-agents-mirrors.py --self-test
+          python3 scripts/verify/verify-agents-mirrors.py
+          python3 scripts/verify/verify-agents-mirrors.py --self-test
 
       # docs/records/README.md calls itself the single entry point, and its
       # freshness gate was "unbuilt by decision" (docs/README.md) -- a decision
@@ -1046,7 +1046,7 @@ jobs:
       # reason: a step with a known-red baseline gets disabled.
       # Gate: scripts/gates.json -> "records-index".
       - name: Records index freshness check
-        run: node scripts/generate-records-index.mjs --check
+        run: node scripts/dev/generate-records-index.mjs --check
       # Advisory (gates.json ci.advisory_at: step) while the findings sit in
       # docs/plans/_active/manager-codebase-review-checklist.md, which a concurrent session was
       # actively writing during the audit (count grew 2 -> 7 mid-session as the
@@ -1085,13 +1085,13 @@ jobs:
       # been split or shortened, so the blind spot was not theoretical. Pure text, no
       # Docker and no database, and the scan is ~1s over 1430 files.
       - name: Rust doc paths and line citations
-        run: python3 scripts/check-rust-doc-paths.py
+        run: python3 scripts/checks/check-rust-doc-paths.py
       # Its own cases, beside the gate it proves, per the convention at "Docs dead
       # references self-test". Only the self-test can see a classifier that has gone
       # blind: a bare run of the checker reports "clean" over exactly the same tree
       # whether the line half works or returns nothing.
       - name: Rust doc paths self-test
-        run: python3 scripts/check-rust-doc-paths.py --self-test
+        run: python3 scripts/checks/check-rust-doc-paths.py --self-test
 
       # Gate: scripts/gates.json -> "api-surface". Green from day one (2026-09-29), when the
       # page was repaired from 169 drifts to 0 in the same change that added this step. This
@@ -1106,10 +1106,10 @@ jobs:
       # reader the front end cannot invoke them. The table's own "re-derive before
       # repeating any figure" note is right for a human and no protection at all.
       - name: API drift table
-        run: python3 scripts/check-api-drift-table.py
+        run: python3 scripts/checks/check-api-drift-table.py
 
       - name: API drift table self-test
-        run: python3 scripts/check-api-drift-table.py --self-test
+        run: python3 scripts/checks/check-api-drift-table.py --self-test
 
       # Same convention and same reason as the step above. This one is the sharper case:
       # the checker's four drift buckets are counted from generate_handler! and from the
@@ -1130,7 +1130,7 @@ jobs:
       # one is the backstop for the roster as a whole. scripts/check.sh still runs it
       # locally, unchanged.
       - name: Docs-auditor self-tests
-        run: sh scripts/check-auditor-selftests.sh
+        run: sh scripts/checks/check-auditor-selftests.sh
 
   # ── 7a. Static Gates: the cheap, fast-red job ─────────────────────────
   # Six checks existed only in scripts/check.sh, which is manual and unhooked,
@@ -1206,7 +1206,7 @@ jobs:
       # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -1223,13 +1223,13 @@ jobs:
       # thing that looks. It reads the page registry AND the shells, because
       # RetailPosScreen is mounted by a shell branch and never registered.
       - name: Page headings
-        run: python3 scripts/check-page-headings.py
+        run: python3 scripts/checks/check-page-headings.py
 
       # The falsification half: a checker that cannot fail is a comment. Each case
       # proves one branch of the heading test (h1 vs h2, span, role+aria-level,
       # comment-blanking, h10-vs-h1).
       - name: Page headings self-test
-        run: python3 scripts/check-page-headings.py --self-test
+        run: python3 scripts/checks/check-page-headings.py --self-test
 
       # Gate: scripts/gates.json -> "fixture-ftl-keys". A fixture that stubs
       # getString with `defaults[id] ?? id` cannot notice its own mistakes, so a
@@ -1238,10 +1238,10 @@ jobs:
       # login screen deliberately does NOT have (STAFF-06 answers every pre-auth
       # probe uniformly, so per-reason errors would undo it).
       - name: Fixture FTL keys
-        run: python3 scripts/check-fixture-ftl-keys.py
+        run: python3 scripts/checks/check-fixture-ftl-keys.py
 
       - name: Fixture FTL keys self-test
-        run: python3 scripts/check-fixture-ftl-keys.py --self-test
+        run: python3 scripts/checks/check-fixture-ftl-keys.py --self-test
       # A status mapper's `default` branch that returns a REAL state instead of an
       # unknown one. Four rounds shipped it: sales history fell back to completed
       # (so pending and voided both read "Completed" and the refund guards never
@@ -1250,12 +1250,12 @@ jobs:
       # checker existed; the hand-written greps that found the first two skipped
       # it because `pending` is a case VALUE, not a family name.
       - name: Status fallbacks
-        run: python3 scripts/verify-status-fallbacks.py
+        run: python3 scripts/verify/verify-status-fallbacks.py
 
       - name: Status fallbacks self-test
-        run: python3 scripts/verify-status-fallbacks.py --self-test
+        run: python3 scripts/verify/verify-status-fallbacks.py --self-test
       - name: Architecture boundaries
-        run: python3 scripts/verify-architecture-boundaries.py --strict
+        run: python3 scripts/verify/verify-architecture-boundaries.py --strict
       # The two SQLite maintenance scripts' own self-tests, beside the gate they
       # protect and in the job that already runs their sibling self-tests
       # (dev-ci.yml#static-gates). The defect they pin is a PATH one: MSYS2 does
@@ -1266,18 +1266,18 @@ jobs:
       # these steps pin the RELATIVE form there and the absolute form on a
       # Windows dev box; dropping the translator call is proven to fail both.
       - name: DB backup script self-test
-        run: bash scripts/backup-db.sh --self-test
+        run: bash scripts/db/backup-db.sh --self-test
       - name: DB restore script self-test
-        run: bash scripts/restore-db.sh --self-test
+        run: bash scripts/db/restore-db.sh --self-test
       - name: No hardcoded money formatting
-        run: python3 scripts/verify-no-hardcoded-money-format.py
+        run: python3 scripts/verify/verify-no-hardcoded-money-format.py
       # Gate: scripts/gates.json -> "wtree-guard". The drift guard the whole sweep's
       # verification lines are named after, and the same two defects as its siblings above
       # pin: `check` answering exit 0 while grading an empty population, and `own`'s merge
       # branch re-stamping files it was not given so a caught drift vanished. Off-machine
       # backstop for the check.sh step, which is manual.
       - name: Wtree guard self-test
-        run: bash scripts/test-wtree-guard.sh
+        run: bash scripts/tests/test-wtree-guard.sh
       # Every real `unsafe` construct must carry a `// SAFETY:` justification. Added
       # here 2026-10-14: the gate existed since 2026-09-28 but was LOCAL-ONLY, and
       # by the time it was wired it had been failing on three constructs (#[unsafe(
@@ -1288,7 +1288,7 @@ jobs:
       # mechanical check is the only thing that does. Needs no build: it reads
       # source, so it runs in seconds and cannot be masked by a compile failure.
       - name: Unsafe safety comments
-        run: python3 scripts/verify-unsafe-safety.py
+        run: python3 scripts/verify/verify-unsafe-safety.py
       # Every record under docs/records/audits/ must carry a `> last audited` footer, or be
       # named in scripts/audit-footer-baseline.json (which may only SHRINK). The baseline
       # exists because 90 records predated the rule; a NEW record cannot be added to it.
@@ -1344,7 +1344,7 @@ jobs:
       - name: Gate runner reachability
         run: python3 .agents/skills/docs-auditor/scripts/check-gate-runners.py
       - name: Windows config drift
-        run: python3 scripts/verify-windows-config.py
+        run: python3 scripts/verify/verify-windows-config.py
       - name: Skill drift guard
         run: bash .agents/skills/skill-drift-guard/scripts/detect.sh --report
       # The 32 bats tests that prove the guard above still detects what it claims
@@ -1368,7 +1368,7 @@ jobs:
       # image was unbuildable for five days with nothing to notice. Same shape as the
       # R36-11 release.yml finding below: a workflow that never runs cannot report.
       - name: Dockerfile workspace parity
-        run: python3 scripts/verify-dockerfile-workspace.py
+        run: python3 scripts/verify/verify-dockerfile-workspace.py
       # Restored to CI by R36-12. It was excluded from the first version of this
       # job because it FAILS, and adding a red gate would have turned every
       # unrelated PR red. The failures turned out to be the scanner's own bug --
@@ -1376,7 +1376,7 @@ jobs:
       # stopped checking at all -- so the gate is now wired in with its findings
       # at zero and its contract stable under `cargo fmt`.
       - name: "Panic inventory (ADR #33)"
-        run: python3 scripts/scan-unwrap-panic.py
+        run: python3 scripts/dev/scan-unwrap-panic.py
       # P0-2. `verify-pg-tests-ran.py` is the only thing that reads nextest's
       # <flakyFailure> -- the shape in which a retry-rescued failure is recorded
       # while the report's own totals say failures="0". Its VERDICT runs in
@@ -1391,7 +1391,7 @@ jobs:
       # and a checker that cannot fail is the same decoration this whole
       # checklist exists to remove.
       - name: PG receipt checker self-test
-        run: python3 scripts/verify-pg-tests-ran.py --self-test
+        run: python3 scripts/verify/verify-pg-tests-ran.py --self-test
       # A `TODO 2a` in a comment is graded by nothing: not the compiler, not the
       # test suite, and not check-dead-refs.py, which checks packages and paths
       # rather than debt ids. So two failures accumulated unobserved -- a marker
@@ -1400,13 +1400,13 @@ jobs:
       # same change, which is the only reason this step is required from day one
       # instead of advisory.
       - name: Debt markers
-        run: python3 scripts/verify-debt-markers.py
+        run: python3 scripts/verify/verify-debt-markers.py
       # The self-test is its own step, not folded into the run above, because
       # verify-selftests-wired.py and verify-selftest-sweep.py are what keep the
       # pairing honest. A checker whose self-test nobody invokes is a checker
       # whose rules can rot while every grade still looks authoritative.
       - name: Debt marker checker self-test
-        run: python3 scripts/verify-debt-markers.py --self-test
+        run: python3 scripts/verify/verify-debt-markers.py --self-test
       # The browser SDK types claim in their own header to be derived from the
       # published OpenAPI document. Nothing derived them, so five of the fifteen
       # interfaces present on both sides had drifted -- one of them a token
@@ -1418,27 +1418,27 @@ jobs:
       # in the commit before this one. A gate introduced against a red page gets
       # muted, which is how check-api-surface.py sat unwired for three weeks.
       - name: Client type drift
-        run: python3 scripts/check-client-type-drift.py
+        run: python3 scripts/checks/check-client-type-drift.py
       - name: Client type drift self-test
-        run: python3 scripts/check-client-type-drift.py --self-test
+        run: python3 scripts/checks/check-client-type-drift.py --self-test
       # A positional row-mapper read is coupled to its SELECT by nothing the
       # compiler checks: reorder the projection and the fields swap values
       # silently. One acknowledged mismatch is reported and does not fail this
-      # step -- see scripts/check-mapper-alignment.py for the record.
+      # step -- see scripts/checks/check-mapper-alignment.py for the record.
       - name: Mapper alignment
-        run: python3 scripts/check-mapper-alignment.py
+        run: python3 scripts/checks/check-mapper-alignment.py
       # Blocking beside its gate, the convention stated at "i18n bundle parity
       # self-test": these checkers are all regex extraction, so a pattern that
       # stops matching reports a clean tree instead of failing.
       - name: Mapper alignment self-test
-        run: python3 scripts/check-mapper-alignment.py --self-test
+        run: python3 scripts/checks/check-mapper-alignment.py --self-test
       # A generator that joins a patch with no trailing element fuses its last
       # line into the following code. The result compiles, lints and passes every
-      # suite, so nothing else here sees it -- see scripts/check-merged-lines.py.
+      # suite, so nothing else here sees it -- see scripts/checks/check-merged-lines.py.
       - name: Merged source lines
-        run: python3 scripts/check-merged-lines.py
+        run: python3 scripts/checks/check-merged-lines.py
       - name: Merged source lines self-test
-        run: python3 scripts/check-merged-lines.py --self-test
+        run: python3 scripts/checks/check-merged-lines.py --self-test
       # The last real performance defect here -- every revenue report reading the
       # whole refunds table -- was found BY HAND with EXPLAIN QUERY PLAN. This is
       # that pass made repeatable: the probe seeds 400 rows into every LARGE table,
@@ -1450,11 +1450,11 @@ jobs:
       # Gates the whole job, so a plan regression surfaces in ~1 min rather than
       # behind cargo-nextest. Gates.json: query-plan-gate.
       - name: Query-plan regression probe
-        run: python3 scripts/check-query-plans.py --check
+        run: python3 scripts/checks/check-query-plans.py --check
       # The formatters around the probe are Python and ungraded until 2026-10-23: pure
       # strings the file's own history says were each broken once. No build, no cargo.
       - name: Query-plan formatter self-test
-        run: python3 scripts/check-query-plans.py --self-test
+        run: python3 scripts/checks/check-query-plans.py --self-test
       # An unguarded test fixture directory is never deleted, and target/ has no
       # OS temp cleaner: 1,455 directories accumulated in target/test-scratch/
       # before anyone counted. No test could see it -- the only cleanup test
@@ -1462,21 +1462,21 @@ jobs:
       # Grades a per-file budget, and grades its own detector first so a broken
       # regex exits 2 instead of reporting a clean tree. Gates.json: scratch-leak-gate.
       - name: Scratch-directory leak scan
-        run: python3 scripts/check-scratch-leaks.py
+        run: python3 scripts/checks/check-scratch-leaks.py
       # Rounds 206-212 localized every user-visible string in ui/src. Nothing
       # checked that the next screen did not add English back: the population
-      # was measured by scripts/scan-fluent-hardcoded.py, which was wired into
+      # was measured by scripts/dev/scan-fluent-hardcoded.py, which was wired into
       # no gate. Grades a per-file budget over JSX text and the four copy
       # attributes, excludes <Localized> fallback bodies (they never ship) and
       # grades its own detector first. Gates.json: hardcoded-copy-gate.
       - name: Hardcoded-copy scan
-        run: python3 scripts/check-hardcoded-copy.py
+        run: python3 scripts/checks/check-hardcoded-copy.py
       # Four docs cited a line inside ALL_ENFORCED (every enforced KEY) as a role
       # preset (what a ROLE grants). Both are permissions::X lists in the same
       # file, so the two are indistinguishable by line number, and the error
       # inverts the fact. Records are exempt when they say so inline.
       - name: Permission-inventory citation scan
-        run: python3 scripts/check-rbac-citations.py
+        run: python3 scripts/checks/check-rbac-citations.py
       # Production copy keeps moving into Fluent, and a vitest file that answers
       # getString from a hand-maintained map is not updated by that move -- it
       # returns the RAW KEY. The dangerous half is silent: the case that never
@@ -1484,13 +1484,13 @@ jobs:
       # scripts/l10n-map-baseline.json, a census that may only shrink.
       # Gates.json: l10n-test-maps.
       - name: l10n stub map scan
-        run: python3 scripts/check-l10n-test-maps.py
+        run: python3 scripts/checks/check-l10n-test-maps.py
       # A test that matches getByText('some-key') passes only because its l10n
       # stub falls back to the id, so the assertion describes the defect. Grades
       # matchers naming a real bundle key where real copy could render, ratcheted
       # against scripts/raw-key-assertions-baseline.json. Gates.json: raw-key-assertions.
       - name: Raw-key assertion scan
-        run: python3 scripts/check-raw-key-assertions.py
+        run: python3 scripts/checks/check-raw-key-assertions.py
       # The COR-7 per-attempt idempotency rules exist TWICE -- the implementation
       # in kasirmu-bridge and a fork in the tablet shell -- and the fork drifted
       # into a security defect: only the bridge refused a colon in the attempt id,
@@ -1498,43 +1498,43 @@ jobs:
       # key (fixed 1596631d2). A rule added to one fork without a cross-shell pin
       # drifts silently; this pins the control set on both sides.
       - name: Replay fork control set
-        run: python3 scripts/check-replay-fork.py
+        run: python3 scripts/checks/check-replay-fork.py
       # Its own cases, beside the gate it proves, per the convention at "Docs dead
       # references self-test". `check-replay-fork.py` has NO `--self-test` flag -- its
-      # 12 cases live in `scripts/test-replay-fork.py`, which scripts/check.sh runs and
+      # 12 cases live in `scripts/tests/test-replay-fork.py`, which scripts/check.sh runs and
       # CI did not. That mattered here more than usual: those cases are what prove the
       # CONTROLS markers key on the DEFINITION (`fn NAME(`) rather than the bare name,
       # so a renamed control cannot survive as a substring inside its own new name.
       # A bare run of the gate cannot see that distinction at all -- it prints the same
       # clean line either way.
       - name: Replay fork self-test
-        run: python3 scripts/test-replay-fork.py
+        run: python3 scripts/tests/test-replay-fork.py
       # scripts/gates.json is the single source of truth for gate names and
       # status, and it records which CI step runs each gate. Nothing compared
       # those claims, so the coverage-floors entry sat claiming a step named
       # "Generate coverage report" that has never existed -- which would tell an
       # auditor the gate has no CI runner when it does.
       - name: Gate roster runners
-        run: python3 scripts/check-gate-runners.py
+        run: python3 scripts/checks/check-gate-runners.py
       # This one decides whether every OTHER declared runner resolves, so a pattern
       # that stopped matching would silently bless the whole roster.
       - name: Gate roster runners self-test
-        run: python3 scripts/check-gate-runners.py --self-test
+        run: python3 scripts/checks/check-gate-runners.py --self-test
       # The inverse direction: every check.sh step must be NAMED by a gates.json row.
       # gate-roster-runners proves the roster's labels resolve; nothing proved the
       # roster is complete, and a step with no row is invisible to ci-docs-drift,
       # which iterates the gates PRESENT in the manifest. Rounds 148-149 found seven,
       # including a suite that had been red for an unknown period because nothing ran it.
       - name: Gate roster completeness
-        run: python3 scripts/verify-gate-completeness.py
+        run: python3 scripts/verify/verify-gate-completeness.py
       - name: Gate roster completeness self-test
-        run: python3 scripts/verify-gate-completeness.py --self-test
+        run: python3 scripts/verify/verify-gate-completeness.py --self-test
       # The round log is the audit's own durable record; its shape is policed
       # like any other gate. Wired 2026-11-08 (round 154).
       - name: Register hygiene
-        run: python3 scripts/check-register-hygiene.py
+        run: python3 scripts/checks/check-register-hygiene.py
       - name: Register hygiene self-test
-        run: python3 scripts/check-register-hygiene.py --self-test
+        run: python3 scripts/checks/check-register-hygiene.py --self-test
       # R36-11: release.yml was renamed to .bak with an empty commit message and
       # nothing noticed that tagging had stopped producing installers. A workflow
       # that never runs cannot report its own breakage, so this validates the
@@ -1544,9 +1544,9 @@ jobs:
       # UPDATER_PRIVATE_KEY still hard-fails rather than publishing an unsigned
       # manifest every client will reject.
       - name: Release workflow validation
-        run: python3 scripts/verify-release-workflow.py
+        run: python3 scripts/verify/verify-release-workflow.py
       - name: Release workflow self-test
-        run: python3 scripts/verify-release-workflow.py --self-test
+        run: python3 scripts/verify/verify-release-workflow.py --self-test
       # The commit-msg hook enforces the subject format locally, but
       # core.hooksPath is set by setup-dev.ps1 and is not versioned, so a fresh
       # clone that skips setup has no subject gate at all -- the hook's own header
@@ -1568,9 +1568,9 @@ jobs:
       # Gate: scripts/gates.json -> "commit-subjects".
       - name: Conventional-commit subjects
         run: |
-          python3 scripts/verify-commit-subjects.py --self-test
+          python3 scripts/verify/verify-commit-subjects.py --self-test
           if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
-            python3 scripts/verify-commit-subjects.py \
+            python3 scripts/verify/verify-commit-subjects.py \
               --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
           else
             echo "not a pull_request event; nothing to compare a base against"
@@ -1593,12 +1593,12 @@ jobs:
       # restructure campaign's P2, so this step exited 2 ("scan dir not found") and
       # failed on every push from 09-17 14:57 onward. Replaced with P2's live
       # successors -- `app`, `theme`, `registries`. This flag and
-      # scripts/verify-bundle-parity.py's CENSUS_SCAN_DIRS are two copies of one
+      # scripts/verify/verify-bundle-parity.py's CENSUS_SCAN_DIRS are two copies of one
       # list; the pre-push hook reaches the other via `--full-census`. Move together.
       # Gate: scripts/gates.json -> "bundle-parity".
       - name: i18n bundle parity
         run: |
-          python3 scripts/verify-bundle-parity.py \
+          python3 scripts/verify/verify-bundle-parity.py \
             --include-getstring --include-nav-keys --include-key-fields \
             --include-dynamic-literals --include-id-maps --check-domain-pairs \
             --scan-dirs features,components,app,theme,registries,contexts,hooks
@@ -1612,7 +1612,7 @@ jobs:
       # the cases below were proven by mutation (a pattern that cannot match turns
       # case 1 red with "expected [...], got []", exit 1).
       - name: i18n bundle parity self-test
-        run: python3 scripts/verify-bundle-parity.py --self-test
+        run: python3 scripts/verify/verify-bundle-parity.py --self-test
 
       # The class the parity checker declares OUT OF SCOPE at its docstring: it
       # validates message IDs, not the ATTRIBUTES a call site asks for. A message
@@ -1622,15 +1622,15 @@ jobs:
       # Three messages shipped that way (d9cc0098f). All three sat behind a DYNAMIC
       # id ({flag ? a : b}), which is why the checker resolves both branches.
       - name: FTL attribute requests
-        run: python3 scripts/check-ftl-attrs.py
+        run: python3 scripts/checks/check-ftl-attrs.py
       # Blocking beside its gate, for the reason the parity self-test states above:
       # this checker's whole job is extraction, so a pattern that stops matching
       # reports a clean tree rather than failing.
       - name: FTL attribute requests self-test
-        run: python3 scripts/check-ftl-attrs.py --self-test
+        run: python3 scripts/checks/check-ftl-attrs.py --self-test
       # These two lived in ci.yml, which 23c96330 retired to .bak, and neither was
       # ever restored -- so for two releases the ONLY guard was the opt-in
-      # pre-commit hook. core.hooksPath is set by scripts/setup-dev.ps1 and is not
+      # pre-commit hook. core.hooksPath is set by scripts/dev/setup-dev.ps1 and is not
       # versioned, meaning a fresh clone that skips setup could commit a
       # hand-edited 20260813_init.pg.sql (a GENERATED file, never hand-edited) and
       # merge it clean. AGENTS.md documented that hole in three places; nothing
@@ -1639,9 +1639,9 @@ jobs:
       # reason to leave them out.
       # Gate: scripts/gates.json -> "pg-schema-drift", "migration-column-types".
       - name: PG schema drift
-        run: python3 scripts/generate-pg-migration.py --check
+        run: python3 scripts/db/generate-pg-migration.py --check
       - name: Migration column types
-        run: python3 scripts/verify-migration-column-types.py
+        run: python3 scripts/verify/verify-migration-column-types.py
       # These ten ran ONLY in scripts/check.sh, which is opt-in and slow enough that most
       # commits never invoke it, or in .githooks/pre-commit, which needs core.hooksPath set
       # by setup-dev.ps1 and is not versioned -- so on a fresh clone that skips setup, or a
@@ -1654,39 +1654,39 @@ jobs:
       # and the record in gates.json claimed these were "required" while nothing outside one
       # developer's machine could tell whether they still passed.
       - name: UI typecheck gate self-test
-        run: bash scripts/test-typecheck-gate.sh
+        run: bash scripts/tests/test-typecheck-gate.sh
       # The post-commit tripwire is a SECOND, independent typecheck guard. It was
       # written but never wired to any runner, so nothing outside one developer's
       # machine could tell whether the block was still in the hook, still above the
       # four early `exit 0` paths, and still writing a verdict when npm ran.
       - name: UI typecheck tripwire self-test
-        run: bash scripts/test-typecheck-tripwire.sh
+        run: bash scripts/tests/test-typecheck-tripwire.sh
       - name: EOL guard self-test
-        run: bash scripts/test-eol-guard.sh
+        run: bash scripts/tests/test-eol-guard.sh
       # Gate: scripts/gates.json -> "cbm-hook-guard". Polices .githooks/post-commit,
       # which indexes the codebase-memory graph after every commit and had been
       # failing silently for 535 commits. Local-only failure, so CI is the only
       # place its resolution order and ghost guard can be re-checked on a clean box.
       - name: post-commit index guard self-test
-        run: bash scripts/test-cbm-hook.sh
+        run: bash scripts/tests/test-cbm-hook.sh
       # The records-index generator RUNS in ci-docs-drift, which --check only
       # proves it regenerates its own output faithfully. This test is what says
       # its cell sanitizer still bites: it drives the live generator, then a
       # frozen unfixed one that must FAIL the same exploit assertion. Unwired until
       # now, so an escaping regression would have been invisible to every runner.
       - name: Records index escaping self-test
-        run: bash scripts/test-records-index-escaping.sh
+        run: bash scripts/tests/test-records-index-escaping.sh
       - name: Test shadow copies
-        run: python3 scripts/verify-test-shadow-copies.py
+        run: python3 scripts/verify/verify-test-shadow-copies.py
       # The IPC parity pair moved to job 7c on 2026-09-24. Its self-test alone
       # measured 209s and 216s on two runs, and it was gating this job's cheap
       # verdicts behind three and a half minutes. The checker and its liveness
       # proof stay together there, which is the same convention the self-test's
       # own comment argued for ("beside the sibling that already runs this way").
       - name: IPC invoke token parity
-        run: python3 scripts/verify-invoke-parity.py
+        run: python3 scripts/verify/verify-invoke-parity.py
       - name: Topology template parity
-        run: python3 scripts/verify-topology-parity.py
+        run: python3 scripts/verify/verify-topology-parity.py
       # Phase 2's kind-derivation cases, in the same job as the gate they prove --
       # the convention stated at "IPC command parity self-test" (7c). Pure: dicts in,
       # list out, and the corpus and both contract copies are never read.
@@ -1698,11 +1698,11 @@ jobs:
       # about the endpoint types. Proven by mutation: dropping the filter turns the
       # first case red, with the bare "workspace" reappearing in the wanted list.
       - name: Topology template parity self-test
-        run: python3 scripts/verify-topology-parity.py --self-test
+        run: python3 scripts/verify/verify-topology-parity.py --self-test
       - name: Feature registry
-        run: python3 scripts/verify-feature-registry.py
+        run: python3 scripts/verify/verify-feature-registry.py
       - name: Plugin guide parity
-        run: python3 scripts/verify-plugin-guide-parity.py
+        run: python3 scripts/verify/verify-plugin-guide-parity.py
       # This checker's own parser cases, in the same job as the gate it proves --
       # the convention stated at "IPC command parity self-test" (7c). Pure regex
       # matching plus a read-only floor, so it needs nothing installed.
@@ -1714,7 +1714,7 @@ jobs:
       # crate whose whole binding table it is no longer reading. Proven by mutation:
       # a pattern that cannot match turns the OZ_SET case red with "got []".
       - name: Plugin guide parity self-test
-        run: python3 scripts/verify-plugin-guide-parity.py --self-test
+        run: python3 scripts/verify/verify-plugin-guide-parity.py --self-test
 
       # The meta-gate. Added 2026-09-29 after a sweep found TEN verify-*.py declaring
       # a --self-test that no runner invoked -- including one that had been printing
@@ -1725,15 +1725,15 @@ jobs:
       # the convention self-enforcing rather than advisory, so it lives here beside the
       # other static checks rather than only in the manual matrix.
       - name: Fluent dynamic families
-        run: python3 scripts/verify-fluent-dynamic-families.py
+        run: python3 scripts/verify/verify-fluent-dynamic-families.py
       - name: Runner commands resolve
-        run: python3 scripts/verify-runner-commands.py
+        run: python3 scripts/verify/verify-runner-commands.py
       - name: Runner commands self-test
-        run: python3 scripts/verify-runner-commands.py --self-test
+        run: python3 scripts/verify/verify-runner-commands.py --self-test
       - name: Self-tests are wired
-        run: python3 scripts/verify-selftests-wired.py
+        run: python3 scripts/verify/verify-selftests-wired.py
       - name: Self-tests are wired self-test
-        run: python3 scripts/verify-selftests-wired.py --self-test
+        run: python3 scripts/verify/verify-selftests-wired.py --self-test
       # The settled-read verdict union had FOUR hand-copied declarations before this
       # gate existed, none visible to any other check: each was type-correct, each
       # passed the whole suite, and two documented the contract by citing a COPY of it
@@ -1741,9 +1741,9 @@ jobs:
       # found by reading, not by a gate -- which is exactly what should not be the
       # only way a class of drift is ever found.
       - name: Settled-read copies
-        run: python3 scripts/verify-settled-read-copies.py
+        run: python3 scripts/verify/verify-settled-read-copies.py
       - name: Settled-read copies self-test
-        run: python3 scripts/verify-settled-read-copies.py --self-test
+        run: python3 scripts/verify/verify-settled-read-copies.py --self-test
 
       # Both added 2026-09-29 after existing only as check.sh steps, which was the wrong
       # side for gates whose entire subject is a file that silently does not run: a
@@ -1754,36 +1754,36 @@ jobs:
       # check.sh and this workflow's own shell, so it belongs where a broken parse
       # cannot hide.
       - name: Shell syntax
-        run: python3 scripts/verify-shell-syntax.py
+        run: python3 scripts/verify/verify-shell-syntax.py
       - name: Shell syntax self-test
-        run: python3 scripts/verify-shell-syntax.py --self-test
+        run: python3 scripts/verify/verify-shell-syntax.py --self-test
       # PowerShell syntax: the same argument as the shell gate, for the language
       # that has no shebang, so is_shell() cannot reach it. ubuntu-latest DOES ship
       # PowerShell, so this runs for real rather than refusing -- the gate returns
       # exit 2 when no host is found, and that would be visible here rather than
       # silently skipped, which is the outcome the refusal exists to produce.
       - name: PowerShell syntax
-        run: python3 scripts/verify-ps-syntax.py
+        run: python3 scripts/verify/verify-ps-syntax.py
       - name: PowerShell syntax self-test
-        run: python3 scripts/verify-ps-syntax.py --self-test
+        run: python3 scripts/verify/verify-ps-syntax.py --self-test
       # workflow syntax: catches a sibling workflow that stopped being valid YAML. It
       # cannot catch THIS file -- if dev-ci.yml were unparseable, no job here would run
       # to report it -- so its value is android.yml, website.yml and release.yml, and
       # the local review window for a dev-ci.yml break.
       - name: Workflow syntax
-        run: python3 scripts/verify-workflow-syntax.py
+        run: python3 scripts/verify/verify-workflow-syntax.py
       - name: Workflow syntax self-test
-        run: python3 scripts/verify-workflow-syntax.py --self-test
+        run: python3 scripts/verify/verify-workflow-syntax.py --self-test
       - name: No raw query params
-        run: bash scripts/verify-no-raw-params.sh
+        run: bash scripts/verify/verify-no-raw-params.sh
       # Its FALSIFICATION runner, beside the gate it proves. The gate fails closed on a
       # list of shapes; this re-plants each one and asserts the gate still reddens -- the
       # only thing that can see a classifier that has gone blind. scripts/check.sh ran it
       # and CI did not, so on a fresh clone nothing proved the gate could still fail.
       - name: No raw query params falsification
-        run: bash scripts/test-no-raw-params.sh
+        run: bash scripts/tests/test-no-raw-params.sh
       - name: Scoped command coverage
-        run: bash scripts/verify-scoped-coverage.sh
+        run: bash scripts/verify/verify-scoped-coverage.sh
       # FIVE gates that wore `status: required` and ran ONLY in scripts/check.sh, which
       # is manual and unhooked -- the defect this file records a dozen times above. Each
       # is stdlib/node-only, reads the working tree, and needs no service. Measured
@@ -1793,20 +1793,20 @@ jobs:
       # local was wrong: it says "Local-only (no CI runner): needs node and nothing else"
       # -- the leaf could have been wired the day it was written.
       - name: Core size ratchet
-        run: python3 scripts/verify-core-size.py
+        run: python3 scripts/verify/verify-core-size.py
       - name: Licence server route carve-outs
-        run: node scripts/check-unified-routes.mjs
+        run: node scripts/checks/check-unified-routes.mjs
       # A shell pipeline exits with its LAST command's status, so `if s=$(... | tail -1)`
       # is always true and its else branch is dead. check.sh carried that shape in its
       # cargo-deny block for weeks with both branches printing PASS.
       - name: Pipeline verdicts
-        run: python3 scripts/check-pipeline-verdicts.py
+        run: python3 scripts/checks/check-pipeline-verdicts.py
       - name: Debt ledger freshness
-        run: python3 scripts/check-debt-ledger.py
+        run: python3 scripts/checks/check-debt-ledger.py
       # ADR #55: the compiled origin list must agree with every CSP, the Worker
       # fallback and the settings draft. The drift it guards was live once.
       - name: Server origin consistency
-        run: node scripts/check-server-origins.mjs
+        run: node scripts/checks/check-server-origins.mjs
       # TWO more gates that were `status: required` with no `ci` block, i.e. enforced
       # only by whoever remembered to run scripts/check.sh.
       #
@@ -1820,40 +1820,40 @@ jobs:
         run: node --test scripts/__tests__/*.test.mjs
       # root-policy: 0.2s, standard library only, reads the working tree.
       - name: Root allowlist policy
-        run: python3 scripts/verify-root-policy.py
+        run: python3 scripts/verify/verify-root-policy.py
       - name: Root allowlist policy self-test
-        run: python3 scripts/verify-root-policy.py --self-test
+        run: python3 scripts/verify/verify-root-policy.py --self-test
       # component-docs: 0.1s, standard library only, reads manifests + README presence.
       # Every workspace member carries a README.md; dated allowlist entries are only
       # valid while the README is missing (docs/plans/_done/done-todo-codebase-docs.md).
       - name: Component docs
-        run: python3 scripts/verify-component-docs.py
+        run: python3 scripts/verify/verify-component-docs.py
       - name: Component docs self-test
-        run: python3 scripts/verify-component-docs.py --self-test
+        run: python3 scripts/verify/verify-component-docs.py --self-test
       # The map is a GENERATED document; freshness is a byte comparison, not a review.
       - name: Codebase map freshness
-        run: python3 scripts/verify-component-docs.py --check
+        run: python3 scripts/verify/verify-component-docs.py --check
       # Docs budget: B1 (2,000-line cap + dated allowlist) and B3 (90-day record retention).
       - name: Docs budget
-        run: python3 scripts/check-docs-budget.py
+        run: python3 scripts/checks/check-docs-budget.py
       - name: Docs budget self-test
-        run: python3 scripts/check-docs-budget.py --self-test
+        run: python3 scripts/checks/check-docs-budget.py --self-test
       # Mojibake scan: repo-wide double-encoded UTF-8 (HAL-MOJIBAKE-01 follow-up (a)).
       # 5,476 text files today, 0 findings; the --self-test proves it can fail.
       - name: Mojibake scan
-        run: python3 scripts/check-mojibake.py
+        run: python3 scripts/checks/check-mojibake.py
       - name: Mojibake scan self-test
-        run: python3 scripts/check-mojibake.py --self-test
+        run: python3 scripts/checks/check-mojibake.py --self-test
       # Doc uniqueness: 0.1s, standard library only, guards conflicting-authority doc copies.
       - name: Doc uniqueness
-        run: python3 scripts/verify-doc-uniqueness.py
+        run: python3 scripts/verify/verify-doc-uniqueness.py
       - name: Doc uniqueness self-test
-        run: python3 scripts/verify-doc-uniqueness.py --self-test
+        run: python3 scripts/verify/verify-doc-uniqueness.py --self-test
       # Ownership map parity: 0.2s, single source modules/ownership.json vs Rust and Python.
       - name: Ownership map parity
         run: |
-          node scripts/generate-ownership-map.mjs --check
-          python3 scripts/verify-namespace-governance.py --check-ownership
+          node scripts/dev/generate-ownership-map.mjs --check
+          python3 scripts/verify/verify-namespace-governance.py --check-ownership
 
       # ── Entry-point guard: refuse a seventh raw copy of the guard ───────
       #
@@ -1881,14 +1881,14 @@ jobs:
       #
       # Gate: scripts/gates.json -> "entry-point-guard".
       - name: Entry-point guard
-        run: node scripts/check-entry-point-guard.mjs
+        run: node scripts/checks/check-entry-point-guard.mjs
       - name: Entry-point guard self-test
-        run: node scripts/check-entry-point-guard.mjs --self-test
+        run: node scripts/checks/check-entry-point-guard.mjs --self-test
 
       # ── Citation drift: a comment line number is a claim ──────────────
       #
       # WHY IT EXISTS. TOOLING-CITEDRIFTGATE-01 (d93441485, 342ae6af9) shipped
-      # scripts/check-citation-drift.mjs, because the one gate that graded comment
+      # scripts/checks/check-citation-drift.mjs, because the one gate that graded comment
       # citations -- featureCommentPaths.test.ts -- roots its walk in eight
       # ui/src/ prefixes and records in its own header that widening it to
       # ui/src/__tests__ found 249 citations, 104 of them blank or past-EOF: a
@@ -1920,14 +1920,14 @@ jobs:
       #
       # Gate: scripts/gates.json -> "citation-drift".
       - name: Citation drift
-        run: node scripts/check-citation-drift.mjs
+        run: node scripts/checks/check-citation-drift.mjs
       - name: Citation drift self-test
-        run: node scripts/check-citation-drift.mjs --self-test
+        run: node scripts/checks/check-citation-drift.mjs --self-test
 
       # ── Comment citations: the class the two citation gates could not see ──
       #
       # WHY IT EXISTS. TOOLING-BLANKTARGETGATE-01 (80713e962) shipped
-      # scripts/check-comment-citations.mjs, because the two existing citation
+      # scripts/checks/check-comment-citations.mjs, because the two existing citation
       # gates are blind in opposite directions: check-citation-drift.mjs grades
       # only past-EOF and range-overrun, and featureCommentPaths.test.ts grades
       # blank and punct but roots its walk in eight ui/src/ prefixes. A comment
@@ -1958,9 +1958,9 @@ jobs:
       #
       # Gate: scripts/gates.json -> "comment-citations".
       - name: Comment citations
-        run: node scripts/check-comment-citations.mjs
+        run: node scripts/checks/check-comment-citations.mjs
       - name: Comment citations self-test
-        run: node scripts/check-comment-citations.mjs --self-test
+        run: node scripts/checks/check-comment-citations.mjs --self-test
 
       # ── CI python pin: the interpreter floor the runner never enforced ─────────
       #
@@ -1971,7 +1971,7 @@ jobs:
       # scripts/python-interpreter.mjs for the Node tests -- while every
       # .github/workflows/*.yml run: step called bare python3 and resolved whatever
       # the runner image shipped. Measured 2026-12-11: a 3.10 image kills the checkers
-      # at IMPORT (scripts/verify-ci-docs-drift.py:204, TypeError on a list[dict] |
+      # at IMPORT (scripts/verify/verify-ci-docs-drift.py:204, TypeError on a list[dict] |
       # None annotation), so the lane is not a lint -- it is whether the gate suite
       # runs at all. 832b1b967 pinned the nine jobs that invoke a gate script with
       # actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5; this gate
@@ -1992,9 +1992,9 @@ jobs:
       #
       # Gate: scripts/gates.json -> "ci-python-pin".
       - name: CI python pin
-        run: node scripts/check-ci-python-pin.mjs
+        run: node scripts/checks/check-ci-python-pin.mjs
       - name: CI python pin self-test
-        run: node scripts/check-ci-python-pin.mjs --self-test
+        run: node scripts/checks/check-ci-python-pin.mjs --self-test
 
       # ── Write transactions: the door every SQL write runs through ─────────
       #
@@ -2013,7 +2013,7 @@ jobs:
       # crates/kasirmu-core/src/db would read as a door that does not exist), masks
       # comments, and buckets every write: own-tx (the fn opens a transaction
       # BEFORE the write), tx-handle, tx-param, conn-param (caller-owned, counted
-      # and never graded), door. A door NOT in scripts/write-transactions-baseline.json
+      # and never graded), door. A door NOT in scripts/db/write-transactions-baseline.json
       # or a stale baseline entry exits 1, so the population cannot quietly grow;
       # the 89 baselined doors (85 single, 4 multi) each carry their own note and
       # the 4 multi are the only atomicity risk, all caller-held by design.
@@ -2026,9 +2026,9 @@ jobs:
       #
       # Gate: scripts/gates.json -> "write-transactions".
       - name: Write transactions
-        run: python3 scripts/check-write-transactions.py
+        run: python3 scripts/db/check-write-transactions.py
       - name: Write transactions self-test
-        run: python3 scripts/check-write-transactions.py --self-test
+        run: python3 scripts/db/check-write-transactions.py --self-test
 
       # ORDERING RULE FOR THIS JOB, and the reason these two sit last rather than
       # where they used to. Every step above measured 0-2s; these two are whole-
@@ -2044,9 +2044,9 @@ jobs:
       # self-test. It is still late in this job, but the job is now ~1 minute, so
       # the worst case for it is ~55s instead of ten minutes.
       - name: Scoped ambient reads self-test
-        run: python3 scripts/verify-scoped-reads.py --self-test
+        run: python3 scripts/verify/verify-scoped-reads.py --self-test
       - name: Unguarded ambient IPC call sites
-        run: python3 scripts/verify-scoped-reads.py --shell desktop,tablet
+        run: python3 scripts/verify/verify-scoped-reads.py --shell desktop,tablet
 
   # ── 7b. Go gate: the license-server module ────────────────────────────
   #
@@ -2125,13 +2125,13 @@ jobs:
       # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
       - name: IPC command parity
-        run: python3 scripts/verify-ipc-parity.py
+        run: python3 scripts/verify/verify-ipc-parity.py
       # The parity checker's own liveness cases, beside the sibling that already runs
       # this way ("Scoped ambient reads self-test", in 7a). Blocking: the
       # "IPC command parity" step above, scripts/check.sh and scripts/run-pre-push.py all
@@ -2141,7 +2141,7 @@ jobs:
       # That is exactly how the two stale expectations fixed in C55 survived. No bare run
       # of the checker can see this class; only the self-test can. Gate: C55.
       - name: IPC command parity self-test
-        run: python3 scripts/verify-ipc-parity.py --self-test
+        run: python3 scripts/verify/verify-ipc-parity.py --self-test
       # The OTHER direction, which the step above structurally cannot see: a
       # command registered in one shell and forgotten in the other. Parity grades
       # gaps that REACH THE UI, so a brand-new command nothing calls yet is
@@ -2152,12 +2152,12 @@ jobs:
       # as its sibling: it reads apps/*/src/lib.rs and nothing else.
       # Gate: scripts/gates.json -> "shell-registration".
       - name: Shell registration divergence
-        run: python3 scripts/verify-shell-registration.py
+        run: python3 scripts/verify/verify-shell-registration.py
       # Its own liveness cases, for the same reason the sibling carries them: the
       # bare run cannot see a parser that stopped matching the handler list, and a
       # parser reading zero names would report zero divergences and pass.
       - name: Shell registration self-test
-        run: python3 scripts/verify-shell-registration.py --self-test
+        run: python3 scripts/verify/verify-shell-registration.py --self-test
 
   # ── 8. Release readiness ──────────────────────────────────────────────
   # R36-11's root cause was not only that release.yml was renamed to .bak with an
@@ -2197,21 +2197,21 @@ jobs:
         with:
           workspaces: scripts/updater-compat-check
       - name: Release version gate self-test
-        run: node scripts/check-release-version.mjs --self-test
+        run: node scripts/checks/check-release-version.mjs --self-test
       - name: Verify updater signature self-test
-        run: node scripts/verify-updater-signature.mjs --self-test
+        run: node scripts/verify/verify-updater-signature.mjs --self-test
       - name: Generate latest JSON self-test
-        run: node scripts/generate-latest-json.mjs --self-test
+        run: node scripts/release/generate-latest-json.mjs --self-test
       # The Android manifest is the sibling this job was missing: latest-android.json
       # was specified in a plan, read by a 539-line client, and produced by nothing,
       # so every tablet's "check for updates" 404'd. Same route as the desktop
       # generator because both are release-toolchain files.
       - name: Generate Android manifest self-test
-        run: node scripts/generate-android-manifest.mjs --self-test
+        run: node scripts/android/generate-android-manifest.mjs --self-test
       - name: Updater client compatibility check
         env:
           RUSTC_WRAPPER: ""
-        run: node scripts/check-updater-compat.mjs
+        run: node scripts/checks/check-updater-compat.mjs
 
   # ── 9. Deploy: Northflank (push to main/release or manual dispatch) ──
   northflank-deploy:
@@ -2283,7 +2283,7 @@ jobs:
     #     ops/docker/Dockerfile.unified -- a backend container that takes no installer, no
     #     latest.json and no updater pubkey. That chain is already hard-gated where
     #     it binds, in release.yml: release-validate runs the same
-    #     scripts/check-updater-compat.mjs, release-build needs release-validate,
+    #     scripts/checks/check-updater-compat.mjs, release-build needs release-validate,
     #     release-publish needs release-build. Adding the edge here would bind 100%
     #     of deploys to a check unrelated to the artifact shipped, because the
     #     router forces release=true on every non-PR event while the release router

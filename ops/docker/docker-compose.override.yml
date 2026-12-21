@@ -1,7 +1,7 @@
 # ── Docker Compose Override — Local Development ──────────────────────
 #
 # Merged EXPLICITLY, second, by every entry point that wants dev defaults
-# (scripts/dev-up.sh, scripts/dev-up.ps1, scripts/start-local-sync.bat):
+# (scripts/dev/dev-up.sh, scripts/dev/dev-up.ps1, scripts/dev/start-local-sync.bat):
 #
 #   docker compose --project-directory . -f ops/docker/docker-compose.yml -f ops/docker/docker-compose.override.yml up -d
 #

@@ -5,7 +5,7 @@ REM  deploy-website.bat -- build and deploy the kasir.mu website to Cloudflare.
 REM
 REM  WHY THIS EXISTS
 REM
-REM  Typing  bash scripts/wrangler-deploy.sh  in a Windows shell does NOT run
+REM  Typing  bash scripts/release/wrangler-deploy.sh  in a Windows shell does NOT run
 REM  Git Bash. C:\Windows\System32\bash.exe -- the WSL launcher, shipped with
 REM  every Windows 10/11 install that has WSL -- sits earlier on PATH than
 REM  Git's own bash.exe. So `bash` starts Ubuntu instead, and Ubuntu's PATH
@@ -22,7 +22,7 @@ REM  All arguments pass through unchanged, so
 REM
 REM      deploy-website.bat --message "auth-nav hint" --tag v1.2.3
 REM
-REM  behaves exactly like scripts/wrangler-deploy.sh.
+REM  behaves exactly like scripts/release/wrangler-deploy.sh.
 REM
 REM  Credentials: CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID, read by the
 REM  shell script from the repo-root .env. Full procedure and the post-deploy
@@ -85,13 +85,13 @@ REM Proves the toolchain this batch file will actually use, without building
 REM or deploying anything.
 if /i "%~1"=="--dry-run" (
   echo [deploy] DRY RUN -- would execute:
-  echo [deploy]   "!BASH!" scripts\wrangler-deploy.sh %*
+  echo [deploy]   "!BASH!" scripts\release\wrangler-deploy.sh %*
   echo [deploy] Node resolved from: !NODEDIR!
   exit /b 0
 )
 
 REM --- 5. Deploy -----------------------------------------------------------
-"%BASH%" "scripts/wrangler-deploy.sh" %*
+"%BASH%" "scripts/release/wrangler-deploy.sh" %*
 exit /b %ERRORLEVEL%
 
 :badnode

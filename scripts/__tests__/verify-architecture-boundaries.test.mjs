@@ -24,15 +24,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const CHECKER = resolve(ROOT, 'scripts', 'verify-architecture-boundaries.py');
+const CHECKER = resolve(ROOT, 'scripts', 'verify', 'verify-architecture-boundaries.py');
 const fixtures = [];
 
 function fixture({ packages = [], uiFiles = {}, files = {}, baseline = { entries: [] }, metadata = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'oz-boundaries-'));
   fixtures.push(dir);
-  mkdirSync(join(dir, 'scripts'), { recursive: true });
+  mkdirSync(join(dir, 'scripts', 'verify'), { recursive: true });
   mkdirSync(join(dir, 'ui', 'src'), { recursive: true });
-  copyFileSync(CHECKER, join(dir, 'scripts', 'verify-architecture-boundaries.py'));
+  copyFileSync(CHECKER, join(dir, 'scripts', 'verify', 'verify-architecture-boundaries.py'));
 
   for (const [relative, content] of Object.entries({ ...uiFiles, ...files })) {
     const path = join(dir, relative);
@@ -84,7 +84,7 @@ function run(dir, args = []) {
   try {
     const stdout = execFileSync(
       pythonInterpreter(),
-      ['scripts/verify-architecture-boundaries.py', '--metadata-file', 'scripts/metadata.json', ...args],
+      ['scripts/verify/verify-architecture-boundaries.py', '--metadata-file', 'scripts/metadata.json', ...args],
       { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: 30_000 },
     );
     return { code: 0, output: stdout };
@@ -514,7 +514,7 @@ describe('verify-architecture-boundaries.py', () => {
     try {
       const stdout = execFileSync(
         pythonInterpreter(),
-        ['scripts/verify-architecture-boundaries.py', ...args],
+        ['scripts/verify/verify-architecture-boundaries.py', ...args],
         { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 },
       );
       return { code: 0, output: stdout };

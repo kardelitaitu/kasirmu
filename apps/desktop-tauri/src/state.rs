@@ -269,7 +269,7 @@ impl AppState {
         }
 
         // ── Open, with stale-`-shm` recovery ─────────────────────────────
-        // `scripts/start-desktop.bat` stops a previous dev instance with
+        // `scripts/dev/start-desktop.bat` stops a previous dev instance with
         // `taskkill /F /T`, and `cargo tauri dev` restarts the binary after
         // every Rust edit. Windows releases a memory-mapped `-shm` sidecar
         // LAZILY, measurably later than the owning process exits, so the

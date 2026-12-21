@@ -30,7 +30,7 @@
 -- seen", not "what was seen". The bodies live in `offline_queue` and, once a
 -- conflict is flagged, in `sync_conflicts`.
 --
--- RLS: joins RLS_TABLES in scripts/generate-pg-migration.py. Every write path
+-- RLS: joins RLS_TABLES in scripts/db/generate-pg-migration.py. Every write path
 -- stamps tenant_id from the authenticated token's own claims, so the policy
 -- WITH CHECK cannot strand a legitimate write.
 -- Date-ordered after the registry tail (20261002); it creates a new table and

@@ -371,7 +371,7 @@ describe('SalesReportScreen', () => {
   // R36-06: the default window must follow the PRIMARY STORE's zone. Expected
   // dates are computed with explicit UTC arithmetic here rather than by calling
   // isoToday/isoDaysAgo, so this does not assert the helper against itself.
-  // scripts/check-tz-invariance.py replays this file under four host zones.
+  // scripts/checks/check-tz-invariance.py replays this file under four host zones.
   it('anchors the default window to the primary store timezone (R36-06)', async () => {
     resolveDefaultData();
     // Chosen so its calendar day provably differs from UTC right now; a

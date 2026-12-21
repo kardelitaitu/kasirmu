@@ -30,7 +30,7 @@ export const bootRetryConfig = { attempts: 4, timeoutMs: 5000 };
 // The verdict shape is the shared one (ui/src/utils/settle-read.ts): the value,
 // or "the read never answered" with no value to mistake for an answer. This
 // file used to declare its own copy of the union, which is how a fifth copy can
-// appear unnoticed -- the gate that now forbids one is scripts/verify-settled-read-copies.py.
+// appear unnoticed -- the gate that now forbids one is scripts/verify/verify-settled-read-copies.py.
 
 /**
  * Run one boot read with the lost-response retry above.

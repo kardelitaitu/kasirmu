@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..', '..');
-const SCRIPT = join(ROOT, 'scripts', 'rebuild-tablet-release.sh');
+const SCRIPT = join(ROOT, 'scripts', 'android', 'rebuild-tablet-release.sh');
 const SRC = readFileSync(SCRIPT, 'utf8');
 
 describe('rebuild-tablet-release.sh portability', () => {

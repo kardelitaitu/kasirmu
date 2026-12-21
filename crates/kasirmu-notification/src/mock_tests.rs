@@ -108,7 +108,7 @@ async fn mock_multiple_templates() {
     assert_eq!(msgs[1].template_name, "payment_receipt");
 }
 
-/// The panic-inventory gate (scripts/scan-unwrap-panic.py, ADR #33) treats a
+/// The panic-inventory gate (scripts/dev/scan-unwrap-panic.py, ADR #33) treats a
 /// `// INVARIANT:` comment as documentation for a mocked lock unwrap. An earlier
 /// reword dropped that marker word and silently reddened the gate; this pin keeps
 /// the accepted marker on every CODE lock unwrap in this mock.

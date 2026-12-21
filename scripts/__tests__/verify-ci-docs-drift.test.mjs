@@ -2,7 +2,7 @@
 /**
  * scripts/__tests__/verify-ci-docs-drift.test.mjs
  *
- * AUDIT-27 CI-08 regression tests for scripts/verify-ci-docs-drift.py.
+ * AUDIT-27 CI-08 regression tests for scripts/verify/verify-ci-docs-drift.py.
  * Runs the verifier against a minimal fixture repo (a temp dir) and
  * asserts its documented exit contract:
  *
@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..', '..');
-const VERIFIER = resolve(ROOT, 'scripts', 'verify-ci-docs-drift.py');
+const VERIFIER = resolve(ROOT, 'scripts', 'verify', 'verify-ci-docs-drift.py');
 /** A sibling module the verifier imports; the fixture tree must carry it too. */
 const LIVE_WORKFLOWS = resolve(ROOT, 'scripts', '_live_workflows.py');
 
@@ -142,7 +142,8 @@ const fixtureDirs = [];
 function buildFixture({ docs = DOCS } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'oz-ci-drift-'));
   fixtureDirs.push(dir);
-  mkdirSync(join(dir, 'scripts'));
+  mkdirSync(join(dir, 'scripts', 'verify'), { recursive: true });
+  mkdirSync(join(dir, 'scripts', 'checks'), { recursive: true });
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
   // The verifier reads docs/operations/ci-pipeline.md (DOCS, line 81). This fixture
   // wrote docs/ci-pipeline.md, so all three cases failed with "docs not found" -- the
@@ -153,7 +154,7 @@ function buildFixture({ docs = DOCS } = {}) {
   // also means the checklist branch is unexercised here and remains so.
   mkdirSync(join(dir, 'docs', 'operations'), { recursive: true });
   mkdirSync(join(dir, 'docs', 'releases'), { recursive: true });
-  copyFileSync(VERIFIER, join(dir, 'scripts', 'verify-ci-docs-drift.py'));
+  copyFileSync(VERIFIER, join(dir, 'scripts', 'verify', 'verify-ci-docs-drift.py'));
   // The verifier IMPORTs its sibling '_live_workflows' (scripts/_live_workflows.py:
   // the shared "what does GitHub actually execute" rule, introduced by 9fb6f3f68).
   // The fixture copied only the verifier, so every case died with
@@ -163,7 +164,7 @@ function buildFixture({ docs = DOCS } = {}) {
   copyFileSync(LIVE_WORKFLOWS, join(dir, 'scripts', '_live_workflows.py'));
   writeFileSync(join(dir, 'scripts', 'gates.json'), GATES_JSON);
   writeFileSync(join(dir, 'scripts', 'check.sh'), CHECK_SH);
-  writeFileSync(join(dir, 'scripts', 'check-ui.mjs'), CHECK_UI);
+  writeFileSync(join(dir, 'scripts', 'checks', 'check-ui.mjs'), CHECK_UI);
   writeFileSync(join(dir, 'docs', 'operations', 'ci-pipeline.md'), docs);
   writeFileSync(join(dir, 'docs', 'releases', 'checklist.md'), CHECKLIST_MD);
   writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), CI_YML);
@@ -175,7 +176,7 @@ function runVerifier(dir) {
   try {
     const out = execFileSync(
       pythonInterpreter(),
-      ['scripts/verify-ci-docs-drift.py'],
+      ['scripts/verify/verify-ci-docs-drift.py'],
       { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: 30_000 },
     );
     return { code: 0, output: out };

@@ -17,7 +17,7 @@
 // thresholds were all redeclared here. DEFAULTS in particular is a byte-identical copy of
 // the already-exported DEFAULT_SLA_THRESHOLDS under a different name -- which is why a
 // name-matching detector cannot find every copy, and why the value comparison in
-// scripts/verify-test-shadow-copies.py's const pass is what surfaced this one.
+// scripts/verify/verify-test-shadow-copies.py's const pass is what surfaced this one.
 
 import { describe, it, expect } from 'vitest';
 import {

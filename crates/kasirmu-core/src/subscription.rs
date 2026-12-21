@@ -33,7 +33,7 @@ const CLOCK_SKEW_TOLERANCE_SECONDS: i64 = 30;
 ///
 /// Seeded at `crates/kasirmu-core/migrations/20260813_init.sql:1514` — whose
 /// generated PostgreSQL twin repeats it at `20260813_init.pg.sql:2101`, so
-/// edit the `.sql` and re-run `scripts/generate-pg-migration.py` — which means
+/// edit the `.sql` and re-run `scripts/db/generate-pg-migration.py` — which means
 /// it is present on every fresh install, desktop and tablet alike.
 ///
 /// It is not a signature. It is a marker meaning "no licence has been

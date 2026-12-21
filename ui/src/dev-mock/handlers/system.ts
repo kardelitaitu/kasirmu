@@ -752,7 +752,7 @@ export const systemHandlers: Record<string, MockHandler> = {
   // `feature_key` suffixes, sorted the way `preset_feature_keys` sorts them, so a preview
   // that provisions a terminal pushes the same feature set the backend would.
   //
-  // Unreachable here before 2026-09-22: `scripts/verify-ipc-parity.py` failed the whole gate
+  // Unreachable here before 2026-09-22: `scripts/verify/verify-ipc-parity.py` failed the whole gate
   // on `get_preset_features` because the UI invoked it and nothing under `ui/src/dev-mock/`
   // answered, so the browser preview rendered the first-run flow's failure path.
   'get_preset_features': (a: unknown) => {

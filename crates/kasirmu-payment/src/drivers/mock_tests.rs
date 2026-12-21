@@ -101,7 +101,7 @@ async fn mock_tracks_calls() {
     assert_eq!(p.authorize_calls(), 3);
 }
 
-/// The panic-inventory gate (scripts/scan-unwrap-panic.py, ADR #33) treats a
+/// The panic-inventory gate (scripts/dev/scan-unwrap-panic.py, ADR #33) treats a
 /// `// INVARIANT:` comment as documentation for a mocked lock unwrap. An earlier
 /// reword dropped that marker word and silently reddened the gate; this pin keeps
 /// the accepted marker on every CODE lock unwrap in this mock.

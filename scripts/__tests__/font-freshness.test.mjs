@@ -5,7 +5,7 @@
  * Tests the primitives of scripts/font-freshness.mjs, the module that answers
  * "could this font artifact be describing a tree that no longer exists?".
  *
- * Why it deserves its own file: both consumers (scripts/check-font-bundle.mjs and
+ * Why it deserves its own file: both consumers (scripts/checks/check-font-bundle.mjs and
  * ui/e2e/font-visual-audit.mjs) test their own VERDICT -- CURRENT / STALE /
  * UNKNOWN -- but neither exercises the four measurements the verdict is built
  * from. The failure mode this module exists to prevent is a check that answers

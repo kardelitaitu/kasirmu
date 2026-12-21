@@ -1,6 +1,6 @@
 /**
  * font-freshness.mjs -- one definition of "how current is this build artifact", shared
- * by scripts/check-font-bundle.mjs (the bundle arithmetic) and
+ * by scripts/checks/check-font-bundle.mjs (the bundle arithmetic) and
  * ui/e2e/font-visual-audit.mjs (the before/after and type-scale measurements).
  *
  * Why it is shared rather than copied twice: both tools measure `ui/dist`, which is

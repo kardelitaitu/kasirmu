@@ -1,6 +1,6 @@
 // ── The deduction-location door each shell actually registers ─────────────────
 //
-// scripts/verify-ipc-parity.py reads this file SHAPE-wise: it scans every UI file
+// scripts/verify/verify-ipc-parity.py reads this file SHAPE-wise: it scans every UI file
 // that branches on the shell and asks whether the shell named in each branch
 // registers a command door for the name that branch invokes.
 //

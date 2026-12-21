@@ -11,7 +11,7 @@ import {
   parseSource,
   runCheck,
   splitAlternatives,
-} from '../check-testid.mjs';
+} from '../checks/check-testid.mjs';
 
 /* Spec section 6: every fixture row is asserted here too, so the parser's
  * handling of all five hard shapes is checked by `npm run test:scripts`. */

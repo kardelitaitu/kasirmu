@@ -64,13 +64,13 @@ From the **repository root**, run the appropriate script for your OS:
 
 ```powershell
 # Windows (PowerShell)
-.\scripts\generate-license-keys.ps1
+.\scripts\release\generate-license-keys.ps1
 ```
 
 ```bash
 # Linux / macOS
-bash scripts/generate-license-keys.sh
-# Or: chmod +x scripts/generate-license-keys.sh && ./scripts/generate-license-keys.sh
+bash scripts/release/generate-license-keys.sh
+# Or: chmod +x scripts/release/generate-license-keys.sh && ./scripts/release/generate-license-keys.sh
 ```
 
 This does:

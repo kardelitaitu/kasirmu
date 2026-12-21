@@ -3,7 +3,7 @@
  *
  * Data rather than a filesystem walk, deliberately. A Vite glob import would
  * enumerate these automatically — and an earlier revision of this file did
- * exactly that — but `scripts/verify-website-assets.py` treats ANY dynamic
+ * exactly that — but `scripts/verify/verify-website-assets.py` treats ANY dynamic
  * resolver under `website/src` as grounds to disable its asset-orphan rule for
  * the entire tree (see its "KNOWN LIMIT" docstring: the rule is only safe to
  * enforce "while the reference style is provably static"). A glob here would

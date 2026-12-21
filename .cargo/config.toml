@@ -1,8 +1,8 @@
 # Compilation caching for kasir.mu local development.
 #
 # After installing sccache, run the one-time setup script:
-#   powershell -File scripts/setup-cache.ps1   # Windows
-#   bash scripts/setup-cache.sh                 # Linux / macOS
+#   powershell -File scripts/dev/setup-cache.ps1   # Windows
+#   bash scripts/dev/setup-cache.sh                 # Linux / macOS
 
 [build]
 # sccache wraps rustc and caches compiled artifacts on disk.

@@ -1,4 +1,4 @@
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Re-audit of the parallel-lane operating manual; the 2026-09-29 stamp is merged at the bottom as original evidence. · MINOR (a count, and the exact class this page's own §5 is about): §5 said `.githooks/pre-commit` has **seven** sections. It has **eight** — the eighth, "Rust format: staged files only", was added 2026-10-09 (`5e8977387`), and `scripts/verify-agents-mirrors.py` — the checker this very paragraph names — was already reporting 8. A page that says "a new pre-commit step is a five-file change" while miscounting the steps invites the reader to add a ninth to a list they believe is seven. Repaired with the re-derive note. · VERIFIED AND LEFT ALONE, because this page's value is its procedure rather than its numbers: the §1 collision taxonomy (chokepoint / gate / resource / environment) is a dated 2026-09-20 measurement and states its own date; the §2 lane map's paths and gate commands are correct at HEAD (`cargo check -p kasirmu-app` and `-p kasirmu-mobile` match the shells' real package names); the §3 chokepoint list names six files and all six exist, with `20260813_init.pg.sql` correctly marked generated; the §4 commands resolve (`scripts/wtree-guard.sh`, `scripts/check-chokepoints.py` with `--strict` and `--ack`); and §5's deliberate-non-automation list is still accurate. · ONE THING WORTH RECORDING RATHER THAN REPAIRING: the "9,922-test suite" figure in §5 already carries its own dated in-line correction (2026-10-08) explaining that no script derives it and giving the two measurable bases instead — that is this page's convention working, and it is left as written. · NOT re-measured: the current lane topology or whether the measured collisions still occur; those depend on who is working and are not properties of the repository. · Prior 2026-09-29 stamp retained as original evidence. -->
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Re-audit of the parallel-lane operating manual; the 2026-09-29 stamp is merged at the bottom as original evidence. · MINOR (a count, and the exact class this page's own §5 is about): §5 said `.githooks/pre-commit` has **seven** sections. It has **eight** — the eighth, "Rust format: staged files only", was added 2026-10-09 (`5e8977387`), and `scripts/verify/verify-agents-mirrors.py` — the checker this very paragraph names — was already reporting 8. A page that says "a new pre-commit step is a five-file change" while miscounting the steps invites the reader to add a ninth to a list they believe is seven. Repaired with the re-derive note. · VERIFIED AND LEFT ALONE, because this page's value is its procedure rather than its numbers: the §1 collision taxonomy (chokepoint / gate / resource / environment) is a dated 2026-09-20 measurement and states its own date; the §2 lane map's paths and gate commands are correct at HEAD (`cargo check -p kasirmu-app` and `-p kasirmu-mobile` match the shells' real package names); the §3 chokepoint list names six files and all six exist, with `20260813_init.pg.sql` correctly marked generated; the §4 commands resolve (`scripts/dev/wtree-guard.sh`, `scripts/checks/check-chokepoints.py` with `--strict` and `--ack`); and §5's deliberate-non-automation list is still accurate. · ONE THING WORTH RECORDING RATHER THAN REPAIRING: the "9,922-test suite" figure in §5 already carries its own dated in-line correction (2026-10-08) explaining that no script derives it and giving the two measurable bases instead — that is this page's convention working, and it is left as written. · NOT re-measured: the current lane topology or whether the measured collisions still occur; those depend on who is working and are not properties of the repository. · Prior 2026-09-29 stamp retained as original evidence. -->
 # Agent Lanes — parallel work without collisions
 
 > The operating manual for running several lanes (human or agent) against this repo at
@@ -26,7 +26,7 @@ File collisions are the *least* common failure here. Chokepoints and gates are t
 | **License server** | `apps/license-server/**` | env vars on the Northflank service | `go -C apps/license-server test -short ./...` |
 | **Desktop shell** | `apps/desktop-tauri/**`, `crates/kasirmu-bridge/**` | the chokepoints in section 3 | `cargo check -p kasirmu-app` + the census test |
 | **Tablet** | `apps/mobile-tauri/**` | the chokepoints in section 3 | `cargo check -p kasirmu-mobile` + the census test |
-| **Core + schema** | `crates/kasirmu-core/**`, `migrations/**` | `init.pg.sql` is single-writer | `python scripts/verify-migration-column-types.py` |
+| **Core + schema** | `crates/kasirmu-core/**`, `migrations/**` | `init.pg.sql` is single-writer | `python scripts/verify/verify-migration-column-types.py` |
 | **Shared UI kit** | `ui/src/{components,features,theme,hooks,contexts}` | FTL bundles, both shells' registration | `cd ui && npm run check:all` |
 | **Integrator** | `.github/**`, `scripts/**`, `.agents/skills/**`, `gates.json` | — | `bash scripts/check.sh` |
 
@@ -51,8 +51,8 @@ commit:
 
 ```bash
 git --no-optional-locks status --porcelain     # what is mine, what is someone else's
-python scripts/check-chokepoints.py            # which chokepoints this diff touches, and what they need
-python scripts/check-chokepoints.py --strict   # same, exit 1 on a missing companion
+python scripts/checks/check-chokepoints.py            # which chokepoints this diff touches, and what they need
+python scripts/checks/check-chokepoints.py --strict   # same, exit 1 on a missing companion
 ```
 
 The checker runs the authoritative gate for each surface it recognises (`verify-ipc-parity.py`,
@@ -70,7 +70,7 @@ lane before it has earned trust.
 export CARGO_TARGET_DIR=<worktree>/.target
 
 # 2. claim the files you are about to touch (claim = a snapshot; drift is then detectable)
-bash scripts/wtree-guard.sh own apps/mobile-tauri/src/commands/data.rs
+bash scripts/dev/wtree-guard.sh own apps/mobile-tauri/src/commands/data.rs
 
 # 3. agree the contract BEFORE coding: command name + args, route + response fields,
 #    FTL keys, tier names. Write it in the issue/PR description, not in your head.
@@ -79,8 +79,8 @@ bash scripts/wtree-guard.sh own apps/mobile-tauri/src/commands/data.rs
 npm run precheck            # (website)  |  cargo check -p kasirmu-mobile  (tablet)
 
 # 5. prove nothing drifted under you, then commit ONE line with an explicit pathspec
-bash scripts/wtree-guard.sh check
-python scripts/check-chokepoints.py --strict
+bash scripts/dev/wtree-guard.sh check
+python scripts/checks/check-chokepoints.py --strict
 git commit -m "feat(mobile): add the backup destination picker" -- path/one path/two
 ```
 
@@ -112,9 +112,9 @@ ui/src/dev-mock/**                             the invoke target for local dev
 
 ## 5. Deliberately not automated (yet)
 
-- **Registering the checker in `scripts/gates.json`.** `scripts/check-ui.mjs` requires every
+- **Registering the checker in `scripts/gates.json`.** `scripts/checks/check-ui.mjs` requires every
   manifest gate to exist in `check:all`, so a registry entry is a three-file change, not one.
-- **A new pre-commit step.** `.githooks/pre-commit` has **nine** sections (`scripts/verify-agents-mirrors.py` polices the step count and names in `AGENTS.md` and the job-count prose here). (It read "seven" until 2026-10-11, then "eight" after "Rust format: staged files only" landed 2026-10-09 in `5e8977387`; the ninth, "Rust compile: affected crates", was added 2026-12-14.) Promoting this checker means editing the hook, `gates.json`, `check:all`, the
+- **A new pre-commit step.** `.githooks/pre-commit` has **nine** sections (`scripts/verify/verify-agents-mirrors.py` polices the step count and names in `AGENTS.md` and the job-count prose here). (It read "seven" until 2026-10-11, then "eight" after "Rust format: staged files only" landed 2026-10-09 in `5e8977387`; the ninth, "Rust compile: affected crates", was added 2026-12-14.) Promoting this checker means editing the hook, `gates.json`, `check:all`, the
   workflows and the two docs together — a deliberate change, not a side effect.
 - **Lane-scoped CI.** Today one push runs `dev-ci.yml`'s eighteen jobs including the full 9,922-test suite <!-- docs-auditor 2026-10-08: the 9,922 figure has no deriving artifact in the tree (no script computes it and stats.json has no test-only breakdown), and the measurable FUNCTION bases were re-derived 2026-10-11 over the tracked tree (`git ls-files '*.rs'`): **9,532** `#[test]` and **11,283** counting `#[tokio::test]` (the older 9,378/11,078 pair was untracked-inclusive, 98 of it in the gitignored `scratch/`), because a *case* count exists only in a run and none is recorded; supersede when a runner can produce it -->. That
   is the real ceiling on how many lanes can land per hour, and splitting it is the highest
@@ -123,7 +123,7 @@ ui/src/dev-mock/**                             the invoke target for local dev
 ## 6. When a rule has to bend
 
 - **Companion genuinely not needed**: accept it explicitly and say why in the commit message:
-  `python scripts/check-chokepoints.py --ack census-pin`.
+  `python scripts/checks/check-chokepoints.py --ack census-pin`.
 - **A red suite you cannot connect to your diff**: run the failing file alone before believing
   it; check `git status --porcelain` for another lane's live edit.
 - **Two lanes want the same file**: the lease decides. Do not both edit; a pathspec commit

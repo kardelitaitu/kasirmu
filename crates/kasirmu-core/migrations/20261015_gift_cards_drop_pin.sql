@@ -22,7 +22,7 @@
 -- verified. Deleting it is the honest state."
 --
 -- No index and no constraint references the column, so the drop is safe.
--- Postgres: regenerated from this migration (scripts/generate-pg-migration.py),
+-- Postgres: regenerated from this migration (scripts/db/generate-pg-migration.py),
 -- not hand-edited.
 
 ALTER TABLE gift_cards DROP COLUMN pin;
