@@ -207,4 +207,4 @@ What the namespace firewall as a whole now guarantees — and the one named runt
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 21-12-26 by docs-auditor

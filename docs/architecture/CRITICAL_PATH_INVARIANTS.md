@@ -189,4 +189,4 @@ items are never delivered back to it, since they are already local.
   > numbers and that one test name were stale, so the invariant set is unchanged. Still no checker
   > parses these pairs; this is the third hand pass to find drift in this file.
 
-> last audited 19-10-26 by docs-auditor
+> last audited 21-12-26 by docs-auditor

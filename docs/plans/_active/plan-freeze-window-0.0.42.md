@@ -326,3 +326,33 @@ not when the checklist above is full.
   **Still open:** full `bash scripts/check.sh` and `cd ui && npm run check:all` not re-run since the
   last full pass; §3.2 (Windows lane) and §3.4 (tablet timing); `TOP-PIN-01` and `TENANT-UNIQUE-01`
   owner rulings; no push.
+
+- **2026-12-18 → 2026-12-21 — 60 commits: updater/installer hardening, Android release gates, and
+  documentation audit.** Breakdown by date (`git log --since='2026-12-18T00:00:00+07:00'`):
+  Dec 18 = 25, Dec 19 = 19, Dec 20 = 8, Dec 21 = 8 (including the two docs-audit commits below).
+  - **Android release pipeline & updater:** pre-publish gate holding the release draft until the
+    APK + `latest-android.json` are attached (`d6b977a94`), build-provenance attestation in
+    `android.yml` (`3ead6a8e5`), tag-vs-app version gate (`a829f2a85`), `versionName` cross-check
+    (`12d36b1bd`), manifest generator semver/floor/flag validation (`7338e53ea`, `5ce2f053c`,
+    `980f94804`, `e8022a71c`, `0c993df75`, `e24ec535a`), cache storage pre-flight (`57e70f53d`,
+    `7847be743`), 416 retry (`5c85957d9`), resumable APK retention (`85349a269`), install-in-flight
+    guards (`83c2e2de3`, `714170486`, `e2b3c2481`, `8fdf1fa08`), rollback banner versions
+    (`16192fd06`), tablet badge gating (`e3382b7d7`), and offline safety modal cancel (`31f770928`).
+  - **Installers & packaging:** macOS signed DMG payload (`99dd3c136`, `28fbab0ca`), Linux `.deb`
+    completion check and `/opt` launcher (`998ee7728`, `574fd47db`, `b1ad2db7e`), Windows work-dir
+    isolation / `msiexec` 3010 & 1641 / `-System` launch (`4f7608200`, `2d4515b94`, `8a7790ece`),
+    and uninstaller purge/error-reporting fixes (`cb28b3b6e`, `7d6a686f6`, `a32b21356`, `ce4bc6c0d`,
+    `9c66748ef`, `efeaf4e1b`).
+  - **Documentation audit (`33582e1ed`, `ea00a0f9b`):** repaired shifted `android.yml` citations
+    across 4 docs, fixed major drift in `vps-migration.md` (`config_validator.rs` check) and
+    `module-namespace-governance.md` (P4.1/P4.2/P4.6), updated pre-commit count `8 → 9` in
+    `docs/README.md` / `ARCHITECTURE.md` / `agent-lanes.md`, refreshed `module-namespace-firewall.md`
+    core-size ceiling (`41439 / 181`), archived `done-todo-codebase-docs.md`, aligned
+    `plan-post-beta-v0.42-regional-expansion.md` status to `BACKLOG`, and marked 2 historical
+    past-EOF runbook citations. Fixed `RSA-4096 → RSA-2048` in
+    `SYSTEM_DESIGN_AND_INCUMBENT_ANALYSIS.md` and refreshed stale `11-10-26`/`19-10-26` footers on
+    the 10 audited live docs.
+  - **Still open:** 9 uncommitted `ui/` auth/e2e files from a concurrent lane (untouched); full
+    `bash scripts/check.sh && cd ui && npm run check:all` not re-run since 2026-12-10; §3.2
+    (Windows lane rebuild/digests) and §3.4 (tablet timing); `TOP-PIN-01` and `TENANT-UNIQUE-01`
+    owner rulings; no push.

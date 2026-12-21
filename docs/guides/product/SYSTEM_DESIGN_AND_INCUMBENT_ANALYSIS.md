@@ -59,7 +59,7 @@ flowchart TD
 ### B. The Licensing, Auth & Billing Plane: Go (`apps/license-server`)
 * **Stack:** Go (Golang) on top of PocketBase.
 * **Responsibilities:**
-  * RSA-4096 offline cryptographic license signing and device anti-tamper attestations (`/api/v1/license/*`).
+  * RSA-2048 offline cryptographic license signing and device anti-tamper attestations (`/api/v1/license/*`).
   * Terminal pairing, Web OTP, and Google OAuth flows (`/api/v1/desktop/*`, `/api/v1/pairing/*`).
   * Payment gateway webhook ingest and subscription reconciliation (Midtrans QRIS and Paddle).
   * Out-of-the-box superuser administration UI (`/_/*`).
@@ -168,4 +168,4 @@ The `kasir.mu` server design is not an accidental microservice-versus-monolith d
      Footer added: the file carried a stamp but no machine-readable footer, which
      check-audit-stamps.py reports as a gap. -->
 
-> last audited 11-10-26 by docs-auditor
+> last audited 21-12-26 by docs-auditor

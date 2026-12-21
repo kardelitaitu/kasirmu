@@ -634,4 +634,4 @@ path-looking argument.
 - [`apps/license-server/Dockerfile`](https://github.com/kardelitaitu/kasirmu/blob/main/apps/license-server/Dockerfile) — License server Docker build
 - [`scripts/generate-license-keys.sh`](https://github.com/kardelitaitu/kasirmu/blob/main/scripts/generate-license-keys.sh) — License key generation
 
-> last audited 11-10-26 by docs-auditor
+> last audited 21-12-26 by docs-auditor

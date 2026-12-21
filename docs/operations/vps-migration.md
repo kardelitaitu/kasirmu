@@ -1197,4 +1197,4 @@ Use this checklist during every migration to confirm each step completed:
 - `platform/sync/src/daemon.rs` — Auto URL-update handler
 - `ops/docker/Dockerfile.server` — Cloud server Docker build
 
-> last audited 11-10-26 by docs-auditor
+> last audited 21-12-26 by docs-auditor

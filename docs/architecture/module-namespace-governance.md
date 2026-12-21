@@ -244,4 +244,4 @@ Until the remaining frozen loyalty→gift_cards edge in §4 is retired, this doc
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 21-12-26 by docs-auditor
