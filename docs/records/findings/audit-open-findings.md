@@ -5941,3 +5941,47 @@ refused row is a logged skip, not a failed pull (matching the rounding-mode and 
 **Verification (unpiped):** `cargo test -p kasirmu-core --lib -- sync_pull` 7 passed / 0 failed
 (1 new); `cargo test -p platform-sync --lib` 502 passed / 0 failed / 4 ignored (1 new);
 `cargo fmt --all -- --check` clean; clippy on the four touched files clean.
+
+## GI-1 / GI-2 — the gate manifest's own notes contradicted its `ci` blocks and carried figures that had drifted (`PARTIALLY CLOSED 2026-12-22`, landed in `9627f5bef`)
+
+**Was (GI-1, re-measured 2026-12-22):** three records still claimed in their `_note` to be
+local-only while carrying a `ci` block — `adr-status` ("NO ci block BY DESIGN, local-only
+like auditor-selftests", yet `ci: dev-ci.yml/static-gates`), `site-links` ("NO ci block BY
+DESIGN, local-only like adr-status"), and `updater-signature` ("Local-only for the
+self-test: the real verification runs inside release.yml", yet `ci: dev-ci.yml/release-readiness`,
+whose step `Verify updater signature self-test` really does run it at `dev-ci.yml:2201`).
+(The GI-1 list's `scoped-coverage`/`topology-parity`/`test-shadow-copies` notes were
+already corrected by 2026-12-22 — each now says "Runs in dev-ci.yml#static-gates".)
+
+**Was (GI-2):** the `ipc-parity` note quoted "Measured 2026-09-18: 441 UI command strings;
+desktop 455 registered / 9 unregistered UI names / 3 unregistered fns; tablet 320
+registered / 138 …" — re-running `/opt/homebrew/bin/python3.12
+scripts/verify/verify-ipc-parity.py` on 2026-12-22 prints `info[desktop]: 503 UI command
+strings, 510 registered, 15 unregistered UI command names (2 unregistered tauri command
+fns)` and `info[tablet]: 503 UI command strings, 437 registered, 78 unregistered UI command
+names (3 unregistered tauri command fns)`. Every quoted figure had moved.
+
+**Fix (notes only — no checker change):** `scripts/gates.json`
+- `adr-status`, `site-links`: "Historically NO ci block BY DESIGN (local-only like …) until
+  2026-10-19" — keeping the history while agreeing with the `ci` block.
+- `updater-signature`: "The self-test runs in CI at dev-ci.yml#release-readiness; the real
+  signature verification runs inside release.yml."
+- `ipc-parity`: figures replaced with the 2026-12-22 measurement plus the re-derive command
+  and an explicit "date-stamped sample, not a constant" qualifier; the 2026-09-18 sample is
+  kept as the superseded figure.
+
+**Why no code closed GI-2:** a number written into prose can only be re-typed; the checker
+`verify-ci-docs-drift.py` validates `_note` existence, not its truth. This entry records the
+re-typing (and the re-derive command) rather than pretending a gate now guards the numbers.
+
+**Verification (unpiped):** `/opt/homebrew/bin/python3.12 scripts/verify/verify-ci-docs-drift.py`
+→ "verify-ci-docs-drift: 0 drift item(s)"; `--self-test` ladder PASS;
+`verify-gate-completeness.py` → "OK: every check.sh step is named by a gates.json runner
+label, or classified without one" and its `--self-test` → "SELF-TEST OK (34 cases)";
+`scripts/checks/check-gate-runners.py` → "every declared runner resolves … 13 self_test
+command(s) resolve"; `json.loads(scripts/gates.json)` → 161 gates.
+
+**Remaining (still open, deliberately):** GI-2's structural gap (nothing refreshes or
+validates the prose numbers) is unchanged; the `ipc-parity` figures will drift again. GI-3
+(`--staged-only` reads the working tree in migration-column-types and bundle-parity) is
+still open — a reader-side fix across two scripts with their own self-tests.

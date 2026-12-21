@@ -5621,3 +5621,24 @@ copy, if any, keeps its value; the rest of the snapshot imports.
 --lib` 502 passed / 0 failed / 4 ignored (new
 `import_snapshot_refuses_a_tax_rate_above_the_authoring_ceiling`);
 `cargo fmt --all -- --check` clean; clippy on touched files clean. No push.
+
+## 2026-12-22 — GI-1/GI-2: gate manifest notes now agree with their `ci` blocks, and the ipc-parity figures are current
+
+**Problem:** three `scripts/gates.json` records still said "local-only" / "NO ci block BY
+DESIGN" while carrying a `ci` block (`adr-status`, `site-links`, `updater-signature`), and
+the `ipc-parity` note quoted 2026-09-18 figures that had all drifted (441 → 503 command
+strings; desktop 455/9/3 → 510/15/2; tablet 320/138/3 → 437/78/3). GI-1/GI-2 in the
+register.
+
+**Solution:** notes only. `adr-status`/`site-links` now say "Historically NO ci block BY
+DESIGN … until 2026-10-19"; `updater-signature` names the release-readiness self-test;
+`ipc-parity` carries the 2026-12-22 measurement, the re-derive command, and the superseded
+2026-09-18 sample. No checker changed — GI-2's structural gap (nothing guards the prose
+numbers) remains open and is recorded as such.
+
+**Commit:** `9627f5bef` — docs(gates): correct stale local-only notes and refresh the
+ipc-parity figures (1 file, +4/−4).
+
+**Verification:** `verify-ci-docs-drift.py` 0 drift items (+ self-test ladder PASS);
+`verify-gate-completeness.py` OK (+ self-test 34 cases, shell ladder 9 cases);
+`check-gate-runners.py` every declared runner resolves. No push.
