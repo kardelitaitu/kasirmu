@@ -386,3 +386,34 @@ not when the checklist above is full.
   `restaurant-payment-modal` cases passed **5 passed (13.8s)** alone, then the full suite went
   green. No product or test change was made for either attempt. **Still open** as before: §3.2, §3.4,
   `TOP-PIN-01`, `TENANT-UNIQUE-01`, ARCH-01 implementation. No push.
+
+- **2026-12-22 — the four remaining open items moved from "awaiting an owner" to "answered and named", and two
+  acceptance lines were recorded as blockers instead of passes.** Owner rulings are now on record in the
+  findings register (same date):
+  - **`TOP-PIN-01` — Option A ruled (enforce ADR-66 D5).** The cloud dashboard session must carry the real
+    `users.id` and the publish path must verify `step_up_pin` against `users.pin_hash`
+    (`crates/kasirmu-core/migrations/20260813_init.pg.sql:2177`); the ADR is kept, the EXTENDING row is
+    corrected when the code lands. The verification is post-freeze work; the entry stays OPEN until it ships.
+  - **`TENANT-UNIQUE-01` — per-index ruling recorded.** The four live indexes (`idx_users_email`,
+    `idx_users_national_id`, `idx_users_national_id_hash`, `uq_products_barcode`) become `(tenant_id, col)`
+    after the freeze, as do the two latent ones whose tables carry `tenant_id` (`idx_locations_primary`,
+    `uq_product_variants_barcode`); `idx_suppliers_code`, `idx_purchase_orders_po_number`,
+    `idx_stock_thresholds_global`, `idx_payments_idempotency_key` stay global and are documented as
+    deliberately global. Schema migration → post-freeze (freeze §4); entry stays OPEN.
+  - **ARCH-01 — owner, path, and target named.** Cloud/sync lane; target January 2027; implementation sketch is
+    ADR-69 §6, written up as `docs/plans/_backlog/plan-arch01-cloud-drain.md`. The finding stays OPEN until
+    that lands and is proven.
+  - **§3.2 — NOT RUN, recorded as a blocker (not a pass).** `release.yml` triggers only on `push: tags: ['v*']`
+    and signs the updater payload at `:243-267`; this repo has no `UPDATER_PRIVATE_KEY` repository secret and no
+    `release` environment (`release.yml:614`), and no Windows lane exists on this macOS host. Pushing the tag
+    would fail before producing an NSIS `.exe`/MSI, so no tag push was made. Pre-flight commands pass against
+    the 0.0.42 tree: `node scripts/checks/check-release-version.mjs v0.0.42` exit 0,
+    `python3.12 scripts/verify/verify-windows-config.py` exit 0. The acceptance (digests before and after)
+    remains un-earned; tag `v0.0.42` still points at `315c5252a`, ten `release.yml` fix commits behind HEAD.
+  - **§3.4 — named exception opened.** No physical tablet was attached (`adb devices` empty), so the two
+    stopwatch timings were not taken. Per §3.4 the exception stays open and named; it does not become a tick.
+  - **dev-ci routing — verified closed.** PR #139 merged; `bash scripts/tests/test-ci-routing.sh` 25/25 pass.
+  - **Gates run for this log edit:** `bash scripts/check.sh` and `cd ui && npm run check:all` were not re-run
+    for a docs-only entry; the doc gates that grade this file (`verify-root-policy.py`, `check-docs-budget.py`,
+    `check-register-hygiene.py`, `check-dead-refs.py`, `verify-ci-docs-drift.py`, and
+    `node scripts/dev/generate-records-index.mjs --check`) were. No push.

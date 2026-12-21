@@ -14,10 +14,10 @@ the specs README it names says the same date.)*
 | Folder | Meaning | Files |
 |---|---|---|
 | [`_active/`](./_active/) | Being worked right now | 20 |
-| [`_backlog/`](./_backlog/) | Recognised, not started | 7 |
+| [`_backlog/`](./_backlog/) | Recognised, not started | 8 |
 | [`_done/`](./_done/) | Finished; acceptance command passed | 62 |
 
-*(Counts re-derived 2026-12-21 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — the
+*(Counts re-derived 2026-12-22 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — the
 hand-written numbers this table carried before were stale, which is the drift the table exists to
 prevent. Re-derive rather than restating them.)*
 

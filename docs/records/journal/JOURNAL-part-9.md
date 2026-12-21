@@ -5394,3 +5394,45 @@ rows pre-transaction. A malformed row is under-counted there, but the import loo
 that row before committing, so the gate under-counts only a batch that will be refused anyway
 (fail-closed); left unchanged to keep the slice on the import loop. The custom-`role_id` FK half
 of the IMP-01 follow-up remains open. No push.
+
+## 2026-12-22 — FREEZE-06: the four open freeze-window items answered, two acceptance lines named as blockers
+
+**Problem:** The freeze-window plan's log closed 2026-12-21 with four items still "awaiting an owner":
+`TOP-PIN-01` (step-up PIN checked for non-blankness only), `TENANT-UNIQUE-01` (four live cross-tenant unique
+indexes on the hub), the ARCH-01 implementation lane (§3.5 decided the shape in ADR-69 but named no
+implementer), and §3.2/§3.4 (Windows-lane rebuild digests and tablet timings) that this macOS host cannot
+produce. Nothing in the register said which way the owner had ruled, so the next session would have
+re-litigated the same questions.
+
+**Solution:** Recorded the owner rulings in the register and the plan log: TOP-PIN-01 Option A (keep ADR-66 D5,
+verify `step_up_pin` against `users.pin_hash` with a real `users.id` in the dashboard session; post-freeze);
+TENANT-UNIQUE-01 per-index (the four live indexes plus `idx_locations_primary` and `uq_product_variants_barcode`
+become `(tenant_id, col)` post-freeze; `idx_suppliers_code`, `idx_purchase_orders_po_number`,
+`idx_stock_thresholds_global`, `idx_payments_idempotency_key` stay global and are documented as deliberate);
+ARCH-01 owner/target named (cloud/sync lane, January 2027) with the implementation written up in
+`docs/plans/_backlog/plan-arch01-cloud-drain.md`. §3.2 is recorded as a blocker, not a pass: `release.yml`
+triggers only on `push: tags: ['v*']`, signs the updater payload at `:243-267`, and this repo has no
+`UPDATER_PRIVATE_KEY` secret and no `release` environment (`:614`), and no Windows lane exists on this host —
+so no tag push was made and the digests stay un-earned. §3.4 is recorded as a named exception: `adb devices`
+returned empty, so the tablet stopwatch timings were not taken. dev-ci routing was re-verified closed
+(`bash scripts/tests/test-ci-routing.sh` 25/25). `docs/plans/README.md` counts updated (`_backlog/` 7 → 8)
+and `docs/records/README.md` regenerated.
+
+**Commits:** see the pathspec commit for `docs/records/journal/JOURNAL-part-9.md`.
+
+**Test counts:** doc gates only for a docs change: `python3.12 scripts/verify/verify-root-policy.py`,
+`python3.12 scripts/checks/check-docs-budget.py`, `python3.12 scripts/checks/check-register-hygiene.py`,
+`python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py`,
+`python3.12 scripts/verify/verify-ci-docs-drift.py`, `node scripts/dev/generate-records-index.mjs --check` —
+exits recorded in the commit message. `bash scripts/check.sh` and `cd ui && npm run check:all` were not re-run
+for a docs-only entry.
+
+**Remaining risks / follow-ups:** §3.2 and §3.4 stay open until a Windows runner and a reference tablet exist;
+`TOP-PIN-01` and `TENANT-UNIQUE-01` implementations are post-freeze work; ARCH-01 stays OPEN until ADR-69 §6
+lands; no push.
+
+MEDIA REFS: none.
+Open objectives carried verbatim: §3.2 (Windows-lane NSIS/MSI rebuild + digests) and §3.4 (physical-tablet
+timings) remain open; `TOP-PIN-01` Option A and `TENANT-UNIQUE-01` per-index implementations are post-freeze;
+ARCH-01 implementation (cloud/sync lane, Jan 2027) remains open; user's approval quote (m02986): "do your
+recommendations. verify, commits" — push has not been ordered.
