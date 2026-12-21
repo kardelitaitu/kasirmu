@@ -137,6 +137,11 @@ describe('userErrorKey / userErrorMessage', () => {
     expect(userErrorKey({ kind: 'core', subKind: 'Conflict', message: 'conflict: product already exists (version)' })).toBe('app-error-conflict');
     expect(userErrorKey({ kind: 'core', subKind: 'NotFound', message: 'x' })).toBe('app-error-not-found');
     expect(userErrorKey({ kind: 'core', subKind: 'Validation', message: 'x' })).toBe('app-error-validation');
+    // CONFLICT-LIST-STATUS: a 403 plan_required maps to CoreErrorKind::SubscriptionUpgradeRequired,
+    // which must reach the subscription copy rather than the generic one.
+    expect(userErrorKey({ kind: 'core', subKind: 'SubscriptionUpgradeRequired', message: 'x' })).toBe(
+      'app-error-subscription',
+    );
     expect(userErrorKey({ kind: 'hardware', subKind: 'Timeout', message: 'x' })).toBe('app-error-hardware');
     expect(userErrorKey({ kind: 'internal', message: 'panic: secret' })).toBe('app-error-generic');
   });
