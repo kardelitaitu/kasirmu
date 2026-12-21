@@ -563,7 +563,7 @@ async fn stripe_webhook_handler(
     // 4b. Idempotency: skip already-processed events.
     //     Stripe guarantees at-least-once delivery; redelivered events
     //     must not double-count a subscription upgrade or payment capture.
-    if event_already_processed(&state, &event.id).await {
+    if event_already_processed(&state, &event.id).await? {
         tracing::debug!(event_id = %event.id, event_type = %event.r#type, "webhook already processed — skipping");
         return Ok(axum::Json(serde_json::json!({
             "status": "already_processed",
@@ -665,7 +665,7 @@ async fn square_webhook_handler(
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid event body: {e}")))?;
 
     // 6b. Idempotency: skip already-processed events
-    if square_event_already_processed(&state, &event.event_id).await {
+    if square_event_already_processed(&state, &event.event_id).await? {
         tracing::debug!(event_id = %event.event_id, event_type = %event.r#type, "square webhook already processed — skipping");
         return Ok(axum::Json(serde_json::json!({
             "status": "already_processed",
@@ -700,16 +700,28 @@ async fn square_webhook_handler(
 /// [`record_event_processed`] after all side effects succeed.
 /// Read `processed_webhooks` dedup state, backend-aware.
 ///
-/// Returns `true` when the event id already has a row. Backend failures
-/// degrade to `false` ("not processed") exactly like the historical SQLite
-/// path — a dedup miss is at-least-once, which the webhook contract already
-/// tolerates; the subsequent `record_event_processed` upsert is a no-op on
-/// conflict.
-async fn event_already_processed(state: &CloudServerState, event_id: &str) -> bool {
+/// Returns `Ok(true)` when the event id already has a row and `Ok(false)`
+/// when it is absent. A backend failure is an `Err` and must NOT answer like
+/// a missing row (WEBHOOK-DEDUP-OPEN-01): during a database fault the dedup
+/// gate used to fail open, so every redelivery re-applied the side effect
+/// while `record_event_processed` could not save the row either. A 5xx keeps
+/// the event open at the provider and puts the read failure in the log.
+///
+/// # Errors
+///
+/// A connection-pool failure or a query failure maps to 500 naming the read
+/// that failed; nothing is applied by the handler before this check passes.
+async fn event_already_processed(
+    state: &CloudServerState,
+    event_id: &str,
+) -> Result<bool, (StatusCode, String)> {
     if let Some(pool) = &state.pg {
-        let Ok(client) = pool.get().await else {
-            return false;
-        };
+        let client = pool.get().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read the webhook dedup state: {e}"),
+            )
+        })?;
         return client
             .query_one(
                 "SELECT EXISTS(SELECT 1 FROM processed_webhooks WHERE event_id = $1)",
@@ -717,7 +729,12 @@ async fn event_already_processed(state: &CloudServerState, event_id: &str) -> bo
             )
             .await
             .map(|r| r.get::<_, bool>(0))
-            .unwrap_or(false);
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to read the webhook dedup state: {e}"),
+                )
+            });
     }
     let conn = state.db.lock().await;
     let count: i64 = conn
@@ -726,12 +743,20 @@ async fn event_already_processed(state: &CloudServerState, event_id: &str) -> bo
             rusqlite::params![event_id],
             |row| row.get(0),
         )
-        .unwrap_or(0);
-    count > 0
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read the webhook dedup state: {e}"),
+            )
+        })?;
+    Ok(count > 0)
 }
 
 /// Like [`event_already_processed`] but for Square events.
-async fn square_event_already_processed(state: &CloudServerState, event_id: &str) -> bool {
+async fn square_event_already_processed(
+    state: &CloudServerState,
+    event_id: &str,
+) -> Result<bool, (StatusCode, String)> {
     event_already_processed(state, event_id).await
 }
 
