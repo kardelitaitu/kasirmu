@@ -5563,3 +5563,23 @@ decode failure (6 files, +153/−5).
 **Test counts:** `cargo test -p kasirmu-app --lib -- commands::sync` 4 passed / 0 failed;
 `cargo test -p kasirmu-mobile --lib -- commands::sync` 29 passed / 0 failed; UI
 `app-error.test.ts` 20 passed; `cargo fmt --all -- --check` clean; eslint clean. No push.
+
+## 2026-12-22 — LAN-02: a discovered table snapshot no longer rolls the floor plan back
+
+**Problem:** the tablet's LAN discovery arm applied `discovery.table_states` by calling
+`update_table` unconditionally for known tables (and `create_table` otherwise), swallowing
+errors. An older snapshot could overwrite a newer local edit — the stale-wins race LAN-01
+fixed for status events, left open on the discovery path.
+
+**Solution:** new `Store::apply_discovered_tables` in
+`crates/kasirmu-core/src/db/tables.rs`: validate every row first, then one transaction that
+inserts unknown tables and replaces known tables only when the snapshot's `updated_at` is
+strictly newer; an empty `updated_at` counts as now; an invalid row rejects the batch. The
+tablet arm calls it and warns on error.
+
+**Commit:** `305b13805` — fix(lan): apply a discovered table snapshot monotonically
+(3 files, +196/−6).
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::tables::tests` 46 passed / 0
+failed (including the two new `apply_discovered_tables_*` tests);
+`cargo check -p kasirmu-mobile` Finished; `cargo fmt --all -- --check` clean. No push.

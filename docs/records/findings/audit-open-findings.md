@@ -2715,7 +2715,7 @@ grep -n 'StatusChanged' apps/desktop-tauri/src/lib.rs apps/mobile-tauri/src/lib.
 cargo test -p kasirmu-core --lib -- db::tables::tests::apply_remote
 ```
 
-**Follow-up:** (1) discovery still overwrites unconditionally on the tablet (`apps/mobile-tauri/src/lib.rs` `table_states` loop calls `update_table`), so a snapshot older than a local change can still win; `apply_remote_table_status` is the guard to route it through. (2) Creation is not replicated: a table created on a tablet never reaches the desktop, because `TableStatusChanged` carries no store key. (3) The desktop applies to every open store; with several stores open the first one holding the id wins, which is correct only while ids are globally unique.
+**Follow-up:** (1) discovery still overwrote unconditionally on the tablet (`apps/mobile-tauri/src/lib.rs` `table_states` loop called `update_table`), so a snapshot older than a local change could still win; **closed 2026-12-22** in `305b13805` (LAN-02 below) — the discovery arm now calls `Store::apply_discovered_tables`, which creates unknown tables and applies known ones only when the snapshot's `updated_at` is strictly newer. (2) Creation is not replicated: a table created on a tablet never reaches the desktop, because `TableStatusChanged` carries no store key. (3) The desktop applies to every open store; with several stores open the first one holding the id wins, which is correct only while ids are globally unique.
 ## REC-01 — The pre-restore snapshot captured the last checkpoint, not the last commit (`CLOSED 2026-12-10`, landed in `c9031dff9`, added 2026-12-10 round 14)
 
 **Was:** `recovery::restore_from` wrote its rollback source with `std::fs::copy(db_path, &snapshot)` — a byte copy of the MAIN database file only. Production stores run under `PRAGMA journal_mode = WAL` (`platform/core/src/database/manager.rs:173`, `platform/core/src/database/pool.rs:42`), so the newest committed transactions can still be in the `<db>-wal` sidecar — exactly the state a terminal that died without a clean close leaves behind, and the in-app restore is consumed at BOOT, before anything opens the database (`apps/desktop-tauri/src/recovery.rs`, `apps/mobile-tauri/src/recovery.rs`), so no connection exists to checkpoint first. The next step deletes `-wal` and `-shm`, so the missed frames were destroyed rather than merely left out, and that snapshot is both the rollback source and the operator recovery point:
@@ -5837,3 +5837,43 @@ to this change.
 
 **Remaining risk / follow-up:** the same status-collapsing shape was not audited in the
 other cloud-backed commands.
+
+## LAN-02 — A discovered table snapshot could roll the floor plan back, and write errors were swallowed (`CLOSED 2026-12-22`, landed in `305b13805`, added 2026-12-22 round 10)
+
+**Was:** the tablet's discovery arm (`apps/mobile-tauri/src/setup_lan.rs`, `LanEvent::Discovery`
+→ `discovery.table_states`) looped the snapshot and called `update_table` for any table it
+already knew, unconditionally, then `create_table` otherwise; both errors were discarded with
+`let _ =`. A discovery response generated before a later local edit (or a peer snapshot
+stamped earlier) therefore overwrote the local row — the exact stale-wins race LAN-01 fixed
+for status events, left open on the discovery path.
+
+**Fix:** new `Store::apply_discovered_tables(&self, tables: &[Table]) -> Result<usize, CoreError>`
+in `crates/kasirmu-core/src/db/tables.rs`. It validates every row first (name, capacity,
+geometry, status), then runs one transaction: an unknown id is inserted (local
+`created_at` from the snapshot, falling back to the snapshot time), a known id is replaced
+only when the snapshot's `updated_at` is strictly newer than the local one, and an empty
+snapshot `updated_at` is treated as "now" so it cannot win over a stamped local row. A
+malformed row rejects the whole batch with nothing applied. The tablet arm calls it and
+`tracing::warn!`s on error.
+
+**Proven by** `crates/kasirmu-core/src/db/tables_tests.rs`:
+- `apply_discovered_tables_creates_unknown_and_only_applies_newer_snapshots` — a stale
+  snapshot of `t1` loses to a local `reserved` edit, an unknown `t2` is created, a newer
+  snapshot is adopted.
+- `apply_discovered_tables_rejects_an_invalid_row_without_partial_apply` — an invalid row
+  rejects the batch and leaves the valid row unwritten.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- db::tables::tests::apply_discovered
+cargo check -p kasirmu-mobile
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-core --lib -- db::tables::tests` 46 passed
+/ 0 failed (2 new); `cargo check -p kasirmu-mobile` Finished; `cargo fmt --all -- --check`
+clean; clippy on the touched files clean (no finding in `tables.rs` or `tables_tests.rs`).
+
+**Remaining risk / follow-up:** creation is still not replicated to the desktop over status
+events (LAN-01 follow-up (2)); the desktop applies a status change to every open store,
+first id wins (follow-up (3)).
