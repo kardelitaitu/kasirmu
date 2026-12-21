@@ -5740,4 +5740,22 @@ cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-bridge --lib impo
 
 **Verification (unpiped):** `cargo test -p kasirmu-core --lib roles` → 53 passed / 0 failed; `cargo test -p kasirmu-cli --lib` → **174 passed / 0 failed**; `cargo test -p kasirmu-bridge --lib import_data_` → 15 passed / 0 failed; `cargo clippy -p kasirmu-core -p kasirmu-cli -p kasirmu-bridge --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; docs gates (`check-docs-budget`, `check-dead-refs`, `check-comment-citations`) clean.
 
-**Remaining risk / follow-up:** the fallback is a fail-closed substitution, so a restored user loses their previous custom grants until an operator re-assigns permissions; there is no package arm that carries role definitions, and adding one is a format change (exported-arm list, PG twin, version bump) left out of this slice. The `role-custom` fallback requires `seed_default_roles` to have run on the target (the wizard and `provisioning.rs:468` do); a target database with no seeded presets refuses the import with the message naming both ids rather than assigning limbo. The CLI `db init` seeds only owner/manager/staff inline (`crates/kasirmu-cli/src/commands/db.rs:105-112`), not `role-custom`, so a CLI-initialised DB that never ran provisioning would hit that refusal — recorded as a separate follow-up, not changed here.
+**Remaining risk / follow-up:** the fallback is a fail-closed substitution, so a restored user loses their previous custom grants until an operator re-assigns permissions; there is no package arm that carries role definitions, and adding one is a format change (exported-arm list, PG twin, version bump) left out of this slice. The `role-custom` fallback requires `seed_default_roles` to have run on the target (the wizard and `provisioning.rs:468` do); a target database with no seeded presets refuses the import with the message naming both ids rather than assigning limbo. The CLI `db init` seeded only owner/manager/staff inline (`crates/kasirmu-cli/src/commands/db.rs:105-112`), not `role-custom`, so a CLI-initialised DB that never ran provisioning would hit that refusal — that half is now closed as **IMPORT-06** below (`2b68b9cff`).
+
+## IMPORT-06 — the CLI `db init` seeded a stale three-row role table, so a CLI-initialised database was missing `role-custom` and every other preset (`CLOSED 2026-12-22`, landed in `2b68b9cff`, added 2026-12-22 round 6)
+
+**Was:** `run_init_db` in `crates/kasirmu-cli/src/commands/db.rs:102-112` seeded roles from a hand-written `INSERT OR IGNORE INTO roles` with only `role-owner`, `role-manager` and `role-staff` — and the manager/staff permission lists had drifted from `ROLE_PRESETS` (`platform/core/src/rbac_presets.rs:70`). `role-admin`, `role-auditor` and the zero-grant `role-custom` placeholder were never created, even though every other bootstrap path (`Store::seed_default_roles`, used by the wizard and desktop/staff setup) seeds all six. The IMPORT-05 unknown-role fallback resolves to `role-custom`; on a CLI-initialised database that never ran provisioning, an imported package user with an unknown role therefore refused with the both-ids `Validation` error instead of falling back. The `INSERT OR IGNORE` also meant a re-run never re-synced a preset row whose grants had since changed.
+
+**Fix:** `run_init_db` calls `store.seed_default_roles()` (the one preset table, `ROLE_PRESETS`), replacing the inline `execute_batch`. Every preset is now seeded and re-synced on an idempotent re-run, and `role-custom` exists for the import fallback. CLI README and ROADMAP's "3 default roles" claim updated to name the built-in presets.
+
+**Proven by:** `crates/kasirmu-cli/src/commands_tests.rs::run_init_db_seeds_every_builtin_role_preset` — an init-db database's roles must match a database seeded via `Store::seed_default_roles` (the preset oracle), including `role-custom`. RED before the fix: `init-db did not seed preset role role-admin`. GREEN after: 175 passed / 0 failed in `cargo test -p kasirmu-cli --lib`.
+
+**Re-derive, verbatim:**
+
+```bash
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-cli --lib run_init_db
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-cli --lib` → 175 passed / 0 failed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; docs gates (`check-docs-budget`, `check-dead-refs`, `check-comment-citations`) clean.
+
+**Remaining risk / follow-up:** none recorded beyond IMPORT-05's own open item (no package arm carries role definitions).

@@ -5478,3 +5478,26 @@ no package arm carrying role definitions; adding one is a format change left out
 this slice. The CLI `db init` seeds only owner/manager/staff inline, not `role-custom`,
 so a CLI-initialised DB that never ran provisioning would hit the both-ids refusal
 until seeded. No push.
+
+## 2026-12-22 — IMPORT-06: the CLI `db init` seeds roles from the shared presets
+
+**Problem:** `run_init_db` seeded roles from a hand-written three-row
+`INSERT OR IGNORE` (`role-owner`, `role-manager`, `role-staff`) whose manager/staff
+grants had drifted from `ROLE_PRESETS` (`platform/core/src/rbac_presets.rs`), and it
+omitted `role-admin`, `role-auditor` and the zero-grant `role-custom` placeholder.
+Every other bootstrap path seeds all six through `Store::seed_default_roles`. The
+IMPORT-05 unknown-role fallback resolves to `role-custom`, so a CLI-initialised
+database that never ran provisioning refused an imported user with an unknown role
+instead of falling back, and a re-run never re-synced a changed preset.
+
+**Solution:** `run_init_db` now calls `store.seed_default_roles()` instead of the
+inline `execute_batch`, so the preset table is the single source and both seeding and
+re-sync are idempotent. CLI README and ROADMAP's "3 default roles" claim updated.
+
+**Commits:** `2b68b9cff` — fix(cli): seed init-db roles from the shared role presets
+(2 files, +46/−10).
+
+**Test counts:** `cargo test -p kasirmu-cli --lib` 175 passed / 0 failed (the new
+`run_init_db_seeds_every_builtin_role_preset` RED before: `init-db did not seed preset
+role role-admin`); clippy clean; `cargo fmt --all -- --check` clean; docs gates clean.
+No push.
