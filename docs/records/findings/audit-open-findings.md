@@ -3410,11 +3410,9 @@ cargo test -p kasirmu-core --lib -- recall_kds_order
 cargo test -p kasirmu-bridge --lib -- kds::
 ```
 
-**Follow-up:** KDS-03 — both LAN receive arms still call the forward-only writer for
-`KdsSyncEvent::Recalled` and discard the error, so a recall does not reach a peer board.
-Both files (`apps/desktop-tauri/src/setup_lan.rs`,
-`apps/mobile-tauri/src/setup_lan.rs`) were untracked in another lane's `app_setup` split
-when this landed, so the change belongs to that lane's commit.
+**Follow-up:** KDS-03 — both LAN receive arms still called the forward-only writer for
+`KdsSyncEvent::Recalled` and discarded the error, so a recall did not reach a peer board.
+That follow-up is now closed as **KDS-03** below.
 
 ## TURNOVER-01 — The analytics inventory card divided store-wide sales by one shelf, and that shelf did not exist
 
@@ -5759,3 +5757,41 @@ cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-cli --lib run_ini
 **Verification (unpiped):** `cargo test -p kasirmu-cli --lib` → 175 passed / 0 failed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; docs gates (`check-docs-budget`, `check-dead-refs`, `check-comment-citations`) clean.
 
 **Remaining risk / follow-up:** none recorded beyond IMPORT-05's own open item (no package arm carries role definitions).
+
+## KDS-03 — a replicated KDS recall never reached a peer board (`CLOSED 2026-12-22`, added 2026-12-22 round 7)
+
+**Was:** both LAN receive arms (`apps/desktop-tauri/src/setup_lan.rs` and
+`apps/mobile-tauri/src/setup_lan.rs`) handled `KdsSyncEvent::Recalled` by calling
+`store.update_kds_status(&recalled.kds_order_id, &recalled.recall_to)` and discarding the
+error with `let _ =`. The forward machine refuses `served -> preparing/ready` with
+`CoreError::Validation`, so a recall the origin published (KDS-02) was rejected on every
+peer and the peer board kept the ticket served. It was a silent failure because the error
+was dropped.
+
+**Fix:** new `Store::apply_remote_kds_recall(&self, id: &str, to_status: &str) ->
+Result<KdsOrder, CoreError>` in `crates/kasirmu-core/src/db/kds_orders.rs`. It reads the
+ticket and routes a `served` ticket asked back to `preparing`/`ready` through the recall
+writer, mirroring the origin's routing; every other transition keeps the forward machine.
+Both LAN receive arms now call it and log a failure with `tracing::warn!` (error, order).
+
+**Proven by:** `crates/kasirmu-core/src/db/kds_tests.rs::apply_remote_kds_recall_routes_a_served_ticket_through_the_recall_writer`
+— pins the forward machine still refusing `served -> preparing` (`CoreError::Validation`),
+then requires the recall to land `preparing` with `served_at`/`ready_at` cleared and the
+line item back at `preparing`, then checks a non-served ticket still takes the forward
+ladder.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- db::kds::
+cargo test -p kasirmu-bridge --lib -- kds::
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-core --lib -- db::kds::` 120 passed / 0
+failed; `cargo test -p kasirmu-bridge --lib -- kds::` 39 passed / 0 failed;
+`cargo check -p kasirmu-app` and `cargo check -p kasirmu-mobile` both Finished;
+`cargo fmt --all -- --check` clean; `cargo clippy` on the touched crates reports only
+pre-existing test-style warnings in unrelated files (no finding in `kds_orders.rs`,
+`kds_tests.rs`, or either `setup_lan.rs`).
+
+**Remaining risk / follow-up:** none recorded.

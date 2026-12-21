@@ -5501,3 +5501,24 @@ re-sync are idempotent. CLI README and ROADMAP's "3 default roles" claim updated
 `run_init_db_seeds_every_builtin_role_preset` RED before: `init-db did not seed preset
 role role-admin`); clippy clean; `cargo fmt --all -- --check` clean; docs gates clean.
 No push.
+
+## 2026-12-22 — KDS-03: a replicated KDS recall now reaches the peer board
+
+**Problem:** Both LAN receive arms (`apps/desktop-tauri/src/setup_lan.rs`,
+`apps/mobile-tauri/src/setup_lan.rs`) applied `KdsSyncEvent::Recalled` through the
+forward-only `update_kds_status` and discarded the error. That writer refuses
+`served -> preparing/ready`, so a recall published by the origin (KDS-02) was rejected
+on every peer and the peer board kept the ticket served, silently.
+
+**Solution:** new `Store::apply_remote_kds_recall` in
+`crates/kasirmu-core/src/db/kds_orders.rs` reads the ticket and routes a served ticket
+asked back to `preparing`/`ready` through `recall_kds_order`, else `update_kds_status`.
+Both LAN arms call it and `tracing::warn!` on failure instead of discarding the error.
+
+**Commits:** (code) fix(kds): route a replicated recall through the recall writer.
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::kds::` 120 passed / 0 failed
+(new `apply_remote_kds_recall_routes_a_served_ticket_through_the_recall_writer` RED
+before the helper existed — `no method named apply_remote_kds_recall`); `cargo test -p
+kasirmu-bridge --lib -- kds::` 39 passed / 0 failed; `cargo check -p kasirmu-app` and
+`-p kasirmu-mobile` Finished; `cargo fmt --all -- --check` clean. No push.
