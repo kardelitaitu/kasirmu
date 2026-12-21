@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-21 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-21: added the paragraph pinning that both manifest generators refuse a compatibility floor ABOVE the release version (vars.MIN_VERSION higher than the tag would strand every client, including the new release, below the gate). Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (2) · Repaired 2026-12-20: the tag-push paragraph now records that android.yml runs its own tag version gate (check-release-version.mjs) before building, because release.yml's release-validate is a separate workflow. Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-20: step 3 now notes android.yml runs its own provenance attestation over the APK and latest-android.json (release.yml attests desktop assets only). Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: corrected the Android 416 recovery paragraph — the retry now re-requests without a Range header instead of writing the 416 error body into the just-truncated .part file; also corrected the workflow-state wording (Android is automated, iOS manual; release.yml waits for the Android assets). Earlier stamps kept below. -->
@@ -92,6 +93,16 @@ that operators must know how to rotate safely (audit finding **L-4**).
     On a merge, a per-platform `min_version` already in the manifest is carried
     forward when the incoming fragment states none, so re-emitting one platform
     no longer silently raises another platform's floor.
+
+    **Both generators refuse a floor ABOVE the release version.** A
+    `vars.MIN_VERSION` set higher than the tag (say `0.0.43` on a `v0.0.42`
+    release) leaves every client — including the new release itself — below
+    the compatibility gate, so the UI refuses the in-app install and sends
+    everyone to the website instead. `generate-latest-json.mjs` and
+    `generate-android-manifest.mjs` now throw on that input with the message
+    naming the floor and the release version, instead of emitting a manifest
+    that strands the fleet. A floor EQUAL to the release version is still
+    accepted: that is the legitimate "this release is the new minimum" case.
 
     **A tablet keeps only the three newest pre-update backups.** Each install
     attempt takes a `VACUUM INTO` snapshot of the store database into the app
@@ -365,4 +376,4 @@ See [`docs/records/releases/checklist.md`](./checklist.md) and
 operational pre-release checks. Both are referenced from
 `scripts/release.sh`.
 
-> last audited 20-12-26 by docs-auditor
+> last audited 21-12-26 by docs-auditor
