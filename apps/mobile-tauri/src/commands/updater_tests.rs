@@ -1763,7 +1763,7 @@ fn the_live_database_size_comes_from_sqlite_page_counters() {
         .expect("seed db");
     let size = current_database_size_bytes(&conn);
     assert!(
-        size >= 4096 && size % 4096 == 0,
+        size >= 4096 && size.is_multiple_of(4096),
         "page_count * page_size must be a positive page multiple, got {size}"
     );
 }
