@@ -5437,3 +5437,44 @@ Open objectives carried verbatim: §3.2 (Windows-lane NSIS/MSI rebuild + digests
 timings) remain open; `TOP-PIN-01` Option A and `TENANT-UNIQUE-01` per-index implementations are post-freeze;
 ARCH-01 implementation (cloud/sync lane, Jan 2027) remains open; user's approval quote (m02986): "do your
 recommendations. verify, commits" — push has not been ordered.
+
+## 2026-12-21 — IMPORT-05: a package user's custom role no longer aborts the whole restore
+
+**Problem:** Roles are not an exported arm of `.kasirpkg` (`KasirpkgPayload` has no
+`roles`), yet every production install can author custom roles: the Staff screen's
+Role authoring panel calls `create_role_scoped`, which mints `role-<uuidv7>` ids
+outside `ROLE_PRESETS` (wired in both desktop and mobile app builders). Both import
+lanes wrote `user.role_id` verbatim into `users.role_id` and `assignments.role_id`,
+both real foreign keys to `roles(id)`, so a package exported from one install and
+restored into another carried a role the target did not have and aborted the WHOLE
+restore on `FOREIGN KEY constraint failed`. This closes the role half of the
+IMPORT-01 follow-up; the "whether custom role ids are reachable from production"
+question it left open is now answered from the two app-builder call sites.
+
+**Solution:** one core method owns the rule:
+`Store::resolve_import_role` (`crates/kasirmu-core/src/db/roles.rs:221`) returns the
+id unchanged when a LIVE role row exists, otherwise the built-in zero-grant
+`role-custom` preset with the original id in `fallback`, and a hard
+`CoreError::Validation` naming both ids when even the fallback is absent. Both users
+arms resolve once per row and bind the resolved id to both the users and the
+assignments write; the CLI prints the substitution after commit and the bridge
+`tracing::warn!`s it. Trashed roles are treated as missing so they can still be
+purged. Grounded in Red-before-Green: CLI tests failed with `Error code 787: Foreign
+key constraint failed`, bridge tests with `sqlite: FOREIGN KEY constraint failed`
+(the bridge tests also lift the Free staff cap to Pro so the new package user reaches
+the FK instead of the quota gate).
+
+**Commits:** `5dca39f32` — fix(import): fall back to role-custom for a package role
+the install lacks (6 files, +454/−5).
+
+**Test counts:** `cargo test -p kasirmu-core --lib roles` 53 passed / 0 failed;
+`cargo test -p kasirmu-cli --lib` 174 passed / 0 failed; `cargo test -p kasirmu-bridge
+--lib import_data_` 15 passed / 0 failed; scoped clippy clean; `cargo fmt --all --
+--check` clean; docs gates clean.
+
+**Remaining risks / follow-ups:** the fallback is fail-closed — a restored user loses
+their previous custom grants until an operator re-assigns permissions. There is still
+no package arm carrying role definitions; adding one is a format change left out of
+this slice. The CLI `db init` seeds only owner/manager/staff inline, not `role-custom`,
+so a CLI-initialised DB that never ran provisioning would hit the both-ids refusal
+until seeded. No push.
