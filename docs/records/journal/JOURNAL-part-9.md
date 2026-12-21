@@ -5583,3 +5583,22 @@ tablet arm calls it and warns on error.
 **Test counts:** `cargo test -p kasirmu-core --lib -- db::tables::tests` 46 passed / 0
 failed (including the two new `apply_discovered_tables_*` tests);
 `cargo check -p kasirmu-mobile` Finished; `cargo fmt --all -- --check` clean. No push.
+
+## 2026-12-22 — WEBHOOK-DEDUP-OPEN-01: a database fault no longer makes the dedup gate fail open
+
+**Problem:** `event_already_processed` answered `bool` and mapped every backend failure to
+`false` (`unwrap_or(false)` / `unwrap_or(0)`), so during a database fault the webhook dedup
+gate degraded to "never seen" while `record_event_processed` could not record the row
+either — every redelivery re-applied the side effect with no second line of defence.
+
+**Solution:** the helper and its Square twin now return
+`Result<bool, (StatusCode, String)>`; a pool/query failure is a 500 naming the read, and
+both handlers propagate with `?`. A dedup read that cannot run keeps the event open at the
+provider and queues nothing.
+
+**Commit:** `2945bb0ab` — fix(webhooks): fail closed when the dedup read fails
+(2 files, +98/−19).
+
+**Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- webhooks::` 58 passed
+/ 0 failed / 2 ignored (new `a_failed_dedup_read_is_not_answered_as_a_new_event`);
+`cargo fmt --all -- --check` clean; clippy on touched files clean. No push.

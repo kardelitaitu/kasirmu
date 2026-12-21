@@ -4794,8 +4794,8 @@ the unpiped log. The pin filter → 1 passed / 0 failed. `cargo fmt -p kasirmu-c
     grep -n 'record_event_processed' apps/cloud-server/src/webhooks.rs
 
 **OPEN companions from the same census, not repaired here.** (a) The side-effect/dedup-row atomicity above.
-(b) `event_already_processed` failing open, which turns a database fault into "no event has ever been
-processed" for the duration. (c) The same census's CC2-3/CC2-6 (`crates/kasirmu-api/src/routes/sales.rs:345-357`
+(b) ~~`event_already_processed` failing open, which turns a database fault into "no event has ever been
+processed" for the duration.~~ **CLOSED 2026-12-22** in `2945bb0ab` (WEBHOOK-DEDUP-OPEN-01 below). (c) The same census's CC2-3/CC2-6 (`crates/kasirmu-api/src/routes/sales.rs:345-357`
 resolves `tenant_id` for the idempotency slot and then calls a tenant-agnostic `create_sale`, whose
 `insert_sale_with_lines` hard-codes `'default'`) and CC2-4 (`crates/kasirmu-api/src/routes/sales.rs:434-437`
 updates a sale by id with no tenant predicate) are the higher-severity members of the same area-2 pass.
@@ -5877,3 +5877,35 @@ clean; clippy on the touched files clean (no finding in `tables.rs` or `tables_t
 **Remaining risk / follow-up:** creation is still not replicated to the desktop over status
 events (LAN-01 follow-up (2)); the desktop applies a status change to every open store,
 first id wins (follow-up (3)).
+
+## WEBHOOK-DEDUP-OPEN-01 — a database fault turned the webhook dedup gate into "never seen" (`CLOSED 2026-12-22`, landed in `2945bb0ab`, added 2026-12-22 round 11)
+
+**Was:** `event_already_processed` (`apps/cloud-server/src/webhooks.rs`) answered `bool` and
+mapped every backend failure to `false` — a pool-acquire failure returned `false`, the PG
+query used `.unwrap_or(false)`, and the SQLite `COUNT(*)` used `.unwrap_or(0)`. During a
+database fault the dedup gate therefore degraded to "this event has never been processed"
+while `record_event_processed` could not save its row either, so every redelivery re-applied
+the side effect with no second line of defence (the `WEBHOOK-DEDUPSWALLOW-01` companion).
+
+**Fix:** `event_already_processed` and its Square twin now return
+`Result<bool, (StatusCode, String)>`; a pool/query failure maps to 500 naming the read
+("failed to read the webhook dedup state: …"). Both handlers propagate with `?`, so a
+dedup read that cannot run keeps the event open at the provider and queues nothing.
+
+**Proven by** `apps/cloud-server/src/webhooks_tests.rs::a_failed_dedup_read_is_not_answered_as_a_new_event`
+— the table is renamed so every read fails, and the handler must answer 500 naming the read
+and queue zero `finalize_sale` rows. The two existing dedup assertions now unwrap the
+`Result`.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-cloud --bin kasirmu-cloud -- webhooks::
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- webhooks::`
+58 passed / 0 failed / 2 ignored; `cargo fmt --all -- --check` clean; clippy on the touched
+files clean.
+
+**Remaining risk / follow-up:** the side-effect/dedup-row atomicity (companion (a)) is
+still open; (c) CC2-3/CC2-6 remain open from the same census.
