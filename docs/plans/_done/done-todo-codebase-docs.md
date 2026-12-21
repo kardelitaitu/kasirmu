@@ -1,12 +1,15 @@
-# docs/plans/_active/todo-codebase-docs.md — document the components, not just the process
+# docs/plans/_done/done-todo-codebase-docs.md — document the components, not just the process
 
-**Token:** `todo-` — `done-` is earned only when this plan's acceptance command (§6) is
-**RUN** and **PASSED** (AGENTS.md §7.4).
+**Token:** `done-todo-` — earned 2026-12-21 when the §6 acceptance chain was re-run and
+passed (`verify-component-docs.py --strict`, default, `--self-test`, `check-dead-refs.py`,
+`check-docs-budget.py`, clean index; AGENTS.md §7.4).
 
-**Status (2026-12-08):** written and **executed the same day**. P0–P4 done: every one of
-the 43 components carries a README, the allowlist is empty, the map is linked from the
-three entry points, and the one stale claim the truth pass found is repaired. The
-acceptance chain in §6 passes on the final commit.
+**Status (2026-12-21):** archived to `_done/` after re-running §6. P0–P4 executed
+2026-12-08: every one of the 43 components carries a README, the allowlist is empty, the
+map is linked from the three entry points, and the one stale claim the truth pass found is
+repaired. The two unchecked boxes in P0/P2 ("keep the map current", "remove each allowlist
+entry in the same commit") are ongoing CI-enforced invariants (`--check` and stale-allowlist
+checks), not unfinished tasks.
 
 ---
 

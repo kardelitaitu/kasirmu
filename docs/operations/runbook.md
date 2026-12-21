@@ -1877,8 +1877,8 @@ the swap directly, which is why the app must be closed.
 > names no file: the desktop shell registers all three and the tablet registers none, and that
 > answer is the same on either side of the 2026-12-10 shell split. The three per-permission line
 > numbers in `apps/desktop-tauri/src/commands/data.rs` (`:177`, `:196`, `:228`) remain exact —
-> that file did not split. The old coordinates `apps/desktop-tauri/src/lib.rs:971-973` and
-> `apps/mobile-tauri/src/lib.rs:644-656` are historical examples from the 2026-10-11 repair;
+> that file did not split. The old coordinates `apps/desktop-tauri/src/lib.rs:971-973` and <!-- dead-ref: ok: historical coordinate from 2026-10-11 repair -->
+> `apps/mobile-tauri/src/lib.rs:644-656` are historical examples from the 2026-10-11 repair; <!-- dead-ref: ok: historical coordinate from 2026-10-11 repair -->
 > they landed respectively in the LAN PSK comment and sync-wakeup loop before the split. An
 > earlier revision of this note cited `app_builder.rs:85-87` and `:141-153` as though they existed
 > in the tracked tree; they are coordinates of an uncommitted split and were removed on

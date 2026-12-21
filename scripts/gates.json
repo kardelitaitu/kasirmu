@@ -314,7 +314,7 @@
       },
       "label": "Component docs (every workspace member has a README)",
       "status": "required",
-      "_note": "Added 2026-12-08 with docs/plans/_active/todo-codebase-docs.md. scripts/verify-component-docs.py expands the workspace members from the root Cargo.toml globs, so a new crate is covered the day its directory exists, and fails when a member has no README.md. Dated ALLOWLIST entries cover the 17 members still owed one; an entry goes STALE the moment its README lands, so the waiver list cannot become a permanent exemption list. Day-0 red is the 17 allowlisted entries, so the shipped run is green (round 109's rule) and the plan's acceptance uses `--strict`, which grades the allowlisted gaps too. Also generates docs/architecture/codebase-map.md (`--write`).",
+      "_note": "Added 2026-12-08 with docs/plans/_done/done-todo-codebase-docs.md. scripts/verify-component-docs.py expands the workspace members from the root Cargo.toml globs, so a new crate is covered the day its directory exists, and fails when a member has no README.md. Dated ALLOWLIST entries cover any members still owed one (empty since 2026-12-08 P1 completion); an entry goes STALE the moment its README lands, so the waiver list cannot become a permanent exemption list. Day-0 red was the 17 allowlisted entries, so the shipped run is green (round 109's rule) and the plan's acceptance uses `--strict`, which grades allowlisted gaps too. Also generates docs/architecture/codebase-map.md (`--write`).",
       "runners": {
         "check.sh": [
           "component docs",

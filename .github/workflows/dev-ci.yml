@@ -1825,7 +1825,7 @@ jobs:
         run: python3 scripts/verify-root-policy.py --self-test
       # component-docs: 0.1s, standard library only, reads manifests + README presence.
       # Every workspace member carries a README.md; dated allowlist entries are only
-      # valid while the README is missing (docs/plans/_active/todo-codebase-docs.md).
+      # valid while the README is missing (docs/plans/_done/done-todo-codebase-docs.md).
       - name: Component docs
         run: python3 scripts/verify-component-docs.py
       - name: Component docs self-test

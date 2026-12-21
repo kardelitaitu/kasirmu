@@ -1,6 +1,6 @@
 # Plan: Post-Beta v0.0.42 Regional Expansion & Multi-Currency Engine
 
-<!-- Status: ACTIVE PLAN · Target Milestone: v0.0.42 (Post-Beta Regional Expansion) -->
+<!-- Status: BACKLOG (deferred past 0.0.42 freeze window 2026-12-15 → 2026-12-31) · Phase 2 tax presets already present in crates/kasirmu-core/src/regional.rs; Phase 1 payment rails not started -->
 <!-- Created: 2026-11-16 · Recorded against: branch 0.0.41 -->
 <!-- Governing ADRs: ADR-59 (Regional Topology & Modular Delivery), ADR-64 (Tender Vocabulary & Offline Tender State) -->
 <!-- Strategy: docs/decisions/2026-10-02-global-kernel-and-region-pack-strategy.md -->

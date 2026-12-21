@@ -74,13 +74,13 @@ ROOT = Path(__file__).resolve().parent.parent
 EXTRA_COMPONENTS = ("apps/license-server", "apps/unified")
 
 #: Components still owed a README, with the date and the promise that removes them.
-#: C2 of docs/plans/_active/todo-codebase-docs.md: an entry is stale once the
+#: C2 of docs/plans/_done/done-todo-codebase-docs.md: an entry is stale once the
 #: README exists, and a stale entry fails the gate.
 ALLOWLIST: dict[str, str] = {}
 # Every component carries a README as of 2026-12-08 (P1 complete). Adding an entry
 # here is a dated decision: it must name the component AND the phase or plan that
-# removes it, because a stale entry fails this very gate (docs/plans/_active/
-# todo-codebase-docs.md C1/C2).
+# removes it, because a stale entry fails this very gate (docs/plans/_done/
+# done-todo-codebase-docs.md C1/C2).
 
 _SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 _KEY_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=")
@@ -235,7 +235,7 @@ def check(root: Path, allowlist: dict[str, str] | None = None) -> list[str]:
             continue
         findings.append(
             f"missing README.md: {row['path']} (package `{row['name']}`) - add one from "
-            f"the template in docs/plans/_active/todo-codebase-docs.md section 2"
+            f"the template in docs/plans/_done/done-todo-codebase-docs.md section 2"
         )
 
     for entry in sorted(waivers):
