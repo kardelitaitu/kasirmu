@@ -185,10 +185,20 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                     && let Ok(db) = conn.lock()
                                 {
                                     let store = kasirmu_core::db::Store::new(&db);
-                                    let _ = store.update_kds_status(
+                                    // KDS-03: route a served ticket through the
+                                    // recall writer; the forward-only writer
+                                    // silently rejected the backward move, so a
+                                    // recall never reached a peer board.
+                                    if let Err(e) = store.apply_remote_kds_recall(
                                         &recalled.kds_order_id,
                                         &recalled.recall_to,
-                                    );
+                                    ) {
+                                        tracing::warn!(
+                                            error = %e,
+                                            order = %recalled.kds_order_id,
+                                            "failed to apply a replicated KDS recall"
+                                        );
+                                    }
                                 }
                             }
                         }

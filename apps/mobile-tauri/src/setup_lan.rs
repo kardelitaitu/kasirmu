@@ -200,10 +200,19 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                             store.update_kds_status(&ready.kds_order_id, "ready");
                                     }
                                     kasirmu_lan::KdsSyncEvent::Recalled(recalled) => {
-                                        let _ = store.update_kds_status(
+                                        // KDS-03: a served ticket must take
+                                        // the recall writer, not the
+                                        // forward-only one.
+                                        if let Err(e) = store.apply_remote_kds_recall(
                                             &recalled.kds_order_id,
                                             &recalled.recall_to,
-                                        );
+                                        ) {
+                                            tracing::warn!(
+                                                error = %e,
+                                                order = %recalled.kds_order_id,
+                                                "failed to apply a replicated KDS recall"
+                                            );
+                                        }
                                     }
                                 }
                             }
