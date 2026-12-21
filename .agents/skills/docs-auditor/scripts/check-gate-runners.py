@@ -16,7 +16,7 @@ WHY THIS EXISTS
     Every other consistency checker compares docs to workflows
     (verify-ci-docs-drift.py) or prose claims to gates (verify-agents-mirrors.py).
     None asks whether a gate CAN BE RUN, which is the question this file answers.
-    See docs/records/audits/2026-10-19-required-gates-without-runners.md.
+    See docs/records/audits/2026-10/2026-10-19-required-gates-without-runners.md.
 
 WHAT COUNTS AS A RUNNER
     A required gate passes if ANY of these holds:

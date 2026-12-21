@@ -620,7 +620,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 > `sessionToken`, which `:157` defines as `rawToken || ''` — so an empty string takes the tablet
 > branch, the desktop invoke is rejected, and the bare `catch` at `:914` quietly renders the raw
 > location id. Found by `scripts/verify/verify-ipc-parity.py` on 2026-10-19 and recorded in
-> `docs/records/audits/2026-10-19-ipc-door-missing-and-root-debris.md`; the UI fix is still open.
+> `docs/records/audits/2026-10/2026-10-19-ipc-door-missing-and-root-debris.md`; the UI fix is still open.
 > The general rule the markers cannot express: **a `[T]` command and its `[D+T]` scoped twin are not
 > interchangeable from shell-branching code** — reach for the scoped name.
 - **`get_held_cart_scoped`** [D+T] — Get a held cart from the store resolved from a session token. ADR #7.

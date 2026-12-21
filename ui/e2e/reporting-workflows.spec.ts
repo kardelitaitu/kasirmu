@@ -96,7 +96,7 @@ test.describe('Reporting Screens', () => {
 // test.fixme, not a deleted test and not a softened one: the CSS contract is
 // still worth checking under a mock that enables the feature. Re-enable by
 // adding the key to that handler's list (or running the spec under a preset
-// that carries it). See docs/records/audits/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
+// that carries it). See docs/records/audits/2026-10/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
 // Registered with feature: 'restaurant' (ui/src/features/reports/register.tsx:45)
 test.fixme('Menu Engineering renders KPI cards and quadrant cards', async ({ page }) => {
     await goTo(page, 'Reports', 'Custom Report');

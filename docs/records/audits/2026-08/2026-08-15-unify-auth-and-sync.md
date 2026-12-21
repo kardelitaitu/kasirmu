@@ -9,7 +9,7 @@ status: Archived (2026-08-31) — implemented; live procedure is docs/operations
 
 > **Status:** Archived (2026-08-31) — implemented and closed by the §11.5 Post-Implementation Review (2026-08-15).
 >
-> For the live deployment procedure use [`docs/operations/runbook.md`](../../operations/runbook.md).
+> For the live deployment procedure use [`docs/operations/runbook.md`](../../../operations/runbook.md).
 > This file is kept as a historical design record for its rationale and its phase numbering
 > ("Phase 1.2", "Phase 3.5", "§11"), which Rust source and the runbook still cite.
 

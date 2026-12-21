@@ -286,7 +286,7 @@ needed.
 |----------|---------|---------|-------------|
 | `OZ_API_SECRET` | *(required)* | pos-cloud-server | JWT signing secret. Generate: `openssl rand -hex 32`. Compose fails fast if unset |
 | `OZ_ADMIN_KEY` | *(required)* | pos-cloud-server | Admin key gating `POST /api/v1/tokens` and the plan admin endpoint (ADR sync-auth-hardening P2). Generate: `openssl rand -hex 32`. Compose fails at parse time if unset (`:?`, DOCKER-04) — unset is no longer "dev mode, endpoints open" |
-| `OZ_LICENSE_PRIVATE_KEY` | *(required)* | license-server | PEM-encoded license signing private key. Generate with `scripts/generate-license-keys.*`. Compose fails fast if unset |
+| `OZ_LICENSE_PRIVATE_KEY` | *(required)* | license-server | PEM-encoded license signing private key. Generate with `scripts/release/generate-license-keys.*`. Compose fails fast if unset |
 | `PG_PASSWORD` | *(required, pg override)* | pos-cloud-db | PostgreSQL password. Required only when `ops/docker/docker-compose.pg.yml` is merged |
 
 ### Optional
@@ -539,7 +539,7 @@ A one-off SQLite→PostgreSQL copy is a **separate binary**, \`migrate_sqlite_to
 | Symptom | Likely Cause | Fix |
 |---------|-------------|-----|
 | `pos-cloud-server` exits immediately | Missing `OZ_API_SECRET` | Set the env var |
-| `license-server` exits immediately | Missing `OZ_LICENSE_PRIVATE_KEY` | Run `scripts/generate-license-keys.*` and set the env var |
+| `license-server` exits immediately | Missing `OZ_LICENSE_PRIVATE_KEY` | Run `scripts/release/generate-license-keys.*` and set the env var |
 | Cloud server can't connect to Redis | Redis not healthy yet | Check `docker compose --project-directory . -f ops/docker/docker-compose.yml logs redis`; wait for healthcheck |
 | `redis-cli ping` fails | Redis not responding | `docker compose --project-directory . -f ops/docker/docker-compose.yml restart redis` |
 | License activation returns 401 | Wrong or missing private key | Regenerate keys |

@@ -32,7 +32,7 @@ match today destroys the only evidence that it ever differed.
 
 docs/records/ WAS exempt outright and is NOT any more (2026-10-24). The blanket skip made
 a CURRENT document exempt from the gate built to catch its claims, and it did exactly
-that: docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md:2203 asserted that
+that: docs/records/audits/2026-08/2026-08-31-glm-5.3f-crates-audit.md:2203 asserted that
 verify-docker-persistence.sh "runs the volume contract in CI" -- false for two months, in
 the one checker that could have said so. A record is now skipped only when it says of
 ITSELF that it is superseded (see SUPERSEDED), because a date in a filename records when
