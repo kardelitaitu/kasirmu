@@ -374,3 +374,15 @@ not when the checklist above is full.
   is the point of the row, not the number. **Still open:** §3.2 (Windows lane rebuild/digests, not
   runnable on this host), §3.4 (physical-tablet stopwatch timing), `TOP-PIN-01` and
   `TENANT-UNIQUE-01` owner rulings, ARCH-01 implementation (ADR-69 decided; post-freeze). No push.
+- **2026-12-21 (later) — the other half of the §6 acceptance line, on the restructured tree.**
+  `cd ui && npm run e2e` with no environment variables: **612 passed / 48 skipped / 0 failed,
+  13.9m, exit 0** (`/tmp/e2e-post-reboot.log`), after the E2E images were rebuilt
+  (`npm run e2e -- --build`). Two earlier attempts that evening were NOT product failures and are
+  recorded so the next reader does not treat them as regressions: the first `check:all` refused on
+  stale E2E images (`docker image inspect` predated the restructure's `scripts/` mtime — resolved
+  by the rebuild), and the rebuild run then failed 12 tests by 90s timeout on `loginAs`/`page.goto`
+  while the host carried a fork storm (load average 190–284, `xpcproxy` children spawning every few
+  seconds; `top` showed no runaway user process). After the host rebooted (20:08) the same five
+  `restaurant-payment-modal` cases passed **5 passed (13.8s)** alone, then the full suite went
+  green. No product or test change was made for either attempt. **Still open** as before: §3.2, §3.4,
+  `TOP-PIN-01`, `TENANT-UNIQUE-01`, ARCH-01 implementation. No push.
