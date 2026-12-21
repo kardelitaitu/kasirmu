@@ -1396,7 +1396,7 @@ def load_baseline(path: Path) -> dict[str, Any]:
     return data
 
 
-BASELINE_DEFAULT = Path(__file__).resolve().parent.parent / "write-transactions-baseline.json"
+BASELINE_DEFAULT = Path(__file__).resolve().parent / "write-transactions-baseline.json"
 # Measured over HEAD 2026-12-12: modules 55 files / 42 sites / 12 writes,
 # core-db 97 files / 1,261 sites / 364 writes. The floors sit below those numbers
 # with margin, and the empty-population case in the self-test proves they bite:
