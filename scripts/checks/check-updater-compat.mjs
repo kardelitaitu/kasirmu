@@ -355,7 +355,7 @@ try {
 
   // 5. Self-tests of the Node scripts themselves.
   console.log("\n[4/4] Node script self-tests");
-  for (const script of ["generate-latest-json.mjs", "verify-updater-signature.mjs"]) {
+  for (const script of ["release/generate-latest-json.mjs", "verify/verify-updater-signature.mjs"]) {
     const s = spawnSync(process.execPath, [join(ROOT, "scripts", script), "--self-test"], {
       encoding: "utf8",
       timeout: 60_000,
