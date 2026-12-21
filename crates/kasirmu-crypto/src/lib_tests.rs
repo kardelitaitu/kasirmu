@@ -768,15 +768,15 @@ fn the_previous_branch_adds_nothing_outside_a_rotation() {
 
 /// Every family carries its OWN domain and its OWN legacy closure (hazard H5).
 ///
-/// Eight families, eight distinct domains, and rows 7–8 on `derive_static_key`
+/// Ten families, ten distinct domains, and rows 7–10 on `derive_static_key`
 /// while rows 1–6 use `derive_key(d, "static")`. Unifying the two closures — the
 /// "tidy" refactor — would silently change what existing ciphertext means for one
 /// group, so the difference is pinned rather than left to a comment.
 #[test]
 fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
     use AtRestFamily::{
-        LanPsk, LocalApiSecret, PgSyncPassword, ProfileAtRest, RateApiKey, SmtpAtRest, SyncApiKey,
-        SyncTerminalSecret,
+        CloudExportAtRest, LanPsk, LocalApiSecret, PaymentGatewayAtRest, PgSyncPassword,
+        ProfileAtRest, RateApiKey, SmtpAtRest, SyncApiKey, SyncTerminalSecret,
     };
 
     let families = [
@@ -788,6 +788,8 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
         LocalApiSecret,
         SmtpAtRest,
         ProfileAtRest,
+        CloudExportAtRest,
+        PaymentGatewayAtRest,
     ];
     let mut seen = std::collections::HashSet::new();
     for family in families {
@@ -796,14 +798,17 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
             seen.insert(domain),
             "two families share a domain, so one key would open the other's rows: {family:?}"
         );
-        let uses_static = matches!(family, SmtpAtRest | ProfileAtRest);
+        let uses_static = matches!(
+            family,
+            SmtpAtRest | ProfileAtRest | CloudExportAtRest | PaymentGatewayAtRest
+        );
         assert_eq!(
             legacy(domain) == derive_static_key(domain),
             uses_static,
             "the wrong legacy closure is attached to {family:?} (hazard H5)"
         );
     }
-    assert_eq!(seen.len(), 8, "all eight families must be distinct");
+    assert_eq!(seen.len(), 10, "all ten families must be distinct");
 }
 
 /// A legacy plaintext row is re-encrypted for every family, and the result opens
@@ -812,8 +817,8 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
 /// The fixture differs for `LocalApiSecret` on purpose: that family accepts only its
 /// real pre-encryption shape (64 lowercase hex), because its legacy form is
 /// base64-shaped and the shared gate cannot tell it from ciphertext. So "a legacy
-/// row" is not one string across the eight families, and a test that used one would
-/// be asserting the wrong contract for the eighth.
+/// row" is not one string across the ten families, and a test that used one would
+/// be asserting the wrong contract for the LocalApiSecret family.
 #[test]
 fn rewrap_converts_a_legacy_plaintext_row_into_ciphertext_for_every_family() {
     use AtRestFamily::*;
@@ -827,6 +832,8 @@ fn rewrap_converts_a_legacy_plaintext_row_into_ciphertext_for_every_family() {
         LocalApiSecret,
         SmtpAtRest,
         ProfileAtRest,
+        CloudExportAtRest,
+        PaymentGatewayAtRest,
     ] {
         let plaintext = match family {
             LocalApiSecret => "3f2a91c4e07b5d6812ab34cd56ef7890a1b2c3d4e5f60718293a4b5c6d7e8f90",
