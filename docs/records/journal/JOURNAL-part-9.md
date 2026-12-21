@@ -5522,3 +5522,23 @@ Both LAN arms call it and `tracing::warn!` on failure instead of discarding the 
 before the helper existed — `no method named apply_remote_kds_recall`); `cargo test -p
 kasirmu-bridge --lib -- kds::` 39 passed / 0 failed; `cargo check -p kasirmu-app` and
 `-p kasirmu-mobile` Finished; `cargo fmt --all -- --check` clean. No push.
+
+## 2026-12-22 — REKEY-01 follow-up: the crypto family tests now pin all ten at-rest families
+
+**Problem:** the two at-rest family tests in `crates/kasirmu-crypto/src/lib_tests.rs`
+still enumerated eight families and asserted `seen.len() == 8`, while
+`AtRestFamily` (`crates/kasirmu-crypto/src/lib.rs:800`) had grown to ten with the
+cloud-export and payment-gateway families. A new at-rest family could have shipped
+with a duplicate domain and neither test would have noticed it.
+
+**Solution:** both tests now list all ten variants, `seen.len() == 10`; the
+closure split (`SmtpAtRest | ProfileAtRest | CloudExportAtRest |
+PaymentGatewayAtRest`) and the `accepts_legacy_plaintext` comment follow the
+current enum.
+
+**Commit:** `40950936f` — test(crypto): pin all ten at-rest credential families
+(2 files, +15/−8).
+
+**Test counts:** `cargo test -p kasirmu-crypto --lib` 44 passed / 0 failed;
+`cargo clippy -p kasirmu-crypto --all-targets -- -D warnings` clean;
+`cargo fmt --all -- --check` clean. No push.
