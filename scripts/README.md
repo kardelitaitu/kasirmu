@@ -10,6 +10,8 @@ the repository-root entry points and the files every runner imports stay at the 
 |---|---|
 | `check.sh` | The FULL local gate matrix (`bash scripts/check.sh`). Run from the repo root. |
 | `check.ps1` | Windows mirror of the dev gate (`scripts\check.ps1`). |
+| `deploy-website.bat` | Windows double-click launcher for `scripts/release/wrangler-deploy.sh` (run from the repo root; it `cd`s there itself). |
+| `START_TABLET_HMR.bat` | Windows double-click launcher for `scripts/android/android-dev-hmr.ps1`. |
 | `run-pre-push.py` | Parallel local pre-push orchestrator (`.githooks/pre-push` calls this only). |
 | `run-e2e.mjs` | Unified E2E test runner (Docker → Vite → Playwright → cleanup). |
 | `checks/check-ui.mjs` | Unified UI validation runner (`ui/`'s `npm run check:all`). |
@@ -38,13 +40,13 @@ have a sibling self-test. `scripts/gates.json` is the roster the runners and CI 
 
 | Directory | Holds | Count |
 |---|---|---|
-| `scripts/` (top level) | Entry points, baselines (`*-baseline.json`, `*-budget.json`), shared config (`gates.json`), and modules the runners import (`python-interpreter.mjs`, `updater-crypto.mjs`, `font-freshness.mjs`, `allowlist-schema.py`) | 48 files |
+| `scripts/` (top level) | Entry points, baselines (`*-baseline.json`, `*-budget.json`), shared config (`gates.json`), and modules the runners import (`python-interpreter.mjs`, `updater-crypto.mjs`, `font-freshness.mjs`, `allowlist-schema.py`) and the two Windows `.bat` launchers | 42 files |
 | `scripts/checks/` | Content/consistency gates (`check-*`) | 42 files |
 | `scripts/verify/` | Exhaustive gates (`verify-*`), audits, parity and boundary checks | 52 files |
 | `scripts/release/` | Release, deploy, signing, branding and license-key helpers | 20 files |
 | `scripts/android/` | Android/tablet build, device probe and HMR helpers | 10 files |
 | `scripts/db/` | Database backup/restore, Postgres reset, write-transaction checker | 9 files |
-| `scripts/dev/` | Local dev environment, diagnostics, generators, scans, fix-ups | 64 files |
+| `scripts/dev/` | Local dev environment, diagnostics, generators, scans, fix-ups | 66 files |
 | `scripts/tests/` | Tooling regression tests (`test-*`), census and classify scripts | 19 files |
 | `scripts/lib/` | Shared library modules (`entry-point.mjs`) | — |
 | `scripts/__tests__/` | Node test-runner tests for the scripts | — |

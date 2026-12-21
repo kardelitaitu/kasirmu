@@ -73,7 +73,7 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # .nvmrc is a tool contract in the strictest sense: `nvm use` looks for it BY
     # NAME in the current directory and walks UP, so at the root it is what a
     # contributor gets standing in the repo. Three sources cite it as "the root
-    # .nvmrc" (deploy-website.bat:17, scripts/release/wrangler-deploy.sh:88,
+    # .nvmrc" (scripts/deploy-website.bat:17, scripts/release/wrangler-deploy.sh:88,
     # website/scripts/prebuild.mjs:87), so moving it would invalidate them.
     ".nvmrc",
     # Human entry points.
@@ -84,28 +84,6 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # tree, so it belongs with the entry points, not beside README.md.
     "README.md", "README-technical.md", "CHANGELOG.md", "CONTRIBUTING.md",
     "LICENSE", "AGENTS.md", "ARCHITECTURE.md", "DSH.md",
-    # deploy-website.bat is a human entry point: a Windows operator double-clicks it
-    # or runs it bare from the repo root. docs/operations/website-auth-nav-deploy.md:51
-    # documents it AS root-resident ("prefer `deploy-website.bat` (repo root)"), and
-    # sibling build scripts that are not entry points live with their apps
-    # (apps/mobile-tauri/build-android-frontend.bat). Moving it would invalidate that
-    # doc and the invocation it teaches.
-    "deploy-website.bat",
-    # START_TABLET_HMR.bat is the same class and the same shape of decision: a
-    # 151-byte Windows launcher whose entire body is
-    # `powershell -File "%~dp0scripts\android\android-dev-hmr.ps1"` plus a `pause`. It is
-    # root-resident BECAUSE it is double-clicked, and it resolves its target via
-    # %~dp0 so the script it launches stays under scripts/ where it belongs.
-    # Allowlisted 2026-10-19 after confirming three things: nothing tracked
-    # references it as a path (only two plan docs mention it, as an inventory
-    # item), the sibling launcher `deploy-website.bat` was allowed on identical
-    # reasoning, and it is not this gate's target class — the gate exists for
-    # scratch that regenerates (screenshots, *.db copies, pr_body.md), not for a
-    # human entry point. Its siblings android-dev-hmr.ps1 / rebuild-tablet-*.sh
-    # correctly live under scripts/ because they are invoked, not double-clicked.
-    "START_TABLET_HMR.bat",
-
-
     # Moved out 2026-12-07 (docs/plans/_active/plan-docs-system-and-budget.md P2, owner ruling): the
     # owner plan docs that sat here now live under docs/plans/_active/ and
     # docs/plans/_done/ with their lifecycle tokens intact. The names are removed

@@ -171,7 +171,10 @@ kasir.mu/
 ├─ website/                  # unchanged (separate Cloudflare deploy; tracked-file count removed
 │                             #   2026-09-23, C30 — it cannot be re-derived without git, and a
 │                             #   number nobody can re-derive is what C30 exists to remove)
-├─ scripts/                  # unchanged (same: the tracked-file count was removed, not restated)
+├─ scripts/                  # grouped by purpose (see scripts/README.md): checks/ verify/ release/
+│                             #   android/ db/ dev/ tests/, plus entry points (check.sh, run-e2e.mjs,
+│                             #   run-pre-push.py) and shared modules at the top; the two Windows
+│                             #   launchers deploy-website.bat and START_TABLET_HMR.bat live here too
 ├─ assets/  fuzz/            # unchanged — fuzz/ stays workspace-excluded on purpose
 │
 ├─ .github/workflows/        # live workflows — never quote a count, run `ls .github/workflows/*.yml`

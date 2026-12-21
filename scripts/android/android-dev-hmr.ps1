@@ -7,7 +7,7 @@
 # Missing the second one is the classic failure: the page loads and every
 # hot-reload silently never arrives.
 #
-# Usage: double-click START_TABLET_HMR.bat at the repo root, or run this file
+# Usage: double-click scripts\START_TABLET_HMR.bat, or run this file
 # directly. HostIp is the address the DEVICE reaches the host on; the default
 # 127.0.0.1 is correct for a USB device because adb reverse tunnels it, and is
 # wrong for a device on Wi-Fi (pass the host LAN address there).

@@ -20,7 +20,7 @@ REM  This file removes both ambiguities: it pins a modern Node onto PATH, and
 REM  runs the real deploy script through Git Bash located by absolute path.
 REM  All arguments pass through unchanged, so
 REM
-REM      deploy-website.bat --message "auth-nav hint" --tag v1.2.3
+REM      scripts\deploy-website.bat --message "auth-nav hint" --tag v1.2.3
 REM
 REM  behaves exactly like scripts/release/wrangler-deploy.sh.
 REM
@@ -28,10 +28,11 @@ REM  Credentials: CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID, read by the
 REM  shell script from the repo-root .env. Full procedure and the post-deploy
 REM  checks: docs/operations/website-auth-nav-deploy.md
 REM
-REM  Try it first with:  deploy-website.bat --dry-run
+REM  Try it first with:  scripts\deploy-website.bat --dry-run
 REM ===========================================================================
 
-cd /d "%~dp0" || exit /b 1
+rem This launcher lives in scripts\; run from the repo root (%~dp0\..).
+cd /d "%~dp0.." || exit /b 1
 
 REM --- 1. Put a modern Node first on PATH -----------------------------------
 REM Order of preference: an explicit override, then nvm-for-windows' own
