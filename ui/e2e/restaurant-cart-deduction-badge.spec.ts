@@ -52,11 +52,15 @@ async function completeOverride(page: Page): Promise<void> {
     await modal.locator('.price-override-pin-key', { hasText: new RegExp('^' + d + '$') }).first().click();
   }
   // ADR-70: the pad auto-submits only at a remembered PIN length. The login
-  // helper records owner's length, but click Confirm when it is enabled so the
-  // flow does not depend on that memo surviving.
+  // helper records owner's length, so after the 4th digit the modal may ALREADY
+  // be closing; a Confirm click then waits on an element that flips disabled and
+  // detaches (observed: 90s `locator.click` timeout at `price-override-confirm`
+  // in the sibling deduction-view-gate spec). Click only when enabled, with a
+  // bounded timeout, and never fail the helper — the goal is the completed
+  // override, not the button.
   const pinConfirm = modal.getByTestId('price-override-confirm');
   if ((await pinConfirm.isVisible().catch(() => false)) && (await pinConfirm.isEnabled().catch(() => false))) {
-    await pinConfirm.click().catch(() => {});
+    await pinConfirm.click({ timeout: 3_000 }).catch(() => {});
   }
 }
 
