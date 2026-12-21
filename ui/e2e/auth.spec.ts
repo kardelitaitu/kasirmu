@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { loginAs } from './helpers';
+import { loginAs, submitPinIfNeeded } from './helpers';
 
 /**
  * E2E: Staff Login with PIN — Hard Assertions
@@ -42,6 +42,10 @@ async function enterPin(page: Page, pin: string) {
     await key.click();
     await page.waitForTimeout(80);
   }
+  // ADR-70: an unknown PIN length never auto-submits, so submit through the
+  // explicit Confirm button when the pad is waiting for one. A too-short or
+  // already-submitted entry leaves the button disabled, making this a no-op.
+  await submitPinIfNeeded(page, 'staff-login-confirm');
 }
 
 test.describe('Staff Login', () => {
@@ -332,6 +336,7 @@ test.describe('Staff Login', () => {
     for (const d of '1234') {
       await page.locator('.staff-login-pad-key').filter({ hasText: d }).click();
     }
+    await submitPinIfNeeded(page, 'staff-login-confirm');
 
     const toast = page.locator('.toast--error').first();
     await expect(toast).toBeVisible({ timeout: 10_000 });

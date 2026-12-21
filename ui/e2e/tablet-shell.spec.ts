@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { submitPinIfNeeded } from './helpers';
 
 /**
  * E2E: Tablet Shell Entry (TAB-04)
@@ -75,6 +76,7 @@ test.describe('Tablet Shell Entry (index.mobile.html)', () => {
       await page.locator('.staff-login-pad-key').filter({ hasText: digit }).click();
       await page.waitForTimeout(80);
     }
+    await submitPinIfNeeded(page, 'staff-login-confirm');
 
     await page.waitForSelector('.workspace-home', { timeout: 15_000 });
     await expect(page.locator('.workspace-home')).toBeVisible();
@@ -122,6 +124,7 @@ test.describe('Tablet Shell Entry (index.mobile.html)', () => {
       await page.locator('.staff-login-pad-key').filter({ hasText: digit }).click();
       await page.waitForTimeout(80);
     }
+    await submitPinIfNeeded(page, 'staff-login-confirm');
     await page.waitForSelector('.workspace-home', { timeout: 15_000 });
 
     // The tablet marker, which IS the shell contract for fullscreen routes.

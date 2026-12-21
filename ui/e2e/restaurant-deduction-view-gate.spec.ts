@@ -40,6 +40,11 @@ async function startCartScope(page: Page): Promise<void> {
   for (const d of ['1', '2', '3', '4']) {
     await modal.locator('.price-override-pin-key', { hasText: new RegExp('^' + d + '$') }).first().click();
   }
+  // ADR-70: click Confirm when the pad is waiting for an explicit submit.
+  const pinConfirm = modal.getByTestId('price-override-confirm');
+  if ((await pinConfirm.isVisible().catch(() => false)) && (await pinConfirm.isEnabled().catch(() => false))) {
+    await pinConfirm.click().catch(() => {});
+  }
   await page.waitForTimeout(2500);
 }
 

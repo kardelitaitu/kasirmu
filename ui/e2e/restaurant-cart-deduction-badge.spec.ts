@@ -51,6 +51,13 @@ async function completeOverride(page: Page): Promise<void> {
   for (const d of ['1', '2', '3', '4']) {
     await modal.locator('.price-override-pin-key', { hasText: new RegExp('^' + d + '$') }).first().click();
   }
+  // ADR-70: the pad auto-submits only at a remembered PIN length. The login
+  // helper records owner's length, but click Confirm when it is enabled so the
+  // flow does not depend on that memo surviving.
+  const pinConfirm = modal.getByTestId('price-override-confirm');
+  if ((await pinConfirm.isVisible().catch(() => false)) && (await pinConfirm.isEnabled().catch(() => false))) {
+    await pinConfirm.click().catch(() => {});
+  }
 }
 
 test('the deduction badge names the location once an override starts the cart', async ({ page }) => {

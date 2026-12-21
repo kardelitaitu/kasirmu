@@ -14,6 +14,7 @@ import {
 import { staffLogin, type LoginSessionDto } from "@/api/staff";
 import { hasGrantedPermission } from "@/registries/page-registry";
 import { classifyRetry, plainErrorMessage, USER_ERROR_FALLBACKS } from "@/utils/app-error";
+import { rememberPinLength } from "@/utils/pin-length-memo";
 
 // ── Types ───────────────────────────────────────────────────────────
 
@@ -134,6 +135,11 @@ export function AuthProvider({ children, onLogin }: AuthProviderProps) {
       setError(null);
       try {
         const result = await staffLogin({ username, pin });
+        // Remember the verified PIN length here, not only in the login screen:
+        // the shell unmounts that screen the moment `session` is set, so its
+        // own effect races the unmount and the device often never learns the
+        // length. Only a verified success records it (never a failed attempt).
+        rememberPinLength(username, pin.length);
         setSession(result.session);
         setPickerTicket(result.picker_ticket);
         try {

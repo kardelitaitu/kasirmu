@@ -14,6 +14,24 @@ export const WORKSPACES = {
 } as const;
 
 /**
+ * Submit a typed PIN when the pad will not auto-submit it.
+ *
+ * Since ADR-70 a PIN pad auto-submits only at the length this device last saw
+ * succeed for that account. A fresh browser context has no memo, so the first
+ * PIN of a test needs the explicit Confirm button. Where the pad already
+ * auto-submitted (or the button is disabled for a too-short / stale entry), the
+ * conditional click is a no-op, so this is safe to call unconditionally after
+ * typing digits.
+ */
+export async function submitPinIfNeeded(page: Page, confirmTestId: string): Promise<void> {
+  const confirm = page.getByTestId(confirmTestId);
+  await confirm.waitFor({ state: 'visible', timeout: 2_000 }).catch(() => {});
+  if ((await confirm.isVisible().catch(() => false)) && (await confirm.isEnabled().catch(() => false))) {
+    await confirm.click().catch(() => {});
+  }
+}
+
+/**
  * Log in as a staff member.
  *
  * Uses the dev-mock Tauri IPC which accepts:
@@ -67,7 +85,10 @@ export async function loginAs(
     await page.waitForTimeout(100);
   }
 
-  // After PIN entry, login processes automatically when PIN reaches max length.
+  // The pad auto-submits only at a remembered length; on a fresh context the
+  // explicit Confirm button is the submit path (ADR-70). Click it when enabled.
+  await submitPinIfNeeded(page, 'staff-login-confirm');
+
   // Wait for the workspace home screen (`.workspace-home`) to appear.
   await page.waitForSelector('.workspace-home', { timeout: 15_000 });
 }
