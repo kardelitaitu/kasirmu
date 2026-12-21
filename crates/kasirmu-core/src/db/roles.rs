@@ -179,7 +179,85 @@ pub struct RoleHolder {
     pub workspace_count: Option<i64>,
 }
 
+/// What [`Store::resolve_import_role`] decided for one package role id.
+///
+/// `fallback` is `Some(original)` exactly when the id was substituted by the
+/// built-in zero-grant `role-custom` preset — the caller should surface it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportRoleResolution {
+    /// The role id to write onto `users.role_id` and `assignments.role_id`.
+    pub role_id: String,
+    /// The package's original id when it was substituted, `None` when the
+    /// package id was kept.
+    pub fallback: Option<String>,
+}
+
 impl Store<'_> {
+    /// Resolve the `role_id` a portable-package user row carries to a role
+    /// this install actually has.
+    ///
+    /// IMPORT-05: roles are not an exported arm of `.kasirpkg` (the payload
+    /// has no `roles` field), while every production install can author
+    /// custom roles (`role-<uuidv7>` ids outside `ROLE_PRESETS`). A package
+    /// exported from one install therefore carries a `role_id` the target
+    /// does not have, and writing it verbatim makes either the `users.role_id`
+    /// or `assignments.role_id` foreign key abort the WHOLE restore.
+    ///
+    /// The contract, in the fail-closed direction:
+    /// - the id is used as-is when a LIVE role row exists for it;
+    /// - otherwise it resolves to the built-in `role-custom` preset (zero
+    ///   grants — the role grants nothing until an operator assigns
+    ///   permissions), returned in [`ImportRoleResolution::fallback`] so the
+    ///   caller can report the substitution after the transaction commits;
+    /// - when `role-custom` itself is absent, this is a hard error naming
+    ///   both ids rather than an invented row (an install with no roles at
+    ///   all cannot hold users at all).
+    ///
+    /// "LIVE" excludes a soft-deleted role: `seed_default_roles` is the only
+    /// writer that un-deletes, and a trashed role kept assignable could never
+    /// be purged (`purge_expired_roles` refuses anything referenced).
+    ///
+    /// [`ImportRoleResolution::fallback`]: ImportRoleResolution::fallback
+    pub fn resolve_import_role(&self, role_id: &str) -> Result<ImportRoleResolution, CoreError> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM roles WHERE id = ?1 AND deleted_at IS NULL",
+                params![role_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Ok(ImportRoleResolution {
+                role_id: role_id.to_owned(),
+                fallback: None,
+            });
+        }
+        let fallback_id = crate::builtin_roles::CUSTOM;
+        let fallback_live: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM roles WHERE id = ?1 AND deleted_at IS NULL",
+                params![fallback_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if fallback_live.is_some() {
+            return Ok(ImportRoleResolution {
+                role_id: fallback_id.to_owned(),
+                fallback: Some(role_id.to_owned()),
+            });
+        }
+        Err(CoreError::Validation {
+            field: "role_id",
+            message: format!(
+                "the import package assigns role '{role_id}', which this install does not have; \
+                 the built-in fallback role '{fallback_id}' is also missing, so the import was \
+                 refused rather than inventing a role"
+            ),
+        })
+    }
+
     /// Parse and validate a grant set — the rule every role write shares,
     /// so create and update can never disagree about what a legal
     /// permission list is.

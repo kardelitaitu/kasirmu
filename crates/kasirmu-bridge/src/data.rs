@@ -835,6 +835,9 @@ pub async fn import_data(
     }
 
     let mut users_imported = 0;
+    // IMPORT-05: package roles this install does not have, substituted with
+    // the built-in zero-grant `role-custom` preset; reported after commit.
+    let mut roles_substituted: Vec<(String, String)> = Vec::new();
     if let Some(users) = payload.users {
         let mut existing_users = std::collections::HashSet::new();
         {
@@ -853,6 +856,15 @@ pub async fn import_data(
         }
         for (row, val) in users.into_iter().enumerate() {
             let user: kasirmu_core::User = decode_import_row(val, "users", row + 1)?;
+            // IMPORT-05: roles are not an exported arm, so a package role the
+            // target lacks (an install-authored custom role) would otherwise
+            // make `users.role_id` / `assignments.role_id` fail the foreign
+            // key and abort the WHOLE restore. Resolve against this install's
+            // live roles and fall back to the zero-grant built-in `role-custom`.
+            let role = Store::new(&tx).resolve_import_role(&user.role_id)?;
+            if let Some(original) = role.fallback.as_deref() {
+                roles_substituted.push((original.to_owned(), role.role_id.clone()));
+            }
             {
                 let exists = existing_users.contains(&user.id);
                 if exists {
@@ -869,7 +881,7 @@ pub async fn import_data(
                     // pins the same policy for this repo.
                     tx.execute(
                         "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, updated_at = ?4 WHERE id = ?5",
-                        rusqlite::params![user.username, user.display_name, user.role_id, &now, user.id],
+                        rusqlite::params![user.username, user.display_name, role.role_id, &now, user.id],
                     )?;
                 } else {
                     // The package DOES carry `pin_hash` (the egress arm above
@@ -885,7 +897,7 @@ pub async fn import_data(
                     tx.execute(
                         "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
-                        rusqlite::params![user.id, user.username, "", user.display_name, user.role_id, &now, &now],
+                        rusqlite::params![user.id, user.username, "", user.display_name, role.role_id, &now, &now],
                     )?;
                     existing_users.insert(user.id.clone());
                 }
@@ -906,7 +918,7 @@ pub async fn import_data(
                     "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, updated_at)
                      VALUES (?1, ?2, 'global', 'all', 'all', ?3)
                      ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at",
-                    rusqlite::params![user.id, user.role_id, &now],
+                    rusqlite::params![user.id, role.role_id, &now],
                 )?;
                 users_imported += 1;
             }
@@ -954,6 +966,14 @@ pub async fn import_data(
 
     tx.commit()
         .map_err(|e| BridgeError::Internal(format!("committing import: {e}")))?;
+
+    for (original, fallback) in &roles_substituted {
+        tracing::warn!(
+            package_role = %original,
+            fallback_role = %fallback,
+            "importing a user whose role this install does not have; assigned to the zero-grant fallback role"
+        );
+    }
 
     Ok(ImportDataResult {
         products_imported,

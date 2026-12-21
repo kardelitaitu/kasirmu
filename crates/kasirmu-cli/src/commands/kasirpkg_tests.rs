@@ -1571,3 +1571,94 @@ fn kasirpkg_import_reports_a_user_row_missing_pin_hash() {
         "a malformed user row must import nothing"
     );
 }
+
+// ── IMPORT-05: a package user's role that this install does not have ──
+//
+// Roles are not an exported arm of the package (`KasirpkgPayload` carries no
+// `roles`), while every production install can author custom roles
+// (`create_role_scoped` mints `role-<uuidv7>`, writable from the Staff screen).
+// A package whose users hold a custom role therefore hit the `users.role_id`
+// / `assignments.role_id` foreign key on the target and aborted the WHOLE
+// restore. The unknown role is now resolved to the built-in `role-custom`
+// preset — zero grants, the fail-closed direction — and reported after commit.
+
+#[test]
+fn kasirpkg_import_falls_back_to_role_custom_for_an_unknown_role() {
+    let conn = import_target_db();
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES ('role-custom', 'Custom', '[]')",
+        [],
+    )
+    .unwrap();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        settings: None,
+        users: Some(vec![
+            serde_json::to_value(user_fixture(
+                "user-1",
+                "alice",
+                "Alice",
+                "role-exported-cashier",
+            ))
+            .unwrap(),
+        ]),
+    };
+    let (path, _dir) = package_for(&payload);
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("an unknown package role must fall back to role-custom, not abort the restore");
+
+    assert_eq!(
+        read_row(&conn, "SELECT role_id FROM users WHERE id = 'user-1'",),
+        vec!["role-custom".to_owned()],
+        "the user must land under the zero-grant fallback role"
+    );
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT role_id FROM assignments WHERE user_id = 'user-1'",
+        ),
+        vec!["role-custom".to_owned()],
+        "the assignment mirrors role_id (IMPORT-02) and must move with the fallback"
+    );
+}
+
+#[test]
+fn kasirpkg_import_names_the_missing_role_when_no_fallback_is_seeded() {
+    // `import_target_db()` has only `role-1`; `role-custom` is absent.
+    let conn = import_target_db();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        settings: None,
+        users: Some(vec![
+            serde_json::to_value(user_fixture(
+                "user-1",
+                "alice",
+                "Alice",
+                "role-exported-cashier",
+            ))
+            .unwrap(),
+        ]),
+    };
+    let (path, _dir) = package_for(&payload);
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("with no fallback role seeded the import must refuse");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("role-exported-cashier") && rendered.contains("role-custom"),
+        "the error must name both the package role and the missing fallback: {rendered}"
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0,
+        "the refused import must roll back completely"
+    );
+}

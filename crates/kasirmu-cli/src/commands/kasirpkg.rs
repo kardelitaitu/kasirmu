@@ -397,6 +397,10 @@ pub(crate) fn run_import_kasirpkg(
     // foreign key would otherwise abort the whole import) and reported after
     // the commit.
     let mut products_without_category = 0usize;
+    // IMPORT-05: package roles this install does not have, substituted with
+    // the built-in zero-grant `role-custom` preset. Reported after the commit,
+    // like the uncategorised products above.
+    let mut roles_substituted: Vec<(String, String)> = Vec::new();
 
     // ══ O-M49: one prepared upsert per row, not probe-then-write ═══════
     //
@@ -687,15 +691,24 @@ pub(crate) fn run_import_kasirpkg(
         )?;
         for (row, val) in users.into_iter().enumerate() {
             let user: kasirmu_core::User = decode_import_row(val, "users", row + 1)?;
+            // IMPORT-05: roles are not an exported arm, so a package role the
+            // target lacks (an install-authored custom role) would otherwise
+            // make `users.role_id` / `assignments.role_id` fail the foreign
+            // key and abort the WHOLE restore. Resolve against this install's
+            // live roles and fall back to the zero-grant built-in `role-custom`.
+            let role = Store::new(&tx).resolve_import_role(&user.role_id)?;
+            if let Some(original) = role.fallback.as_deref() {
+                roles_substituted.push((original.to_owned(), role.role_id.clone()));
+            }
             upsert.execute(rusqlite::params![
                 user.id,
                 user.username,
                 user.display_name,
-                user.role_id,
+                role.role_id,
                 now,
                 now,
             ])?;
-            assignments.execute(rusqlite::params![user.id, user.role_id, now])?;
+            assignments.execute(rusqlite::params![user.id, role.role_id, now])?;
             total.set(total.get() + 1);
         }
     }
@@ -746,6 +759,17 @@ pub(crate) fn run_import_kasirpkg(
     if products_without_category > 0 {
         eprintln!(
             "  {products_without_category} product(s) imported WITHOUT a category: the package referenced a category row that neither the package nor this store carries. Assign them in the catalog after the import."
+        );
+    }
+    if !roles_substituted.is_empty() {
+        eprintln!(
+            "  {} user(s) imported under role-custom: the package assigned a role this install does not have ({}). The role has no permissions; assign the right permissions in Staff after the import.",
+            roles_substituted.len(),
+            roles_substituted
+                .iter()
+                .map(|(original, fallback)| format!("{original} -> {fallback}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     if settings_failed > 0 {
