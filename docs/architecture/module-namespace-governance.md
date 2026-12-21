@@ -94,7 +94,7 @@ A module that reads or writes another vertical's data declares the dependency in
 cross-vertical edge introduced in code without the matching manifest declaration is a review finding.
 
 **Rationale:** the manifest is the only machine-readable statement of what a module needs
-(`platform/kernel/src/manifest.rs:42-48`). A dependency that exists in SQL but not in the manifest is <!-- dead-ref: ok: verified 2026-10-19; manifest.rs:42-48 is the dependency-fields block the sentence names -->
+(`platform/kernel/src/manifest.rs:44-54` — `dependencies` at `:44`, `permissions` at `:48`, `capabilities` at `:54`). A dependency that exists in SQL but not in the manifest is
 invisible to `every_module_manifest_is_registered` and to any future ordering check.
 
 **How it is checked:** the checker compares declared `dependencies` against the cross-vertical tables
@@ -124,10 +124,10 @@ scattered across call sites.
 `capabilities` array from the ownership map plus declared dependencies (`read:<id>` + `write:<id>` when
 the module owns tables, plus `read:<dep>` per dependency — 36 capabilities across 14 manifests). The
 `capability-parity` gate (`scripts/gates.json`; `verify-namespace-governance.py --check-capabilities`)
-fails on any drift, and `--emit-capabilities` rewrites the manifests. The **runtime** half — routing the
-`NamespacedStore` grant set from the manifest at wrap time, and rejecting a grant naming an undeclared
-module — remains open (recorded as PARTIAL in `docs/records/superseded/phase4-implementation-tickets.md`); each
-module still constructs its store with an explicit `Grants` value.
+fails on any drift, and `--emit-capabilities` rewrites the manifests. The **runtime** half has also
+landed: eight wrapped repositories derive their grants via `Grants::from_manifest_json(OWNER, MANIFEST)`,
+and `Kernel::verify_namespace_grants` (`platform/kernel/src/kernel/lifecycle.rs:191`) checks them at boot
+(details and live verifier status in [`module-namespace-firewall.md`](module-namespace-firewall.md)).
 
 ---
 
@@ -208,18 +208,19 @@ capability. Its baseline entry and T3 marker went with it. See
 The plan's Phase 4 replaces the soft posture. Delivered so far:
 
 - **P4.3** deleted `NamespacedStore::raw()`, so there is no unchecked-SQL hatch;
-- **P4.1 (manifest half)** populated every manifest `capabilities` array and added the `capability-parity`
-  gate; the runtime grant routing remains open;
+- **P4.1** populated every manifest `capabilities` array, added the `capability-parity` gate, and wired
+  the runtime half (`Grants::from_manifest_json` in 8 wrapped repos + `Kernel::verify_namespace_grants`
+  at `platform/kernel/src/kernel/lifecycle.rs:191`);
+- **P4.2** defined `pub trait ReportingFacade` (`crates/kasirmu-core/src/db/facade.rs:36`, impl at `:91`);
 - **P4.4** proved the manifest capability set is the boot-path boundary
   (`platform/startup/tests/boot_capability.rs`);
 - **P4.5** flipped this gate to `--strict`, so an undeclared dependency blocks;
+- **P4.6** published the completion page ([`module-namespace-firewall.md`](module-namespace-firewall.md));
 - reporting already uses the sanctioned facade (the sole bypass edge retired in Phase 3 P3.1).
 
-Still open: **P4.1 runtime half** (route `Grants` from the manifest at wrap time), **P4.2**
-(`trait ReportingFacade`), and **P4.6** (the completion page). The breakdown is in
-`docs/records/superseded/phase4-implementation-tickets.md`; the map is `modules/ownership.json`.
+Historical ticket breakdown: `docs/records/superseded/phase4-implementation-tickets.md`; the map is `modules/ownership.json`.
 
-When P4.6 lands, the allowlist and the baseline in §4 both empty. Until then, this document and
+Until the remaining frozen loyalty→gift_cards edge in §4 is retired, this document and
 `scripts/namespace-governance-baseline.json` are the frozen record of what is tolerated, and
 `scripts/verify-namespace-governance.py --strict` fails the moment a new violation appears.
 
@@ -228,7 +229,7 @@ When P4.6 lands, the allowlist and the baseline in §4 both empty. Until then, t
 
 > **Completion criteria** for the firewall this document describes are stated on one
 > page: [`module-namespace-firewall.md`](module-namespace-firewall.md). It names what is
-> mechanically true today and the one named runtime gap (P4.1 partial).
+> mechanically true today.
 
 ## References
 

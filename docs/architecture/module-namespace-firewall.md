@@ -97,10 +97,10 @@ dependency), and `the_real_loyalty_grant_names_a_declared_dependency` pins the i
 `scripts/verify-core-size.py` enforces a ceiling on `crates/kasirmu-core` production lines
 (`scripts/core-size-baseline.json`). The required gate `core-size-ratchet`
 (`scripts/gates.json`) fails when core grows above the recorded ceiling without a
-deliberate `--emit-baseline` commit. Current ceiling: **40900 lines across 178 files**
-(`scripts/core-size-baseline.json`; re-measured live 2026-12-08 — `python3
-scripts/verify-core-size.py` reports 40900 vs ceiling 40900, headroom 0, exit 0, split
-db 27670 + non-db 13230. QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
+deliberate `--emit-baseline` commit. Current ceiling: **41439 lines across 181 files**
+(`scripts/core-size-baseline.json`; re-measured live 2026-12-21 — `python3
+scripts/verify-core-size.py` reports 41438 vs ceiling 41439, headroom 1, exit 0, split
+db 28169/28170 + non-db 13269/13269. QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
 history (raised 2026-10-24 — 40597 → 40616, +19 attributable to
 `PaymentSplitArg::effective_gateway_status` in `payment.rs`, the ADR-64 tender
 lifecycle state machine, with eight other files of incidental churn offset by −7 of

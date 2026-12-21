@@ -221,3 +221,5 @@ question is answered and only the work remains.
      a broader grep would be the way to falsify it. The ARCH-01 finding's own OPEN status was read,
      not re-derived. No implementation exists to verify: §6 is a sketch, and this ADR is honest that
      it is one. -->
+
+> last audited 08-12-26 by docs-auditor

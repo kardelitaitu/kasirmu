@@ -57,9 +57,9 @@ on a physical Android device (phone or tablet).
 | Android device | 8.0+ (API 26 — the app's `minSdkVersion`) | Settings → About → Software info |
 | USB cable | Data transfer capable | `adb devices` shows device |
 | USB Debugging | Enabled | Developer Options → USB Debugging |
-| JDK | 21+ (CI uses temurin 21 — `.github/workflows/android.yml:105`) | `javac --version` |
+| JDK | 21+ (CI uses temurin 21 — `.github/workflows/android.yml:122-126`) | `javac --version` |
 | Android SDK | 36+ (`build.gradle.kts` sets `compileSdk = 36` / `targetSdk = 36`) | `sdkmanager --list \| grep 'platforms'` |
-| Android NDK | 30.x — CI installs `30.0.14904198` (`.github/workflows/android.yml:131`) | `sdkmanager --list \| grep 'ndk'` |
+| Android NDK | 30.x — CI installs `30.0.14904198` (`.github/workflows/android.yml:146-149`) | `sdkmanager --list \| grep 'ndk'` |
 | Rust toolchain | stable (1.88+) | `rustc --version` |
 | Node.js | >=22 LTS | `node --version` |
 | cargo-ndk | latest | `cargo install cargo-ndk --locked` |
@@ -73,7 +73,7 @@ on a physical Android device (phone or tablet).
 1. Install [Android Studio](https://developer.android.com/studio)
 2. SDK Manager → SDK Platforms → Check **Android 15.0 (API 36)** — required by
    `compileSdk = 36`
-3. SDK Manager → SDK Tools → Check **NDK (Side by side)** → version 30.x (match CI's `30.0.14904198`, `.github/workflows/android.yml:131`)
+3. SDK Manager → SDK Tools → Check **NDK (Side by side)** → version 30.x (match CI's `30.0.14904198`, `.github/workflows/android.yml:146-149`)
 4. Note the SDK path from **Android Studio → SDK Manager → Android SDK Location**
 
 **Option B — Command line (headless):**
@@ -96,11 +96,11 @@ yes | ~/Android/cmdline-tools/latest/bin/sdkmanager --licenses
 # Add to ~/.bashrc or ~/.zshrc (Linux/macOS)
 export ANDROID_HOME=$HOME/Android/Sdk
 export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/30.0.14904198
-export JAVA_HOME=/usr/lib/jvm/java-21-openjdk  # or your JDK path (CI: `java-version` 21, temurin, `.github/workflows/android.yml:105`)
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk  # or your JDK path (CI: `java-version` 21, temurin, `.github/workflows/android.yml:122-126`)
 export PATH=$PATH:$ANDROID_HOME/platform-tools
 ```
 
-> The `build.gradle.kts` pins no `ndkVersion`, so `ANDROID_NDK_HOME` selects the NDK — CI sets `30.0.14904198` (`.github/workflows/android.yml:131`).
+> The `build.gradle.kts` pins no `ndkVersion`, so `ANDROID_NDK_HOME` selects the NDK — CI sets `30.0.14904198` (`.github/workflows/android.yml:146-149`).
 
 ```powershell
 # Windows PowerShell — add to $PROFILE

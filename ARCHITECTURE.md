@@ -571,15 +571,15 @@ All 6 restructuring phases have been completed.
   `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1 is the generated PG schema), embedded by the
   `include_str!` list in `crates/kasirmu-core/src/migrations.rs`. Re-derive both numbers — this
   line has been corrected repeatedly (44 → 59 → 67 → 69 → 74) because a migration lands with most
-  slices. **Re-derived 2026-12-08: 84 SQL files in all** — 83 SQLite plus the one generated PG file
-  (`ls crates/kasirmu-core/migrations/*.sql | wc -l` → 84,
-  `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1, so 83 hand-written). The 74 and 76
+  slices. **Re-derived 2026-12-21: 85 SQL files in all** — 84 SQLite plus the one generated PG file
+  (`ls crates/kasirmu-core/migrations/*.sql | wc -l` → 85,
+  `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1, so 84 hand-written). The 74, 76, and 84
   above are dated history, not counts; take the live number from the command, never from this
-  sentence. The 44 → 59 → 67 → 69 → 74 → 76 series is that history in one line.
+  sentence. The 44 → 59 → 67 → 69 → 74 → 76 → 84 series is that history in one line.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at
   **application-state construction**, not by a platform subsystem:
-  `apps/desktop-tauri/src/state.rs:260` (`impl AppState`), `apps/mobile-tauri/src/state.rs:194` (`impl AppState`),
-  `pool_size`/`max_attempts` at `apps/cloud-server/src/db.rs:145` and `apply_schema` at `:154` (file and in-memory), `Result` at `crates/kasirmu-api/src/lib.rs:466`
+  `apps/desktop-tauri/src/state.rs:296` (`migrations::run`), `apps/mobile-tauri/src/state.rs:239` (`migrations::run`),
+  `pool_size`/`max_attempts` at `apps/cloud-server/src/db.rs:128` and `apply_schema` at `:137` (file and in-memory), `Result` at `crates/kasirmu-api/src/lib.rs:478`
   (`serve()`) and `crates/kasirmu-cli`. The `:212`/`:117`/`:134`/`:457` citations this line carried were
   correct when written and have drifted with the files they name — re-derive with
   `git grep -n 'migrations::run' -- apps crates`.
@@ -610,17 +610,17 @@ All 6 restructuring phases have been completed.
 - **Auth**: JWT HS256 tokens. `POST /api/v1/tokens` creates them; when `OZ_ADMIN_KEY` is configured the mint requires the matching `X-Admin-Key` header (dev mode stays open when unset). `auth_middleware` guards protected routes.
 - **Sync plan gating** (ADR sync-plan-gating): with `OZ_ENFORCE_PLANS=1`, tenants on the `free` plan (or with no plan row) are refused with `403 {"error":"plan_required"}` on plan-gated routes; plans live in the `tenant_plans` table, are set via `PUT /api/v1/tenants/{tenant_id}/plan`, and are upgraded automatically by paid Stripe subscriptions via the webhook.
   > ⚠️ **The sync router this paragraph used to describe is not registered in this router.** `push`/`pull`/`status`/`snapshot`/`conflicts` are served by `apps/cloud-server` (`apps/cloud-server/src/routes/sync*.rs`); a `git grep -n plan_middleware -- crates/kasirmu-api/src` returns exactly one hit and it is a **doc comment** in `routes/plans.rs:36`. The middleware this line named does not exist under that spelling in the crate. Read the 403 behaviour against the cloud server, not this router. (Corrected 2026-10-19.)
-- **Routes** (registered in `crates/kasirmu-api/src/lib.rs:301-420`; this is a sample, not the full list — the registration band runs from `let public = Router::new()` at :301 to the `Router::new().merge(public).merge(protected)` at :414-420, and the old `:302-393` citation stopped covering it on 2026-10-19): <!-- dead-ref: ok: verified 2026-10-19; :301-420 is the route registration band (router assembled at :301 and :414-420) -->
+- **Routes** (registered in `crates/kasirmu-api/src/lib.rs:301-428`; this is a sample, not the full list — the registration band runs from `let public = Router::new()` at :301 to the `Router::new().merge(public).merge(protected)` at :426-428, and the old `:302-393` / `:301-420` citations stopped covering it as routes grew): <!-- dead-ref: ok: verified 2026-12-21; :301-428 is the route registration band (router assembled at :301 and :426-428) -->
   - Public: `GET /api/v1/health`
   - Admin (`X-Admin-Key` when `OZ_ADMIN_KEY` is set; open in dev): `POST /api/v1/tokens`, `PUT /api/v1/tenants/{tenant_id}/plan`
   - Protected (JWT): `GET/POST /api/v1/products`, `GET /api/v1/products/{sku}`, `PATCH /api/v1/products/{sku}/stock`, `GET /api/v1/categories`,
     plus terminals, settings, tax-rates, exchange-rates (+ `/latest`, `/latest/{from}/{to}`, `/{id}`), `/tenants/me/plan`, users,
     memos (`sync`/`active`/`{memo_id}/ack`), sales (+ `/{id}`, `/{id}/status`), and images (+ `:pack`, `:missing`, `/{hash16}`).
-- **Tests**: integration/unit tests live in-crate (388 `#[test]`/`#[tokio::test]` attributes across 21 `*_tests.rs` files, re-derived 2026-12-08 with `git grep -c -E '#\[(tokio::)?test\]' -- crates/kasirmu-api`; the crate has no top-level `tests/` directory, so that count covers every test in it).
+- **Tests**: integration/unit tests live in-crate (403 `#[test]`/`#[tokio::test]` attributes across 23 `*_tests.rs` files, re-derived 2026-12-21 with `git grep -c -E '#\[(tokio::)?test\]' -- crates/kasirmu-api`; the crate has no top-level `tests/` directory, so that count covers every test in it).
 
 ### kasirmu-cli
 - **Responsibilities**: Command-line administration tool (`kasir` binary, `[[bin]] name` in `crates/kasirmu-cli/Cargo.toml:11`).
-- **Subcommands** (via clap, `crates/kasirmu-cli/src/cli.rs:40`): `migrate`, `init-db`, `product`, `category`, <!-- dead-ref: ok: cites the Command enum at :40; the prose token on that line resolves earlier (verified 2026-10-19) -->
+- **Subcommands** (via clap, `crates/kasirmu-cli/src/cli.rs:48`): `migrate`, `init-db`, `product`, `category`, <!-- dead-ref: ok: cites the Command enum at :48; the prose token on that line resolves earlier (verified 2026-12-21) -->
   `inventory`, `sale`, `customer`, `user`, `backup`, `restore`, `export`, `import`, `seed-demo`,
   `export-csv`, `credential-deltas`, `stock-variance`, `rekey` — read live from the `Command` enum, not from this page
   (this line listed three and called two of them stubs long after they were implemented).
@@ -718,7 +718,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
 
 ## Extensibility
 - New device drivers can be added under `crates/kasirmu-hal/src/drivers/` by implementing the relevant trait.
-- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`plugins_dir` at `apps/desktop-tauri/src/state.rs:435`).
+- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`plugins_dir` at `apps/desktop-tauri/src/state.rs:436`).
 - Payment gateway integrations can be introduced as separate crates linked to `kasirmu-core`.
 - New REST endpoints go in `crates/kasirmu-api/src/routes/` and are registered in `lib.rs`.
 - See [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed execution roadmaps covering dynamic module lifecycle hot-reloading (`platform/kernel`), LAN peer-to-peer KDS sync, and Docker containerized cloud server deployments (`apps/cloud-server`).
@@ -728,7 +728,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
 ## License & Commercial Governance
 - **Proprietary & Confidential (`All Rights Reserved`)**: See [`LICENSE`](./LICENSE) for terms.
 - No commercial deployment, redistribution, or modification is permitted without an executed commercial license agreement from kasir.mu Contributors.
-- Internal developer contributions are governed under proprietary contributor agreements; all code strictly adheres to quality gates enforced at pre-commit and beyond (pre-commit, eight steps: LF normalization, bundle parity, FTL dedupe, migration column-type lint, PG drift guard, Go, FTL orphan lint, Rust format **check** over staged `.rs` files — added 2026-10-09; pre-push/CI additionally run `cargo fmt --all -- --check` and clippy, and the workspace-wide fmt left pre-commit on 2026-09-13). The live list of gates is whatever [`docs/operations/ci-pipeline.md`](./docs/operations/ci-pipeline.md) and `scripts/gates.json` say — do not re-derive it from this sentence.
+- Internal developer contributions are governed under proprietary contributor agreements; all code strictly adheres to quality gates enforced at pre-commit and beyond (pre-commit, nine steps: LF normalization, bundle parity, FTL dedupe, migration column-type lint, PG drift guard, Go, FTL orphan lint, Rust format **check** over staged `.rs` files — added 2026-10-09, and Rust compile over affected crates — added 2026-12-14; pre-push/CI additionally run `cargo fmt --all -- --check` and clippy, and the workspace-wide fmt left pre-commit on 2026-09-13). The live list of gates is whatever [`docs/operations/ci-pipeline.md`](./docs/operations/ci-pipeline.md) and `scripts/gates.json` say — do not re-derive it from this sentence.
 
 ---
 
@@ -744,8 +744,8 @@ no tooling reads them, so the rule was dropped by the 2026-09-23 documentation
 audit rather than kept as a requirement nothing satisfies.
 
 Every architectural change must create an Architecture Decision Record (ADR).
-As of 2026-12-08 there are 83 ADRs in `docs/decisions/` (plus 2 archived) — re-derived this pass, 79 → 83 —
-`ls docs/decisions/*.md | grep -v README | grep -v '\.status\.md$' | wc -l` → 83, where the
+As of 2026-12-21 there are 87 ADRs in `docs/decisions/` (plus 2 archived) — re-derived this pass, 79 → 83 → 87 —
+`ls docs/decisions/*.md | grep -v README | grep -v '\.status\.md$' | wc -l` → 87, where the
 two `.status.md` sidecars are frontmatter mirrors and not ADRs. Key documents include:
 ```
 docs/decisions/2026-01-15-module-system-design.md

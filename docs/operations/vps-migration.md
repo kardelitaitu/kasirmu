@@ -176,7 +176,7 @@ differ depending on which one you use.
 
 | Backend | Env var | Default | Migration step |
 |---------|---------|---------|---------------|
-| **SQLite** | `OZ_DB_PATH` | `/data/kasir.db` | `scp` the `.db` file to the new VPS |
+| **SQLite** | `OZ_DB_PATH` | `var/kasir.db` (Compose sets `/data/kasir.db`) | `scp` the `.db` file to the new VPS |
 | **PostgreSQL** | `DATABASE_URL` | (none) | Point the new server at the same PG instance — no file copy needed |
 
 ### SQLite (default)
@@ -836,7 +836,7 @@ docker run -d \
 > it. The one name the repository does own is the Rust package, `kasirmu-cloud`, which
 > `ops/docker/Dockerfile.server:187` builds and `:224` copies to `/app/kasirmu-cloud`.
 >
-> **Note:** If running without Docker, the binary is built via `cargo build --package kasirmu-cloud --bin kasirmu-cloud --release` and produces `target/release/kasirmu-cloud`. Defaults: `OZ_API_PORT=3099`, `OZ_DB_PATH=/data/kasir.db`.
+> **Note:** If running without Docker, the binary is built via `cargo build --package kasirmu-cloud --bin kasirmu-cloud --release` and produces `target/release/kasirmu-cloud`. Defaults: `OZ_API_PORT=3099`, `OZ_DB_PATH=var/kasir.db` (Compose overrides `OZ_DB_PATH` to `/data/kasir.db`).
 
 **2. Verify the new server is healthy**
 
@@ -967,7 +967,7 @@ docker run -d \
 > export OZ_REDIRECT_ONLY=true
 > export OZ_SYNC_REDIRECT_URL=https://pos-cloud.com
 > export OZ_API_PORT=3099
-> ./oz-cloud-server
+> ./kasirmu-cloud
 > ```
 
 **6. Verify the redirect is working**
@@ -1051,10 +1051,10 @@ This is the safety net — it always works regardless of Layers 1 and 2.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `OZ_DB_PATH` | `/data/kasir.db` | Path to the SQLite database file |
+| `OZ_DB_PATH` | `var/kasir.db` (Compose sets `/data/kasir.db`) | Path to the SQLite database file |
 | `OZ_API_PORT` | `3099` | HTTP server listen port |
-| `OZ_REDIRECT_ONLY` | (unset) | Run in redirect-only mode. Requires `OZ_SYNC_REDIRECT_URL` — `config.rs:194` refuses to start without it (`OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set`), because the redirect router `.expect()`s a URL that construction guarantees. |
-| `OZ_SYNC_REDIRECT_URL` | (unset) | New server URL for migration redirect. **Set it together with `OZ_REDIRECT_ONLY=true`** — only the ONE direction is enforced: `config.rs:194` refuses to start when `OZ_REDIRECT_ONLY=true` is set without a URL (`OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set`). ⚠️ **The reverse is NOT checked** — setting the URL on its own does not fail startup. (The 2026-09-29 version of this row claimed a second validator at `config_validator.rs:194-205` rejecting exactly that; no such check exists. `config_validator.rs` lives in the `kasirmu-core` crate, is not read by the cloud server's config path, and grep shows `sync_redirect_url` is touched only at `config.rs:192/194` — the `is_none()` arm. Treat a stray URL as harmless-but-inert, not as a startup error.) |
+| `OZ_REDIRECT_ONLY` | (unset) | Run in redirect-only mode. Requires `OZ_SYNC_REDIRECT_URL` — `config.rs:212-214` refuses to start without it (`OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set`), because the redirect router `.expect()`s a URL that construction guarantees. |
+| `OZ_SYNC_REDIRECT_URL` | (unset) | New server URL for migration redirect. **Set it together with `OZ_REDIRECT_ONLY=true`**: `config.rs:212-214` refuses to start when `OZ_REDIRECT_ONLY=true` is set without a URL (`OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set`). For the reverse direction, `crates/kasirmu-core/src/config_validator.rs:194-205` emits `"OZ_SYNC_REDIRECT_URL is set but OZ_REDIRECT_ONLY is not 'true'"` — `apps/cloud-server/src/main.rs:241` exits `1` under `--validate-config`, and `main.rs:266-270` logs it as a non-blocking `tracing::warn!` at normal startup. |
 | `OZ_API_SECRET` | (required) | JWT signing secret for API authentication |
 | `RUST_LOG` | `info` | Log level filter (`debug`, `info`, `warn`, `error`) |
 

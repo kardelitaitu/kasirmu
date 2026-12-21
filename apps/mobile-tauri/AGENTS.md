@@ -49,7 +49,7 @@ export GRADLE_USER_HOME="/Volumes/External/cache/gradle"
 > Measured sizes: SDK 3.1 GiB (NDK 30.0.14904198 is ~2.6 GiB of it), Gradle cache empty
 > until the first build (~2 GB of distribution + AGP dependencies).
 
-> ⚠️ **The NDK version is `30.0.14904198`, matching `.github/workflows/android.yml:131`.**
+> ⚠️ **The NDK version is `30.0.14904198`, matching `.github/workflows/android.yml:146-149`.**
 > `kasirmu-mac-patch/README-MAC-SETUP.md` step 1 installs `ndk;30.0.16248370` — a
 > *different* revision. Follow this file, not the setup kit, or a local build stops
 > matching what CI produces. Note `sdkmanager` reports 14904198 as r30-beta1; that is

@@ -39,7 +39,7 @@ opts in may oversell; a location that does not must be refused.
 > 1. The write path is no longer "a raw `UPDATE inventory SET qty = qty + ?1`".
 >    `adjust_stock_at_location_with_reason`
 >    (`crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:190`) is the canonical
->    writer — 51 call sites (19 in production files across 9 files) and the only one a
+>    writer — 57 call sites (19 in production files across 9 files) and the only one a
 >    new caller should use; it performs an
 >    `INSERT … ON CONFLICT DO UPDATE` on **`stock_summary`** as the canonical row
 >    (`adjust.rs:282-289`), then a recomputed-SUM upsert on the legacy `inventory`
@@ -62,7 +62,7 @@ invariant itself:
 
 | Layer | Where | What it does |
 |---|---|---|
-| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:249` | `.filter(\|&v\| v >= 0)` on the new quantity inside `adjust_stock_at_location_with_reason`; rejects with `CoreError::InsufficientStockAtLocation`. **The two rows that used to sit here — `products_stock_query.rs:470` and `products_stock_adjust/batch.rs:156` — are inside `#[deprecated]` functions** (`products_stock_query.rs:435`, `batch.rs:132`), so they are no longer the guard. Corrected 2026-10-19: they do still run, because two production callers of the deprecated `Store::adjust_stock` remain — `platform/sync/src/queue.rs:587` (the sync-replay stock arm) and `crates/kasirmu-api/src/routes/products.rs:464` (plus `crates/kasirmu-cli/src/commands/catalog.rs:127`) — so read the floor as "guarded on the canonical path", not "unreachable" |
+| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:249` | `.filter(\|&v\| v >= 0)` on the new quantity inside `adjust_stock_at_location_with_reason`; rejects with `CoreError::InsufficientStockAtLocation`. **The two rows that used to sit here — `products_stock_query.rs:470` and `products_stock_adjust/batch.rs:156` — are inside `#[deprecated]` functions** (`products_stock_query.rs:435`, `batch.rs:132`), so they are no longer the guard. Corrected 2026-10-19: they do still run, because two production callers of the deprecated `Store::adjust_stock` remain — `platform/sync/src/queue.rs:600` (the sync-replay stock arm), `apps/mobile-tauri/src/commands/products.rs:76,333`, and `crates/kasirmu-api/src/routes/products.rs:464` (plus `crates/kasirmu-cli/src/commands/catalog.rs:127`) — so read the floor as "guarded on the canonical path", not "unreachable" |
 | **Database (conditional)** | trigger pair `stock_summary_qty_nonnegative_{insert,update}` (`crates/kasirmu-core/migrations/20261012_stock_summary_qty_nonnegative.sql`) | rejects the `stock_summary` upsert — but **only when that location's binding has NOT opted into `allow_negative_stock`**, so it never fights the opt-in path. `rusqlite::ErrorCode::ConstraintViolation` (primary code 19) is mapped to the same error variant, which also covers a CHECK's 787 (`adjust.rs:290-299`) |
 
 **Measured, not assumed:** relaxing the Rust guard to `v >= i64::MIN` still fails,
@@ -75,7 +75,7 @@ construction — that path is meant to succeed.
 - `foundation/src/inventory_tests.rs:307` — `inventory_new_rejects_negative_qty`
 - `foundation/src/inventory_proptests.rs:167` — `inventory_rejects_negative_qty_at_construction` (property: any `qty` in `i64::MIN..0` panics)
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_overselling_the_same_stock_contain_the_overspend` (two partitioned devices sell 30 of 50 each; the pair converges at 20, having REFUSED the other's duplicate deduction)
-- `crates/kasirmu-core/src/db/products_tests.rs:2751` — `negative_stock_event_fires_when_allow_negative_enabled` (pins the OPT-IN path, so the conditional clause above is tested rather than merely documented)
+- `crates/kasirmu-core/src/db/products_tests.rs:2753` — `negative_stock_event_fires_when_allow_negative_enabled` (pins the OPT-IN path, so the conditional clause above is tested rather than merely documented)
 
 ---
 

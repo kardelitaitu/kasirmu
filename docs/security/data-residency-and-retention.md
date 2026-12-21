@@ -70,8 +70,8 @@ Cloud Postgres (row-level-security enforced on all tenant-bearing tables —
   one narrow exception since `20260920_audit_retention.sql`: DELETE is allowed
   only while a `settings` row with key `audit.retention_sweep_active` exists,
   which `Store::sweep_audit_retention` writes around its own deletes
-  (`SWEEP_MARKER_KEY`, `crates/kasirmu-core/src/db/audit.rs:584`, inserted at :651-655
-  and removed at :660-663, both inside the one transaction the sweep opens). An auditor asking whether audit rows can be
+  (`SWEEP_MARKER_KEY`, `crates/kasirmu-core/src/db/audit.rs:584`, inserted at :664-668
+  and removed at :710-713, both inside the one transaction the sweep opens). An auditor asking whether audit rows can be
   deleted therefore gets a two-part answer: not by any ordinary path, and yes
   by the tier retention sweep, which announces itself in the same database.
 - **Ops**: `offline_queue`, `sent_reports`, `exchange_rates`,
@@ -96,7 +96,7 @@ or in the Rust crates. Server-side `/metrics` (Prometheus) are operational
 counters/latencies, not user tracking, and the license server exposes no metrics at all
 (runbook §2) — precise about which process, because the deployed image answers `/metrics`
 anyway: Caddy routes it to `localhost:3099`, and that is `oz-cloud-server`
-(`apps/unified/Caddyfile:95`, `apps/unified/supervisord.conf:3`,
+(`apps/unified/Caddyfile:110-112`, `apps/unified/supervisord.conf:3`,
 `apps/cloud-server/src/config.rs:216` — `OZ_API_PORT`, default `3099`). PocketBase and the license code listen on `:8080`
 and register no metrics route. Both statements are true about different things, and for a
 residency policy the difference is load-bearing: an auditor asking whether *auth* data can
@@ -111,7 +111,7 @@ leave via metrics has to look at the sync server, not at the absence of a route 
 | `offline_queue` (cloud) | **90 days**, enforced | hourly prune, 500-row batches (`start_prune_loop_pg`; runbook §3.6) |
 | `sent_reports` dedup claims (cloud) | **90 days**, enforced | same prune |
 | Memos (device) | archived → purged at **30 days** | retention sweep (`c8d2a54f` enforced via `archived_at`; daemon `5ee1064a`; `20260914_memo_retention.sql`) |
-| `audit_log` (tenant-facing) | **tier window**, enforced | hourly daemon sweep: `Store::sweep_audit_retention` (`db/audit.rs:522`), called from `apps/desktop-tauri/src/setup_daemons.rs:329`/`:354` and `apps/mobile-tauri/src/setup_daemons.rs:122`. Plus 90d / Pro 180d / Premium 365d / Enterprise 1095d / Free & OneTime no entitlement
+| `audit_log` (tenant-facing) | **tier window**, enforced | hourly daemon sweep: `Store::sweep_audit_retention` (`db/audit.rs:633`), called from `apps/desktop-tauri/src/setup_daemons.rs:329`/`:354` and `apps/mobile-tauri/src/setup_daemons.rs:122`. Plus 90d / Pro 180d / Premium 365d / Enterprise 1095d / Free & OneTime no entitlement
   (`Tier::audit_retention_days`, `crates/kasirmu-core/src/subscription/tier.rs:198` — a bare
   `subscription.rs` names a different file that does not hold this function) |
 | `audit_log` rows within the window | **infinite**, immutable by trigger | the sweep only deletes PAST the window; see the trigger exception in §2 |
@@ -173,7 +173,7 @@ Implemented today:
 1. **No sync-DB purge.** License-server tenant deletion does not touch the
    Postgres sync DB: there is no per-tenant **erasure** in `crates/kasirmu-api`
    (verified at HEAD). Wording matters here, because the crate does contain one
-   tenant-scoped `DELETE` in production code — `pg/memos.rs:261`,
+   tenant-scoped `DELETE` in production code — `pg/memos.rs:281`,
    `DELETE FROM memos WHERE tenant_id = $1 AND NOT (id = ANY($2))` — and it is
    snapshot *reconciliation* during a memo push, not a right-to-be-forgotten
    path. Grep alone would therefore report a false purge capability: what is

@@ -45,7 +45,7 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:109
   │
   ├─ load_all                               platform/startup/src/lib.rs:165
   │    │  Kernel::load_all                   platform/kernel/src/kernel/lifecycle.rs:267
-  │    ├─ resolve_dependencies (topo sort)   platform/kernel/src/kernel/lifecycle.rs:520
+  │    ├─ resolve_dependencies (topo sort)   platform/kernel/src/kernel/lifecycle.rs:529
   │    ├─ verify_capabilities (FAIL FAST)    platform/kernel/src/kernel/lifecycle.rs:278
   │    ├─ per module, in order:
   │    │    on_load                          platform/kernel/src/kernel/lifecycle.rs:303
@@ -56,7 +56,7 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:109
   │    Kernel::start_all                    platform/kernel/src/kernel/lifecycle.rs:332
   │    per module, in order: on_start
   │
-  ├─ subscribe_gated (11 sites)             platform/kernel/src/kernel/lifecycle.rs:729
+  ├─ subscribe_gated (11 sites)             platform/kernel/src/kernel/lifecycle.rs:755
   │    KernelError::MissingCapability on an ungranted topic
   │
   └─ init_pending_sale_reaper               platform/startup/src/lib.rs:554
@@ -89,7 +89,7 @@ must make the same declaration in its manifest `capabilities` list.
 
 `Kernel::load_all` (`platform/kernel/src/kernel/lifecycle.rs:267`) first resolves
 the dependency graph with `resolve_dependencies`
-(`platform/kernel/src/kernel/lifecycle.rs:520`) — a Kahn topological sort over the
+(`platform/kernel/src/kernel/lifecycle.rs:529`) — a Kahn topological sort over the
 `dependencies` each module returns (`foundation/src/contracts.rs:64`). A missing
 dependency is `KernelError::MissingDependency`; a cycle is
 `KernelError::CircularDependency`. A dependency's `on_load`/`on_start` always runs
@@ -124,7 +124,7 @@ already in `Loaded` status, which keeps a retry idempotent.
 
 Handler wiring does not use the raw bus. Each of the 11 subscription sites calls
 `Kernel::subscribe_gated`
-(`platform/kernel/src/kernel/lifecycle.rs:729`) with the module id, topic, and the
+(`platform/kernel/src/kernel/lifecycle.rs:755`) with the module id, topic, and the
 `subscribe:<event>` capability it needs:
 
 ```rust

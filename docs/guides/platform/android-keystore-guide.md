@@ -8,7 +8,7 @@
 
 ## Prerequisites
 
-- Java JDK 21+ (`keytool` must be on `PATH`) — CI's `Setup JDK 21` step pins temurin 21 (`.github/workflows/android.yml:105-109`)
+- Java JDK 21+ (`keytool` must be on `PATH`) — CI's `Setup JDK 21` step pins temurin 21 (`.github/workflows/android.yml:122-126`)
 - OpenSSL (for base64 encoding)
 - GitHub Admin access to the repository (to set secrets)
 

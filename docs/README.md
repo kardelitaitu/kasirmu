@@ -19,8 +19,8 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 > |---|---|---|
 > | **CLAIMS** — must be true | `architecture/` `guides/` `operations/` `security/` `legal/` `decisions/` | every count derived by command, never hand-restated |
 >
-> `decisions/` is the one hybrid home, by its own README's taxonomy: 35 `adrNN` decisions that are
-> eternal claims, beside 4 research notes and 14 phased-implementation docs that are dated
+> `decisions/` is the one hybrid home, by its own README's taxonomy: 39 `adrNN` decisions (66 ADRs total) that are
+> eternal claims, beside 4 research notes and 19 phased-implementation docs that are dated
 > investigations — their strength is their date, so read them as records wearing a claim's address.
 > Verified coherent 2026-12-08: the research → ADR → implementation chain holds (`crdt-sync-research`
 > → `adr for CRDT delta sync` → `platform/sync/src/{conflict.rs,crdt/,daemon.rs}`), and an exploration
@@ -31,10 +31,11 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 >
 > **Budgets — enforced by `scripts/check-docs-budget.py` and `scripts/verify-root-policy.py`** (steps
 > `docs budget` and `root policy` in `scripts/check.sh`, and the `static-gates` job in CI). No
-> tracked `.md` over 2,000 lines without a dated allowlist entry (AGENTS.md E4) — three are
-> allowlisted as of 2026-12-08, each with its reason and its promise: the open-findings
-> register, `operations/agent-gates.md` (line-pinned by five documents) and the Manager-2
-> campaign ledger. The repo root holds only allowlisted tool contracts, the human entry
+> tracked `.md` over 2,000 lines without a dated allowlist entry (AGENTS.md E4) — six are
+> allowlisted as of 2026-12-21, each with its reason and its promise: the open-findings
+> register, `operations/agent-gates.md` (line-pinned by five documents), the Manager-2
+> campaign ledger, `records/journal/JOURNAL-part-8.md`, `records/journal/JOURNAL-part-9.md`,
+> and `plans/_active/todo-bug-hunting-procedure.md`. The repo root holds only allowlisted tool contracts, the human entry
 > points and the owner's `todo.md`; every other root-plan name was **removed** from the
 > root-policy allowlist on purpose, so a plan file dropped back at the root fails the gate
 > — which is exactly how `todo-pricing-model.md` was caught on 2026-12-08 and moved to
@@ -52,7 +53,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 | [`decisions/`](./decisions/) | Architectural Decision Records (ADRs) — numbered ADRs, research notes, phased implementation docs, and the implementation-status table | [`README.md`](./decisions/README.md) — status table with deviations |
 | [`records/`](./records/) | **Records** — anything that was true on a date and is not a live claim. Holds the generated index plus lifecycle subfolders: `audits/` (audit reports), `superseded/` (retired docs, old plans, obsolete guides), `journal/`, `campaigns/`, `findings/`, `snapshots/`, `benchmarks/`, `releases/` | [`README.md`](./records/README.md) — generated, never hand-edited; [`audit-open-findings.md`](./records/findings/audit-open-findings.md) |
 | [`specs/`](./specs/) | Design specs — what should exist. Three numbering schemes coexist here and two IDs are duplicated across `_active/` and `_done/`; the README explains all of it | [`README.md`](./specs/README.md) — layout, the `0043-`/`c1-`/`p1-` prefixes, and the known 0047/0049 collision |
-| [`operations/`](./operations/) | Production runbook, deployment guides, platform build/test guides, and the agent operations handbook | [`runbook.md`](./operations/runbook.md) — unified Northflank deployment runbook; [`agent-gates.md`](./operations/agent-gates.md) — the eight pre-commit gates and their CI backstops, which AGENTS.md §2 cites by path but nothing linked to |
+| [`operations/`](./operations/) | Production runbook, deployment guides, platform build/test guides, and the agent operations handbook | [`runbook.md`](./operations/runbook.md) — unified Northflank deployment runbook; [`agent-gates.md`](./operations/agent-gates.md) — the nine pre-commit gates and their CI backstops, which AGENTS.md §2 cites by path but nothing linked to |
 | [`security/`](./security/) | **Policy only** since 2026-10-02 — incident response, PCI-DSS, data residency. The 9 dated audits moved to [`records/audits/security/`](./records/audits/security/) | [`INCIDENT_RESPONSE.md`](./security/INCIDENT_RESPONSE.md), [`PCI-DSS_CHECKLIST.md`](./security/PCI-DSS_CHECKLIST.md), [`data-residency-and-retention.md`](./security/data-residency-and-retention.md) — all three named, because a runbook nothing links to is a runbook nobody finds |
 | [`legal/`](./legal/) | Corporate and compliance documents, scoped by jurisdiction | [`README.md`](./legal/README.md) — jurisdiction index; [`id/`](./legal/id/) — PT Perorangan (Indonesia) |
 | [`guides/`](./guides/) | Reference documentation — architecture, user/admin guides, whitepapers, roadmaps | [`developer/`](./guides/developer/) · [`platform/`](./guides/platform/) · [`product/`](./guides/product/) · [`user/`](./guides/user/) — 21 guides in four groups, the four subdirectories linked rather than the files individually; [`ARCHITECTURE.md`](../ARCHITECTURE.md) — at repo root, canonical since 2026-09-23 |
@@ -111,7 +112,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 - **Spec phases:** `workspace-settings-phase-<N>-<slug>.md` in `specs/`
 - **Audit findings:** tracked in [`records/findings/audit-open-findings.md`](./records/findings/audit-open-findings.md)
 
-### The records index is generated, and nothing enforces its freshness
+### The records index is generated, and freshness is enforced
 
 This section used to make one claim. It now has to hold three, and they no longer share a
 state: read them apart, because collapsing them into a sentence is how the stale version got

@@ -427,7 +427,7 @@ the APK/AAB builds unsigned.
 |---------|-------------|-----|
 | `Android SDK not found` | `ANDROID_HOME` not set | Set env var to SDK path |
 | `NDK not found` | `ANDROID_NDK_HOME` not set | Set env var to NDK path |
-| `Could not find tools.jar` | Wrong JDK version | Install JDK 21 — the workflow pins `temurin`, `java-version: '21'` at `.github/workflows/android.yml:105-109` |
+| `Could not find tools.jar` | Wrong JDK version | Install JDK 21 — the workflow pins `temurin`, `java-version: '21'` at `.github/workflows/android.yml:122-126` |
 | `Rust cross-compile error` | Missing Rust target | `rustup target add aarch64-linux-android` |
 | `Unsupported class file major version` | JDK version mismatch | Use JDK 21 — 17 is the retired pin; a JBR's JDK 25 is what breaks Gradle |
 | `FAILURE: Build failed with an exception` | Check Gradle console | Run with `--stacktrace` flag |
