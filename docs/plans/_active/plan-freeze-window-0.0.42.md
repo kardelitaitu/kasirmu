@@ -356,3 +356,21 @@ not when the checklist above is full.
     `bash scripts/check.sh && cd ui && npm run check:all` not re-run since 2026-12-10; §3.2
     (Windows lane rebuild/digests) and §3.4 (tablet timing); `TOP-PIN-01` and `TENANT-UNIQUE-01`
     owner rulings; no push.
+
+- **2026-12-21 — verification re-run on the restructured `scripts/` tree, and two stale register
+  claims retired.** The day's folder restructure (`bde724523`, scripts grouped by purpose into
+  `checks/ verify/ release/ android/ db/ dev/ tests/`; `40ad14272` date-folded audit records) landed
+  with the full local matrix re-run end to end from step 1: **`bash scripts/check.sh` exit 0, 246
+  PASS / 0 FAIL, 926s** (`/tmp/check-final.log`; PATH pinned to the repo's rustup 1.98.1 toolchain).
+  Earlier in the day the full E2E also ran on a pre-restructure tree: **612 passed / 48 skipped /
+  0 failed, 14.0m** (`/tmp/e2e-full-after-fix3.log`), after 4 commits repairing selectors,
+  the price-override Confirm race, the section-delete tile click, and a 360px sales-history
+  overflow (`.sales-history-table-wrap { position: relative }`). Two register rows were closed in
+  between: `6c87a3bfe` struck the stale **GI-5 item 2** row (repaired in `881beeebe`, recorded in
+  `235dd1067`; `scripts/verify/verify-ftl-orphans.py --self-test` OK, 9 directions + 7 shell-ladder
+  cases, exit 0), and the records index was regenerated for it. **BR-T2 re-measured:** the
+  `pub async fn` counts in `apps/desktop-tauri/src/commands` are now **513 top-level vs 524
+  recursive** (register says 488/500, already stale by the time it was written) — the glob artefact
+  is the point of the row, not the number. **Still open:** §3.2 (Windows lane rebuild/digests, not
+  runnable on this host), §3.4 (physical-tablet stopwatch timing), `TOP-PIN-01` and
+  `TENANT-UNIQUE-01` owner rulings, ARCH-01 implementation (ADR-69 decided; post-freeze). No push.
