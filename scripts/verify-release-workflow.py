@@ -867,16 +867,17 @@ _FIXTURE_ANDROID_GATE = (
 )
 
 
-MUTATIONS: list[tuple[str, str, str]] = [
+MUTATIONS: list[tuple[str, str | re.Pattern[str], str]] = [
     ("demand an artifact nothing builds",
      "          for ext in AppImage exe dmg; do",
      "          for ext in AppImage exe dmg apk; do"),
+    # Regex anchors so Dependabot action-SHA bumps cannot turn these into SKIPs.
     ("unpinned action",
-     "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0",
-     "      - uses: actions/checkout@v7\n      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0"),
+     re.compile(r"(      - uses: actions/checkout@)[0-9a-f]{40}[^\n]*"),
+     r"\1v7"),
     ("fabricated action SHA",
-     "      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0",
-     "      - uses: actions/setup-node@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v7.0.0"),
+     re.compile(r"(      - uses: actions/setup-node@)[0-9a-f]{40}([^\n]*)"),
+     r"\1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\2"),
     ("reference a script that does not exist",
      "          node scripts/generate-latest-json.mjs --self-test",
      "          node scripts/generate-latest-manifest.mjs --self-test"),
@@ -1013,8 +1014,16 @@ ANDROID_MUTATIONS: list[tuple[str, str, str]] = [
      "      - name: Attest build provenance\n        if: startsWith(github.ref, 'refs/tags/v')\n        uses: actions/attest-build-provenance@",
      "      - name: Attest build provenance\n        uses: actions/attest-build-provenance@"),
     ("drop the Android attestation step",
-     "        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2\n        with:\n          subject-path: |\n            ${{ env.ANDROID_UPDATE_APK }}\n            latest-android.json",
-     "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2\n        with:\n          path: latest-android.json"),
+     re.compile(
+         r"        uses: actions/attest-build-provenance@[0-9a-f]{40}[^\n]*\n"
+         r"        with:\n"
+         r"          subject-path: \|\n"
+         r"            \$\{\{ env\.ANDROID_UPDATE_APK \}\}\n"
+         r"            latest-android\.json"
+     ),
+     "        uses: actions/upload-artifact@0000000000000000000000000000000000000000\n"
+     "        with:\n"
+     "          path: latest-android.json"),
     # The Android tag path builds and attaches its own manifest. release.yml's
     # release-validate checks the tag against the app versions, but it is a
     # different workflow: without the same gate here, android.yml alone could
@@ -1080,13 +1089,22 @@ def self_test(*, _ladder_owner=None) -> int:
         print(f"  baseline: {len(base)} unverifiable-pin finding(s) -- expected: no "
               ".git here, so git-log cross-references are unavailable")
 
+    def _apply(text: str, old: str | re.Pattern[str], new: str) -> tuple[str, bool]:
+        if isinstance(old, re.Pattern):
+            mutated, count = old.subn(new, text, count=1)
+            return mutated, count > 0
+        if old not in text:
+            return text, False
+        return text.replace(old, new, 1), True
+
     rc = 0
     for name, old, new in MUTATIONS:
-        if old not in original:
+        mutated, applied = _apply(original, old, new)
+        if not applied:
             print(f"  SKIP    {name:40s} anchor missing -- test needs updating")
             rc = 1
             continue
-        found = validate(original.replace(old, new, 1))
+        found = validate(mutated)
         ok = bool(found)
         print(f"  {'CAUGHT ' if ok else 'MISSED!'} {name:40s} "
               f"{(found[0][:60] if found else '')}")
@@ -1105,11 +1123,12 @@ def self_test(*, _ladder_owner=None) -> int:
         return 1
     print("  baseline: android.yml clean")
     for name, old, new in ANDROID_MUTATIONS:
-        if old not in android_original:
+        mutated, applied = _apply(android_original, old, new)
+        if not applied:
             print(f"  SKIP    {name:40s} anchor missing -- test needs updating")
             rc = 1
             continue
-        found = validate_android(android_original.replace(old, new, 1))
+        found = validate_android(mutated)
         ok = bool(found)
         print(f"  {'CAUGHT ' if ok else 'MISSED!'} {name:40s} "
               f"{(found[0][:60] if found else '')}")
