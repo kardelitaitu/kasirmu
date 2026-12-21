@@ -207,10 +207,10 @@ pub(crate) fn run_export_kasirpkg(
         // import arms write `''` and land the user inactive — so it is blanked
         // rather than omitted: omitting it fails
         // `serde_json::from_value::<User>` (the field has no
-        // `#[serde(default)]`), and all three import sites swallow that with
-        // `if let Ok(..)`, which would silently skip every user while the
-        // command reported success. Blanking keeps the key present and the
-        // shape unchanged.
+        // `#[serde(default)]`). Since IMPORT-04 the import arms fail loudly
+        // on a row they cannot decode, so omission would abort a restore of
+        // this package; blanking keeps the key present and readable while the
+        // import still writes `''`.
         for u in &mut usrs {
             u.pin_hash.clear();
         }
@@ -306,6 +306,26 @@ pub(crate) fn currency_to_utf8(product: &kasirmu_core::Product) -> Result<String
                 product.sku
             )
         })
+}
+
+/// Decode one row of an import arm, naming the arm and the 1-based row
+/// position when the JSON does not match the current row shape.
+///
+/// IMPORT-04: the five import arms used to be `if let Ok(row) =
+/// serde_json::from_value::<T>(val)`, which turned a drifted or hand-edited
+/// row into a silent skip. The whole type then imported zero rows, the
+/// counters said zero, and the command exited 0 — indistinguishable from a
+/// package that never carried that type. The export side was hardened
+/// against this shape by O-M50; the import side now fails the same way: the
+/// `?` aborts the import transaction, so nothing from a package that cannot
+/// be decoded is committed, and the error names the arm and row.
+fn decode_import_row<T: serde::de::DeserializeOwned>(
+    val: serde_json::Value,
+    arm: &'static str,
+    row: usize,
+) -> Result<T> {
+    serde_json::from_value(val)
+        .with_context(|| format!("decoding {arm} row {row} of the import package"))
 }
 
 /// Import data from an encrypted .kasirpkg file.
@@ -415,16 +435,15 @@ pub(crate) fn run_import_kasirpkg(
             "INSERT INTO categories (id, name, colour) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, colour = excluded.colour",
         )?;
-        for val in payload.categories {
-            if let Ok(cat) = serde_json::from_value::<kasirmu_core::Category>(val) {
-                let colour = if cat.colour.is_empty() {
-                    "#6366f1"
-                } else {
-                    cat.colour.as_str()
-                };
-                upsert.execute(rusqlite::params![cat.id, cat.name, colour])?;
-                total.set(total.get() + 1);
-            }
+        for (row, val) in payload.categories.into_iter().enumerate() {
+            let cat: kasirmu_core::Category = decode_import_row(val, "categories", row + 1)?;
+            let colour = if cat.colour.is_empty() {
+                "#6366f1"
+            } else {
+                cat.colour.as_str()
+            };
+            upsert.execute(rusqlite::params![cat.id, cat.name, colour])?;
+            total.set(total.get() + 1);
         }
     }
 
@@ -497,8 +516,9 @@ pub(crate) fn run_import_kasirpkg(
                 rows.collect();
             collected?
         };
-        for val in payload.products {
-            if let Ok(product) = serde_json::from_value::<kasirmu_core::Product>(val) {
+        for (row, val) in payload.products.into_iter().enumerate() {
+            let product: kasirmu_core::Product = decode_import_row(val, "products", row + 1)?;
+            {
                 // `?` on purpose: a non-UTF-8 currency is still a hard error
                 // and still aborts the whole import (RUST-07), and the old
                 // code only reached the conversion after the probe succeeded —
@@ -563,17 +583,16 @@ pub(crate) fn run_import_kasirpkg(
         // DO UPDATE. Removing this probe is a change to `kasirmu-core`'s API,
         // not to this file.
         let mut exists = tx.prepare_cached("SELECT 1 FROM sales WHERE id = ?1")?;
-        for val in sales {
-            if let Ok(sale) = serde_json::from_value::<kasirmu_core::Sale>(val) {
-                if !exists.exists(rusqlite::params![sale.id])? {
-                    // CLI-1 fix: use the tx-aware variant — the previous
-                    // `store.create_sale` opened a nested transaction on the
-                    // same connection ("cannot start a transaction within a
-                    // transaction") and rolled the whole import back.
-                    store.create_sale_in_tx(&tx, &sale)?;
-                }
-                total.set(total.get() + 1);
+        for (row, val) in sales.into_iter().enumerate() {
+            let sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
+            if !exists.exists(rusqlite::params![sale.id])? {
+                // CLI-1 fix: use the tx-aware variant — the previous
+                // `store.create_sale` opened a nested transaction on the
+                // same connection ("cannot start a transaction within a
+                // transaction") and rolled the whole import back.
+                store.create_sale_in_tx(&tx, &sale)?;
             }
+            total.set(total.get() + 1);
         }
     }
 
@@ -597,15 +616,14 @@ pub(crate) fn run_import_kasirpkg(
                  notes = excluded.notes,
                  updated_at = excluded.updated_at",
         )?;
-        for val in customers {
-            if let Ok(cust) = serde_json::from_value::<kasirmu_core::Customer>(val) {
-                let email_str = cust.email.map(|e| e.to_string());
-                let phone_str = cust.phone.map(|p| p.to_string());
-                upsert.execute(rusqlite::params![
-                    cust.id, cust.name, email_str, phone_str, cust.notes, now, now,
-                ])?;
-                total.set(total.get() + 1);
-            }
+        for (row, val) in customers.into_iter().enumerate() {
+            let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
+            let email_str = cust.email.map(|e| e.to_string());
+            let phone_str = cust.phone.map(|p| p.to_string());
+            upsert.execute(rusqlite::params![
+                cust.id, cust.name, email_str, phone_str, cust.notes, now, now,
+            ])?;
+            total.set(total.get() + 1);
         }
     }
 
@@ -645,8 +663,9 @@ pub(crate) fn run_import_kasirpkg(
         // Removing `pin_hash` from the export therefore needs
         // `#[serde(default)]` on `User::pin_hash` FIRST: the field has no
         // default, so `serde_json::from_value::<User>` fails on a row that
-        // omits it and every user is silently skipped — pinned by
-        // `modules/staff/src/models_tests.rs::user_deserialization_requires_pin_hash`.
+        // omits it, and since IMPORT-04 that failure aborts the import —
+        // pinned by
+        // `platform/core/src/staff_tests.rs::user_deserialization_requires_pin_hash`.
         let mut upsert = tx.prepare_cached(
             "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
              VALUES (?1, ?2, '', ?3, ?4, 0, ?5, ?6)
@@ -666,19 +685,18 @@ pub(crate) fn run_import_kasirpkg(
              VALUES (?1, ?2, 'global', 'all', 'all', ?3)
              ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at",
         )?;
-        for val in users {
-            if let Ok(user) = serde_json::from_value::<kasirmu_core::User>(val) {
-                upsert.execute(rusqlite::params![
-                    user.id,
-                    user.username,
-                    user.display_name,
-                    user.role_id,
-                    now,
-                    now,
-                ])?;
-                assignments.execute(rusqlite::params![user.id, user.role_id, now])?;
-                total.set(total.get() + 1);
-            }
+        for (row, val) in users.into_iter().enumerate() {
+            let user: kasirmu_core::User = decode_import_row(val, "users", row + 1)?;
+            upsert.execute(rusqlite::params![
+                user.id,
+                user.username,
+                user.display_name,
+                user.role_id,
+                now,
+                now,
+            ])?;
+            assignments.execute(rusqlite::params![user.id, user.role_id, now])?;
+            total.set(total.get() + 1);
         }
     }
 

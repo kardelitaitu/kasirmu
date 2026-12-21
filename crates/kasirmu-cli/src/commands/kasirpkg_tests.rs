@@ -568,9 +568,9 @@ fn kasirpkg_users_arm_never_carries_national_id_or_monthly_pay() {
 /// hash not included in export", `kasirmu-cli/src/commands/kasirpkg.rs`).
 ///
 /// The fix BLANKS the field rather than omitting it: `User::pin_hash` has no
-/// `#[serde(default)]`, and all three import arms swallow the resulting
-/// deserialization failure with `if let Ok(..)` — omitting the key would make
-/// an older install silently skip every user while reporting success. See
+/// `#[serde(default)]`, and since IMPORT-04 an import arm that cannot decode a
+/// row fails loudly and aborts the import — omitting the key would refuse a
+/// restore of a package this export produced. See
 /// `platform/core/src/staff_tests.rs::user_deserialization_requires_pin_hash`
 /// for the coupling this test depends on.
 ///
@@ -610,7 +610,7 @@ fn kasirpkg_users_arm_never_carries_pin_hash() {
     assert!(
         row.contains_key("pin_hash"),
         "the pin_hash key must remain present-but-blank; omitting it makes \
-         `from_value::<User>` fail and the import arms silently skip every user"
+         `from_value::<User>` fail and aborts an import since IMPORT-04"
     );
     assert_eq!(
         row.get("pin_hash").and_then(|v| v.as_str()),
@@ -1469,5 +1469,105 @@ fn kasirpkg_imports_a_products_only_package_without_its_category() {
         ),
         vec!["PRD-9".to_owned(), "<null>".to_owned()],
         "a category absent from both the package and the store must be written as NULL"
+    );
+}
+
+// ── IMPORT-04: a drifted row is a HARD error, not a silent per-row skip ──
+//
+// The five import arms used to be `if let Ok(row) = serde_json::from_value::<T>(val)`,
+// so a package written by a build whose row shape drifted (or a hand-edited
+// package) imported zero rows of that type, counted none, exited 0 and
+// reported success. The export side was hardened against this shape by O-M50;
+// the import side silently swallowed it. These tests pin the loud contract on
+// both the scalar-row case (products) and the coupling case (`users` missing
+// `pin_hash`, which is why the export blanks that key instead of omitting it).
+
+#[test]
+fn kasirpkg_import_reports_a_row_that_cannot_be_decoded() {
+    let conn = import_target_db();
+    let payload = KasirpkgPayload {
+        categories: vec![
+            serde_json::to_value(kasirmu_core::Category::new(
+                "cat-1", "Drinks", "#ff0000", "",
+            ))
+            .unwrap(),
+        ],
+        products: vec![
+            serde_json::to_value(product_fixture("PRD-1", "Coffee", 1_000, Some("cat-1"))).unwrap(),
+            serde_json::json!({ "id": "bad-product" }),
+        ],
+        customers: None,
+        users: None,
+        sales: None,
+        settings: None,
+    };
+    // Precondition: the second row really is undecodable (the retired arm
+    // would have skipped it without a trace).
+    assert!(
+        serde_json::from_value::<kasirmu_core::Product>(payload.products[1].clone()).is_err(),
+        "fixture must carry an undecodable product row"
+    );
+    let (path, _dir) = package_for(&payload);
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("an undecodable package row must abort the import, not be skipped");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("products") && rendered.contains("row 2"),
+        "the error must name the arm and the row: {rendered}"
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM categories", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0,
+        "the whole import must roll back, including rows decoded before the bad one"
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM products", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0,
+        "no product row may land when the package cannot be decoded"
+    );
+}
+
+#[test]
+fn kasirpkg_import_reports_a_user_row_missing_pin_hash() {
+    let conn = import_target_db();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        customers: None,
+        sales: None,
+        settings: None,
+        users: Some(vec![serde_json::json!({
+            "id": "u-bad",
+            "username": "bad",
+            "display_name": "Bad",
+            "role_id": "role-1",
+            "is_active": true,
+            "created_at": "",
+            "updated_at": ""
+        })]),
+    };
+    assert!(
+        serde_json::from_value::<kasirmu_core::User>(payload.users.as_ref().unwrap()[0].clone())
+            .is_err(),
+        "fixture must carry a user row that omits the required pin_hash"
+    );
+    let (path, _dir) = package_for(&payload);
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("a user row omitting pin_hash must fail the import loudly");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("users") && rendered.contains("pin_hash"),
+        "the error must name the arm and serde's missing field: {rendered}"
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0,
+        "a malformed user row must import nothing"
     );
 }

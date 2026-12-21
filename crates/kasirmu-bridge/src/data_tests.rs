@@ -2733,3 +2733,94 @@ fn no_backup_command_holds_the_global_guard_across_a_filesystem_call() {
         &["ctx.lock_global().await", "zip.write_all("],
     );
 }
+
+// ── IMPORT-04: a row the bridge cannot decode aborts the import loudly ──
+//
+// The five import arms in `data.rs` used to be `if let Ok(row) =
+// serde_json::from_value::<T>(val)`, so a drifted or hand-edited package
+// imported zero rows of that type, counted none, and returned `Ok` with
+// every `*_imported` count short — indistinguishable from an empty arm. The
+// export side was already hardened by O-M50; this pins the import side.
+
+/// Write one fixture package under a scratch dir and return both.
+fn import_fixture_package(
+    tag: &str,
+    payload: &kasirmu_core::kasirpkg::KasirpkgPayload,
+) -> (kasirmu_test_support::ScratchDir, std::path::PathBuf) {
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["categories".into(), "products".into(), "customers".into()],
+        std::collections::HashMap::new(),
+        payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new(tag);
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+    (dir, path)
+}
+
+#[tokio::test]
+async fn import_data_reports_a_row_that_cannot_be_decoded() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut product = kasirmu_core::Product::new(
+        "PRD-GOOD",
+        "Coffee",
+        kasirmu_core::Money {
+            minor_units: 1_000,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    product.id = "id-PRD-GOOD".to_owned();
+
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&product).expect("product serializes")],
+        sales: None,
+        customers: Some(vec![
+            serde_json::json!({ "id": "bad-customer" }),
+            serde_json::json!({ "id": "also-bad" }),
+        ]),
+        users: None,
+        settings: None,
+    };
+    assert!(
+        serde_json::from_value::<kasirmu_core::Customer>(
+            payload.customers.as_ref().unwrap()[0].clone()
+        )
+        .is_err(),
+        "fixture must carry an undecodable customer row"
+    );
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-decode", &payload);
+
+    let ctx = bridge.ctx();
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("an undecodable package row must abort the import, not be skipped");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("customers") && rendered.contains("row 1"),
+        "the error must name the arm and the row: {rendered}"
+    );
+
+    let conn = ctx.db.lock().await;
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .expect("count products");
+    assert_eq!(
+        products, 0,
+        "the whole import must roll back, including the products arm that ran before the bad row"
+    );
+}

@@ -400,9 +400,9 @@ async fn export_data_direct(
         // `crates/kasirmu-cli/src/commands/kasirpkg.rs`): `pin_hash` is
         // selected by `Store::list_users` and serialized by `User`, so it would
         // otherwise ride into every portable package. It is blanked rather than
-        // omitted because `User::pin_hash` has no `#[serde(default)]` and all
-        // three import arms swallow the resulting deserialization failure with
-        // `if let Ok(..)` — omitting the key would silently skip every user.
+        // omitted because `User::pin_hash` has no `#[serde(default)]`; since
+        // IMPORT-04 an import arm that cannot decode a row fails loudly and
+        // aborts the import, so omission would refuse a restore of this package.
         for u in &mut usrs {
             u.pin_hash.clear();
         }
@@ -531,6 +531,29 @@ pub async fn import_preview(
     })
 }
 
+/// Decode one row of an import arm, naming the arm and the 1-based row
+/// position when the JSON does not match the current row shape.
+///
+/// IMPORT-04: the five import arms used to be `if let Ok(row) =
+/// serde_json::from_value::<T>(val)`, which turned a drifted or hand-edited
+/// row into a silent skip. The whole type then imported zero rows, the
+/// counters said zero, and the command returned `Ok` — indistinguishable
+/// from a package that never carried that type. The export side was hardened
+/// against this shape by O-M50; the import side now fails the same way: the
+/// `?` aborts the import transaction, so nothing from a package that cannot
+/// be decoded is committed, and the error names the arm and row.
+fn decode_import_row<T: serde::de::DeserializeOwned>(
+    val: serde_json::Value,
+    arm: &'static str,
+    row: usize,
+) -> Result<T, BridgeError> {
+    serde_json::from_value(val).map_err(|e| {
+        BridgeError::Invalid(format!(
+            "decoding {arm} row {row} of the import package: {e}"
+        ))
+    })
+}
+
 /// Import data.
 pub async fn import_data(
     ctx: &BridgeCtx<'_>,
@@ -607,33 +630,33 @@ pub async fn import_data(
     }
 
     let mut categories_imported = 0;
-    for val in payload.categories {
-        if let Ok(cat) = serde_json::from_value::<kasirmu_core::Category>(val) {
-            let colour = if cat.colour.is_empty() {
-                "#6366f1"
-            } else {
-                &cat.colour
-            };
-            let exists = existing_categories.contains(&cat.id);
-            if !exists {
-                tx.execute(
-                    "INSERT INTO categories (id, name, colour, icon) VALUES (?1, ?2, ?3, ?4)",
-                    rusqlite::params![cat.id, cat.name, colour, ""],
-                )?;
-                existing_categories.insert(cat.id);
-            } else {
-                tx.execute(
-                    "UPDATE categories SET name = ?1, colour = ?2, icon = '' WHERE id = ?3",
-                    rusqlite::params![cat.name, colour, cat.id],
-                )?;
-            }
-            categories_imported += 1;
+    for (row, val) in payload.categories.into_iter().enumerate() {
+        let cat: kasirmu_core::Category = decode_import_row(val, "categories", row + 1)?;
+        let colour = if cat.colour.is_empty() {
+            "#6366f1"
+        } else {
+            &cat.colour
+        };
+        let exists = existing_categories.contains(&cat.id);
+        if !exists {
+            tx.execute(
+                "INSERT INTO categories (id, name, colour, icon) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![cat.id, cat.name, colour, ""],
+            )?;
+            existing_categories.insert(cat.id);
+        } else {
+            tx.execute(
+                "UPDATE categories SET name = ?1, colour = ?2, icon = '' WHERE id = ?3",
+                rusqlite::params![cat.name, colour, cat.id],
+            )?;
         }
+        categories_imported += 1;
     }
 
     let mut products_imported = 0;
-    for val in payload.products {
-        if let Ok(product) = serde_json::from_value::<kasirmu_core::Product>(val) {
+    for (row, val) in payload.products.into_iter().enumerate() {
+        let product: kasirmu_core::Product = decode_import_row(val, "products", row + 1)?;
+        {
             let sku_str = product.sku.to_string();
             let exists = existing_skus.contains(&sku_str);
             let cur_str = std::str::from_utf8(&product.price.currency.0)
@@ -757,19 +780,18 @@ pub async fn import_data(
                 existing_sales.insert(row.get::<_, String>(0)?);
             }
         }
-        for val in sales {
-            if let Ok(sale) = serde_json::from_value::<kasirmu_core::Sale>(val) {
-                let exists = existing_sales.contains(&sale.id);
-                if !exists {
-                    // RUST-08: use the tx-aware variant — `store.create_sale`
-                    // would open a nested transaction on the same connection
-                    // ("cannot start a transaction within a transaction") and
-                    // roll the whole import back (same fix as CLI-1).
-                    store.create_sale_in_tx(&tx, &sale)?;
-                    existing_sales.insert(sale.id);
-                }
-                sales_imported += 1;
+        for (row, val) in sales.into_iter().enumerate() {
+            let sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
+            let exists = existing_sales.contains(&sale.id);
+            if !exists {
+                // RUST-08: use the tx-aware variant — `store.create_sale`
+                // would open a nested transaction on the same connection
+                // ("cannot start a transaction within a transaction") and
+                // roll the whole import back (same fix as CLI-1).
+                store.create_sale_in_tx(&tx, &sale)?;
+                existing_sales.insert(sale.id);
             }
+            sales_imported += 1;
         }
     }
 
@@ -790,26 +812,25 @@ pub async fn import_data(
                 existing_customers.insert(row.get::<_, String>(0)?);
             }
         }
-        for val in customers {
-            if let Ok(cust) = serde_json::from_value::<kasirmu_core::Customer>(val) {
-                let exists = existing_customers.contains(&cust.id);
-                let email_str = cust.email.map(|e| e.to_string());
-                let phone_str = cust.phone.map(|p| p.to_string());
-                if exists {
-                    tx.execute(
-                        "UPDATE customers SET name = ?1, email = ?2, phone = ?3, notes = ?4, updated_at = ?5 WHERE id = ?6",
-                        rusqlite::params![cust.name, email_str, phone_str, cust.notes, &now, cust.id],
-                    )?;
-                } else {
-                    tx.execute(
-                        "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                        rusqlite::params![cust.id, cust.name, email_str, phone_str, cust.notes, 0i64, 0i64, "USD", &now, &now],
-                    )?;
-                    existing_customers.insert(cust.id);
-                }
-                customers_imported += 1;
+        for (row, val) in customers.into_iter().enumerate() {
+            let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
+            let exists = existing_customers.contains(&cust.id);
+            let email_str = cust.email.map(|e| e.to_string());
+            let phone_str = cust.phone.map(|p| p.to_string());
+            if exists {
+                tx.execute(
+                    "UPDATE customers SET name = ?1, email = ?2, phone = ?3, notes = ?4, updated_at = ?5 WHERE id = ?6",
+                    rusqlite::params![cust.name, email_str, phone_str, cust.notes, &now, cust.id],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    rusqlite::params![cust.id, cust.name, email_str, phone_str, cust.notes, 0i64, 0i64, "USD", &now, &now],
+                )?;
+                existing_customers.insert(cust.id);
             }
+            customers_imported += 1;
         }
     }
 
@@ -830,8 +851,9 @@ pub async fn import_data(
                 existing_users.insert(row.get::<_, String>(0)?);
             }
         }
-        for val in users {
-            if let Ok(user) = serde_json::from_value::<kasirmu_core::User>(val) {
+        for (row, val) in users.into_iter().enumerate() {
+            let user: kasirmu_core::User = decode_import_row(val, "users", row + 1)?;
+            {
                 let exists = existing_users.contains(&user.id);
                 if exists {
                     // IMPORT-01: `is_active` is deliberately NOT updated.
