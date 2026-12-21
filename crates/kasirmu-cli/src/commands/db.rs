@@ -98,17 +98,13 @@ pub(crate) fn run_init_db(conn: &Connection, args: &InitDbArgs) -> Result<()> {
     .context("seeding currencies")?;
 
     // --- Default Roles ---
+    // Seed from the same `ROLE_PRESETS` table every other bootstrap path uses
+    // (Store::seed_default_roles): this used to be a hand-written three-row
+    // table whose manager/staff grants had drifted from the presets and which
+    // omitted admin, auditor and the zero-grant `role-custom` placeholder that
+    // IMPORT-05's unknown-role fallback resolves to.
     eprintln!("  seeding roles...");
-    conn.execute_batch(
-        "INSERT OR IGNORE INTO roles (id, name, description, permissions) VALUES
-            ('role-owner',   'owner',   'Full access to all features and settings',
-             '[\"*\"]'),
-            ('role-manager', 'manager', 'Can manage products, categories, and view reports',
-             '[\"products:crud\",\"categories:manage\",\"sales:void\",\"reports:view\"]'),
-            ('role-staff', 'staff', 'Operational role with Manager-level access minus settings',
-             '[\"sales:process\",\"sales:view\",\"customers:view\"]');",
-    )
-    .context("seeding roles")?;
+    store.seed_default_roles().context("seeding roles")?;
 
     // --- Admin User ---
     eprintln!("  seeding admin user...");
