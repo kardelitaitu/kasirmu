@@ -5418,14 +5418,15 @@ returned empty, so the tablet stopwatch timings were not taken. dev-ci routing w
 (`bash scripts/tests/test-ci-routing.sh` 25/25). `docs/plans/README.md` counts updated (`_backlog/` 7 → 8)
 and `docs/records/README.md` regenerated.
 
-**Commits:** see the pathspec commit for `docs/records/journal/JOURNAL-part-9.md`.
+**Commits:** `af82ff88b` — docs(records): record freeze-window owner rulings and name two acceptance blockers
+(5 files; the journal line itself is a follow-up docs commit).
 
-**Test counts:** doc gates only for a docs change: `python3.12 scripts/verify/verify-root-policy.py`,
-`python3.12 scripts/checks/check-docs-budget.py`, `python3.12 scripts/checks/check-register-hygiene.py`,
-`python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py`,
-`python3.12 scripts/verify/verify-ci-docs-drift.py`, `node scripts/dev/generate-records-index.mjs --check` —
-exits recorded in the commit message. `bash scripts/check.sh` and `cd ui && npm run check:all` were not re-run
-for a docs-only entry.
+**Test counts:** doc gates only for a docs change: `python3.12 scripts/verify/verify-root-policy.py` exit 0,
+`python3.12 scripts/checks/check-docs-budget.py` exit 0, `python3.12 scripts/checks/check-register-hygiene.py`
+exit 0, `python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py` exit 0 (0 unresolved in 13 live
+docs), `python3.12 scripts/verify/verify-ci-docs-drift.py` exit 0 (0 drift items),
+`node scripts/dev/generate-records-index.mjs --check` exit 0. `bash scripts/check.sh` and
+`cd ui && npm run check:all` were not re-run for a docs-only entry.
 
 **Remaining risks / follow-ups:** §3.2 and §3.4 stay open until a Windows runner and a reference tablet exist;
 `TOP-PIN-01` and `TENANT-UNIQUE-01` implementations are post-freeze work; ARCH-01 stays OPEN until ADR-69 §6
