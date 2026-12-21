@@ -166,7 +166,10 @@ print('OK' if need <= names else 'MISSING:' + ','.join(sorted(need - names)))
     #    executes nothing. Grade the invariant that actually matters: --self-test exits before
     #    the script's first executable statement and before the EXIT trap arms cleanup.
     st_case
-    first_stmt=$(grep -n -m1 -E '^cd "\$\(dirname "\$0"\)/\.\."' "$0" | cut -d: -f1)
+    # The anchor must match the script wherever it lives: a one-level script ends
+    # `cd "$(dirname "$0")/.."`; after the scripts/ subfolder move (2026-12-21) the
+    # two-level form ends `/../..`, and the literal trailing quote stopped matching.
+    first_stmt=$(grep -n -m1 -E '^cd "\$\(dirname "\$0"\)/\.\.' "$0" | cut -d: -f1)
     trap_line=$(grep -n -m1 -E '^trap cleanup EXIT' "$0" | cut -d: -f1)
     self_case_line=$(grep -n -m1 -E 'st_fails=0' "$0" | cut -d: -f1)
     if [ -z "$first_stmt" ] || [ -z "$trap_line" ] || [ -z "$self_case_line" ] ||
