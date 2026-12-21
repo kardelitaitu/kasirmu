@@ -145,6 +145,21 @@ export default function RetailCartPanel({
 }: RetailCartPanelProps) {
   const { l10n } = useLocalization();
 
+  // Round 63: the undo bar used to live inside the non-empty branch, so
+  // removing the LAST cart line swapped in the empty state and discarded the
+  // undo affordance (the stack still held the line). Render it in both states.
+  const undoBar = undoBarExit.shouldRender ? (
+    <div
+      className={`retail-undo-bar${undoBarExit.exiting ? ' retail-undo-bar--exiting' : ''}`}
+      role="status"
+      aria-live="polite"
+    >
+      <span className="retail-undo-bar-label">{requiredLocalized(l10n, 'retail-undo-items-removed', { count: undoStack.length })}</span>
+      <button type="button" className="retail-undo-bar-btn" onClick={onUndoRemove}>{l10n.getString('pos-cart-undo')}</button>
+      <button type="button" className="retail-undo-bar-dismiss" onClick={onDismissUndo} aria-label={l10n.getString('pos-cart-undo-dismiss-aria')}>&times;</button>
+    </div>
+  ) : null;
+
   return (
     <>
       {/* eslint-disable jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role=separator makes this interactive per ARIA spec */}
@@ -181,6 +196,7 @@ export default function RetailCartPanel({
           </h2>
         </div>
         {lines.length === 0 ? (
+          <>
           <div className="retail-cart-empty">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M6 2 4 6v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6l-2-4H6z" />
@@ -190,6 +206,8 @@ export default function RetailCartPanel({
             <span className="retail-cart-empty-title">{l10n.getString('pos-cart-empty')}</span>
             <span className="retail-cart-empty-subtitle">{l10n.getString('retail-cart-empty-subtitle')}</span>
           </div>
+          {undoBar}
+          </>
         ) : (
           <>
             <div className="retail-cart-lines">
@@ -321,19 +339,11 @@ export default function RetailCartPanel({
             </div>
 
             {/* ── Undo bar ───────────── */}
-            {undoBarExit.shouldRender && (
-              <div
-                className={`retail-undo-bar${undoBarExit.exiting ? ' retail-undo-bar--exiting' : ''}`}
-                role="status"
-                aria-live="polite"
-              >
-                <span className="retail-undo-bar-label">{requiredLocalized(l10n, 'retail-undo-items-removed', { count: undoStack.length })}</span>
-                <button type="button" className="retail-undo-bar-btn" onClick={onUndoRemove}>{l10n.getString('pos-cart-undo')}</button>
-                <button type="button" className="retail-undo-bar-dismiss" onClick={onDismissUndo} aria-label={l10n.getString('pos-cart-undo-dismiss-aria')}>&times;</button>
-              </div>
-            )}
+            {undoBar}
 
-            <footer className="retail-cart-footer">
+            {/* A plain div, not <footer>: contentinfo must be top-level, and this
+                card sits inside <main>. */}
+            <div className="retail-cart-footer">
               <div className="retail-cart-totals">
                 <div className="retail-total-row">
                   <span>{l10n.getString('pos-cart-subtotal')}</span>
@@ -427,7 +437,7 @@ export default function RetailCartPanel({
                   {l10n.getString('sale-pay-button')}
                 </button>
               </div>
-            </footer>
+            </div>
           </>
         )}
       </div>

@@ -339,4 +339,22 @@ describe('ReceiptPreview', () => {
     });
     expect(onIssueTaxInvoice).toHaveBeenCalledTimes(1);
   });
+
+  it('draws the separators as decorative rules with no text content', async () => {
+    await renderWithFluent(<ReceiptPreview {...defaultProps} />);
+
+    const separators = document.querySelectorAll('.receipt-preview-separator, .receipt-preview-separator-thin');
+    expect(separators.length).toBeGreaterThan(0);
+    separators.forEach((el) => {
+      expect(el.textContent).toBe('');
+      expect(el.getAttribute('aria-hidden')).toBe('true');
+    });
+  });
+
+  it('keeps the action row out of the contentinfo landmark', async () => {
+    await renderWithFluent(<ReceiptPreview {...defaultProps} />);
+
+    const actions = document.querySelector('.receipt-preview-actions');
+    expect(actions?.tagName).toBe('DIV');
+  });
 });

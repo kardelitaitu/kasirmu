@@ -284,7 +284,7 @@ export function createRegionalHandlers(deps: RegionalDeps): Record<string, MockH
 
   return {
     // Regional configuration read model (regional slice 2). Registered here
-    // because scripts/verify-ipc-parity.py treats a missing dev-mock handler
+    // because scripts/verify/verify-ipc-parity.py treats a missing dev-mock handler
     // as a hard violation: invoke() would return null and the caller would
     // silently render its failure path instead of erroring.
     // Legal Entity (Organization-level, Phase 1 §G) obeys the same parity

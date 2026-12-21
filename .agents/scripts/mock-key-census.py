@@ -3,7 +3,7 @@
 
 WHY. A rule about the dev-mock alias pass went through one human paraphrase in this repo and came
 out inverted, and the inverted version then blocked an owner decision. The rule as the ledger states
-it (`answerable_sets`, scripts/verify-ipc-parity.py:817-821, and row T16): an unscoped mock key is an
+it (`answerable_sets`, scripts/verify/verify-ipc-parity.py:817-821, and row T16): an unscoped mock key is an
 **alias seed** when its `_scoped` twin is **NOT** explicitly registered -- only then does
 `applyScopedAliases` copy it (ui/src/dev-mock/core/mockDispatcher.ts:91 guards on
 `handlers[scoped] === undefined`). The paraphrase that got around said "never delete an unscoped key
@@ -30,7 +30,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 # Three levels up, not two: this file lives in `.agents/scripts/`, so `parent.parent` is
-# `.agents` and `ROOT / "scripts" / "verify-ipc-parity.py"` resolves to a path that does not
+# `.agents` and `ROOT / "scripts" / "verify" / "verify-ipc-parity.py"` resolves to a path that does not
 # exist — the census then dies on import with FileNotFoundError, which reads as "the gate
 # moved" rather than "the root is wrong". The sibling `verify-plan-citations.py` had the
 # identical defect, found the same day.
@@ -45,7 +45,7 @@ def load_gate():
     gate's own printed `aliasable` count or the whole census is decoration.
     """
     spec = importlib.util.spec_from_file_location(
-        "pip", str(ROOT / "scripts" / "verify-ipc-parity.py"))
+        "pip", str(ROOT / "scripts" / "verify" / "verify-ipc-parity.py"))
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

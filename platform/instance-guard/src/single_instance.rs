@@ -12,7 +12,7 @@
 //! handoff in InstanceGuard, and the Win32 call sites in acquire_windows. Each carries its
 //! own SAFETY note; nothing here relies on a crate-wide allow.
 //!
-//! scripts/start-desktop.bat shuts down a prior development instance with taskkill /T,
+//! scripts/dev/start-desktop.bat shuts down a prior development instance with taskkill /T,
 //! which terminates its WebView2 descendants together with the application. This module
 //! deliberately does not enumerate generic WebView2 processes: Windows exposes their
 //! executable path but not a safe, supported way to attribute an orphaned process to this

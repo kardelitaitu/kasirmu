@@ -2985,3 +2985,60 @@ and never graded) and to the `unresolved` population, and then to walk the recor
 by write traffic for a real atomicity gap rather than only tracing multi-write fns — the 12
 conn-param writes inside the four fns are protected by their callers today, and a caller can
 drift without the callee changing, which is the claim only a census can keep true.
+
+### Round 70 (executed 2026-12-17) - the chain walk stopped calling a path-qualified same-name wrapper a cycle
+
+**The unit** was the round-69 NEXT UNIT: the def-keyed walk (name, file, impl) carried through every
+hop, the cycle terminals re-measured under the ambiguity filter, and the three fresh roots read.
+Between the two rounds the def-keyed walk landed on 2026-12-14 — 50b1f9137 keyed each hop to the file
+the call site named, 451697016 told an IPC root from a forgotten caller, f6dc49a1d excluded fns
+inside a cfg(test) mod from both censuses — so this round took the residual that walk left: one
+cycle terminal still standing and one stale baseline root.
+
+**The measurement before the repair** over HEAD: chain walk 198 terminals — 130 reach a transaction,
+13 reach none, 1 dead-end, 1 cycle, 0 deeper than 8, 53 frames the walk cannot name — with the caller
+census reporting 10 sites without a transaction. The single cycle was `get_hardware_settings ->
+get_hardware_settings`: caller_sites graded the Tauri wrapper `fn get_hardware_settings`
+(apps/desktop-tauri/src/commands/settings.rs:142) as a `self` call because its enclosing fn shares
+the callee's name. The call at :147 is `kasirmu_bridge::settings::get_hardware_settings(&ctx,
+&base_dir)` — a call to a different definition (crates/kasirmu-bridge/src/settings.rs), so the
+wrapper is a real caller of the bridge door, not recursion.
+
+**The repair** is in caller_sites (`scripts/check-write-transactions.py`): a same-named enclosing fn
+no longer grades unconditionally as `self`. The text before the call is matched for a trailing path
+head (regex `([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::\s*$` over a 200-character
+window); only an unqualified call, a dot-receiver call, or a `self::` / `Self::` path names the
+enclosing definition itself. Every other module path head falls through to normal grading. Two
+self-test directions pin it: the desktop wrapper shape grades `["no-tx"]`, and
+`Self::create_user_in_tx(self)` still grades `["self"]`.
+
+**The three fresh roots were read, not repaired:** prepare_and_launch_update at
+apps/mobile-tauri/src/commands/updater.rs:463 is no longer a multi-write fn — the two settings
+stamps moved into save_pre_update_markers, which wraps them in one unchecked_transaction
+(e72de5a4b) — so its baseline row was removed as stale; schema at
+platform/core/src/database/identity_sync.rs:150 and seed_global_user at :176 are inside a
+`#[cfg(test)] mod`, which f6dc49a1d excluded from both censuses. No other chain_roots row is needed.
+
+**Measured after** (self-test OK - 146 direction(s), gate rc 0, baseline JSON valid, stale_baseline
+empty): caller census 24 multi-write fns, 6 door + 6 conn-param + 12 tx-handle, 59 protected call
+sites, 11 without a transaction (was 10; the new row is the desktop wrapper at
+apps/desktop-tauri/src/commands/settings.rs:147, graded no-tx). Chain walk 198 terminals — 130 reach
+a transaction, 14 reach none, 1 dead-end, 0 cycle, 0 deeper than 8, 53 ambiguous. The 14 no-tx rows
+are the 11 direct sites the caller census names (the 10 from round 69 plus the desktop wrapper) and
+the three write_target rows through run_rekey -> run at crates/kasirmu-cli/src/commands/mod.rs:186.
+Those three are a closure-precision limit: write_target is reached only through the closure passed to
+walk_at_rest_rows, while the write path rotate_at_rest_rows wraps its calls at rekey.rs:696-697 in one
+unchecked_transaction opened at :692-695; the static walk cannot see which closure is supplied, so
+the rows stay enumerated rather than accepted. Gate census: core-db 97 files / 963 SQL call sites /
+372 writes / 28 unresolved — own-tx 205, tx-handle 50, tx-param 0, conn-param 27, door 90 (86
+single, 4 multi); modules 55 / 32 / 12 / 1; rest 664 files / 554 sites / 186 writes / 68 unresolved
+— own-tx 116, tx-handle 23, tx-param 1, conn-param 24, door 22 (14 single, 8 multi).
+
+**Kill proof M-PATH:** a scratch copy of the checker with the path-head condition replaced by
+`if True:` returns rc 1 — `a path-qualified call inside a same-named wrapper is not a self-call:
+expected ['no-tx'], got ['self']`; the unmutated control is OK - 146 direction(s). `bash
+scripts/wtree-guard.sh own` -> verify -> check was clean on both committed paths (a5335db14).
+
+**NEXT UNIT:** the three write_target rows through run_rekey are the closure-precision limit of the
+static walk — resolving which closure is passed into walk_at_rest_rows is the next unit; until then
+the 11 direct no-tx sites stay outside the gate as --callers and --chains themselves do.

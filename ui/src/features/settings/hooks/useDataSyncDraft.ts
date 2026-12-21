@@ -154,7 +154,7 @@ export function useDataSyncDraft(): DataSyncDraft {
     // erasure, which the mobile module header records as an owner ruling rather
     // than part of an extraction. Skip the read instead: `queueSummary` stays
     // The call sits inside this `if` block on purpose: that brace is the guard
-    // scripts/verify-ipc-parity.py's shell-blind leg reads.
+    // scripts/verify/verify-ipc-parity.py's shell-blind leg reads.
     if (!isTabletShell()) {
       try {
         const summary = await getOfflineQueueStatusSummaryScoped(sessionToken);

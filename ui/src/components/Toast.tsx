@@ -318,7 +318,11 @@ function ToastContainer({
   if (items.length === 0) return null;
 
   return (
-    <div className="toast-container" aria-label={l10n.getString('toast-notifications-aria')}>
+    <div
+      className="toast-container"
+      role="region"
+      aria-label={l10n.getString('toast-notifications-aria')}
+    >
       {items.map((t) => (
         <ToastItem
           key={t.id}

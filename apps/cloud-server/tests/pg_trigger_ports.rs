@@ -1,6 +1,6 @@
 //! Real-PostgreSQL execution of the SIX remaining trigger ports (C44).
 //!
-//! scripts/generate-pg-migration.py carries every conditional constraint into
+//! scripts/db/generate-pg-migration.py carries every conditional constraint into
 //! PostgreSQL through a HAND-WRITTEN plpgsql port in TRIGGER_MAP. Of its seven
 //! entries only stock_summary_qty_nonnegative_* (C42) named a test that
 //! EXECUTES the plpgsql against real PostgreSQL; the other six named

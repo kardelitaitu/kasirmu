@@ -172,7 +172,7 @@ target/release/bundle/appimage/*.AppImage           # Portable AppImage
 > ⚠️ `bundle.createUpdaterArtifacts` is true in `tauri.conf.json`: the build
 > signs updater payloads during `cargo tauri build` and fails without
 > `TAURI_SIGNING_PRIVATE_KEY`. Wrap the seed with
-> `scripts/updater-key-from-seed.py`, or pass
+> `scripts/release/updater-key-from-seed.py`, or pass
 > `--config '{"bundle":{"createUpdaterArtifacts":false}}'` for a local
 > unsigned build.
 

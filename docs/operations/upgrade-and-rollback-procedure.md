@@ -1,3 +1,6 @@
+<!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: rollback Step 3 Method B showed a two-key restore-request JSON (candidate_path + requested_at) while the writer records five (crates/kasirmu-bridge/src/data/dto.rs:195-206). The example now lists all five and says the boot reader acts on candidate_path and re-validates. Earlier header note kept below. -->
+<!-- Audit stamp: 2026-12-17 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-17: rollback Step 3 item 3 told the operator to clear <db>.restore-boot.lock after a crash. Since 139b6aba5 the boot claim is an OS advisory lock on an open handle (platform-instance-guard try_lock_exclusive), the file stays on disk inert, and deleting it is unnecessary. Earlier header note kept below. -->
+<!-- Audit stamp: 2026-12-16 · updater lane · status: ACCURATE AFTER REPAIR (5) · version lock: 0.0.42 · Repaired 2026-12-16: (1) Windows install path was %PROGRAMFILES%\kasir.mu regardless of installer kind — the default per-user NSIS install (bundle.windows.nsis.installMode=currentUser, what install.ps1 runs without -System) is %LOCALAPPDATA%\kasir.mu and only the per-machine MSI is in Program Files; (2) the pre-rebrand data-dir claim named %LOCALAPPDATA%\kasirmu, which nothing migrates — the single copy migration in resolve_db_path is from %APPDATA%\com.ozpos.app\oz-pos.db; (3) the Android DB path had a files/ level Tauri does not add (app_data_dir() = getDataDir = the package dir); (4) first-boot schema refusal was attributed to the recovery validator's OlderButAcceptable/NewerThanThisBuild — the migration runner's check_not_forward_migrated (platform/core/src/database/migrations.rs:410) is what refuses a forward-migrated DB, and validate_candidate only grades restore candidates; (5) the post-upgrade check pointed at an About page that was deleted (AboutSection) — the version reading lives in Settings -> System Diagnostics, the update banner, and the desktop status bar's version pill. Earlier header note kept below. -->
 <!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 P1, 1 P2, 1 P3) · version lock: 0.0.42 · P1: the DB path named a directory no install uses and the rollback stopped a process that does not exist (and swallowed the miss); P2: the whole procedure was re-stamped from the 0.0.41 lock; P3: the request-file key renamed to the one the writer records -->
 # Desktop and Mobile Upgrade Round-Trip & Rollback Procedure
 
@@ -14,20 +17,20 @@ All automated updates and release installers are signed with an Ed25519 Minisign
 Before triggering or applying updates, run the updater signature self-test:
 
 ```bash
-node scripts/verify-updater-signature.mjs --self-test
+node scripts/verify/verify-updater-signature.mjs --self-test
 ```
 
 **Acceptance criteria:** Must print `self-test: signature verification (incl. tamper rejection) PASSED` and exit with code 0.
 
 ### 1.2 Release Manifest Verification
 
-For each release asset, the updater client checks the manifest (`latest.json`, or
-`beta.json` — the second configured endpoint, which `release.yml` copies from
-`latest.json` byte-for-byte, so it is a FALLBACK for a client whose first request
-fails rather than a separate channel):
+For each release asset, the updater client checks the manifest (`beta.json` first,
+then `latest.json` — both configured in `tauri.conf.json`, and `release.yml` copies
+`latest.json` to `beta.json` byte-for-byte, so the second is a FALLBACK for a client
+whose first request fails rather than a separate channel):
 
 ```bash
-node scripts/verify-updater-signature.mjs <manifest.json> <platform> <payload-path>
+node scripts/verify/verify-updater-signature.mjs <manifest.json> <platform> <payload-path>
 ```
 
 The path must be the payload the CLIENT downloads and installs, which is also the
@@ -38,7 +41,7 @@ the `.AppImage`, and Windows installs the `.exe` (or `.msi`) itself
 
 Example for Windows x64:
 ```bash
-node scripts/verify-updater-signature.mjs latest.json windows-x86_64 "kasir.mu_<version>_x64-setup.exe"
+node scripts/verify/verify-updater-signature.mjs latest.json windows-x86_64 "kasir.mu_<version>_x64-setup.exe"
 ```
 
 ---
@@ -50,10 +53,15 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
 ### Step 1: Pre-Upgrade State & Database Snapshot
 1. Locate the active store database:
    - **Windows Desktop:** `%APPDATA%\mu.kasir.app\kasir.db` (or custom path set via `--db`) —
-     resolved by `apps/desktop-tauri/src/state.rs:889-912` (`resolve_db_path` =
-     Tauri `app_data_dir()` + `kasir.db`). The pre-rebrand `%LOCALAPPDATA%\kasirmu`
-     location is migrated FROM on first boot, not used.
-   - **Android Tablet:** `/data/user/0/mu.kasir.mobile/files/kasir.db`
+     resolved by `apps/desktop-tauri/src/state.rs:890-914` (`resolve_db_path` =
+     Tauri `app_data_dir()` + `kasir.db`; `app_data_dir()` is `data_dir()`, which on
+     Windows is the ROAMING AppData folder). The one directory migration is from the
+     pre-identifier-change `%APPDATA%\com.ozpos.app\oz-pos.db`, copied to the new
+     location on first boot when the new database is absent (same function; see the
+     `Data-dir migration` comment there).
+   - **Android Tablet:** `/data/user/0/mu.kasir.mobile/kasir.db` (Tauri `app_data_dir()`
+     resolves to Android's `getDataDir`, which is the package directory itself, not
+     its `files/` child).
 2. Ensure active shifts are reconciled or all open transactions committed.
 3. Take a manual snapshot of the database before initiating the installer:
    ```bash
@@ -70,7 +78,12 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
      operators to it. The banner is the other route: it offers the same
      install without opening Settings at all.)
   2. When prompted with the update banner, click **Install Update**.
-  3. Tauri executes the installer with `basicUi` mode, terminating the app and replacing application binaries in `%PROGRAMFILES%\kasir.mu`.
+  3. Tauri hands the downloaded installer to the OS (`basicUi`: the NSIS `.exe` gets
+     `/UPDATE`, the MSI gets `/qb+`) and the plugin exits the process. A per-user NSIS
+     install (`bundle.windows.nsis.installMode = "currentUser"`, the default and what
+     `install.ps1` runs without `-System`) replaces the binaries in
+     `%LOCALAPPDATA%\kasir.mu`; a per-machine MSI install replaces them in
+     `%PROGRAMFILES%\kasir.mu`.
 
   **Windows exits the app; macOS and Linux do not.** The plugin's Windows
   installer calls `std::process::exit(0)` after handing off to NSIS/MSI, but its
@@ -86,9 +99,15 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
 
 ### Step 3: First-Boot Migration & State Preservation
 1. Launch the updated application.
-2. During initialization, the recovery validator inspects the schema:
-   - Candidate status is evaluated as `OlderButAcceptable` (`crates/kasirmu-core/src/db/recovery.rs`).
-   - `kasirmu-core` runs pending SQLite migrations idempotently forward inside a transaction (`crates/kasirmu-core/src/migrations.rs`).
+2. During initialization, `kasirmu-core` inspects and advances the schema:
+   - The migration runner refuses a database that records migrations newer than this
+     build knows (`check_not_forward_migrated`,
+     `platform/core/src/database/migrations.rs:410`).
+   - Otherwise it runs pending SQLite migrations forward inside a transaction
+     (`crates/kasirmu-core/src/migrations.rs`). `OlderButAcceptable` is not a normal
+     boot reading: that verdict comes from `validate_candidate`
+     (`crates/kasirmu-core/src/db/recovery.rs`), which only grades a restore
+     CANDIDATE before a restore.
 3. Settings in the `settings` table (tax rates, terminal ID, store preferences) and SQLite WAL data remain intact.
 
 ### Step 4: Post-Upgrade Verification
@@ -132,14 +151,20 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
 
 ### Step 2: Downgrade Application Binaries
 1. Locate the previous installer `kasir.mu_0.0.42_x64-setup.exe` (preserved from the prior release or GitHub Releases).
-2. Execute the installer to overwrite the current binaries in `%PROGRAMFILES%\kasir.mu` back to v0.0.42:
+2. Execute the installer to overwrite the current binaries back to v0.0.42 — in
+   `%LOCALAPPDATA%\kasir.mu` for the per-user NSIS installer shipped by default, or in
+   `%PROGRAMFILES%\kasir.mu` for the per-machine MSI:
    ```powershell
    Start-Process -FilePath ".\kasir.mu_0.0.42_x64-setup.exe" -ArgumentList "/S" -Wait
    ```
 
 ### Step 3: Database Compatibility Check & Restore
 1. Evaluate if new schema migrations introduced by the failed version are incompatible with v0.0.42:
-   - If the v0.0.42 binary starts and the recovery validator reports `NewerThanThisBuild`, v0.0.42 will safely refuse startup to prevent corrupting data.
+   - If the database was migrated by the newer build, the migration runner refuses to
+     run (`check_not_forward_migrated` in `platform/core/src/database/migrations.rs:410`)
+     and v0.0.42 fails to start rather than run against a schema it does not know.
+     (`CandidateVerdict::NewerThanThisBuild` is the same rule for a restore CANDIDATE,
+     which is a separate check.)
 2. If schema rollback is required, restore the pre-upgrade database snapshot taken in §2 Step 1:
    - **Method A (CLI Direct Restore - Preferred):**
      ```bash
@@ -150,18 +175,31 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
      ```json
      {
        "candidate_path": "%APPDATA%\\mu.kasir.app\\pre_upgrade_0.0.42.db",
-       "requested_at": "2026-12-08T00:00:00.000Z"
+       "requested_at": "2026-12-08T00:00:00.000Z",
+       "verdict": "OlderButAcceptable",
+       "candidate_schema": null,
+       "confirmed_store_name": "Contoh Store"
      }
      ```
+     The writer records all five keys (`crates/kasirmu-bridge/src/data/dto.rs:195-206`);
+     `verdict`, `candidate_schema` and `confirmed_store_name` are what the operator
+     confirmed in the app. The boot reader acts on `candidate_path` only and
+     re-validates the candidate itself, so a hand-written request carrying
+     `candidate_path` alone is accepted and a stale verdict can never be trusted.
      On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`), creates `<db>.pre-restore.db` as a safety net, swaps the candidate in place, and archives the request as `<db>.restore-request.json.done`.
-3. Clear any orphaned `<db>.restore-boot.lock` file if a crash interrupted a previous swap.
+3. No lock cleanup is needed. `<db>.restore-boot.lock` is claimed through an OS advisory
+   lock held on an open handle, so the kernel releases it when the process exits and a lock
+   file left by an interrupted boot is inert. Do not delete it to "unblock" a restore: a
+   pending request is consumed on the next launch once no other process holds the lock.
 
 ### Step 4: Launch and Re-Verify v0.0.42
 1. Launch the v0.0.42 desktop application.
 2. Verify that:
-   - About page reports version `0.0.42`.
+   - **Settings** → **System Diagnostics** reports version `0.0.42` (the desktop
+     status bar's version pill and the update banner read the same probe). There is no
+     About page.
    - All catalog products, inventory stock counts, and completed sales match the pre-upgrade state.
    - Sync daemon reconnects to the sync relay server (`/api/sync/status`).
    - Audit hash chain verifies with zero broken links.
 
-> last audited 08-12-26 by docs-auditor
+> last audited 18-12-26 by docs-auditor

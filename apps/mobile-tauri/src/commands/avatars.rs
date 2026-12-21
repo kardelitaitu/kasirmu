@@ -10,7 +10,7 @@
 //! `ui/src/features/sales/PosScreen.tsx` → `RestaurantMenu` → `RestaurantSidebar`,
 //! mounted from `ui/src/app/tablet/TabletAppShell.tsx:232`. So the tablet invoked
 //! `get_own_avatar_scoped` with nothing registered to answer it, and
-//! `scripts/verify-ipc-parity.py` reported three tablet violations on the pushed
+//! `scripts/verify/verify-ipc-parity.py` reported three tablet violations on the pushed
 //! branch.
 //!
 //! The registration ratchet could not see this: `run_sweep()` in

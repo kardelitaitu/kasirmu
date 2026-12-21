@@ -170,7 +170,7 @@ describe('RevenueLineChartWidget', () => {
   // under test. The zone is discriminating by construction: a hardcoded +14:00
   // would be vacuous for ten hours of every day, which is the "passes at some
   // hours, fails at others" property a regression guard must never have.
-  // scripts/check-tz-invariance.py replays this file under five host zones.
+  // scripts/checks/check-tz-invariance.py replays this file under five host zones.
   it(`the last 14 days, the store's calendar days`, async () => {
     mockGetDailyRevenue.mockResolvedValue([]);
     const zone = discriminatingStoreZone();

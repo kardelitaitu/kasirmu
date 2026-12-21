@@ -13,7 +13,7 @@ mechanisms, and only the first is detectable by grepping for a flag:
 | Shape | Example | How to recognise it |
 |---|---|---|
 | `--self-test` flag | `verify-shell-syntax.py --self-test` | the literal string, wired as a `step` |
-| A companion test | `check-replay-fork.py` + `scripts/test-replay-fork.py` (`check.sh:808`, self-test at `:813`) | a `test-<name>.py|sh` beside it |
+| A companion test | `check-replay-fork.py` + `scripts/tests/test-replay-fork.py` (`check.sh:808`, self-test at `:813`) | a `test-<name>.py|sh` beside it |
 | A proof the checker RUNS first | `check-query-plans.py --check` runs the Rust test `forcing_a_scan_fails_the_probe` before grading | grep the checker for a subprocess call |
 | An inline liveness guard | `check-scratch-leaks.py::detector_still_sees_a_call()` | grep for `exit 2` / `refus` / `drifted` |
 
@@ -55,7 +55,7 @@ Recorded so the next reader does not re-derive them:
 | `check-replay-fork.py` | has a companion test, wired at `check.sh:808` (self-test `:813`) |
 | `check-ui.mjs` | an AGGREGATOR (runs lint/tsc/vitest); it has no detector of its own |
 | `check-font-claims.mjs` | 15 `check()` rows; 7 of them are liveness guards (`if (!probe.ran) exit 2`) and the rest assert an exact count, so an empty corpus lands on a false predicate rather than a pass |
-| `verify-scoped-coverage.sh` / `verify-scoped-authorization.sh` | corpus floors: coverage passes two per shell — a twin floor of 1 and a registered-command floor of 50, in `run_shell` (`scripts/verify-scoped-coverage.sh:431-432`) — and authorization fails when its awk floor sees fewer than 150 scanned `_scoped` fns (`scripts/verify-scoped-authorization.sh:135`) |
+| `verify-scoped-coverage.sh` / `verify-scoped-authorization.sh` | corpus floors: coverage passes two per shell — a twin floor of 1 and a registered-command floor of 50, in `run_shell` (`scripts/verify/verify-scoped-coverage.sh:431-432`) — and authorization fails when its awk floor sees fewer than 150 scanned `_scoped` fns (`scripts/verify/verify-scoped-authorization.sh:135`) |
 | `check-query-plans.py` / `check-scratch-leaks.py` | run a proof before grading (see above) |
 
 ## The one rule
@@ -73,14 +73,14 @@ something it should have failed.**
      kinds.
      FINDING 2 — `check-unified-routes.mjs` was "three census guards, each printing 'the parser
      drifted'". The count is right and the shared string is not: the guards at
-     `process.exit` at `scripts/check-unified-routes.mjs:341` and `:345` say "the parser drifted", while the third
+     `process.exit` at `scripts/checks/check-unified-routes.mjs:341` and `:345` say "the parser drifted", while the third
      at `:358` reports an empty `handle` block list in the Caddyfile with its own wording. Row
      now names which guard says what.
      FINDING 3 — the scoped-floor row gave one floor per script ("< 50 / < 150"). Coverage
      passes TWO floors per shell, a twin floor of 1 and a registered-command floor of 50
-     (`run_shell`, `scripts/verify-scoped-coverage.sh:484-485`); the "< 50" reading silently
+     (`run_shell`, `scripts/verify/verify-scoped-coverage.sh:484-485`); the "< 50" reading silently
      dropped the twin floor, which is the one that catches a dead twin scan. Authorization's
-     150 is correct (`scripts/verify-scoped-authorization.sh:135`).
+     150 is correct (`scripts/verify/verify-scoped-authorization.sh:135`).
      RE-VERIFIED AND KEPT: `verify-shell-syntax.py --self-test` is wired as its own step
      (`scripts/check.sh:1259`); `check-replay-fork.py` has the companion test this table claims,
      wired at `scripts/check.sh:861` with the self-test at `:867`; `check-query-plans.py` really

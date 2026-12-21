@@ -2985,10 +2985,13 @@ retryCurrencyLoad,
 
             {showCustomerSearch && (
               <>
-              {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
+              {/* The backdrop is a click target, not the dialog: the panel below
+                  owns role="dialog" and the accessible name. Marking the backdrop
+                  role="dialog" too made it a second, unnamed dialog (axe
+                  aria-dialog-name). */}
               <div
                 className="payment-customer-search-overlay"
-                role="dialog"
+                role="presentation"
                 onClick={(e) => { if (e.target === e.currentTarget) setShowCustomerSearch(false); }}
                 onKeyDown={(e) => { if (e.key === 'Escape') setShowCustomerSearch(false); }}
                 tabIndex={-1}

@@ -209,6 +209,20 @@ describe('SalesHistoryScreen', () => {
     expect(screen.getAllByText('Voided').length).toBeGreaterThanOrEqual(1);
   });
 
+  it('labels the actions column header with text inside the th, not an empty aria-label cell', async () => {
+    // axe empty-table-header: an otherwise-empty <th aria-label="Actions">
+    // contains no text a screen reader can see. The header cell now holds a
+    // visually-hidden <span class="sr-only">Actions</span>.
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getAllByText('Alice').length).toBeGreaterThanOrEqual(1);
+    });
+    const actionsHeader = screen.getByRole('columnheader', { name: 'Actions' });
+    expect(actionsHeader.querySelector('.sr-only')?.textContent).toBe('Actions');
+    expect(actionsHeader).not.toHaveAttribute('aria-label');
+  });
+
   it('shows status filter chips', async () => {
     mockListSalesScoped.mockResolvedValue({ sales: [], salesHistoryCapped: false });
     renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);

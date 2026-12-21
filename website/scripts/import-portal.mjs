@@ -28,7 +28,7 @@ if (!existsSync(path.join(PORTAL_SRC, 'index.html'))) {
     console.log(`import-portal: portal not built (${PORTAL_SRC} missing) — skipping (--if-exists)`);
     process.exit(0);
   }
-  console.error(`error: portal not built — run 'bash scripts/build-docs.sh' first (expected ${PORTAL_SRC})`);
+  console.error(`error: portal not built — run 'bash scripts/dev/build-docs.sh' first (expected ${PORTAL_SRC})`);
   process.exit(1);
 }
 

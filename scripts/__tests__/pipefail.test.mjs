@@ -129,10 +129,18 @@ function liveWorkflows() {
 }
 
 function liveScripts() {
-  const dir = join(ROOT, 'scripts');
-  return readdirSync(dir)
-    .filter((f) => f.endsWith('.sh'))
-    .map((f) => ({ name: f, text: readFileSync(join(dir, f), 'utf8') }));
+  const root = join(ROOT, 'scripts');
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '__pycache__' || entry.name === 'node_modules') continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.sh')) out.push({ name: entry.name, text: readFileSync(full, 'utf8') });
+    }
+  };
+  walk(root);
+  return out;
 }
 
 describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
@@ -152,6 +160,74 @@ describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
   it('still succeeds when the left command exits zero', (t) => {
     if (!BASH) return t.skip('no non-WSL bash resolved');
     runWithPipefailFlags('true | tee /tmp/oz-pf-ok.log');
+  });
+
+  it('a bare yes producer fails a pipeline that exits early, and (yes || true) does not', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved -- shell semantics cannot be exercised');
+    // The android.yml NDK step is `sdkmanager --install ...` behind a `yes`
+    // stream. sdkmanager exits after reading its answer; the kernel then
+    // delivers SIGPIPE to `yes`, and GitHub's implicit `bash -eo pipefail`
+    // turns that 141 into a failed step even though the install succeeded.
+    const bare = statusOf(runWithPipefailFlags, 'yes | head -c 1 > /dev/null');
+    assert.strictEqual(bare, 141, 'CONTROL: bare `yes |` must report 141 under pipefail');
+    const wrapped = statusOf(runWithPipefailFlags, '(yes || true) | head -c 1 > /dev/null');
+    assert.strictEqual(wrapped, 0, '(yes || true) must swallow the producer SIGPIPE');
+  });
+
+  it('no live workflow step pipes a bare yes into a consumer under the implicit pipefail shell', () => {
+    const offenders = [];
+    let stepBlocks = 0;
+    for (const { name, text } of liveWorkflows()) {
+      for (const step of splitSteps(text)) {
+        stepBlocks++;
+        for (const line of step.split('\n')) {
+          if (/^\s*#/.test(line)) continue;
+          if (/(^|[|&;(])\s*yes\s+\|(?!\|)/.test(line)) {
+            offenders.push(`${name}: ${line.trim()}`);
+          }
+        }
+      }
+    }
+    console.log(`    scanned ${stepBlocks} live step block(s); ${offenders.length} bare yes-pipe site(s)`);
+    assert.deepStrictEqual(offenders, [],
+      'bare `yes |` fails under the default pipefail shell when the consumer exits early; wrap it as (yes || true)');
+  });
+
+  it('no live workflow step pipes find into head, which fails under pipefail once the buffer fills', (t) => {
+    if (!BASH) return t.skip('no non-WSL bash resolved -- shell semantics cannot be exercised');
+    // Measured: when a directory holds enough long names that find | head -1
+    // emits more than a pipe buffer before head exits, find dies with SIGPIPE
+    // (141) and GitHub's implicit bash -eo pipefail fails the step -- even
+    // though the pipeline printed the right path. find ... -print -quit stops
+    // on the first match itself, so there is no pipe to break.
+    //
+    // The directory is made INSIDE bash (mktemp -d), not by Node: on Windows
+    // Node's '/tmp' is a drive-root path while Git bash maps /tmp elsewhere.
+    const plant = 'd=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' EXIT; ' +
+      'i=0; while [ "$i" -lt 4000 ]; do : > "$d/file_with_a_rather_long_name_to_fill_the_pipe_buffer_$i"; i=$((i+1)); done; ';
+    const piped = statusOf(runWithPipefailFlags,
+      plant + 'x=$(find "$d" -type f -name "file_*" | head -1); [ -n "$x" ]');
+    assert.strictEqual(piped, 141, 'CONTROL: find | head must report SIGPIPE 141 under pipefail');
+    const quit = statusOf(runWithPipefailFlags,
+      plant + 'x=$(find "$d" -type f -name "file_*" -print -quit); [ -n "$x" ]');
+    assert.strictEqual(quit, 0, 'find -print -quit must stop on its own and exit 0');
+
+    const offenders = [];
+    let stepBlocks = 0;
+    for (const { name, text } of liveWorkflows()) {
+      for (const step of splitSteps(text)) {
+        stepBlocks++;
+        for (const line of step.split('\n')) {
+          if (/^\s*#/.test(line)) continue;
+          if (/\bfind\b[^|\n]*\|\s*head\b/.test(line)) {
+            offenders.push(`${name}: ${line.trim()}`);
+          }
+        }
+      }
+    }
+    console.log(`    scanned ${stepBlocks} live step block(s); ${offenders.length} find-into-head site(s)`);
+    assert.deepStrictEqual(offenders, [],
+      'a find piped into head fails under the default pipefail shell once its output fills a pipe buffer; use find ... -print -quit');
   });
 
   it('scans a non-empty live surface, so the guard below cannot pass by seeing nothing', () => {
@@ -192,8 +268,34 @@ describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
       'these pipe into tee without pipefail, so a failing command would report success');
   });
 
+  it('no live shell script pipes git log into head under pipefail', () => {
+    // `scripts/release/release.sh` sets `set -euo pipefail` and built the changelog
+    // with `git log "$LAST_TAG..HEAD" --pretty=format:"- %s" --no-merges | head -100`.
+    // Once the history holds enough commits that head closes the pipe while
+    // git is still writing, git dies with SIGPIPE (141) and pipefail turns
+    // that into an aborted release -- measured on this checkout with 152
+    // commits since v0.0.42. -n caps the output inside git itself; sed reads
+    // the whole stream, so it does not break the pipe early.
+    const offenders = [];
+    let pipefailScripts = 0;
+    for (const { name, text } of liveScripts()) {
+      if (!/set\s+-[a-z]*p[a-z]*\s*pipefail|\bpipefail\b/.test(text)) continue;
+      pipefailScripts++;
+      for (const line of text.split('\n')) {
+        if (/^\s*#/.test(line)) continue;
+        if (/\bgit\s+log\b[^|\n]*\|\s*head\b/.test(line)) {
+          offenders.push(`${name}: ${line.trim()}`);
+        }
+      }
+    }
+    console.log(`    scanned ${pipefailScripts} pipefail script(s); ${offenders.length} git-log-into-head site(s)`);
+    assert.ok(pipefailScripts >= 1, 'expected at least one pipefail script to scan');
+    assert.deepStrictEqual(offenders, [],
+      'git log piped into head fails under pipefail once history exceeds the pipe buffer; use git log -n instead');
+  });
+
   it('runs the report-flaky.sh script under set -euo pipefail', (t) => {
-    const p = resolve(ROOT, 'scripts/report-flaky.sh');
+    const p = resolve(ROOT, 'scripts/dev/report-flaky.sh');
     if (!existsSync(p)) return t.skip('report-flaky.sh no longer present');
     const script = readFileSync(p, 'utf8');
     assert.ok(script.includes('set -euo pipefail'), 'report-flaky.sh must set -euo pipefail');

@@ -31,6 +31,30 @@ fn permission_denied_display() {
 }
 
 #[test]
+fn insufficient_storage_display() {
+    let err = AppError::InsufficientStorage {
+        required_mb: 350,
+        available_mb: 40,
+    };
+    assert_eq!(
+        err.to_string(),
+        "insufficient storage: 40 MB available, 350 MB required"
+    );
+}
+
+#[test]
+fn serde_json_insufficient_storage_variant() {
+    let err = AppError::InsufficientStorage {
+        required_mb: 350,
+        available_mb: 40,
+    };
+    let json = serde_json::to_value(&err).unwrap();
+    assert_eq!(json["kind"], "insufficientStorage");
+    assert_eq!(json["requiredMb"], 350);
+    assert_eq!(json["availableMb"], 40);
+}
+
+#[test]
 fn internal_display() {
     let err = AppError::Internal("unexpected panic".into());
     assert_eq!(err.to_string(), "internal error: unexpected panic");
@@ -96,6 +120,24 @@ fn variants_are_distinct() {
     let c = format!("{:?}", AppError::Invalid("c".into()));
     let d = format!("{:?}", AppError::PermissionDenied("d".into()));
     let e = format!("{:?}", AppError::Internal("e".into()));
+    let f = format!(
+        "{:?}",
+        AppError::InsufficientStorage {
+            required_mb: 1,
+            available_mb: 0
+        }
+    );
+    assert_ne!(a, f);
+    assert_ne!(
+        e,
+        format!(
+            "{:?}",
+            AppError::InsufficientStorage {
+                required_mb: 1,
+                available_mb: 0
+            }
+        )
+    );
     assert_ne!(a, b);
     assert_ne!(a, c);
     assert_ne!(a, d);

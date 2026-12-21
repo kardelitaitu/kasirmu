@@ -52,7 +52,7 @@ cd ui && npm run dev:mobile
 ```
 
 An Android build needs the toolchain described in AGENTS.md §5 and a mounted
-external SDK volume on the current host. Preflight: `bash scripts/android-preflight.sh`.
+external SDK volume on the current host. Preflight: `bash scripts/android/android-preflight.sh`.
 
 ## Related
 

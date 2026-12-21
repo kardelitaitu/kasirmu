@@ -298,6 +298,7 @@ export type AppError =
   | { kind: 'invalid'; message: string }
   | { kind: 'permissionDenied'; message: string }
   | { kind: 'invalidSession'; message?: string }
+  | { kind: 'insufficientStorage'; requiredMb: number; availableMb: number }
   | { kind: 'internal'; message: string };
 
 /**

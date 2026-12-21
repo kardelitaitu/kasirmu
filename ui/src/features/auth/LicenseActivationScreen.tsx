@@ -312,7 +312,7 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
       // A tablet therefore reports nothing rather than inventing a failure.
       //
       // The three calls sit inside this `if` block on purpose: that brace is the guard
-      // scripts/verify-ipc-parity.py's shell-blind leg reads, so an edit that lifts them
+      // scripts/verify/verify-ipc-parity.py's shell-blind leg reads, so an edit that lifts them
       // back out is caught by the gate rather than by a licensing outage.
       let success: boolean | null = null;
       if (!isTabletShell()) {

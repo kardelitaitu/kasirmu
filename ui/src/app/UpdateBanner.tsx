@@ -25,10 +25,11 @@ const DEFAULT_MIN_VERSION = '0.0.1';
  * The releases index — where a previous version can actually be found.
  *
  * Deliberately the index rather than `releases/tag/v<version>`: the version in
- * the rollback marker is the build that was running, not a tag anything
- * published, and a tag URL built from it 404s. Measured 2026-12-14 against the
- * live repository (v0.0.41 and v0.0.42 both 404; v0.0.5 is the only published
- * release).
+ * the rollback marker is the build that was running, not necessarily a tag
+ * anything published, and a tag URL built from it can 404. Measured
+ * 2026-12-14 against the live repository: releases/tag/v0.0.41 responded 404
+ * while the releases index resolved. The index always lists whatever was
+ * actually published.
  */
 const RELEASES_URL = 'https://github.com/kardelitaitu/kasirmu/releases';
 
@@ -51,14 +52,15 @@ const RELEASES_URL = 'https://github.com/kardelitaitu/kasirmu/releases';
  * 3. **Rollback recovery** — Detects failed updates on next boot
  * 4. **Key rotation ready** — Public key embedded, private key never in git
  *
- * It also has TWO endpoints configured (`latest.json` then `beta.json`), and it
- * is worth being precise about what that buys, because the comment here used to
- * call it "staged rollout (beta → stable)". It is not: `release.yml` copies
- * `latest.json` to `beta.json` on every release (`:548`, and both are attached
- * at `:585`), so the two serve IDENTICAL bytes. The endpoints are tried in
- * order, so the second is a FALLBACK for a client whose first request fails —
- * not a channel that can lag the first. A genuine staged rollout would need the
- * two files to carry different versions, and nothing produces that today.
+ * It also has TWO endpoints configured (`beta.json` then `latest.json`, in that
+ * order in `tauri.conf.json`), and it is worth being precise about what that
+ * buys, because the comment here used to call it "staged rollout (beta →
+ * stable)". It is not: `release.yml` copies `latest.json` to `beta.json` on
+ * every release (`release.yml:769`, and both are attached at `release.yml:807`), so the two serve
+ * IDENTICAL bytes. The endpoints are tried in order, so the second
+ * (`latest.json`) is a FALLBACK for a client whose first request fails — not a
+ * channel that can lag the first. A genuine staged rollout would need the two
+ * files to carry different versions, and nothing produces that today.
  */
 export default function UpdateBanner() {
   const { l10n } = useLocalization();
@@ -211,13 +213,12 @@ export default function UpdateBanner() {
   const handleRollback = useCallback(() => {
     // Open the releases INDEX, not `releases/tag/v<previousVersion>`.
     //
-    // The tag page is a 404 for every version this product has ever shipped:
-    // measured 2026-12-14, v0.0.41 -> 404 and v0.0.42 -> 404, and the repository's
-    // only published release is v0.0.5. `previousVersion` is whatever build was
-    // running before the install, which is a version number, not a published tag,
+    // The tag page can be a 404: measured 2026-12-14, releases/tag/v0.0.41
+    // responded 404. `previousVersion` is whatever build was running before
+    // the install, which is a version number, not necessarily a published tag,
     // so building a tag URL from it produced a dead link exactly when the
-    // operator was already dealing with a failed update. The index always
-    // resolves and lists whatever was actually published.
+    // operator was already dealing with a failed update. The index resolves and
+    // lists whatever was actually published.
     //
     // Routed through `openExternalUrl` rather than `window.open` — see the note
     // there. `openUrl` hands the URL to the OS browser, which also focuses it,
@@ -261,11 +262,18 @@ export default function UpdateBanner() {
           </svg>
           <span className="update-banner-text">
             <Localized id="update-banner-rollback-title"><strong>Update may have failed:</strong></Localized>{' '}
-            {/* The FTL message carries the version; the child is the fallback
-                only, and states what the button does (opens a page) rather than
-                claiming an in-place restore this banner cannot perform. */}
-            <Localized id="update-banner-rollback-desc" vars={{ version: previousVersion }}>
-              <span>This app is running version {previousVersion}, which is older than the version it just updated from.</span>
+            {/* The FTL message carries BOTH versions: the one running now and the
+                one the marker recorded before the install. On this branch they
+                differ — currentVersion is the OLDER build — so passing only the
+                marker as "the running version" states the opposite of what the
+                comparison above just found. The child is the fallback only, and
+                states what the button does (opens a page) rather than claiming
+                an in-place restore this banner cannot perform. */}
+            <Localized
+              id="update-banner-rollback-desc"
+              vars={{ current: currentVersion, previous: previousVersion }}
+            >
+              <span>This app is running version {currentVersion}, which is older than version {previousVersion}, the version that started the update. Open the download page to install that version over this one.</span>
             </Localized>
           </span>
         </div>
@@ -442,6 +450,7 @@ export default function UpdateBanner() {
           type="button"
           className="update-banner-btn update-banner-btn--dismiss"
           onClick={() => setDismissed(true)}
+          disabled={installing || backingUp}
           aria-label={l10n.getString('update-banner-dismiss-aria')}
         >
           <svg

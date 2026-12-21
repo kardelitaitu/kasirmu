@@ -82,7 +82,7 @@
   gap: var(--space-2);
   font-size: var(--text-xs);
   line-height: var(--leading-tight);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -162,7 +162,7 @@
   align-items: center;
   gap: var(--space-2);
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 .retail-shift-badge {
@@ -243,18 +243,62 @@
 .retail-filter-indicator {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
   flex-shrink: 0;
-  padding: var(--space-1_5) var(--space-4);
-  background: var(--color-primary-pos-light);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
+  /* Theme-aware accent tint. The old fixed #2e578c fill kept dark-theme text
+     readable but made light-theme --color-fg text 2.29:1, and the Clear
+     button's --color-fg-secondary 2.37:1 in dark. A 14% accent mix over the
+     page surface clears AA for both in either theme. */
+  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-bg));
   border-bottom: 1px solid var(--color-border);
   font-size: var(--text-xs);
   color: var(--color-fg);
 }
 
+.retail-filter-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
 .retail-filter-indicator svg {
   color: var(--color-primary-pos);
   flex-shrink: 0;
+}
+
+/* Same shape as the Sales History filter strip's Clear button, so "clear the
+   active filter" reads the same in both screens. */
+.retail-filter-clear-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-height: var(--touch-target-min);
+  padding: 0 var(--space-3);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all var(--duration-150);
+}
+
+.retail-filter-clear-btn:hover {
+  border-color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
+  background: var(--color-bg-hover);
+}
+
+.retail-filter-clear-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* ── Screen-reader-only announcement ─────────────────────── */
@@ -306,7 +350,7 @@
 
 .retail-search-field svg {
   flex-shrink: 0;
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 .retail-search-input {
@@ -321,7 +365,7 @@
 }
 
 .retail-search-input::placeholder {
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 .retail-search-input:focus-visible {
@@ -338,7 +382,7 @@
   padding: 0;
   border: none;
   background: none;
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   cursor: pointer;
   font-size: var(--text-base);
   line-height: 1;
@@ -439,6 +483,14 @@
   background: linear-gradient(to right, transparent, var(--color-bg));
   pointer-events: none;
   z-index: 2;
+  opacity: 0;
+  transition: opacity var(--duration-150) var(--ease-out);
+}
+
+/* Only hint while the strip still has content to reveal: at scroll end the
+   fade sat over the "+ Category" button and dimmed its last glyphs. */
+.retail-categories-area--overflow::after {
+  opacity: 1;
 }
 
 .retail-categories {
@@ -525,7 +577,7 @@
 
 .retail-cat-btn--active {
   color: var(--color-accent-fg);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   border-color: var(--color-accent);
   font-weight: var(--font-weight-semibold);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--color-accent) 35%, transparent);
@@ -533,7 +585,7 @@
 
 .retail-cat-btn--active:hover {
   color: var(--color-accent-fg);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   border-color: var(--color-accent);
   filter: brightness(1.05);
 }
@@ -541,7 +593,7 @@
 .retail-cat-btn--add {
   border: 1px dashed var(--color-border-strong);
   background: transparent;
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   box-shadow: none;
 }
 
@@ -558,7 +610,7 @@
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
   font-family: var(--font-sans);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   border: 1px solid var(--color-accent);
   border-radius: var(--radius-lg);
@@ -607,7 +659,7 @@
   text-align: left;
   font-size: var(--text-xs);
   text-transform: uppercase;
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   border-bottom: 1px solid var(--color-border);
   font-weight: var(--font-weight-semibold);
   letter-spacing: 0.04em;
@@ -676,7 +728,7 @@
 .retail-col-sortable[aria-sort="ascending"] .retail-sort-icon,
 .retail-col-sortable[aria-sort="descending"] .retail-sort-icon {
   opacity: 1;
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
 }
 
 .retail-product-table td {
@@ -765,7 +817,7 @@
 }
 
 .retail-col-name .retail-product-btn:hover:not(:disabled) {
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
 }
 
 .retail-col-stock {
@@ -779,7 +831,7 @@
   text-align: right;
   font-weight: var(--font-weight-bold);
   font-size: var(--text-base);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   line-height: var(--leading-tight);
@@ -877,7 +929,7 @@
 }
 
 .retail-table-add-btn:hover:not(:disabled) {
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   border-color: var(--color-accent);
 }
@@ -885,6 +937,23 @@
 .retail-table-add-btn:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* Table-row add confirmation (400ms) — the tile badge's green flash, given to
+   the row's add button and row so a cashier scanning the table gets the same
+   receipt for the tap as tile view does. The :hover partner repeats the state
+   because the pointer is usually STILL over the button after a click, and the
+   plain --added rule would lose to .retail-table-add-btn:hover above. */
+.retail-product-row--added,
+.retail-product-row--added:hover {
+  background: var(--color-success-bg);
+}
+
+.retail-table-add-btn--added,
+.retail-table-add-btn--added:hover:not(:disabled) {
+  background: var(--color-success);
+  color: var(--color-success-fg);
+  border-color: var(--color-success);
 }
 .retail-product-btn--out-of-stock:hover {
   background: var(--color-bg-elevated);
@@ -906,9 +975,9 @@
   border-radius: var(--radius-full);
   line-height: 1;
 }
-.retail-stock-low { background: var(--color-danger-bg); color: var(--color-danger); }
-.retail-stock-medium { background: var(--color-warning-bg); color: var(--color-warning); }
-.retail-stock-high { background: var(--color-success-bg); color: var(--color-success); }
+.retail-stock-low { background: var(--color-danger-bg); color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg)); }
+.retail-stock-medium { background: var(--color-warning-bg); color: color-mix(in srgb, var(--color-warning) 65%, var(--color-fg)); }
+.retail-stock-high { background: var(--color-success-bg); color: color-mix(in srgb, var(--color-success) 65%, var(--color-fg)); }
 
 
 /* SKU input bar */
@@ -925,7 +994,7 @@
 .retail-sku-label {
   font-size: var(--text-xs);
   font-weight: var(--font-weight-semibold);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -955,7 +1024,7 @@
 .retail-sku-go-btn {
   padding: 0 var(--space-4);
   min-height: var(--touch-target-min);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   border: 1px solid var(--color-accent);
   cursor: pointer;
@@ -1021,7 +1090,7 @@
   height: var(--space-5);
   padding: 0 var(--space-1);
   border-radius: var(--radius-full);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   font-size: var(--text-xs);
   font-weight: var(--font-weight-semibold);
@@ -1146,7 +1215,7 @@
   min-height: var(--space-6);
   border: none;
   background: none;
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   font-size: var(--text-xs);
   font-weight: var(--font-weight-medium);
   text-decoration: underline;
@@ -1225,7 +1294,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-full);
   background: var(--color-bg-surface);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   cursor: pointer;
   font-size: var(--text-md);
   line-height: 1;
@@ -1236,7 +1305,7 @@
 }
 
 .retail-cart-remove-btn:hover {
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   border-color: var(--color-danger);
   background: var(--color-danger-bg);
 }
@@ -1276,13 +1345,13 @@
    order (the banner renders above the grand total). */
 .retail-tax-estimate-banner {
   background: var(--color-warning-bg);
-  color: var(--color-warning);
+  color: color-mix(in srgb, var(--color-warning) 65%, var(--color-fg));
 }
 
 .retail-total-row--grand {
   font-size: var(--text-md);
   font-weight: var(--font-weight-bold);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   border-top: 1px solid var(--color-border-strong);
   padding-top: var(--space-1);
   margin-top: var(--space-0_5);
@@ -1324,7 +1393,7 @@
 
 .retail-customer-badge-icon {
   flex-shrink: 0;
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 .retail-customer-badge-name {
@@ -1348,7 +1417,7 @@
   border: none;
   border-radius: var(--radius-full);
   background: transparent;
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   font-size: var(--text-md);
   cursor: pointer;
   transition:
@@ -1368,6 +1437,7 @@
 
 .retail-cart-action-btn {
   flex: 1;
+  min-height: var(--touch-target-min);
   padding: var(--space-2) 0;
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
@@ -1402,34 +1472,40 @@
 .retail-cart-action-btn--pay {
   flex: none;
   width: 100%;
+  min-height: var(--touch-target-min);
   padding: var(--space-3) 0;
   font-size: var(--text-base);
   font-weight: var(--font-weight-semibold);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   border-color: var(--color-accent);
   color: var(--color-accent-fg);
 }
 
 .retail-cart-action-btn--pay:hover:not(:disabled) {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
   border-color: var(--color-accent-hover);
   color: var(--color-accent-fg);
 }
 
 .retail-cart-action-btn--void {
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   border-color: var(--color-danger);
 }
 
 .retail-cart-action-btn--void:hover:not(:disabled) {
   background: var(--color-danger-bg);
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
 }
 
 /* ── Function bar (bottom) ─────────────────────────────────── */
 /* Flat bar of rounded shortcut chips, matching the header/search/toolbar
    family. The keycap is a small outlined mono chip instead of the old
    glow-on-navy treatment. */
+
+.retail-fn-region {
+  flex-shrink: 0;
+  min-width: 0;
+}
 
 .retail-fn-bar {
   display: flex;
@@ -1483,8 +1559,13 @@
 
 /* The bar must stay one row at the narrowest window (960px): labels step down
    to the compact size and the cluster rules give up their margins, which is
-   what keeps all 13 buttons on-screen without horizontal scrolling. */
-@container (max-width: 1180px) {
+   what keeps all 13 buttons on-screen without horizontal scrolling. With all
+   thirteen buttons enabled (quick-return + table-management on a real
+   backend) the compact size still overflowed at 1280 (scrollWidth 1297) and
+   the full-size bar at 960 overflowed by 161px; the keycap chips fold at 1120
+   and the compact tier starts at 1320 (measured: overflow 0 at 960/1024/1100/
+   1120/1280/1440). */
+@container (max-width: 1320px) {
   .retail-fn-btn {
     height: var(--space-8);
     padding: 0 var(--space-2);
@@ -1494,6 +1575,18 @@
 
   .retail-fn-sep {
     margin: 0 var(--space-0_5);
+  }
+}
+
+/* All thirteen buttons (quick-return + table-management on a real backend)
+   overflow the bar by 161px at 960 and 97px at 1024 with the keycaps kept.
+   Below 1120 the keycap chips fold; the key stays the button's
+   aria-keyshortcuts, and the whole label is the accessible name again. The
+   selector is one compound deeper than the base .retail-fn-key rule (which
+   sits later in the sheet) so the fold wins on specificity, not order. */
+@container (max-width: 1120px) {
+  .retail-fn-btn .retail-fn-key {
+    display: none;
   }
 }
 
@@ -1519,7 +1612,7 @@
 }
 
 .retail-fn-btn:hover .retail-fn-key {
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   border-color: var(--color-accent);
 }
 
@@ -1542,7 +1635,7 @@
   border-radius: var(--radius-sm);
   background: var(--color-bg-surface);
   border: 1px solid var(--color-border-subtle);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   font-weight: var(--font-weight-semibold);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
@@ -1659,12 +1752,14 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 .retail-grid-empty,
 .retail-cart-empty {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--space-3);
-  height: 100%;
-  color: var(--color-fg-tertiary);
+  /* Round 63: the undo bar can sit below the empty state when the last cart
+     line is removed; flex sizing keeps both inside the rounded cart card. */
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   font-size: var(--text-sm);
   font-style: italic;
   padding: var(--space-6);
@@ -1676,7 +1771,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   width: var(--space-12);
   height: var(--space-12);
   opacity: 0.6;
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   animation: retail-breathe var(--duration-3000) var(--ease-in-out) infinite;
 }
 
@@ -1691,7 +1786,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-cart-empty svg {
   margin-bottom: var(--space-2);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   animation: none;
 }
 
@@ -1888,8 +1983,10 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-shift-modal input,
 .retail-shift-modal textarea,
-.retail-discount-modal input,
-.retail-qty-modal input {
+.retail-discount-modal input {
+  /* Round 61: the qty picker's number field has its own .retail-qty-input
+     rules (56px wide, borderless, centred). This generic width:100% rule used
+     to win on specificity and squeezed the − / + steppers down to 31px. */
   width: 100%;
   min-height: var(--touch-target-min);
   padding: var(--space-2_5) var(--space-3);
@@ -1914,8 +2011,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-shift-modal input:focus-visible,
 .retail-shift-modal textarea:focus-visible,
-.retail-discount-modal input:focus-visible,
-.retail-qty-modal input:focus-visible {
+.retail-discount-modal input:focus-visible {
   outline: none;
   border-color: var(--color-border-focus);
   box-shadow: inset 0 0 0 1px var(--color-accent-subtle);
@@ -1973,13 +2069,13 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-shift-confirm-btn {
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   border: 1px solid var(--color-accent);
 }
 
 .retail-shift-confirm-btn:hover:not(:disabled) {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
   border-color: var(--color-accent-hover);
   color: var(--color-accent-fg);
 }
@@ -2002,7 +2098,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   background: var(--color-danger-bg);
   border: 1px solid var(--color-danger);
   border-radius: var(--radius-md);
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
 }
 
 /* ── Page navigation ──────────────────────────────────────── */
@@ -2066,13 +2162,13 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   background: var(--color-danger-bg);
   border-bottom: 1px solid var(--color-danger);
   font-size: var(--text-xs);
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   min-height: 2rem;
 }
 
 .retail-load-error svg {
   flex-shrink: 0;
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
 }
 
 .retail-load-error-text {
@@ -2150,7 +2246,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   padding: 0;
   background: none;
   border: none;
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   cursor: pointer;
   border-radius: var(--radius-sm);
   opacity: 0.7;
@@ -2258,6 +2354,17 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   animation: retail-reminder-slide-in var(--duration-300) var(--ease-out);
 }
 
+/* A full-window modal dialog owns the screen. The popup's z-index 900 sits
+ * above the shared modal overlay (--z-modal 400), so at 960x600 with a reminder
+ * row visible the price-override dialog's Confirm button (x~560 y~490) was
+ * intercepted by this popup — a Playwright click on price-override-confirm
+ * timed out with "retail-reminder-popup intercepts pointer events". Hide the
+ * popup while any aria-modal dialog is open, the same yield the memo stack
+ * makes in MemoBanner.css. */
+body:has([aria-modal="true"]) .retail-reminder-popup {
+  display: none;
+}
+
 .retail-reminder-row {
   display: flex;
   align-items: center;
@@ -2273,7 +2380,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-reminder-row--low-stock svg {
-  color: var(--color-warning);
+  color: color-mix(in srgb, var(--color-warning) 65%, var(--color-fg));
 }
 
 .retail-reminder-row--credit svg {
@@ -2281,7 +2388,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-reminder-row--held-cart svg {
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
 }
 
 /* Clickable rows */
@@ -2313,13 +2420,15 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   outline-offset: 1px;
 }
 
+/* The active filter row inside the popup uses the same theme-aware accent
+   tint as the strip itself. The old fixed --color-primary-pos-light fill
+   left light-theme --color-fg text at 2.29:1. */
 .retail-reminder-row--active {
-  background: var(--color-primary-pos-light);
+  background: color-mix(in srgb, var(--color-accent) 16%, var(--color-bg-popover));
 }
 
 .retail-reminder-row--active:hover {
-  background: var(--color-primary-pos); /* P1-5 fallback */
-  background: color-mix(in srgb, var(--color-primary-pos) 20%, var(--color-bg-elevated));
+  background: color-mix(in srgb, var(--color-accent) 22%, var(--color-bg-popover));
 }
 
 .retail-reminder-dismiss {
@@ -2335,7 +2444,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   background: none;
   border: none;
   border-radius: var(--radius-md);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   cursor: pointer;
   transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out);
 }
@@ -2456,14 +2565,14 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   align-items: center;
   justify-content: center;
   align-self: stretch;
-  min-width: var(--space-10);
+  min-width: var(--touch-target-min);
   padding: 0 var(--space-3);
   font-size: var(--text-md);
   font-weight: var(--font-weight-bold);
   border: none;
   border-left: 1px solid var(--color-pos-modal-input-border);
   background: transparent;
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   cursor: pointer;
   line-height: 1;
   border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
@@ -2551,7 +2660,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-discount-tab--active {
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   font-weight: var(--font-weight-semibold);
 }
@@ -2593,13 +2702,13 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-discount-actions button:last-child {
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   border-color: var(--color-accent);
   color: var(--color-accent-fg);
 }
 
 .retail-discount-actions button:last-child:hover {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
   border-color: var(--color-accent-hover);
   color: var(--color-accent-fg);
 }
@@ -2635,6 +2744,12 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   }
 }
 
+.retail-cart-empty + .retail-undo-bar {
+  /* Round 63: when the last line is removed the bar sits below the empty
+     state — keep a gutter so it does not touch the cart card's rounded edge. */
+  margin-bottom: var(--space-2);
+}
+
 .retail-undo-bar-label {
   flex: 1;
   min-width: 0;
@@ -2648,7 +2763,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   font-size: var(--text-xs);
   font-weight: var(--font-weight-semibold);
   font-family: inherit;
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   border: none;
   cursor: pointer;
@@ -2656,7 +2771,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-undo-bar-btn:hover {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
 }
 
 .retail-undo-bar-btn:focus-visible {
@@ -2668,12 +2783,12 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--space-7);
-  height: var(--space-7);
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
   flex-shrink: 0;
   background: transparent;
   border: none;
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   cursor: pointer;
   font-size: var(--text-base);
   padding: 0;
@@ -2703,7 +2818,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   font-size: 9px;
   font-weight: var(--font-weight-bold);
   color: var(--color-accent-fg);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   border-radius: var(--radius-full);
   line-height: 1;
 }
@@ -2719,14 +2834,14 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-bg-surface);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   cursor: pointer;
   transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out), border-color var(--duration-150) var(--ease-out);
 }
 
 .retail-cart-modifier-btn:hover {
   background: var(--color-bg-hover);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   border-color: var(--color-accent);
 }
 
@@ -2771,7 +2886,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 .retail-qty-price {
   font-size: var(--text-base);
   font-weight: var(--font-weight-semibold);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   font-variant-numeric: tabular-nums;
   margin-bottom: var(--space-4);
 }
@@ -2789,8 +2904,10 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-qty-btn {
-  width: var(--space-9);
-  height: var(--space-9);
+  /* Round 61: the −/+ steppers measured 23.6x31.5 at 1440 (rem-based space-9
+     shrinks with the zoom clamp) — put them on the literal 44px floor. */
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2817,6 +2934,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-qty-input {
   width: 4rem;
+  min-height: var(--touch-target-min);
   text-align: center;
   font-size: var(--text-xl);
   font-weight: var(--font-weight-semibold);
@@ -2918,13 +3036,13 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-qty-confirm {
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   border-color: var(--color-accent);
 }
 
 .retail-qty-confirm:hover {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
   border-color: var(--color-accent-hover);
 }
 
@@ -2973,25 +3091,40 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 .retail-shortcuts-grid {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: var(--space-1_5) var(--space-4);
+  gap: var(--space-1) var(--space-4);
   align-items: center;
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
   color: var(--color-fg-secondary);
   margin-bottom: var(--space-5);
+  /* 16 rows at the larger keycap height overflow a 600px-tall window; the
+     list scrolls inside the dialog so the Close button stays reachable. */
+  max-height: min(29rem, calc(100vh - 14rem));
+  overflow-y: auto;
 }
 
 .retail-shortcuts-key {
-  font-family: var(--font-mono);
-  font-weight: var(--font-weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-11);
+  min-height: var(--space-6);
+  padding: 0 var(--space-1_5);
+  box-sizing: border-box;
   background: var(--color-bg-surface);
-  padding: var(--space-0_5) var(--space-2);
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-border-subtle);
   text-align: center;
-  font-size: var(--text-2xs);
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--text-xs);
   white-space: nowrap;
   color: var(--color-fg);
+}
+
+.retail-shortcuts-label {
+  min-width: 0;
+  line-height: var(--leading-snug);
 }
 
 .retail-shortcuts-close {
@@ -3002,7 +3135,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   font-weight: var(--font-weight-semibold);
   border: 1px solid var(--color-accent);
   border-radius: var(--radius-md);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   cursor: pointer;
   font-family: inherit;
@@ -3010,7 +3143,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-shortcuts-close:hover {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
   border-color: var(--color-accent-hover);
 }
 
@@ -3048,6 +3181,26 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
     height: var(--space-11);
   }
 
+  /* The price-override link is a real tap target for a manager on a tablet;
+     at 21px it sat below the touch floor while the neighbouring controls are
+     44px. The class min-height outranked the global button catch-all. */
+  .retail-cart-line-override {
+    min-height: var(--touch-target-min);
+  }
+
+  /* Reminder rows are buttons too, but their own min-height (space-8) beat the
+     global button catch-all and left them 28px tall on a touch screen. */
+  .retail-reminder-row {
+    min-height: var(--touch-target-min);
+  }
+
+  /* The dismiss control picks up the 44px floor from the global catch-all; the
+     first row reserved only space-8 for it, so the enlarged button painted over
+     the label (measured 1024x768 coarse: label right 622 > dismiss left 616). */
+  .retail-reminder-popup > .retail-reminder-row:first-of-type {
+    padding-right: var(--touch-target-min);
+  }
+
   .retail-cart-qty-btn {
     width: var(--space-10);
     font-size: var(--text-md);
@@ -3070,6 +3223,18 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
   .retail-resize-handle {
     width: var(--space-4);
+  }
+
+  /* The reminder popup grows on a coarse pointer because its rows sit on the
+     44px floor; its clearance band must grow with them or the last product row
+     ends up under the popup again (measured 1024x768 coarse, 3 rows: popup
+     155px tall vs the 110px fine-pointer band). */
+  body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid,
+  body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="grid"] {
+    padding-bottom: calc(
+      var(--space-10) + var(--space-6) + 3 * var(--touch-target-min) + 2 * var(--space-1)
+      - var(--touch-target-min) + var(--space-2)
+    );
   }
 }
 
@@ -3145,7 +3310,9 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-edit-modal-form {
-  padding: var(--space-4) var(--space-5) var(--space-5);
+  /* Bottom padding lives on .retail-edit-modal-actions now: that bar sticks to
+     the bottom edge of the scroller, so the form itself must not pad after it. */
+  padding: var(--space-4) var(--space-5) 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -3205,14 +3372,25 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   opacity: 0.8;
 }
 
+/* The product and category dialogs are taller than a 960x600 window's usable
+   height (measured: 673px of form in a 504px scroll pane), so the Cancel /
+   Create / Save row sat at y 693-737, below the fold, and the only way to reach
+   it was to scroll the form. Pin the bar to the bottom of the scroll port so
+   the primary actions are visible from the moment the dialog opens; the
+   negative inline margin lets it run edge to edge with the form's padding
+   removed at the bottom. */
 .retail-edit-modal-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
-  margin-top: 0;
-  padding-top: var(--space-4);
+  margin: 0 calc(-1 * var(--space-5));
+  padding: var(--space-3) var(--space-5) var(--space-5);
   border-top: 1px solid var(--color-pos-modal-input-border);
+  background: var(--color-pos-modal-bg);
 }
 
 .retail-edit-modal-btn {
@@ -3245,13 +3423,13 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-edit-modal-btn--primary {
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   border: 1px solid var(--color-accent);
 }
 
 .retail-edit-modal-btn--primary:hover {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
   border-color: var(--color-accent-hover);
   color: var(--color-accent-fg);
 }
@@ -3339,16 +3517,21 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 /* Modifier names sub-line under the product name */
 .retail-cart-line-modifiers {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   margin-top: var(--space-0_5);
   line-height: 1.3;
 }
 
 /* Serial-number input inside a cart line */
 .retail-cart-serial-input {
+  /* Round 62: a serial-tracked cart line used to render this field at 18.6px
+     tall with 8.75px text — below the 44px touch floor until the coarse
+     catch-all grew it. Floor it in both pointer modes so it is readable and
+     tappable on the desktop terminal too. */
   margin-top: var(--space-1);
-  padding: var(--space-0_5) var(--space-1);
-  font-size: var(--text-xs);
+  min-height: var(--touch-target-min);
+  padding: 0 var(--space-1_5);
+  font-size: var(--text-sm);
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--color-border);
@@ -3356,7 +3539,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 /* Discount amount in the totals block */
-.retail-total-discount { color: var(--color-danger); }
+.retail-total-discount { color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg)); }
 
 /* Header store logo */
 .retail-header-logo {
@@ -3428,7 +3611,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   padding: var(--space-6) var(--space-4);
   text-align: center;
   font-size: var(--text-sm);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 /* Credit list table */
@@ -3444,7 +3627,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   font-weight: var(--font-weight-semibold);
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -3474,7 +3657,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   font-weight: var(--font-weight-semibold);
   font-family: inherit;
   border-radius: var(--radius-md);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   border: 1px solid var(--color-accent);
   cursor: pointer;
@@ -3482,7 +3665,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-credit-settle-btn:hover:not(:disabled) {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
   border-color: var(--color-accent-hover);
 }
 
@@ -3501,13 +3684,13 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
   margin: 0 0 var(--space-4);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 /* Quick return: description + barcode input */
 .retail-quick-return-desc {
   font-size: var(--text-sm);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   margin-bottom: var(--space-2);
 }
 
@@ -3520,7 +3703,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 /* Product grid: out-of-stock label */
 .retail-product-out-label {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 /* Sortable header content alignment modifiers */
@@ -3651,7 +3834,11 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   right: 0;
   z-index: 500;
   min-width: 13.5rem;
-  max-height: min(70vh, 32rem);
+  /* The 10 rows need ~480px; cap at the room below the search bar (menu top
+     160px + 12rem*14px... measured: at 960x600 100vh-12rem = 432px keeps the
+     menu inside the viewport) and only scroll when the viewport is shorter
+     than the content. */
+  max-height: min(36rem, calc(100vh - 12rem));
   overflow-y: auto;
   padding: var(--space-1_5);
   background: var(--color-bg-elevated);
@@ -3714,7 +3901,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-col-toggle-check--on {
   color: var(--color-accent-fg);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   border-color: var(--color-accent);
 }
 
@@ -3760,7 +3947,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 .retail-row-menu-item:hover,
 .retail-row-menu-item:focus-visible {
   background: var(--color-bg-hover);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   outline: none;
 }
 
@@ -3771,7 +3958,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 /* ── ADR #36: modal attribute fields ───────────────────────────── */
 .retail-edit-cost-override-hint {
   font-size: var(--text-xs);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   margin-top: 2px;
 }
 
@@ -4033,7 +4220,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   border-radius: var(--radius-full);
   border: 1px solid var(--color-danger-border);
   background: var(--color-danger-bg);
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   font-size: var(--text-xs);
   font-weight: var(--font-weight-semibold);
   line-height: var(--leading-tight);
@@ -4089,7 +4276,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 .retail-tile-price {
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   font-variant-numeric: tabular-nums;
 }
 
@@ -4105,7 +4292,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-edit-image-error {
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   font-size: var(--text-xs);
 }
 
@@ -4132,7 +4319,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   font-size: var(--text-xs);
   font-weight: 600;
   font-family: inherit;
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   background: var(--color-bg-elevated);
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-sm);
@@ -4153,7 +4340,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-edit-image-btn--danger {
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
 }
 
 .retail-edit-image-btn--danger:hover:not(:disabled) {
@@ -4186,7 +4373,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-edit-image-menu-note {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 /* ── Customer search panel (RetailModals.tsx:545-583) ──────────────────
@@ -4353,7 +4540,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   border: 1px solid var(--color-warning);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--color-warning) 12%, transparent);
-  color: var(--color-warning);
+  color: color-mix(in srgb, var(--color-warning) 65%, var(--color-fg));
   font-size: var(--text-xs);
   display: flex;
   align-items: center;
@@ -4410,7 +4597,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 .retail-sidebar-toggle--active {
   background: var(--color-bg-hover);
   border-color: var(--color-accent);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
 }
 
 .retail-sidebar {
@@ -4455,7 +4642,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
   width: var(--space-12);
   height: var(--space-12);
   border-radius: var(--radius-full);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   color: var(--color-accent-fg);
   font-size: var(--text-lg);
   font-weight: var(--font-weight-semibold);
@@ -4479,7 +4666,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-sidebar-role {
   font-size: var(--text-sm);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   text-transform: capitalize;
   white-space: nowrap;
   overflow: hidden;
@@ -4548,13 +4735,13 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 
 .retail-sidebar-version {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   letter-spacing: var(--tracking-wide);
 }
 
 .retail-sidebar-copyright {
   font-size: var(--text-xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -4607,7 +4794,7 @@ body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="gr
 }
 
 .retail-shift-badge--idle {
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 .retail-cart-action-btn--discount,

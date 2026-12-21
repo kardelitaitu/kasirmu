@@ -32,6 +32,7 @@
 
 import { useCallback, useSyncExternalStore } from 'react';
 import type { Update } from '@tauri-apps/plugin-updater';
+import { releaseUpdateHandle } from '@/utils/updater-handle';
 import { createBackup } from '@/api/data';
 import { plainErrorMessage } from '@/utils/app-error';
 import {
@@ -39,6 +40,31 @@ import {
   PREVIOUS_VERSION_KEY,
   persistUpdaterSetting,
 } from '@/utils/updater-manifest';
+
+/**
+ * Total budget for one desktop payload download, in milliseconds.
+ *
+ * The plugin's JS `DownloadOptions.timeout` maps to `ClientBuilder::timeout`
+ * (tauri-plugin-updater 2.10.1 commands.rs:175-177 -> updater.rs:670-672),
+ * a TOTAL deadline from connect through the last body byte — not a per-read
+ * inactivity ceiling. `useVersionStatus` already passes `CHECK_TIMEOUT_MS`
+ * for its 15 s manifest request; this is the download's equivalent. Without
+ * it `Update.timeout` stays `None` and the reqwest client has no timeout of
+ * any kind, so a socket that connects and then stops sending leaves
+ * `downloadAndInstall()` pending forever. The shared store then stays
+ * `installing: true` on every surface (banner and Settings card), the Install
+ * button is disabled on both, and there is no cancel control: the only escape
+ * is killing the app.
+ *
+ * 30 minutes is generous on purpose: this is a whole-request deadline, so the
+ * value has to cover a real payload on a slow shop link rather than only a
+ * healthy one (a 100 MB payload needs ~0.9 Mbit/s to fit in 15 minutes). It is
+ * still finite: a dead connection surfaces as a retryable error instead of a
+ * permanent spinner. The per-read ceiling the Android downloader uses
+ * (`DOWNLOAD_READ_TIMEOUT`, 30 s) cannot be set from JS — `DownloadOptions`
+ * exposes only this total deadline.
+ */
+export const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 
 /** What an install attempt is doing right now. */
 export interface UpdaterInstallSnapshot {
@@ -178,7 +204,7 @@ async function runInstall({
       // one (spinner-as-0%, or bytes-only) is worse than none.
       if (total <= 0) return;
       patch({ downloadPercent: Math.min(100, Math.round((received / total) * 100)) });
-    });
+    }, { timeout: DOWNLOAD_TIMEOUT_MS });
 
     // 6. The payload is verified and INSTALLED. On Windows the plugin already
     //    exited the process above (this line is unreachable there); on macOS
@@ -187,6 +213,14 @@ async function runInstall({
     //    that keeps offering one that already happened.
     running = false;
     patch({ installing: false, downloadPercent: null, installed: true });
+
+    // The plugin's download_and_install never closes the Update resource it was
+    // handed, and JS Resource has no finalizer, so the handle stays in the
+    // webview's resource table until the next probe reset. A successful install
+    // has no further use for this handle; release it now. Failures keep it on
+    // purpose: the retry button re-enters with the SAME handle, and a released
+    // rid cannot be downloaded from again.
+    releaseUpdateHandle(instance);
   } catch (err) {
     // Installation failed — the surface stays usable for a retry.
     running = false;
@@ -197,6 +231,22 @@ async function runInstall({
       error: plainErrorMessage(err, 'Update failed'),
     });
   }
+}
+
+/**
+ * Whether an install attempt is currently running.
+ *
+ * Exported for surfaces that can ask the shared version probe to reset — the
+ * status bar's version pill. Resetting mid-install drops the store's Update
+ * handle, makes the banner's `updateAvailable` false so the banner disappears
+ * while the download/install continues, and starts a fresh probe whose answer
+ * can only describe the build before the install finishes. The desktop
+ * Settings card already disables its own Check again control while
+ * `installing || backingUp`; `running` is true for that same whole span,
+ * including the backup, so the pill can use the same guard synchronously.
+ */
+export function isUpdaterInstallRunning(): boolean {
+  return running;
 }
 
 /**

@@ -1,5 +1,5 @@
 //! Postgres data layer for the kasirmu-api REST handlers (Phase 1.2 of
-//! `docs/records/audits/2026-08-15-unify-auth-and-sync.md`).
+//! `docs/records/audits/2026-08/2026-08-15-unify-auth-and-sync.md`).
 /*
 last audited 25-07-26 by RSA-Agent (kasirmu-api slice B: pg deep read)
 crate: kasirmu-api | status: SAFE | lint: CLEAN
@@ -89,7 +89,7 @@ pub use error::PgError;
 
 // RLS contract: every tenant-scoped REST function below opens a transaction
 // and sets `oz.tenant_id` as a LOCAL setting (`set_config(..., is_local :=
-// true)`) as its first statement. Under the cutover (`scripts/rls-cutover.sql`,
+// true)`) as its first statement. Under the cutover (`scripts/db/rls-cutover.sql`,
 // `FORCE ROW LEVEL SECURITY`) a query on a tenant table fails closed without
 // it; the LOCAL scope auto-resets on commit/rollback, so a pooled connection
 // never leaks one tenant's scope to the next borrower.

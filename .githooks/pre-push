@@ -110,7 +110,7 @@ else
     # `--ui` also covers the shared Fluent corpus: P9a moved it out of ui/ into
     # shared-ui/locales/, and ui/vite.config.ts aliases `@/locales/…` back onto
     # it, so a bundle edit can break the vitest suite at import time. Keeping
-    # this in step with dev-ci.yml's `ui` rule is what scripts/test-ci-routing.sh
+    # this in step with dev-ci.yml's `ui` rule is what scripts/tests/test-ci-routing.sh
     # pins for the workflow; this hook mirrors it.
     want '^ui/|^shared-ui/locales/' && FLAGS="$FLAGS --ui"
     want '^website/' && FLAGS="$FLAGS --website"

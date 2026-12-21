@@ -560,9 +560,12 @@ function ProductCard({ product, onAdd, added }: ProductCardProps) {
               so a long product name is not truncated to make room for it. */}
           {isPriceRecent(product) && <span className="product-card-price-volatility" title="Price changed recently" />}
           <div className="product-card-header">
-            <h3 className="product-card-name" title={product.name}>
+            {/* h2: the host page (Store POS Stock Inquiry header, or the
+                subscreen's h1) is one level above, so h3 skipped a level and
+                axe flagged heading-order (measured 1440x900 on Stock Inquiry). */}
+            <h2 className="product-card-name" title={product.name}>
               {product.name}
-            </h3>
+            </h2>
           </div>
 
           {/* Price */}

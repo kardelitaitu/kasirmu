@@ -88,7 +88,7 @@ test.describe('E2E: Subscription Upgrade Trigger Flow', () => {
     });
 
     // The sub-view's OWN Back control (RetailHeader variant="minimal",
-    // class .retail-options-tab--danger, aria-label "Back").
+    // class .retail-header-back, aria-label "Back").
     //
     // Measured 2026-12-08, both attempts: ESC *does* leave the sub-view
     // (RetailPosScreen.tsx:1854-1857) -- the count drops to 0 -- but the event
@@ -97,7 +97,7 @@ test.describe('E2E: Subscription Upgrade Trigger Flow', () => {
     // re-entry below then finds no screen at all. The Back button is the exit
     // the UI actually offers (RetailSubViews.tsx:24 onBack), and clicking it
     // leaves the POS mounted.
-    await page.locator('.retail-options-tab--danger').click();
+    await page.locator('.retail-header-back').click();
     await expect(historyContainer).toHaveCount(0, { timeout: 10_000 });
     await page.keyboard.press('F6');
     await expect(historyContainer).toBeVisible({ timeout: 10_000 });

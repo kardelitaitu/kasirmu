@@ -838,6 +838,9 @@ retail-qty-total = Total:
 retail-qty-picker-title = Pilih Jumlah
 retail-qty-add = Tambah
 retail-qty-backspace-aria = Hapus
+retail-qty-input-aria = Jumlah
+retail-qty-decrement-aria = Kurangi jumlah
+retail-qty-increment-aria = Tambah jumlah
 retail-shortcuts-title = Pintasan Keyboard
 retail-shortcut-pay = Bayar / Charge
 retail-shortcut-clear = Hapus keranjang (Void)
@@ -908,6 +911,8 @@ retail-held-cart-delete-title = Hapus Pesanan Ditahan
 retail-fn-quick-return = Retur Cepat
 retail-filtered-low-stock = Difilter: { $count } produk stok menipis
 retail-filter-indicator-aria = Filter stok menipis aktif
+retail-filter-clear = Hapus filter
+retail-filter-clear-aria = Hapus filter stok menipis
 
 # ── Quick Return ──────────────────────────────────────────────────────
 retail-quick-return-title = Retur Cepat
@@ -1090,8 +1095,6 @@ sales-history-detail-close-aria =
     .aria-label = Tutup
 sales-history-lines-aria =
     .aria-label = Item baris penjualan
-sales-history-actions-aria =
-    .aria-label = Tindakan
 sales-history-pagination-aria =
     .aria-label = Paginasi
 sales-history-void-close-aria =

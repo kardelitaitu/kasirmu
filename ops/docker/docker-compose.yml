@@ -28,7 +28,7 @@
 #   OZ_ADMIN_KEY           — admin key gating /api/v1/tokens + the plan
 #                            endpoint (generate: openssl rand -hex 32)
 #   OZ_LICENSE_PRIVATE_KEY — PEM-encoded license signing private key
-#                            (from `scripts/generate-license-keys.ps1/.sh`)
+#                            (from `scripts/release/generate-license-keys.ps1/.sh`)
 #
 # Environment overrides:
 #   RUST_LOG             — log level (default: info)
@@ -100,8 +100,8 @@ services:
   # embedded SQLite (PocketBase) — no external database needed.
   #
   # Generate keys first:
-  #   powershell -File scripts/generate-license-keys.ps1   # Windows
-  #   bash scripts/generate-license-keys.sh                # Linux/macOS
+  #   powershell -File scripts/release/generate-license-keys.ps1   # Windows
+  #   bash scripts/release/generate-license-keys.sh                # Linux/macOS
   #
   # Then set OZ_LICENSE_PRIVATE_KEY to the contents of
   # crates/kasirmu-core/oz-license-private.pem.
@@ -113,8 +113,8 @@ services:
       - "8080:8080"
     environment:
       # REQUIRED — Compose fails fast if unset (DOCKER-04). Generate keys:
-      # bash scripts/generate-license-keys.sh / .\scripts\generate-license-keys.ps1
-      OZ_LICENSE_PRIVATE_KEY: "${OZ_LICENSE_PRIVATE_KEY:?OZ_LICENSE_PRIVATE_KEY is required (generate: bash scripts/generate-license-keys.sh)}"
+      # bash scripts/release/generate-license-keys.sh / .\scripts\release\generate-license-keys.ps1
+      OZ_LICENSE_PRIVATE_KEY: "${OZ_LICENSE_PRIVATE_KEY:?OZ_LICENSE_PRIVATE_KEY is required (generate: bash scripts/release/generate-license-keys.sh)}"
     volumes:
       - pb_data:/pb/pb_data
     restart: unless-stopped

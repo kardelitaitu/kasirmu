@@ -7,18 +7,23 @@
 //! "there is nothing newer" are different facts, and rendering both as the same
 //! green tick is how a fleet silently believes it is current.
 //!
-//! **ONE probe per app session, shared by every consumer.** `updater.check()`
+//! **One settled answer at a time, shared by every consumer.** `updater.check()`
 //! walks every endpoint in `tauri.conf.json` and logs an error per endpoint
 //! that does not answer with a success status, so a per-component probe
 //! multiplied that noise by the number of mounted consumers — and by
-//! `React.StrictMode`'s double-invoke in dev. The check now runs once, its
+//! `React.StrictMode`'s double-invoke in dev. The check runs once and its
 //! settled result is reused, and the update handle is exposed so the update
 //! banner can consume this hook instead of issuing a second probe of its own.
+//! A settled `latest` or `update` stands for the running process; an `unknown`
+//! answer is re-asked on reconnect or when a visible app returns after
+//! `UNKNOWN_RETRY_MS`, and `resetVersionStatus` drops any answer on demand.
 
 import { useSyncExternalStore } from 'react';
 import { getVersion } from '@/api/tauri';
 import { buildId } from '@/build-id';
+import { isTabletShell } from '@/utils/shellKind';
 import type { Update } from '@tauri-apps/plugin-updater';
+import { releaseUpdateHandle } from '@/utils/updater-handle';
 
 export type VersionState = 'checking' | 'latest' | 'update' | 'unknown';
 
@@ -75,7 +80,7 @@ let inFlight: Promise<void> | null = null;
  * the first one spent.
  *
  * It exists because the plugin's own default is NO TIMEOUT AT ALL: `check()`
- * builds its client with `timeout: None` (updater.rs:553) over a reqwest
+ * builds its client with `timeout: None` (tauri-plugin-updater/src/updater.rs:553) over a reqwest
  * builder whose `connect_timeout`, `read_timeout` and `timeout` all default
  * to `None`. A socket that connects and then goes silent therefore leaves the
  * promise pending forever — and the probe has no other waiter. `state` stays
@@ -116,6 +121,27 @@ async function probe(gen: number): Promise<void> {
     currentVersion = '0.0.0';
   }
 
+  // The tablet shell does not register the desktop updater plugin: its
+  // update surface is the Android flow in Settings -> System Diagnostics
+  // (`check_app_update` + resumable APK download), which needs a session this
+  // probe does not have and must not run on the login and lock screens. Asking
+  // the unregistered plugin would reject on every mount and log a failed IPC
+  // call, so the desktop probe is skipped and only the running version is
+  // resolved. `StatusBar` also hides the update-status pill on this shell;
+  // `unknown` is what the shared snapshot carries because it is the one state
+  // that does not claim an answer the desktop plugin never gave.
+  if (isTabletShell()) {
+    if (gen !== generation) return;
+    emit({
+      state: 'unknown',
+      currentVersion,
+      buildId: buildId(),
+      availableVersion: null,
+      instance: null,
+    });
+    return;
+  }
+
   try {
     const updater = await import('@tauri-apps/plugin-updater');
     // The timeout is passed here, not left to the plugin, whose default is no
@@ -123,7 +149,12 @@ async function probe(gen: number): Promise<void> {
     // hung connection lands in the `catch` below as `unknown` rather than
     // leaving the card spinning forever.
     const update = await updater.check({ timeout: CHECK_TIMEOUT_MS });
-    if (gen !== generation) return;
+    if (gen !== generation) {
+      // The store was reset while this probe was in flight, so its answer is
+      // dropped. The Update resource the check minted is still ours to release.
+      releaseUpdateHandle(update);
+      return;
+    }
     if (update) {
       emit({
         state: 'update',
@@ -335,7 +366,10 @@ export function resetVersionStatus(): void {
   // state is unknown, and a reset is by definition a fresh question rather than
   // a stale one.
   unknownSince = null;
+  const replaced = snapshot.instance;
   emit(INITIAL);
+  // The old handle is no longer in the store, so nothing can install it.
+  releaseUpdateHandle(replaced);
   // Only start a probe when something is watching. With no listeners the next
   // mount's subscribe() starts one anyway, so probing here would spend a
   // request nobody can see.
@@ -343,7 +377,7 @@ export function resetVersionStatus(): void {
 }
 
 /**
- * Check for update availability once per app session.
+ * Check for update availability, sharing one settled answer across consumers.
  *
  * - `checking` — initial state before the probe answers.
  * - `latest` — `check()` returned null: an endpoint answered and named no newer

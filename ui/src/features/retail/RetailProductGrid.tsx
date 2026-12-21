@@ -169,7 +169,7 @@ export const RETAIL_COLUMN_ORDER: readonly RetailColumn[] = [
 // objects come from the memoized pagedProducts slice) so cards skip
 // re-renders when cart/totals change (P4).
 
-const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, handleAdd, handleEdit, handleOpenQtyPicker, scaleEnabled, onSetWeighTarget, onRowContextMenu, visibleColumns, outOfStockLabel, addToCartTitle, addToCartAria, editProductTitle, editProductAria, weighProductAria }: {
+const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, handleAdd, handleEdit, handleOpenQtyPicker, scaleEnabled, onSetWeighTarget, onRowContextMenu, visibleColumns, outOfStockLabel, addToCartTitle, addToCartAria, editProductTitle, editProductAria, weighProductAria, isAdded }: {
   product: ProductDto;
   catHue: (catId: string | null) => number;
   formatMoney: (m: Money) => string;
@@ -186,6 +186,8 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
   editProductTitle: string;
   editProductAria: string;
   weighProductAria: string;
+  /** True for the 400ms after this row's product was added — mirrors the tile flash. */
+  isAdded: boolean;
 }) {
   const isOutOfStock = !product.in_stock || (product.stock_qty != null && product.stock_qty <= 0);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -254,7 +256,7 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
 
   return (
     <tr
-      className={`retail-product-row${isOutOfStock ? ' retail-product-row--out-of-stock' : ''}`}
+      className={`retail-product-row${isOutOfStock ? ' retail-product-row--out-of-stock' : ''}${isAdded ? ' retail-product-row--added' : ''}`}
       onContextMenu={openContextMenu}
       onKeyDown={handleRowKeyDown}
     >
@@ -318,7 +320,7 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
         <div className="retail-col-action-group">
           <button
             type="button"
-            className="retail-table-add-btn"
+            className={`retail-table-add-btn${isAdded ? ' retail-table-add-btn--added' : ''}`}
             disabled={isOutOfStock}
             onClick={() => {
               if (!isOutOfStock) handleAdd(product);
@@ -326,11 +328,17 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
             title={addToCartTitle}
             aria-label={addToCartAria}
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-              <circle cx="9" cy="21" r="1" />
-              <circle cx="20" cy="21" r="1" />
-              <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
-            </svg>
+            {isAdded ? (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+                <path d="M5 13l4 4L19 7" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+                <circle cx="9" cy="21" r="1" />
+                <circle cx="20" cy="21" r="1" />
+                <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
+              </svg>
+            )}
           </button>
           <button
             type="button"
@@ -388,25 +396,101 @@ interface ProductTileCellExtraProps {
   outOfStockLabel: string;
   /** SKU whose tile is in its 400ms "added" confirmation flash. */
   addedSku: string | null;
+  /** Open the row context menu at a viewport position (table view parity). */
+  onRowContextMenu: (product: ProductDto, x: number, y: number) => void;
+  /** Open the quantity picker from a touch long-press (table view parity). */
+  onOpenQtyPicker: (p: ProductDto) => void;
 }
 
+/** Touch movement beyond this many px is a scroll/drag, not a long-press. */
+const TILE_TOUCH_SLOP_PX = 8;
+/** Must match ProductCard's long-press threshold (400ms). */
+const TILE_LONG_PRESS_MS = 400;
+
 const ProductTileCell = function ProductTileCell({
-  ariaAttributes, columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel, addedSku,
+  ariaAttributes, columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel, addedSku, onRowContextMenu, onOpenQtyPicker,
 }: CellComponentProps<ProductTileCellExtraProps>) {
   const idx = rowIndex * columnCount + columnIndex;
+  // Hooks run before the early return: a virtualized cell is reused between
+  // products, so this component must not change its hook count between calls.
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
+  const productRef = useRef(products[idx] ?? null);
+  productRef.current = products[idx] ?? null;
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+  useEffect(() => () => clearLongPress(), [clearLongPress]);
   if (idx >= products.length) return null;
   const product = products[idx]!;
   const isOutOfStock = !product.in_stock || (product.stock_qty != null && product.stock_qty <= 0);
   const isAdded = product.sku === addedSku;
+  // Touch long-press → quantity picker, mirroring ProductCard's 400ms press so
+  // both views offer the same third gesture (tap = add, long-press = qty).
+  const handleTilePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    suppressClickRef.current = false;
+    if (e.pointerType && e.pointerType !== 'touch') return;
+    clearLongPress();
+    if (isOutOfStock) return;
+    longPressStartRef.current = { x: e.clientX, y: e.clientY };
+    longPressTimerRef.current = setTimeout(() => {
+      suppressClickRef.current = true;
+      onOpenQtyPicker(productRef.current!);
+      longPressTimerRef.current = null;
+    }, TILE_LONG_PRESS_MS);
+  };
+  const handleTilePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!longPressStartRef.current || (e.pointerType && e.pointerType !== 'touch')) return;
+    const dx = e.clientX - longPressStartRef.current.x;
+    const dy = e.clientY - longPressStartRef.current.y;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.hypot(dx, dy) <= TILE_TOUCH_SLOP_PX) return;
+    clearLongPress();
+  };
+  const handleTilePointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!e.pointerType || e.pointerType === 'touch') clearLongPress();
+  };
+  const handleTileClick = () => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    if (!isOutOfStock) onAddProduct(product);
+  };
+  const handleTileKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') suppressClickRef.current = false;
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      onRowContextMenu(productRef.current!, rect.right, rect.top);
+    }
+  };
   return (
     // react-window hands each cell its grid role and aria-colindex
     // (ariaAttributes); without them the role=row wrapper has no gridcell
     // children and axe rejects the grid with aria-required-children.
-    <div {...ariaAttributes} style={{ ...style, padding: TILE_GAP / 2 }}>
+    // The context menu lives on the cell, not the button: an out-of-stock
+    // tile's button is disabled (no pointer events) but the row menu is still
+    // available, same as the table row's <tr onContextMenu>.
+    <div
+      {...ariaAttributes}
+      style={{ ...style, padding: TILE_GAP / 2 }}
+      onContextMenu={(e) => { e.preventDefault(); onRowContextMenu(product, e.clientX, e.clientY); }}
+    >
       <button
         type="button"
         className={`retail-tile${isOutOfStock ? ' retail-tile--disabled' : ''}${isAdded ? ' retail-tile--added' : ''}`}
-        onClick={() => { if (!isOutOfStock) onAddProduct(product); }}
+        onClick={handleTileClick}
+        onPointerDown={handleTilePointerDown}
+        onPointerMove={handleTilePointerMove}
+        onPointerUp={handleTilePointerEnd}
+        onPointerCancel={handleTilePointerEnd}
+        onPointerLeave={handleTilePointerEnd}
+        onKeyDown={handleTileKeyDown}
         disabled={isOutOfStock}
         aria-label={`${product.name} ${formatMoney(product.price)}${isOutOfStock ? ` (${outOfStockLabel})` : ''}`}
       >
@@ -478,6 +562,27 @@ export default function RetailProductGrid({
     e.preventDefault();
     tabs[next]?.focus();
   }, []);
+  // Category strip right-edge fade. The gradient is the Restaurant POS
+  // .restaurant-categories-area recipe; it must only paint while there are
+  // categories off-screen to the right. Painted unconditionally it covered
+  // the "+ Category" button once the strip was scrolled to the end (at 1440:
+  // fade band x1057-1085, button text right edge 1062). The strip is the only
+  // element that knows its own scroll position, so the flag lives here.
+  const categoriesRef = useRef<HTMLDivElement>(null);
+  const [categoriesOverflowRight, setCategoriesOverflowRight] = useState(false);
+  const updateCategoryOverflow = useCallback(() => {
+    const el = categoriesRef.current;
+    if (!el) return;
+    setCategoriesOverflowRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+  }, []);
+  useEffect(() => {
+    const el = categoriesRef.current;
+    if (!el) return;
+    updateCategoryOverflow();
+    const ro = new ResizeObserver(updateCategoryOverflow);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [data.categories, updateCategoryOverflow]);
   const { onAddProduct } = actions;
   const handleTileAdd = useCallback((p: ProductDto) => {
     onAddProduct(p);
@@ -552,9 +657,11 @@ export default function RetailProductGrid({
 
   return (
     <div className="retail-products">
-      <div className="retail-categories-area">
+      <div className={`retail-categories-area${categoriesOverflowRight ? ' retail-categories-area--overflow' : ''}`}>
         <div
+          ref={categoriesRef}
           className="retail-categories"
+          onScroll={updateCategoryOverflow}
           onWheel={(e) => {
             // Map both trackpad horizontal (deltaX) and wheel vertical (deltaY)
             // scroll to horizontal scrolling, and stop the page from scrolling
@@ -763,6 +870,8 @@ export default function RetailProductGrid({
                 onAddProduct: handleTileAdd,
                 outOfStockLabel: requiredLocalized(l10n, 'retail-product-out-of-stock'),
                 addedSku,
+                onRowContextMenu: actions.onRowContextMenu,
+                onOpenQtyPicker: actions.onOpenQtyPicker,
               }}
               columnCount={gridColCount}
               columnWidth={gridCellWidth}
@@ -797,7 +906,8 @@ export default function RetailProductGrid({
                   product={p}
                   catHue={catHue}
                   formatMoney={formatMoney}
-                  handleAdd={actions.onAddProduct}
+                  handleAdd={handleTileAdd}
+                  isAdded={p.sku === addedSku}
                   handleEdit={actions.onEditProduct}
                   handleOpenQtyPicker={actions.onOpenQtyPicker}
                   scaleEnabled={isScaleEnabled}

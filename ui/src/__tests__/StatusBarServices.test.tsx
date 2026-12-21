@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   version: vi.fn(),
   retryNow: vi.fn(),
   recheck: vi.fn(),
+  installRunning: vi.fn(),
 }));
 
 vi.mock('@/hooks/useAuthConnection', () => ({ useAuthConnection: () => mocks.auth() }));
@@ -42,6 +43,9 @@ vi.mock('@/hooks/useDevicesConnection', () => ({ useDevicesConnection: () => moc
 vi.mock('@/hooks/useVersionStatus', () => ({
   useVersionStatus: () => mocks.version(),
   resetVersionStatus: () => mocks.recheck(),
+}));
+vi.mock('@/hooks/useUpdaterInstall', () => ({
+  isUpdaterInstallRunning: () => mocks.installRunning(),
 }));
 
 // Render the tooltip content alongside the trigger so the message is
@@ -74,6 +78,7 @@ beforeEach(() => {
   mocks.devices.mockReturnValue({ state: 'connected', latencyMs: null, cause: null, devices: 2, retryNow: mocks.retryNow });
   mocks.retryNow.mockClear();
   mocks.recheck.mockClear();
+  mocks.installRunning.mockReturnValue(false);
   mockAddToast.mockClear();
 });
 
@@ -152,6 +157,21 @@ describe('user-triggered retry (click = re-probe now)', () => {
     // And it says so, rather than leaving the operator guessing.
     expect(mockAddToast).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining('Checking for updates') }),
+    );
+  });
+
+  it('does not reset the shared probe while an in-app install is running', () => {
+    // Resetting mid-install drops the store's Update handle and makes the
+    // banner's updateAvailable false while downloadAndInstall keeps running;
+    // the desktop Settings card already disables its own Check again control
+    // for that window, and this pill was the remaining reachable reset.
+    mocks.installRunning.mockReturnValue(true);
+    renderBar();
+    fireEvent.click(screen.getByLabelText('Version'));
+
+    expect(mocks.recheck).not.toHaveBeenCalled();
+    expect(mockAddToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('install is in progress') }),
     );
   });
 

@@ -380,7 +380,9 @@ export default function RetailModals(props: RetailModalsProps) {
                     <th className="retail-credit-th--left">{l10n.getString('retail-credit-col-customer')}</th>
                     <th className="retail-credit-th--right">{l10n.getString('retail-credit-col-amount')}</th>
                     <th className="retail-credit-th--center">{l10n.getString('retail-credit-col-date')}</th>
-                    <th className="retail-credit-th--left"></th>
+                    <th className="retail-credit-th--left">
+                      <span className="sr-only">{l10n.getString('actions-aria')}</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>{credit.sales.map((c) => (
@@ -617,7 +619,9 @@ export default function RetailModals(props: RetailModalsProps) {
             <div className="retail-qty-price">{formatMoney(qtyPicker.product.price)}</div>
             <div className="retail-qty-controls">
               <button
+                type="button"
                 className="retail-qty-btn"
+                aria-label={requiredLocalized(l10n, 'retail-qty-decrement-aria')}
                 onClick={() => qtyPicker.onInputChange(String(Math.max(1, (parseInt(qtyPicker.input, 10) || 1) - 1)))}
               >
                 &minus;
@@ -627,11 +631,14 @@ export default function RetailModals(props: RetailModalsProps) {
                 type="number"
                 min={1}
                 value={qtyPicker.input}
+                aria-label={requiredLocalized(l10n, 'retail-qty-input-aria')}
                 onChange={(e) => qtyPicker.onInputChange(e.target.value)}
                 onFocus={(e) => e.target.select()}
               />
               <button
+                type="button"
                 className="retail-qty-btn"
+                aria-label={requiredLocalized(l10n, 'retail-qty-increment-aria')}
                 onClick={() => qtyPicker.onInputChange(String((parseInt(qtyPicker.input, 10) || 1) + 1))}
               >
                 +
@@ -699,14 +706,23 @@ export default function RetailModals(props: RetailModalsProps) {
               <div className="retail-held-carts-list">
                 {heldCarts.list.map((c) => (
                   <div key={c.id} className="retail-held-cart-row">
-                    <button type="button" className="retail-held-cart-info" aria-label={requiredLocalized(l10n, 'retail-held-cart-resume-aria')} onClick={() => heldCarts.onResume(c.id)}>
+                    {/* No aria-label on the row body: it would REPLACE the visible label and
+                        meta, leaving every held cart announced as a bare "Resume cart". The
+                        action suffix rides after the visible text inside the same button so
+                        each row has a distinct accessible name containing its visible label. */}
+                    <button type="button" className="retail-held-cart-info" onClick={() => heldCarts.onResume(c.id)}>
                       <span className="retail-held-cart-label">{c.label}</span>
                       <span className="retail-held-cart-meta">
                         {c.item_count} {l10n.getString('retail-cart-items', { count: c.item_count })} &middot; {formatMoney({ minor_units: c.total_minor, currency: c.currency })}
                       </span>
+                      {' '}
+                      <span className="sr-only">{requiredLocalized(l10n, 'retail-held-cart-resume-aria')}</span>
                     </button>
-                    <button type="button" className="retail-held-cart-delete" data-testid="held-cart-delete" onClick={() => heldCarts.onDelete(c.id)} aria-label={l10n.getString('retail-held-cart-delete-aria')}>
-                      &times;
+                    {/* The × is decorative; the name is the action plus the cart label, so a
+                        screen reader can tell two delete buttons apart. */}
+                    <button type="button" className="retail-held-cart-delete" data-testid="held-cart-delete" onClick={() => heldCarts.onDelete(c.id)}>
+                      <span aria-hidden="true">&times;</span>
+                      <span className="sr-only">{requiredLocalized(l10n, 'retail-held-cart-delete-aria')}: {c.label}</span>
                     </button>
                   </div>
                 ))}
@@ -743,7 +759,7 @@ export default function RetailModals(props: RetailModalsProps) {
               {RETAIL_HELP_SHORTCUTS.map((s) => (
                 <Fragment key={s.action}>
                   <span className="retail-shortcuts-key">{s.key}</span>
-                  <span>{requiredLocalized(l10n, s.labelId)}</span>
+                  <span className="retail-shortcuts-label">{requiredLocalized(l10n, s.labelId)}</span>
                 </Fragment>
               ))}
             </div>

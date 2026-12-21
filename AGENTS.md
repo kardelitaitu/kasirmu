@@ -45,7 +45,7 @@
      EARNED note in any file archived that way, and the seven carry one. §0's Plan docs
      row is left as written: "done- is earned only when the file's acceptance command
      ran and passed" remains the whole of the earning rule. Verified with
-     `python scripts/verify-agents-mirrors.py` (exit 0, every policed mirror agrees)
+     `python scripts/verify/verify-agents-mirrors.py` (exit 0, every policed mirror agrees)
      and all eight docs checkers (exit 0). -->
 
 <!-- Audit 2026-10-11 (docs-auditor, full audit): status ACCURATE — 0 findings, no
@@ -53,7 +53,7 @@
      lock (Cargo.toml `version = "0.0.41"`, branch `0.0.41` — both readings are now
      `0.0.42`; this stamp records what that pass measured, not the current lock), §2's eight step names
      (exact match to `.githooks/pre-commit`'s eight `# ──` section headings, and
-     `scripts/verify-agents-mirrors.py` re-run → exit 0, "every policed mirror (1)
+     `scripts/verify/verify-agents-mirrors.py` re-run → exit 0, "every policed mirror (1)
      agrees with the repo"), §4's eleven env-var spellings (each traced to its reader:
      the six KASIRMU_* deploy names, the four OZ_* server knobs in
      apps/cloud-server/src/config.rs, and KASIRMU_MASTER_KEY as
@@ -70,7 +70,7 @@
 <!- - Correction 2026-10-19 (docs-auditor): the 2026-10-11 audit above reported §4
      "ACCURATE" on the strength of twelve spellings "each traced to its reader". That
      trace was not performed for the deploy half, and those six names have NO reader in
-     this repository: `scripts/wrangler-deploy.sh:52-53` (the `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` defaults) reads the bare
+     this repository: `scripts/release/wrangler-deploy.sh:52-53` (the `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` defaults) reads the bare
      CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID and exits 1 without them (:67-70);
      `git grep -n 'KASIRMU_CLOUDFLARE_API_TOKEN|KASIRMU_NORTHFLANK_API_TOKEN' --
      scripts apps .github website` returns nothing. The R2 triple and
@@ -95,7 +95,7 @@
      macOS, where bare `bash` is /usr/bin/bash 3.2. Measured on this machine
      2026-12-07: `sccache` at /opt/homebrew/bin/sccache (required, because
      .cargo/config.toml sets `rustc-wrapper = "sccache"`), system `python3` 3.9.6,
-     which cannot parse scripts/verify-ipc-parity.py (3.12 f-string rule), and
+     which cannot parse scripts/verify/verify-ipc-parity.py (3.12 f-string rule), and
      `rustup target list --installed` = aarch64-apple-darwin only (no Android target). -->
 
 <!-- Amendment 2026-12-08 (BK): the Android toolchain was installed on the macOS host, so
@@ -105,7 +105,7 @@
      aarch64-linux-android target stay on the internal disk so `cargo build` never depends
      on the enclosure. NDK 30.0.14904198 is chosen to match .github/workflows/android.yml:92,
      NOT the kasirmu-mac-patch/README-MAC-SETUP.md pin (30.0.16248370, a different revision).
-     Verified by `bash scripts/android-preflight.sh` -> exit 0; no APK build was run, so
+     Verified by `bash scripts/android/android-preflight.sh` -> exit 0; no APK build was run, so
      the cross-compile itself is unverified. -->
 
 ## 0. Quick card — read this first
@@ -165,7 +165,7 @@ and re-plans instead of grinding):
 | Doc / plan edit | Edit → commit, with `git show --stat` chained into the same call | 2–3 |
 | Single-crate change | Batched whole-file reads → edit (code + `*_tests.rs`) → `cargo check -p && cargo test -p` → commit | 5–8 |
 | UI change | Read → edit → `npm run lint && npm run typecheck` (from `ui/`) → commit | 4–6 |
-| Migration change | Edit `*.sql` + registry in `migrations.rs` → `python3 scripts/generate-pg-migration.py` → commit both paths | 5–8 |
+| Migration change | Edit `*.sql` + registry in `migrations.rs` → `python3 scripts/db/generate-pg-migration.py` → commit both paths | 5–8 |
 
 ## 2. Pre-commit gates — nine steps
 
@@ -182,13 +182,13 @@ paths it cares about:
 8. **Rust format (staged)**
 9. **Rust compile (affected crates)**
 
-The labels are bold for a reason: `scripts/verify-agents-mirrors.py` grades this list
+The labels are bold for a reason: `scripts/verify/verify-agents-mirrors.py` grades this list
 (`N. **name**`) against the hook's own section names, and an unbolded list is read as a
 numeral alone, which leaves the names ungraded.
 
 Per-step commands and CI backstops: `docs/operations/agent-gates.md`. `cargo fmt` is
 not a pre-commit step (removed 2026-09-13); formatting is check-only via pre-push,
-`dev-ci.yml#cargo-check`, `scripts/check.sh`, and `scripts/release.sh`.
+`dev-ci.yml#cargo-check`, `scripts/check.sh`, and `scripts/release/release.sh`.
 
 Step 9 was added 2026-12-14 after `HEAD` sat unbuildable for 207 commits (see §7.3):
 steps 1–8 above are content gates and none of them compiled anything. It runs
@@ -226,7 +226,7 @@ legacy alias. Copy the names below verbatim; do not normalise them to one prefix
 
 ```bash
 # Same NAMES on both hosts; only the syntax differs (Windows form: last block in §4).
-# Deploy tooling: the BARE names. scripts/wrangler-deploy.sh reads these
+# Deploy tooling: the BARE names. scripts/release/wrangler-deploy.sh reads these
 # (:52-53) and exits 1 without them (:67-70); .github/workflows/website.yml
 # reads the same two from secrets. The KASIRMU_CLOUDFLARE_* / KASIRMU_NORTHFLANK_*
 # spellings this file used to list have ZERO readers anywhere in the repo
@@ -280,14 +280,14 @@ still builds and ships Windows installers.
 |---|---|---|
 | Running `scripts/*.sh` | `bash scripts/check.sh` — `/usr/bin/bash` is **3.2**, so no `mapfile`, `declare -A` or `${x^^}`. The hooks are written to that floor; keep them there. One tracked script is the exception: `.agents/skills/skill-drift-guard/scripts/detect.sh` uses `declare -A`, so it re-execs into `/opt/homebrew/bin/bash` when that exists and otherwise refuses with the `brew install bash` line (exit 2) instead of dying on 3.2. Homebrew bash is installed here (5.3.20), so the guard runs. | Git's bash **by full path**; bare `bash` is WSL and hangs (§5.0) |
 | Env vars | `export NAME=…` in `~/.zshrc`, then a new login shell (§4) | `$env:NAME` / HKCU (§4) |
-| `python3` for gate scripts | needs **≥ 3.12**: installed as `python3.12` (3.12.16, Homebrew) — the system `python3` stays 3.9.6 and cannot parse `scripts/verify-ipc-parity.py`, so call `python3.12` explicitly. Checks that only need 3.9 (e.g. `check-dead-refs.py`, which falls back to `cargo metadata`) run under either. | whatever `python`/`python3` resolves to |
+| `python3` for gate scripts | needs **≥ 3.12**: installed as `python3.12` (3.12.16, Homebrew) — the system `python3` stays 3.9.6 and cannot parse `scripts/verify/verify-ipc-parity.py`, so call `python3.12` explicitly. Checks that only need 3.9 (e.g. `check-dead-refs.py`, which falls back to `cargo metadata`) run under either. | whatever `python`/`python3` resolves to |
 | `sccache` | **required**: `.cargo/config.toml` sets `rustc-wrapper = "sccache"`, so a missing binary fails every cargo command | same |
 | Hooks | `git config core.hooksPath .githooks` | same |
-| Android builds | **installed 2026-12-08**: JDK 21 (`/opt/homebrew/opt/openjdk@21`), `sdkmanager`/`adb` from the `android-commandlinetools` cask, and the **SDK + NDK 30.0.14904198 + `GRADLE_USER_HOME` on the external enclosure** (`/Volumes/External/sdk`, `/Volumes/External/cache/gradle`) — so an Android build needs that volume **mounted**; `cargo`, `rustup` and the `aarch64-linux-android` target stay on the internal disk, so non-Android Rust work never does. Preflight: `bash scripts/android-preflight.sh` | per `apps/mobile-tauri` setup |
+| Android builds | **installed 2026-12-08**: JDK 21 (`/opt/homebrew/opt/openjdk@21`), `sdkmanager`/`adb` from the `android-commandlinetools` cask, and the **SDK + NDK 30.0.14904198 + `GRADLE_USER_HOME` on the external enclosure** (`/Volumes/External/sdk`, `/Volumes/External/cache/gradle`) — so an Android build needs that volume **mounted**; `cargo`, `rustup` and the `aarch64-linux-android` target stay on the internal disk, so non-Android Rust work never does. Preflight: `bash scripts/android/android-preflight.sh` | per `apps/mobile-tauri` setup |
 
 ### 5.0 Windows legacy — the WSL trap (does not apply on macOS)
 
-> 🛑 **On Windows, run shell scripts through Git's bash by full path** — `& 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/wtree-guard.sh check'`. Bare `bash` resolves to WSL there and hangs until killed; under WSL, `npx vitest` also crashes against Windows-built `ui/node_modules`. A `bash` call that times out with no output is a shell-resolution problem, not a broken script. On macOS `bash` is `/usr/bin/bash`, so prefixing any script path with `bash` is the correct call — none of this applies.
+> 🛑 **On Windows, run shell scripts through Git's bash by full path** — `& 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/dev/wtree-guard.sh check'`. Bare `bash` resolves to WSL there and hangs until killed; under WSL, `npx vitest` also crashes against Windows-built `ui/node_modules`. A `bash` call that times out with no output is a shell-resolution problem, not a broken script. On macOS `bash` is `/usr/bin/bash`, so prefixing any script path with `bash` is the correct call — none of this applies.
 
 ### 5.1 UI & front-end (TypeScript / ESLint / Vite)
 
@@ -372,13 +372,13 @@ still builds and ships Windows installers.
   the registry in `migrations.rs` (registry order canonical). See
   `docs/records/sqlite-pg-roles.md`.
 - **`init.pg.sql` is generated, never hand-edited:** after any migration change run
-  `python3 scripts/generate-pg-migration.py` and re-stage
+  `python3 scripts/db/generate-pg-migration.py` and re-stage
   `crates/kasirmu-core/migrations/20260813_init.pg.sql`. Pre-commit step 5 and
   `dev-ci.yml#static-gates` fail on drift.
 - **Postgres drift:** when modifying PG schemas, re-sync the shared dev container with
-  `scripts/reset-dev-pg.sh` — `bash scripts/reset-dev-pg.sh` on macOS; on the legacy
+  `scripts/db/reset-dev-pg.sh` — `bash scripts/db/reset-dev-pg.sh` on macOS; on the legacy
   Windows box run it through Git's bash by full path (§5.0) or use
-  `pwsh scripts/reset-dev-pg.ps1`.
+  `pwsh scripts/db/reset-dev-pg.ps1`.
 
 ## 7. Git & Commit Policy
 

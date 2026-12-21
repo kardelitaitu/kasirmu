@@ -9,6 +9,8 @@ import { usePaymentConnection } from '@/hooks/usePaymentConnection';
 import { useDevicesConnection } from '@/hooks/useDevicesConnection';
 import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
 import type { VersionStatusInfo } from '@/hooks/useVersionStatus';
+import { isUpdaterInstallRunning } from '@/hooks/useUpdaterInstall';
+import { isTabletShell } from '@/utils/shellKind';
 import './StatusBar.css';
 
 // The tone vocabulary and the latency thresholds live in
@@ -116,8 +118,8 @@ function StatusItem({ kind, tone, label, tooltip, onClick, align = 'center' }: S
  * yellow 1–3 s, red >= 3 s (or unreachable). While checking, the icon
  * slowly blinks grey. Hovering shows a native tooltip; clicking a service
  * pill re-probes it now instead of waiting for the next scheduled poll —
- * the user-triggered retry the service-health contracts ask for. Only the
- * version icon keeps the informational toast (there is nothing to retry).
+ * the user-triggered retry the service-health contracts ask for. The version
+ * icon is retryable too: clicking it toasts and calls resetVersionStatus().
  *
  * When `bare` is set the surrounding pill/box chrome is omitted so the icon
  * row can sit inline inside a larger container (e.g. the shell StatusBar).
@@ -131,6 +133,12 @@ export default function StatusBar({ bare = false }: { bare?: boolean }) {
   const payment = usePaymentConnection();
   const devices = useDevicesConnection();
   const version = useVersionStatus();
+  // The tablet shell has no desktop updater plugin, so the version pill would
+  // only ever say `Update status unknown` and offer a retry that probes nothing.
+  // Its Android update surface (Settings -> System Diagnostics) needs a session
+  // this shared bar cannot assume; the running version is still shown in the
+  // login footer and the updater card.
+  const showVersionPill = !isTabletShell();
 
   // ── Labels (localized) ─────────────────────────────────────────
   const authLabel = requiredLocalized(l10n, 'staff-login-connection-auth');
@@ -251,6 +259,19 @@ export default function StatusBar({ bare = false }: { bare?: boolean }) {
    * way for an operator to ask again short of restarting the app.
    */
   const recheckVersion = () => {
+    // A reset during an in-flight install clears the shared probe's state: the
+    // banner (whose `updateAvailable` reads that state) vanishes while the
+    // download/install keeps running, and the fresh probe cannot describe the
+    // post-install build. The Settings card already disables its Check again
+    // control for this window; the pill sits outside that card and was the one
+    // reachable control that could still reset the probe mid-install.
+    if (isUpdaterInstallRunning()) {
+      addToast({
+        type: 'info',
+        message: requiredLocalized(l10n, 'statusbar-version-install-in-progress'),
+      });
+      return;
+    }
     addToast({
       type: 'info',
       message: requiredLocalized(l10n, 'statusbar-version-checking-again'),
@@ -288,18 +309,20 @@ export default function StatusBar({ bare = false }: { bare?: boolean }) {
         tooltip={devicesTooltip}
         onClick={() => handleRetry(devicesLabel, devices.state, devicesTooltip, devices.retryNow)}
       />
-      <StatusItem
-        kind="download"
-        tone={versionTone}
-        label={versionLabel}
-        tooltip={
-          version.state === 'checking'
-            ? versionTooltip
-            : `${versionTooltip} · ${requiredLocalized(l10n, 'statusbar-version-check-again-hint')}`
-        }
-        onClick={recheckVersion}
-        align="right"
-      />
+      {showVersionPill && (
+        <StatusItem
+          kind="download"
+          tone={versionTone}
+          label={versionLabel}
+          tooltip={
+            version.state === 'checking'
+              ? versionTooltip
+              : `${versionTooltip} · ${requiredLocalized(l10n, 'statusbar-version-check-again-hint')}`
+          }
+          onClick={recheckVersion}
+          align="right"
+        />
+      )}
     </div>
   );
 }

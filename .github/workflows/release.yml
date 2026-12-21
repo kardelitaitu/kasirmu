@@ -89,9 +89,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Validate tag vs app versions + changelog heading
-        run: node scripts/check-release-version.mjs "${{ github.ref_name }}"
+        run: node scripts/checks/check-release-version.mjs "${{ github.ref_name }}"
       - name: Self-test version gate
-        run: node scripts/check-release-version.mjs --self-test
+        run: node scripts/checks/check-release-version.mjs --self-test
       # RELEASE-04: end-to-end proof that the sign/verify toolchain emits
       # signatures the REAL Tauri updater client verifier accepts. Builds a
       # tiny Rust harness pinned to the client's minisign-verify 0.2.5 and
@@ -100,7 +100,7 @@ jobs:
       - name: Install Rust toolchain (compat harness)
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: Updater client compatibility check
-        run: node scripts/check-updater-compat.mjs
+        run: node scripts/checks/check-updater-compat.mjs
 
   # ── RELEASE-01/03/08: build real desktop installers ────────────────
   release-build:
@@ -176,7 +176,7 @@ jobs:
       # a python3 invocation below resolved to whatever the runner image ships,
       # and a 3.10 image kills these checkers at IMPORT with
       # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-      # (measured 2026-12-11: scripts/verify-ci-docs-drift.py:204).
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -252,7 +252,7 @@ jobs:
             exit 1
           fi
           KEY_FILE="$RUNNER_TEMP/tauri-updater.key"
-          python scripts/updater-key-from-seed.py \
+          python scripts/release/updater-key-from-seed.py \
             --pubkey-file kasirmu-updater.key.pub \
             --out "$KEY_FILE"
           # Written through GITHUB_ENV rather than a step output: the value is a
@@ -494,7 +494,7 @@ jobs:
       - name: Verify Windows exe embeds asInvoker manifest
         if: matrix.target == 'desktop-windows'
         shell: bash
-        run: python scripts/verify-windows-config.py --exe target/release/kasirmu-app.exe
+        run: python scripts/verify/verify-windows-config.py --exe target/release/kasirmu-app.exe
 
       # Windows only: FREE end-user code signing via SignPath (signpath.org).
       # Self-signed certs only remove the "unknown publisher" label on machines
@@ -505,13 +505,35 @@ jobs:
       # (create org + project + signing policy, install the GitHub App or mint
       # an API token) then set the secrets/vars below. The steps are gated on
       # SIGNPATH_API_TOKEN and are a NO-OP (upload unsigned) until configured.
+      # SignPath's artifact configuration names its files at the ZIP root
+      # (`<pe-file path="*.exe">`, `<msi-file path="*.msi">` in
+      # signpath-onboarding.md), and `*` does not cross a directory separator.
+      # Uploading matrix.upload_path directly would give the artifact the four
+      # globs' least common ancestor as root, so its entries would be
+      # `nsis/....exe` and `msi/....msi` and the configuration would match
+      # nothing. Stage just the installers flat, and leave the .sig files behind
+      # -- they are signatures over the UNSIGNED bytes and are regenerated after
+      # SignPath anyway, so sending them would put stale files in the output.
+      - name: Stage unsigned installers for SignPath
+        if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf signpath-candidate && mkdir -p signpath-candidate
+          find target/release/bundle -type f \( -name '*.exe' -o -name '*.msi' \) -exec cp {} signpath-candidate/ \;
+          [ -n "$(ls -A signpath-candidate)" ] || { echo "::error::no unsigned .exe/.msi to submit to SignPath"; exit 1; }
+
       - name: Upload unsigned installers (SignPath candidate)
-        if: matrix.target == 'desktop-windows'
+        # Only needed when SignPath will be asked to sign. Without the token
+        # this artifact is a duplicate of the fallback upload below, and the
+        # publish job would download both copies -- find would then be free to
+        # pick the unsigned installer (or its stale .sig) for the release.
+        if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
         id: upload-unsigned
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: windows-unsigned
-          path: ${{ matrix.upload_path }}
+          path: signpath-candidate/
           if-no-files-found: error
           retention-days: 1
 
@@ -533,6 +555,31 @@ jobs:
           github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: signed-installers
+
+      # SignPath re-writes the Authenticode bytes of the .exe and .msi, which
+      # invalidates the updater .sig tauri produced over the UNSIGNED payload:
+      # the minisign signature covers the file's bytes, and Authenticode adds
+      # the signature to the PE/MSI container. Without this re-signing step the
+      # signed installer and its updater signature disagree, so the publish
+      # verification rejects the release (or, worse, an upload races the two
+      # artifacts and ships the unsigned file with a signature for other bytes).
+      - name: Re-sign updater payloads after SignPath
+        if: matrix.target == 'desktop-windows' && steps.signpath.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          shopt -s nullglob
+          # Any .sig that survived SignPath's ZIP is the one tauri made for the
+          # UNSIGNED bytes; drop them before signing so find cannot pick a stale
+          # file that happens to sort first.
+          find signed-installers -type f -name '*.sig' -delete
+          mapfile -t installers < <(find signed-installers -type f \( -name '*.exe' -o -name '*.msi' \) | sort)
+          [ "${#installers[@]}" -gt 0 ] || { echo "::error::SignPath produced no signed .exe/.msi to re-sign"; exit 1; }
+          for installer in "${installers[@]}"; do
+            cargo tauri signer sign --app-version "$VERSION" "$installer"
+            [ -f "$installer.sig" ] || { echo "::error::updater signature missing for $installer"; exit 1; }
+          done
 
       - name: Upload signed installers
         if: matrix.target == 'desktop-windows' && steps.signpath.outcome == 'success'
@@ -559,7 +606,7 @@ jobs:
     name: Publish Release
     needs: release-build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: write
       id-token: write
@@ -581,13 +628,18 @@ jobs:
       # toolchain is proven before any real key material is used.
       - name: Self-test updater toolchain
         run: |
-          node scripts/generate-latest-json.mjs --self-test
-          node scripts/verify-updater-signature.mjs --self-test
-          python scripts/updater-key-from-seed.py --self-test
+          node scripts/release/generate-latest-json.mjs --self-test
+          node scripts/verify/verify-updater-signature.mjs --self-test
+          python scripts/release/updater-key-from-seed.py --self-test
 
       - name: Download all build artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
+          # Only the per-platform artifact names published by release-build.
+          # windows-unsigned is the SignPath candidate and carries the UNSIGNED
+          # installer plus the now-stale .sig for it; downloading it alongside
+          # desktop-windows would let find pick either copy by directory order.
+          pattern: desktop-*
           path: artifacts/
 
       # RELEASE-04: assemble latest.json (+ beta.json) from the signatures the
@@ -634,22 +686,26 @@ jobs:
             local extra=()
             if [ -n "${MIN_VERSION:-}" ]; then extra=(--min-version "$MIN_VERSION"); fi
             if [ -f latest.json ]; then
-              node scripts/generate-latest-json.mjs \
+              node scripts/release/generate-latest-json.mjs \
                 "$VERSION" "$NOTES" "$key" "$sig" "$payload" \
                 "${extra[@]+"${extra[@]}"}" \
                 --merge latest.json --verify-pubkey "$PUBKEY" > latest.json.tmp
               mv latest.json.tmp latest.json
             else
-              node scripts/generate-latest-json.mjs \
+              node scripts/release/generate-latest-json.mjs \
                 "$VERSION" "$NOTES" "$key" "$sig" "$payload" \
                 "${extra[@]+"${extra[@]}"}" \
                 --verify-pubkey "$PUBKEY" > latest.json
             fi
           }
 
-          LINUX_SIG=$(find artifacts -type f -name '*.AppImage.sig' | head -1)
-          WIN_SIG=$(find artifacts -type f -name '*.exe.sig' | head -1)
-          MAC_SIG=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)
+          LINUX_SIG=$(find artifacts -type f -name '*.AppImage.sig' -print -quit)
+          WIN_SIG=$(find artifacts -type f -name '*.exe.sig' -print -quit)
+          # Look the macOS signature up by name, not by `bundle/macos` path:
+          # upload-artifact roots a multi-path artifact at the search paths' least
+          # common ancestor (.../bundle), so the downloaded entries are
+          # artifacts/desktop-macos/macos/... with no bundle/ component.
+          MAC_SIG=$(find artifacts -type f -name '*.app.tar.gz.sig' -print -quit)
           echo "Signatures found: linux=$LINUX_SIG windows=$WIN_SIG macos=$MAC_SIG"
 
           if [ -n "$LINUX_SIG" ]; then emit linux-x86_64 "$LINUX_SIG"; fi
@@ -665,9 +721,9 @@ jobs:
           # `infer::archive::is_deb`), which the operator sees as a generic
           # install failure. Emitting the key is the difference between a .deb
           # install updating and never updating again.
-          LINUX_DEB_SIG=$(find artifacts -type f -name '*.deb.sig' | head -1)
+          LINUX_DEB_SIG=$(find artifacts -type f -name '*.deb.sig' -print -quit)
           if [ -n "$LINUX_DEB_SIG" ]; then emit linux-x86_64-deb "$LINUX_DEB_SIG"; fi
-          WIN_MSI_SIG=$(find artifacts -type f -name '*.msi.sig' | head -1)
+          WIN_MSI_SIG=$(find artifacts -type f -name '*.msi.sig' -print -quit)
           if [ -n "$WIN_SIG" ]; then emit windows-x86_64 "$WIN_SIG"; fi
           # Same reasoning as the .deb above, and a worse failure without it: an
           # .msi install asks for `windows-x86_64-msi` first, and the fallback
@@ -687,7 +743,7 @@ jobs:
           [ -f latest.json ] || { echo "::error::no platforms signed — no installer artifacts"; exit 1; }
 
           # An installer suffix whose signature never arrived is the failure
-          # the static gate in scripts/verify-release-workflow.py cannot see:
+          # the static gate in scripts/verify/verify-release-workflow.py cannot see:
           # that gate proves the emit STATEMENT exists, not that it fired. The
           # .deb and .msi emits are guarded by `[ -n "$..._SIG" ]`, so a build
           # that silently stopped signing them would publish a manifest with no
@@ -696,10 +752,10 @@ jobs:
           # Derive the answer from the ARTIFACTS, which is what actually shipped:
           # if a .deb was built, its own signature must be present and its
           # manifest key must have been emitted.
-          for pair in "deb:linux-x86_64-deb" "rpm:linux-x86_64-rpm" "msi:windows-x86_64-msi"; do
+          for pair in "deb:linux-x86_64-deb" "msi:windows-x86_64-msi"; do
             bundle="${pair%%:*}"; key="${pair##*:}"
-            if [ -n "$(find artifacts -type f -name "*.$bundle" | head -1)" ]; then
-              [ -n "$(find artifacts -type f -name "*.$bundle.sig" | head -1)" ] || {
+            if [ -n "$(find artifacts -type f -name "*.$bundle" -print -quit)" ]; then
+              [ -n "$(find artifacts -type f -name "*.$bundle.sig" -print -quit)" ] || {
                 echo "::error::artifacts contain a .$bundle but no .$bundle.sig -- the bundler signed it under a different name, or createUpdaterArtifacts stopped covering this package type"
                 exit 1
               }
@@ -722,16 +778,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          LINUX_PAYLOAD=$(find artifacts -type f -name '*.AppImage' | head -1)
-          LINUX_DEB_PAYLOAD=$(find artifacts -type f -name '*.deb' | head -1)
-          WIN_PAYLOAD=$(find artifacts -type f -name '*.exe' | head -1)
-          WIN_MSI_PAYLOAD=$(find artifacts -type f -name '*.msi' | head -1)
-          MAC_PAYLOAD=$(find artifacts -path '*/bundle/macos/*.sig' -type f | head -1)
-          MAC_PAYLOAD="${MAC_PAYLOAD%.sig}"
+          LINUX_PAYLOAD=$(find artifacts -type f -name '*.AppImage' -print -quit)
+          LINUX_DEB_PAYLOAD=$(find artifacts -type f -name '*.deb' -print -quit)
+          WIN_PAYLOAD=$(find artifacts -type f -name '*.exe' -print -quit)
+          WIN_MSI_PAYLOAD=$(find artifacts -type f -name '*.msi' -print -quit)
+          MAC_PAYLOAD=$(find artifacts -type f -name '*.app.tar.gz' -print -quit)
           for pair in "$LINUX_PAYLOAD|linux-x86_64" "$LINUX_DEB_PAYLOAD|linux-x86_64-deb" "$WIN_PAYLOAD|windows-x86_64" "$WIN_MSI_PAYLOAD|windows-x86_64-msi" "$MAC_PAYLOAD|darwin-aarch64" "$MAC_PAYLOAD|darwin-x86_64"; do
             PAYLOAD="${pair%%|*}"; KEY="${pair##*|}"
             [ -n "$PAYLOAD" ] || continue
-            node scripts/verify-updater-signature.mjs latest.json "$KEY" "$PAYLOAD"
+            node scripts/verify/verify-updater-signature.mjs latest.json "$KEY" "$PAYLOAD"
           done
 
       # RELEASE-06: SHA-256 checksums over the exact release assets.
@@ -748,7 +803,7 @@ jobs:
           # needs no separate asset -- it travels inline in latest.json.
           while IFS= read -r -d '' sig; do
             cp "${sig%.sig}" release-assets/
-          done < <(find artifacts -path '*/bundle/macos/*.sig' -type f -print0)
+          done < <(find artifacts -type f -name '*.app.tar.gz.sig' -print0)
           cp latest.json beta.json release-assets/
           # Windows install scripts ship as release assets so the one-liner
           # `irm .../releases/latest/download/install.ps1 | iex` resolves, and
@@ -801,11 +856,15 @@ jobs:
             release-assets/*
 
       # RELEASE-06: provenance attestation for the exact released artifacts.
-      # Covers every published asset class: the AppImage/deb, NSIS/MSI and DMG
-      # installers, the macOS updater payload (*.app.tar.gz) the manifest's
-      # darwin URLs point at, both updater manifests, SHA256SUMS.txt and the
-      # four install scripts. Leaving any of these out ships a file that can be
-      # swapped without breaking provenance for the rest.
+      # Covers the DESKTOP asset classes this job stages: the AppImage/deb,
+      # NSIS/MSI and DMG installers, the macOS updater payload (*.app.tar.gz)
+      # the manifest's darwin URLs point at, both updater manifests,
+      # SHA256SUMS.txt and the four install scripts. The Android APK and
+      # latest-android.json are NOT here: android.yml attaches them after this
+      # job finishes, so android.yml runs its own attestation step over both
+      # files (scripts/verify/verify-release-workflow.py grades that coverage too).
+      # Leaving any class out ships a file that can be swapped without breaking
+      # provenance for the rest.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -873,6 +932,57 @@ jobs:
             [ -n "$name" ] || continue
             grep -qx "$name" /tmp/attached.txt || { echo "::error::latest.json points at $name but no such asset is attached — every client on that platform would get a 404"; exit 1; }
           done < /tmp/manifest-payloads.txt
+
+          # Android assets are attached by a SEPARATE workflow (android.yml),
+          # which polls for this draft to exist. Without this wait the draft can
+          # be flipped to published before android.yml uploads anything, and every
+          # tablet's check then 404s on latest-android.json until it attaches --
+          # or forever if the Android job failed. A release that names no Android
+          # manifest silently strands every tablet, the same failure mode the
+          # desktop manifest/asset cross-check above exists to prevent.
+          android_attached=0
+          for attempt in $(seq 1 90); do
+            gh release view "$TAG" --json assets --jq '.assets[].name' > /tmp/attached.txt
+            if grep -qx latest-android.json /tmp/attached.txt && grep -qE '\.apk$' /tmp/attached.txt; then
+              android_attached=1
+              break
+            fi
+            [ $((attempt % 10)) -eq 0 ] && echo "Waiting for Android APK and latest-android.json (attempt $attempt/90)..."
+            sleep 20
+          done
+          [ "$android_attached" -eq 1 ] || { echo "::error::latest-android.json and the APK never arrived after 30 min — android.yml likely failed"; exit 1; }
+
+          # The Android manifest asserts one URL per platform; every URL must name
+          # an asset that is ACTUALLY attached to this release, exactly as for the
+          # desktop manifest above. A manifest pointing at an unattached APK is a
+          # silent 404 on every tablet, and the draft is the last place to catch it.
+          mkdir -p /tmp/android-release
+          gh release download "$TAG" -p latest-android.json -D /tmp/android-release --clobber
+          node -e '
+            const fs = require("node:fs");
+            const m = JSON.parse(fs.readFileSync("/tmp/android-release/latest-android.json", "utf8"));
+            const platforms = Object.entries(m.platforms || {});
+            if (platforms.length === 0) {
+              console.error("::error::latest-android.json lists no platform entry — nothing for a tablet to update from");
+              process.exit(1);
+            }
+            const names = [];
+            for (const [key, entry] of platforms) {
+              const url = (entry && entry.url) || "";
+              const name = url.split("/").pop();
+              if (!name) {
+                console.error(`::error::latest-android.json platform ${key} has no APK URL`);
+                process.exit(1);
+              }
+              names.push(name);
+            }
+            fs.writeFileSync("/tmp/android-payloads.txt", [...new Set(names)].join("\n") + "\n");
+            console.log(`latest-android.json names ${new Set(names).size} payload(s): ${[...new Set(names)].join(", ")}`);
+          '
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            grep -qx "$name" /tmp/attached.txt || { echo "::error::latest-android.json points at $name but no such asset is attached — every tablet would get a 404"; exit 1; }
+          done < /tmp/android-payloads.txt
 
           echo "Release asset count: $(wc -l < /tmp/attached.txt)"
           echo "Publishing draft release $TAG"

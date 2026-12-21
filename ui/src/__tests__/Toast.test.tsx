@@ -11,6 +11,8 @@ import { act } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { ToastProvider, useToast } from '@/components/Toast';
 
 const ftl = `
@@ -349,5 +351,29 @@ describe('ToastProvider + useToast', () => {
       const surviving = document.querySelector('.toast');
       expect(surviving?.getAttribute('aria-busy')).toBe('false');
     });
+  });
+});
+
+describe('Toast container landmark and timestamp contrast', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('wraps the stack in a named region landmark (axe region)', () => {
+    renderToastProvider();
+    fireEvent.click(screen.getByTestId('add-info'));
+    const region = screen.getByRole('region', { name: 'Notifications' });
+    expect(region.classList.contains('toast-container')).toBe(true);
+  });
+
+  it('keeps the timestamp rule free of an opacity fade (axe color-contrast)', () => {
+    const css = readFileSync(resolve(__dirname, '../theme/components.css'), 'utf8');
+    const match = css.match(/\.toast__timestamp\s*\{([^}]*)\}/);
+    expect(match).toBeTruthy();
+    expect(match![1]).not.toMatch(/opacity\s*:/);
   });
 });

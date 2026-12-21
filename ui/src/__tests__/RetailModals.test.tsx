@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, fireEvent } from '@testing-library/react';
+import { screen, fireEvent, within } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluent, withFluentLocale } from '@/i18n/test-utils';
 import { ToastProvider } from '@/components/Toast';
@@ -347,3 +347,117 @@ describe('RetailModals — Clear Confirm Modal', () => {
     expect(screen.getByRole('button', { name: /hapus/i })).toBeInTheDocument();
   });
 });
+
+describe('RetailModals — Held Carts modal accessible names', () => {
+  const heldCarts = [
+    { id: 'h1', label: 'Hold #101', item_count: 2, total_minor: 250000, currency: 'IDR', created_at: '2026-01-01T00:00:00Z', bill_type: 'hold' as const, customer_name: null },
+    { id: 'h2', label: 'Hold #102', item_count: 1, total_minor: 125000, currency: 'IDR', created_at: '2026-01-01T00:00:00Z', bill_type: 'hold' as const, customer_name: null },
+  ];
+
+  it('names each resume row after its visible label plus the action, so rows are distinguishable', async () => {
+    const onResume = vi.fn();
+    const props = {
+      ...defaultProps,
+      heldCarts: {
+        ...defaultProps.heldCarts,
+        exit: makeExitAnim({ shouldRender: true }),
+        list: heldCarts,
+        onResume,
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    // An aria-label shared by every row ("Resume cart") used to replace the
+    // visible label and meta, leaving two identical buttons. The accessible
+    // name now starts with the visible row text and ends with the action suffix.
+    const resume101 = screen.getByRole('button', { name: /hold #101.*resume cart/i });
+    const resume102 = screen.getByRole('button', { name: /hold #102.*resume cart/i });
+    expect(resume101).not.toBe(resume102);
+    // The action suffix is screen-reader text inside the button; the visible
+    // content stays unchanged.
+    expect(resume101).toHaveTextContent('Hold #101');
+    expect(resume101).not.toHaveAttribute('aria-label');
+
+    fireEvent.click(resume101);
+    expect(onResume).toHaveBeenCalledWith('h1');
+  });
+
+  it('gives every delete button its own accessible name', async () => {
+    const onDelete = vi.fn();
+    const props = {
+      ...defaultProps,
+      heldCarts: {
+        ...defaultProps.heldCarts,
+        exit: makeExitAnim({ shouldRender: true }),
+        list: heldCarts,
+        onDelete,
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    expect(screen.getByRole('button', { name: 'Delete held cart: Hold #101' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete held cart: Hold #102' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByTestId('held-cart-delete')[0]!);
+    expect(onDelete).toHaveBeenCalledWith('h1');
+  });
+});
+describe('RetailModals — Quantity picker accessible names', () => {
+  it('labels the quantity spinbutton and its − / + steppers', async () => {
+    const props = {
+      ...defaultProps,
+      qtyPicker: {
+        ...defaultProps.qtyPicker,
+        exit: makeExitAnim({ shouldRender: true }),
+        product: { name: 'Indomie Goreng', price: { minor_units: 3500, currency: 'IDR' } },
+        input: '1',
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    expect(screen.getByRole('spinbutton', { name: 'Quantity' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Decrease quantity' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Increase quantity' })).toBeInTheDocument();
+  });
+
+  it('uses the Indonesian labels in the id locale', async () => {
+    const props = {
+      ...defaultProps,
+      qtyPicker: {
+        ...defaultProps.qtyPicker,
+        exit: makeExitAnim({ shouldRender: true }),
+        product: { name: 'Indomie Goreng', price: { minor_units: 3500, currency: 'IDR' } },
+        input: '1',
+      },
+    };
+    await renderWithFluentId(<RetailModals {...props} />);
+
+    expect(screen.getByRole('spinbutton', { name: 'Jumlah' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Kurangi jumlah' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Tambah jumlah' })).toBeInTheDocument();
+  });
+});
+
+describe('RetailModals — Credit reminders table header', () => {
+  it('gives the action column a screen-reader header instead of an empty th', async () => {
+    const props = {
+      ...defaultProps,
+      credit: {
+        ...defaultProps.credit,
+        exit: makeExitAnim({ shouldRender: true }),
+        sales: [{
+          saleId: 'sale-1', customerName: 'John Doe', totalMinor: 125000,
+          currency: 'IDR', createdAt: '2026-12-17T00:00:00Z', settledAt: null, cashierName: 'Owner',
+        }],
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByRole('columnheader')).toHaveLength(4);
+    const actions = within(table).getByRole('columnheader', { name: 'Actions' });
+    expect(actions.querySelector('.sr-only')?.textContent).toBe('Actions');
+    expect(actions).not.toHaveAttribute('aria-label');
+  });
+});
+

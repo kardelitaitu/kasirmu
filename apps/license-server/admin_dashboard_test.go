@@ -115,7 +115,7 @@ func TestAdminTierOverrideB30_RejectsUnknownTier(t *testing.T) {
 // ── B31: health reports a stale version ──────────────────────────────
 
 // repoVersion reads the workspace version from the root Cargo.toml, which is
-// what scripts/bump-version.mjs treats as the source of truth.
+// what scripts/release/bump-version.mjs treats as the source of truth.
 func repoVersion(t *testing.T) string {
 	t.Helper()
 	// Tests run from apps/license-server, so the workspace root is two up.
@@ -161,7 +161,7 @@ func TestAdminHealthB31_ReportsCurrentVersion(t *testing.T) {
 	if body["version"] != want {
 		t.Fatalf("B31: health version=%v, want %v (the Cargo.toml workspace version). "+
 			"Update const adminDashboardVersion in admin_dashboard.go, and make sure "+
-			"scripts/bump-version.mjs covers that file.", body["version"], want)
+			"scripts/release/bump-version.mjs covers that file.", body["version"], want)
 	}
 	if strings.TrimSpace(want) == "" {
 		t.Fatal("B31: resolved an empty repo version")

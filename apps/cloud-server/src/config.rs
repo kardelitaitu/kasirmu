@@ -52,7 +52,7 @@ pub struct CloudServerConfig {
     /// When `true` (default), startup applies the full schema (`PG_INIT`) to
     /// the Postgres database. Set `OZ_APPLY_SCHEMA=0` once the schema exists
     /// and the app runs as the restricted post-cutover role (`oz_app`, see
-    /// `scripts/rls-cutover.sql`): that role only has DML grants, so the
+    /// `scripts/db/rls-cutover.sql`): that role only has DML grants, so the
     /// unconditional DDL re-apply would fail with `permission denied for
     /// schema public`. The migration tool applies the schema once as the
     /// owner; the app then boots without touching DDL.
@@ -233,7 +233,7 @@ impl CloudServerConfig {
 
         let database_url = lookup("DATABASE_URL");
         // Program state lives under var/ so the repo root stays clean and
-        // scripts/verify-root-policy.py keeps its no-patterns allowlist honest.
+        // scripts/verify/verify-root-policy.py keeps its no-patterns allowlist honest.
         // The parent directory is created in Db::connect_sqlite, not here, so
         // that reading this config never touches the filesystem.
         let db_path = lookup("OZ_DB_PATH").unwrap_or_else(|| "var/kasir.db".into());

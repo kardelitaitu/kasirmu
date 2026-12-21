@@ -382,4 +382,38 @@ describe('AuthContext', () => {
       expect(screen.getByTestId('error').textContent).toBe('Invalid credentials');
     });
   });
+
+  // ── ADR-70: remember the verified PIN length on the login path ──────
+  //
+  // The device memo is what lets a PIN pad auto-submit at the right length.
+  // Writing it only from StaffLoginScreen's effect raced the shell unmounting
+  // that screen the moment session was set, so a real sign-in often learned
+  // nothing. AuthContext is the one place every login surface passes through,
+  // and it records the length only after staffLogin resolved.
+
+  it('records the verified PIN length after a successful login', async () => {
+    mockStaffLogin.mockResolvedValue({
+      session: { display_name: 'Alice', role_name: 'cashier', user_id: 'u1', role_id: 'r1', permissions: [] },
+      picker_ticket: 'ticket-1',
+    });
+    await renderProvider();
+    fireEvent.click(screen.getByTestId('login-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('session').textContent).toBe('Alice');
+    });
+    expect(localStorage.getItem('kasirmu-pin-lengths')).toContain('alice');
+    expect(localStorage.getItem('kasirmu-pin-lengths')).toContain(':4');
+  });
+
+  it('does NOT record a PIN length when login fails', async () => {
+    mockStaffLogin.mockRejectedValue(new Error('Invalid credentials'));
+    await renderProvider();
+    fireEvent.click(screen.getByTestId('login-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('error').textContent).toBe('Invalid credentials');
+    });
+    expect(localStorage.getItem('kasirmu-pin-lengths')).toBeNull();
+  });
 });

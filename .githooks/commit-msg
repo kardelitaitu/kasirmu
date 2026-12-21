@@ -18,7 +18,7 @@
 # change; the list was corrected rather than the gate rejecting practice.
 #
 # LIMITATION, same as every other hook in this directory: core.hooksPath is set
-# by scripts/setup-dev.ps1 and is NOT versioned, so a fresh clone that skips
+# by scripts/dev/setup-dev.ps1 and is NOT versioned, so a fresh clone that skips
 # setup gets no commit-msg gate. A CI-side check over origin/main..HEAD would
 # close that; it is not done here because dev-ci.yml currently has no job that
 # fits, and adding one is a separate decision.

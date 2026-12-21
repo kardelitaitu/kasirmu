@@ -22,7 +22,7 @@
 --     (`kasirmu_core::db::tax::TaxRateScope`, which cannot represent "both"), NOT
 --     by a DB trigger: SQLite cannot add a CHECK by ALTER, and a RAISE trigger
 --     here would need a hand-written plpgsql port in
---     scripts/generate-pg-migration.py's TRIGGER_MAP — the same file the
+--     scripts/db/generate-pg-migration.py's TRIGGER_MAP — the same file the
 --     audit-retention slice just changed. The write-side slice that can
 --     actually author a scoped row is where a DB-level guard belongs, and it
 --     is recorded as owed there rather than quietly skipped here.
@@ -39,7 +39,7 @@
 --     that must not decide a money question.
 --
 -- No new table, so no RLS decision is owed (the RLS_TABLES / RLS_EXEMPT gate
--- in scripts/generate-pg-migration.py fires only for tenant_id-bearing new
+-- in scripts/db/generate-pg-migration.py fires only for tenant_id-bearing new
 -- tables). No rate column is touched: `rate_bps` stays INTEGER basis points
 -- and no float enters this table, per the currency rule.
 --

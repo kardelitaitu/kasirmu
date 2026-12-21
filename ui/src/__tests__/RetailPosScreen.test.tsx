@@ -6,7 +6,7 @@
 // the payment modal or long-press timers. 24 tests.
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, renderWithProvidersSync, rerenderWithProviders } from '@/__tests__/test-utils/render';
 import { createUsePosStateMock } from '@/__tests__/test-utils/mocks/usePosState';
@@ -203,6 +203,24 @@ describe('RetailPosScreen — rendering', () => {
     expect(screen.getByText('F10')).toBeInTheDocument();
   });
 
+  it('exposes one main landmark and one named function-bar region (axe region/landmark-one-main)', async () => {
+    // Measured 2026-12-16 on the dev mock at 1440x900 with ?memos=2: axe
+    // reported landmark-one-main plus 101 region nodes because #retail-main was
+    // a div outside any landmark, and the function bar sat outside one too.
+    // Every control and the whole product table must be inside a landmark.
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getByText('F1')).toBeInTheDocument());
+    const main = screen.getByRole('main');
+    expect(main.id).toBe('retail-main');
+    expect(main.querySelector('.retail-products-column')).not.toBeNull();
+    expect(main.querySelector('.retail-cart')).not.toBeNull();
+    const region = screen.getByRole('region', { name: 'Function bar' });
+    expect(region.querySelector('.retail-fn-bar')).not.toBeNull();
+    // The cart totals card is inside <main>, so it must not become a page footer
+    // (contentinfo must stay top-level).
+    expect(document.querySelectorAll('footer')).toHaveLength(0);
+  });
+
   // A store switch must not let a SLOWER earlier shift read win (guard added in
   // 116803906). The sink is the header shift badge, one of three distinct strings.
   //
@@ -298,6 +316,44 @@ describe('RetailPosScreen — rendering', () => {
   it('displays "No shift" badge when no active shift', async () => {
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
     await waitFor(() => expect(screen.getByText(/No shift/)).toBeInTheDocument());
+  });
+
+  it('re-enables the function bar after closing the shift and dismissing its summary', async () => {
+    // Measured on the dev mock 2026-12-17 at 960x600: after Close Shift -> Done
+    // the function bar's Customer / Open Shift buttons did nothing because the
+    // closed-shift form gate (showCloseShift) was never reset on success, so
+    // isAnyOverlayOpen() stayed true forever.
+    const shifts = await import('@/api/shifts');
+    const now = new Date().toISOString();
+    const openShift = {
+      id: 'shift-1', userId: 'user-1', terminalId: null,
+      openedAt: now, closedAt: null,
+      openingBalanceMinor: 100000, closingBalanceMinor: null,
+      expectedCashMinor: null, cashDifferenceMinor: null,
+      totalSalesMinor: 50000, totalCashMinor: 50000, totalCardMinor: 0,
+      totalOtherMinor: 0, totalVoidsMinor: 0, totalRefundsMinor: 0,
+      totalPayoutsMinor: 0, notes: '', status: 'open',
+      createdAt: now, updatedAt: now,
+    };
+    vi.mocked(shifts.getActiveShiftScoped).mockResolvedValue(openShift as never);
+    vi.mocked(shifts.closeShiftScoped).mockResolvedValueOnce({
+      ...openShift, status: 'closed', closedAt: now,
+      closingBalanceMinor: 500000, expectedCashMinor: 50000, cashDifferenceMinor: 0,
+    } as never);
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    const closeBtn = await screen.findByRole('button', { name: /Close Shift/i });
+    await userEvent.click(closeBtn);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(dialog.querySelector('input')!, { target: { value: '500000' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Close$/i }));
+    await waitFor(() => expect(shifts.closeShiftScoped).toHaveBeenCalled());
+    await screen.findByText('Shift Closed');
+    await userEvent.click(screen.getByRole('button', { name: /^Done$/i }));
+    await waitFor(() => expect(screen.queryByText('Shift Closed')).not.toBeInTheDocument(), { timeout: 1500 });
+
+    await userEvent.click(screen.getByRole('button', { name: /Customer/i }));
+    await waitFor(() => expect(screen.getByText('Select Customer')).toBeInTheDocument());
   });
 
   // A REJECTED active-shift read is not "no shift open" — the bridge answers
@@ -609,6 +665,29 @@ describe('RetailPosScreen — rendering', () => {
     // Toggle off — indicator disappears
     await userEvent.keyboard('{Control>}l{/Control}');
     await waitFor(() => expect(screen.queryByText(/filtered/i)).not.toBeInTheDocument());
+  });
+
+  it('clears the low-stock filter from the strip itself (pointer affordance, not just Ctrl+L)', async () => {
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await showAllProducts();
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    await userEvent.keyboard('{Control>}l{/Control}');
+    await waitFor(() => expect(screen.getByText(/filtered/i)).toBeInTheDocument());
+
+    // The status region carries the count; the Clear control sits BESIDE it,
+    // not inside a live region (a focusable child inside role=status is
+    // announced as part of the status and is easy for screen readers to miss).
+    const indicator = document.querySelector('.retail-filter-indicator')!;
+    const status = indicator.querySelector('[role="status"]')!;
+    const clear = screen.getByRole('button', { name: /clear the low-stock filter/i });
+    expect(status.contains(clear)).toBe(false);
+    expect(indicator.contains(clear)).toBe(true);
+
+    await userEvent.click(clear);
+    await waitFor(() => expect(screen.queryByText(/filtered/i)).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /clear the low-stock filter/i })).not.toBeInTheDocument();
+    // Unfiltered list is back.
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
   });
 
   it('stacks the low-stock filter strip above the product pane in the left column', async () => {

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { submitPinIfNeeded } from './helpers';
 
 /**
  * E2E: Tablet Viewport Smoke Test (E2E-30)
@@ -80,6 +81,7 @@ test.describe('Tablet Viewport (1024×1366)', () => {
       await page.locator('.staff-login-pad-key').filter({ hasText: digit }).click();
       await page.waitForTimeout(80);
     }
+    await submitPinIfNeeded(page, 'staff-login-confirm');
 
     // Workspace picker must render.
     await page.waitForSelector('.workspace-home', { timeout: 15_000 });

@@ -210,23 +210,33 @@ export default function PriceOverrideModal({
 
   if (!open && !exiting) return null;
 
-  const renderPinDots = (length: number) => (
-    <div
-      className="price-override-pin-dots"
-      aria-label={requiredLocalized(l10n, 'price-override-pin-dots-aria', {
-        count: String(length),
-        max: String(pinDotCount(length, expectedPinLength)),
-      })}
-    >
-      {Array.from({ length: pinDotCount(length, expectedPinLength) }, (_, i) => (
-        <span
-          key={i}
-          className={`price-override-pin-dot ${i < length ? 'price-override-pin-dot--filled' : ''}`}
-          aria-hidden="true"
-        />
-      ))}
-    </div>
-  );
+  const renderPinDots = (length: number) => {
+    const dotTotal = pinDotCount(length, expectedPinLength);
+    return (
+      <div
+        className="price-override-pin-dots"
+        /* A plain div may not carry an aria-label (axe aria-prohibited-attr).
+         * The dots report PIN progress: role=progressbar owns the name and the
+         * entered/max count so the row is no longer an unnamed generic box. */
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={dotTotal}
+        aria-valuenow={Math.min(length, dotTotal)}
+        aria-label={requiredLocalized(l10n, 'price-override-pin-dots-aria', {
+          count: String(length),
+          max: String(dotTotal),
+        })}
+      >
+        {Array.from({ length: dotTotal }, (_, i) => (
+          <span
+            key={i}
+            className={`price-override-pin-dot ${i < length ? 'price-override-pin-dot--filled' : ''}`}
+            aria-hidden="true"
+          />
+        ))}
+      </div>
+    );
+  };
 
   const renderPinPad = () => (
     <div className="price-override-pin-pad" role="group" aria-label={requiredLocalized(l10n, 'price-override-keypad-aria')}>
@@ -297,7 +307,7 @@ export default function PriceOverrideModal({
               aria-label={requiredLocalized(l10n, 'price-override-new-aria')}
             />
             {priceError && <div className="price-override-error" role="alert">{priceError}</div>}
-            <footer className="price-override-actions">
+            <div className="price-override-actions">
               <button type="button" className="price-override-cancel-btn" onClick={handleClose}>
                 {requiredLocalized(l10n, 'price-override-cancel')}
               </button>
@@ -309,7 +319,7 @@ export default function PriceOverrideModal({
               >
                 {requiredLocalized(l10n, 'price-override-next')}
               </button>
-            </footer>
+            </div>
           </div>
         )}
 
@@ -328,7 +338,7 @@ export default function PriceOverrideModal({
               disabled={loading}
             />
             {error && <div className="price-override-error" role="alert">{error}</div>}
-            <footer className="price-override-actions">
+            <div className="price-override-actions">
               <button type="button" className="price-override-cancel-btn" onClick={handleGoBack} disabled={loading}>
                 {requiredLocalized(l10n, 'price-override-back')}
               </button>
@@ -339,7 +349,7 @@ export default function PriceOverrideModal({
               >
                 {requiredLocalized(l10n, 'price-override-next')}
               </button>
-            </footer>
+            </div>
           </form>
         )}
 
@@ -358,7 +368,7 @@ export default function PriceOverrideModal({
             {renderPinPad()}
             {error && <div className="price-override-error" role="alert">{error}</div>}
             {loading && <div className="price-override-loading" role="status">{requiredLocalized(l10n, 'price-override-verifying')}</div>}
-            <footer className="price-override-actions">
+            <div className="price-override-actions">
               <button type="button" className="price-override-cancel-btn" onClick={handleGoBack} disabled={loading}>
                 {requiredLocalized(l10n, 'price-override-back')}
               </button>
@@ -370,7 +380,7 @@ export default function PriceOverrideModal({
                 testId="price-override-confirm"
                 disabled={loading}
               />
-            </footer>
+            </div>
           </div>
         )}
       </div>

@@ -31,7 +31,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > `apps/mobile-tauri/src/lib.rs:445` <!-- dead-ref: ok: a prose span inside the handler list, not a symbol -->, 297 in both shells** — printed by
 > `python .agents/skills/docs-auditor/scripts/check-api-surface.py`, whose first line is
 > `registered   desktop=453 tablet=322 distinct=478`; the 297-both figure is NOT printed
-> by it or by `python scripts/verify-ipc-parity.py` (which agrees per shell: 453 registered
+> by it or by `python scripts/verify/verify-ipc-parity.py` (which agrees per shell: 453 registered
 > desktop, 322 tablet, EXIT 0) and comes from intersecting the two `generate_handler!`
 > lists. **As at 2026-09-14 — superseded by the 2026-09-29 note below, which re-measured every number here.** The page's own shape was then re-derivable:
 > `grep -c '^### `commands::' docs/guides/developer/api-reference.md` = 54 sections,
@@ -619,8 +619,8 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 > `ui/src/features/sales/PosScreen.tsx:910-911` chooses between them with a truthiness test on
 > `sessionToken`, which `:157` defines as `rawToken || ''` — so an empty string takes the tablet
 > branch, the desktop invoke is rejected, and the bare `catch` at `:914` quietly renders the raw
-> location id. Found by `scripts/verify-ipc-parity.py` on 2026-10-19 and recorded in
-> `docs/records/audits/2026-10-19-ipc-door-missing-and-root-debris.md`; the UI fix is still open.
+> location id. Found by `scripts/verify/verify-ipc-parity.py` on 2026-10-19 and recorded in
+> `docs/records/audits/2026-10/2026-10-19-ipc-door-missing-and-root-debris.md`; the UI fix is still open.
 > The general rule the markers cannot express: **a `[T]` command and its `[D+T]` scoped twin are not
 > interchangeable from shell-branching code** — reach for the scoped name.
 - **`get_held_cart_scoped`** [D+T] — Get a held cart from the store resolved from a session token. ADR #7.

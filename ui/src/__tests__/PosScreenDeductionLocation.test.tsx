@@ -247,7 +247,7 @@ describe('PosScreen – ADR-19 §17 deduction location', () => {
       // empty case took the ambient branch. Desktop registers ONLY the scoped twin, so the
       // invoke was rejected as an unknown command and the bare catch rendered the raw id.
       // 7/7 tests passed while this was live, because every existing case stubs the
-      // populated-token path. Caught by scripts/verify-ipc-parity.py (the C40 shape), not
+      // populated-token path. Caught by scripts/verify/verify-ipc-parity.py (the C40 shape), not
       // by the suite -- so this case asserts the CALL, not just the rendered badge.
       const workspace = await import('@/contexts/WorkspaceContext');
       const spy = vi

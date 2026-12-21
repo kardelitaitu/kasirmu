@@ -41,7 +41,7 @@ use tokio::sync::Mutex;
 /// debug build that silently auto-provisions against a real tenant can pull
 /// production data over a developer's database, and can push test sales into it.
 /// The probe below still gates every write, so this only connects when the local
-/// stack (scripts/dev-up.ps1) is actually answering — and `should_auto_provision`
+/// stack (scripts/dev/dev-up.ps1) is actually answering — and `should_auto_provision`
 /// returns false the moment a URL is configured, so a developer who has pointed
 /// this machine at production keeps that setting.
 const LOCAL_SYNC_URL: &str = kasirmu_core::server_origin::DEBUG_SYNC_ORIGIN;

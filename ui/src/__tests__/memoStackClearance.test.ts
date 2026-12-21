@@ -451,6 +451,27 @@ describe('Memo stack clearance — the token chain', () => {
     ).toBe(true);
   });
 
+  it('an open menu hides the memo stack while it is open (the menu is the active surface)', () => {
+    // ADDED after measuring 1024x768 with ?memos=3 in the Store POS: the
+    // Columns menu (.retail-col-toggle-menu, z 500 inside .retail-pos) had its
+    // Stock and Hide inactive rows hit-test to .memo-banner-text, because the
+    // workspace enter animation keeps .workspace-fullscreen a stacking context
+    // beneath the fixed stack. Setting container-type back to normal did not
+    // free the menu (only removing the animation did). Menus are keyed on
+    // ARIA role="menu" so the rule covers the Columns menu, the row context
+    // menu, and any future menu without naming a single screen class.
+    const css = readSheet(SHEETS.memo);
+    const rule = blocksOf(css, 'body:has\\(\\[role="menu"\\]\\) \\.memo-stack');
+    expect(
+      rule.length,
+      'MemoBanner.css must hide .memo-stack while any role="menu" surface is open — the stack otherwise intercepts menu rows',
+    ).toBeGreaterThan(0);
+    expect(
+      rule.some((b) => /display:\s*none/.test(b)),
+      'body:has([role="menu"]) .memo-stack must declare display: none',
+    ).toBe(true);
+  });
+
   it('no other sheet declares the token — exactly one default, six scoped overrides, one consumer', () => {
     // Scopes: :root default (tokens), .tablet-shell (tablet),
     // .app-layout (desktop), body:has(.settings-footer) (settings),
@@ -507,6 +528,25 @@ describe('Retail reminder popup clearance', () => {
     expect(
       grid.some((b) => POPUP_PADDING.test(b.replace(/\s+/g, ' '))),
       'the popup grid band must be calc(space-10 + space-6 + 3 * space-8 + 2 * space-1 - touch-target-min + space-2): popup bottom offset + worst-case 3-row height, minus fn bar and SKU bar chrome, plus a gutter',
+    ).toBe(true);
+  });
+
+  it('hides the popup while a modal dialog is open (the dialog owns the screen)', () => {
+    // ADDED after round 52: at 960x600 with one reminder row the fixed popup
+    // (z 900) painted over the PriceOverride dialog's Confirm button (shared
+    // overlay is z --z-modal 400), and Playwright's click on
+    // price-override-confirm timed out with "retail-reminder-popup intercepts
+    // pointer events". Any aria-modal dialog is the active surface, so the
+    // popup yields to it rather than being raised above every dialog.
+    const css = readSheet(SHEETS.retail);
+    const rule = blocksOf(css, 'body:has\\(\\[aria-modal="true"\\]\\) \\.retail-reminder-popup');
+    expect(
+      rule.length,
+      'RetailPosScreen.css must hide .retail-reminder-popup while an aria-modal dialog is open — the fixed popup intercepts dialog controls beneath z 900',
+    ).toBeGreaterThan(0);
+    expect(
+      rule.some((b) => /display:\s*none/.test(b)),
+      'body:has([aria-modal="true"]) .retail-reminder-popup must declare display: none',
     ).toBe(true);
   });
 
@@ -578,5 +618,42 @@ describe('Memo stack exit-row inertness', () => {
       row.some((b) => /pointer-events:\s*none/.test(b)),
       'MemoBanner.css .memo-stack-item.is-exiting must keep its own pointer-events: none (paired with the descendant rule)',
     ).toBe(true);
+  });
+});
+
+describe('Workspace enter animation releases its stacking context', () => {
+  // Measured 960x720 with ?memos=3 in the Store POS: the reminder popup
+  // (.retail-reminder-popup, position fixed, z 900, inside .retail-pos) had 15
+  // of 238 sampled pixels hit-test to .memo-banner-text — the sibling fixed
+  // .memo-stack (z --z-overlay 300) painted over the popup's top-left corner.
+  // The cause was fill-mode both on .workspace-fullscreen: holding the enter
+  // to-frame (opacity: 1, the element's own value) kept the finished animation
+  // active and the wrapper a stacking context. Switching to backwards dropped
+  // the memo hits to 0 at 1440, 1024, 960x720 and 960x600 while the 0.2s
+  // fade-in is unchanged; the exit rule keeps both so it holds its to-frame
+  // until React unmounts.
+  it('AppLayout.css .workspace-fullscreen fills forwards-less (backwards, not both)', () => {
+    const css = readSheet(SHEETS.appLayout);
+    const rule = blocksOf(css, '\.workspace-fullscreen');
+    expect(rule.length, 'AppLayout.css must keep the .workspace-fullscreen rule').toBeGreaterThan(0);
+    const animation = rule.map((b) => b.match(/animation:\s*ws-page-enter[^;]*/)).find(Boolean);
+    expect(animation, 'AppLayout.css .workspace-fullscreen must keep its ws-page-enter animation').toBeTruthy();
+    expect(
+      animation![0],
+      'AppLayout.css .workspace-fullscreen must use fill-mode backwards (or omit it), not both — both keeps the wrapper a stacking context and traps fixed children under the memo stack',
+    ).not.toMatch(/\bboth\b/);
+  });
+
+  it('tablet.css .workspace-fullscreen fills forwards-less (backwards, not both)', () => {
+    const css = readSheet(SHEETS.tablet);
+    const rule = blocksOf(css, '\.workspace-fullscreen');
+    const enter = rule.map((b) => b.match(/animation:\s*ws-page-enter[^;]*/)).filter(Boolean);
+    expect(enter.length, 'tablet.css .workspace-fullscreen must keep its ws-page-enter animation').toBeGreaterThan(0);
+    for (const decl of enter) {
+      expect(
+        decl![0],
+        'tablet.css .workspace-fullscreen ws-page-enter must not use fill-mode both — it keeps the wrapper a stacking context after the fade',
+      ).not.toMatch(/\bboth\b/);
+    }
   });
 });

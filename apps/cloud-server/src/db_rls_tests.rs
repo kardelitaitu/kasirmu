@@ -15,7 +15,7 @@ use super::*;
 /// generated schema creates a 'tenant_isolation' policy for
 /// (init.pg.sql, RLS_TABLES)", but **measured, that list holds 29** — the
 /// generated FOREACH array in `20260813_init.pg.sql` enables RLS and creates
-/// `tenant_isolation` for exactly 29 tables, and `scripts/generate-pg-migration.py`'s
+/// `tenant_isolation` for exactly 29 tables, and `scripts/db/generate-pg-migration.py`'s
 /// `RLS_TABLES` is the same 29. Nor is 34 the count of tables carrying a
 /// `tenant_id` column (33 of 104 `CREATE TABLE` statements).
 ///
@@ -56,7 +56,7 @@ fn facts(role: &str, is_superuser: bool, forced: u32, total: u32) -> RlsFacts {
 /// machine — which is the point, since the pg-gated tests cannot run without a cluster.
 #[test]
 fn rls_table_reference_count_is_pinned_against_the_generator_list() {
-    const GENERATOR: &str = include_str!("../../../scripts/generate-pg-migration.py");
+    const GENERATOR: &str = include_str!("../../../scripts/db/generate-pg-migration.py");
 
     let start = GENERATOR
         .find("RLS_TABLES = [")

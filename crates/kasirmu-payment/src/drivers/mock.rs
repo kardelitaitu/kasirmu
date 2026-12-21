@@ -1,7 +1,7 @@
 /*
 last audited 25-07-26 by RSA-Agent
 crate: kasirmu-payment | status: SAFE | lint: CLEAN
-findings: one-shot decline/timeout via Mutex sound; PAY-10 FIXED 2026-10-04 — the two "// SAFETY:" comments that annotated safe lock unwraps now read "// INVARIANT: lock poison is the intended failure signal in a test double." — an accepted panic-inventory marker (scripts/scan-unwrap-panic.py) that keeps `grep SAFETY` clean. The first reword dropped the marker and silently broke scan-unwrap-panic.py; repaired 2026-10-04
+findings: one-shot decline/timeout via Mutex sound; PAY-10 FIXED 2026-10-04 — the two "// SAFETY:" comments that annotated safe lock unwraps now read "// INVARIANT: lock poison is the intended failure signal in a test double." — an accepted panic-inventory marker (scripts/dev/scan-unwrap-panic.py) that keeps `grep SAFETY` clean. The first reword dropped the marker and silently broke scan-unwrap-panic.py; repaired 2026-10-04
 next: none | perf: atomics + short mutex scopes
 */
 //! Programmable mock for the [`PaymentProcessor`] trait.

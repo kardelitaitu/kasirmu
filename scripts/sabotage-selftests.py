@@ -608,22 +608,22 @@ SELF_TEST_FLAG = re.compile(r"""["']--self-test["']""")
 #: deleted, not parked here, and the flag check below reddens when that
 #: happens.
 CENSUS_EXCLUDED = (
-    "scripts/sign-plugin.py",
-    "scripts/restaurant-coverage.py",
-    "scripts/extract-updater-seed.py",
+    "scripts/release/sign-plugin.py",
+    "scripts/dev/restaurant-coverage.py",
+    "scripts/release/extract-updater-seed.py",
     # Self-tested, and NOTHING in a running pipeline depends on either -- measured
     # 2026-12-08: strip-topology-token-fallbacks.py is referenced only by itself,
     # and tier-badge-text-path.py only by the operator-run
     # generate-tier-badges.ps1, which no workflow or hook invokes. The criterion
     # (census_files()'s docstring) parks exactly these.
-    "scripts/strip-topology-token-fallbacks.py",
-    "scripts/tier-badge-text-path.py",
+    "scripts/dev/strip-topology-token-fallbacks.py",
+    "scripts/release/tier-badge-text-path.py",
 )
 
 
 #: Every place a RUNNING pipeline can wire a checker. This is
 #: verify-selftests-wired.py's RUNNERS list kept in step (round-74):
-#: scripts/check.ps1 and scripts/check-auditor-selftests.sh were invisible to
+#: scripts/check.ps1 and scripts/checks/check-auditor-selftests.sh were invisible to
 #: the scan below, so an excluded script invoked by either read as unwired in
 #: THIS vocabulary while the other gate called it wired -- two gates answering
 #: an overlapping question with different runner sets make "wired" ambiguous
@@ -634,7 +634,7 @@ RUNNER_FILES = (
     ".githooks/pre-commit",
     ".githooks/pre-push",
     "scripts/check.ps1",
-    "scripts/check-auditor-selftests.sh",
+    "scripts/checks/check-auditor-selftests.sh",
     "website/package.json",
     "ui/package.json",
 )
@@ -646,7 +646,7 @@ RUNNER_FILES = (
 #: green every round -- is enforced by the census side instead of remembered by
 #: the operator. One-directional ON PURPOSE: the harness grades the alliance;
 #: the partner never runs THIS self-test, so the case cannot recurse.
-ALLIANCE_PARTNER = "scripts/verify-selftests-wired.py"
+ALLIANCE_PARTNER = "scripts/verify/verify-selftests-wired.py"
 
 
 def pipeline_references(name: str) -> list[str]:
@@ -822,7 +822,7 @@ def wiring_runner_gaps() -> list[str]:
     parser cannot read: refusals ARE gaps.
     """
     other, refused = _parse_other_runners(
-        (ROOT / "scripts/verify-selftests-wired.py").read_text(encoding="utf-8", errors="replace"))
+        (ROOT / "scripts/verify/verify-selftests-wired.py").read_text(encoding="utf-8", errors="replace"))
     return refused + runner_gaps(other)
 
 
@@ -849,9 +849,9 @@ CENSUS_DIRS = ("scripts", ".agents/skills/docs-auditor/scripts", "website/script
 # depend on but whose names match NO convention prefix -- see census_files()
 # for the per-file why. One site; a copy is the round-66 disease.
 CENSUS_NAMED = (
-    "backup-db.sh", "restore-db.sh",
-    "scan-unwrap-panic.py", "generate-pg-migration.py",
-    "generate-latest-json.mjs", "run-pre-push.py",
+    "db/backup-db.sh", "db/restore-db.sh",
+    "dev/scan-unwrap-panic.py", "db/generate-pg-migration.py",
+    "release/generate-latest-json.mjs", "run-pre-push.py",
     "allowlist-schema.py",
     # Three more that predate or dodge the prefix convention and are carried by
     # a running pipeline, measured 2026-12-08: dedupe-ftl.py is invoked directly
@@ -860,14 +860,21 @@ CENSUS_NAMED = (
     # verify-selftest-sweep.py, verify-doc-uniqueness.py; verify-ipc-parity.py).
     # They were flag-carriers held by no ledger -- the round-87 account_carriers
     # red -- so they join the NAMED census rather than the exclusion list.
-    "dedupe-ftl.py", "prove-ladder-kills.py", "retire-legacy-commands.py",
+    "dev/dedupe-ftl.py", "prove-ladder-kills.py", "dev/retire-legacy-commands.py",
     # The UI typecheck gate's self-test, landed 2026-12-10 as d9612aecd ("fix(tooling):
     # make the UI typecheck gate's self-test assert again"). A runner-invoked gate
     # (check.sh's "typecheck gate" step, dev-ci.yml's own step) whose name predates the
     # convention, so the round-87 flag-carrier walk reddened --self-test with
     # "census misses self-tested script(s)" until it was named here. Its sibling
     # test-typecheck-tripwire.sh declares no --self-test, so it stays out of every ledger.
-    "test-typecheck-gate.sh",
+    "tests/test-typecheck-gate.sh",
+    # Two self-tested, check.sh-wired scripts that landed 2026-12-15/16 outside
+    # the convention prefixes (generate-, updater-): the Android updater manifest
+    # generator (check.sh "android updater manifest generator") and the updater
+    # seed-to-key wrapper (check.sh "updater key from seed self-test"). Both
+    # carry --self-test; flag_carriers() saw them and account_carriers() reported
+    # them unaccounted until they were named here.
+    "android/generate-android-manifest.mjs", "release/updater-key-from-seed.py",
 )
 
 
@@ -896,8 +903,9 @@ def census_files() -> list[Path]:
             # The convention as a per-file match, not a matrix of glob pairs:
             # every prefix x suffix combination in every census dir, so a new
             # docs-auditor verify-*.mjs or website classify-*.sh cannot fall
-            # between a pair that was never written down.
-            files.extend(sorted(p for p in d.iterdir()
+            # between a pair that was never written down. Recursive: scripts/
+            # checkers live in area subdirectories (checks/, verify/, ...).
+            files.extend(sorted(p for p in d.rglob("*")
                                 if p.is_file() and CONVENTION_RE.match(p.name)))
     # Named outright, round-66 census: self-tested scripts whose verdicts gates
     # depend on but whose names match NO convention prefix -- backup/restore
@@ -931,7 +939,7 @@ def flag_carriers(root: Path = ROOT) -> list[str]:
         d = root / base
         if not d.is_dir():
             continue
-        for f in sorted(d.iterdir()):
+        for f in sorted(d.rglob("*")):
             if not f.is_file() or f.suffix not in (".py", ".mjs", ".sh"):
                 continue
             try:
@@ -955,10 +963,10 @@ def account_carriers(carriers: list[str],
     Round-87: the completeness claim is this function's empty result, graded
     live and pure; a carrier outside all four reddens.
     """
-    known = set(named) | {Path(rel).name for rel in excluded} | {meter}
+    known = {"scripts/" + e for e in named} | set(excluded) | {"scripts/" + meter}
     return [rel for rel in carriers
             if not convention.match(Path(rel).name)
-            and Path(rel).name not in known]
+            and rel not in known]
 
 
 def orchestrator_invocations(text: str) -> list[str]:
@@ -969,7 +977,7 @@ def orchestrator_invocations(text: str) -> list[str]:
     property below is what keeps a sole-provider checker from hiding behind
     it.
     """
-    return sorted(set(re.findall(r"scripts/([A-Za-z0-9_-]+\.(?:py|mjs|sh))",
+    return sorted(set(re.findall(r"scripts/([A-Za-z0-9_./-]+\.(?:py|mjs|sh))",
                                  _drop_comment_lines(text))))
 
 
@@ -980,7 +988,7 @@ def workflow_invocations(text: str) -> list[str]:
     workflow-invoked census-shaped script to a runner file's text, since this
     harness's wiring scan reads no .yml.
     """
-    return sorted(set(re.findall(r"scripts/([A-Za-z0-9_-]+\.(?:py|mjs|sh))",
+    return sorted(set(re.findall(r"scripts/([A-Za-z0-9_./-]+\.(?:py|mjs|sh))",
                                  _drop_comment_lines(text))))
 
 
@@ -995,13 +1003,14 @@ def sole_orchestrator_wiring(invocations: list[str],
     measurement is empty -- the orchestrator is a mirror of runner-visible
     gates -- and this function is the graded form of that measurement.
     """
-    known = set(named)
+    known = {"scripts/" + e for e in named}
     out = []
     for n in invocations:
+        key = n if "/" in n else "scripts/" + n
         base = Path(n).name
-        if ((convention.match(base) or base in known)
-                and not any(base in t for t in runner_texts.values())):
-            out.append(base)
+        if ((convention.match(base) or key in known)
+                and not any(key in t or base in t for t in runner_texts.values())):
+            out.append(n)
     return out
 
 
@@ -1017,13 +1026,13 @@ CENSUS_UNFLAGGED = (
     # Deliberately runner-less by its own docstring: it is a census, not a
     # gate, and "claims none of that authority" -- a flag would make it a fake
     # control (the round-66 disease). Zero runner mentions, measured 2026-11-07.
-    ("scripts/census-sync-ingest-admits.py", ()),
+    ("scripts/tests/census-sync-ingest-admits.py", ()),
     # The COR-7 replay-fork gate carries no --self-test BY DESIGN: its cases
-    # live in scripts/test-replay-fork.py (external self-test; that file's
+    # live in scripts/tests/test-replay-fork.py (external self-test; that file's
     # docstring records a mutation probe that once MISSED the gate, which is
     # why case keying matters). Gate and self-test must stay invoked exactly
     # as declared or the account is stale.
-    ("scripts/check-replay-fork.py",
+    ("scripts/checks/check-replay-fork.py",
      (("check-replay-fork.py", (".github/workflows/dev-ci.yml", "scripts/check.sh")),
       ("test-replay-fork.py", (".github/workflows/dev-ci.yml", "scripts/check.sh")))),
     # A RUNNER, not a checker: it invokes eleven docs-auditor self-tests with
@@ -1031,7 +1040,7 @@ CENSUS_UNFLAGGED = (
     # why), so SELF_TEST_FLAG's quoted-only rule rightly keeps it out of the
     # carrier set -- but the convention sweep catches it by name. Wired at
     # check.sh:375 + dev-ci.yml:1061; it is itself in RUNNER_FILES.
-    ("scripts/check-auditor-selftests.sh",
+    ("scripts/checks/check-auditor-selftests.sh",
      (("check-auditor-selftests.sh", (".github/workflows/dev-ci.yml", "scripts/check.sh")),)),
     # check-docs-budget.py LEFT this list 2026-12-09: commit 75bbaf819 gave
     # the docs-budget checker a graded --self-test and a check.sh step, so it
@@ -1066,18 +1075,19 @@ def census_enumeration_problems() -> list[str]:
     for base in ("scripts", ".agents/skills/docs-auditor/scripts", "website/scripts"):
         d = ROOT / base
         if d.is_dir():
-            for p in sorted(d.iterdir()):
+            for p in sorted(d.rglob("*")):
                 rel = p.relative_to(ROOT).as_posix()
                 if rel in accounted or not (p.is_file() and CONVENTION_RE.match(p.name)):
                     continue
                 if not declares_flag(p.read_text(encoding="utf-8", errors="replace")):
                     problems.append(rel + " matches the census convention but carries no --self-test")
     for name in CENSUS_NAMED:
-        p = ROOT / "scripts" / name
+        rel = "scripts/" + name
+        p = ROOT / rel
         if not p.exists():
-            problems.append("scripts/" + name + " is in CENSUS_NAMED but is gone")
+            problems.append(rel + " is in CENSUS_NAMED but is gone")
         elif not declares_flag(p.read_text(encoding="utf-8", errors="replace")):
-            problems.append("scripts/" + name + " is in CENSUS_NAMED but carries no --self-test")
+            problems.append(rel + " is in CENSUS_NAMED but carries no --self-test")
     return sorted(problems)
 
 
@@ -1151,11 +1161,12 @@ def censused_wiring_problems() -> list[str]:
             pass
     problems = []
     for p in censused:
-        if wiring_hits(p.name, texts):
+        rel = p.relative_to(ROOT).as_posix()
+        if wiring_hits(rel, texts) or wiring_hits(p.name, texts):
             continue
         if transitively_loaded(p.name, censused_texts):
             continue
-        problems.append(p.name + " is censused but no runner invokes it "
+        problems.append(rel + " is censused but no runner invokes it "
                         "and no censused file loads it")
     return problems
 
@@ -1374,7 +1385,7 @@ def checksh_invokes_alliance(text: str | None = None) -> bool:
     """
     if text is None:
         text = (ROOT / "scripts/check.sh").read_text(encoding="utf-8", errors="replace")
-    return "scripts/verify-selftests-wired.py --self-test" in _drop_comment_lines(text)
+    return "scripts/verify/verify-selftests-wired.py --self-test" in _drop_comment_lines(text)
 
 def survey_exit(rows: list[tuple[str, str, int, int, str, str]],
                 through: list[tuple[str, str]]) -> int:
@@ -1607,7 +1618,7 @@ def self_test() -> int:
     # ── one checker-NAME vocabulary across both wiring gates ──────────────────
     other = re.search(
         r'SCRIPT_RE = re\.compile\(r"\^\(\?:(.*?)\)-',
-        (ROOT / "scripts/verify-selftests-wired.py").read_text(encoding="utf-8", errors="replace"))
+        (ROOT / "scripts/verify/verify-selftests-wired.py").read_text(encoding="utf-8", errors="replace"))
     want("the census's name convention matches verify-selftests-wired's SCRIPT_RE",
          sorted((other.group(1) if other else "?").split("|")),
          sorted(CONVENTION_PREFIXES))
@@ -1617,7 +1628,7 @@ def self_test() -> int:
     # census" -- no crash, no muddy second signal (the transitive scan is a
     # different signal with its own line). The fire direction below is graded
     # purely; no file is written.
-    synth = {"scripts/check.sh": "run: python3 scripts/restaurant-coverage.py --x",
+    synth = {"scripts/check.sh": "run: python3 scripts/dev/restaurant-coverage.py --x",
              "ui/package.json": "nothing relevant"}
     want("a wired exclusion surfaces with its runner named",
          wiring_hits("restaurant-coverage.py", synth), ["scripts/check.sh"])
@@ -1666,7 +1677,7 @@ def self_test() -> int:
     want("the census has exactly one basename collision, the known pair",
          collided_census_names(),
          {"check-gate-runners.py": [".agents/skills/docs-auditor/scripts/check-gate-runners.py",
-                                    "scripts/check-gate-runners.py"]})
+                                    "scripts/checks/check-gate-runners.py"]})
     want("full-path wiring is not satisfied by the basename alone",
          fullpath_wiring("scripts/verify-x.py", {"r": "run verify-x.py"}), [])
     want("a full path mention is identity wiring",
@@ -1681,10 +1692,10 @@ def self_test() -> int:
          censused_wiring_problems(), [])
     want("a path-load in a censused file counts as the wiring",
          transitively_loaded("allowlist-schema.py",
-                             {"scripts/verify-ipc-parity.py":
+                             {"scripts/verify/verify-ipc-parity.py":
                               "spec_from_file_location('m', REPO / 'scripts/allowlist-schema.py')",
                               "scripts/verify-x.py": "nothing"}),
-         ["scripts/verify-ipc-parity.py"])
+         ["scripts/verify/verify-ipc-parity.py"])
     want("a file does not load itself",
          transitively_loaded("verify-x.py",
                              {"scripts/verify-x.py": "python3 scripts/verify-x.py --self-test",
@@ -1714,7 +1725,7 @@ def self_test() -> int:
     # ── the flag-declaration and comment vocabularies are shared (r83) ────────
     want("the partner's flag-declaration literal is the same quoted-flag regex",
          SELF_TEST_FLAG.pattern in
-         (ROOT / "scripts/verify-selftests-wired.py").read_text(encoding="utf-8", errors="replace"),
+         (ROOT / "scripts/verify/verify-selftests-wired.py").read_text(encoding="utf-8", errors="replace"),
          True)
     want("a whole-line comment is not wiring (the partner's semantics)",
          wiring_hits("verify-x.py",
@@ -1727,7 +1738,7 @@ def self_test() -> int:
     want("a commented-out step does not wire the harness's self-test",
          checksh_invokes_self_test("# python scripts/sabotage-selftests.py --self-test"), False)
     want("a commented-out step does not wire the alliance",
-         checksh_invokes_alliance("# python scripts/verify-selftests-wired.py --self-test"), False)
+         checksh_invokes_alliance("# python scripts/verify/verify-selftests-wired.py --self-test"), False)
     want("a live step beside a comment still wires the harness",
          checksh_invokes_self_test("# retired\npython scripts/sabotage-selftests.py --self-test"), True)
     want("a comment naming a checker is not a load",
@@ -2122,17 +2133,17 @@ def self_test() -> int:
     want("every flag-carrier in the census dirs is accounted",
          account_carriers(flag_carriers()), [])
     want("a convention carrier is accounted by its name alone",
-         account_carriers(["scripts/check-tz-invariance.py"]), [])
+         account_carriers(["scripts/checks/check-tz-invariance.py"]), [])
     want("the walk actually sees the known carriers",
          [c in flag_carriers() for c in
-          ("scripts/sabotage-selftests.py", "scripts/backup-db.sh")],
+          ("scripts/sabotage-selftests.py", "scripts/db/backup-db.sh")],
          [True, True])
     want("a new non-convention carrier with no ledger entry reddens",
          account_carriers(["scripts/orchestrate-x.py"]), ["scripts/orchestrate-x.py"])
     want("a CENSUS_NAMED basename is accounted",
-         account_carriers(["scripts/backup-db.sh"]), [])
+         account_carriers(["scripts/db/backup-db.sh"]), [])
     want("a CENSUS_EXCLUDED path is accounted",
-         account_carriers(["scripts/sign-plugin.py"]), [])
+         account_carriers(["scripts/release/sign-plugin.py"]), [])
     want("the meter is accounted and not a subject of its own survey",
          [account_carriers(["scripts/sabotage-selftests.py"]),
           any(p.name == "sabotage-selftests.py" for p in census_files())],
@@ -2148,7 +2159,7 @@ def self_test() -> int:
     # ── the pre-push orchestrator is a mirror, not a sole provider (round-89) ──
     want("a census-shaped checker no runner mentions reddens",
          sole_orchestrator_wiring(["scripts/verify-lonely.py"], {"r": "unrelated"}),
-         ["verify-lonely.py"])
+         ["scripts/verify-lonely.py"])
     want("a runner mention satisfies the mirror property",
          sole_orchestrator_wiring(["scripts/verify-dup.py"],
                                   {"scripts/check.sh": "run verify-dup.py"}), [])
@@ -2156,7 +2167,7 @@ def self_test() -> int:
          sole_orchestrator_wiring(["scripts/helper.py"], {"r": "unrelated"}), [])
     want("the extraction sees the orchestrator's real invocations",
          [n in orchestrator_invocations((ROOT / "scripts/run-pre-push.py").read_text(encoding="utf-8", errors="replace"))
-          for n in ("verify-website-assets.py", "check-tz-invariance.py")], [True, True])
+          for n in ("verify/verify-website-assets.py", "checks/check-tz-invariance.py")], [True, True])
     want("every census-shaped checker the orchestrator invokes is runner-visible",
          sole_orchestrator_wiring(
              orchestrator_invocations((ROOT / "scripts/run-pre-push.py").read_text(encoding="utf-8", errors="replace")),
@@ -2172,7 +2183,7 @@ def self_test() -> int:
          workflow_invocations("# scripts/verify-commented.py --self-test"), [])
     want("the workflow walk sees real CI invocations",
          [n in workflow_invocations((ROOT / ".github" / "workflows" / "dev-ci.yml").read_text(encoding="utf-8", errors="replace"))
-          for n in ("verify-website-assets.py", "verify-architecture-boundaries.py")],
+          for n in ("verify/verify-website-assets.py", "verify/verify-architecture-boundaries.py")],
          [True, True])
     want("every workflow-invoked census-shaped script is runner-visible",
          sole_orchestrator_wiring(

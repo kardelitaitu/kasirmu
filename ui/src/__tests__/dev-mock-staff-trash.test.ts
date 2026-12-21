@@ -1,7 +1,7 @@
 // ── Dev-mock staff + role trash ───────────────────────────────────
 //
 // The trash is three commands the preview would otherwise answer with null:
-// scripts/verify-ipc-parity.py fails on an unanswerable UI command, and a
+// scripts/verify/verify-ipc-parity.py fails on an unanswerable UI command, and a
 // browser preview that silently returns null renders the empty trash for a
 // backend that has rows in it. These pin the mock against the real surface
 // rather than against itself:

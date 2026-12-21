@@ -112,12 +112,14 @@ export const startApkDownload = (
   url: string,
   expectedSha256: string,
   fileName: string,
+  expectedSizeBytes: number,
 ): Promise<string> =>
   loggedInvoke<string>('start_apk_download', {
     sessionToken,
     url,
     expectedSha256,
     fileName,
+    expectedSizeBytes,
   });
 
 /**

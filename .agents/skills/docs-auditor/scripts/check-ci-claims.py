@@ -53,7 +53,7 @@ STOP_WORDS = set(["yml", "bak", "sh", "py", "rs", "md", "ci", "true", "false", "
 # and `docs/records/audits/` are records of what was true on a date, exactly as
 # `docs/archived/` already was, so a job name they describe (`check`, `docs`,
 # `required` in the retired ci-pipeline doc) is evidence, not a live claim. This
-# mirrors ARCHIVE_PREFIXES in scripts/verify-doc-uniqueness.py — same class, same
+# mirrors ARCHIVE_PREFIXES in scripts/verify/verify-doc-uniqueness.py — same class, same
 # treatment. Before the addition this checker reported 7 findings, every one of
 # them inside a dated record, which is the §6p case: a number that looks like a
 # backlog and is not.

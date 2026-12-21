@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { UpdateSettingsCard } from '../screens/UpdateSettingsCard';
 import { isTabletShell } from '@/utils/shellKind';
@@ -93,6 +93,32 @@ describe('UpdateSettingsCard', () => {
       sessionToken: 'mock-session-token',
       customManifestUrl: null,
     });
+    // Up to date means latestVersion reports THIS build. Rendering the
+    // Available Version badge then claimed an update that did not exist.
+    expect(screen.queryByText(/settings-updater-latest-version/)).not.toBeInTheDocument();
+  });
+
+  it('shows the available version badge only for a genuinely newer release', async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockResolvedValueOnce({
+      updateAvailable: true,
+      currentVersion: '0.0.41',
+      latestVersion: '0.0.42',
+      releaseNotes: '',
+      downloadUrl: 'https://example.com/app.apk',
+      sha256: 'abc123sha',
+      fileSizeBytes: 1024,
+      abiMatched: 'arm64-v8a',
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/settings-updater-latest-version/)).toBeInTheDocument();
+    });
+    // The badge must name the NEWER manifest version, not the running one.
+    expect(screen.getByText(/settings-updater-latest-version/).textContent).toContain('version=0.0.42');
   });
 
   it('shows update available and initiates download when cart and offline queue are clean', async () => {
@@ -782,6 +808,45 @@ describe('UpdateSettingsCard', () => {
       expect.anything(),
     );
   });
+  it('refuses the INSTALL leg on a non-tablet shell instead of leaving the spinner up', async () => {
+    // The check and download legs each refused a non-tablet shell, but the
+    // install leg had no else: it set step 'installing', skipped the tablet
+    // branch, and returned, leaving the spinner forever with no control.
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+          fileSizeBytes: 1024,
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') {
+        return Promise.resolve('/cache/updates/kasirmu-0.0.42-arm64-v8a.apk');
+      }
+      return Promise.reject(new Error('Unhandled command: ' + cmd));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+    await screen.findByTestId('updater-install-btn');
+
+    // The shell changes between the download and the tap (or the card was
+    // driven by a stale closure): the install leg must refuse rather than spin.
+    vi.mocked(isTabletShell).mockReturnValue(false);
+    await user.click(screen.getByTestId('updater-install-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/settings-updater-android-only/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/settings-updater-backup-creating/)).not.toBeInTheDocument();
+  });
+
   it('warns that the build is unsupported when the manifest floor is above it', async () => {
     // `min_supported_version` was parsed on both sides and read by neither, so a
     // tablet below the release floor was told the same thing as one that was
@@ -817,6 +882,66 @@ describe('UpdateSettingsCard', () => {
     expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument();
   });
 
+  it('offers only the permission box when the grant is revoked after a refused handoff', async () => {
+    // Two independent primary buttons on the ready step is how an operator taps
+    // the wrong one: a refused handoff leaves errorMessage set, and a revoked
+    // grant sets installPermission false. With both facts true the card used to
+    // render "Try the installer again" (which would only reopen Settings through
+    // executeInstall's permission guard) next to "Grant Install Permission".
+    // Permission is the prerequisite, so it is the only action offered.
+    const user = userEvent.setup();
+    let granted = true;
+    const openSettings = vi.fn();
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => granted,
+      launchPackageInstaller: vi.fn().mockReturnValue(false),
+      openInstallPermissionSettings: openSettings,
+    };
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        return Promise.resolve({
+          ready: true,
+          backupPath: '/cache/backups/backup.db',
+          apkPath: '/cache/updates/app.apk',
+          previousVersion: '0.0.41',
+        });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-download-btn'));
+    await waitFor(() => expect(screen.getByTestId('updater-install-btn')).toBeInTheDocument());
+    await user.click(screen.getByTestId('updater-install-btn'));
+    await waitFor(() =>
+      expect(screen.getByTestId('updater-handoff-retry-btn')).toBeInTheDocument(),
+    );
+
+    // The operator comes back from the system UI with the grant revoked.
+    granted = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await waitFor(() =>
+      expect(screen.getByText('Grant Install Permission')).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('updater-handoff-retry-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('updater-install-btn')).not.toBeInTheDocument();
+  });
+
   it('does not claim a below-floor build is up to date', async () => {
     // The nasty case: no NEWER release than the running build, but the manifest
     // says this build is no longer supported. Rendering the green 'up to date'
@@ -850,7 +975,55 @@ describe('UpdateSettingsCard', () => {
     expect(screen.queryByText(/up to date/i)).not.toBeInTheDocument();
   });
 
-});
+  it('does not let a re-check race a download still awaiting the offline gate', async () => {
+    const user = userEvent.setup();
+    let offlineGateCalls = 0;
+    let releaseGate: ((count: number) => void) | undefined;
+    let downloadCalls = 0;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+          fileSizeBytes: 1024,
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') {
+        offlineGateCalls += 1;
+        if (offlineGateCalls === 1) {
+          return new Promise<number>((resolve) => {
+            releaseGate = resolve;
+          });
+        }
+        return Promise.resolve(0);
+      }
+      if (cmd === 'start_apk_download') {
+        downloadCalls += 1;
+        return Promise.resolve('/cache/updates/app.apk');
+      }
+      return Promise.reject(new Error('Unhandled command: ' + cmd));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+
+    // The gate is awaiting its answer, so the card is still on 'available' and
+    // its Check button is mounted. Re-checking now used to start a second
+    // manifest check that overwrote the step while the download was pending.
+    await user.click(screen.getByText('Check for Updates'));
+    expect(
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === 'check_app_update'),
+    ).toHaveLength(1);
+    expect(screen.getByTestId('updater-download-btn')).toBeInTheDocument();
+
+    releaseGate?.(0);
+    await waitFor(() => expect(downloadCalls).toBe(1));
+  });
+
   it('offers the next step that has a chance when the installer never opened', async () => {
     // By the time `launchPackageInstaller` is asked, `prepare_and_launch_update`
     // has already written the pre-update backup AND the two rollback-marker
@@ -934,3 +1107,131 @@ describe('UpdateSettingsCard', () => {
     // the operator can see the attempt was taken.
     expect(prepareCallsAfter).toBe(prepareCallsBefore);
   });
+
+  it('downloads ONCE when Download is double-tapped', async () => {
+    // Both the offline gate and the download itself await, and the Download
+    // button stays mounted until the step changes, so two taps land twice
+    // before any re-render. A replay runs two writers on the same `.part`
+    // file. The desktop shell's install flow already guards this; the tablet
+    // card did not.
+    const user = userEvent.setup();
+    let downloads = 0;
+    let release: ((path: string) => void) | undefined;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') {
+        downloads += 1;
+        return new Promise<string>((resolve) => { release = resolve; });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    const downloadBtn = await screen.findByTestId('updater-download-btn');
+    await act(async () => {
+      fireEvent.click(downloadBtn);
+      fireEvent.click(downloadBtn);
+    });
+    release?.('/cache/updates/app.apk');
+    await waitFor(() => expect(downloads).toBe(1));
+  });
+
+  it('hands the APK to the installer ONCE when Install is double-tapped', async () => {
+    const user = userEvent.setup();
+    const launchSpy = vi.fn().mockReturnValue(true);
+    window.__kasirmuNative = {
+      canRequestPackageInstalls: () => true,
+      launchPackageInstaller: launchSpy,
+    };
+    let prepares = 0;
+    let release: (() => void) | undefined;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') return Promise.resolve('/cache/updates/app.apk');
+      if (cmd === 'prepare_and_launch_update') {
+        prepares += 1;
+        return new Promise((resolve) => {
+          release = () => resolve({
+            ready: true,
+            backupPath: '/cache/backups/backup.db',
+            apkPath: '/cache/updates/app.apk',
+            previousVersion: '0.0.41',
+          });
+        });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+    const installBtn = await screen.findByTestId('updater-install-btn');
+    await act(async () => {
+      fireEvent.click(installBtn);
+      fireEvent.click(installBtn);
+    });
+    release?.();
+    await waitFor(() => expect(launchSpy).toHaveBeenCalledTimes(1));
+    expect(prepares).toBe(1);
+  });
+
+  it('passes the manifest APK size to the storage pre-flight and surfaces its refusal', async () => {
+    // The Rust download pre-flight refuses to open the .part file when the
+    // cache volume cannot hold (APK * 2) + 100 MB. The renderer must hand it
+    // the manifest's advertised size, and a typed InsufficientStorage
+    // rejection must reach the operator as the dedicated low-storage copy
+    // rather than the generic "check your connection" fallback.
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'check_app_update') {
+        return Promise.resolve({
+          updateAvailable: true,
+          currentVersion: '0.0.41',
+          latestVersion: '0.0.42',
+          downloadUrl: 'https://example.com/app.apk',
+          sha256: 'abc123sha',
+          fileSizeBytes: 52428800,
+          abiMatched: 'android-arm64-v8a',
+        });
+      }
+      if (cmd === 'pending_offline_count_scoped') return Promise.resolve(0);
+      if (cmd === 'start_apk_download') {
+        return Promise.reject({ kind: 'insufficientStorage', requiredMb: 350, availableMb: 40 });
+      }
+      return Promise.reject(new Error(`Unhandled command: ${cmd}`));
+    });
+
+    render(<UpdateSettingsCard />);
+    await user.click(screen.getByTestId('updater-check-btn'));
+    await user.click(await screen.findByTestId('updater-download-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/app-error-insufficient-storage/)).toBeInTheDocument();
+    });
+    const downloadCall = mockInvoke.mock.calls.find(([cmd]) => cmd === 'start_apk_download');
+    expect(downloadCall).toBeDefined();
+    expect(downloadCall?.[1]).toMatchObject({
+      sessionToken: 'mock-session-token',
+      expectedSizeBytes: 52428800,
+    });
+  });
+});

@@ -39,7 +39,7 @@ function collect(dir: string, out: string[] = []): string[] {
  * The scan CAN see the whole features tree — it did, and it found 45 raw literals
  * across 17 files. The 13 files outside these roots are recorded in
  * OUT_OF_SCOPE below rather than left failing, because a red guard gets muted (the
- * same argument scripts/check-client-type-drift.py makes for its green baseline).
+ * same argument scripts/checks/check-client-type-drift.py makes for its green baseline).
  * They are named so the debt is visible and CANNOT silently grow: a 14th file
  * appearing anywhere in the tree fails the last case in this file.
  */

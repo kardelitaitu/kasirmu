@@ -1,5 +1,8 @@
+<!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (2) · Repaired 2026-12-20: the Mobile row now records android.yml's own tag version gate (check-release-version.mjs before the build), since release-validate is in a separate workflow. Earlier stamps kept below. -->
+<!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-20: checklist item for provenance attestations now distinguishes desktop coverage in release.yml from android.yml's own attestation over the Android APK + latest-android.json. Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (2 major, 3 minor) · Full audit. The prior 2026-09-29 body is merged at the bottom as original evidence. · MAJOR 1 — THE DOCUMENT CONTRADICTED ITSELF ABOUT THE PIPELINE, AND THE STALE HALF WAS THE DANGEROUS DIRECTION. §0's banner correctly says release.yml is LIVE desktop-only, but §3 still opened with "🛑 Pushing a tag currently triggers no pipeline", named release.yml.bak as the retired copy, and concluded "nothing happens on its own". Measured at HEAD: release.yml IS live (25 KB, validate/build/publish on v* tags), release.yml.bak does NOT exist at all, and scripts/release.sh still builds nothing. The block is replaced with the current state — and, crucially, a v* tag now runs TWO workflows, because android.yml was restored on 2026-09-22. · MAJOR 2 — ANDROID WAS DESCRIBED AS RETIRED IN FOUR PLACES while it is LIVE. The §0 table row, the §0 Mobile stage row, and the §Android secrets heading all said "RETIRED .bak, nothing runs". .github/workflows/android.yml exists (10 KB), is triggered by v* tags + workflow_dispatch, and its own header documents that secrets are OPTIONAL because "an absent keystore yields an UNSIGNED apk that still proves the build compiles, which is this job's actual assertion". The .bak generation it was described from has been superseded: the retired copies now live under attic/, and the authoritative statement is ops/packaging/mobile/README.md §CI/CD ("One mobile workflow is live: android.yml", corrected 2026-10-08). iOS is genuinely retired — but at attic/ios.yml.bak, not ios.yml.bak. · MINORS, all live present-tense paths a reader follows: apps/desktop-client/tauri.conf.json -> apps/desktop-tauri/tauri.conf.json (twice, including a copy-pasteable node -e command); apps/tablet-client/gen/android/ -> apps/mobile-tauri/gen/android/; docs/releases/CHANGELOG-$V.md -> docs/records/releases/CHANGELOG-$V.md; crates/oz-cli -> crates/kasirmu-cli. · VERIFIED AND LEFT ALONE: release.sh's local-tag behaviour (its own step 7 says the tag is not pushed), the UPDATER_PRIVATE_KEY hard-fail, the UPDATER_CERT/SignPath optionality, the §2 environment-gate explanation, §6's asInvoker-manifest table, the SignPath onboarding pointer, and every `gh` command. The dated stamps (2026-09-08, 2026-09-04, 2026-08-31) are preserved verbatim below as evidence. · NOT re-measured: the release matrix itself — verifying installers, Trivy, provenance or an actual publish needs a real tag push. The prior 2026-09-29 body follows. -->
 <!-- PRIOR AUDIT BODY (2026-09-29, preserved as plain text; delimiters stripped) — Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file, but a narrow one: at 380 lines it already carries a DSH stamp dated 2026-09-08 and a footer dated 08-09-26, and that stamp records that it itself collapses a two-stamp stack after finding five findings. That prior work is retained verbatim and re-labelled rather than redone, and this entry's value is in the scope observation below rather than in re-treading a repair someone already made a fortnight ago. · WHAT THE PRIOR STAMP ESTABLISHED, confirmed rather than re-derived: the runbook is accurate after repair, and the file carries a history-of-the-banner note explaining why — a lesson about audit stamps preserved inside the document itself, which is unusual and good. The individual release commands and thresholds are that audit's subject and were verified against HEAD three weeks ago; they are not re-measured here. · WHAT THIS PASS ADDS is a distinction about the directory rather than the file. This runbook and `mobile-checklist.md` are the two OPERATIONAL documents in `docs/releases/` — the four changelogs beside them are dated records, while these two are things an engineer follows while shipping. That matters for how they should be maintained: a changelog should be frozen and stamped once, a runbook should be re-verified before every release, and the two have been receiving identical treatment in this directory. Stating it once, plainly, because the failure mode of a runbook is not a wrong sentence but a step that no longer matches the tool it drives — and the mobile checklist audited in the same round is exactly that: its iOS build trigger points at a workflow that has been retired. That is the concrete illustration of why this distinction earns its keep. · Prior stamp retained as original evidence; footer bumped to match the new stamp. -->
+<!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (2) · version lock: 0.0.42 · Repaired 2026-12-18: §4 precondition still claimed release.yml was retired to .bak while the workflow is live; §4 now states release-publish waits (bounded poll, hard-fail after 30 min) for android.yml's APK and latest-android.json, cross-checks both manifests against attached assets, and only then flips the draft public. Same-day wording pass: the §0 banner no longer says half the pipeline is live (§4 now reads 'desktop and Android path'), the workflow list gains dev-ci's push trigger, the §0 Mobile row names latest-android.json and the 30-min poll instead of 'attach both' + 60 min, and §3 step 4 no longer says pushing a tag builds nothing (it starts both workflows; scripts/release.sh itself builds nothing). Earlier stamps kept below. -->
 # First-Release Runbook — kasir.mu
 
 <!-- Superseded audit marker (2026-09-08 · DSH, body kept verbatim) · retained · status: ACCURATE after repair (5 findings) · collapses a two-stamp stack into one and repairs a warning that had itself gone stale. §0's banner said "pushing a v* tag today triggers nothing" and named release.yml, android.yml and ios.yml as all retired. Only two of those are: 3b10ea3a2 restored release.yml (desktop-only, validate/build/publish on v* tags) on 2026-09-04 — the same day this banner was written, hours after it. Verified against the files today: release.yml exists with jobs release-validate / release-build / release-publish; android.yml and ios.yml exist only as .bak. · The banner is now a three-row live/retired table, and §1's Android and iOS secret headings, the §0 Mobile row, §4's “three workflows” opener and §5's asset checklist were each corrected to say nothing runs — a contributor provisioning ANDROID_KEYSTORE_BASE64 today is setting a secret no workflow will ever read. · WHY A WARNING CAN BE THE DANGEROUS KIND OF STALE: a false “this works” makes someone skip a step; a false “this does not work” makes them skip §5's signature verification on artifacts that are actually shipping. Both were live in this file at once, on opposite sides of the same table. · FROM THE 2026-08-31 STAMP (docs-auditor, “ACCURATE (0 findings)”) — re-verified today, all still true: SignPath continue-on-error: true at release.yml:272 with its “must not block a release” comment (degrades to unsigned fallback); UPDATER_CERT_PASSWORD named only in a header comment at release.yml:42 and consumed by no step; updater pubkey present in apps/desktop-client/tauri.conf.json; check-release-version.mjs, check-updater-compat.mjs, generate-latest-json.mjs exist; concurrency groups release- / release-android- / release-ios-<ref> match the files (the latter two now orphaned). · FROM THE 2026-09-04 STAMP (DSH, “STALE-BY-INFRA-CHANGE”) — its substantive repairs stand and are kept: §3 rewritten to take a $V parameter (it hardcoded 0.0.24/0.0.25, which bump-version.ps1 rejects as a backwards bump), §4/§5 preconditions, gh commands parameterized. Re-confirmed against scripts/release.sh: checks, bump, changelog, then a LOCAL tag at line 172 whose own header says it is NOT pushed — “release.sh builds and uploads nothing” remains correct. · NOTE ON THE RESTORATION COMMIT ITSELF: 3b10ea3a2 is the commit AGENTS.md cites as its cautionary example — subject “fix(website): reposition popular badge on pricing preview cards”, diff containing the restoration of the release pipeline. This file is the proof that reviewing by subject line loses real changes: the release process came back inside a badge-position commit, and no document noticed until a page that had been corrected to say “nothing runs” became wrong by becoming accurate.
@@ -17,7 +20,7 @@
 
 ## 0. The pipeline at a glance
 
-> ### ⚠️ Half of this pipeline is live, half is not
+> ### ⚠️ The desktop and Android pipelines are live; iOS is not
 >
 > Everything in this table describes `release.yml`, `android.yml` and `ios.yml`. All
 > three were **retired on 2026-09-02** by `23c96330` ("backup full workflows
@@ -26,20 +29,20 @@
 > for a few hours.** `3b10ea3a2` restored `release.yml` the same day — desktop only,
 > validate/build/publish, running on `v*` tags — and the banner was never updated.
 >
-> Current state, verified 08-09-26 against the workflow files:
+> Current state, verified 18-12-26 against the workflow files:
 >
 > | Workflow | Live? | What it produces |
 > |---|---|---|
 > | `release.yml` | ✅ **LIVE** (`v*` tags) | Signed desktop installers + `latest.json`/`beta.json` updater manifests + provenance |
-> | `android.yml` | ✅ **LIVE** (`v*` tags + `workflow_dispatch`) | compiles the Android APK and uploads `kasirmu-tablet-aarch64`; an absent keystore yields an **UNSIGNED** apk by design |
+> | `android.yml` | ✅ **LIVE** (`v*` tags + `workflow_dispatch`) | compiles the Android APK, writes `latest-android.json`, uploads both as the `kasirmu-tablet-aarch64` artifact and attaches them to the tag release; an absent keystore yields an **UNSIGNED** apk by design. `release.yml` holds the published release until both assets arrive |
 > | `ios.yml` | ❌ retired — now `attic/ios.yml.bak` | nothing — IPA is a manual build |
 >
 > A stale "this does not work" warning is not the safe kind of stale: an operator who
 > believes it will not wait for the desktop artifacts a tag really does produce, and
 > will not run §5's post-publish verification at all.
 >
-> The live workflows in this repo are `dev-ci.yml` (`pull_request` → `main` +
-> `workflow_dispatch`), `release.yml` (`v*` tags, desktop only) and `android.yml`
+> The live workflows in this repo are `dev-ci.yml` (`pull_request` → `main`, `push` →
+> `main` + `workflow_dispatch`), `release.yml` (`v*` tags, desktop only) and `android.yml`
 > (`v*` tags + `workflow_dispatch`). AGENTS.md keeps the canonical list.
 >
 > History of this banner, because it is the lesson: the audit stamp above last checked
@@ -50,7 +53,7 @@
 > the second one moved the page back into error while leaving a confident warning on it.
 > Read §1's Android secret table as **current** (android.yml is live); read the
 > iOS table as **the design to restore** — no iOS workflow runs. §3–§5 describe
-> the desktop path accurately and can be followed today.
+> the desktop and Android path accurately and can be followed today.
 
 Pushing a `v*` tag today triggers **two** workflows: `release.yml` (keyed by
 concurrency `release-<tag>`, no cancel-in-progress) and `android.yml`. The
@@ -62,7 +65,7 @@ nothing live:
 | Gate | `release.yml` · `release-validate` | Tag ↔ version parity (`check-release-version.mjs`) + updater client compat check (`check-updater-compat.mjs`) |
 | Build | `release.yml` · `release-build` | Matrix: Linux AppImage+deb, Windows NSIS+MSI, macOS universal app+DMG; per-artifact existence gate. No Docker images or Trivy scans — those were dropped with the docker matrix targets |
 | Publish | `release.yml` · `release-publish` | Toolchain self-tests → signed `latest.json` + `beta.json` → signature verification → `SHA256SUMS.txt` → inventory gate → **draft release** → provenance attestation → asset verification → **auto-publish** |
-| Mobile | `android.yml` ✅ **LIVE** / ~~`ios.yml`~~ **retired** | Android compiles the APK and uploads `kasirmu-tablet-aarch64` (UNSIGNED when no keystore secret is set). iOS runs nothing — build the IPA by hand per `ops/packaging/mobile/README.md` and attach both with `gh release upload --clobber` (poll up to 60 min for the release to exist) |
+| Mobile | `android.yml` ✅ **LIVE** / ~~`ios.yml`~~ **retired** | On a `v*` tag it first runs `check-release-version.mjs` (tag ↔ app versions ↔ CHANGELOG heading) so a mismatched tag fails before the build; then compiles the APK, writes `latest-android.json`, uploads both as the `kasirmu-tablet-aarch64` artifact and attaches them to the release (UNSIGNED when no keystore secret is set; it polls up to 30 min for the draft). iOS runs nothing — build the IPA by hand per `ops/packaging/mobile/README.md` and attach both with `gh release upload --clobber` (poll up to 30 min for the release to exist) |
 
 `release-publish` is gated by `environment: release` (see §2).
 
@@ -128,28 +131,33 @@ packages. Each package type asks the manifest for its own key first
 (`linux-x86_64-deb`, `windows-x86_64-msi`), and that entry signs the package
 itself.
 
-Local preflight of the key before tagging (fails fast on mismatch — this is the
-same wrap-then-sign-then-verify chain the workflow runs):
+Local preflight of the key before tagging. The wrapper now refuses a mismatched
+seed up front, and the sign-and-verify probe proves the whole chain end to end:
 
 ```bash
 SEED="<64-hex or base64 seed>"
 PUBKEY=$(node -e "const c=require('./apps/desktop-tauri/tauri.conf.json');process.stdout.write(c.plugins.updater.pubkey)")
+# Exits 1 when the seed does not derive the committed pubkey (or when
+# kasirmu-updater.key.pub differs from tauri.conf.json); writes no key file.
 UPDATER_PRIVATE_KEY="$SEED" python3 scripts/updater-key-from-seed.py \
   --pubkey-file kasirmu-updater.key.pub --out /tmp/tauri-updater.key
 echo "dummy" > /tmp/payload.bin
 TAURI_SIGNING_PRIVATE_KEY="$(cat /tmp/tauri-updater.key)" \
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
   cargo tauri signer sign --app-version 0.0.42 /tmp/payload.bin
-# A signature for a DIFFERENT key would still be well-formed; --verify-pubkey is
-# what proves the seed matches the committed pubkey.
-node -e '
-const c=require("./apps/desktop-tauri/tauri.conf.json");
-require("fs").writeFileSync("/tmp/pub.b64", c.plugins.updater.pubkey);'
+# A signature for a DIFFERENT key is still well-formed and carries the same
+# keyid (the box is built around the committed pubkey); --verify-pubkey is what
+# proves the seed actually matches the committed key.
+node scripts/generate-latest-json.mjs 0.0.42 "preflight" linux-x86_64 \
+  /tmp/payload.bin.sig /tmp/payload.bin --verify-pubkey "$PUBKEY" > /dev/null
 ```
 
-Then check the printed keyid against the committed pubkey's
-`untrusted comment` line — they must match, and so must `version:0.0.42` in the
-signature's trusted comment.
+`--verify-pubkey` must print `Pubkey check PASSED`. Do **not** use the printed
+keyid as the check: the box always carries the committed key's keyid, so a
+mismatched seed signs with the same keyid and only fails verification. The
+workflow's "Build Tauri updater signing key from the seed" step runs the same
+wrapper, so a mismatched secret fails in `release-build` before any platform
+builds its installers.
 
 **`UPDATER_CERT` (optional):** base64-encoded Windows code-signing PFX.
 Without it the workflow logs `::warning:: … installers will be UNSIGNED` and
@@ -295,23 +303,24 @@ V=0.0.36   # the release being cut
    git push origin main
    git push origin "v$V"
    ```
-   Remember the warning above: this publishes the ref, it does **not** build or
-   publish anything.
+   Pushing the tag starts `release.yml` and `android.yml` (§0); `scripts/release.sh`
+   itself builds nothing.
 
 ---
 
 ## 4. Cut the tag as a draft and inspect it
 
-> **Precondition:** this section and §5 describe behaviour of `release.yml`,
-> which is retired to `.bak` (§0). Until it is restored there is no draft, no
-> artifacts, and nothing to inspect or verify — `scripts/release.sh` stops at a
-> local tag.
+> **Precondition:** `release.yml` is LIVE (desktop-only; see §0). A `v*` tag
+> runs `release.yml` and `android.yml`; `scripts/release.sh` still stops at a
+> local tag and builds nothing, so the draft comes from the workflow.
 
-**Behavior once `release.yml` is restored:** `release-publish` creates the
-release as a **draft** (`softprops/action-gh-release`, `draft: true`) and then
+**Behavior:** `release-publish` creates the release as a **draft**
+(`softprops/action-gh-release`, `draft: true`), then waits for `android.yml` to
+attach the APK and `latest-android.json` (bounded poll, hard-fail after 30 min),
+verifies every URL in both manifests against the attached assets, and only then
 **automatically** flips it to published (`gh release edit "$TAG" --draft=false`)
-in the same job, after its inventory gate passes. There is **no built-in pause**
-between draft creation and publish. For the first release, use one of these:
+in the same job. There is **no built-in pause** between draft creation and
+publish. For the first release, use one of these:
 
 ### Option A — hold the draft (recommended for the first release)
 
@@ -379,14 +388,15 @@ between draft creation and publish. For the first release, use one of these:
    uploads **both** files to it (`gh release upload --clobber`). The workflow
    artifact is still produced as well; it is simply not the only destination.
 
-   It matters because `release.yml` cannot see this half. Its publish gate
-   verifies every URL in `latest.json` — the DESKTOP manifest — and nothing in
-   that file names an Android asset, so a tag whose Android job failed (no
-   keystore, a failed APK build, an expired runner) publishes a complete,
-   healthy-looking desktop release with **no `latest-android.json` at all**.
-   Every tablet then polls `releases/latest/download/latest-android.json`, gets
-   a 404, and reports a failed check. This is the recommended place to catch
-   it: the draft is on hold, and two `gh release view` lines decide it.
+   The publish step now gates on this half itself. Before flipping the draft it
+   polls (90 attempts x 20 s) for both `latest-android.json` and a `.apk` in
+   the attached assets, fails after 30 minutes if they never arrive, and
+   cross-checks every URL in `latest-android.json` against the attached list —
+   the same rule `latest.json` already gets. A tag whose Android job failed (no
+   keystore, a failed APK build, an expired runner) therefore leaves the draft
+   unpublished instead of publishing a desktop-only release that every tablet
+   sees as a 404. The draft is still a good place to confirm the Android pair
+   by hand with `gh release view`.
 
    `ios.yml` is still retired (`.github/workflows/attic/ios.yml.bak`), so an
    IPA appears here only if you build it by hand and attach it with
@@ -399,9 +409,10 @@ between draft creation and publish. For the first release, use one of these:
 ### Option B — environment gate only
 
 Configure §2 reviewers. The publish job pauses **before** it runs; review the
-Actions run (artifacts tab, test logs), then **Approve**. The
-job then creates the draft and publishes back-to-back. You review before any
-signing or publication, but you never see the draft itself.
+Actions run (artifacts tab, test logs), then **Approve**. The job then creates
+the draft, waits for `android.yml` to attach the APK and `latest-android.json`,
+runs the desktop and Android manifest cross-checks, and publishes. You review
+before signing or publication, but you never see the draft itself.
 
 ---
 
@@ -423,8 +434,10 @@ signing or publication, but you never see the draft itself.
       Every tablet's "check for updates" reads exactly this URL, so a 404 or a digest
       that does not match is a dead update path that no build failure announces.
 - [ ] SHA-256 checksums verified; provenance attestations present
-      (`attest-build-provenance` covers the installers, the macOS updater payload,
-      both manifests, `SHA256SUMS.txt` and the install scripts).
+      (`attest-build-provenance` covers the desktop installers, the macOS updater
+      payload, both desktop manifests, `SHA256SUMS.txt` and the install scripts;
+      `android.yml` attests the Android APK and `latest-android.json` in its own
+      step before attaching them).
 - [ ] One smoke install per platform on a test terminal (see `checklist.md`).
 - [ ] Rollback path confirmed (previous version's installers + manifest are
       still attached to their own tags; `release-process.md` § Rollback).
@@ -458,8 +471,9 @@ or first run the app:
 2. **SignPath — `release.yml` (public free route).** Free code signing for
    qualifying open-source projects, cloud-HSM key, publicly trusted chain.
    The workflow now uploads the Windows NSIS/MSI installers unsigned, submits
-   them to SignPath (`signpath/github-action-submit-signing-request@v2`),
-   and uploads the signed result — a **no-op until** `SIGNPATH_API_TOKEN`
+   them to SignPath (`signpath/github-action-submit-signing-request@v3.0`,
+   pinned to its commit SHA), re-signs the updater payloads over the signed
+   bytes, and uploads the signed result — a **no-op until** `SIGNPATH_API_TOKEN`
    (secret) plus the three `SIGNPATH_*` variables are configured. This is the
    only free route that removes SmartScreen for **end users**.
 3. **Paid `UPDATER_CERT` (OV/EV).** Existing optional path; unchanged.
@@ -485,9 +499,10 @@ Summary of the one-time setup:
 1. Apply for free open-source signing at signpath.org (org + project +
    signing policy must be approved; GitHub App or API token required).
 2. Configure the SignPath **Artifact Configuration** as `<zip-file>` root —
-   `actions/upload-artifact@v4` uploads ZIP archives by default, and SignPath
+   `actions/upload-artifact@v7.0.1` uploads ZIP archives by default, and SignPath
    needs the artifact configuration to unwrap them (SignPath docs note this
-   explicitly).
+   explicitly). The candidate is staged flat (`signpath-candidate/`), so the
+   configuration's `*.exe`/`*.msi` paths match at the ZIP root.
 3. Set `SIGNPATH_API_TOKEN` as a **secret**; the three `SIGNPATH_*` values as
    **variables**.
 4. Verify the workflow's "Sign installers with SignPath" step runs on the
@@ -495,4 +510,4 @@ Summary of the one-time setup:
    unset). The step is `continue-on-error: true`, so a SignPath outage
    degrades to the unsigned fallback upload instead of failing the release.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 20-12-26 by docs-auditor

@@ -1449,7 +1449,7 @@ fn keys_literal_value(keys_src: &str, ident: &str) -> Option<String> {
 /// `ui/src/utils/logged-invoke.ts:14` and its callers under `ui/src/api` were invisible to
 /// it. The ban exists to catch a command name built at runtime, and the wrapper is how the
 /// UI makes most of its calls, so that case distinction was the difference between reading
-/// the surface and reading a slice of it. `scripts/verify-ipc-parity.py` handled the
+/// the surface and reading a slice of it. `scripts/verify/verify-ipc-parity.py` handled the
 /// wrapper from the start - the comment above its regex names `loggedInvoke` with a generic
 /// parameter - and this twin next to it had not caught up.
 ///
@@ -1684,7 +1684,7 @@ fn first_arg(lines: &[&str], line_at: usize, col: usize) -> (char, String) {
 }
 
 /// Is this file test scaffolding rather than production source? Mirrors
-/// `scripts/verify-ipc-parity.py:91`, which drops any path with a `__tests__` component
+/// `scripts/verify/verify-ipc-parity.py:91`, which drops any path with a `__tests__` component
 /// before it extracts UI command strings (measured 2026-09-13: its `UI_SCAN_DIRS` at :50
 /// is seven production roots and its walk at :88 skips `__tests__` at :91). The two
 /// gates must agree on what production source means, or this ban protects a surface the
@@ -1700,7 +1700,7 @@ fn counts_as_test_scaffold(rel: &str) -> bool {
 /// because the parity extractor and every allowlist here match command names as SOURCE
 /// TEXT, and a name assembled at runtime is the one thing they cannot see. That hazard
 /// lives in production source - and the extractor reads production source only:
-/// `scripts/verify-ipc-parity.py:50` names seven production roots and its walk drops any
+/// `scripts/verify/verify-ipc-parity.py:50` names seven production roots and its walk drops any
 /// `__tests__` path at :91, so a test file cannot skew parity either way. A `vi.mock`
 /// factory written as `loggedInvoke: (cmd, args) => mockInvoke(cmd, args)` is not a UI
 /// building a command name; it is a test handing one through, which is the entire point
@@ -2015,7 +2015,7 @@ fn drift_pin_no_computed_command_names_in_ui() {
          TEST SCAFFOLDING: {test_total} sites, {test_literal} literal, {test_computed} \
          built at runtime - reported by callee above and deliberately NOT failed, because \
          a forwarder inside a test cannot reach the extractor this ban protects \
-         (`scripts/verify-ipc-parity.py:91` skips these paths); see \
+         (`scripts/verify/verify-ipc-parity.py:91` skips these paths); see \
          `computed_name_is_an_offender`. A computed name in production source defeats \
          every allowlist in this file, because the name being checked is no longer the \
          name being called.",

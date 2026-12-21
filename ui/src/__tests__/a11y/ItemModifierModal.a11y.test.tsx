@@ -77,4 +77,16 @@ describe('ItemModifierModal a11y', () => {
     // And the fix itself: no option role outside a listbox remains.
     expect(container.querySelectorAll('[role="option"]').length).toBe(0);
   });
+
+  it('keeps its header and footer out of the banner and contentinfo landmarks', () => {
+    // The shared dialog renders inside the POS screen (RetailPosScreen mounts
+    // it inside .retail-pos), so a <header>/<footer> here became a duplicate
+    // banner beside .retail-header (axe landmark-no-duplicate-banner /
+    // landmark-unique) and a non-top-level contentinfo. Round 53.
+    const { container } = renderWithProviders(<ItemModifierModal {...makeProps()} />, ...FTL);
+    expect(container.querySelectorAll('header')).toHaveLength(0);
+    expect(container.querySelectorAll('footer')).toHaveLength(0);
+    expect(container.querySelector('.modifier-header')?.tagName).toBe('DIV');
+    expect(container.querySelector('.modifier-footer')?.tagName).toBe('DIV');
+  });
 });

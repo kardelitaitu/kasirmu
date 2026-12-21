@@ -25,7 +25,7 @@
 -- markers (resource_id = the specific resource).
 --
 -- RLS: this table carries tenant_id but has no audited PG write path yet, so
--- it is added to RLS_EXEMPT in scripts/generate-pg-migration.py (mirroring
+-- it is added to RLS_EXEMPT in scripts/db/generate-pg-migration.py (mirroring
 -- topology_revisions / memo_revisions) rather than RLS_TABLES. Enabling RLS
 -- is a separate policy decision the repo keeps out of schema.
 

@@ -116,7 +116,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
   transform: translateY(-50%);
   width: 1rem;
   height: 1rem;
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   pointer-events: none;
 }
 
@@ -137,7 +137,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 }
 
 .product-search-input::placeholder {
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
 }
 
 .product-search-input:focus-visible {
@@ -169,7 +169,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 }
 
 .product-barcode-input::placeholder {
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   font-family: var(--font-sans);
 }
 
@@ -189,7 +189,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
   font-size: var(--text-sm);
   font-weight: var(--font-weight-medium);
   color: var(--color-accent-fg);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   border: none;
   border-radius: var(--radius-lg);
   cursor: pointer;
@@ -200,7 +200,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 }
 
 .product-scan-btn:hover {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
 }
 
 .product-scan-btn:focus-visible {
@@ -242,12 +242,12 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 
 .product-category-chip--active {
   color: var(--color-accent-fg);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   border-color: var(--color-accent);
 }
 
 .product-category-chip--active:hover {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
   border-color: var(--color-accent-hover);
 }
 
@@ -428,7 +428,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 .product-card-price {
   font-size: var(--text-base);
   font-weight: var(--font-weight-semibold);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
   line-height: var(--leading-tight);
   font-variant-numeric: tabular-nums;
 }
@@ -437,7 +437,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
   flex: 1;
   min-width: 0;
   font-size: var(--text-2xs);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   font-family: var(--font-mono);
   line-height: var(--leading-tight);
   overflow: hidden;
@@ -464,11 +464,11 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
 }
 
 .product-card-stock--in {
-  color: var(--color-success);
+  color: color-mix(in srgb, var(--color-success) 65%, var(--color-fg));
 }
 
 .product-card-stock--out {
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
 }
 
 .product-card-stock-dot {
@@ -494,16 +494,18 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
   flex-shrink: 0;
   border-radius: var(--radius-md);
   color: var(--color-accent-fg);
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   transition: background-color var(--duration-200) var(--ease-out), color var(--duration-200) var(--ease-out);
   /* The whole card is the button, so its 180×250 surface is the 44px target;
      the icon is the affordance, sized to leave the name/price room to breathe. */
 }
 
 .product-card--added .product-card-add-icon {
-  /* Use --color-accent-fg for high contrast: dark (#07111d) on success-green in dark themes, white (#fff) on success-green in light themes */
+  /* The added state paints the success fill, not the accent one, so the icon
+     must take the success foreground pair (the TBL-11 dedicated-status pattern):
+     white --color-accent-fg on the dark success green is 3.46:1 in light. */
   background-color: var(--color-success);
-  color: var(--color-accent-fg);
+  color: var(--color-success-fg);
 }
 
 .product-card-add-icon svg {
@@ -542,7 +544,7 @@ body:has(.memo-stack) #retail-subview-main .product-lookup {
   justify-content: center;
   gap: var(--space-3);
   padding: var(--space-16) var(--space-4);
-  color: var(--color-fg-tertiary);
+  color: color-mix(in srgb, var(--color-fg-tertiary) 70%, var(--color-fg));
   text-align: center;
 }
 

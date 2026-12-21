@@ -18,7 +18,7 @@ fn sqlite_in_memory_creates_db() {
 
 /// The cutover script's own PROSE counts must match its own ARRAY.
 ///
-/// WHY THIS EXISTS. `scripts/rls-cutover.sql` FORCEs a 22-table array in step 3,
+/// WHY THIS EXISTS. `scripts/db/rls-cutover.sql` FORCEs a 22-table array in step 3,
 /// but its rollback note claimed "all **19** tables" — three behind, exactly the
 /// drift `db_tests.rs`'s pg test records having found and fixed in ITS copy of the
 /// same list ("Was 19: the list here had drifted three tables behind the script it
@@ -32,7 +32,7 @@ fn sqlite_in_memory_creates_db() {
 /// a network, which is why it lives here.
 #[test]
 fn rls_cutover_prose_counts_match_its_own_arrays() {
-    const CUTOVER: &str = include_str!("../../../scripts/rls-cutover.sql");
+    const CUTOVER: &str = include_str!("../../../scripts/db/rls-cutover.sql");
 
     let start = CUTOVER
         .find("FOREACH t IN ARRAY ARRAY[")
@@ -71,13 +71,13 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 /// The cutover's GRANT set must cover every table the generator protects.
 ///
 /// WHY THIS EXISTS. The documented post-cutover role (`oz_app`, see
-/// `scripts/rls-cutover.sql`) is a NON-owner: it reaches a table only when a
+/// `scripts/db/rls-cutover.sql`) is a NON-owner: it reaches a table only when a
 /// GRANT names it. The protected set is the generator's curated RLS_TABLES
 /// (29 tables, pinned against the generator by
 /// `db_rls_tests.rs::rls_table_reference_count_is_pinned_against_the_generator_list`),
 /// and `rls-cutover.sql` step 2 claims in its own comment to grant "DML on
 /// every tenant-scoped table (same list as RLS_SQL in
-/// scripts/generate-pg-migration.py — keep them in sync)".
+/// scripts/db/generate-pg-migration.py — keep them in sync)".
 ///
 /// MEASURED 2026-12-10, that claim is false by SIX tables: the step-2 array holds
 /// 22 names, step 2b adds six (`sale_lines` and the five non-tenant tables the
@@ -85,7 +85,7 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 /// and of the 29 protected tables, `sale_idempotency`, `locations`,
 /// `edc_terminals`, `receipt_number_counters`, `entity_index_cursors` and
 /// `entity_index_tombstones` appear in NO grant at all. The completion script
-/// (`scripts/rls-cutover-force-remaining.sql`) FORCEs those same tables but
+/// (`scripts/db/rls-cutover-force-remaining.sql`) FORCEs those same tables but
 /// issues no grants — its header says the cutover runs FIRST precisely because
 /// "it creates the roles and the grants".
 ///
@@ -107,9 +107,9 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 /// deliberate choice as the prose-count test above.
 #[test]
 fn rls_cutover_grants_cover_every_protected_table() {
-    const GENERATOR: &str = include_str!("../../../scripts/generate-pg-migration.py");
-    const CUTOVER: &str = include_str!("../../../scripts/rls-cutover.sql");
-    const COMPLETION: &str = include_str!("../../../scripts/rls-cutover-force-remaining.sql");
+    const GENERATOR: &str = include_str!("../../../scripts/db/generate-pg-migration.py");
+    const CUTOVER: &str = include_str!("../../../scripts/db/rls-cutover.sql");
+    const COMPLETION: &str = include_str!("../../../scripts/db/rls-cutover-force-remaining.sql");
 
     /// The curated protected set: RLS_TABLES in the generator. Its entries are
     /// DOUBLE-quoted (Python source), one per line.
@@ -661,7 +661,7 @@ async fn pg_integration_pool_get_fails_fast_when_exhausted() {
 ///
 /// `connect_postgres` applies the full schema at startup by default —
 /// fine while the app connects as the table owner, but a hard failure
-/// once the RLS cutover (`scripts/rls-cutover.sql`) points the app at the
+/// once the RLS cutover (`scripts/db/rls-cutover.sql`) points the app at the
 /// restricted `oz_app` role, which only has DML grants (the DDL re-apply
 /// hits `permission denied for schema public`). This test proves the
 /// escape hatch on a throwaway database:
@@ -782,7 +782,7 @@ async fn pg_integration_apply_schema_can_be_skipped() {
 /// Integration test: Row-Level Security fails closed for non-owner roles.
 ///
 /// The schema enables RLS on every tenant-scoped table (see
-/// `scripts/generate-pg-migration.py`) with a `tenant_isolation` policy
+/// `scripts/db/generate-pg-migration.py`) with a `tenant_isolation` policy
 /// keyed on the `oz.tenant_id` session GUC. The table owner — today's app
 /// role — bypasses RLS, so this test proves the guarantee for a real
 /// non-owner role:
@@ -1013,7 +1013,7 @@ async fn pg_integration_rls_fails_closed() {
 }
 
 /// Integration test: the deployment cutover script
-/// (`scripts/rls-cutover.sql`) ends the owner bypass with
+/// (`scripts/db/rls-cutover.sql`) ends the owner bypass with
 /// `FORCE ROW LEVEL SECURITY`.
 ///
 /// The test above proves NON-owner roles are isolated, but today's app
@@ -1206,7 +1206,7 @@ async fn pg_integration_rls_force_blocks_owner() {
     // ── Proof 1: the real cutover script executes and is idempotent. ──
     // Runs inside a transaction that ROLLBACKs below; the assertion after
     // rollback (`forced == 0`) proves FORCE RLS is transactional here.
-    const CUTOVER: &str = include_str!("../../../scripts/rls-cutover.sql");
+    const CUTOVER: &str = include_str!("../../../scripts/db/rls-cutover.sql");
     client
         .batch_execute("BEGIN")
         .await
@@ -1230,7 +1230,7 @@ async fn pg_integration_rls_force_blocks_owner() {
     //
     // NOT 29: the generator's RLS_TABLES list is 29, but this test executes
     // rls-cutover.sql ALONE (include_str! above). The remaining 7 are forced by
-    // scripts/rls-cutover-force-remaining.sql, which this test does not run.
+    // scripts/db/rls-cutover-force-remaining.sql, which this test does not run.
     let forced: i64 = client
         .query_one(
             "SELECT count(*) FROM pg_class c
@@ -1519,7 +1519,7 @@ fn test_cloud_config() -> crate::config::CloudServerConfig {
 ///    always returned one variant could not pass.
 ///
 /// Read-only: no DDL, no role creation, and it does not run
-/// `scripts/rls-cutover.sql`. The live control uses `SET ROLE` on this test's
+/// `scripts/db/rls-cutover.sql`. The live control uses `SET ROLE` on this test's
 /// own session (restored with `RESET ROLE`), which changes nothing in the
 /// shared schema.
 ///

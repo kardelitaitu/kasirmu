@@ -56,7 +56,17 @@
 .workspace-fullscreen {
   height: 100dvh;
   overflow: hidden;
-  animation: ws-page-enter 0.2s var(--ease-out) both;
+  /* fill-mode backwards, NOT both: the enter keyframe ends on opacity: 1,
+     which is the element's own value, so holding the to-frame adds nothing.
+     With both, the animation stayed "filling" forever and kept the finished
+     keyframe active — Chrome then retained the animation's effect on the
+     element, leaving this wrapper a stacking context for good. Fixed children
+     inside (the Store POS reminder popup, z 900) were trapped below the
+     sibling fixed .memo-stack (z --z-overlay 300): measured 960x720 with
+     ?memos=3, 15 of 238 sampled popup pixels hit-tested .memo-banner-text;
+     switching to backwards dropped that to 0 while the 0.2s fade-in is
+     unchanged. The exit rule below still holds its to-frame with both. */
+  animation: ws-page-enter 0.2s var(--ease-out) backwards;
 }
 
 .workspace-fullscreen--exiting {

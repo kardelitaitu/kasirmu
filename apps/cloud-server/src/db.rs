@@ -539,7 +539,7 @@ impl RlsPosture {
             Self::BypassedByOwnerRole { total } => format!(
                 "tenant isolation NOT ENFORCED: none of the {total} protected tenant tables has \
                  FORCE ROW LEVEL SECURITY, so role {role:?} bypasses its own policies wherever it \
-                 owns the table - run scripts/rls-cutover.sql"
+                 owns the table - run scripts/db/rls-cutover.sql"
             ),
             Self::PartiallyEnforced { forced, total } => format!(
                 "tenant isolation PARTIALLY ENFORCED: only {forced} of {total} protected tenant \

@@ -14,7 +14,7 @@ import { requiredLocalized } from '@/components';
  * (which names `inv-log-type-po-receive` literally) correctly showed
  * "PO Diterima".
  *
- * Template-built ids are invisible to scripts/verify-bundle-parity.py, which
+ * Template-built ids are invisible to scripts/verify/verify-bundle-parity.py, which
  * can only resolve string literals, so no gate could catch this. Listing the
  * mapping explicitly makes it total — TypeScript rejects a missing union
  * member — and lets transactionTypeLabel.test.ts assert that every id

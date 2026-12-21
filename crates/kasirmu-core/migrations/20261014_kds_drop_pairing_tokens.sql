@@ -17,7 +17,7 @@
 -- checked it. A displayed-but-unverified secret invites the next reader to
 -- assume it is verified. Deleting it is the honest state.
 --
--- Postgres: regenerated from this migration (scripts/generate-pg-migration.py),
+-- Postgres: regenerated from this migration (scripts/db/generate-pg-migration.py),
 -- not hand-edited — `sync_terminals` keeps its own unrelated secret_hash.
 
 ALTER TABLE kds_devices DROP COLUMN consumed_by_device;

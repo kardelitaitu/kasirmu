@@ -30,7 +30,7 @@
 -- nothing reads these columns through any other path.
 --
 -- No new table, so no RLS decision is owed here (the RLS_TABLES / RLS_EXEMPT
--- gate in scripts/generate-pg-migration.py fires only for tenant_id-bearing
+-- gate in scripts/db/generate-pg-migration.py fires only for tenant_id-bearing
 -- tables). No index either: every read is by primary key through the
 -- already-indexed join `idx_locations_legal_entity`.
 --

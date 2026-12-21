@@ -1,7 +1,7 @@
 // ── Tier badge artwork for the locked home-tool cards ─────────────────
 //
 // The five subscription-tier badges are GENERATED artwork, not hand-drawn
-// icons: `scripts/generate-tier-badges.ps1` emits
+// icons: `scripts/release/generate-tier-badges.ps1` emits
 // `assets/tier-badges/svg/tier-<key>.svg` together with the `manifest.json`
 // that describes each one.
 //
@@ -19,7 +19,7 @@
 // letterforms undistorted; the CSS then scales the whole badge by height alone.
 //
 // Measured 2026-10-03 against assets/tier-badges/manifest.json (generated
-// 2026-09-24 by `scripts/generate-tier-badges.ps1`).
+// 2026-09-24 by `scripts/release/generate-tier-badges.ps1`).
 
 import type { TierKey } from './tierLevel';
 

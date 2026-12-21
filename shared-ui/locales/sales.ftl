@@ -317,8 +317,6 @@ sales-history-detail-close-aria =
     .aria-label = Close
 sales-history-lines-aria =
     .aria-label = Sale line items
-sales-history-actions-aria =
-    .aria-label = Actions
 sales-history-pagination-aria =
     .aria-label = Pagination
 sales-history-void-close-aria =
@@ -919,6 +917,9 @@ retail-qty-total = Total:
 retail-qty-picker-title = Select Quantity
 retail-qty-add = Add
 retail-qty-backspace-aria = Backspace
+retail-qty-input-aria = Quantity
+retail-qty-decrement-aria = Decrease quantity
+retail-qty-increment-aria = Increase quantity
 retail-shortcuts-title = Keyboard Shortcuts
 retail-shortcut-pay = Pay / Charge
 retail-shortcut-clear = Clear cart (Void)
@@ -1005,6 +1006,8 @@ scale-clear-aria = Clear weigh target
 retail-fn-quick-return = Quick Return
 retail-filtered-low-stock = Filtered: { $count } low-stock products
 retail-filter-indicator-aria = Low-stock filter active
+retail-filter-clear = Clear filter
+retail-filter-clear-aria = Clear the low-stock filter
 
 # ── Quick Return ──────────────────────────────────────────────────────
 retail-quick-return-title = Quick Return

@@ -380,6 +380,9 @@ async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
 /// - `below_min_supported`: this build is under the manifest's floor. It does
 ///   NOT suppress `download_url` — the devices furthest behind are the ones that
 ///   most need the download, and stranding them would be the worst reading.
+/// - `update_available` requires the device ABI to be present in the manifest.
+///   A newer release with no asset for this tablet is `release_without_asset`,
+///   not "up to date"; the card reads the two fields separately.
 /// - `latest_version` is echoed even when nothing is available, because the
 ///   card's "Available Version" badge is informational.
 pub fn decide_update(
@@ -483,8 +486,16 @@ enum RangePlan {
         /// The status that caused the refusal.
         status: reqwest::StatusCode,
     },
-    /// Write the body as a fresh file from byte zero.
+    /// Write the body as a fresh file from byte zero (a 2xx answer to a ranged
+    /// request: the server ignored the Range and is sending the whole file).
     RestartFromZero,
+    /// Discard the partial and issue the download again WITHOUT a Range header.
+    ///
+    /// A 416 response body is the server's explanation, not the APK; writing it
+    /// into the just-truncated `.part` file produced a misleading checksum
+    /// mismatch and discarded the partial a second time. The second request is
+    /// what actually starts the transfer over.
+    ReRequestFromZero,
     /// Append the body to the existing partial file.
     Resume,
 }
@@ -498,7 +509,8 @@ enum RangePlan {
 /// old code returned an error and KEPT the partial file. Every retry then asked
 /// for the same unsatisfiable range and failed the same way, with no way out
 /// short of clearing the app's storage. The partial file is worthless in that
-/// state, so it is discarded and the download restarts from zero.
+/// state, so it is discarded and the download is re-requested without a Range
+/// header (the 416 body itself is an error page, never the APK).
 ///
 /// A 206 with no range requested is a misbehaving server: its body is a
 /// fragment, so writing it as the whole APK would produce a file that only
@@ -512,12 +524,164 @@ fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> Ra
         };
     }
     if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && attempted_offset > 0 {
-        return RangePlan::RestartFromZero;
+        return RangePlan::ReRequestFromZero;
     }
     if status.is_success() {
         return RangePlan::RestartFromZero;
     }
     RangePlan::Fail { status }
+}
+
+/// Read the complete representation length out of a `Content-Range` header.
+///
+/// A `206 Partial Content` response is required to carry
+/// `Content-Range: bytes <start>-<end>/<total>` (RFC 9110 §14.4). Only the
+/// total after the slash is used here; a `*` total means the server does not
+/// know it, and a non-bytes unit or a malformed value is ignored rather than
+/// guessed at.
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    let (unit, rest) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (_, total) = rest.trim().split_once('/')?;
+    total.trim().parse::<u64>().ok()
+}
+
+/// Read the first byte position out of a `Content-Range` header.
+///
+/// `Content-Range: bytes <start>-<end>/<total>` names the first byte of the
+/// response body. A `206` whose start does not equal the offset we asked for is
+/// not a continuation of the partial file on disk — appending it would put the
+/// bytes at the wrong position and guarantee a checksum failure.
+fn parse_content_range_start(value: &str) -> Option<u64> {
+    let (unit, rest) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range, _) = rest.trim().split_once('/')?;
+    let (start, _) = range.split_once('-')?;
+    start.trim().parse::<u64>().ok()
+}
+
+/// True when a resumed `206` continues from the offset already on disk.
+///
+/// Only a parseable start that disagrees refuses the resume. A missing or
+/// malformed `Content-Range` keeps the old lenient behaviour: the server said
+/// `206`, we asked for `Range: bytes=<offset>-`, and the checksum still verifies
+/// the finished APK. Refusing there would break servers that omit the header.
+fn resume_matches_requested_offset(content_range: Option<&str>, offset: u64) -> bool {
+    match content_range.and_then(parse_content_range_start) {
+        Some(start) => start == offset,
+        None => true,
+    }
+}
+
+/// The full size of the APK being downloaded, for the progress payload.
+///
+/// A resumed 206 response can omit `Content-Length` (chunked transfer, or a
+/// transparently decoded gzip body, where reqwest reports no length), and the
+/// old arithmetic `initial_offset + content_length.unwrap_or(0)` then returned
+/// the offset already on disk as the total: the card showed 100% and zero
+/// seconds remaining before a single new byte arrived. The total from
+/// `Content-Range` is authoritative for a 206; the content-length sum remains
+/// the fallback for a server that does not send the header.
+fn response_total_bytes(
+    is_resumed: bool,
+    initial_offset: u64,
+    content_length: Option<u64>,
+    content_range: Option<&str>,
+) -> u64 {
+    if is_resumed {
+        if let Some(total) = content_range.and_then(parse_content_range_total) {
+            return total;
+        }
+        initial_offset + content_length.unwrap_or(0)
+    } else {
+        content_length.unwrap_or(0)
+    }
+}
+
+/// True when a body stream ended cleanly before delivering its promised length.
+///
+/// `total_bytes` is `0` when neither `Content-Length` nor `Content-Range`
+/// gave a length; there is nothing to compare against then, and the checksum
+/// stays the only arbiter. A non-zero total is a promise the server made in
+/// its own headers, so a clean stream end short of it means the transfer was
+/// cut short without a socket error (a proxy closing the connection, a server
+/// that died after its Content-Length). Hashing that partial file would fail
+/// the checksum and the verification path would DELETE the `.part` file,
+/// discarding every byte received so far and forcing a 100 MB restart on a
+/// link that had almost finished. The partial is kept instead, so the next
+/// attempt resumes it with a `Range` request.
+fn download_ended_early(received_bytes: u64, total_bytes: u64) -> bool {
+    total_bytes > 0 && received_bytes < total_bytes
+}
+
+/// Headroom kept free after an APK download completes (100 MiB).
+///
+/// The download stages a `.part` file and the verified APK coexists with the
+/// pre-update SQLite snapshot the install step takes next, so the updater
+/// refuses to begin when the cache volume cannot hold twice the APK plus this
+/// margin. Matches the contract in docs/plans/_done/done-todo-android-updater.md
+/// section 5.2: `(APK_SIZE * 2) + 100 MB`.
+const DOWNLOAD_STORAGE_HEADROOM_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Free bytes an APK download requires before it may start, or `None` when
+/// the manifest reported no size.
+///
+/// `None` is deliberate: a manifest without `size_bytes` must not be turned
+/// into an invented requirement that blocks every download. A genuine size is
+/// doubled with `saturating_mul` so an absurd manifest value saturates at
+/// `u64::MAX` instead of wrapping to a tiny requirement that would let any
+/// download start.
+pub fn required_storage_bytes(apk_size_bytes: u64) -> Option<u64> {
+    if apk_size_bytes == 0 {
+        return None;
+    }
+    Some(
+        apk_size_bytes
+            .saturating_mul(2)
+            .saturating_add(DOWNLOAD_STORAGE_HEADROOM_BYTES),
+    )
+}
+
+/// Decide whether `available_bytes` can hold an APK download of `apk_size_bytes`.
+///
+/// Returns the typed shortfall in whole MiB: `required_mb` is rounded up (never
+/// understate what the operator must free) and `available_mb` rounded down
+/// (never overstate what is free).
+fn check_download_storage(available_bytes: u64, apk_size_bytes: u64) -> Result<(), AppError> {
+    let Some(required_bytes) = required_storage_bytes(apk_size_bytes) else {
+        return Ok(());
+    };
+    if available_bytes < required_bytes {
+        const MIB: u64 = 1024 * 1024;
+        return Err(AppError::InsufficientStorage {
+            required_mb: required_bytes.div_ceil(MIB),
+            available_mb: available_bytes / MIB,
+        });
+    }
+    Ok(())
+}
+
+/// Refuse an APK download the cache volume cannot hold.
+///
+/// Runs after the already-verified-target early return and before any HTTP
+/// request or `.part` file is opened or truncated, so a low-storage refusal
+/// leaves an existing resumable partial intact. Fails OPEN when the
+/// filesystem probe itself fails, matching the backup/restore pre-flight in
+/// `kasirmu-bridge`: an unreadable statvfs must not block an update the OS
+/// could still complete. A known shortfall is refused with
+/// [`AppError::InsufficientStorage`].
+fn ensure_storage_for_download(updates_dir: &Path, apk_size_bytes: u64) -> Result<(), AppError> {
+    if required_storage_bytes(apk_size_bytes).is_none() {
+        return Ok(());
+    }
+    let Ok(space) = platform_instance_guard::get_disk_space(updates_dir) else {
+        return Ok(());
+    };
+    check_download_storage(space.available_bytes, apk_size_bytes)
 }
 
 /// Build the HTTP client used for the APK download.
@@ -536,6 +700,31 @@ fn build_download_client(
         .map_err(|e| AppError::Internal(format!("Download client build: {e}")))
 }
 
+/// Stream a file through SHA-256 and return its hex digest.
+///
+/// Read failures are returned as errors rather than silently ending the hash.
+/// Callers treat an error as "this file cannot be verified": the existing
+/// target is re-downloaded and a partial file is left for the next resume.
+async fn sha256_file(path: &Path) -> Result<String, AppError> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| AppError::Internal(format!("Verify open error: {e}")))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .await
+            .map_err(|e| AppError::Internal(format!("Verify read error: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// Download APK streaming with resume and SHA-256 verification.
 #[command]
 pub async fn start_apk_download(
@@ -543,6 +732,7 @@ pub async fn start_apk_download(
     url: String,
     expected_sha256: String,
     file_name: String,
+    expected_size_bytes: u64,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
@@ -565,31 +755,22 @@ pub async fn start_apk_download(
 
     // If final file already exists and valid, return early
     if target_path.exists() {
-        if let Ok(mut existing_file) = tokio::fs::File::open(&target_path).await {
-            let mut hasher = Sha256::new();
-            let mut buf = [0u8; 8192];
-            let mut read_ok = true;
-            use tokio::io::AsyncReadExt;
-            loop {
-                match existing_file.read(&mut buf).await {
-                    Ok(0) => break,
-                    Ok(n) => hasher.update(&buf[..n]),
-                    Err(_) => {
-                        read_ok = false;
-                        break;
-                    }
-                }
-            }
-            let digest = hex::encode(hasher.finalize());
-            if read_ok && digest.eq_ignore_ascii_case(&expected_sha256) {
-                // A verified copy is already here, so nothing below will run;
-                // this exit path still owns the cache-bound rule.
-                prune_other_apks(&updates_dir, &target_path, &part_path).await;
-                return Ok(target_path.to_string_lossy().to_string());
-            }
+        if let Ok(digest) = sha256_file(&target_path).await
+            && digest.eq_ignore_ascii_case(&expected_sha256)
+        {
+            // A verified copy is already here, so nothing below will run;
+            // this exit path still owns the cache-bound rule.
+            prune_other_apks(&updates_dir, &target_path, &part_path).await;
+            return Ok(target_path.to_string_lossy().to_string());
         }
         let _ = tokio::fs::remove_file(&target_path).await;
     }
+
+    // Storage pre-flight: the download must not begin (or truncate an existing
+    // `.part`) unless the cache volume can hold the APK plus its headroom.
+    // The verified-target return above skips this deliberately: a copy already
+    // on disk needs no new space.
+    ensure_storage_for_download(&updates_dir, expected_size_bytes)?;
 
     let client = build_download_client(DOWNLOAD_READ_TIMEOUT, DOWNLOAD_CONNECT_TIMEOUT)?;
     let mut initial_offset = 0u64;
@@ -600,37 +781,82 @@ pub async fn start_apk_download(
         initial_offset = metadata.len();
     }
 
-    let mut request = client.get(&url);
-    if initial_offset > 0 {
-        request = request.header("Range", format!("bytes={initial_offset}-"));
-    }
+    // Two requests at most: a ranged continuation, and -- when the server
+    // answers 416 Range Not Satisfiable -- one fresh request without a Range
+    // header. The 416 response body is the server's explanation, not the APK;
+    // it must never be written into the `.part` file.
+    let (mut response, content_range, is_resumed) = loop {
+        let mut request = client.get(&url);
+        if initial_offset > 0 {
+            request = request.header("Range", format!("bytes={initial_offset}-"));
+        }
 
-    let mut response = request
-        .send()
-        .await
-        .map_err(|e| AppError::Internal(format!("Download request failed: {e}")))?;
+        let candidate = request
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("Download request failed: {e}")))?;
 
-    let is_resumed = match range_response_plan(response.status(), initial_offset) {
-        RangePlan::Resume => true,
-        RangePlan::RestartFromZero => {
-            if initial_offset > 0 {
-                // Either the server ignored the range or refused it as
-                // unsatisfiable. Both mean the bytes already on disk cannot be
-                // the right prefix, so the partial file is dropped rather than
-                // left to wedge every future attempt.
+        let candidate_range = candidate
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+
+        match range_response_plan(candidate.status(), initial_offset) {
+            RangePlan::Resume => {
+                if resume_matches_requested_offset(candidate_range.as_deref(), initial_offset) {
+                    break (candidate, candidate_range, true);
+                }
+                // A 206 that starts somewhere other than the offset we asked
+                // for is not a continuation of the partial file. Appending it
+                // would put the bytes at the wrong position and guarantee a
+                // checksum failure, and taking the fragment as a fresh start
+                // would fail the same way. Drop the partial so the next
+                // attempt has no Range to resume from, then refuse this one.
                 tracing::warn!(
                     attempted_offset = initial_offset,
-                    status = %response.status(),
+                    content_range = candidate_range.as_deref().unwrap_or(""),
+                    "discarding a partial download whose Content-Range does not match the request"
+                );
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err(AppError::Internal(format!(
+                    "Server returned a partial range that does not continue the download (asked for offset {initial_offset}, got {})",
+                    candidate_range.as_deref().unwrap_or("no Content-Range")
+                )));
+            }
+            RangePlan::RestartFromZero => {
+                if initial_offset > 0 {
+                    // The server ignored the range and is sending the complete
+                    // representation: the bytes on disk cannot be its prefix.
+                    tracing::warn!(
+                        attempted_offset = initial_offset,
+                        status = %candidate.status(),
+                        "discarding a partial download the server would not continue"
+                    );
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                }
+                initial_offset = 0;
+                break (candidate, candidate_range, false);
+            }
+            RangePlan::ReRequestFromZero => {
+                // The partial is already at least as long as the server's copy.
+                // A 416's body is an error page, not the APK, so drop the
+                // partial and ask again without a Range header; the next
+                // iteration consumes that fresh response as the whole file.
+                tracing::warn!(
+                    attempted_offset = initial_offset,
+                    status = %candidate.status(),
                     "discarding a partial download the server would not continue"
                 );
                 let _ = tokio::fs::remove_file(&part_path).await;
+                initial_offset = 0;
+                continue;
             }
-            false
-        }
-        RangePlan::Fail { status } => {
-            return Err(AppError::Internal(format!(
-                "Server returned HTTP {status} on download"
-            )));
+            RangePlan::Fail { status } => {
+                return Err(AppError::Internal(format!(
+                    "Server returned HTTP {status} on download"
+                )));
+            }
         }
     };
 
@@ -655,12 +881,12 @@ pub async fn start_apk_download(
             .map_err(|e| AppError::Internal(format!("Create part file: {e}")))?
     };
 
-    let total_bytes = if is_resumed {
-        let content_length = response.content_length().unwrap_or(0);
-        initial_offset + content_length
-    } else {
-        response.content_length().unwrap_or(0)
-    };
+    let total_bytes = response_total_bytes(
+        is_resumed,
+        initial_offset,
+        response.content_length(),
+        content_range.as_deref(),
+    );
 
     let mut received_bytes = initial_offset;
     let mut last_progress_emit = Instant::now();
@@ -695,7 +921,7 @@ pub async fn start_apk_download(
             // branch that duplicates what the type system can express.
             let eta = remaining.checked_div(speed).unwrap_or(0);
             let percentage = if total_bytes > 0 {
-                (received_bytes as f64 / total_bytes as f64) * 100.0
+                ((received_bytes as f64 / total_bytes as f64) * 100.0).min(100.0)
             } else {
                 0.0
             };
@@ -721,25 +947,30 @@ pub async fn start_apk_download(
         }
     }
 
+    if download_ended_early(received_bytes, total_bytes) {
+        // The stream ended without an Err, but short of the length the
+        // response promised. Do NOT fall through to the checksum: its mismatch
+        // branch deletes the `.part` file, which would throw away every byte
+        // received so far and force the next attempt to start from zero. Keep
+        // the partial (flushed first) so the next request resumes it by Range.
+        let _ = file.flush().await;
+        drop(file);
+        return Err(AppError::Internal(format!(
+            "Download ended early after {received_bytes} of {total_bytes} bytes"
+        )));
+    }
+
     file.flush()
         .await
         .map_err(|e| AppError::Internal(format!("Flush error: {e}")))?;
     drop(file);
 
-    // Compute full SHA-256
-    let mut verify_file = tokio::fs::File::open(&part_path)
-        .await
-        .map_err(|e| AppError::Internal(format!("Verify open error: {e}")))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 8192];
-    use tokio::io::AsyncReadExt;
-    while let Ok(n) = verify_file.read(&mut buf).await {
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let computed_digest = hex::encode(hasher.finalize());
+    // Compute full SHA-256. A read failure is propagated, not hashed as a
+    // shorter file: the old `while let Ok(n) = read(...)` loop ended on an
+    // error, reported the partial digest as a checksum mismatch and deleted
+    // the resumable `.part` file. The failed read keeps the partial file so
+    // the next attempt can resume.
+    let computed_digest = sha256_file(&part_path).await?;
 
     if !computed_digest.eq_ignore_ascii_case(&expected_sha256) {
         let _ = tokio::fs::remove_file(&part_path).await;
@@ -891,7 +1122,7 @@ async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
 /// written. `None` means the backup exists; `Some(_)` carries the writer's error.
 ///
 /// Fail closed, for the same reason the desktop shell does: `createBackup()` in
-/// `ui/src/hooks/useUpdaterInstall.ts:153` rejects and the banner stays up with the error
+/// `ui/src/hooks/useUpdaterInstall.ts:178` rejects and the banner stays up with the error
 /// instead of installing, and this command takes the tablet's ONLY pre-update backup — the one whose
 /// only recovery route is by hand (UPDR-01). A tablet update that installs with no
 /// recovery point is the state UPDR-01 in `docs/records/findings/audit-open-findings.md`
@@ -908,6 +1139,68 @@ fn require_pre_update_backup(backup_error: Option<&str>) -> Result<(), AppError>
             "the pre-update safety backup failed ({error}); refusing to install an update with no recovery point"
         ))),
     }
+}
+
+/// Headroom kept free alongside the pre-update snapshot (50 MiB).
+///
+/// Matches the backup/restore pre-flight in `kasirmu-bridge`: the snapshot is
+/// about the size of the live database, and leaving a margin means a nearly
+/// full cache volume is refused with a readable shortfall instead of a SQLite
+/// "database or disk is full" error halfway through `VACUUM INTO`.
+const PRE_UPDATE_BACKUP_HEADROOM_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Free bytes the pre-update snapshot needs for a database of `db_size_bytes`.
+///
+/// Saturating rather than wrapping: a huge or corrupt page count must produce
+/// a huge requirement, never a tiny one that lets the snapshot start.
+pub fn required_backup_storage_bytes(db_size_bytes: u64) -> u64 {
+    db_size_bytes.saturating_add(PRE_UPDATE_BACKUP_HEADROOM_BYTES)
+}
+
+/// Size of the live database in bytes, read from SQLite's own page counters.
+///
+/// `PRAGMA page_count` reflects the current connection's view (including a WAL
+/// written by another connection), so this is the size `VACUUM INTO` will
+/// write rather than a possibly stale file length.
+fn current_database_size_bytes(conn: &rusqlite::Connection) -> u64 {
+    let page_count: i64 = conn
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap_or(0);
+    let page_size: i64 = conn
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .unwrap_or(4096);
+    (page_count.max(0) as u64).saturating_mul(page_size.max(0) as u64)
+}
+
+/// Decide whether `available_bytes` can hold a pre-update snapshot of
+/// `db_size_bytes`.
+///
+/// Returns the same typed shortfall as the download pre-flight, in whole MiB
+/// (required rounded up, available rounded down), so the operator gets one
+/// localized "free up space" message for both phases.
+pub fn check_backup_storage(available_bytes: u64, db_size_bytes: u64) -> Result<(), AppError> {
+    let required_bytes = required_backup_storage_bytes(db_size_bytes);
+    if available_bytes < required_bytes {
+        const MIB: u64 = 1024 * 1024;
+        return Err(AppError::InsufficientStorage {
+            required_mb: required_bytes.div_ceil(MIB),
+            available_mb: available_bytes / MIB,
+        });
+    }
+    Ok(())
+}
+
+/// Refuse a pre-update snapshot the cache volume cannot hold.
+///
+/// Fails OPEN when the filesystem probe itself fails, matching the download
+/// pre-flight and the bridge backup/restore pre-flight: an unreadable statvfs
+/// must not block an update the OS could still complete. A known shortfall is
+/// refused with [`AppError::InsufficientStorage`], before `VACUUM INTO` starts.
+fn ensure_storage_for_backup(backup_dir: &Path, db_size_bytes: u64) -> Result<(), AppError> {
+    let Ok(space) = platform_instance_guard::get_disk_space(backup_dir) else {
+        return Ok(());
+    };
+    check_backup_storage(space.available_bytes, db_size_bytes)
 }
 
 /// A pre-update snapshot, as the pruner and the lookup see it.
@@ -1024,6 +1317,22 @@ pub async fn prepare_and_launch_update(
     let backup_target = backup_dir.join(&backup_filename);
 
     let backup_str = backup_target.to_string_lossy().to_string();
+
+    // Pre-flight the cache volume before taking the snapshot: the download
+    // pre-flight covered the download phase only, and the vault can grow
+    // between download and install. A reusable snapshot already at this
+    // attempt's path needs no new space, so the check is skipped for it (the
+    // same rule the download pre-flight applies to an already-verified APK).
+    // Read the size under the connection lock and DROP it before the
+    // filesystem probe, so statvfs never stalls every other command waiting
+    // on the connection (BR-C4).
+    if !existing_snapshot_is_reusable(&backup_target) {
+        let db_size_bytes = {
+            let conn = state.db.lock().await;
+            current_database_size_bytes(&conn)
+        };
+        ensure_storage_for_backup(&backup_dir, db_size_bytes)?;
+    }
 
     // Perform safe SQLite snapshot via global db connection
     let db_guard = state.db.lock().await;

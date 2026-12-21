@@ -9,7 +9,7 @@ cargo test -p kasirmu-core --lib piutang
 cargo test -p kasirmu-core --lib -- checkout_refuses_a_tender an_unconfigured_site
 cargo test -p kasirmu-core --lib -- checkout_refuses_dynamic_qris a_free_tier_store
 cargo clippy -p kasirmu-core --all-targets -- -D warnings
-python3 scripts/generate-pg-migration.py --check
+python3 scripts/db/generate-pg-migration.py --check
 ```
 
 ## Acceptance criteria
@@ -32,7 +32,7 @@ python3 scripts/generate-pg-migration.py --check
 ```
 cargo test -p kasirmu-core --lib   -> 3697 passed; 0 failed
 cargo clippy -p kasirmu-core --all-targets -- -D warnings -> clean
-python3 scripts/generate-pg-migration.py --check -> 0
+python3 scripts/db/generate-pg-migration.py --check -> 0
 ```
 
 ## Not covered

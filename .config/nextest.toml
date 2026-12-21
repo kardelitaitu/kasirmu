@@ -55,7 +55,7 @@ slow-timeout = { period = "120s", terminate-after = 3 }
 # exit 0, and its report said failures="0" with one <flakyFailure> and zero
 # <failure>. A consumer written against the JUnit shape people know reads that as
 # green.
-#   read it with: python scripts/verify-pg-tests-ran.py --nextest-junit <path>
+#   read it with: python scripts/verify/verify-pg-tests-ran.py --nextest-junit <path>
 #
 # `path` resolves relative to the PROFILE'S OWN ARTIFACT DIRECTORY, not to the
 # workspace root -- measured: `path = "junit.xml"` wrote
@@ -64,7 +64,7 @@ slow-timeout = { period = "120s", terminate-after = 3 }
 # target/nextest/default/target/nextest/ci/junit.xml for [profile.default] (what
 # dev-ci.yml:244 runs, no --profile passed) and at
 # target/nextest/ci/target/nextest/ci/junit.xml for [profile.ci], which inherits
-# this block and is what release.yml:149 and scripts/release.sh:65 run. Neither is
+# this block and is what release.yml:149 and scripts/release/release.sh:65 run. Neither is
 # the path written in the comment, and the only reference to the single-fold form
 # anywhere in the repo is .github/workflows/ci.yml.bak:433 -- a retired workflow
 # GitHub never executes. The report has been produced on every CI run and read by
@@ -95,7 +95,7 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 # schema: `pg_integration_apply_schema_can_be_skipped` requires `public` to be EMPTY
 # (db_tests.rs:459) while its neighbours are filling it. Two at once is a self-inflicted
 # collision whose loser the retry rescues, which is exactly what the flake receipt
-# (scripts/verify-pg-tests-ran.py) exists to make visible -- the JUnit totals call all
+# (scripts/verify/verify-pg-tests-ran.py) exists to make visible -- the JUnit totals call all
 # 19 of them passes. Serialize them instead of paying for the retry.
 [test-groups.shared-postgres]
 max-threads = 1

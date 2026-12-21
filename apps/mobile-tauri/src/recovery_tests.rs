@@ -111,8 +111,12 @@ fn consumes_a_request_and_restores_the_candidate() {
         "the consumed request is archived, not silently dropped"
     );
     assert!(
-        !lock_path_for(&db).exists(),
-        "a completed restore keeps no boot lock"
+        BootLock::acquire(&db).is_ok(),
+        "a completed restore releases the boot lock"
+    );
+    assert!(
+        lock_path_for(&db).exists(),
+        "the lock file stays on disk; only the OS lock is released"
     );
 }
 
@@ -149,7 +153,7 @@ fn refuses_a_corrupt_candidate_and_leaves_the_live_file_byte_identical() {
         "a refusal leaves the request in place for the operator"
     );
     assert!(
-        !lock_path_for(&db).exists(),
+        BootLock::acquire(&db).is_ok(),
         "a refused claim is released so the next boot retries"
     );
 }
@@ -217,7 +221,9 @@ fn refuses_a_double_boot_holding_the_lock() {
     migrated_db(&db, "Tablet Store");
     migrated_db(&candidate, "Backup Store");
     write_request(&db, &candidate);
-    std::fs::write(lock_path_for(&db), b"held by another boot").expect("write lock");
+    // Hold a real OS lock: a leftover lock FILE with no live holder is not a
+    // claim any more (see the stale-file test below).
+    let holder = try_lock_exclusive(&lock_path_for(&db)).expect("first boot holds the lock");
 
     assert_eq!(consume_pending_restore(&db), Outcome::AlreadyClaimed);
     assert_eq!(
@@ -226,6 +232,31 @@ fn refuses_a_double_boot_holding_the_lock() {
         "the losing boot must not swap the database"
     );
     assert!(request_path_for(&db).is_file());
+
+    drop(holder);
+    assert!(
+        matches!(consume_pending_restore(&db), Outcome::Restored { .. }),
+        "once the holder releases, the pending request is consumed"
+    );
+}
+
+/// A lock file left behind by a crashed boot holds no lock, so it cannot wedge
+/// the pending request forever.
+#[test]
+fn a_leftover_lock_file_from_a_crashed_boot_does_not_block() {
+    let dir = scratch("stale_lock");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Tablet Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+    std::fs::write(lock_path_for(&db), b"left by a crashed boot").expect("write stale lock");
+
+    assert!(
+        matches!(consume_pending_restore(&db), Outcome::Restored { .. }),
+        "a leftover lock file must not be read as a held lock"
+    );
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
 }
 
 /// Consuming the same request twice is not a second restore.

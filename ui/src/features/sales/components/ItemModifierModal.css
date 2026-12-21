@@ -108,6 +108,8 @@
 }
 
 .modifier-close-btn {
+  min-width: var(--touch-target-min);
+  min-height: var(--touch-target-min);
   background: transparent;
   border: 0;
   color: var(--color-fg-secondary);
@@ -178,12 +180,14 @@
 }
 
 .modifier-group-count--valid {
-  color: var(--color-success);
+  /* Light-theme raw --color-success (#2e9e3e) on its 12% tint measured 3.01:1
+   * (live axe); the 65% mix matches the retail/sales text fixes. */
+  color: color-mix(in srgb, var(--color-success) 65%, var(--color-fg));
   background: color-mix(in srgb, var(--color-success) 12%, transparent);
 }
 
 .modifier-group-count--invalid {
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-fg));
   background: color-mix(in srgb, var(--color-danger) 12%, transparent);
 }
 
@@ -199,6 +203,7 @@
   align-items: center;
   gap: var(--space-3);
   width: 100%;
+  min-height: var(--touch-target-min);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-md);
@@ -265,7 +270,7 @@
 }
 
 .modifier-option-price--free {
-  color: var(--color-success);
+  color: color-mix(in srgb, var(--color-success) 65%, var(--color-fg));
 }
 
 /* ── Footer ────────────────────────────────────────── */
@@ -347,7 +352,7 @@
 }
 
 .modifier-price-value--surcharge {
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg));
 }
 
 .modifier-actions {
@@ -358,6 +363,7 @@
 
 .modifier-cancel-btn,
 .modifier-confirm-btn {
+  min-height: var(--touch-target-min);
   padding: var(--space-2) var(--space-5);
   border-radius: var(--radius-md);
   font-family: var(--font-sans);
@@ -378,13 +384,15 @@
 }
 
 .modifier-confirm-btn {
-  background: var(--color-accent);
+  /* White on raw --color-accent (#147efb) measured 3.88:1 in the dark theme
+   * (live axe); the 82% accent/ink fill is the retail fix pattern. */
+  background: color-mix(in srgb, var(--color-accent) 82%, var(--color-ink));
   border: none;
   color: var(--color-accent-fg);
 }
 
 .modifier-confirm-btn:hover:not(:disabled) {
-  background: var(--color-accent-hover);
+  background: color-mix(in srgb, var(--color-accent-hover) 82%, var(--color-ink));
 }
 
 .modifier-confirm-btn:disabled {

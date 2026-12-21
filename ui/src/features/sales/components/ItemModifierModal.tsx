@@ -276,7 +276,10 @@ export default function ItemModifierModal({
         ref={panelRef}
       >
         {/* ── Header ─────────────────────────────────────── */}
-        <header className="modifier-header">
+        {/* A div, not <header>: the dialog lives inside the POS screen, so a
+            <header> here becomes a second banner alongside .retail-header
+            (axe landmark-no-duplicate-banner / landmark-unique). */}
+        <div className="modifier-header">
           <h2 className="modifier-title">{productName}</h2>
           <button
             type="button"
@@ -289,7 +292,7 @@ export default function ItemModifierModal({
               <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           </button>
-        </header>
+        </div>
 
         {/* ── Body: modifier groups ──────────────────────── */}
         <div className="modifier-body">
@@ -383,7 +386,9 @@ export default function ItemModifierModal({
         </div>
 
         {/* ── Footer: price summary + confirm ───────────── */}
-        <footer className="modifier-footer">
+        {/* A div, not <footer>: contentinfo must stay top-level, like the
+            price-override and retail cart footers. */}
+        <div className="modifier-footer">
           <div className="modifier-price-summary">
             <div className="modifier-price-row">
               <span className="modifier-price-label">
@@ -441,7 +446,7 @@ export default function ItemModifierModal({
               </Localized>
             </button>
           </div>
-        </footer>
+        </div>
       </div>
     </div>
   );

@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS topology_revisions (
     published_at            TEXT NOT NULL,
     published_by            TEXT NOT NULL,
     -- Stamped by the write path; NOT yet added to RLS_TABLES in
-    -- scripts/generate-pg-migration.py. That mirrors memo_revisions exactly —
+    -- scripts/db/generate-pg-migration.py. That mirrors memo_revisions exactly —
     -- enabling RLS is a policy decision the repo keeps separate from schema, and
     -- the generator surfaces uncovered tenant_id tables as a visible comment
     -- rather than failing (ADR #46 §9).

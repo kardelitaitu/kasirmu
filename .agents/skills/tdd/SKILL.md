@@ -1,6 +1,6 @@
 ---
 name: tdd
-description: Test-driven development workflow for kasir.mu — the 7-phase loop (Analyze → Find Weaknesses → Red/Green/Refactor → Verify → Journal → Update Docs → Commit), the fast TDD loop tooling (scripts/test-tdd.sh, [profile.tdd], nextest), and per-layer testing conventions. Use when fixing a bug, adding a feature test-first, or running a TDD cycle in any kasirmu-* crate, platform/*, modules/*, app, or ui/.
+description: Test-driven development workflow for kasir.mu — the 7-phase loop (Analyze → Find Weaknesses → Red/Green/Refactor → Verify → Journal → Update Docs → Commit), the fast TDD loop tooling (scripts/tests/test-tdd.sh, [profile.tdd], nextest), and per-layer testing conventions. Use when fixing a bug, adding a feature test-first, or running a TDD cycle in any kasirmu-* crate, platform/*, modules/*, app, or ui/.
 ---
 
 <!-- Amendment 2026-12-14 (BK): .githooks/pre-commit now runs 9 steps — a
@@ -15,7 +15,7 @@ description: Test-driven development workflow for kasir.mu — the 7-phase loop 
      stamp below re-measured `grep -c '^# ──'` as seven, matching the file at
      the time. The pre-commit hook gained a check-only Rust format step over
      the staged .rs files, and the enumerated list in the body was updated
-     with it. `scripts/verify-agents-mirrors.py` grades this
+     with it. `scripts/verify/verify-agents-mirrors.py` grades this
      file's count against the committed hook, so the two must move together. -->
 
 
@@ -24,9 +24,9 @@ description: Test-driven development workflow for kasir.mu — the 7-phase loop 
      .githooks/pre-commit returns **8** and the section names match the Phase-7 enumeration
      verbatim (LF normalization, staged bundle parity, FTL dedupe, migration column-type lint,
      PG drift guard, Go gate, FTL orphan lint, Rust format: staged files only);
-     scripts/verify-agents-mirrors.py → exit 0; the skill drift guard → "No drift detected".
+     scripts/verify/verify-agents-mirrors.py → exit 0; the skill drift guard → "No drift detected".
      [profile.tdd] stands at workspace Cargo.toml:322-325 exactly as Phase "fast TDD loop"
-     states (inherits dev, debug=false, incremental=true); scripts/test-tdd.sh carries
+     states (inherits dev, debug=false, incremental=true); scripts/tests/test-tdd.sh carries
      --test / --watch / --vanilla, sets CARGO_PROFILE=tdd (:33) and resolves the crate via
      --manifest-path (:201). .githooks/pre-push references run-pre-push.py 7 times and
      check.sh 0 times, as does the runner — "run by hand, never by push" holds. Every path
@@ -99,7 +99,7 @@ Spot concrete problems with evidence.
 | Logs | `tracing` error/warn lines, panic traces, sync daemon errors |
 | Audit docs | numbered findings in docs/records/ and `JOURNAL.md` entries |
 | Code review | A prior review flagged this path; the review comment is evidence |
-| `scripts/scan-unwrap-panic.py` | Production `unwrap()`/`expect()` without `// SAFETY:` / `// INVARIANT:` |
+| `scripts/dev/scan-unwrap-panic.py` | Production `unwrap()`/`expect()` without `// SAFETY:` / `// INVARIANT:` |
 | `cargo clippy -D warnings` | Warnings are bugs-in-waiting |
 
 Reproduce the weakness in a test before touching any implementation.
@@ -136,7 +136,7 @@ The core cycle. Use the fast loop (below) so each iteration is seconds, not minu
 > `C:\Program Files\Git\bin\bash.exe -c 'echo gitbash-ok'` returned instantly. A hang attributes to
 > the script, so the reasonable-looking conclusion is "wtree-guard is broken", which is false — and
 > skipping the drift check because it hangs loses exactly the protection it exists to give. Use
-> `& 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/wtree-guard.sh check'`. See
+> `& 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/dev/wtree-guard.sh check'`. See
 > [`AGENTS.md`](../../../AGENTS.md) § *Running CLI Tools on Windows*; the same root cause produced
 > an opposite-looking symptom on 2026-08-22 (WSL runs the Linux node against Windows-built
 > UI dependencies, so vitest crashes on the missing `rollup-linux-x64` binary and the i18n gate
@@ -147,11 +147,11 @@ Confirm the fix and no regressions — **scoped to the area you changed**. Full 
 Required during the loop:
 
 ```bash
-bash scripts/test-tdd.sh -p crates/kasirmu-core   # the crate you changed — [profile.tdd] + nextest
-bash scripts/test-changed.sh                 # only crates touched vs origin/main
-bash scripts/test-ui-changed.sh              # only UI tests affected by changed files
+bash scripts/tests/test-tdd.sh -p crates/kasirmu-core   # the crate you changed — [profile.tdd] + nextest
+bash scripts/tests/test-changed.sh                 # only crates touched vs origin/main
+bash scripts/tests/test-ui-changed.sh              # only UI tests affected by changed files
 cargo fmt --all -- --check                   # formatting gate
-bash scripts/wtree-guard.sh check            # nothing changed under you since you verified
+bash scripts/dev/wtree-guard.sh check            # nothing changed under you since you verified
                                            # — with `own`/`verify` already run: an empty
                                            # claim is exit 1, and before round 32's repair
                                            # it was exit 0
@@ -194,7 +194,7 @@ Small, focused, well-described — while context is fresh.
 - Branch naming: `feat/<name>`, `fix/<name>`, `test/<name>`, `refactor/<name>`, `docs/<name>`, `chore/<name>`.
 - Conventional Commits: `fix(sync): quarantine poison remote items after retry budget` — summary ≤ 72 chars, imperative mood, body explains *why*.
 - One behavior per commit. The commit is the unit of review and bisect.
-- The `.githooks/pre-commit` hook runs automatically if `core.hooksPath` is set — don't bypass with `--no-verify`; fix the issue instead. **Source of truth is the hook itself: `grep -n '^# ──' .githooks/pre-commit`, and `AGENTS.md` enumerates every step with its rationale.** There are nine: LF normalization, staged bundle parity, FTL dedupe, migration column-type lint, PG drift guard, Go, FTL orphan lint (step 7, fires only when a `.ftl` is staged), Rust format (step 8, a check-only `rustfmt --check` over the staged `.rs` files), and Rust compile (step 9, `cargo check --all-targets` over the crates the commit stages — added 2026-12-14 after `HEAD` sat unbuildable for 207 commits). cargo fmt was a pre-commit AUTO-format step until 2026-09-13, when it was removed — the step ran `cargo fmt --all`, the whole workspace, so under concurrent agents it reformatted every other session's in-flight `.rs` files in the working tree. Step 8 is check-only (never `-w`) and scoped to the staged files, so it cannot rewrite anyone else's work; the workspace-wide `cargo fmt --all -- --check` stays in pre-push (advisory since 2026-10-08), CI, `check.sh` and `release.sh`. Heavy UI typecheck and Vitest i18n run under pre-push (`scripts/run-pre-push.py`) and CI. `scripts/verify-agents-mirrors.py` polices `AGENTS.md` and its mirrors against the hook, so a restated count that disagrees is a red build.
+- The `.githooks/pre-commit` hook runs automatically if `core.hooksPath` is set — don't bypass with `--no-verify`; fix the issue instead. **Source of truth is the hook itself: `grep -n '^# ──' .githooks/pre-commit`, and `AGENTS.md` enumerates every step with its rationale.** There are nine: LF normalization, staged bundle parity, FTL dedupe, migration column-type lint, PG drift guard, Go, FTL orphan lint (step 7, fires only when a `.ftl` is staged), Rust format (step 8, a check-only `rustfmt --check` over the staged `.rs` files), and Rust compile (step 9, `cargo check --all-targets` over the crates the commit stages — added 2026-12-14 after `HEAD` sat unbuildable for 207 commits). cargo fmt was a pre-commit AUTO-format step until 2026-09-13, when it was removed — the step ran `cargo fmt --all`, the whole workspace, so under concurrent agents it reformatted every other session's in-flight `.rs` files in the working tree. Step 8 is check-only (never `-w`) and scoped to the staged files, so it cannot rewrite anyone else's work; the workspace-wide `cargo fmt --all -- --check` stays in pre-push (advisory since 2026-10-08), CI, `check.sh` and `release.sh`. Heavy UI typecheck and Vitest i18n run under pre-push (`scripts/run-pre-push.py`) and CI. `scripts/verify/verify-agents-mirrors.py` polices `AGENTS.md` and its mirrors against the hook, so a restated count that disagrees is a red build.
 - **Never run `git push` without an explicit, direct user order.** The default end state is a local commit plus a report; the human pushes.
 
 ---
@@ -206,11 +206,11 @@ This repo is often edited by several agents and the user concurrently. TDD cycle
 - **Never stop or kill a running process.** Do not `taskkill`, `kill`, or terminate any `.exe` (dev servers, `esbuild.exe`, `node.exe`, Tauri, Vite, etc.) — another agent or the user may still need it. If a script fails because a process is busy, leave it running and note the conflict instead.
 - **Inspect existing listeners before choosing a port.** If you need a dev server or test runner, check what is already running first and reuse it.
 - **Own your files and hunks.** Stage and commit only what you changed — avoid broad `git add -A`; never discard or overwrite another agent's uncommitted work. Note that `git commit -- <path>` commits the **working-tree version of that path**, not "your hunks": if someone else has in-flight edits to the same file they land in your commit. Re-run the tests for that path immediately before committing, not minutes before.
-- **Track the drift window with `scripts/wtree-guard.sh`.** Claim the files you are working on, stamp them once your tests pass, and check again right before you commit:
+- **Track the drift window with `scripts/dev/wtree-guard.sh`.** Claim the files you are working on, stamp them once your tests pass, and check again right before you commit:
   ```bash
-  bash scripts/wtree-guard.sh own crates/kasirmu-core/src/cache.rs   # claim
-  bash scripts/wtree-guard.sh verify                            # after tests pass
-  bash scripts/wtree-guard.sh check                             # immediately before commit; exit 1 on drift
+  bash scripts/dev/wtree-guard.sh own crates/kasirmu-core/src/cache.rs   # claim
+  bash scripts/dev/wtree-guard.sh verify                            # after tests pass
+  bash scripts/dev/wtree-guard.sh check                             # immediately before commit; exit 1 on drift
   ```
   It reports `OK` / `DRIFT` / `REVERTED` / `DELETED` per file and tells you when HEAD moved under you. It is opt-in, not a hook: the claim file is per-repository, so enforcing it in `pre-commit` would let one agent's claim block another agent's commit.
 - **Assume the tree moves under you.** Re-check `git status` and the current branch before any consequential git operation. Another agent's `git stash` or `git checkout --` can silently replace an in-flight file — the symptom is not an error, it is tests behaving impossibly. If `wtree-guard check` says `REVERTED`, look for a stash entry and restore **without popping** (`git checkout 'stash@{N}' -- <path>`), leaving other agents' stashes intact.
@@ -222,14 +222,14 @@ This repo is often edited by several agents and the user concurrently. TDD cycle
 
 The workspace ships a dedicated TDD profile and scripts so Red→Green→Refactor iterations are seconds long.
 
-### `scripts/test-tdd.sh` — the core loop
+### `scripts/tests/test-tdd.sh` — the core loop
 
 ```bash
-bash scripts/test-tdd.sh -p crates/kasirmu-core   # compile + test one crate via nextest
-bash scripts/test-tdd.sh --test migration    # only tests matching FILTER (r129)
-bash scripts/test-tdd.sh                 # auto-detect the crate from cwd
-bash scripts/test-tdd.sh --watch         # re-run on every .rs change (recommended)
-bash scripts/test-tdd.sh --vanilla       # fall back to cargo test (no nextest)
+bash scripts/tests/test-tdd.sh -p crates/kasirmu-core   # compile + test one crate via nextest
+bash scripts/tests/test-tdd.sh --test migration    # only tests matching FILTER (r129)
+bash scripts/tests/test-tdd.sh                 # auto-detect the crate from cwd
+bash scripts/tests/test-tdd.sh --watch         # re-run on every .rs change (recommended)
+bash scripts/tests/test-tdd.sh --vanilla       # fall back to cargo test (no nextest)
 ```
 
 `-p` takes the **crate directory path** (e.g. `crates/kasirmu-core`, `platform/sync`) — not the package name — because the script resolves `--manifest-path <dir>/Cargo.toml` from the workspace root. `--test` takes a nextest substring filter (e.g. `--test migration`) so the loop can run ONE slice of a crate instead of all of it; without a filter the whole crate compiles and runs, which is why the filter is the loop's default habit for Red phase. Added 2026-11-08 with a live receipt (62/62 migration tests, 28s).
@@ -238,7 +238,7 @@ It sets `CARGO_PROFILE=tdd`, which uses the `[profile.tdd]` section in the works
 
 ```bash
 cd crates/kasirmu-core
-bash scripts/test-tdd.sh --watch
+bash scripts/tests/test-tdd.sh --watch
 ```
 
 If the fast loop is broken (script missing, nextest not installed, profile absent, etc.):
@@ -251,10 +251,10 @@ If the fast loop is broken (script missing, nextest not installed, profile absen
 
 | Script | What it does |
 |---|---|
-| `scripts/test-tdd.sh` | Fast loop for one crate (`--watch`, `-p <crate-dir>`, `--vanilla`) |
-| `scripts/wtree-guard.sh` | Detect concurrent drift in files you claimed (`own`, `verify`, `check`, `status`, `release`) |
-| `scripts/test-changed.sh` | Runs tests only for crates whose files changed vs `origin/main` (`--all`, `--check`, `--vanilla`) |
-| `scripts/test-ui-changed.sh` | `vitest --changed` — only UI tests affected by changed files (`--all`, `--check`) |
+| `scripts/tests/test-tdd.sh` | Fast loop for one crate (`--watch`, `-p <crate-dir>`, `--vanilla`) |
+| `scripts/dev/wtree-guard.sh` | Detect concurrent drift in files you claimed (`own`, `verify`, `check`, `status`, `release`) |
+| `scripts/tests/test-changed.sh` | Runs tests only for crates whose files changed vs `origin/main` (`--all`, `--check`, `--vanilla`) |
+| `scripts/tests/test-ui-changed.sh` | `vitest --changed` — only UI tests affected by changed files (`--all`, `--check`) |
 | `scripts/check.sh` | The FULL local matrix, run by hand. NOT what `git push` runs — `.githooks/pre-push` invokes `scripts/run-pre-push.py`, a subset of these steps that never calls check.sh — and it mirrors no workflow: the `ci.yml` workflow under `.github/workflows/` was retired to `.github/workflows/attic/ci.yml.bak` at `23c96330`, so the live pair is `dev-ci.yml` and `release.yml` |
 
 ### UI loop

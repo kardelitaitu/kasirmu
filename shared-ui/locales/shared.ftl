@@ -45,6 +45,7 @@ app-error-not-found = The requested item could not be found.
 app-error-offline = You appear to be offline. Check your connection and try again.
 app-error-hardware = A hardware device did not respond. Check it and try again.
 app-error-subscription = This action is not included in your current plan.
+app-error-insufficient-storage = Not enough free storage for this update. Free up space and try again.
 app-error-global = Something unexpected happened. If this keeps happening, restart the app.
 
 # Navigation
@@ -167,7 +168,7 @@ update-banner-version-blocked-action = Download from the website
 update-banner-version-blocked-aria = Open the download page in your browser
 update-banner-version-blocked-desc = Your version { $current } is below the minimum { $minimum } required. Please reinstall from the website.
 update-banner-rollback-title = Update may have failed
-update-banner-rollback-desc = This app is running version { $version }, which is older than the version it just updated from. Open the download page to install the previous version over it.
+update-banner-rollback-desc = This app is running version { $current }, which is older than version { $previous }, the version that started the update. Open the download page to install that version over this one.
 update-banner-rollback = Get the previous version
 update-banner-rollback-aria = Open the GitHub releases page in your browser
 
@@ -446,6 +447,8 @@ statusbar-version-unknown-msg = Update status unknown - the check did not answer
 statusbar-version-update-msg = Update available
 # Clicking the version pill re-runs the update check; this is what it announces.
 statusbar-version-checking-again = Checking for updates…
+# The pill refuses to reset the shared probe while an in-app install is running.
+statusbar-version-install-in-progress = An update install is in progress. Try checking again when it finishes.
 # Appended to the version tooltip so the click affordance is discoverable — an
 # icon that silently re-runs a network check is a secret.
 statusbar-version-check-again-hint = Click to check again

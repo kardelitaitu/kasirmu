@@ -16,7 +16,7 @@ WHY THIS EXISTS
     Every other consistency checker compares docs to workflows
     (verify-ci-docs-drift.py) or prose claims to gates (verify-agents-mirrors.py).
     None asks whether a gate CAN BE RUN, which is the question this file answers.
-    See docs/records/audits/2026-10-19-required-gates-without-runners.md.
+    See docs/records/audits/2026-10/2026-10-19-required-gates-without-runners.md.
 
 WHAT COUNTS AS A RUNNER
     A required gate passes if ANY of these holds:
@@ -109,7 +109,7 @@ def npm_script_exists(root, script_name: str, inner=()) -> bool:
         # The named runner must actually reach the inner gate. Two shapes:
         #   (a) it calls another npm script, e.g. "check:all": "... && npm run e2e"
         #   (b) it delegates to a node script whose own gate() list names the leg,
-        #       e.g. check:all -> scripts/check-ui.mjs -> gate("E2E tests (...)")
+        #       e.g. check:all -> scripts/checks/check-ui.mjs -> gate("E2E tests (...)")
         # (b) is the one that matters here and is why a literal substring test on
         # the package.json body was wrong: it reported the genuinely-wired `e2e`
         # gate as unreachable.

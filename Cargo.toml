@@ -6,8 +6,8 @@ resolver = "2"
 # `crates/`, `modules/`, and `platform/` are globbed so that a new
 # vertical becomes a workspace member the moment its directory exists.
 # Adding a module is then two edits (this file's [workspace.dependencies]
-# + the startup registration), not three — and `scripts/new-module.ps1`
-# / `scripts/new-module.sh` performs both for you.
+# + the startup registration), not three — and `scripts/dev/new-module.ps1`
+# / `scripts/dev/new-module.sh` performs both for you.
 #
 # `apps/` is deliberately listed explicitly: `apps/unified` (Docker /
 # Caddy assets) and `apps/license-server` (Go) contain no Cargo.toml, and

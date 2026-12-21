@@ -33,7 +33,11 @@ import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import UpdateBanner from '@/app/UpdateBanner';
 import { setShellKind } from '@/utils/shellKind';
-import { resetUpdaterInstall } from '@/hooks/useUpdaterInstall';
+import {
+  DOWNLOAD_TIMEOUT_MS,
+  isUpdaterInstallRunning,
+  resetUpdaterInstall,
+} from '@/hooks/useUpdaterInstall';
 
 type DownloadEvent =
   | { event: 'Started'; data: { contentLength?: number } }
@@ -49,6 +53,7 @@ const mocks = vi.hoisted(() => ({
       body?: string | undefined;
       rawJson?: Record<string, unknown>;
       downloadAndInstall: (onEvent?: (e: unknown) => void) => Promise<void>;
+      close?: () => Promise<void>;
     } | null,
   },
 }));
@@ -99,7 +104,7 @@ const FTL = [
   'update-banner-version-blocked-action = Download from the website',
   'update-banner-version-blocked-aria = Open the download page in your browser',
   'update-banner-rollback-title = Update may have failed:',
-  'update-banner-rollback-desc = This app is running version { $version }, older than the build it updated from.',
+  'update-banner-rollback-desc = This app is running version { $current }, which is older than version { $previous }, the version that started the update.',
   'update-banner-rollback = Get the previous version',
   'update-banner-rollback-aria = Open the GitHub releases page in your browser',
 ].join('\n');
@@ -140,6 +145,7 @@ function setUpdate(options: {
   rawJson?: Record<string, unknown>;
   version?: string;
   downloadAndInstall?: (onEvent?: (e: DownloadEvent) => void) => Promise<void>;
+  close?: () => Promise<void>;
 } = {}) {
   mocks.version.state = 'update';
   mocks.version.availableVersion = options.version ?? '9.9.9';
@@ -147,6 +153,7 @@ function setUpdate(options: {
     body: options.notes,
     rawJson: options.rawJson ?? { version: options.version ?? '9.9.9' },
     downloadAndInstall: options.downloadAndInstall ?? vi.fn(() => Promise.resolve()),
+    close: options.close ?? vi.fn(() => Promise.resolve()),
   };
 }
 
@@ -347,6 +354,34 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
     await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(1));
   });
 
+  it('gives the desktop download a finite total timeout so a dead socket cannot hang the install forever', async () => {
+    // Without a timeout option the plugin keeps Update.timeout = None and the
+    // reqwest client has none of its own; a socket that connects and stops
+    // sending leaves downloadAndInstall pending, the shared store stuck on
+    // installing: true and every surface's Install button disabled, with no
+    // cancel control. The option is a TOTAL deadline (ClientBuilder::timeout),
+    // so the pin checks it is passed at all rather than its exact value.
+    const downloadAndInstall = vi.fn(
+      (_onEvent?: (e: DownloadEvent) => void, _options?: { timeout?: number }) => Promise.resolve(),
+    );
+    const instance = {
+      rawJson: { version: '9.9.9' },
+      downloadAndInstall,
+    };
+    mocks.version.state = 'update';
+    mocks.version.availableVersion = '9.9.9';
+    mocks.version.instance = instance;
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+
+    await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(1));
+    expect(downloadAndInstall.mock.calls[0]?.[1]).toMatchObject({ timeout: DOWNLOAD_TIMEOUT_MS });
+    expect(Number.isFinite(downloadAndInstall.mock.calls[0]?.[1]?.timeout)).toBe(true);
+  });
+
   it('says the update is installed when the plugin RESOLVES without exiting', async () => {
     // macOS and Linux install in place and resolve; only Windows exits. Treating
     // the bare resolution as nothing special put the bar back to a green 'Update
@@ -458,6 +493,94 @@ describe('app/UpdateBanner (the SHIPPED banner)', () => {
   });
 
 
+  it('reports the shared install guard as running for the whole install attempt', async () => {
+    // The status bar's version pill checks this synchronous mirror to refuse a
+    // probe reset while a backup/download/install is in flight.
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    setUpdate({ downloadAndInstall: vi.fn(() => pending) });
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+    await waitFor(() => expect(isUpdaterInstallRunning()).toBe(true));
+
+    await act(async () => {
+      finish();
+    });
+    await waitFor(() => expect(isUpdaterInstallRunning()).toBe(false));
+  });
+
+  it('keeps the banner mounted while an install is in flight (Dismiss disabled)', async () => {
+    // Dismissing mid-install hides the ONLY surface showing progress, the
+    // "Update installed" restart prompt, and any install error, while the
+    // download/install keeps running in the shared store. The control must stay
+    // inert until the attempt settles so the operator cannot lose sight of it.
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    setUpdate({ downloadAndInstall: vi.fn(() => pending) });
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+    await waitFor(() => expect(isUpdaterInstallRunning()).toBe(true));
+
+    const dismiss = screen.getByRole('button', { name: /dismiss update banner/i });
+    expect(dismiss).toBeDisabled();
+
+    // Clicking it while disabled must not hide the banner.
+    fireEvent.click(dismiss);
+    expect(screen.getByText(/Update available/i)).toBeInTheDocument();
+
+    await act(async () => {
+      finish();
+    });
+    await waitFor(() => expect(screen.getByText(/Update installed/i)).toBeInTheDocument());
+  });
+
+  it('releases the Update resource after a successful install', async () => {
+    // download_and_install does not close the update handle on the Rust side,
+    // and Resource has no finalizer, so the rid stays in the webview's resource
+    // table until the next probe reset. A successful install has no use for it.
+    const close = vi.fn(() => Promise.resolve());
+    setUpdate({ close });
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+
+    await waitFor(() => expect(screen.getByText(/Update installed/i)).toBeInTheDocument());
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  });
+
+  it('keeps the Update resource when an install fails, so the retry uses the same handle', async () => {
+    const close = vi.fn(() => Promise.resolve());
+    const downloadAndInstall = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce(undefined);
+    setUpdate({ downloadAndInstall, close });
+
+    render(<UpdateBanner />, { wrapper });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /install/i }));
+    });
+    await screen.findByRole('button', { name: /retry downloading and installing/i });
+    expect(close).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /retry downloading and installing/i }));
+    });
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  });
+
   it('treats a release with no min_version as compatible', async () => {
     setUpdate({ notes: 'Plain text release notes' });
     render(<UpdateBanner />, { wrapper });
@@ -502,13 +625,21 @@ describe('rollback marker lifecycle', () => {
     );
     // The marker survives: the operator has not resolved anything yet.
     expect(window.localStorage.getItem('updater.previous_version')).toBe('0.0.41');
+
+    // The sentence names BOTH versions correctly: the running build (0.0.40) and
+    // the one the marker recorded before the install (0.0.41). Passing the
+    // marker alone as "the running version" inverted both halves of the report.
+    const desc = readable(document.querySelector('.update-banner-text')?.textContent);
+    expect(desc).toContain('running version 0.0.40');
+    expect(desc).toContain('older than version 0.0.41');
+    expect(desc).not.toContain('running version 0.0.41');
   });
 
-  // The rollback action did not do what it said, and its link did not resolve.
-  // Measured 2026-12-14 against the live repository: releases/tag/v0.0.41 and
-  // releases/tag/v0.0.42 both 404 (v0.0.5 is the only published release), while
-  // the releases index answers 200. Nothing asserted either fact, so a dead link
-  // under a "Restore Previous Version" button shipped.
+  // The rollback action did not do what it said, and its link could not be
+  // trusted to resolve. Measured 2026-12-14 against the live repository:
+  // releases/tag/v0.0.41 responded 404, while the releases index answered 200.
+  // Nothing asserted the link target, so a dead link under a "Restore Previous
+  // Version" button shipped.
   it('sends the rollback to the releases index, which resolves, and promises no in-place restore', async () => {
     window.localStorage.setItem('updater.previous_version', '0.0.41');
     mocks.version.currentVersion = '0.0.40';

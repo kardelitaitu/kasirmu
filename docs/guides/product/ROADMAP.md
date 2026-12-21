@@ -587,7 +587,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 - [x] Developer docs: `docs/guides/developer/plugin-guide.md` + CONTRIBUTING.md + `docs/guides/developer/QUICKSTART.md` + HAL example driver (both moved out of `docs/` root into `docs/guides/`)
 
 ### Developer Experience
-- [x] `cargo doc` generated and shipped in the docs portal (hosted on Cloudflare via `website/` + `scripts/build-docs.sh`, sccache, preserves workspace index)
+- [x] `cargo doc` generated and shipped in the docs portal (hosted on Cloudflare via `website/` + `scripts/dev/build-docs.sh`, sccache, preserves workspace index)
 - [x] `CONTRIBUTING.md` — contribution guide, PR template
 - [x] `docs/guides/developer/QUICKSTART.md` — local dev setup
 - [x] Example Lua scripts in `scripts/examples/` (discount_bulk, tax_overrides, validate_order)

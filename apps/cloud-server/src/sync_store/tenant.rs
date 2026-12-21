@@ -268,7 +268,7 @@ impl SyncStore {
     ///
     /// Deliberately NOT tenant-scoped: this is a global operator-facing
     /// aggregate, so it intentionally runs without the `oz.tenant_id` GUC.
-    /// Once RLS is FORCEd at cutover (`scripts/rls-cutover.sql`), the policy
+    /// Once RLS is FORCEd at cutover (`scripts/db/rls-cutover.sql`), the policy
     /// hides every row from the app role and this counter reads 0 — the
     /// status endpoint keeps working, the number is simply not visible to
     /// the restricted role.

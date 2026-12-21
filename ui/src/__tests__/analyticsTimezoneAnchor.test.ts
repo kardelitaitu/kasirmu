@@ -23,7 +23,7 @@ import { FALLBACK_STORE_TZ, isoToday, rangeForGranularity } from '@/features/ana
  *
  * These assertions are written against an independently computed UTC value, so
  * they hold no matter what zone the process runs in -- which is the point. The
- * companion script scripts/check-tz-invariance.py runs this file under four host
+ * companion script scripts/checks/check-tz-invariance.py runs this file under four host
  * zones (UTC, Asia/Jakarta, Pacific/Kiritimati, America/Los_Angeles) and fails if
  * the results ever diverge.
  */

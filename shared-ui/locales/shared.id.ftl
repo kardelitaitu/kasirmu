@@ -78,6 +78,7 @@ statusbar-version-latest-msg = Versi terbaru
 statusbar-version-unknown-msg = Status pembaruan tidak diketahui - pemeriksaan tidak menjawab
 statusbar-version-update-msg = Pembaruan tersedia
 statusbar-version-checking-again = Memeriksa pembaruan…
+statusbar-version-install-in-progress = Pemasangan pembaruan sedang berlangsung. Coba periksa lagi setelah selesai.
 statusbar-version-check-again-hint = Klik untuk memeriksa lagi
 # Kontrak kesehatan layanan (saas-3): pill pembayaran + konektivitas perangkat
 statusbar-payment-label = Pembayaran
@@ -126,6 +127,7 @@ app-error-not-found = Item yang diminta tidak ditemukan.
 app-error-offline = Anda tampaknya luring. Periksa koneksi Anda dan coba lagi.
 app-error-hardware = Perangkat keras tidak merespons. Periksa perangkat dan coba lagi.
 app-error-subscription = Tindakan ini tidak termasuk dalam paket Anda saat ini.
+app-error-insufficient-storage = Ruang penyimpanan tidak cukup untuk pembaruan ini. Kosongkan ruang penyimpanan lalu coba lagi.
 app-error-global = Terjadi hal yang tidak terduga. Jika ini terus berlanjut, mulai ulang aplikasi.
 
 # Theme toggle
@@ -186,7 +188,7 @@ update-banner-version-blocked-action = Unduh dari situs web
 update-banner-version-blocked-aria = Buka halaman unduhan di peramban Anda
 update-banner-version-blocked-desc = Versi Anda { $current } di bawah minimum { $minimum } yang diperlukan. Silakan instal ulang dari situs web.
 update-banner-rollback-title = Pembaruan mungkin gagal
-update-banner-rollback-desc = Aplikasi ini menjalankan versi { $version }, lebih lama daripada versi yang baru saja diperbarui. Buka halaman unduhan untuk memasang versi sebelumnya menimpa versi ini.
+update-banner-rollback-desc = Aplikasi ini menjalankan versi { $current }, yang lebih lama daripada versi { $previous }, versi yang memulai pembaruan. Buka halaman unduhan untuk memasang versi tersebut menimpa versi ini.
 update-banner-rollback = Dapatkan versi sebelumnya
 update-banner-rollback-aria = Buka halaman rilis GitHub di peramban Anda
 

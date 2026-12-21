@@ -44,9 +44,6 @@ export default function ReceiptPreview({
 }: ReceiptPreviewProps) {
   const { l10n } = useLocalization();
 
-  const separator = '─'.repeat(40);
-  const thinSep = '·'.repeat(40);
-
   const formatLine = (name: string, qty: number, price: MoneyDto, total: MoneyDto) => {
     const nameStr = name.length > 22 ? `${name.slice(0, 20)}…` : name;
     const qtyStr = String(qty);
@@ -113,7 +110,7 @@ export default function ReceiptPreview({
           )}
         </header>
 
-        <div className="receipt-preview-separator">{separator}</div>
+        <div className="receipt-preview-separator" aria-hidden="true" />
 
         {/* ── Column Headers ── */}
         <div className="receipt-preview-col-headers">
@@ -123,7 +120,7 @@ export default function ReceiptPreview({
           <span className="receipt-preview-col-total">{l10n.getString('receipt-preview-col-total', null, 'Total')}</span>
         </div>
 
-        <div className="receipt-preview-separator-thin">{thinSep}</div>
+        <div className="receipt-preview-separator-thin" aria-hidden="true" />
 
         {/* ── Line Items ── */}
         <div className="receipt-preview-items">
@@ -146,7 +143,7 @@ export default function ReceiptPreview({
           ))}
         </div>
 
-        <div className="receipt-preview-separator">{separator}</div>
+        <div className="receipt-preview-separator" aria-hidden="true" />
 
         {/* ── Totals ── */}
         <div className="receipt-preview-totals">
@@ -170,7 +167,7 @@ export default function ReceiptPreview({
               </span>
             </div>
           )}
-          <div className="receipt-preview-separator">{separator}</div>
+          <div className="receipt-preview-separator" aria-hidden="true" />
           <div className="receipt-preview-grand-total">
             <span className="receipt-preview-grand-label">
               {l10n.getString('receipt-preview-total', null, 'TOTAL:')}
@@ -249,8 +246,9 @@ export default function ReceiptPreview({
         </footer>
       </article>
 
-      {/* ── Action Buttons ── */}
-      <footer className="receipt-preview-actions">
+      {/* ── Action Buttons ── (a div: the section already owns the layout,
+          and a footer here would be a landmark at the dialog's edge) */}
+      <div className="receipt-preview-actions">
         <Button variant="ghost" onClick={onSkip} disabled={loading || issuingTaxInvoice}>
           {l10n.getString('receipt-preview-skip', null, 'Skip')}
         </Button>
@@ -262,7 +260,7 @@ export default function ReceiptPreview({
         <Button variant="primary" onClick={onPrint} loading={loading} disabled={issuingTaxInvoice}>
           {l10n.getString('receipt-preview-print', null, 'Print Receipt')}
         </Button>
-      </footer>
+      </div>
     </section>
   );
 }

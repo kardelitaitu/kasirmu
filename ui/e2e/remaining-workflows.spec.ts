@@ -78,7 +78,7 @@ test.describe('Remaining Workflow Screens', () => {
 // test.fixme, not a deleted test and not a softened one: the CSS contract is
 // still worth checking under a mock that enables the feature. Re-enable by
 // adding the key to that handler's list (or running the spec under a preset
-// that carries it). See docs/records/audits/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
+// that carries it). See docs/records/audits/2026-10/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
 // Registered with feature: 'simple-retail' (ui/src/features/sales/register.tsx:59)
 test.fixme('Void Orders screen renders with table and filters', async ({ page }) => {
     await goTo(page, 'Tools', 'Audit Log');
@@ -106,7 +106,7 @@ test.fixme('Void Orders screen renders with table and filters', async ({ page })
 // test.fixme, not a deleted test and not a softened one: the CSS contract is
 // still worth checking under a mock that enables the feature. Re-enable by
 // adding the key to that handler's list (or running the spec under a preset
-// that carries it). See docs/records/audits/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
+// that carries it). See docs/records/audits/2026-10/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
 // Registered with feature: 'simple-retail' (ui/src/features/sales/register.tsx:37) — note the sidebar's Reports > Dashboard is a DIFFERENT screen (.dashboard, route 'dashboard')
 test.fixme('Sales Dashboard renders container and title', async ({ page }) => {
     await goTo(page, 'Reports', 'Dashboard');

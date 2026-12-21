@@ -191,7 +191,7 @@ function SettingsPageContent() {
     // keeps the nav's dead-letter badge hidden rather than rendering a
     // fabricated zero — the same "not answered" discipline the queue summary
     // The call sits inside this `if` block on purpose: that brace is the guard
-    // scripts/verify-ipc-parity.py's shell-blind leg reads.
+    // scripts/verify/verify-ipc-parity.py's shell-blind leg reads.
     if (!isTabletShell()) {
       pgSyncStatusScoped(sessionToken)
         .then((status) => {

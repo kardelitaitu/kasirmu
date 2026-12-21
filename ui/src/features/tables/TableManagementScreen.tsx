@@ -1492,7 +1492,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // and 'Teras' is gone.
         //
         // Same shape as the round-201 `handleSendToKitchen` defect that
-        // scripts/check-state-closure-after-await.py exists to flag, and this line is
+        // scripts/checks/check-state-closure-after-await.py exists to flag, and this line is
         // one of the two it reports.
         //
         // The setting write still needs the resulting array, so it is carried out

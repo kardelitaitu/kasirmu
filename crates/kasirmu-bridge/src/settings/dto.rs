@@ -270,7 +270,7 @@ impl From<HardwareSettingsDto> for TerminalProfile {
 /// Diagnostics (todo-global-saas-3.md, L162 operator tooling). The version is
 /// organization-global - the build version is identical across every store - so
 /// there is no store to resolve; a _scoped variant would be an empty ceremony
-/// (category 2, per scripts/verify-scoped-coverage.sh, alongside
+/// (category 2, per scripts/verify/verify-scoped-coverage.sh, alongside
 /// get_over_quota_report). It is still gated on settings:read inline so only
 /// roles that can already read store/system settings see it.
 #[derive(Debug, Serialize)]

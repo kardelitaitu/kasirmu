@@ -1,6 +1,6 @@
 # Deploying the website auth-nav fix
 
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE (0 findings) · Every claim re-derived: both named commits resolve with their quoted subjects (`257a4978b` "perf(website): one session probe per view, and no first-load label flip", `8045046e6` "test(website): pin the disclosure rebind to after-swap alone"); `deploy-website.bat`, `scripts/wrangler-deploy.sh` and `website/scripts/verify-deploy.mjs` exist; the script's `--message`/`--tag`/`--skip-build` flags, its default message `"Coding Agent — ${GIT_SHA} (${GIT_BRANCH})"` (`:76`), the Node >= 22.6 floor (`:88`) and its `SKIP_VERIFY`-gated `node scripts/verify-deploy.mjs` call (`:130-132`) all match; the batch file pins `KASIRMU_NODEDIR`, `NVM_SYMLINK`, `C:\nvm4w\nodejs` and the 22.6 floor (`:42-44`, `:98`); `verify-deploy.mjs` derives one origin per route in `wrangler.toml` (`:36-43`) and its header carries the same 2026-09-23 522/~19.5 s incident the doc cites; `.nvmrc`-driven Node >= 22.6 matches; `SESSION_PATH = '/__oz/session'` (`website/worker.ts:70`), `SIGNED_IN_COOKIE = 'oz_signed_in'` (`:108`) and `signedInHintHeader` (`:111`) are as named; the `is:inline` script and its `oz_signed_in=1` regex are at `website/src/components/Header.astro:486-488`; `astro:after-swap` is the sole rebind listener at `website/src/lib/header-nav.ts:260`; `hasSession` is re-exported from `website/src/components/paddle.ts:207` and gates checkout at `CheckoutButton.tsx:106` with exactly `if (!(await hasSession()))`; and both pin tests exist — `website/src/__tests__/worker.test.ts:802` pins `SIGNED_IN_COOKIE` by reading it out of `worker.ts` and asserting `Header.astro` spells it identically, `header-auth-nav.test.ts:83` asserts the after-swap listener. `prebuild` → `scripts/prebuild.mjs` phase 3 runs `npx vitest run` (`:113-117`) and `build:fast` bypasses it, as the doc warns. Nothing required an edit. -->
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE (0 findings) · Every claim re-derived: both named commits resolve with their quoted subjects (`257a4978b` "perf(website): one session probe per view, and no first-load label flip", `8045046e6` "test(website): pin the disclosure rebind to after-swap alone"); `deploy-website.bat`, `scripts/release/wrangler-deploy.sh` and `website/scripts/verify-deploy.mjs` exist; the script's `--message`/`--tag`/`--skip-build` flags, its default message `"Coding Agent — ${GIT_SHA} (${GIT_BRANCH})"` (`:76`), the Node >= 22.6 floor (`:88`) and its `SKIP_VERIFY`-gated `node scripts/verify-deploy.mjs` call (`:130-132`) all match; the batch file (`scripts/deploy-website.bat`) pins `KASIRMU_NODEDIR`, `NVM_SYMLINK`, `C:\nvm4w\nodejs` and the 22.6 floor (`:42-44`, `:98`); `verify-deploy.mjs` derives one origin per route in `wrangler.toml` (`:36-43`) and its header carries the same 2026-09-23 522/~19.5 s incident the doc cites; `.nvmrc`-driven Node >= 22.6 matches; `SESSION_PATH = '/__oz/session'` (`website/worker.ts:70`), `SIGNED_IN_COOKIE = 'oz_signed_in'` (`:108`) and `signedInHintHeader` (`:111`) are as named; the `is:inline` script and its `oz_signed_in=1` regex are at `website/src/components/Header.astro:486-488`; `astro:after-swap` is the sole rebind listener at `website/src/lib/header-nav.ts:260`; `hasSession` is re-exported from `website/src/components/paddle.ts:207` and gates checkout at `CheckoutButton.tsx:106` with exactly `if (!(await hasSession()))`; and both pin tests exist — `website/src/__tests__/worker.test.ts:802` pins `SIGNED_IN_COOKIE` by reading it out of `worker.ts` and asserting `Header.astro` spells it identically, `header-auth-nav.test.ts:83` asserts the after-swap listener. `prebuild` → `scripts/prebuild.mjs` phase 3 runs `npx vitest run` (`:113-117`) and `build:fast` bypasses it, as the doc warns. Nothing required an edit. -->
 
 How to ship the pre-paint signed-in hint, and prove the cookie actually
 survived the Cloudflare edge.
@@ -50,16 +50,16 @@ Credentials, from `.env` or the environment:
 
 ## Deploy
 
-**On Windows, prefer `deploy-website.bat`** (repo root) over calling the shell
+**On Windows, prefer `scripts/deploy-website.bat`** (from the repo root; it `cd`s there itself) over calling the shell
 script directly:
 
 ```
-deploy-website.bat --dry-run     # prove the toolchain, build and deploy nothing
-deploy-website.bat
+scripts\deploy-website.bat --dry-run     # prove the toolchain, build and deploy nothing
+scripts\deploy-website.bat
 ```
 
 `bash` in a Windows shell is usually **not** Git Bash — `C:\Windows\System32\bash.exe`
-(the WSL launcher) sits earlier on PATH, so `bash scripts/wrangler-deploy.sh`
+(the WSL launcher) sits earlier on PATH, so `bash scripts/release/wrangler-deploy.sh`
 starts Ubuntu, whose `node` is apt's v18.19.1. The calling shell reports
 v22.23.2 and the build fails on `--experimental-strip-types`. The batch file
 pins a modern Node onto PATH (via `KASIRMU_NODEDIR`, `NVM_SYMLINK`, or
@@ -68,7 +68,7 @@ Bash found by absolute path. On Linux/WSL and macOS just call the script
 directly:
 
 ```
-bash scripts/wrangler-deploy.sh --message "auth-nav: pre-paint signed-in hint" --tag v0.0.42
+bash scripts/release/wrangler-deploy.sh --message "auth-nav: pre-paint signed-in hint" --tag v0.0.42
 ```
 
 - `--message` / `--tag` land in the Cloudflare dashboard's Version column. The
@@ -145,7 +145,7 @@ without that.
 ## Rollback
 
 The reliable path is redeploying the pre-fix commit: `git switch --detach
-<sha-before-257a4978b>` then `bash scripts/wrangler-deploy.sh` (a plain
+<sha-before-257a4978b>` then `bash scripts/release/wrangler-deploy.sh` (a plain
 `SKIP_BUILD=1` re-deploy is not a rollback, it re-serves whatever is in
 `dist/`). `wrangler rollback` in `website/` is the faster route if the target
 deployment is still in the Workers Versions list. Either way, re-run the

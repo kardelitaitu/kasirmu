@@ -18,6 +18,7 @@ import {
 } from '@/hooks/useVersionStatus';
 import { getVersion } from '@/api/tauri';
 import { check as updaterCheck } from '@tauri-apps/plugin-updater';
+import { setShellKind } from '@/utils/shellKind';
 
 vi.mock('@/api/tauri', () => ({
   getVersion: vi.fn(),
@@ -31,6 +32,9 @@ vi.mock('@tauri-apps/plugin-updater', () => ({
 
 describe('useVersionStatus', () => {
   beforeEach(() => {
+    // The shell enum is module state too; a tablet case must not leak into the
+    // desktop cases that follow it.
+    setShellKind('desktop');
     // The probe is module-level, so a case that leaves one unsettled would
     // otherwise hand its promise to the next case.
     resetVersionStatus();
@@ -356,5 +360,74 @@ describe('useVersionStatus', () => {
     // The banner needs `downloadAndInstall()` off this object; exposing it
     // is what lets it stop calling `check()` for itself.
     expect(result.current.instance).toBe(update);
+  });
+
+  it('does not call the desktop updater plugin on the tablet shell', async () => {
+    // The tablet build registers the Android updater commands, not the desktop
+    // `tauri-plugin-updater`. Calling `check()` here rejected on every mount and
+    // put the status-bar version pill at an `unknown` it could never clear -- a
+    // missing plugin reported as an unanswered question. The running version is
+    // still read; only the desktop probe is skipped.
+    setShellKind('tablet');
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('unknown'));
+
+    expect(result.current.currentVersion).toBe('0.0.42');
+    expect(result.current.availableVersion).toBeNull();
+    expect(result.current.instance).toBeNull();
+    expect(vi.mocked(updaterCheck)).not.toHaveBeenCalled();
+  });
+
+  it('closes the updater resource it is about to drop on reset', async () => {
+    // `updater.check()` adds an Update to the webview resource table, and
+    // `Resource` has no finalizer: the rid is only released by `.close()`.
+    // Overwriting the shared snapshot therefore has to close the handle, or
+    // every "Check again" on an available release leaks one Rust resource.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    const close = vi.fn(() => Promise.resolve());
+    vi.mocked(updaterCheck).mockResolvedValue({
+      version: '0.0.43',
+      close,
+    } as unknown as Awaited<ReturnType<typeof updaterCheck>>);
+
+    const first = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(first.result.current.state).toBe('update'));
+
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+    act(() => resetVersionStatus());
+
+    await waitFor(() => expect(first.result.current.state).toBe('latest'));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  });
+
+  it('closes a superseded handle even when the reset happens mid-probe', async () => {
+    // A probe that resolves AFTER a reset has its answer dropped. The Update
+    // resource it minted is still real, so it must be released too; nothing
+    // else holds a reference to close it.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    const close = vi.fn(() => Promise.resolve());
+    let resolveCheck: ((value: unknown) => void) | undefined;
+    vi.mocked(updaterCheck).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCheck = resolve as unknown as (value: unknown) => void;
+        }) as Promise<never>,
+    );
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1));
+
+    // Reset while check() is still pending, so the answer arrives stale.
+    act(() => resetVersionStatus());
+    await act(async () => {
+      resolveCheck?.({ version: '0.0.43', close });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(result.current.state).not.toBe('update');
   });
 });

@@ -4,7 +4,7 @@
 // `OrgSelector` renders NULL when the device has at most one organization
 // (OrgSelector.tsx: `if (orgs.length <= 1) return null;`). The only tablet we
 // can measure is a single-org device, so the device probe
-// (`scripts/android-homescreen-probe.mjs`) reports that check as SKIP — it
+// (`scripts/android/android-homescreen-probe.mjs`) reports that check as SKIP — it
 // cannot answer the question. This suite answers it with a multi-org fixture.
 //
 // THE DEFECT IT PINS (measured 2026-10-08): the selector was mounted only

@@ -80,10 +80,10 @@ fn an_unsatisfiable_range_restarts_instead_of_failing_forever() {
     // server's copy. It must discard the partial and start over, not fail.
     assert_eq!(
         range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 500),
-        RangePlan::RestartFromZero
+        RangePlan::ReRequestFromZero
     );
-    // 416 with nothing on disk is a server-side oddity, but there is no partial
-    // file to trust either, so it also restarts rather than failing.
+    // 416 with nothing on disk is a server-side oddity: there is no partial to
+    // discard and no range was requested, so it is a plain failure.
     assert_eq!(
         range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 0),
         RangePlan::Fail {
@@ -112,6 +112,54 @@ fn a_server_that_ignores_the_range_starts_the_file_over() {
         RangePlan::Fail {
             status: StatusCode::PARTIAL_CONTENT
         }
+    );
+}
+
+#[test]
+fn the_download_retries_a_416_without_writing_its_error_body() {
+    // A 416's body is an error page, not the APK. The plan must say RE-REQUEST,
+    // not "restart from zero", so the loop issues a fresh request without a
+    // Range header instead of hashing the explanation as the download.
+    use reqwest::StatusCode;
+    assert_eq!(
+        range_response_plan(StatusCode::RANGE_NOT_SATISFIABLE, 500),
+        RangePlan::ReRequestFromZero
+    );
+    // A 200 to a ranged request is already the complete representation: that
+    // arm must keep consuming the response, not re-request it.
+    assert_eq!(
+        range_response_plan(StatusCode::OK, 500),
+        RangePlan::RestartFromZero
+    );
+
+    // Source pin: the ReRequestFromZero arm must actually continue the loop
+    // (and reset the offset) after deleting the partial. Reverting it to a
+    // break/fall-through compiles and the unit test above stays green.
+    let src = include_str!("updater.rs");
+    let live = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let arm_start = live
+        .find("RangePlan::ReRequestFromZero => {")
+        .expect("the download must handle the re-request plan");
+    let arm_end = live[arm_start..]
+        .find("RangePlan::Fail")
+        .map(|offset| arm_start + offset)
+        .expect("the Fail arm must follow the re-request arm");
+    let arm = &live[arm_start..arm_end];
+    assert!(
+        arm.contains("let _ = tokio::fs::remove_file(&part_path).await;"),
+        "the 416 arm must discard the stale partial before retrying"
+    );
+    assert!(
+        arm.contains("initial_offset = 0;"),
+        "the 416 arm must clear the offset so the retry sends no Range header"
+    );
+    assert!(
+        arm.contains("continue;"),
+        "the 416 arm must continue to the fresh request instead of breaking out with the error body"
     );
 }
 
@@ -269,7 +317,7 @@ fn test_deserialize_manifest_json() {
 /// can report them.
 ///
 /// This is the CLIENT half of a contract whose other half is
-/// `scripts/generate-android-manifest.mjs`. The generator's `--self-test` reads
+/// `scripts/android/generate-android-manifest.mjs`. The generator's `--self-test` reads
 /// this file and fails when the two disagree, so the pair is checked from both
 /// ends rather than trusted from one. The failure it prevents does not look like
 /// a failure: a manifest keyed `android-arm64` instead of `android-arm64-v8a`
@@ -321,7 +369,7 @@ fn a_universal_only_manifest_reaches_an_arm64_device() {
 
 /// The manifest the generator emits uses these exact JSON keys, and
 /// `AndroidUpdateManifest` is what parses them. This fixture is the serialized
-/// shape `scripts/generate-android-manifest.mjs` produces — including
+/// shape `scripts/android/generate-android-manifest.mjs` produces — including
 /// `release_date`, `version_code`, `min_supported_version` and the
 /// `android-universal` key — so a divergence fails here as well as in the
 /// generator's own self-test.
@@ -783,7 +831,7 @@ fn test_prepare_update_result_wire_keys_are_camel_case() {
 fn test_manifest_still_parses_snake_case_keys() {
     // The inverse contract, pinned beside the three above so a well-meaning
     // `rename_all` cannot be added to the manifest structs "for consistency".
-    // This is the shape scripts/generate-android-manifest.mjs writes.
+    // This is the shape scripts/android/generate-android-manifest.mjs writes.
     let json_data = r#"{
         "version": "0.0.42",
         "release_date": "2026-12-14T00:00:00Z",
@@ -1349,5 +1397,414 @@ fn the_install_path_saves_the_markers_in_one_transaction() {
     assert_eq!(
         raw_writes, 2,
         "the raw settings INSERTs must exist only inside save_pre_update_markers, not inline in the command"
+    );
+}
+
+#[tokio::test]
+async fn sha256_file_digests_the_whole_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("payload.apk");
+    tokio::fs::write(&path, b"abc")
+        .await
+        .expect("write fixture");
+    let digest = sha256_file(&path).await.expect("digest");
+    assert_eq!(
+        digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "sha256_file must hash every byte of the file"
+    );
+}
+
+#[tokio::test]
+async fn sha256_file_reports_a_read_failure_instead_of_a_short_digest() {
+    // A directory cannot be hashed: opening or reading it fails. The old
+    // `while let Ok(n) = read(...)` loop treated that error as EOF, returned
+    // the digest of whatever had been hashed (the empty digest for a first-read
+    // failure), and the download path then deleted the resumable `.part` file
+    // under a "Checksum mismatch" error. The helper must surface the failure.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let result = sha256_file(dir.path()).await;
+    let error = result.expect_err("a directory must not produce a digest");
+    let message = error.to_string();
+    assert!(
+        message.contains("Verify open error") || message.contains("Verify read error"),
+        "expected a verification error, got: {message}"
+    );
+}
+
+#[test]
+fn the_download_path_propagates_checksum_read_errors() {
+    // Source pin: a deleted `?` or a reverted loop would compile and pass every
+    // other test, so pin the call site and the absence of the old swallow.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter()
+            .any(|line| line.contains("let computed_digest = sha256_file(&part_path).await?;")),
+        "the download path no longer propagates the checksum read error"
+    );
+    assert!(
+        !live
+            .iter()
+            .any(|line| line.contains("while let Ok(n) = verify_file.read")),
+        "the verify loop swallows read errors again, deleting resumable .part files as checksum mismatches"
+    );
+}
+
+#[test]
+fn content_range_total_is_parsed_from_the_last_slash_segment() {
+    assert_eq!(parse_content_range_total("bytes 100-199/200"), Some(200));
+    assert_eq!(
+        parse_content_range_total("bytes 0-4/104857600"),
+        Some(104_857_600)
+    );
+    assert_eq!(parse_content_range_total("BYTES 1-2/3"), Some(3));
+    assert_eq!(parse_content_range_total("bytes 1-2/*"), None);
+    assert_eq!(parse_content_range_total("items 1-2/3"), None);
+    assert_eq!(parse_content_range_total("bytes 1-2"), None);
+    assert_eq!(parse_content_range_total(""), None);
+}
+
+#[test]
+fn a_resumed_download_without_content_length_uses_the_content_range_total() {
+    // A resumed 206 can omit Content-Length (chunked, or a decoded gzip body).
+    // The old initial_offset + unwrap_or(0) formula then reported the bytes
+    // already on disk as the WHOLE total, so the progress bar sat at 100% with
+    // zero seconds remaining before a single new byte arrived.
+    assert_eq!(
+        response_total_bytes(true, 1_000, None, Some("bytes 1000-1999/2000")),
+        2_000,
+        "the Content-Range total must beat the missing Content-Length sum"
+    );
+    // Without the header (or with a malformed one), the old fallback remains:
+    assert_eq!(response_total_bytes(true, 1_000, Some(1_000), None), 2_000);
+    assert_eq!(
+        response_total_bytes(true, 1_000, Some(1_000), Some("junk")),
+        2_000
+    );
+    // A fresh 200 response has no offset to add:
+    assert_eq!(response_total_bytes(false, 0, Some(5_000), None), 5_000);
+    assert_eq!(
+        response_total_bytes(false, 0, None, Some("bytes 0-9/10")),
+        0
+    );
+}
+
+#[test]
+fn a_download_total_never_reports_above_the_known_total() {
+    // A server that sends more bytes than its own Content-Range claimed must
+    // not drive the rendered progress bar past 100%.
+    let total = response_total_bytes(true, 100, Some(50), Some("bytes 100-149/150"));
+    assert_eq!(total, 150);
+    let percentage = ((200_f64 / total as f64) * 100.0).min(100.0);
+    assert_eq!(percentage, 100.0);
+}
+
+#[test]
+fn the_download_command_takes_its_total_from_the_content_range_helper() {
+    // The unit tests above prove the helper; this pin proves the command
+    // actually calls it. Deleting the call site would compile and leave every
+    // helper test green while the resumed-206 progress bug returned.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter()
+            .any(|line| line.contains("response_total_bytes(")),
+        "start_apk_download must derive total_bytes through response_total_bytes"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("reqwest::header::CONTENT_RANGE")),
+        "the download must read the Content-Range header"
+    );
+    assert!(
+        live.iter()
+            .all(|line| line.trim() != "initial_offset + content_length"),
+        "the old missing-header formula must not sit in the command"
+    );
+}
+
+#[test]
+fn content_range_start_is_parsed_before_the_dash() {
+    assert_eq!(
+        parse_content_range_start("bytes 1000-1999/2000"),
+        Some(1000)
+    );
+    assert_eq!(parse_content_range_start("BYTES 0-9/10"), Some(0));
+    assert_eq!(parse_content_range_start("bytes */2000"), None);
+    assert_eq!(parse_content_range_start("items 1-2/3"), None);
+    assert_eq!(parse_content_range_start("bytes 1-2"), None);
+    assert_eq!(parse_content_range_start(""), None);
+}
+
+#[test]
+fn a_resumed_download_refuses_a_206_from_a_different_offset() {
+    // A 206 that starts somewhere other than the offset we asked for is not a
+    // continuation of the partial file: appending it shifts the whole body and
+    // guarantees a checksum failure. A matching start (or a missing/malformed
+    // header, for servers that send none) still resumes.
+    assert!(resume_matches_requested_offset(
+        Some("bytes 1000-1999/2000"),
+        1000
+    ));
+    assert!(!resume_matches_requested_offset(
+        Some("bytes 0-999/2000"),
+        1000
+    ));
+    assert!(!resume_matches_requested_offset(
+        Some("bytes 500-1499/2000"),
+        1000
+    ));
+    assert!(resume_matches_requested_offset(None, 1000));
+    assert!(resume_matches_requested_offset(Some("junk"), 1000));
+}
+
+#[test]
+fn the_download_command_checks_the_resumed_range_start_against_its_offset() {
+    // Unit tests above prove resume_matches_requested_offset; this pin proves
+    // the resumed arm of start_apk_download actually calls it. Deleting the
+    // check would compile and leave every helper test green while an offset-
+    // shifted 206 was appended and failed at the checksum.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        live.iter()
+            .any(|line| line.contains("resume_matches_requested_offset(")),
+        "the resumed arm must compare the 206 Content-Range start with initial_offset"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("does not continue the download")),
+        "an offset-shifted 206 must be refused, not appended"
+    );
+}
+
+#[test]
+fn a_clean_stream_that_ends_short_is_not_a_finished_download() {
+    // A body that ends without a socket error but short of the length the
+    // response header promised is an incomplete transfer, not a complete APK.
+    assert!(download_ended_early(99, 100));
+    assert!(download_ended_early(0, 1));
+    // The exact length, and a server that sent more than promised, are not
+    // "early" -- the checksum stays the arbiter for those.
+    assert!(!download_ended_early(100, 100));
+    assert!(!download_ended_early(101, 100));
+    // No advertised length (total 0) means there is nothing to compare with;
+    // the checksum is the only arbiter, and the old behaviour must remain.
+    assert!(!download_ended_early(0, 0));
+    assert!(!download_ended_early(10, 0));
+}
+
+#[test]
+fn download_storage_requirement_is_twice_the_apk_plus_headroom() {
+    // Plan 5.2: available cache partition must be >= (APK_SIZE * 2) + 100 MB.
+    assert_eq!(required_storage_bytes(0), None);
+    assert_eq!(
+        required_storage_bytes(25 * 1024 * 1024),
+        Some(2 * 25 * 1024 * 1024 + 100 * 1024 * 1024)
+    );
+    // An absurd manifest value saturates rather than wrapping to a tiny floor.
+    assert_eq!(required_storage_bytes(u64::MAX), Some(u64::MAX));
+}
+
+#[test]
+fn a_low_storage_volume_is_refused_with_typed_shortfall() {
+    let apk = 25 * 1024 * 1024;
+    let required = required_storage_bytes(apk).unwrap();
+    assert!(check_download_storage(required, apk).is_ok());
+    assert!(check_download_storage(required + 1, apk).is_ok());
+
+    let err = check_download_storage(required - 1, apk)
+        .expect_err("one byte short of the requirement must be refused");
+    match err {
+        AppError::InsufficientStorage {
+            required_mb,
+            available_mb,
+        } => {
+            assert_eq!(required_mb, required.div_ceil(1024 * 1024));
+            assert_eq!(available_mb, (required - 1) / (1024 * 1024));
+            assert!(available_mb < required_mb);
+        }
+        other => panic!("expected InsufficientStorage, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_manifest_without_a_size_never_blocks_on_storage() {
+    // size_bytes is Option in the manifest; a missing (or zero) value means
+    // there is no advertised requirement to pre-flight against, so the
+    // download proceeds and the transfer is the arbiter.
+    assert!(required_storage_bytes(0).is_none());
+    assert!(check_download_storage(0, 0).is_ok());
+}
+
+#[test]
+fn the_download_command_preflights_storage_before_touching_the_partial_or_http() {
+    // The helpers above prove the arithmetic; this pin proves
+    // start_apk_download actually calls them, after the already-verified-target
+    // early return (a copy on disk needs no new space) and before any request
+    // opens or truncates the .part file.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let verified = live
+        .iter()
+        .position(|line| line.contains("if target_path.exists()"));
+    let preflight = live.iter().position(|line| {
+        line.contains("ensure_storage_for_download(&updates_dir, expected_size_bytes)")
+    });
+    let client = live
+        .iter()
+        .position(|line| line.contains("let client = build_download_client(DOWNLOAD_READ_TIMEOUT"));
+    assert!(
+        verified.is_some(),
+        "the verified-target early return is gone"
+    );
+    assert!(
+        preflight.is_some(),
+        "start_apk_download must run the storage pre-flight"
+    );
+    assert!(client.is_some(), "the bounded download client call is gone");
+    assert!(
+        verified.unwrap() < preflight.unwrap() && preflight.unwrap() < client.unwrap(),
+        "storage pre-flight must sit after the verified-target return and before the HTTP client"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("platform_instance_guard::get_disk_space")),
+        "the pre-flight must measure the real volume via platform_instance_guard"
+    );
+}
+
+#[test]
+fn the_download_command_refuses_an_early_eof_before_hashing_it() {
+    // The unit test above proves the helper; this pin proves the command calls
+    // it and at the right place. An early clean EOF used to fall through to
+    // the checksum mismatch branch, which DELETES the .part file -- throwing
+    // away every received byte and forcing a 100 MB restart. The guard must
+    // sit between the chunk loop and the digest.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let guard = live
+        .iter()
+        .position(|line| line.contains("if download_ended_early(received_bytes, total_bytes)"));
+    let hash = live
+        .iter()
+        .position(|line| line.contains("let computed_digest = sha256_file(&part_path).await?;"));
+    assert!(
+        guard.is_some(),
+        "start_apk_download must check for a body shorter than its advertised length"
+    );
+    assert!(hash.is_some(), "the checksum call must still exist");
+    assert!(
+        guard.unwrap() < hash.unwrap(),
+        "the early-EOF guard must run before the checksum, whose mismatch branch deletes the resumable .part"
+    );
+    assert!(
+        live.iter().any(|line| line
+            .contains("Download ended early after {received_bytes} of {total_bytes} bytes")),
+        "the early-EOF error must name the received and advertised lengths"
+    );
+}
+
+#[test]
+fn backup_storage_requirement_adds_fifty_mib_headroom() {
+    // Matches the bridge backup/restore pre-flight: live database size plus a
+    // 50 MiB margin. A huge size saturates instead of wrapping to a tiny floor.
+    assert_eq!(required_backup_storage_bytes(0), 50 * 1024 * 1024);
+    assert_eq!(
+        required_backup_storage_bytes(200 * 1024 * 1024),
+        250 * 1024 * 1024
+    );
+    assert_eq!(required_backup_storage_bytes(u64::MAX), u64::MAX);
+}
+
+#[test]
+fn a_low_storage_volume_refuses_the_pre_update_backup_with_typed_shortfall() {
+    let db = 200 * 1024 * 1024;
+    let required = required_backup_storage_bytes(db);
+    assert!(check_backup_storage(required, db).is_ok());
+    assert!(check_backup_storage(required + 1, db).is_ok());
+
+    let err = check_backup_storage(required - 1, db)
+        .expect_err("one byte short of the snapshot requirement must be refused");
+    match err {
+        AppError::InsufficientStorage {
+            required_mb,
+            available_mb,
+        } => {
+            assert_eq!(required_mb, required.div_ceil(1024 * 1024));
+            assert_eq!(available_mb, (required - 1) / (1024 * 1024));
+            assert!(available_mb < required_mb);
+        }
+        other => panic!("expected InsufficientStorage, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_live_database_size_comes_from_sqlite_page_counters() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("vault.db");
+    let conn = rusqlite::Connection::open(&path).expect("open db");
+    conn.execute_batch("PRAGMA page_size = 4096; CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+        .expect("seed db");
+    let size = current_database_size_bytes(&conn);
+    assert!(
+        size >= 4096 && size.is_multiple_of(4096),
+        "page_count * page_size must be a positive page multiple, got {size}"
+    );
+}
+
+#[test]
+fn the_prepare_command_preflights_backup_storage_before_vacuum() {
+    // The download pre-flight only covers the download phase; the vault can
+    // grow before install. The snapshot pre-flight must run before VACUUM INTO
+    // and after the managed-path guard, with the connection lock released
+    // around the filesystem probe (BR-C4).
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let guard = live
+        .iter()
+        .position(|line| line.contains("if !is_managed_apk_path(&path, &updates_dir).await"));
+    let reusable = live
+        .iter()
+        .position(|line| line.contains("if !existing_snapshot_is_reusable(&backup_target)"));
+    let preflight = live
+        .iter()
+        .position(|line| line.contains("ensure_storage_for_backup(&backup_dir, db_size_bytes)?;"));
+    let vacuum = live.iter().position(|line| line.contains("VACUUM INTO ?1"));
+    assert!(guard.is_some(), "the managed-APK guard is gone");
+    assert!(reusable.is_some(), "the reusable-snapshot skip is gone");
+    assert!(
+        preflight.is_some(),
+        "prepare_and_launch_update must pre-flight backup storage"
+    );
+    assert!(vacuum.is_some(), "the VACUUM INTO call is gone");
+    assert!(
+        guard.unwrap() < reusable.unwrap()
+            && reusable.unwrap() < preflight.unwrap()
+            && preflight.unwrap() < vacuum.unwrap(),
+        "backup storage pre-flight must run after the path guard and before VACUUM INTO"
+    );
+    assert!(
+        live.iter()
+            .any(|line| line.contains("current_database_size_bytes(&conn)")),
+        "the pre-flight must size the live database through SQLite's page counters"
     );
 }

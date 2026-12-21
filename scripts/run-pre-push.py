@@ -414,22 +414,22 @@ def main():
 
     # ── Tier 0: Static Gates (Always run in parallel) ────────────────
     static_gates = [
-        ("dedupe-ftl --dry-run", [py, "scripts/dedupe-ftl.py", "--dry-run"]),
-        ("bundle-parity (full census)", [py, "scripts/verify-bundle-parity.py", "--full-census"]),
-        ("verify-ipc-parity", [py, "scripts/verify-ipc-parity.py"]),
-        ("verify-architecture-boundaries", [py, "scripts/verify-architecture-boundaries.py", "--strict"]),
-        ("verify-no-hardcoded-money", [py, "scripts/verify-no-hardcoded-money-format.py"]),
-        ("verify-feature-registry", [py, "scripts/verify-feature-registry.py"]),
-        ("verify-topology-parity", [py, "scripts/verify-topology-parity.py"]),
-        ("verify-windows-config", [py, "scripts/verify-windows-config.py"]),
-        ("verify-plugin-guide-parity", [py, "scripts/verify-plugin-guide-parity.py"]),
-        ("verify-migration-column-types", [py, "scripts/verify-migration-column-types.py"]),
-        ("verify-pg-schema-drift", [py, "scripts/generate-pg-migration.py", "--check"]),
-        ("verify-no-raw-params", [bash, "scripts/verify-no-raw-params.sh"]),
-        ("verify-scoped-coverage (H-1)", [bash, "scripts/verify-scoped-coverage.sh"]),
+        ("dedupe-ftl --dry-run", [py, "scripts/dev/dedupe-ftl.py", "--dry-run"]),
+        ("bundle-parity (full census)", [py, "scripts/verify/verify-bundle-parity.py", "--full-census"]),
+        ("verify-ipc-parity", [py, "scripts/verify/verify-ipc-parity.py"]),
+        ("verify-architecture-boundaries", [py, "scripts/verify/verify-architecture-boundaries.py", "--strict"]),
+        ("verify-no-hardcoded-money", [py, "scripts/verify/verify-no-hardcoded-money-format.py"]),
+        ("verify-feature-registry", [py, "scripts/verify/verify-feature-registry.py"]),
+        ("verify-topology-parity", [py, "scripts/verify/verify-topology-parity.py"]),
+        ("verify-windows-config", [py, "scripts/verify/verify-windows-config.py"]),
+        ("verify-plugin-guide-parity", [py, "scripts/verify/verify-plugin-guide-parity.py"]),
+        ("verify-migration-column-types", [py, "scripts/verify/verify-migration-column-types.py"]),
+        ("verify-pg-schema-drift", [py, "scripts/db/generate-pg-migration.py", "--check"]),
+        ("verify-no-raw-params", [bash, "scripts/verify/verify-no-raw-params.sh"]),
+        ("verify-scoped-coverage (H-1)", [bash, "scripts/verify/verify-scoped-coverage.sh"]),
         (
             "verify-scoped-authorization (H-1b)",
-            [bash, "scripts/verify-scoped-authorization.sh", "--strict"],
+            [bash, "scripts/verify/verify-scoped-authorization.sh", "--strict"],
         ),
         # Round 232: the round log is shared append-only state, and two lanes both
         # taking "last + 1" produced a duplicate r229 in this very session. The
@@ -437,7 +437,7 @@ def main():
         # only in the full check.sh matrix and in CI -- not before a push. Cheap
         # (a pure regex classifier, no network, no file writes) and it fails with
         # the two round numbers named, so the remedy is in the output.
-        ("register hygiene", [py, "scripts/check-register-hygiene.py"]),
+        ("register hygiene", [py, "scripts/checks/check-register-hygiene.py"]),
     ]
 
     for label, cmd in static_gates:
@@ -475,7 +475,7 @@ def main():
         [
             ("Tier 1: UI", "ui typecheck", [npm, "run", "typecheck"], ui_dir),
             ("Tier 1: UI", "ui vitest", [npx, "vitest", "run"], ui_dir),
-            ("Tier 1: UI", "analytics timezone invariance", [py, "scripts/check-tz-invariance.py"], REPO_ROOT),
+            ("Tier 1: UI", "analytics timezone invariance", [py, "scripts/checks/check-tz-invariance.py"], REPO_ROOT),
         ],
         run_ui,
         (ui_dir / "node_modules").exists(),
@@ -488,7 +488,7 @@ def main():
     # Website: asset hygiene needs no install, so only the other two are
     # dependency gated -- but all three are routing-gated by --website.
     web_dir = REPO_ROOT / "website"
-    hygiene = ("Tier 1: Website", "website asset hygiene", [py, "scripts/verify-website-assets.py"], REPO_ROOT)
+    hygiene = ("Tier 1: Website", "website asset hygiene", [py, "scripts/verify/verify-website-assets.py"], REPO_ROOT)
     web_installed = [
         ("Tier 1: Website", "website astro check", [npx, "astro", "check"], web_dir),
         ("Tier 1: Website", "website vitest", [npx, "vitest", "run"], web_dir),
@@ -503,7 +503,7 @@ def main():
         not_routed.extend([hygiene[1]] + [t[1] for t in web_installed])
 
     created, dropped, routed_off = plan_area_tasks(
-        [("Tier 1: i18n", "lint-i18n", [bash, "scripts/lint-i18n.sh"], REPO_ROOT)],
+        [("Tier 1: i18n", "lint-i18n", [bash, "scripts/dev/lint-i18n.sh"], REPO_ROOT)],
         run_i18n, True, "i18n")
     tasks.extend(created)
     skipped.extend(dropped)

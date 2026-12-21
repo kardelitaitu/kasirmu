@@ -610,7 +610,7 @@ function walkShadowPopulation(): void {
 /*
  * BOUNDARY CONVENTION -- AND A DOCUMENTED FORK WITH THE SISTER FILE, dated 2026-09-15.
  * This file and ui/src/__tests__/focusVisibleCompliance.test.ts (cc7111fa8) both cite
- * scripts/verify-ftl-orphans.py:410 -- n == p or n.startswith(p + a hyphen) -- and
+ * scripts/verify/verify-ftl-orphans.py:410 -- n == p or n.startswith(p + a hyphen) -- and
  * reach OPPOSITE answers, because that rule was written for Fluent KEY names, where a
  * hyphen is not a modifier boundary: the prefix topology-shortcuts legitimately
  * continues into topology-shortcuts-help. In CSS the same character means the opposite

@@ -4,8 +4,8 @@
 SCOPE, deliberately narrow. This module answers one question -- is this parsed document an
 allowlist at all -- and answers it once. It does NOT decide what either gate does with the
 answer. Two gates read this file today: require_allowlist_shape() in
-scripts/verify-scoped-reads.py (the isinstance guard landed in 551f2a38eb) and the read-site
-floor in load_allowlist() in scripts/verify-ipc-parity.py (AllowlistUnusable, landed in
+scripts/verify/verify-scoped-reads.py (the isinstance guard landed in 551f2a38eb) and the read-site
+floor in load_allowlist() in scripts/verify/verify-ipc-parity.py (AllowlistUnusable, landed in
 e931220d9a). Each decided validity for itself, so the repo held TWO definitions of valid.
 The result was never a crash -- it was a file holding just {"desktop", "tablet"} being GRADED
 by the reader and REFUSED by the writer, both readings correct under their own rule. The
@@ -47,8 +47,8 @@ exported for the day a caller wants the words, not documented as in use tonight.
 
 NOT COVERED, on purpose: what may sit INSIDE a section. Whether an entry may take the object
 form {"name": ..., "reason": ...} is decided per section by allowlist_shape_problems() in
-scripts/verify-ipc-parity.py at VERDICT code 1 and mirrored by allowlist_names() in
-scripts/verify-scoped-reads.py. That is a finding about somebody's exemption, not a question
+scripts/verify/verify-ipc-parity.py at VERDICT code 1 and mirrored by allowlist_names() in
+scripts/verify/verify-scoped-reads.py. That is a finding about somebody's exemption, not a question
 about whether the document is a document, and folding it in here would move an exit code.
 
     python3 scripts/allowlist-schema.py --self-test
@@ -199,7 +199,7 @@ def sentence_for_not_an_object(payload, filename, required):
         f"{filename} parses as JSON but its top level is a {kind}, not an object, and a "
         f"{kind} has no .get for this gate to read a section with. It wanted an allowlist -- "
         f"a JSON object keyed by {_and_clause(required)}, the section{plural} this run reads "
-        f"-- and got a {kind}. Run python3 scripts/verify-ipc-parity.py to see that shape "
+        f"-- and got a {kind}. Run python3 scripts/verify/verify-ipc-parity.py to see that shape "
         f"written by something that validates it.")
 
 
@@ -304,13 +304,13 @@ def primary(refusals):
     because one document can break two rules at once; what a caller prints from that list is
     its own voice, and each gate's voice was set before this module existed.
 
-    scripts/verify-scoped-reads.py, require_allowlist_shape()  --  takes primary(). It asks
+    scripts/verify/verify-scoped-reads.py, require_allowlist_shape()  --  takes primary(). It asks
     with `wanted`, the sections named by --shell, and raises one
     AllowlistWrongShape(top.sentence). That function always raised on the first mistyped
     section and never reached its absent check, so primary() holds its words byte for byte
     (adopted in 85101c0c5).
 
-    scripts/verify-ipc-parity.py, load_allowlist()  --  takes the joined list. It asks with
+    scripts/verify/verify-ipc-parity.py, load_allowlist()  --  takes the joined list. It asks with
     KNOWN_SECTIONS, all four, and raises ONE AllowlistUnusable built by
     `" ".join(refusal.sentence for refusal in refusals)`. Its sentence has always named every
     reason at once, so primary() there would let a missing dev_mock complaint hide behind a

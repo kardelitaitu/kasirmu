@@ -94,6 +94,18 @@ describe('GlobalErrorReporter (ERR-01)', () => {
     expect(screen.getByText(/Something unexpected happened/)).toBeInTheDocument();
   });
 
+  it('logs but does NOT toast the updater insufficient-storage refusal', () => {
+    // A low-storage refusal is a known, screen-handled updater state (the
+    // download card renders it with required/available copy), not an
+    // unexpected defect that deserves the global crash toast.
+    mountReporter();
+    act(() => {
+      fireRejection({ kind: 'insufficientStorage', requiredMb: 350, availableMb: 40 });
+    });
+    expect(screen.queryByText(/Something unexpected happened/)).not.toBeInTheDocument();
+    expect(console.warn).toHaveBeenCalled();
+  });
+
   it('skips expected validation failures logged at the IPC boundary', () => {
     mountReporter();
     act(() => {

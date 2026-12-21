@@ -66,7 +66,7 @@ vi.mock('@fluent/react', () => ({
           'save-appearance-aria': 'Save appearance',
           // Visible copy this map used to answer with its raw key. It carried only the
           // aria-labels, so every label, toast and confirm message rendered as an id.
-          // Values copied from shared-ui/locales/*.ftl (scripts/check-l10n-test-maps.py).
+          // Values copied from shared-ui/locales/*.ftl (scripts/checks/check-l10n-test-maps.py).
           'appearance-follow-theme': 'Following theme colour',
           'appearance-reset-all-confirm': 'Reset all appearance settings to their defaults? This cannot be undone.',
           'appearance-reset-all-confirm-title': 'Reset Appearance',

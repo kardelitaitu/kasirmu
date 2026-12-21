@@ -68,7 +68,7 @@ pub async fn redirect_middleware(
 /// `http::response::Builder::body` errors only on an invalid header name or
 /// value -- so the unwrap below cannot fail. Extracted from the closure so this
 /// marker sits on the line adjacent to the call, which is what
-/// `scripts/scan-unwrap-panic.py` requires.
+/// `scripts/dev/scan-unwrap-panic.py` requires.
 ///
 /// Worth noting: this line was invisible to that gate until R36-12. The
 /// `#[cfg(test)]` text inside this file's top-of-file audit stamp made the old

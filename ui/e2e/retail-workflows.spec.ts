@@ -53,7 +53,7 @@ test.describe('Retail & Management Screens', () => {
 // test.fixme, not a deleted test and not a softened one: the CSS contract is
 // still worth checking under a mock that enables the feature. Re-enable by
 // adding the key to that handler's list (or running the spec under a preset
-// that carries it). See docs/records/audits/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
+// that carries it). See docs/records/audits/2026-10/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
 // Registered with feature: 'table-management' (ui/src/features/tables/register.tsx:8)
 test.fixme('Tables screen renders floor plan', async ({ page }) => {
     await goTo(page, 'Sales', 'EOD Report');
@@ -76,7 +76,7 @@ test.fixme('Tables screen renders floor plan', async ({ page }) => {
 // test.fixme, not a deleted test and not a softened one: the CSS contract is
 // still worth checking under a mock that enables the feature. Re-enable by
 // adding the key to that handler's list (or running the spec under a preset
-// that carries it). See docs/records/audits/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
+// that carries it). See docs/records/audits/2026-10/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
 // Registered with feature: 'gift-cards' (ui/src/features/gift-cards/register.tsx:8)
 test.fixme('Gift Cards screen renders with list', async ({ page }) => {
     await goTo(page, 'Finance', 'Promotions');
@@ -151,7 +151,7 @@ test('Kiosk screen renders attract screen or product grid', async ({ page }) => 
 // test.fixme, not a deleted test and not a softened one: the CSS contract is
 // still worth checking under a mock that enables the feature. Re-enable by
 // adding the key to that handler's list (or running the spec under a preset
-// that carries it). See docs/records/audits/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
+// that carries it). See docs/records/audits/2026-10/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
 // Registered with feature: 'categories-enabled' (ui/src/features/categories/register.tsx:8)
 test.fixme('Categories screen renders with grid', async ({ page }) => {
     await goTo(page, 'Products', 'Products');
@@ -174,7 +174,7 @@ test.fixme('Categories screen renders with grid', async ({ page }) => {
 // test.fixme, not a deleted test and not a softened one: the CSS contract is
 // still worth checking under a mock that enables the feature. Re-enable by
 // adding the key to that handler's list (or running the spec under a preset
-// that carries it). See docs/records/audits/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
+// that carries it). See docs/records/audits/2026-10/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md
 // Registered with requiredPermission: 'loyalty:view' (ui/src/features/loyalty/register.tsx:8) — not granted by the mock
 test.fixme('Loyalty screen renders with table', async ({ page }) => {
     await goTo(page, 'Customers', 'Loyalty');

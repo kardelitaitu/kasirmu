@@ -1,3 +1,5 @@
+<!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (2) · version lock: 0.0.42 · Repaired 2026-12-20: step 8 now also records that a tag run runs check-release-version.mjs before the build. Earlier:  the Android CI step list now includes the tag-only provenance attestation over the APK + latest-android.json, and notes release.yml attests only desktop assets; step 8 now also records that the generator cross-checks tauri.android.versionName against the tag version and refuses a mismatch. Earlier stamps kept below. -->
+<!-- Audit stamp: 2026-12-18 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · Updater-lane pass over the CI section and the Android troubleshooting table. REPAIRED: the `Could not find tools.jar` row cited `.github/workflows/android.yml:79` for the JDK 21 pin; :79 is `jobs:`, the JDK step is :105-109 (`temurin`, `java-version: '21'`). The secrets table listed `KEY_PASSWORD` as though the workflow read it; the workflow does not (:33 says so), and the same fact was already recorded in `docs/guides/platform/android-keystore-guide.md`. The step list stopped at the artifact upload and omitted the tag-only `latest-android.json` generation and release attach that the updater depends on. VERIFIED: the trigger list (tag `v*` plus `workflow_dispatch`, no PR), the NDK 30.0.14904198 install, the optional keystore decode (an absent secret yields an unsigned APK), and the committed scaffold claim. NOT RE-MEASURED: no APK was built in this pass. -->
 <!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (4 major, 1 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. The Prerequisites tables had not been re-derived since the toolchain moved; the SAME file already documented the correct versions in its CI and Troubleshooting sections, so this was one document disagreeing with itself.
      REPAIRED — Rust floor: the table said 1.80+; the workspace declares a higher one, so a 1.80 toolchain cannot build this repo.
      REPAIRED — JDK: the table said 17+ and offered Android Studio's bundled JBR as an option, while the Troubleshooting rows below say 21 and name 17 the retired pin — and name the JBR as the thing that breaks Gradle.
@@ -217,7 +219,16 @@ Pipeline steps (re-read from `.github/workflows/android.yml`, 2026-10-08):
 4. Install the `aarch64-linux-android` Rust target
 5. Build via the Tauri CLI, which runs `npm run build:mobile --prefix ../ui` as its `beforeBuildCommand` — the tablet UI is **not** built as a separate step
 6. Decode the keystore from `ANDROID_KEYSTORE_BASE64` (only when that secret is set; an absent keystore yields an **UNSIGNED** APK that still proves the target compiles)
-7. Upload the artifact
+7. Upload the artifact (`kasirmu-tablet-aarch64`)
+8. On a `v*` tag only: first run `check-release-version.mjs` against the pushed tag
+   (tag ↔ app versions ↔ CHANGELOG heading) so a mismatched tag fails before the
+   build; then generate `latest-android.json` from the APK's digest and ABI
+   (the generator refuses a `tauri.properties` whose `tauri.android.versionName`
+   disagrees with the tag version, so a manifest cannot name a version the APK was
+   not built as), attest build provenance over the APK and the manifest (`id-token` + `attestations`
+   write on the job; `release.yml` attests only desktop assets), then
+   attach the APK and the manifest to the draft GitHub Release that `release.yml`
+   creates (`release.yml` waits for both before it publishes)
 
 The project scaffold is **committed** (`apps/mobile-tauri/gen/android/`), so
 there is no `cargo tauri android init` step — the earlier text here described one.
@@ -227,9 +238,12 @@ there is no `cargo tauri android init` step — the earlier text here described 
 | Secret | Purpose |
 |--------|---------|
 | `ANDROID_KEYSTORE_BASE64` | Base64-encoded `.keystore` file |
-| `KEYSTORE_PASSWORD` | Keystore master password |
-| `KEY_PASSWORD` | Key password (defaults to `KEYSTORE_PASSWORD`) |
+| `KEYSTORE_PASSWORD` | Keystore master password, also written as the single `password` that `build.gradle.kts` uses for both key and store |
 | `KEY_ALIAS` | Key alias in the keystore |
+
+`KEY_PASSWORD` is **not** read by the workflow (`.github/workflows/android.yml:33`); a
+secret with that name would do nothing. Generate the keystore with matching
+`-storepass`/`-keypass`, as `docs/guides/platform/android-keystore-guide.md` says.
 
 ### iOS CI — RETIRED
 
@@ -413,7 +427,7 @@ the APK/AAB builds unsigned.
 |---------|-------------|-----|
 | `Android SDK not found` | `ANDROID_HOME` not set | Set env var to SDK path |
 | `NDK not found` | `ANDROID_NDK_HOME` not set | Set env var to NDK path |
-| `Could not find tools.jar` | Wrong JDK version | Install JDK 21 (`.github/workflows/android.yml:79` pins temurin 21) |
+| `Could not find tools.jar` | Wrong JDK version | Install JDK 21 — the workflow pins `temurin`, `java-version: '21'` at `.github/workflows/android.yml:122-126` |
 | `Rust cross-compile error` | Missing Rust target | `rustup target add aarch64-linux-android` |
 | `Unsupported class file major version` | JDK version mismatch | Use JDK 21 — 17 is the retired pin; a JBR's JDK 25 is what breaks Gradle |
 | `FAILURE: Build failed with an exception` | Check Gradle console | Run with `--stacktrace` flag |
@@ -464,4 +478,4 @@ Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 majo
 Audit stamp: 2026-07-22 · Hermes-Agent · status: ACCURATE (0 findings, 1 low-severity observe) · all concrete paths verified: ui/vite.mobile.config.ts, ui/src/main.mobile.tsx, ui/src/app/tablet/, ui/src/hooks/{useOrientation,useSwipe,useKeyboardAvoidance}.ts, ui/index.mobile.html, .github/workflows/{android,ios}.yml, apps/mobile-tauri/Cargo.toml crate-type [staticlib,cdylib,rlib], apps/mobile-tauri/AGENTS.md (linked) · observe: line 429 references ui/dist-mobile/ as a stale build dir to delete — that is a gitignored vite build artifact, not in tree (expected; it is an instruction, not a claim the dir exists) · iOS/Android build commands + signing env vars match the mobile-tauri setup · WCAG 2.2 44x44 touch targets consistent with docs/a11y.md
 -->
 
-> last audited 09-12-26 by docs-auditor
+> last audited 20-12-26 by docs-auditor

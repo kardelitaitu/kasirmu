@@ -21,7 +21,7 @@
     "check:seo": "node --experimental-strip-types scripts/check-seo.mjs",
     "check:seo:self-test": "node --experimental-strip-types scripts/check-seo.mjs --self-test",
     "astro": "astro",
-    "deploy": "bash ../scripts/wrangler-deploy.sh",
+    "deploy": "bash ../scripts/release/wrangler-deploy.sh",
     "preview": "astro preview",
     "test": "vitest run",
     "test:fast": "vitest run --pool threads --reporter verbose"

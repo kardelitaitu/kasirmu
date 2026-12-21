@@ -263,7 +263,7 @@ describe('FeatureToggleScreen', () => {
         return Promise.resolve({ features: features.map((f) => ({ ...f })) });
       }
       // These three are the deliberately-UNSCOPED feature commands (see the
-      // "genuinely global" category in scripts/verify-scoped-coverage.sh) --
+      // "genuinely global" category in scripts/verify/verify-scoped-coverage.sh) --
       // plain names are correct here, not a mock gap.
       recordUnmatchedInvoke(cmd);
       return Promise.reject(new Error(`Unknown command: ${cmd}`));

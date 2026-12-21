@@ -286,3 +286,103 @@ not when the checklist above is full.
   round-2 `check.sh` line drift was repointed in the same pass:
   `docs/operations/agent-gates.md` `scripts/check.sh:417-418` → `:446-448`
   (`c6ccedd35`); `check-cite-lines` is 512/512 OK after it.
+
+### Window (2026-12-15 → 12-31)
+
+- **2026-12-17 — window burn-down: the instance lock, crash-safe restore, the updater bounds, the
+  retail/sales/tables a11y and touch floors, and Round 70.** Thirty-two commits from other lanes
+  landed during the day before this session's repair, and `git log --since 2026-12-15` shows 164
+  in-window commits. The day's named work: the cross-platform exclusive advisory file lock
+  `f4b0d0e73` and the crash-safe boot restore `139b6aba5` (docs `4f2431e59`, `3e7b0e11a`); the
+  updater total download timeout `46d8ee6b8`, the tablet shell no longer probing the desktop
+  updater plugin `059eadfa7`, and superseded desktop Update handles released `35393f8c5` (doc
+  `15745320b`); 22 UI commits for touch targets, contrast, landmarks, labels and layout across
+  retail (14), sales (6), Tables (1) and the toast region (1) — `7f29797f2`, `e1c302b98`,
+  `9a51f3feb`, `df2440396`, `3c31d822f`, `5d26a4033`, `cdac3b1e7`, `ddae0127c`, `ecb8829ce`,
+  `420e03318`, `3c4660854`, `85e6cd361`, `0cb728dac`, `008c27aba`, `0a651a227`, `f6dd965c2`,
+  `9857dee18`, `e05187a66`, `e8c72c0cb`, `a43e07be7`, `24e1bf547`, `517041127`; docs `7296c885c`,
+  `6afb376ff`. Same-day tooling: `61df6e4dc` (cite-lines symbol attribution), `6c7aa2e33`
+  (verify-core-size per-file 1000-line budget), `6f841c373` (register close + citations), and
+  `a5335db14` (Round 70: a path-qualified same-name wrapper is a caller, not a cycle; 146 checker
+  directions, gate rc 0, chain walk 198 terminals / 0 cycle, stale baseline row removed).
+  **Verification run:** `cargo test -p platform-instance-guard` 11 passed; `cargo test -p
+  kasirmu-mobile --lib recovery` 9 passed; `cargo test -p kasirmu-app --lib recovery` 12 passed
+  (clang segfault on the first attempt, retry green); `cd ui && npx vitest run
+  src/__tests__/RetailCartPanel.test.tsx src/__tests__/useVersionStatus.test.tsx
+  src/__tests__/subViewTouchTargets.test.ts` 3 files / 102 tests passed. The full `bash
+  scripts/check.sh` and `cd ui && npm run check:all` were not re-run on the day. §3.2 (Windows
+  lane rebuild/digests) and §3.4 (tablet timing) remain open; no push.
+
+- **2026-12-17 (late) — 175 in-window commits and the record backfilled.** Nine more commits landed
+  after the first 2026-12-17 log entry: `53223d468`, `d2157a38f`, `dcdd70eb7`, `514472517`,
+  `6ca164341`, `ac876da97`, `d37f7bf02`, `eb153e0db`, `e50ef048e` (updater resume/checksum bounds,
+  Linux cache purge, Android NDK pipefail, docs). `git log --since 2026-12-15T00:00:00+07:00` now
+  shows 175 commits in-window before this session's three: Dec 15 = 80, Dec 16 = 49, Dec 17 = 46.
+  **Record repair this session:** re-anchored three stale comment citations and pragma'd the three
+  deliberate gate fixtures (`d67019192`, `281837a2c`; `node scripts/check-comment-citations.mjs`
+  now 0 findings / 1387 citations / 2232 files at HEAD); closed `SET-WRITE-TX-01` in the register
+  (`2b2ec862d`, repair already in `a0d7b3e84`, `cargo test -p modules-settings` 23 passed + 1
+  doctest); backfilled the 2026-12-15 and 2026-12-16 journal entries plus this late-day note.
+  **Still open:** full `bash scripts/check.sh` and `cd ui && npm run check:all` not re-run since the
+  last full pass; §3.2 (Windows lane) and §3.4 (tablet timing); `TOP-PIN-01` and `TENANT-UNIQUE-01`
+  owner rulings; no push.
+
+- **2026-12-18 → 2026-12-21 — 60 commits: updater/installer hardening, Android release gates, and
+  documentation audit.** Breakdown by date (`git log --since='2026-12-18T00:00:00+07:00'`):
+  Dec 18 = 25, Dec 19 = 19, Dec 20 = 8, Dec 21 = 8 (including the two docs-audit commits below).
+  - **Android release pipeline & updater:** pre-publish gate holding the release draft until the
+    APK + `latest-android.json` are attached (`d6b977a94`), build-provenance attestation in
+    `android.yml` (`3ead6a8e5`), tag-vs-app version gate (`a829f2a85`), `versionName` cross-check
+    (`12d36b1bd`), manifest generator semver/floor/flag validation (`7338e53ea`, `5ce2f053c`,
+    `980f94804`, `e8022a71c`, `0c993df75`, `e24ec535a`), cache storage pre-flight (`57e70f53d`,
+    `7847be743`), 416 retry (`5c85957d9`), resumable APK retention (`85349a269`), install-in-flight
+    guards (`83c2e2de3`, `714170486`, `e2b3c2481`, `8fdf1fa08`), rollback banner versions
+    (`16192fd06`), tablet badge gating (`e3382b7d7`), and offline safety modal cancel (`31f770928`).
+  - **Installers & packaging:** macOS signed DMG payload (`99dd3c136`, `28fbab0ca`), Linux `.deb`
+    completion check and `/opt` launcher (`998ee7728`, `574fd47db`, `b1ad2db7e`), Windows work-dir
+    isolation / `msiexec` 3010 & 1641 / `-System` launch (`4f7608200`, `2d4515b94`, `8a7790ece`),
+    and uninstaller purge/error-reporting fixes (`cb28b3b6e`, `7d6a686f6`, `a32b21356`, `ce4bc6c0d`,
+    `9c66748ef`, `efeaf4e1b`).
+  - **Documentation audit (`33582e1ed`, `ea00a0f9b`):** repaired shifted `android.yml` citations
+    across 4 docs, fixed major drift in `vps-migration.md` (`config_validator.rs` check) and
+    `module-namespace-governance.md` (P4.1/P4.2/P4.6), updated pre-commit count `8 → 9` in
+    `docs/README.md` / `ARCHITECTURE.md` / `agent-lanes.md`, refreshed `module-namespace-firewall.md`
+    core-size ceiling (`41439 / 181`), archived `done-todo-codebase-docs.md`, aligned
+    `plan-post-beta-v0.42-regional-expansion.md` status to `BACKLOG`, and marked 2 historical
+    past-EOF runbook citations. Fixed `RSA-4096 → RSA-2048` in
+    `SYSTEM_DESIGN_AND_INCUMBENT_ANALYSIS.md` and refreshed stale `11-10-26`/`19-10-26` footers on
+    the 10 audited live docs.
+  - **Still open:** 9 uncommitted `ui/` auth/e2e files from a concurrent lane (untouched); full
+    `bash scripts/check.sh && cd ui && npm run check:all` not re-run since 2026-12-10; §3.2
+    (Windows lane rebuild/digests) and §3.4 (tablet timing); `TOP-PIN-01` and `TENANT-UNIQUE-01`
+    owner rulings; no push.
+
+- **2026-12-21 — verification re-run on the restructured `scripts/` tree, and two stale register
+  claims retired.** The day's folder restructure (`bde724523`, scripts grouped by purpose into
+  `checks/ verify/ release/ android/ db/ dev/ tests/`; `40ad14272` date-folded audit records) landed
+  with the full local matrix re-run end to end from step 1: **`bash scripts/check.sh` exit 0, 246
+  PASS / 0 FAIL, 926s** (`/tmp/check-final.log`; PATH pinned to the repo's rustup 1.98.1 toolchain).
+  Earlier in the day the full E2E also ran on a pre-restructure tree: **612 passed / 48 skipped /
+  0 failed, 14.0m** (`/tmp/e2e-full-after-fix3.log`), after 4 commits repairing selectors,
+  the price-override Confirm race, the section-delete tile click, and a 360px sales-history
+  overflow (`.sales-history-table-wrap { position: relative }`). Two register rows were closed in
+  between: `6c87a3bfe` struck the stale **GI-5 item 2** row (repaired in `881beeebe`, recorded in
+  `235dd1067`; `scripts/verify/verify-ftl-orphans.py --self-test` OK, 9 directions + 7 shell-ladder
+  cases, exit 0), and the records index was regenerated for it. **BR-T2 re-measured:** the
+  `pub async fn` counts in `apps/desktop-tauri/src/commands` are now **513 top-level vs 524
+  recursive** (register says 488/500, already stale by the time it was written) — the glob artefact
+  is the point of the row, not the number. **Still open:** §3.2 (Windows lane rebuild/digests, not
+  runnable on this host), §3.4 (physical-tablet stopwatch timing), `TOP-PIN-01` and
+  `TENANT-UNIQUE-01` owner rulings, ARCH-01 implementation (ADR-69 decided; post-freeze). No push.
+- **2026-12-21 (later) — the other half of the §6 acceptance line, on the restructured tree.**
+  `cd ui && npm run e2e` with no environment variables: **612 passed / 48 skipped / 0 failed,
+  13.9m, exit 0** (`/tmp/e2e-post-reboot.log`), after the E2E images were rebuilt
+  (`npm run e2e -- --build`). Two earlier attempts that evening were NOT product failures and are
+  recorded so the next reader does not treat them as regressions: the first `check:all` refused on
+  stale E2E images (`docker image inspect` predated the restructure's `scripts/` mtime — resolved
+  by the rebuild), and the rebuild run then failed 12 tests by 90s timeout on `loginAs`/`page.goto`
+  while the host carried a fork storm (load average 190–284, `xpcproxy` children spawning every few
+  seconds; `top` showed no runaway user process). After the host rebooted (20:08) the same five
+  `restaurant-payment-modal` cases passed **5 passed (13.8s)** alone, then the full suite went
+  green. No product or test change was made for either attempt. **Still open** as before: §3.2, §3.4,
+  `TOP-PIN-01`, `TENANT-UNIQUE-01`, ARCH-01 implementation. No push.

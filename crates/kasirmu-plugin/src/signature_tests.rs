@@ -172,11 +172,11 @@ fn the_signed_payload_is_namespaced() {
 
 #[test]
 fn the_digest_framing_matches_the_signing_tool() {
-    // CROSS-LANGUAGE PIN. `scripts/sign-plugin.py` reimplements this framing in
+    // CROSS-LANGUAGE PIN. `scripts/release/sign-plugin.py` reimplements this framing in
     // Python; if the two drift, every signature that tool produces silently
     // fails to verify, and nothing else in either test suite would notice.
     //
-    // Run `python3 scripts/sign-plugin.py --self-test` and compare the digest it
+    // Run `python3 scripts/release/sign-plugin.py --self-test` and compare the digest it
     // prints with the constant below. Regenerate BOTH together, never one.
     //
     // The fixture is deliberately the shipped example plugin's real shape:
@@ -190,7 +190,7 @@ fn the_digest_framing_matches_the_signing_tool() {
     assert_eq!(
         hex::encode(digest),
         "d8841a1f2606e46e66277e0867c705f292bf2a221a707da1152a70ae2630c240",
-        "the digest framing changed — update scripts/sign-plugin.py in the same commit"
+        "the digest framing changed — update scripts/release/sign-plugin.py in the same commit"
     );
 }
 

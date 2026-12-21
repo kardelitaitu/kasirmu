@@ -8,7 +8,7 @@ against the running app on branch `0.0.41`. Measured this pass, not transcribed:
 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` makes the live
 `msedgewebview2.exe` command line carry `--remote-debugging-port=9222` and
 `http://127.0.0.1:9222/json/version` answers `Browser: Edg/154.0.4258.62`; without it the
-port refuses the connection. `scripts/desktop-cdp.mjs` was run end to end this pass:
+port refuses the connection. `scripts/dev/desktop-cdp.mjs` was run end to end this pass:
 `targets` (1 page target, `http://localhost:1420/`), `eval`, `elements`,
 `click-testid` (navigated workspace-home -> Restaurant POS), `fill-testid`
 (read back `Test Customer`), `wait-testid`, `screenshot` (1280x800 PNG),
@@ -38,7 +38,7 @@ element it is about to act on**. Elements are addressed by `data-testid`, which 
 one handle this UI guarantees to keep stable — class names are generated or themed,
 and text is localised through `@fluent/react`, so address by neither.
 
-The Android equivalent is `android-ui-automation` (`scripts/android-cdp.mjs` over
+The Android equivalent is `android-ui-automation` (`scripts/android/android-cdp.mjs` over
 `adb forward`). The two scripts share a shape deliberately; the desktop one exists
 because the desktop app has no `adb` and a different port story.
 
@@ -72,7 +72,7 @@ broken selector are different problems and must not look alike.
 > **⚠️ The endpoint is a SECURITY surface.** It grants full control of the app's DOM
 > to anything that can reach the loopback port, and it lives as long as the process.
 > Launch with it only while actively testing, and relaunch normally afterwards.
-> **Do NOT add it to `scripts/start-desktop.bat`** or to any shipped config — that
+> **Do NOT add it to `scripts/dev/start-desktop.bat`** or to any shipped config — that
 > would ship a debugging socket in the everyday dev path.
 
 ## 2. Launching with the endpoint open
@@ -113,14 +113,14 @@ Run from the repo root. Exit code is 1 on any failure, so these compose into a g
 
 | Command | What it does | Reach for it when |
 |---|---|---|
-| `node scripts/desktop-cdp.mjs targets` | Lists the debuggable targets as `[type] title — url`. | First call on a fresh attach. Proves the endpoint answers and which target is the app page. |
-| `node scripts/desktop-cdp.mjs eval "<js>"` | `Runtime.evaluate` with `returnByValue` + `awaitPromise`; returns the JSON value, or throws with the page's own exception text. | Reading state: DOM presence, `getBoundingClientRect`, `getComputedStyle`, or firing a `.click()` directly. |
-| `node scripts/desktop-cdp.mjs elements [--filter <substr>]` | Every `[data-testid]` node with a **non-zero rect**, plus how many were skipped as hidden. | You need to know what is addressable before writing a selector. |
-| `node scripts/desktop-cdp.mjs click-testid <testid>` | Resolves the element, scrolls it into view, checks it is enabled and on-screen, then clicks **the element** (not a coordinate). | **The default way to press anything.** §4. |
-| `node scripts/desktop-cdp.mjs fill-testid <testid> <value>` | Sets an input/textarea/select through the native value setter and dispatches `input` + `change`. | Typing into a field React must observe. §5. |
-| `node scripts/desktop-cdp.mjs wait-testid <testid> [--timeout <ms>]` | Polls in-page until the node exists with a non-zero rect (default 5000 ms). | The UI mounts asynchronously and you would otherwise hand-roll a retry. |
-| `node scripts/desktop-cdp.mjs screenshot [path]` | `Page.captureScreenshot` as PNG; writes the file and prints `{url, bytes}`. | You need a frame of the page. |
-| `node scripts/desktop-cdp.mjs console [--seconds <n>]` | Enables `Runtime` + `Log`, waits the window, prints console calls, uncaught exceptions and log entries. Default 5 s. | Catching a thrown error or a `console.*` the shell emits. |
+| `node scripts/dev/desktop-cdp.mjs targets` | Lists the debuggable targets as `[type] title — url`. | First call on a fresh attach. Proves the endpoint answers and which target is the app page. |
+| `node scripts/dev/desktop-cdp.mjs eval "<js>"` | `Runtime.evaluate` with `returnByValue` + `awaitPromise`; returns the JSON value, or throws with the page's own exception text. | Reading state: DOM presence, `getBoundingClientRect`, `getComputedStyle`, or firing a `.click()` directly. |
+| `node scripts/dev/desktop-cdp.mjs elements [--filter <substr>]` | Every `[data-testid]` node with a **non-zero rect**, plus how many were skipped as hidden. | You need to know what is addressable before writing a selector. |
+| `node scripts/dev/desktop-cdp.mjs click-testid <testid>` | Resolves the element, scrolls it into view, checks it is enabled and on-screen, then clicks **the element** (not a coordinate). | **The default way to press anything.** §4. |
+| `node scripts/dev/desktop-cdp.mjs fill-testid <testid> <value>` | Sets an input/textarea/select through the native value setter and dispatches `input` + `change`. | Typing into a field React must observe. §5. |
+| `node scripts/dev/desktop-cdp.mjs wait-testid <testid> [--timeout <ms>]` | Polls in-page until the node exists with a non-zero rect (default 5000 ms). | The UI mounts asynchronously and you would otherwise hand-roll a retry. |
+| `node scripts/dev/desktop-cdp.mjs screenshot [path]` | `Page.captureScreenshot` as PNG; writes the file and prints `{url, bytes}`. | You need a frame of the page. |
+| `node scripts/dev/desktop-cdp.mjs console [--seconds <n>]` | Enables `Runtime` + `Log`, waits the window, prints console calls, uncaught exceptions and log entries. Default 5 s. | Catching a thrown error or a `console.*` the shell emits. |
 
 ## 4. Why `click-testid` clicks the element, not a coordinate
 
@@ -167,20 +167,20 @@ modal by clicking the `$` icon on a cart line — no coordinate anywhere:
 
 ```bash
 # The username step, then the PIN pad (digit buttons carry aria-label, not testid).
-node scripts/desktop-cdp.mjs eval \
+node scripts/dev/desktop-cdp.mjs eval \
   "(function(){var i=document.querySelector('input[type=text]');
     var d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');
     d.set.call(i,'owner'); i.dispatchEvent(new Event('input',{bubbles:true})); return i.value;})()"
 
 # Whatever the app mounted, listed with rects — this is how you find the next testid.
-node scripts/desktop-cdp.mjs elements --filter cart-line
+node scripts/dev/desktop-cdp.mjs elements --filter cart-line
 
 # Click the override icon BY ELEMENT; this opened the "Price Override" modal.
-node scripts/desktop-cdp.mjs click-testid cart-line-override-btn
+node scripts/dev/desktop-cdp.mjs click-testid cart-line-override-btn
 
 # Confirm what it mounted.
-node scripts/desktop-cdp.mjs wait-testid price-override-modal --timeout 4000
-node scripts/desktop-cdp.mjs screenshot .tmp-desktop/override.png
+node scripts/dev/desktop-cdp.mjs wait-testid price-override-modal --timeout 4000
+node scripts/dev/desktop-cdp.mjs screenshot .tmp-desktop/override.png
 ```
 
 The last screenshot is the proof: the modal renders `Price Override` with the line's
@@ -193,7 +193,7 @@ testid records that it opened **the control that was meant**.
 |---|---|---|
 | `the desktop app is not exposing a DevTools endpoint on port 9222` (with the launch recipe) | The app was started without `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, or it exited. | Relaunch with the variable (§2). A variable set after launch has no effect on the running process. |
 | `no debuggable page target found` | The endpoint answered but exposed no page — typically the WebView is still booting. | Wait and retry; if it persists, `targets` lists what the endpoint did expose. |
-| `no element with data-testid="X" — nearest: ...` | The testid does not exist, or the screen that carries it is not mounted. | Use `elements` to see what **is** addressable. Do not guess a testid — verify it with `scripts/check-testid.mjs`. |
+| `no element with data-testid="X" — nearest: ...` | The testid does not exist, or the screen that carries it is not mounted. | Use `elements` to see what **is** addressable. Do not guess a testid — verify it with `scripts/checks/check-testid.mjs`. |
 | `element data-testid="X" is disabled — refusing to click` | The control is genuinely disabled (e.g. a permission gate). | The app is behaving correctly; assert on the disabled state instead of clicking. |
 | `element data-testid="X" has a zero-size rect (hidden?)` | The node is in the DOM but not laid out (a closed panel, a `display:none` branch). | Open the container first, or `wait-testid` after the action that should reveal it. |
 | `element data-testid="X" is off-screen at (x,y) after scrollIntoView` | The node could not be scrolled into the viewport. | Usually a clipped ancestor; check the layout rather than forcing a click. |

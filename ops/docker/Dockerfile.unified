@@ -62,7 +62,7 @@ RUN sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.li
 # every Northflank build died at `RUN cargo build ...` with
 # "The system library `libudev` required by crate `libudev-sys` was not found".
 # ops/docker/Dockerfile.server has always installed it; this file did not, and
-# nothing caught the divergence. scripts/verify-dockerfile-workspace.py compares
+# nothing caught the divergence. scripts/verify/verify-dockerfile-workspace.py compares
 # the two files' cache-priming manifests but NOT their apt package lists.
 
 WORKDIR /build

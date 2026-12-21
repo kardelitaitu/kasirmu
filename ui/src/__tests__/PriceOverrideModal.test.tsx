@@ -127,6 +127,32 @@ describe('PriceOverrideModal', () => {
     expect(filledDots.length).toBe(3);
   });
 
+  it('reports PIN progress as a labelled progressbar (axe aria-prohibited-attr)', () => {
+    renderModal();
+    advanceToPinStep();
+
+    const dots = screen.getByRole('progressbar');
+    expect(dots).toHaveClass('price-override-pin-dots');
+    expect(dots).toHaveAttribute('aria-label', 'PIN entry: 0 of 4 digits');
+    expect(dots).toHaveAttribute('aria-valuenow', '0');
+    expect(dots).toHaveAttribute('aria-valuemax', '4');
+
+    typePin('12');
+    expect(dots).toHaveAttribute('aria-label', 'PIN entry: 2 of 4 digits');
+    expect(dots).toHaveAttribute('aria-valuenow', '2');
+  });
+
+  it('keeps the dialog action rows out of the contentinfo landmark', () => {
+    renderModal();
+    expect(document.querySelectorAll('footer')).toHaveLength(0);
+    clickNext();
+    expect(document.querySelectorAll('footer')).toHaveLength(0);
+    typeUsername('manager');
+    clickNext();
+    expect(document.querySelectorAll('footer')).toHaveLength(0);
+    expect(document.querySelectorAll('.price-override-actions')).toHaveLength(1);
+  });
+
   it('calls onConfirm when PIN reaches 4 digits and login succeeds', async () => {
     mockStaffLogin.mockResolvedValue({ session: { user_id: 'user-99' } });
     renderModal();
@@ -178,8 +204,9 @@ describe('PriceOverrideModal', () => {
     typePin('123456');
 
     await waitFor(() => {
-      expect(screen.getByRole('status')).toBeInTheDocument();
-      expect(screen.getByText('Verifying\u2026')).toBeInTheDocument(); // \u2026 = …
+      // The PIN dots are now a progressbar, so the verifying line is the only
+      // status region: assert it by text and role rather than getByRole alone.
+      expect(screen.getByText('Verifying\u2026')).toHaveAttribute('role', 'status'); // \u2026 = …
     });
   });
 

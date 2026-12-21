@@ -93,7 +93,13 @@ async function deleteDeletable(page: Page, expected: number): Promise<number> {
       // safe -- a permanently disabled tile could not have an enabled Delete
       // either, and the next pass re-reads the count.
       if (!(await tile.isEnabled().catch(() => false))) continue;
-      await tile.click();
+      // A sibling delete can remove the tile between the count() read and the
+      // click, leaving `nth(i)` waiting on a locator that no longer exists until
+      // the 90s test timeout (observed: `waiting for locator('.tables-table').nth(1)`).
+      // BOUND this click the same way the Delete click below is bounded: if the
+      // tile detached, the next pass re-reads the count.
+      const opened = await tile.click({ timeout: 3_000 }).then(() => true).catch(() => false);
+      if (!opened) continue;
       const probe = page.locator('[data-testid="tables-delete-table-btn"]');
       if (await probe.isEnabled()) { found = true; break; }
       await closeDetail(page);

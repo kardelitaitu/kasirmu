@@ -893,7 +893,7 @@ describe('closedShiftsOnStoreDay — store-day anchoring (REP-03)', () => {
     // never consulted -- so the same call must produce the same array under any
     // host. Only a host-sensitive implementation could break this, and the way
     // to break it here is to move the comparison to a gate that runs under
-    // several host zones; see the registration in scripts/check-tz-invariance.py.
+    // several host zones; see the registration in scripts/checks/check-tz-invariance.py.
     const shifts = [makeShift({ closedAt: closedAgo(STORE_TODAY_UTC_YESTERDAY) })];
     const result = closedShiftsOnStoreDay(shifts, '-14:00', NOW);
 

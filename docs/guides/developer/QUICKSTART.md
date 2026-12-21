@@ -2,13 +2,13 @@
      MAJOR — the CI section described a job shape that stopped existing on 2026-09-24. It said "CI's `cargo-check` job runs fmt → check, and that is all. Its two steps are `Cargo fmt check` then `Cargo check workspace`". `7d0bcc41f` ("ci(dev-ci): split static-gates into parallel jobs to cut time-to-red") pulled `cargo fmt` out of `cargo-check` into its own `rust-fmt` job (`name: Rust Fmt`, `run: cargo fmt --all -- --check`) and nothing has put it back: `cargo-check`'s single run step is now `Cargo check workspace` (`cargo check --workspace --all-targets --all-features`). So the page was already stale when it was stamped 2026-10-11, seventeen days after the split — the sentence was true when someone wrote it and nobody re-derived it. Rewritten as a three-job table (rust-fmt / cargo-check / cargo-clippy, with display names and the exact command each runs) plus a note naming the split commit, because a reader diagnosing a red PR needs to know WHICH job went red.
      MINOR — "Formatting is still enforced — check-only, and after the commit. `cargo fmt --all -- --check` runs in CI, in `pre-push`, ..." overstated the pre-push half. In `scripts/run-pre-push.py` the workspace-wide check is ADVISORY: `ADVISORY_FMT_LABEL = "cargo fmt --all --check (workspace, advisory)"` (`scripts/run-pre-push.py:158`), reported and never counted (`:186`); what the hook enforces is the diff-scoped `rustfmt --check --edition 2024` (`:184`). `AGENTS.md` §5.2 already said this correctly ("an advisory `cargo fmt --all --check`"), so the two documents disagreed and the page lost. The paragraph now says so and explains why the split exists.
      VERIFIED AND LEFT ALONE — the eight pre-commit steps (`grep -c '^# ──' .githooks/pre-commit` = 8, step 8 `# ── Rust format: staged files only` running `rustfmt --check --edition 2024`, never `-w`; `.githooks/pre-commit:335`).
-     VERIFIED AND LEFT ALONE — `cargo fmt --all -- --check` appears exactly once in each of `dev-ci.yml`, `scripts/check.sh` and `scripts/release.sh`.
-     VERIFIED AND LEFT ALONE — the clippy lanes: `dev-ci.yml#cargo-clippy` (`name: Cargo Clippy`, `cargo clippy --workspace --all-targets -- -D warnings`, `.github/workflows/dev-ci.yml:354`), the `clippy workspace` step in `scripts/check.sh:129` with no `--all-features`, and `scripts/release.sh:62` adding `--all-features` plus both app-crate excludes; zero clippy in `release.yml`.
+     VERIFIED AND LEFT ALONE — `cargo fmt --all -- --check` appears exactly once in each of `dev-ci.yml`, `scripts/check.sh` and `scripts/release/release.sh`.
+     VERIFIED AND LEFT ALONE — the clippy lanes: `dev-ci.yml#cargo-clippy` (`name: Cargo Clippy`, `cargo clippy --workspace --all-targets -- -D warnings`, `.github/workflows/dev-ci.yml:354`), the `clippy workspace` step in `scripts/check.sh:129` with no `--all-features`, and `scripts/release/release.sh:62` adding `--all-features` plus both app-crate excludes; zero clippy in `release.yml`.
      VERIFIED AND LEFT ALONE — "PR CI is Linux-only": all 18 `runs-on:` values in `dev-ci.yml` are `ubuntu-latest`, no OS matrix.
      VERIFIED AND LEFT ALONE — the crate tree's 18 entries under `crates/`, `kasirmu-test-support` included.
      VERIFIED AND LEFT ALONE — `rustc-wrapper = "sccache"` (`.cargo/config.toml:12`), `.nvmrc` = 24, `engines: {node: ">=22", npm: ">=11"}` (`ui/package.json`), rust-version 1.88 and edition 2024 in `Cargo.toml`.
      VERIFIED AND LEFT ALONE — the mocks claim: `pub mod mock;` is unconditional (`crates/kasirmu-hal/src/drivers/mod.rs:29`) and the only HAL feature is `test-support`, so there is still no `mock` feature gate.
-     VERIFIED AND LEFT ALONE — the Windows seven-step list against the script's own seven `step -Label` calls (`scripts/setup-dev.ps1:65,:84,:95,:106,:112,:119,:133`), including the note that the script's `.DESCRIPTION` header still lists six.
+     VERIFIED AND LEFT ALONE — the Windows seven-step list against the script's own seven `step -Label` calls (`scripts/dev/setup-dev.ps1:65,:84,:95,:106,:112,:119,:133`), including the note that the script's `.DESCRIPTION` header still lists six.
      VERIFIED AND LEFT ALONE — the both-shells `--prefix ../ui` warning: `apps/desktop-tauri/tauri.conf.json:7,:9,:10` and `apps/mobile-tauri/tauri.conf.json:7,:9,:10` still carry one-level-up prefixes against two-level-up `frontendDist` values, so the workaround still applies to either shell.
      VERIFIED AND LEFT ALONE — `ui/package.json` still has NO `tauri` script (28 scripts, none of them starts the shell), and the drift guard's no-op set is still checks 2–4 and 7 (`.agents/skills/skill-drift-guard/scripts/detect.sh:520,:561,:580,:683`).
      NOT RE-MEASURED — an actual build, `npm ci`, or either `cargo tauri dev` launch, and the "Rust test suite is fully offline" claim. The first three need a running toolchain and minutes; the last is a property of the whole suite, not of one command. -->
@@ -48,7 +48,7 @@ This guide gets kasir.mu building and running on your machine in under 15 minute
 
 ## Quick setup (macOS — current dev machine)
 
-`scripts/setup-dev.ps1` is PowerShell-only, so macOS has no single-command twin yet.
+`scripts/dev/setup-dev.ps1` is PowerShell-only, so macOS has no single-command twin yet.
 Run these in order from the checkout root; every step is idempotent.
 
 ```bash
@@ -83,11 +83,11 @@ cargo check --workspace --all-targets
 Run the automated setup script from the workspace root:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup-dev.ps1
+powershell -ExecutionPolicy Bypass -File scripts\dev\setup-dev.ps1
 ```
 
 This single command does everything below automatically — **seven** steps, read from
-the `step -Label` calls in `scripts/setup-dev.ps1` itself (grep for them; the script's
+the `step -Label` calls in `scripts/dev/setup-dev.ps1` itself (grep for them; the script's
 own `.DESCRIPTION` header still lists six and omits idempotency):
 1. Prerequisites (Rust, Node.js, Git)
 2. Git hooks (`git config core.hooksPath .githooks`)
@@ -218,8 +218,8 @@ inspects only staged paths, which is why it carries none of that hazard. Format 
 workspace-wide **format** (the write form) to a hook.
 
 Formatting is still enforced — check-only, and after the commit. `cargo fmt --all -- --check`
-runs in CI, in `scripts/check.sh` and in `scripts/release.sh`:
-`grep -c 'cargo fmt --all -- --check' .github/workflows/dev-ci.yml scripts/check.sh scripts/release.sh`
+runs in CI, in `scripts/check.sh` and in `scripts/release/release.sh`:
+`grep -c 'cargo fmt --all -- --check' .github/workflows/dev-ci.yml scripts/check.sh scripts/release/release.sh`
 prints `1` for each.
 
 **Pre-push is the one place it does not block you**, and the distinction is worth knowing
@@ -256,9 +256,9 @@ entry and a `-D warnings` step.
 > away since then will look for fmt inside `cargo-check` and not find it. Same lesson as the
 > line-number warning below: cite the job by NAME, and let the reader re-derive the rest.
 Locally, `scripts/check.sh` runs the same check in the step named `clippy workspace`, and
-`scripts/release.sh` runs it too — note that neither is identical to the CI lane:
+`scripts/release/release.sh` runs it too — note that neither is identical to the CI lane:
 `scripts/check.sh` runs `--workspace --all-targets` with no `--all-features`, and
-`scripts/release.sh` adds `--all-features` plus `--exclude kasirmu-app --exclude kasirmu-mobile`. Cite them by those names, not by line number, because lines move whenever a
+`scripts/release/release.sh` adds `--all-features` plus `--exclude kasirmu-app --exclude kasirmu-mobile`. Cite them by those names, not by line number, because lines move whenever a
 step is inserted above them.
 
 ---
@@ -290,7 +290,7 @@ bash scripts/check.sh   # several minutes on a clean tree; faster on a focused s
 
 For the full sub-step list and what each gate catches, see `.agents/skills/onboarding-guide/SKILL.md#first-time-setup` (canonical verbose source). Use the one-liner before opening a PR to catch 90% of issues locally before CI.
 
-If you only want the i18n quality gate as a quick pre-flight, run `bash scripts/lint-i18n.sh` once — it fails-closed on Fluent key duplicates + byte-identical `.id.ftl` files.
+If you only want the i18n quality gate as a quick pre-flight, run `bash scripts/dev/lint-i18n.sh` once — it fails-closed on Fluent key duplicates + byte-identical `.id.ftl` files.
 
 ## Project structure (at a glance)
 

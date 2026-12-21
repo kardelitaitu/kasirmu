@@ -12,7 +12,7 @@
 -- cannot be persisted even if a writer bypasses the store. `tenant_id` is
 -- stamped by the store on every write; the table is RLS-exempt on Postgres
 -- until its cloud write path lands (see RLS_EXEMPT in
--- scripts/generate-pg-migration.py).
+-- scripts/db/generate-pg-migration.py).
 
 CREATE TABLE IF NOT EXISTS receivables (
     id              TEXT PRIMARY KEY,

@@ -30,7 +30,7 @@
 -- must store. No FOREIGN KEY on sale_id: the winning claim is inserted before
 -- the sale it guards exists, so an FK would reject the claim itself.
 --
--- RLS: joins RLS_TABLES in scripts/generate-pg-migration.py, not RLS_EXEMPT.
+-- RLS: joins RLS_TABLES in scripts/db/generate-pg-migration.py, not RLS_EXEMPT.
 -- Both write paths stamp tenant_id from the authenticated token's own claims
 -- on every INSERT, so the policy WITH CHECK cannot strand a legitimate write.
 -- Date-ordered after the registry tail (20260930); it touches no column of any

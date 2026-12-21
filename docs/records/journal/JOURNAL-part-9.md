@@ -5215,3 +5215,148 @@ Open objectives carried verbatim: UPDR-01 wiring stays OPEN as owner-design work
 discriminator); PLG-LINETARGET-01 implementation stays OPEN as owner-design work (the sale model has
 no per-line discount field). The PR/push decision is the user (branch 0.0.42 has no upstream and no
 open PR).
+
+## 2026-12-17 - The day's 35 commits, and Round 70 stopped grading a path-qualified wrapper a cycle
+
+**Problem.** Round 70's unit was the one round 69 left: the def-keyed chain walk, the cycle
+terminals re-measured, and the three fresh roots read. Between the rounds the def-keyed walk itself
+landed on 2026-12-14 (50b1f9137 keyed each hop to the file the call site named; 451697016 told an
+IPC root from a forgotten caller; f6dc49a1d excluded fns inside a cfg(test) mod from both
+censuses). Over that HEAD the chain walk still printed ONE cycle terminal — `get_hardware_settings
+-> get_hardware_settings` — and one stale baseline root. The cycle was a name collision, not
+recursion: caller_sites graded the Tauri wrapper `fn get_hardware_settings`
+(apps/desktop-tauri/src/commands/settings.rs:142) as a `self` call because its enclosing fn shares
+the callee's name; the call at :147 is `kasirmu_bridge::settings::get_hardware_settings(&ctx,
+&base_dir)`, a call to a different definition, so the wrapper is a real caller of the bridge door.
+
+**Solution.** caller_sites now looks at what precedes the call (a 200-character window, path head
+ending in `::`) before calling a same-named enclosing fn `self`; only an unqualified call, a
+dot-receiver call, or a `self::` / `Self::` path names the enclosing definition. The desktop wrapper
+is therefore graded `no-tx` like any other caller, and the phantom cycle is gone. Two self-test
+directions pin the wrapper shape (`["no-tx"]`) and keep `Self::create_user_in_tx(self)` as
+`["self"]`. The stale baseline row `prepare_and_launch_update -> prepare_and_launch_update` was
+removed: the two settings stamps moved into save_pre_update_markers, which wraps them in one
+unchecked_transaction (e72de5a4b), so prepare_and_launch_update is no longer a multi-write fn. The
+other two fresh roots were already gone for a recorded reason: identity_sync.rs:150 and :176 are
+inside a `#[cfg(test)] mod` (excluded by f6dc49a1d).
+
+**Commits.** Round 70: `a5335db14` (checker + baseline; 2 files, +60/-14). Same-day tooling landed
+earlier in this session at 09:21: `61df6e4dc` (cite-lines no longer attributes a neighbour's symbol
+to a citation), `6c7aa2e33` (verify-core-size grades the per-file 1000-line budget),
+`6f841c373` (closes the 2026-12-10/11 register entries and their citations). The other 32 commits of
+the day, by theme: advisory lock and crash-safe restore — f4b0d0e73, 139b6aba5, docs 4f2431e59,
+3e7b0e11a; updater — 46d8ee6b8, 059eadfa7, 35393f8c5, docs 15745320b; retail cart / function bar /
+table / tile / low-stock / hold rows / reminder / price override — 7f29797f2, e1c302b98, 9a51f3feb,
+df2440396, 3c31d822f, 5d26a4033, cdac3b1e7, ddae0127c, ecb8829ce, 420e03318, 3c4660854, 85e6cd361,
+0cb728dac, 008c27aba; sales payment / receipt / modifier / price override / history-refund —
+0a651a227, f6dd965c2, 9857dee18, e05187a66, e8c72c0cb, a43e07be7; tables sub-view 24e1bf547; toast
+a11y 517041127; docs 7296c885c, 6afb376ff.
+
+**Test counts.** Targeted verification of the day's product fixes (this session): `cargo test -p
+platform-instance-guard` 11 passed; `cargo test -p kasirmu-mobile --lib recovery` 9 passed; `cargo
+test -p kasirmu-app --lib recovery` 12 passed (one first attempt crashed in clang; the retry was
+green); `cd ui && npx vitest run src/__tests__/RetailCartPanel.test.tsx
+src/__tests__/useVersionStatus.test.tsx src/__tests__/subViewTouchTargets.test.ts` 3 files / 102
+tests passed. Round 70 checker: self-test 146 directions OK; plain gate rc 0 with core-db 97 files /
+963 sites / 372 writes / 28 unresolved, modules 55/32/12/1, rest 664 files / 554 sites / 186 writes
+/ 68 unresolved; caller census 24 multi-write fns, 11 without a transaction; chain walk 198
+terminals — 130 tx / 14 no-tx / 1 dead-end / 0 cycle / 0 deeper than 8 / 53 ambiguous; baseline JSON
+valid, stale_baseline empty. Kill proof M-PATH (path-head condition replaced by `if True:` in a
+scratch copy) rc 1 with expected `['no-tx']`, got `['self']`; control OK - 146 direction(s).
+`wtree-guard own -> verify -> check` clean on both paths. Earlier tooling verification: cite-lines
+505 OK / 0 DRIFTED, citation-drift 0 findings; verify-core-size self-test 38/38, ladder 26/26, gate
+0 lines headroom, per-file longest 864/1000.
+
+**Remaining risks / follow-ups.** The three write_target rows through run_rekey are the static
+walk's closure-precision limit (write path is inside rotate_at_rest_rows's unchecked_transaction at
+rekey.rs:692-695; the read/report path's Skip visitor is invisible to the walk), recorded and not
+baselined. The 11 direct no-tx sites stay outside the gate the way --callers and --chains do. Only
+targeted suites ran today — the full `bash scripts/check.sh` and `cd ui && npm run check:all` were
+not re-run. The journal had no 2026-12-15 or 2026-12-16 entry; `git log --since 2026-12-15` shows
+164 commits. Freeze-plan §3.2 (Windows lane rebuild/digests) and §3.4 (tablet timing) remain open.
+
+MEDIA REFS: none.
+Open objectives carried verbatim: UPDR-01 wiring stays OPEN as owner-design work (needs a success
+discriminator); PLG-LINETARGET-01 implementation stays OPEN as owner-design work (the sale model has
+no per-line discount field). The PR/push decision is the user (branch 0.0.42 has no upstream and no
+open PR).
+
+## 2026-12-15 — Store POS retail UX refactor: 80 commits (backfilled 2026-12-17)
+
+**What landed.** A day-long Store POS retail pass, 80 commits, by theme:
+Store POS shell & layout — left sidebar (`692c8a042`), header and cart aligned with Restaurant POS
+(`0927cb356`), function bar as shortcut chips (`f2060aadf`, `592e8447a`, `4bbe4f7f9`), sub-view
+header/back chip (`031d3ea41`, `c46647bc4`), cart empty state and wording (`cff5033c3`, `018b05ef7`),
+sidebar copyright contrast (`d848e83f0`); product table/tiles/category strip — `ccc073f58`,
+`b4d439357`, `d05507463`, `381fe432c`, `1cc241e05`, `181c1b51b`, `6d9745235`, `c43629156`,
+`889bfcbfc`, `942f62b23`, `8cd82c551`, `35322e2ca`, `83a703595`, `eecc374d0`, `086f551ea`; cart line
+modifiers & chips (`9c14e6e38`, `338fad4ae`, `55d4a462f`, `1e1a4d3ab`, `b18d75e79`, `ec703ddaa`);
+touch targets to the 44px floor (`f79158ea3`, `0bb6628dd`, `cc5bec35b`, `ab14c229c`, `61e93628d`);
+modals (shift/product/customer/held/discount/payment) (`e364de4f7`, `7be4d0b76`, `5635b3dca`,
+`4587ed2e9`, `684418e34`, `5ba8ab28d`, `d16c34e3f`, `142cb9880`, `4d72378ee`, `27bd72f30`); overlay
+stacking & Escape (`05bab409a`, `a82ecd63d`, `f690f9f67`, `711bea398`, `4bfd38860`, `3713fa4f3`,
+`3f785f849`, `e1f68ad68`); retail wording/catalog (`5b61df4ba`, `6a7fe6569`, `315c5252a`); licence
+verdict opens the web dashboard (`f169b8014`, `94d69c90d`, `886dde9bf`, ADR `1674c8cb5`); mobile
+snapshot collision (`379b4cdeb`), APK download confinement (`52a249631`), bounded updater check
+(`011e1ae00`, `96afa1f5e`), release signing/attestation docs (`c6527fd39`, `9e9fe9c69`, `3868d4dee`,
+`0254ae927`, `05b9c1d21`, `635bd3b17`, `0c3bb324d`, `0805cafc2`, `ab0fa5f04`, `6ddc5f714`), misc
+(`1c31a24dd`, `109eac38d`, `5fd21e48e`).
+
+**Per-type/area counts:** refactor retail 26, fix retail 17, fix ui 8, docs release 4, fix mobile 3,
+feat retail 3, refactor sales 2, fix settings 2, fix scripts 2, fix release 2, docs ci 2, test ui 1.
+
+**Verification note:** no full `bash scripts/check.sh` or `cd ui && npm run check:all` was run that
+day; the day's verification is per-commit targeted suites recorded in each commit. Journal entry
+backfilled 2026-12-17 because no 2026-12-15 entry existed.
+
+MEDIA REFS: none.
+
+## 2026-12-16 — a11y floors, release/updater signing, and the install fixes: 49 commits (backfilled 2026-12-17)
+
+**What landed.** 49 commits: a11y — heading order and main landmark (`2af78cff2`, `dab9571da`),
+contrast AA in both themes (`625e07ffe`), 44px touch floor (`b91fb9dfa`, `855ce6a96`), gridcell
+roles (`fe6ae6652`), cart header banner (`ca9fb7c58`), category strip tablist keys (`8d706fb83`);
+ui — stacking/animation (`309e2ed0d`, `054fbb470`), update sentinel (`52e1ff94d`), kiosk idle guard
+(`4b2738d04`), theme token inheritance (`4c4c0287b`), jsdom Storage on Node 24 (`9caba224a`);
+release/updater signing — macOS payload by name (`0f3f0378a`), signing seed pubkey refusal
+(`d01a45dee`), post-SignPath re-sign (`90ea8baa4`), min_version normalization (`320f93c8e`), docs
+(`ad87f3477`, `83a78e3e3`, `419291e3d`); install — macOS DMG mount (`9303d7a85`), Windows exe launch
+(`975e65adb`), Debian package name (`fb0bf3b06`, `fa72a6468`), verified-path stdout (`e728f7817`);
+mobile — permission box after revoked grant (`8dd4ed4fb`), double-tap downloads (`7cb9c5ab7`),
+rollback markers in one transaction (`e72de5a4b`); PR #136 unblock (`074c366dc`, `88a906a8e`) and
+Android CI docs/run (`24c26b0e6`, `1fe78bd8a`, `1bf8561d9`); docs/skills/citations (`97ca3acfa`,
+`6be215f33`, `3141796f2`, `782a10e75`, `b8f119496`, `7adcaebed`, `41313e212`, `06e7288f5`,
+`77d9bc4d2`, `6371b9476`, `b5176fa87`, `93eb31303`, `982888b45`).
+
+**Per-type/area counts:** fix ui 7, fix install 4, fix ci 4, fix a11y 4, fix release 3, fix mobile 3,
+docs install 3, refactor retail 2, fix retail 2, docs release 2, test ui 1, test retail 1.
+
+**Verification note:** no full `bash scripts/check.sh` or `cd ui && npm run check:all` was run that
+day; per-commit targeted suites. Journal entry backfilled 2026-12-17.
+
+MEDIA REFS: none.
+
+## 2026-12-17 (late) — updater resume bounds, install purge, and the freeze-window close-out
+
+**Nine commits before close-out:** `53223d468` (surface APK checksum read errors),
+`d2157a38f` (install README correction), `dcdd70eb7` (Android NDK pipefail),
+`514472517` (purge Linux app cache), `6ca164341` (release desktop Update handle after install),
+`ac876da97` (resumed APK totals from Content-Range), `d37f7bf02` (docs), `eb153e0db` (refuse a
+resumed 206 at the wrong offset), `e50ef048e` (docs).
+
+**Close-out by this session:** re-anchored three stale comment citations and added the gate's own
+pragma to the three deliberate fixtures the comment-citations gate grades
+(`d67019192`, `281837a2c` — `node scripts/check-comment-citations.mjs` now 0 findings, 1387
+citations in 2232 files); closed `SET-WRITE-TX-01` in the register with the repair already landed
+in `a0d7b3e84` and re-verified `cargo test -p modules-settings` 23 passed + 1 doctest
+(`2b2ec862d`); backfilled the Dec 15/16 journal entries above.
+
+**Open:** full `bash scripts/check.sh` and `cd ui && npm run check:all` still not re-run since the
+last full pass; freeze-plan §3.2 (Windows lane rebuild/digests) and §3.4 (tablet timing) open;
+`TOP-PIN-01` and `TENANT-UNIQUE-01` need owner rulings; no push.
+
+MEDIA REFS: none.
+Open objectives carried verbatim: UPDR-01 wiring stays OPEN as owner-design work (needs a success
+discriminator); PLG-LINETARGET-01 implementation stays OPEN as owner-design work (the sale model has
+no per-line discount field). The PR/push decision is the user (branch 0.0.42 has no upstream and no
+open PR).

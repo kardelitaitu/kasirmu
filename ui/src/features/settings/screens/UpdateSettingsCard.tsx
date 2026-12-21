@@ -17,6 +17,7 @@ import {
 } from '@/api/updater';
 import { pendingOfflineCountScoped, retryOfflineSyncScoped } from '@/api/offline';
 import { isTabletShell } from '@/utils/shellKind';
+import { compareVersions, knownVersion } from '@/utils/updater-manifest';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import './UpdateSettingsCard.css';
 
@@ -149,10 +150,54 @@ export function UpdateSettingsCard() {
   // Safety gate: pending offline transactions
   const [offlineModalOpen, setOfflineModalOpen] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
-  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
+  /**
+   * The download/install action deferred behind the offline safety modal.
+   *
+   * A REF, not state: no render reads it, and the handlers that consume it run
+   * after an await (the sync drain), where a value captured by a closure would
+   * be stale. It is also the only way Cancel can reliably stop a deferred
+   * action: clearing state during an in-flight `handleSyncOffline` would not
+   * change the closure that call already captured, so a cancelled modal still
+   * fired the download the moment the queue drained.
+   */
+  const pendingActionRef = useRef<(() => void) | null>(null);
   const [syncingOffline, setSyncingOffline] = useState(false);
   /** Synchronous mirror of `syncingOffline` — see the re-entry guard in `handleSyncOffline`. */
   const syncingOfflineRef = useRef(false);
+  /**
+   * Re-entry guard for the two expensive legs: the APK download and the
+   * pre-update backup + installer handoff.
+   *
+   * Both buttons stay mounted until React re-renders the next step, and both
+   * handlers await the offline-queue gate BEFORE they do anything visible, so a
+   * double-tap reaches `executeDownload` / `executeInstall` twice before the
+   * step changes. On the download leg that means two writers on one `.part`
+   * file; on the install leg two `VACUUM INTO` snapshots of the vault and two
+   * backup-marker writes, then two installer handoffs for the same APK. The
+   * desktop shell has the same guard in `useUpdaterInstall` (`running`); the
+   * tablet card had none.
+   *
+   * A ref, read at CALL time, because the click's second event can arrive
+   * before any state update from the first has rendered. Set at the top of the
+   * handler and cleared in `finally`, so a failed attempt leaves the button
+   * usable and the retry paths still work.
+   */
+  const operationInFlightRef = useRef(false);
+  /**
+   * Synchronous mirror of "the offline-queue safety gate is still awaiting its
+   * answer".
+   *
+   * The gate awaits `pendingOfflineCountScoped` BEFORE it calls the download or
+   * install leg, and the step stays `available` / `ready` for that whole wait —
+   * so the row's other button, "Check for Updates", is still mounted and live.
+   * A click on it starts a second manifest check whose answer can overwrite the
+   * step (for example to `up_to_date`) while the action the gate is about to
+   * fire carries on in the background. The gate therefore claims the same
+   * synchronous guard the two legs use and releases it in `finally` (including
+   * when the action was deferred to the offline modal, whose Proceed button
+   * then runs the leg directly).
+   */
+  const gateInFlightRef = useRef(false);
 
   // Unlisten ref for download events
   const unlistenRef = useRef<UnlistenFn | null>(null);
@@ -213,6 +258,10 @@ export function UpdateSettingsCard() {
   // 1. Check for updates
   const handleCheckUpdate = useCallback(async () => {
     if (!sessionToken) return;
+    // A download or install is being prepared or is running: re-checking now
+    // would overwrite the step while the other operation continues, leaving
+    // the card claiming "up to date" during an active download.
+    if (gateInFlightRef.current || operationInFlightRef.current) return;
     setStep('checking');
     setErrorMessage(null);
 
@@ -243,6 +292,8 @@ export function UpdateSettingsCard() {
   // Execute actual download after safety check
   const executeDownload = useCallback(async () => {
     if (!sessionToken || !updateInfo?.downloadUrl || !updateInfo?.sha256) return;
+    if (operationInFlightRef.current) return;
+    operationInFlightRef.current = true;
 
     setStep('downloading');
     setErrorMessage(null);
@@ -280,6 +331,7 @@ export function UpdateSettingsCard() {
           updateInfo.downloadUrl,
           updateInfo.sha256,
           fileName,
+          updateInfo.fileSizeBytes ?? 0,
         );
 
         if (unlistenRef.current) {
@@ -311,12 +363,16 @@ export function UpdateSettingsCard() {
       // had failed that the app could not reach the server — a different problem
       // with a different remedy, and one this leg never attempted.
       setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-download-failed'));
+    } finally {
+      operationInFlightRef.current = false;
     }
   }, [sessionToken, updateInfo, l10n]);
 
   // Execute actual install after safety check
   const executeInstall = useCallback(async () => {
     if (!sessionToken || !downloadedApkPath) return;
+    if (operationInFlightRef.current) return;
+    operationInFlightRef.current = true;
 
     if (!canRequestInstall()) {
       // The permission really is missing as of this click, so refresh the state
@@ -325,6 +381,7 @@ export function UpdateSettingsCard() {
       // device policy revokes it).
       setInstallPermission(false);
       openPermissionSettings();
+      operationInFlightRef.current = false;
       return;
     }
 
@@ -381,6 +438,17 @@ export function UpdateSettingsCard() {
         // returns to this same WebView, and the visibilitychange effect above
         // rewinds it to 'ready' so the install can be retried.
         setStep('installer_open');
+      } else {
+        // Unlike the download leg (which reads the manifest and then errors),
+        // this arm had no refusal: on a non-tablet shell it fell straight out
+        // of the try block, leaving `step` on 'installing' -- a spinner with
+        // no control and no message, forever. The card only reaches 'ready'
+        // on the tablet shell, so this is a guard for a shell that changed
+        // under a mounted card rather than a path the UI offers; the refusal
+        // is the same sentence the check and download legs give.
+        setStep('error');
+        setFailedStep('install');
+        setErrorMessage(l10n.getString('settings-updater-android-only'));
       }
     } catch (err: unknown) {
       setStep('error');
@@ -392,6 +460,8 @@ export function UpdateSettingsCard() {
       // the time it can fail, the manifest was read and the APK verified, so
       // "could not check for updates" described work that had already succeeded.
       setErrorMessage(l10nErrorMessage(err, l10n, 'settings-updater-install-failed'));
+    } finally {
+      operationInFlightRef.current = false;
     }
     // `preparedRef` is deliberately absent: it is a ref, so it is read when the
     // callback RUNS rather than captured when it is created. That is the whole
@@ -401,22 +471,28 @@ export function UpdateSettingsCard() {
   // Safety Gate: check offline queue before proceeding with download or install
   const checkSafetyAndProceed = useCallback(
     async (action: () => void) => {
-      if (!sessionToken) {
-        action();
-        return;
-      }
+      if (gateInFlightRef.current || operationInFlightRef.current) return;
+      gateInFlightRef.current = true;
       try {
-        const count = await pendingOfflineCountScoped(sessionToken);
-        if (count > 0) {
-          setPendingCount(count);
-          setPendingAction(() => action);
-          setOfflineModalOpen(true);
-        } else {
+        if (!sessionToken) {
+          action();
+          return;
+        }
+        try {
+          const count = await pendingOfflineCountScoped(sessionToken);
+          if (count > 0) {
+            setPendingCount(count);
+            pendingActionRef.current = action;
+            setOfflineModalOpen(true);
+          } else {
+            action();
+          }
+        } catch {
+          // If offline check cannot be read, proceed directly
           action();
         }
-      } catch {
-        // If offline check cannot be read, proceed directly
-        action();
+      } finally {
+        gateInFlightRef.current = false;
       }
     },
     [sessionToken],
@@ -489,10 +565,9 @@ export function UpdateSettingsCard() {
       setPendingCount(remaining);
       if (remaining === 0) {
         setOfflineModalOpen(false);
-        if (pendingAction) {
-          pendingAction();
-          setPendingAction(null);
-        }
+        const action = pendingActionRef.current;
+        pendingActionRef.current = null;
+        action?.();
       }
     } catch {
       // keep modal open so user can choose to proceed anyway
@@ -500,15 +575,39 @@ export function UpdateSettingsCard() {
       syncingOfflineRef.current = false;
       setSyncingOffline(false);
     }
-  }, [sessionToken, pendingAction]);
+  }, [sessionToken]);
 
   const handleIgnoreOfflineAndProceed = useCallback(() => {
     setOfflineModalOpen(false);
-    if (pendingAction) {
-      pendingAction();
-      setPendingAction(null);
-    }
-  }, [pendingAction]);
+    const action = pendingActionRef.current;
+    pendingActionRef.current = null;
+    action?.();
+  }, []);
+
+  /**
+   * Close the safety modal without running the deferred action.
+   *
+   * Used by the Cancel button, the close (X), Escape and the overlay click.
+   * Dropping the action here is what keeps a cancelled sync from starting a
+   * download once the queue drains.
+   */
+  const handleOfflineCancel = useCallback(() => {
+    pendingActionRef.current = null;
+    setOfflineModalOpen(false);
+  }, []);
+
+  // The latest-version badge must only claim an AVAILABLE version when the
+  // manifest actually reports one newer than this build. A normal up-to-date
+  // check returns latestVersion === currentVersion, and rendering that next to
+  // the current badge read "Available Version: v0.0.41" for a device already on
+  // 0.0.41 — there was nothing available. Both sides go through knownVersion so
+  // the probe's '0.0.0' sentinel cannot manufacture a newer version either.
+  const latestVersion = knownVersion(updateInfo?.latestVersion);
+  const runningVersion = knownVersion(updateInfo?.currentVersion ?? currentVersion);
+  const hasNewerRelease =
+    latestVersion !== null &&
+    runningVersion !== null &&
+    compareVersions(latestVersion, runningVersion) > 0;
 
   return (
     <div className="update-settings-card" data-testid="update-settings-card">
@@ -540,13 +639,13 @@ export function UpdateSettingsCard() {
               Current Version: v0.0.41
             </Localized>
           </span>
-          {updateInfo?.latestVersion && (
+          {hasNewerRelease && latestVersion && (
             <span className="update-badge update-badge--latest">
               <Localized
                 id="settings-updater-latest-version"
-                vars={{ version: updateInfo.latestVersion }}
+                vars={{ version: latestVersion }}
               >
-                Available Version: v{updateInfo.latestVersion}
+                Available Version: v{latestVersion}
               </Localized>
             </span>
           )}
@@ -758,7 +857,12 @@ export function UpdateSettingsCard() {
               </p>
             </div>
 
-            {errorMessage && (
+            {errorMessage && installPermission && (
+              // Only while permission is actually held. If the operator revoked
+              // it (or the retry above bounced through the permission guard),
+              // the permission box below is the one action that can move the
+              // install forward; offering both was two primary buttons for
+              // different things, and the retry would only reopen Settings.
               // A refused HANDOFF, not a failed install: the backup and markers
               // are already written, so the only thing to retry is opening the
               // package installer. Retrying through the generic error limb would
@@ -860,11 +964,11 @@ export function UpdateSettingsCard() {
       {/* Offline Unsynced Transactions Safety Modal */}
       <Modal
         open={offlineModalOpen}
-        onClose={() => setOfflineModalOpen(false)}
+        onClose={handleOfflineCancel}
         title={l10n.getString('settings-updater-offline-warning-title')}
         footer={
           <div className="update-modal-actions">
-            <Button variant="secondary" onClick={() => setOfflineModalOpen(false)}>
+            <Button variant="secondary" onClick={handleOfflineCancel}>
               <Localized id="settings-updater-cancel">Cancel</Localized>
             </Button>
             <Button

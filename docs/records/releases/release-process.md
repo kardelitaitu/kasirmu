@@ -1,6 +1,12 @@
+<!-- Audit stamp: 2026-12-21 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-21: added the paragraph pinning that both manifest generators refuse a compatibility floor ABOVE the release version (vars.MIN_VERSION higher than the tag would strand every client, including the new release, below the gate). Earlier stamps kept below. -->
+<!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (2) · Repaired 2026-12-20: the tag-push paragraph now records that android.yml runs its own tag version gate (check-release-version.mjs) before building, because release.yml's release-validate is a separate workflow. Earlier stamps kept below. -->
+<!-- Audit stamp: 2026-12-20 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-20: step 3 now notes android.yml runs its own provenance attestation over the APK and latest-android.json (release.yml attests desktop assets only). Earlier stamps kept below. -->
+<!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: corrected the Android 416 recovery paragraph — the retry now re-requests without a Range header instead of writing the 416 error body into the just-truncated .part file; also corrected the workflow-state wording (Android is automated, iOS manual; release.yml waits for the Android assets). Earlier stamps kept below. -->
+<!-- Audit stamp: 2026-12-18 · updater lane · status: ACCURATE AFTER REPAIR (1) · version lock: 0.0.42 · Repaired 2026-12-18: step 4/5 said the draft publishes after the desktop inventory alone and Android attaches afterwards; release-publish now waits (up to 30 min) for the APK + latest-android.json and cross-checks the Android manifest URLs against attached assets before publishing. Earlier stamps kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 4 minor) · Full audit; the prior 2026-09-29 body is merged at the bottom as original evidence. · MAJOR — THE EMERGENCY-REVOCATION STEP SENT AN OPERATOR TO A FILE THAT DOES NOT EXIST. Under "If the private key is compromised mid-release", step 1 said to publish an advisory "via the project's SECURITY.md contact channel". There is no SECURITY.md at any path in this repository (the only hits are inside node_modules). The standing procedure and the on-call contact live in docs/security/INCIDENT_RESPONSE.md, whose Security Lead row names the address — repointed, with the missing-file fact recorded so the next reader does not re-hunt. · MINORS, all live paths a reader follows: docs/releases/CHANGELOG-<version>.md -> docs/records/releases/ (the 2026-10-02 move); apps/desktop-client/tauri.conf.json -> apps/desktop-tauri/tauri.conf.json in the rotation procedure; `oz-cloud-server.exe` and the `oz` CLI at crates/oz-cli -> `kasirmu-cloud.exe` and the `kasir` CLI at crates/kasirmu-cli (both renames complete in the tree); and the two cross-links in the closing paragraph, whose RELATIVE targets were already correct. · VERIFIED AND LEFT ALONE: workflow release.yml is LIVE with the three jobs the §3 table names; scripts/verify-release-workflow.py, bump-version.ps1, release.sh, check-release-version.mjs, check-updater-compat.mjs and generate-latest-json.mjs all exist; the UPDATER_PRIVATE_KEY hard-fail and the unsigned-Windows warning both match the workflow; the pubkey-rotation procedure's six steps are sound; the rollback section's immutability point is still true. · NOT re-measured: the tag conventions, the version-bump steps' effect on real manifests, and whether the pipeline produces installers — that needs a real tag push. The prior 2026-09-29 body follows. -->
 <!-- PRIOR AUDIT BODY (2026-09-29, preserved as plain text; delimiters stripped) — Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file: 184 lines, carrying a prior stamp and footer that this pass re-verified rather than redid. · The process document describes how a release is cut, and the parts of it that name live infrastructure were checked: the release trigger workflow exists, and the changelog-per-version convention it describes is visible in this very directory. · A STRUCTURAL OBSERVATION ABOUT THIS DIRECTORY, made here because the release process is what puts files in it. `docs/releases/` contains four per-version changelogs that stop at 0.0.34 while the branch is `0.0.40`, plus two operational documents (the first-release runbook and the mobile checklist) that this campaign has separately found carrying stale instructions — the checklist's iOS build trigger names a workflow that now exists only as an inert `.bak`. A release process that produces dated records and one that maintains live runbooks need two different review cadences, and stamping both identically treats the second as if it were the first. Not a defect in this document, which describes the cutting of a release rather than the maintenance of the documents that follow from one; recorded once so the distinction is available to whoever owns the process. · NOT re-measured: the individual commands, tag conventions and version-bump steps, which are this document's subject and were verified by the prior stamp against HEAD. Stamp and footer retained and re-dated; the prior evidence is not disturbed. -->
 # Release Process — kasir.mu
+<!-- Audit stamp: 2026-12-17 · updater lane · status: ACCURATE (one added paragraph) · Round 29 — added the Content-Range progress-total paragraph above; no existing claim re-audited. Prior stamps kept verbatim below. -->
 
 <!-- Superseded audit marker (2026-09-04, body kept verbatim) · DSH · status: ACCURATE · version lock: 0.0.36 · supersedes the same-day STALE-BY-INFRA-CHANGE stamp. Its central claim ("as of 2026-09-02 this triggers nothing") was accurate when written and was overtaken by R36-11: release.yml is live again, desktop-only. Step 3 rewritten to describe what the restored pipeline actually does, including the two failure modes that are easy to miss -- a missing UPDATER_PRIVATE_KEY hard-fails by design, and unsigned Windows installers only WARN. Mobile (android.yml/ios.yml) and release-time Docker images remain unautomated and are called out as such rather than implied -->
 
@@ -41,7 +47,10 @@ that operators must know how to rotate safely (audit finding **L-4**).
     attestation covering the installers, the macOS updater payload, both manifests,
     `SHA256SUMS.txt` and the install scripts, and a draft release published only
     after the asset inventory gate
-    passes.
+    passes. (The Android APK and `latest-android.json` are attached later by
+    `android.yml`, which runs its own provenance attestation over both files and
+    runs `check-release-version.mjs` before building, because release.yml's
+    `release-validate` is a separate workflow and cannot gate the Android job.)
 
     Two caveats that are easy to get wrong:
       * **`UPDATER_PRIVATE_KEY` must be set as a repository secret.** Without it
@@ -53,13 +62,13 @@ that operators must know how to rotate safely (audit finding **L-4**).
         configured**, and the build only emits a warning. Check the release page
         for a real publisher, not just for attached assets.
 
-    **Mobile is half automated.** `android.yml` is live (a `v*` tag or
+    **Android is automated; iOS is manual.** `android.yml` is live (a `v*` tag or
     `workflow_dispatch`): it builds the APK, generates `latest-android.json`, and
     attaches both to the release `release.yml` creates. `ios.yml` is still retired
     at `attic/ios.yml.bak`, so an IPA needs the manual route below. The Android
-    manifest is what the in-app updater polls, so a release that skips the attach
-    step does not fail anything — it just leaves every tablet on its current
-    version.
+    manifest is what the in-app updater polls; `release.yml` waits for the APK
+    and `latest-android.json` and fails the draft rather than publishing without
+    them.
 
     **The Android downgrade floor is `vars.MIN_VERSION`, the same repository
     variable the desktop manifest uses.** Set it and `android.yml` passes
@@ -81,6 +90,19 @@ that operators must know how to rotate safely (audit finding **L-4**).
     instead. Keep the value numeric (`0.0.40`, not `v0.0.40`): the client's
     `knownVersion` rejects a non-numeric string, which would silently disable
     the block; the generator now strips the prefix, and the self-test pins it.
+    On a merge, a per-platform `min_version` already in the manifest is carried
+    forward when the incoming fragment states none, so re-emitting one platform
+    no longer silently raises another platform's floor.
+
+    **Both generators refuse a floor ABOVE the release version.** A
+    `vars.MIN_VERSION` set higher than the tag (say `0.0.43` on a `v0.0.42`
+    release) leaves every client — including the new release itself — below
+    the compatibility gate, so the UI refuses the in-app install and sends
+    everyone to the website instead. `generate-latest-json.mjs` and
+    `generate-android-manifest.mjs` now throw on that input with the message
+    naming the floor and the release version, instead of emitting a manifest
+    that strands the fleet. A floor EQUAL to the release version is still
+    accepted: that is the legitimate "this release is the new minimum" case.
 
     **A tablet keeps only the three newest pre-update backups.** Each install
     attempt takes a `VACUUM INTO` snapshot of the store database into the app
@@ -115,7 +137,9 @@ that operators must know how to rotate safely (audit finding **L-4**).
     because an earlier attempt overshot or the APK was re-uploaded shorter —
     therefore failed identically on every retry, and the only way out was
     clearing the app's storage. `range_response_plan` now answers that status
-    with "discard the partial and restart from zero". The same function refuses
+    with "discard the partial and re-request without a Range header", because
+    a 416 body is the server's error explanation and not the APK. The same
+    function refuses
     a `206` to an unranged request, whose body is a fragment that would only
     fail later at the checksum, and keeps `404`/`5xx`/`403` as genuine failures
     rather than retrying them forever.
@@ -180,6 +204,20 @@ that operators must know how to rotate safely (audit finding **L-4**).
     their own test, because dropping either half of the condition left the
     suite green until those cases existed.
 
+    **A resumed tablet download no longer reports its own offset as the total.**
+    A `206 Partial Content` response may omit `Content-Length` (chunked transfer,
+    or a body reqwest decoded transparently from gzip), and the total was
+    computed as `initial_offset + content_length.unwrap_or(0)`. With no
+    length that is just the bytes already on disk, so the card showed 100% and
+    zero seconds remaining before a single new byte arrived. The total now
+    comes from the `Content-Range: bytes <start>-<end>/<total>` header when the
+    response is a resumed 206, falling back to the old sum only when that header
+    is absent or malformed; the rendered percentage is clamped at 100.
+
+    A `206` that names a start other than the offset requested is refused after
+    the partial is dropped: appending a fragment at the wrong position could
+    only fail at the checksum, and the next attempt has no `Range` left to send.
+
     The release-time Docker
     images were dropped when `release.yml` was restored: backend images are built
     by Northflank (`dev-ci.yml#northflank-deploy`), and an inventory gate
@@ -198,7 +236,7 @@ that operators must know how to rotate safely (audit finding **L-4**).
    - `UPDATER_CERT` (paid OV/EV cert, optional) — classic signtool signing.
    - **SignPath** (free public-trust signing for qualifying OSS projects) —
      the workflow uploads the Windows installers unsigned, submits them to
-     `signpath/github-action-submit-signing-request@v2` (gated on the
+     `signpath/github-action-submit-signing-request@v3.0` (gated on the
      `SIGNPATH_API_TOKEN` secret + three `SIGNPATH_*` variables), and
      uploads the signed result. This is the route that removes SmartScreen
      "unknown publisher" for **end users** without buying a certificate.
@@ -240,11 +278,15 @@ that operators must know how to rotate safely (audit finding **L-4**).
    (`tauri-plugin-updater` 2.10.1 → `minisign-verify 0.2.5`), proving the
    emitted signatures are accepted by the real client verifier. The release is
    created as a draft and only published after the asset inventory check
-   passes.
+   passes. Before flipping it, `release-publish` also waits (up to 30 minutes)
+   for `android.yml` to attach the APK and `latest-android.json` and checks
+   every URL in `latest-android.json` against the attached assets, so a failed
+   Android job leaves the draft unpublished rather than stranding every tablet
+   on a 404.
 5. **Mobile** — `android.yml` (tag-triggered) uploads the APK and
    `latest-android.json` into the same GitHub Release via `gh release upload`,
-   polling up to 30 minutes for `release.yml` to create it. iOS has no workflow:
-   `ios.yml` is retired and an IPA is attached by hand.
+   polling up to 30 minutes for `release.yml` to create the draft. iOS has no
+   workflow: `ios.yml` is retired and an IPA is attached by hand.
 6. **Announce** — publish the release notes (mirroring the new
    `CHANGELOG.md` section).
 
@@ -334,4 +376,4 @@ See [`docs/records/releases/checklist.md`](./checklist.md) and
 operational pre-release checks. Both are referenced from
 `scripts/release.sh`.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 21-12-26 by docs-auditor

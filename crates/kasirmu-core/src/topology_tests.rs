@@ -11,7 +11,7 @@ use serde_json::json;
 /// The semantic contract is vendored into kasirmu-core so server builds never
 /// depend on the UI tree (the `include_str!` above resolves to the local
 /// copy). The UI file remains the TypeScript side's source, and this test is
-/// the in-suite twin of `scripts/verify-topology-parity.py`: it requires the UI
+/// the in-suite twin of `scripts/verify/verify-topology-parity.py`: it requires the UI
 /// canonical file to be present and then fails on any byte of drift.
 ///
 /// It deliberately does NOT return early when the path is missing. The path
@@ -32,7 +32,7 @@ fn vendored_contract_matches_ui_canonical() {
          vendored crates/kasirmu-core/src/topologySemantics.json against that file, so a \
          missing path means it has checked nothing. Either the UI file was deleted or \
          this path went stale again (stores/ -> locations/ has already happened once); \
-         scripts/verify-topology-parity.py names the same pair.",
+         scripts/verify/verify-topology-parity.py names the same pair.",
         ui_path.display()
     );
     let ui_bytes =
@@ -42,7 +42,7 @@ fn vendored_contract_matches_ui_canonical() {
         ui_bytes.as_slice(),
         "vendored crates/kasirmu-core/src/topologySemantics.json drifted from \
          ui/src/features/locations/topologySemantics.json — copy the file \
-         across (scripts/verify-topology-parity.py enforces this too)"
+         across (scripts/verify/verify-topology-parity.py enforces this too)"
     );
 }
 

@@ -365,7 +365,7 @@ pub const DEBT_CEILING: usize = 97;
 /// the actor the permission check asks about -- and the session-scoped twin was already
 /// registered, so once the UI stopped naming the unscoped door (`7b756b9c7`) the shell
 /// kept the one that derives identity from the session and dropped the one that took it
-/// on faith. This retires a REGISTERED command, which `scripts/retire-legacy-commands.py`
+/// on faith. This retires a REGISTERED command, which `scripts/dev/retire-legacy-commands.py`
 /// refuses to do by design: it deletes unregistered leftovers, and a live door needs the
 /// call sites moved first.
 ///

@@ -2126,7 +2126,7 @@ fn a_deduction_entry_with_no_qty_understates_the_bound_and_refuses_the_refund() 
 }
 
 /// The refund ROW must carry the SALE's tenant. `refunds.tenant_id` is
-/// RLS-covered in PostgreSQL (scripts/generate-pg-migration.py RLS_TABLES), so
+/// RLS-covered in PostgreSQL (scripts/db/generate-pg-migration.py RLS_TABLES), so
 /// a refund left at the column DEFAULT is either invisible to its own tenant or
 /// visible to another one. The tenant is READ from the sale, never a literal.
 #[test]

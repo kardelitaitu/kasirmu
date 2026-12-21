@@ -1,6 +1,6 @@
 // ── Dynamic Fluent id families ──────────────────────────────────────
 //
-// scripts/verify-bundle-parity.py resolves only string literals. Every id
+// scripts/verify/verify-bundle-parity.py resolves only string literals. Every id
 // built from a template literal — `analytics-granularity-${g}`,
 // `topology-new-${type}`, `stock-transfers-status-${status}` — is invisible
 // to it, so a rename or a one-sided translation ships silently. For

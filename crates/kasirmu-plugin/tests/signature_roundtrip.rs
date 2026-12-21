@@ -1,4 +1,4 @@
-//! End-to-end proof that `scripts/sign-plugin.py` and the Rust verifier agree.
+//! End-to-end proof that `scripts/release/sign-plugin.py` and the Rust verifier agree.
 //!
 //! The unit tests in `signature_tests.rs` prove the verifier is correct in
 //! isolation, using a keypair generated inside Rust. They cannot prove the
@@ -67,7 +67,7 @@ fn seed_example(dir: &Path) {
 
 /// Read the public key PEM the signing tool prints.
 fn public_key_of(private: &Path) -> String {
-    let script = repo_root().join("scripts/sign-plugin.py");
+    let script = repo_root().join("scripts/release/sign-plugin.py");
     let out = python(
         &script,
         &["--key", &private.to_string_lossy(), "--print-public-key"],
@@ -83,7 +83,7 @@ fn public_key_of(private: &Path) -> String {
 #[test]
 #[ignore = "needs Python plus the cryptography package; run deliberately with --ignored"]
 fn signature_roundtrip_sign_then_load() {
-    let script = repo_root().join("scripts/sign-plugin.py");
+    let script = repo_root().join("scripts/release/sign-plugin.py");
     let tmp = kasirmu_test_support::tempdir();
     let key = tmp.path().join("key.pem");
     let plugins = tmp.path().join("plugins");

@@ -238,9 +238,9 @@ run "desktop lib tests" cargo test -p kasirmu-app --lib
 run "tablet registration gate" cargo test -p kasirmu-mobile --lib registration_gate -- --exact \
   commands::registration_gate_tests::drift_pin_debt_ceilings_only_shrink
 run "desktop registration gate" cargo test -p kasirmu-app --lib registration_gate
-run "ipc parity" python scripts/verify-ipc-parity.py
-run "ipc parity self-test" python scripts/verify-ipc-parity.py --self-test
-run "scoped coverage" bash scripts/verify-scoped-coverage.sh
+run "ipc parity" python scripts/verify/verify-ipc-parity.py
+run "ipc parity self-test" python scripts/verify/verify-ipc-parity.py --self-test
+run "scoped coverage" bash scripts/verify/verify-scoped-coverage.sh
 
 if [ -n "$SUITES" ]; then
   run "ui typecheck" npm --prefix ui run typecheck

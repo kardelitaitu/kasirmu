@@ -463,7 +463,7 @@ describe('DashboardScreen', () => {
   // ── R36-05: the default range anchors to the STORE, not the host ────
   // Expected values are computed with explicit UTC arithmetic here rather than
   // by calling isoToday/isoDaysAgo, so the assertion is independent of the code
-  // under test. scripts/check-tz-invariance.py runs this file under four host
+  // under test. scripts/checks/check-tz-invariance.py runs this file under four host
   // zones; if the range ever depended on the device calendar these would diverge.
   it('anchors the default range to the primary store timezone (R36-05)', async () => {
     resolveAllWithDefaults();

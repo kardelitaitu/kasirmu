@@ -1228,9 +1228,10 @@ describe('RetailPosScreen — interactions', () => {
     vi.mocked(salesApi.deleteHeldCartScoped).mockRejectedValueOnce(new Error('database is locked'));
 
     // The resume control is the row body (RetailModals.tsx:690), addressed by
-    // its aria-label ('Resume cart') rather than a data-testid — only the
-    // delete button has one.
-    const resumeBtns = screen.getAllByLabelText('Resume cart');
+    // its accessible name — the visible label/meta followed by an sr-only
+    // "Resume cart" suffix — rather than a data-testid (only the delete button
+    // has one).
+    const resumeBtns = screen.getAllByRole('button', { name: /resume cart/i });
     expect(resumeBtns.length).toBeGreaterThanOrEqual(1);
     await userEvent.click(resumeBtns[0]!);
 

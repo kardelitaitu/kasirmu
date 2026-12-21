@@ -1593,10 +1593,12 @@
   border: 1px solid var(--color-border-subtle);
 }
 
+/* No opacity fade on the timestamp: --color-toast-fg-muted is already the
+   muted tone, and 0.6 alpha dropped it to ~3.3:1 (dark) / ~2.7:1 (light)
+   against the toast panel — axe color-contrast serious on every toast. */
 .toast__timestamp {
   font-size: var(--text-2xs);
   color: var(--color-toast-fg-muted);
-  opacity: 0.6;
   margin-top: var(--space-0_5);
 }
 

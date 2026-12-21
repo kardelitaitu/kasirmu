@@ -525,7 +525,7 @@ fn provision_device_inner(
         becomes_primary = true;
     }
     // TENANT (RLS): `locations` is RLS-covered
-    // (scripts/generate-pg-migration.py RLS_TABLES) and this column was
+    // (scripts/db/generate-pg-migration.py RLS_TABLES) and this column was
     // previously left to its DEFAULT, so every provisioned location read
     // 'default' — the cloud quota detector counts locations per tenant
     // (apps/cloud-server/src/quota_detector.rs:330) and would score a paying

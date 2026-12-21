@@ -90,7 +90,7 @@ export function isBelowManifestFloor(
  * wins rather than "the one for my platform": the JS `Update` exposes no
  * `target`, so a caller cannot tell which `platforms[...]` entry the plugin
  * selected (`get_urls` picks `{os}-{arch}-{installer}`, then `{os}-{arch}`).
- * Taking the floor is the same rule `scripts/generate-latest-json.mjs` applies
+ * Taking the floor is the same rule `scripts/release/generate-latest-json.mjs` applies
  * when it merges fragments, and it errs toward refusing an incompatible install
  * rather than allowing one.
  */

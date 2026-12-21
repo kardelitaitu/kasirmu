@@ -99,7 +99,12 @@ export default function RetailFnBar({
       </button>
       {isEnabled(FEATURES.TABLE_MANAGEMENT) && (
         <button type="button" className="retail-fn-btn" onClick={onShowTables} aria-label={requiredLocalized(l10n, 'tables-title')}>
-          <span aria-hidden="true">🪑</span> {requiredLocalized(l10n, 'tables-title')}
+          {/* Stroke glyph, matching the sidebar's TablesGlyph — the last emoji
+              glyph in the function bar (the other chips draw stroke SVGs). */}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+            <path d="M4 8h16M4 8l1-3h14l1 3M5 8v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8" />
+          </svg>
+          {requiredLocalized(l10n, 'tables-title')}
         </button>
       )}
     </div>

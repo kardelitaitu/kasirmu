@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
+import { loginAs, selectWorkspace, submitPinIfNeeded, WORKSPACES } from './helpers';
 
 /**
  * E2E: New Flows — Hard Assertions (E2E-26 through E2E-29)
@@ -65,8 +65,10 @@ test.describe('Workspace Picker', () => {
     await storeCard.click();
     await page.waitForTimeout(2_000);
 
-    // Navigate back to workspace picker (Escape key).
-    await page.keyboard.press('Escape');
+    // Navigate back to workspace picker. Plain Escape is deliberately reserved
+    // for the POS screen's own overlays inside store-pos (workspace-nav-shortcuts.ts,
+    // since 05bab409a), so the emergency chord is the picker path from here.
+    await page.keyboard.press('Control+Shift+Escape');
     await page.waitForSelector('.workspace-home', { timeout: 10_000 });
 
     // The last-used workspace card should have an active dot.
@@ -114,6 +116,7 @@ test.describe('Session Lock', () => {
       await key.click();
       await page.waitForTimeout(80);
     }
+    await submitPinIfNeeded(page, 'session-lock-confirm');
 
     // Workspace home should reappear after unlock.
     await expect(page.locator('.workspace-home')).toBeVisible({ timeout: 10_000 });

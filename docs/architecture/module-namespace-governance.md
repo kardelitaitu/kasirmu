@@ -7,7 +7,7 @@
 **Status:** Adopted 2026-09-30; made **strict** 2026-10-03 (Phase 4 P4.5) — an undeclared cross-vertical
 dependency now fails the gate; the one remaining edge is baselined and grant-marked
 **Scope:** Phase 1 of the modular scaffolding plan (`todo-modular-scaffolding.md` §9.2), following ADR-62
-**Enforcement:** `scripts/verify-namespace-governance.py --strict` (gates.json id `namespace-governance`)
+**Enforcement:** `scripts/verify/verify-namespace-governance.py --strict` (gates.json id `namespace-governance`)
 
 ---
 
@@ -38,7 +38,7 @@ against a table owned by another vertical, except through the sanctioned reporti
 Phase 4's `NamespacedStore` will one day reject. Freezing the *set* now means the migration to
 Phase 2 can proceed without a moving target.
 
-**How it is checked:** `scripts/verify-namespace-governance.py` scans production `.rs` files under
+**How it is checked:** `scripts/verify/verify-namespace-governance.py` scans production `.rs` files under
 `modules/`, extracts the tables each one names in SQL, and compares against the table→module
 ownership map in §3. A reference to a table outside the file's own module (and outside the allowlist)
 is a **verdict** (exit 1) *only if it is not already in the frozen baseline*
@@ -94,7 +94,7 @@ A module that reads or writes another vertical's data declares the dependency in
 cross-vertical edge introduced in code without the matching manifest declaration is a review finding.
 
 **Rationale:** the manifest is the only machine-readable statement of what a module needs
-(`platform/kernel/src/manifest.rs:42-48`). A dependency that exists in SQL but not in the manifest is <!-- dead-ref: ok: verified 2026-10-19; manifest.rs:42-48 is the dependency-fields block the sentence names -->
+(`platform/kernel/src/manifest.rs:44-54` — `dependencies` at `:44`, `permissions` at `:48`, `capabilities` at `:54`). A dependency that exists in SQL but not in the manifest is
 invisible to `every_module_manifest_is_registered` and to any future ordering check.
 
 **How it is checked:** the checker compares declared `dependencies` against the cross-vertical tables
@@ -124,10 +124,10 @@ scattered across call sites.
 `capabilities` array from the ownership map plus declared dependencies (`read:<id>` + `write:<id>` when
 the module owns tables, plus `read:<dep>` per dependency — 36 capabilities across 14 manifests). The
 `capability-parity` gate (`scripts/gates.json`; `verify-namespace-governance.py --check-capabilities`)
-fails on any drift, and `--emit-capabilities` rewrites the manifests. The **runtime** half — routing the
-`NamespacedStore` grant set from the manifest at wrap time, and rejecting a grant naming an undeclared
-module — remains open (recorded as PARTIAL in `docs/records/superseded/phase4-implementation-tickets.md`); each
-module still constructs its store with an explicit `Grants` value.
+fails on any drift, and `--emit-capabilities` rewrites the manifests. The **runtime** half has also
+landed: eight wrapped repositories derive their grants via `Grants::from_manifest_json(OWNER, MANIFEST)`,
+and `Kernel::verify_namespace_grants` (`platform/kernel/src/kernel/lifecycle.rs:191`) checks them at boot
+(details and live verifier status in [`module-namespace-firewall.md`](module-namespace-firewall.md)).
 
 ---
 
@@ -157,9 +157,9 @@ schema. Derived from the tree, not from any plan.
 prose and the checker's `TABLE_OWNERS`); Phase 2's runtime `NamespacedStore` check needs a third copy
 in Rust, so the map was reduced to ONE source: `modules/ownership.json`. It is consumed by
 
-- `scripts/generate-ownership-map.mjs` → `crates/kasirmu-core/src/db/ownership.rs`
+- `scripts/dev/generate-ownership-map.mjs` → `crates/kasirmu-core/src/db/ownership.rs`
   (`cargo test -p kasirmu-core --lib ownership`), checked by `--check`;
-- `scripts/verify-namespace-governance.py` `TABLE_OWNERS`, checked by `--check-ownership`.
+- `scripts/verify/verify-namespace-governance.py` `TABLE_OWNERS`, checked by `--check-ownership`.
 
 Do not hand-edit either generated copy; change `modules/ownership.json` and re-run the generator. The
 table below is prose *about* that file and must be updated with it.
@@ -208,27 +208,28 @@ capability. Its baseline entry and T3 marker went with it. See
 The plan's Phase 4 replaces the soft posture. Delivered so far:
 
 - **P4.3** deleted `NamespacedStore::raw()`, so there is no unchecked-SQL hatch;
-- **P4.1 (manifest half)** populated every manifest `capabilities` array and added the `capability-parity`
-  gate; the runtime grant routing remains open;
+- **P4.1** populated every manifest `capabilities` array, added the `capability-parity` gate, and wired
+  the runtime half (`Grants::from_manifest_json` in 8 wrapped repos + `Kernel::verify_namespace_grants`
+  at `platform/kernel/src/kernel/lifecycle.rs:191`);
+- **P4.2** defined `pub trait ReportingFacade` (`crates/kasirmu-core/src/db/facade.rs:36`, impl at `:91`);
 - **P4.4** proved the manifest capability set is the boot-path boundary
   (`platform/startup/tests/boot_capability.rs`);
 - **P4.5** flipped this gate to `--strict`, so an undeclared dependency blocks;
+- **P4.6** published the completion page ([`module-namespace-firewall.md`](module-namespace-firewall.md));
 - reporting already uses the sanctioned facade (the sole bypass edge retired in Phase 3 P3.1).
 
-Still open: **P4.1 runtime half** (route `Grants` from the manifest at wrap time), **P4.2**
-(`trait ReportingFacade`), and **P4.6** (the completion page). The breakdown is in
-`docs/records/superseded/phase4-implementation-tickets.md`; the map is `modules/ownership.json`.
+Historical ticket breakdown: `docs/records/superseded/phase4-implementation-tickets.md`; the map is `modules/ownership.json`.
 
-When P4.6 lands, the allowlist and the baseline in §4 both empty. Until then, this document and
+Until the remaining frozen loyalty→gift_cards edge in §4 is retired, this document and
 `scripts/namespace-governance-baseline.json` are the frozen record of what is tolerated, and
-`scripts/verify-namespace-governance.py --strict` fails the moment a new violation appears.
+`scripts/verify/verify-namespace-governance.py --strict` fails the moment a new violation appears.
 
 ---
 
 
 > **Completion criteria** for the firewall this document describes are stated on one
 > page: [`module-namespace-firewall.md`](module-namespace-firewall.md). It names what is
-> mechanically true today and the one named runtime gap (P4.1 partial).
+> mechanically true today.
 
 ## References
 
@@ -236,11 +237,11 @@ When P4.6 lands, the allowlist and the baseline in §4 both empty. Until then, t
 - `docs/records/superseded/handler-census-phase0.md` §3 (the classified handler population)
 - `todo-modular-scaffolding.md` §9.2 (phased enforcement), §9.5 (reporting facade), §14 (actions)
 - `platform/kernel/src/manifest.rs` (the declaration Rule 3 reads)
-- `scripts/verify-namespace-governance.py` (the checker)
+- `scripts/verify/verify-namespace-governance.py` (the checker)
 - `docs/records/superseded/phase2-implementation-tickets.md` (the Phase 2 tickets these rules feed)
 - `docs/architecture/module-boot-sequence.md` (how a module is registered, gated, loaded, and started)
 - `modules/ownership.json` (the single source of the §3 table map)
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 21-12-26 by docs-auditor

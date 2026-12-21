@@ -564,7 +564,7 @@ pub const ALL: &[Migration] = &[
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.
 ///
 /// Generated from `20260813_init.sql` by
-/// `scripts/generate-pg-migration.py` (types mapped, foreign-key table
+/// `scripts/db/generate-pg-migration.py` (types mapped, foreign-key table
 /// order topologically sorted, SQLite triggers rewritten as plpgsql). The
 /// cloud server's `DbPool::connect_postgres` applies this instead of the
 /// SQLite registry; it is idempotent (`IF NOT EXISTS`, `ON CONFLICT DO

@@ -13,8 +13,8 @@
 //     let signature = Signature::decode(&signature_base64_decoded)?;
 //     public_key.verify(data, &signature, true)?;
 //
-// The integration check (`scripts/check-updater-compat.mjs`) signs installers
-// with `scripts/generate-latest-json.mjs`, then feeds the manifest through
+// The integration check (`scripts/checks/check-updater-compat.mjs`) signs installers
+// with `scripts/release/generate-latest-json.mjs`, then feeds the manifest through
 // THIS harness. If the signature is accepted here — by the exact same crate
 // the real client uses — it will be accepted by the real updater client,
 // closing the RELEASE-04 key-format compatibility loop end to end.
@@ -39,8 +39,8 @@
 
 #![deny(unsafe_code)]
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use minisign_verify::{PublicKey, Signature};
 use std::process::ExitCode;
 
@@ -59,8 +59,8 @@ fn verify_signature(data: &[u8], release_signature: &str, pub_key: &str) -> Resu
         PublicKey::decode(&pub_key_decoded).map_err(|e| format!("PublicKey::decode: {e}"))?;
     let signature_base64_decoded =
         base64_to_string(release_signature).map_err(|e| format!("signature base64/utf8: {e}"))?;
-    let signature =
-        Signature::decode(&signature_base64_decoded).map_err(|e| format!("Signature::decode: {e}"))?;
+    let signature = Signature::decode(&signature_base64_decoded)
+        .map_err(|e| format!("Signature::decode: {e}"))?;
     public_key
         .verify(data, &signature, true)
         .map_err(|e| format!("verify: {e}"))?;
@@ -98,7 +98,9 @@ fn main() -> ExitCode {
     }
     let (pubkey, signature, installer_path) = if core[0] == "--pubkey-file" {
         if core.len() != 5 || core[2] != "--signature-file" {
-            eprintln!("usage: --pubkey-file <pub.b64> --signature-file <sig.b64> <installer-path> [--output <file>]");
+            eprintln!(
+                "usage: --pubkey-file <pub.b64> --signature-file <sig.b64> <installer-path> [--output <file>]"
+            );
             return ExitCode::from(2);
         }
         let pubkey = match std::fs::read_to_string(&core[1]) {

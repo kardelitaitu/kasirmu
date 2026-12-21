@@ -115,6 +115,20 @@ body:has([aria-modal="true"]) .memo-stack {
   display: none;
 }
 
+/* An open menu is the active surface too, and it lives at the same depth the
+   dialogs do. Measured 1024x768 with ?memos=3: the Store POS Columns menu
+   (.retail-col-toggle-menu, z 500 inside .retail-pos) had its Stock and Hide
+   inactive rows hit-test to .memo-banner-text, because the workspace enter
+   animation (ws-page-enter, fill-mode both) keeps .workspace-fullscreen a
+   stacking context beneath this fixed stack. Setting .retail-pos's
+   container-type back to normal did NOT free the menu — only the animation's
+   stacking context did. The stack yields while any role=menu element is open
+   (the retail Columns menu and row context menu, and every other menu with
+   the same ARIA role), keyed on the role rather than a screen class. */
+body:has([role="menu"]) .memo-stack {
+  display: none;
+}
+
 /* Row wrapper: a pure height animator. Collapsed until mounted,
    collapsing when exiting; the bubble inside owns every visible
    transform. --memo-delay staggers a BATCH of simultaneous spawns (set

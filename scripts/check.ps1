@@ -101,7 +101,7 @@ function Step {
 # --- Phase 1: checks ----------------------------------------------------
 $pythonCommand = if (Get-Command "python3" -ErrorAction SilentlyContinue) { "python3" } elseif (Get-Command "python" -ErrorAction SilentlyContinue) { "python" } else { $null }
 if ($pythonCommand) {
-    Step -Name "architecture boundaries" -RetryCommand "$pythonCommand scripts/verify-architecture-boundaries.py --strict" -ScriptBlock { & $pythonCommand scripts/verify-architecture-boundaries.py --strict }
+    Step -Name "architecture boundaries" -RetryCommand "$pythonCommand scripts/verify/verify-architecture-boundaries.py --strict" -ScriptBlock { & $pythonCommand scripts/verify/verify-architecture-boundaries.py --strict }
 } else {
     Write-Host "FAIL architecture boundaries (Python is required)" -ForegroundColor Red
     exit 1
@@ -221,8 +221,8 @@ if ((Get-Command "npm" -ErrorAction SilentlyContinue) -and (Test-Path "ui/packag
 }
 
 # --- Generate stats.json -------------------------------------------------
-Step -Name "generate code stats" -RetryCommand "powershell -File scripts\stats.ps1" -ScriptBlock {
-    & powershell -File scripts\stats.ps1
+Step -Name "generate code stats" -RetryCommand "powershell -File scripts\dev\stats.ps1" -ScriptBlock {
+    & powershell -File scripts\dev\stats.ps1
 }
 
 # --- Auto-fix (convenience, LAST) ---------------------------------------

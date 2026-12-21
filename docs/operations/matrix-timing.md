@@ -164,9 +164,9 @@ uniform sizes, which this measurement disproves.
      `step` invocations (226 distinct labels); the shell/self-test adjacency the hazard note
      describes is still real, `step "shell syntax"` at `scripts/check.sh:1201` and the
      PowerShell pair at `:1209`; the probe that hazard is about now lands in `_scratch_dir`
-     (`scratch` at `scripts/verify-shell-syntax.py:420`), which is `ROOT / "target"`, so the fix described is
+     (`scratch` at `scripts/verify/verify-shell-syntax.py:420`), which is `ROOT / "target"`, so the fix described is
      the fix shipped; and
-     `scripts/verify-selftest-sweep.py`, the tool the ranking rests on, still exists.
+     `scripts/verify/verify-selftest-sweep.py`, the tool the ranking rests on, still exists.
      NOT RE-MEASURED, and left as the historical record it is: the 538 s total, the per-step
      seconds, the 0 s count, the sccache hit rate, and the serial-vs-concurrent 1.9x. Re-taking
      them means running the whole matrix on this host, which is the work this file exists to

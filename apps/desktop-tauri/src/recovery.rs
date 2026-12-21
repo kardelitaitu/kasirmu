@@ -12,15 +12,17 @@
 //! stays in place so an operator can read why. Success moves the request aside and leaves
 //! `kasirmu-core`'s pre-restore snapshot beside the database.
 //!
-//! Invariants: the request is claimed exactly once (a `create_new` lock file, held for
-//! the duration of the boot and released when it ends); a candidate that no longer validates
-//! is never promoted;
+//! Invariants: the request is claimed exactly once through an OS advisory lock on the
+//! lock file, held for the duration of the boot and released by the kernel when the handle
+//! closes (so a lock file left by a crashed boot is inert, not a wedge); a candidate that
+//! no longer validates is never promoted;
 //! the request path is derived in one place (`request_path_for`) and must stay
 //! byte-identical to the writer's in `kasirmu-bridge`.
 
 use std::path::{Component, Path, PathBuf};
 
 use kasirmu_core::db::{pre_restore_snapshot_path, restore_from, validate_candidate};
+use platform_instance_guard::{FileLockError, try_lock_exclusive};
 use serde::Deserialize;
 
 /// Filename infix and suffix of the restore request file.
@@ -92,10 +94,11 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// error: every failure is an [`Outcome::Refused`] the caller logs, and the app boots on
 /// the existing database either way.
 ///
-/// The request is claimed exactly once through a `create_new` lock file, so two boots
-/// racing on the same request cannot both swap. The claim lives only as long as this boot
-/// does: a completed swap archives the request, so there is nothing left to guard, and a
-/// refusal must not leave a stale lock that would block the next request.
+/// The request is claimed exactly once through an OS advisory lock on the lock file, so
+/// two boots racing on the same request cannot both swap. The lock lives only as long as
+/// this boot does: the open handle is dropped on every return path, and the kernel releases
+/// the lock even if the process dies. The lock file itself stays on disk; its mere
+/// existence never blocks a later boot.
 pub fn consume_pending_restore(db_path: &Path) -> Outcome {
     let request_path = request_path_for(db_path);
     if !request_path.is_file() {
@@ -210,35 +213,23 @@ enum ClaimError {
 
 /// Exclusive claim on the pending request, released when the boot finishes with it.
 ///
-/// The claim covers one boot's consumption and nothing longer. A completed swap has
-/// already archived the request, and a stale lock would refuse the NEXT restore request
-/// instead of a concurrent boot — so the file always goes on drop, on every path.
+/// The claim covers one boot's consumption and nothing longer, and it is held by an OS
+/// advisory lock on an open handle rather than by the existence of the lock file. A crash
+/// therefore cannot leave a lock that blocks the next boot: the kernel releases the lock
+/// when the process dies, and the leftover file is inert.
 struct BootLock {
-    path: PathBuf,
+    _lock: platform_instance_guard::ExclusiveFileLock,
 }
 
 impl BootLock {
-    /// Create the lock with `create_new`, so exactly one boot can win it.
+    /// Open the lock file and try to take its exclusive advisory lock without blocking.
     fn acquire(db_path: &Path) -> Result<Self, ClaimError> {
         let path = lock_path_for(db_path);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(_) => Ok(Self { path }),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(ClaimError::Held),
-            Err(e) => Err(ClaimError::Unusable(format!(
-                "cannot claim the restore lock '{}': {e}",
-                path.display()
-            ))),
+        match try_lock_exclusive(&path) {
+            Ok(lock) => Ok(Self { _lock: lock }),
+            Err(FileLockError::Held) => Err(ClaimError::Held),
+            Err(FileLockError::Unusable(reason)) => Err(ClaimError::Unusable(reason)),
         }
-    }
-}
-
-impl Drop for BootLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 

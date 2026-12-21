@@ -7,7 +7,7 @@
 # -- "root policy self-test" -- with
 #   TypeError: __init__() got an unexpected keyword argument
 #   'ignore_cleanup_errors'
-# because scripts/verify-root-policy.py passes
+# because scripts/verify/verify-root-policy.py passes
 # tempfile.TemporaryDirectory(..., ignore_cleanup_errors=True), which needs
 # Python 3.12, and a bare `python3` on this macOS host is 3.9.6. Every python step
 # in the matrix inherited that spelling, so the whole matrix -- 218 steps, the

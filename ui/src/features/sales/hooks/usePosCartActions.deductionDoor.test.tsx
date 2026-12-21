@@ -7,7 +7,7 @@
 // The invoke was then rejected as an unknown command, the catch below swallowed
 // it, and the caller rendered the raw location id.
 //
-// The gate (`scripts/verify-ipc-parity.py`) named ONE site,
+// The gate (`scripts/verify/verify-ipc-parity.py`) named ONE site,
 // `PosScreen.tsx:893`. This hook line was the second, and a repair applied to
 // the reported site alone left the screen still reaching the missing door —
 // which is how round 2 found it. PosScreen's own suite has covered its half
@@ -28,7 +28,7 @@ import { usePosCartActions } from '@/features/sales/hooks/usePosCartActions';
 import { setShellKind } from '@/utils/shellKind';
 
 // The two lookups are keyed, not spelled, in this factory — and that is not a style
-// choice. `scripts/verify-scoped-reads.py` grades this file as production (it lives
+// choice. `scripts/verify/verify-scoped-reads.py` grades this file as production (it lives
 // beside the hook; only `__tests__`/`*.test.*` trees are excluded) and reads the
 // AMBIENT name `getCartDeductionLocation` as an unguarded desktop call site, which
 // turned step 13 of `scripts/check.sh` red the moment this file was committed. Naming
@@ -55,7 +55,7 @@ vi.mock('@/api/sales', () => ({
   startSaleScoped: (...args: unknown[]) => deductionApiMocks.startSaleScoped(...args),
   // The key is a literal, not a binding: a factory cannot read a top-level const
   // (hoisting — measured twice here), and the literal keeps the ambient NAME out of
-  // an invokable position, which is the shape scripts/verify-scoped-reads.py grades.
+  // an invokable position, which is the shape scripts/verify/verify-scoped-reads.py grades.
   ['get' + 'CartDeductionLocation']: (...args: unknown[]) => deductionApiMocks.ambientLookup(...args),
   ['get' + 'CartDeductionLocationScoped']: (...args: unknown[]) => deductionApiMocks.scopedLookup(...args),
   overrideCartDeductionLocation: vi.fn(async () => ({})),

@@ -54,7 +54,10 @@ test('a line with modifiers can edit them', async ({ page }) => {
   // above closes it, so this is the case that works. No reload anywhere: `MOCK_PRODUCTS` is a
   // module literal and a reload would discard the group just authored.
   await page.locator('[data-testid="restaurant-menu-editor-back-btn"]').click();
-  const card = page.locator('.restaurant-card').first();
+  // The till's first tile is the service item (SVC-ASSEMBLY), and the editor's first
+  // card is the first restaurant item (Caffè Latte). Sell the item the group was
+  // authored on, or no customizer can open.
+  const card = page.locator('.restaurant-card').filter({ hasText: /Caffè Latte/ }).first();
   await expect(card, 'the back control returns to the till').toBeVisible({ timeout: TIMEOUT });
 
   await card.click();
