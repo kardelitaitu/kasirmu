@@ -283,12 +283,15 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 if let Some(state) = lan_app_handle.try_state::<AppState>() {
                                     let db = state.db.lock().await;
                                     let store = kasirmu_core::db::Store::new(&db);
-                                    for table in &tables {
-                                        if store.get_table(&table.id).ok().flatten().is_some() {
-                                            let _ = store.update_table(table);
-                                        } else {
-                                            let _ = store.create_table(table);
-                                        }
+                                    // LAN-01 follow-up (1): apply the snapshot
+                                    // monotonically (unknown rows created, known
+                                    // rows only when newer) instead of
+                                    // overwriting unconditionally.
+                                    if let Err(e) = store.apply_discovered_tables(&tables) {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "failed to apply a discovered table snapshot"
+                                        );
                                     }
                                 }
                                 let _ = lan_app_handle

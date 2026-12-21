@@ -645,3 +645,69 @@ fn apply_remote_table_status_rejects_an_unknown_status() {
     );
     assert_eq!(s.get_table("t1").unwrap().unwrap().status, "available");
 }
+
+/// LAN-01 follow-up (1): a discovery snapshot older than a local edit must not
+/// roll the floor plan back, while a newer snapshot is adopted and an unknown
+/// table is created.
+#[test]
+fn apply_discovered_tables_creates_unknown_and_only_applies_newer_snapshots() {
+    let conn = fresh();
+    let s = store(&conn);
+    let _ = s.create_table(&dummy_table("t1")).unwrap();
+    let local = s.update_table_status("t1", "reserved").unwrap();
+
+    // An older snapshot of t1 (stamped before the local edit) must lose.
+    let mut stale = local.clone();
+    stale.status = "available".into();
+    stale.name = "Stale name".into();
+    stale.updated_at = stamp(-60);
+    let applied = s
+        .apply_discovered_tables(&[stale, dummy_table("t2")])
+        .unwrap();
+    assert_eq!(applied, 1, "only the unknown table is created");
+    let after = s.get_table("t1").unwrap().unwrap();
+    assert_eq!(
+        after.status, "reserved",
+        "a stale snapshot must not roll the floor plan back"
+    );
+    assert_eq!(after.name, "Table t1");
+    assert_eq!(s.get_table("t2").unwrap().unwrap().name, "Table t2");
+
+    // A newer snapshot is adopted.
+    let mut newer = local.clone();
+    newer.status = "occupied".into();
+    newer.updated_at = stamp(60);
+    let applied = s.apply_discovered_tables(&[newer]).unwrap();
+    assert_eq!(applied, 1);
+    assert_eq!(s.get_table("t1").unwrap().unwrap().status, "occupied");
+}
+
+/// A snapshot with an empty `updated_at` is treated as "now", so it cannot
+/// beat a stamped local row, and a malformed row rejects the whole batch.
+#[test]
+fn apply_discovered_tables_rejects_an_invalid_row_without_partial_apply() {
+    let conn = fresh();
+    let s = store(&conn);
+    let mut good = dummy_table("t2");
+    good.updated_at = stamp(60);
+    let mut bad = dummy_table("t3");
+    bad.status = "on_fire".into();
+    bad.updated_at = stamp(60);
+    let err = s.apply_discovered_tables(&[good.clone(), bad]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "status",
+                ..
+            }
+        ),
+        "unexpected: {err:?}"
+    );
+    assert!(
+        s.get_table("t2").unwrap().is_none(),
+        "the batch must not partially apply when a row is invalid"
+    );
+    let applied = s.apply_discovered_tables(&[good]).unwrap();
+    assert_eq!(applied, 1);
+}
