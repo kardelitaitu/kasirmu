@@ -454,7 +454,7 @@ def hook_body_scripts(body: str) -> list[str]:
             heredoc_tag = m.group(1)
         lines.append(line)
     return sorted(set(re.findall(
-        r"scripts/([A-Za-z0-9_.-]+\.(?:py|sh|mjs))", "\n".join(lines))))
+        r"scripts/([A-Za-z0-9_./-]+\.(?:py|sh|mjs))", "\n".join(lines))))
 
 
 def hook_step_orphans(gates: list[dict]) -> list[str]:
@@ -492,7 +492,7 @@ def hook_step_orphans(gates: list[dict]) -> list[str]:
     for m in re.finditer(r'^\s*step\s+"([^"]+)"\s+"([^"]+)"', check, re.M):
         label, cmd = m.group(1), m.group(2)
         label_scripts.setdefault(label, set()).update(
-            re.findall(r"scripts/([A-Za-z0-9_.-]+\.(?:py|sh|mjs))", cmd))
+            re.findall(r"scripts/([A-Za-z0-9_./-]+\.(?:py|sh|mjs))", cmd))
 
     reachable: set[str] = set()
     for g in gates:

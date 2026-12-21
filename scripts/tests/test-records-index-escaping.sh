@@ -30,7 +30,7 @@ has_raw_link_to() { grep -qE "(^|[^\\])\]\($1\)" "$2"; }
 
 docs() {
   local base="$1"
-  mkdir -p "$base/docs/records" "$base/docs/decisions" "$base/docs/observability" "$base/scripts"
+  mkdir -p "$base/docs/records" "$base/docs/decisions" "$base/docs/observability" "$base/scripts/dev"
   {
     echo "# ADR #99: JOURNAL](JOURNAL-TAMPERED.md) tamper probe"
     echo
