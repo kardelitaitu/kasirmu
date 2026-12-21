@@ -228,8 +228,22 @@ export function buildFragment({ version, notes, abi, bytes, url, versionCode, mi
   if (bytes.length === 0) {
     throw new Error("the APK payload is empty — refusing to publish a zero-byte asset");
   }
+  const released = requireReleaseVersion(version, "version");
+  const floor = minVersion
+    ? requireReleaseVersion(minVersion, "min_supported_version")
+    : undefined;
+  // A floor ABOVE the release version puts every tablet below the compatibility
+  // gate: the client reports belowMinSupported for a release that can never
+  // install itself in place. That is a misconfigured vars.MIN_VERSION, not a
+  // release; refuse it here rather than publishing a manifest that strands
+  // every tablet on the website-download route.
+  if (floor && compareSemver(floor, released) > 0) {
+    throw new Error(
+      `min_supported_version '${floor}' is above the release version '${released}' — every device would be below the floor`
+    );
+  }
   const fragment = {
-    version: requireReleaseVersion(version, "version"),
+    version: released,
     release_date: releaseDate || new Date().toISOString(),
     platforms: {
       [abi]: {
@@ -244,7 +258,7 @@ export function buildFragment({ version, notes, abi, bytes, url, versionCode, mi
   // emitting null for a u64 would not be.
   if (Number.isFinite(versionCode)) fragment.version_code = versionCode;
   if (notes) fragment.notes = notes;
-  if (minVersion) fragment.min_supported_version = requireReleaseVersion(minVersion, "min_supported_version");
+  if (floor) fragment.min_supported_version = floor;
   return fragment;
 }
 
@@ -703,6 +717,37 @@ function selfTest() {
     }
     check(versionThrew, `non-numeric version accepted (${label})`);
   }
+
+  // 15. A compatibility floor ABOVE the release version is a misconfigured
+  //     vars.MIN_VERSION, not a release: every tablet would classify this very
+  //     release as below its floor, so the in-app update could never install in
+  //     place. Refuse it; a floor EQUAL to the release is the legitimate "this
+  //     release is the new minimum" case and must pass.
+  for (const minVersion of ["0.0.43", "v1.0.0"]) {
+    let aboveThrew = false;
+    try {
+      buildFragment({
+        version: "0.0.42",
+        abi: "android-arm64-v8a",
+        bytes: Buffer.from("x"),
+        url: "u",
+        minVersion,
+      });
+    } catch {
+      aboveThrew = true;
+    }
+    check(aboveThrew, `min_supported_version above the release version accepted (${minVersion})`);
+  }
+  check(
+    buildFragment({
+      version: "0.0.42",
+      abi: "android-arm64-v8a",
+      bytes: Buffer.from("x"),
+      url: "u",
+      minVersion: "0.0.42",
+    }).min_supported_version === "0.0.42",
+    "min_supported_version equal to the release version was refused or dropped"
+  );
 
   if (failures.length > 0) {
     for (const failure of failures) console.error(`FAIL ${failure}`);

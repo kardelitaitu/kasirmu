@@ -124,15 +124,28 @@ function requireReleaseVersion(value, what) {
 }
 
 function buildFragment({ version, notes, platform, signature, url, minVersion }) {
+  const released = requireReleaseVersion(version, "version");
+  const floor = minVersion ? requireReleaseVersion(minVersion, "min_version") : undefined;
+  // A floor ABOVE the release version puts every client (including this
+  // release itself) below the compatibility gate: the UI refuses the in-app
+  // install and sends the operator to the website, so the release can never
+  // update the fleet in place. That is a misconfigured vars.MIN_VERSION, not a
+  // release; refuse it here rather than publishing a manifest that strands
+  // everyone.
+  if (floor && compareSemver(floor, released) > 0) {
+    throw new Error(
+      `min_version '${floor}' is above the release version '${released}' — every client would be below the floor`
+    );
+  }
   const fragment = {
-    version: requireReleaseVersion(version, "version"),
+    version: released,
     notes,
     pub_date: new Date().toISOString(),
     platforms: {
       [platform]: { signature, url },
     },
   };
-  if (minVersion) fragment.min_version = requireReleaseVersion(minVersion, "min_version");
+  if (floor) fragment.min_version = floor;
   return fragment;
 }
 
@@ -403,6 +416,33 @@ function selfTest() {
       console.error(`FAIL non-numeric version accepted (${label})`);
       process.exit(1);
     }
+  }
+
+  // A compatibility floor ABOVE the release version is a misconfigured
+  // vars.MIN_VERSION, not a release: every client — including this build —
+  // compares below the floor and the UI refuses the in-app install. The
+  // generator must refuse it rather than publish a manifest that strands the
+  // whole fleet on the website-download route. A floor EQUAL to the release
+  // version is the legitimate "this release is the new minimum" case and must
+  // still pass.
+  for (const [label, minVersion] of [
+    ["min_version above version", "0.0.43"],
+    ["min_version above version (v-prefixed)", "v1.0.0"],
+  ]) {
+    let aboveThrew = false;
+    try {
+      buildFragment({ ...baseArgs, minVersion });
+    } catch {
+      aboveThrew = true;
+    }
+    if (!aboveThrew) {
+      console.error(`FAIL ${label} accepted`);
+      process.exit(1);
+    }
+  }
+  if (buildFragment({ ...baseArgs, minVersion: "0.0.42" }).min_version !== "0.0.42") {
+    console.error("FAIL min_version equal to the release version was refused or dropped");
+    process.exit(1);
   }
 
   // A flag name without its value is a usage error, not a silently undefined
