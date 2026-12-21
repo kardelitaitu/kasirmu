@@ -2129,3 +2129,42 @@ fn apply_push_outcomes_truncated_results_leave_trailing_items_pending() {
         "an item with no outcome must stay pending, never inherit a neighbour's"
     );
 }
+
+/// TAX-CEIL-01 follow-up: the platform APPLY path re-validates the authoring
+/// ceiling. A snapshot rate above `MAX_TAX_RATE_BPS` is skipped, the valid
+/// sibling still imports.
+#[test]
+fn import_snapshot_refuses_a_tax_rate_above_the_authoring_ceiling() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let snapshot = transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![],
+        tax_rates: vec![
+            tax_rate(
+                "r-over",
+                "Too High",
+                kasirmu_core::db::tax::MAX_TAX_RATE_BPS + 1,
+            ),
+            tax_rate("r-ok", "VAT", 1100),
+        ],
+        users: vec![],
+    };
+    import_snapshot(&store, &snapshot).expect("the valid row must still import");
+    let over: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM tax_rates WHERE id = 'r-over'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(over, 0, "the over-ceiling rate must be skipped");
+    let ok: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM tax_rates WHERE id = 'r-ok'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ok, 1);
+}

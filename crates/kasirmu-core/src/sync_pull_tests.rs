@@ -139,3 +139,41 @@ fn upsert_tax_rates_refuses_a_directive_outside_the_statutory_alphabet() {
         .unwrap();
     assert_eq!(count, 0, "the refused row must not have been inserted");
 }
+
+/// TAX-CEIL-01 follow-up: the APPLY path re-validates the authoring ceiling.
+/// A snapshot rate above `MAX_TAX_RATE_BPS` is refused (skipped) rather than
+/// written, and the existing local row keeps its value.
+#[test]
+fn upsert_tax_rates_refuses_a_rate_above_the_authoring_ceiling() {
+    let mut conn = crate::migrations::fresh_db();
+    let ceiling = crate::db::tax::MAX_TAX_RATE_BPS;
+    let rows: Vec<SnapshotTaxRate> = serde_json::from_str(&format!(
+        r#"[{{"id":"t-over","name":"Too High","rate_bps":{},"is_default":false,"is_inclusive":false,"rounding_mode":""}},
+            {{"id":"t-ok","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":false,"rounding_mode":""}}]"#,
+        ceiling + 1
+    ))
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    let landed = upsert_tax_rates(&tx, &rows).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        landed, 1,
+        "the over-ceiling row is skipped, the valid one lands"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM tax_rates WHERE id = 't-over'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "the over-ceiling rate must not be inserted");
+    let ok: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM tax_rates WHERE id = 't-ok'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ok, 1);
+}
