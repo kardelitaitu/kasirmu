@@ -58,7 +58,12 @@ const TIMEOUT = 20_000;
  */
 async function openWithLine(page: Page): Promise<void> {
   await seedCourseFiring(page);
-  await openRestaurantPosWithItem(page);
+  // The till's first tile is the service item (SVC-ASSEMBLY, "PC Assembly & Burn-in
+  // Service"), which has no RESTAURANT course inferred from its 'Accessories & Cables'
+  // category. A restaurant item with a Hot Drinks / Cold Drinks category lands as
+  // 'Beverage' — pick Caffè Latte explicitly so the assertions below test the inferred
+  // state, not the service product's placeholder.
+  await openRestaurantPosWithItem(page, 'owner', /Caffè Latte/);
   // The chip proves the setting was read AND the workspace gate passed.
   await expect(
     page.locator('[data-testid="cart-line-course-chip"]').first(),

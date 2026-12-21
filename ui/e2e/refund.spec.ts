@@ -79,9 +79,14 @@ test.describe('Refund Flow', () => {
     // In store-pos workspace, sales history is a sub-view opened via F6.
     await page.keyboard.press('F6');
 
-    // Sales history container must render.
+    // Sales history container must render. The Store POS sub-view hosts the
+    // screen via RetailSubViews with hideTitle, so the page title lives on the
+    // minimal RetailHeader (.retail-header-name) instead of .sales-history-title.
     await expect(page.locator('.sales-history')).toBeVisible({ timeout: TIMEOUT });
-    await expect(page.locator('.sales-history-title')).toContainText('Sales', { timeout: 5_000 });
+    await expect(page.locator('.retail-header--minimal .retail-header-name')).toContainText(
+      /History/i,
+      { timeout: 5_000 },
+    );
 
     // The sales table must have at least one row (pre-seeded + the one we just completed).
     const rows = page.locator('.sales-history-table tbody tr');

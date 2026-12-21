@@ -294,7 +294,7 @@ test.describe('Narrow shell (<=640px content slot)', () => {
     await resizeTo(page, WIDE);
     const wide = await measureRetailTier(page);
     expect(wide.stockDisplay, `stock lane folded at ${WIDE.label}`).toBe('table-cell');
-    expect(wide.tableLayout, `table sized at ${WIDE.label}`).toBe('auto');
+    expect(wide.tableLayout, `table sized at ${WIDE.label}`).toBe('fixed');
     expect(wide.fnBarWrap, `fn bar wrapped at ${WIDE.label}`).toBe('nowrap');
 
     // 880px tier only: the 640px tier must NOT fire here. This is the boundary
@@ -303,7 +303,7 @@ test.describe('Narrow shell (<=640px content slot)', () => {
     await resizeTo(page, TABLET);
     const tablet = await measureRetailTier(page);
     expect(tablet.stockDisplay, `640px tier fired at ${TABLET.label}`).toBe('table-cell');
-    expect(tablet.tableLayout, `640px tier fired at ${TABLET.label}`).toBe('auto');
+    expect(tablet.tableLayout, `640px tier fired at ${TABLET.label}`).toBe('fixed');
     expect(tablet.fnBarWrap, `640px tier fired at ${TABLET.label}`).toBe('nowrap');
 
     for (const vp of NARROW_VIEWPORTS) {

@@ -124,12 +124,15 @@ test('the till offers the authored group when the item is sold', async ({ page }
   // Leave the editor WITHOUT a reload. With no form open the back button returns to the till
   // in one click — measured (`RESTAURANT_CARD=27`).
   await page.locator('[data-testid="restaurant-menu-editor-back-btn"]').click();
-  await expect(page.locator('.restaurant-card').first()).toBeVisible({ timeout: TIMEOUT });
+  // The authored group lives on the editor's first restaurant item (Caffè Latte);
+  // the till's first tile is the service item, which carries no group.
+  const authoredCard = page.locator('.restaurant-card').filter({ hasText: /Caffè Latte/ }).first();
+  await expect(authoredCard).toBeVisible({ timeout: TIMEOUT });
 
   // THE LINK THIS CASE ADDS: a product WITH groups must open the customizer instead of
   // adding straight to the cart (`RestaurantMenu.tsx:255-262`). Tapping the first tile and
   // getting a line in the cart would mean the group the operator just authored was ignored.
-  await page.locator('.restaurant-card').first().click();
+  await authoredCard.click();
 
   const modal = page.locator('.modifier-modal');
   await expect(

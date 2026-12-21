@@ -122,8 +122,14 @@ export async function selectWorkspace(
     if (backVisible) {
       await backBtn.click();
     } else {
-      // Press Escape as fallback to return to workspace picker.
+      // Plain Escape returns to the picker for ordinary workspaces, but the two
+      // POS workspaces reserve it for their own layers (workspace-nav-shortcuts.ts).
+      // Ctrl+Shift+Escape is the documented emergency escape that always returns
+      // to the picker, even from a POS workspace.
       await page.keyboard.press('Escape');
+      if (!(await workspaceHome.isVisible({ timeout: 1_500 }).catch(() => false))) {
+        await page.keyboard.press('Control+Shift+Escape');
+      }
     }
     await workspaceHome.waitFor({ timeout: 10_000 });
   }
@@ -359,13 +365,15 @@ export async function openRestaurantCart(page: Page): Promise<void> {
 export async function openRestaurantPosWithItem(
   page: Page,
   role: 'owner' | 'staff' = 'owner',
+  product?: RegExp,
 ): Promise<void> {
   await loginAs(page, role, '1234');
   await selectWorkspace(page, WORKSPACES.RESTAURANT_POS);
 
   const productCards = page.locator('.restaurant-card');
-  await expect(productCards.first()).toBeVisible({ timeout: 15_000 });
-  await productCards.first().click();
+  const card = product ? productCards.filter({ hasText: product }).first() : productCards.first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await card.click();
 
   await openRestaurantCart(page);
   await expect(page.locator('[data-testid="cart-panel-line-item"]').first()).toBeVisible({
