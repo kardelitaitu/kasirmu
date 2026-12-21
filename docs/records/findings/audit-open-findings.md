@@ -695,6 +695,12 @@ reproduce; each correction is inline, in the bullet that carries it.
   the three a green `--staged-only` is a statement about the mutable surface — which is exactly how a
   working-tree claim gets read as a HEAD claim, by the next hook log or the next agent. Owner: the
   three `scripts/verify-*.py` paths.
+  **CLOSED 2026-12-22** (rounds 13–14): `verify-ftl-orphans.py` already read the index;
+  `verify-migration-column-types.py` now reads staged bytes from the index (`git show :<path>`,
+  rung 8 of its ladder) in `9a930c18f`; `verify-bundle-parity.py` now reads staged bytes from
+  the index and its rung 5 stages a real git index then cleans the working copy — only an
+  index reader passes — in `ea16fc4a9`. The three paths now share the promoted semantics:
+  `--staged-only` judges what a commit will contain.
 - **GI-4 — five unwired checkers (seven files): verification that reads as coverage and enforces
   nothing.** Census 11:41 +07 over the **30** tracked `scripts/verify-*`: 21 are named in
   `.github/workflows/dev-ci.yml`, 23 in `scripts/check.sh` or `scripts/check-ui.mjs`, 3 in
@@ -5984,4 +5990,5 @@ command(s) resolve"; `json.loads(scripts/gates.json)` → 161 gates.
 **Remaining (still open, deliberately):** GI-2's structural gap (nothing refreshes or
 validates the prose numbers) is unchanged; the `ipc-parity` figures will drift again. GI-3
 (`--staged-only` reads the working tree in migration-column-types and bundle-parity) is
-still open — a reader-side fix across two scripts with their own self-tests.
+**CLOSED 2026-12-22** — landed in `9a930c18f` (migration column-type checker) and `ea16fc4a9`
+(bundle-parity); see the GI-3 entry above.

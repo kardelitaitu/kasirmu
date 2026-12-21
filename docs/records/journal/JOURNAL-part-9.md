@@ -5642,3 +5642,24 @@ ipc-parity figures (1 file, +4/−4).
 **Verification:** `verify-ci-docs-drift.py` 0 drift items (+ self-test ladder PASS);
 `verify-gate-completeness.py` OK (+ self-test 34 cases, shell ladder 9 cases);
 `check-gate-runners.py` every declared runner resolves. No push.
+
+## 2026-12-22 — GI-3 closed: all three `--staged-only` gates read the index
+
+**Problem:** the flag named "staged" meant three things. `verify-ftl-orphans.py` read the
+index already; `verify-migration-column-types.py` read staged NAMES from the index but BYTES
+from the working copy; `verify-bundle-parity.py` read the full working-copy content for its
+positional paths. Two of the three therefore let a green `--staged-only` describe content a
+commit does not contain.
+
+**Solution:** both laggards read the staged blob via `git show :<rel>`. Migration ladder
+rung 8 and bundle-parity rung 5 stage a fixture in a real temp git index and clean the
+working copy; a mutation back to disk reads makes each rung fail.
+
+**Commits:** `9a930c18f` — fix(verify): judge staged migration bytes from the git index
+(1 file, +75/−13); `ea16fc4a9` — fix(verify): judge staged bundle-parity files from the
+git index (1 file, +60/−16).
+
+**Verification:** `verify-migration-column-types.py --self-test` — LADDER OK (8 rungs);
+`verify-bundle-parity.py --self-test` — SELF-TEST OK (6 cases) + SHELL LADDER OK (6 cases);
+default bundle-parity run — 0 missing keys; `check-comment-citations.mjs` — no findings.
+No push.
