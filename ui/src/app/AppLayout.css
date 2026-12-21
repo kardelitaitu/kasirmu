@@ -825,3 +825,18 @@
   flex-wrap: wrap;
   padding: var(--space-2) var(--space-4);
 }
+/* The inactive-licence badge is the one actionable verdict in the boot row
+   (AppShell.tsx BootStatusBadges). It stays a .badge so the row keeps its
+   shape, but it is a control now, so it needs the affordances a static pill
+   never did: a pointer, a hover, and a visible focus ring. */
+.boot-badge--action {
+  cursor: pointer;
+  transition: filter var(--duration-150) var(--ease-out);
+}
+.boot-badge--action:hover {
+  filter: brightness(0.94);
+}
+.boot-badge--action:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}

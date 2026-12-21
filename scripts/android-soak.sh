@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/android-soak.sh
 #
-# R5 (done-todo-android-4gb-optimization-audit.md §3): the soak leg, as a script.
+# R5 (docs/plans/_done/done-todo-android-4gb-optimization-audit.md §3): the soak leg, as a script.
 # Renamed 2026-10-14 when the plan earned its `done-` prefix.
 #
 # Samples the tablet app's resident set over adb across a background/doze cycle

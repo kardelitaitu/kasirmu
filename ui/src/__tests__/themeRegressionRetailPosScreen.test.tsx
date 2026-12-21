@@ -5,9 +5,10 @@
 // initialised from an opted-out localStorage key, a one-shot
 // `prefers-color-scheme` read, an underscore-prefixed dead setter, and
 // a missing import from the global `ThemeProvider` family. This file
-// fails loudly if any of the four reappear, AND asserts the positive
-// consumer pattern is still wired, so a future refactor that drops
-// the global theme coupling fails in the other direction too.
+// fails loudly if any of the four reappear, AND asserts the retail root
+// does not re-declare data-theme (see the 2026-12-16 note at the bottom):
+// a local theme attribute outranked the inline contrast and brand-colour
+// overrides ThemeProvider writes on <html>.
 //
 // We deliberately run in the default happy-dom env (NOT node), because
 // the project-wide test-setup.ts calls `localStorage.clear()` in a
@@ -66,13 +67,20 @@ describe('Theme audit Step E — RetailPosScreen anti-pattern guard', () => {
     expect(source).not.toMatch(/useState<\s*'light'\s*\|\s*'dark'\s*>/);
   });
 
-  it('consumes the global ThemeProvider family (P2-7 closure)', () => {
+  // 2026-12-16: the screen no longer imports useTheme/useOptionalTheme. A
+  // local data-theme={theme} on .retail-pos re-declared the static token
+  // block at that node and outranked the inline --color-accent-fg (and the
+  // brand-colour palette) ThemeProvider writes on <html>: measured #1C2B45
+  // on #147EFB = 3.65:1 where the html value was #ffffff. Theme is now
+  // inherited from <html data-theme>, so the positive assertion is the
+  // ABSENCE of a local re-declaration here and in RetailSubViews.
+  it('does not re-declare data-theme on the retail root (P2-7 closure)', () => {
     const source = readSource();
-    // Positive assertion — confirms we are still wired to the global
-    // theme. Drop this if the consumer is intentionally rewired.
-    const hasImport = /import\s+\{[^}]*(?:useTheme|useOptionalTheme)[^}]*\}\s+from\s+['"]@\/app\/ThemeProvider['"]/.test(
-      source,
+    expect(source).not.toMatch(/data-theme=/);
+    const subViews = fs.readFileSync(
+      path.resolve(__dirname, '../features/retail/RetailSubViews.tsx'),
+      'utf-8',
     );
-    expect(hasImport).toBe(true);
+    expect(subViews).not.toMatch(/data-theme=/);
   });
 });

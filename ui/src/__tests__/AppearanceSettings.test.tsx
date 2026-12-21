@@ -333,7 +333,7 @@ describe('AppearanceSettings', () => {
     // pick_logo_file opens a native file dialog and, unscoped, checks no permission at all;
     // pick_logo_file_scoped (branding.rs:271) enforces permissions::SETTINGS_EDIT. The very next
     // statement in the handler already passes sessionToken to setBrandLogoPath
-    // (AppearanceSettings.tsx:134), so the token is in hand at this exact point -- the unscoped
+    // (ui/src/features/settings/AppearanceSettings.tsx:182), so the token is in hand at this exact point -- the unscoped
     // call was the lone outlier, not a deliberate choice.
     // 'tok-appearance', not HARNESS_SESSION_TOKEN: this file overrides useWorkspace at L31 with
     // its own token, and the sibling assertions at L308/367/368 already assert against it.

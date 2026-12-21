@@ -798,10 +798,25 @@ impl Settings {
 /// the same predicate is copied here — and it must stay copied, because the
 /// fallback below turns on it. A value has ciphertext shape when it decodes
 /// as base64 to at least a 12-byte nonce plus a 16-byte GCM tag.
+///
+/// # Round 34: the dialect the ENCODER emits, not the union a reader tolerates
+///
+/// This restatement accepted the STANDARD `+/=` alphabet too, so it called a
+/// value `kasirmu_crypto::base64_encode` (base64url, no padding) could never
+/// have written "ciphertext-shaped" — and [`decrypt_or_fail_closed`] then
+/// refused to return a pre-encryption credential in that dialect as
+/// *corrupt or written by another install*, when the operator had simply
+/// typed a token containing `+`, `/` or `=`. The gate now names the one
+/// alphabet the writer emits: URL-safe characters, no padding. Corrupted
+/// ciphertext this repo wrote is still URL-safe, so it still reads as
+/// tampered and still fails closed.
 fn has_ciphertext_shape(value: &str) -> bool {
-    const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-";
-    // 12-byte nonce + 16-byte tag = 28 bytes = 38 base64 characters, at minimum.
-    value.len() >= 38 && value.chars().all(|c| ALPHABET.contains(c))
+    // 12-byte nonce + 16-byte tag = 28 bytes = 38 base64url characters at
+    // minimum (ceil(28 * 8 / 6)), so the length floor is unchanged.
+    value.len() >= 38
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Read one stored credential: decrypt it, pass legacy plaintext through, and

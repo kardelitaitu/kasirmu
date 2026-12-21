@@ -7,10 +7,10 @@
 //!
 //! Key items: [`LoopbackListener`](crate::desktop_link::LoopbackListener) and [`LinkCallback`](crate::desktop_link::LinkCallback).
 //!
-//! Invariants: the query is parsed and never reflected (the served page is static, so a
-//! crafted `link_error` cannot inject markup into the browser), and a request carrying
-//! neither parameter — the favicon fetch a browser makes right after the redirect — is
-//! answered and ignored rather than ending the wait.
+//! Invariants: the query is parsed and never reflected (the failure sentence is chosen from a
+//! fixed list of the server's own reason tokens, so a crafted `link_error` cannot inject markup
+//! into the browser), and a request carrying neither parameter — the favicon fetch a browser
+//! makes right after the redirect — is answered and ignored rather than ending the wait.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -27,37 +27,154 @@ pub enum LinkCallback {
     Error(String),
 }
 
-/// The static page shown in the browser tab once the redirect lands.
+/// How the browser tab gets the user back to the app once the redirect lands.
 ///
-/// Static on purpose: nothing from the query is interpolated, so no `link_error` value
-/// can inject markup into a page the user is looking at.
+/// This is data rather than a `cfg`-guarded page because the bridge is headless by contract
+/// (`Cargo.toml` may never gain a tauri dependency), so it cannot ask which shell it is serving
+/// — only its caller can say.
+///
+/// Getting it wrong is not cosmetic. The page used to navigate to `kasirmu://return`
+/// unconditionally. That scheme is registered on Android only
+/// (`apps/mobile-tauri/gen/android/app/src/main/AndroidManifest.xml`, intent-filter VIEW +
+/// BROWSABLE), and the macOS bundle registers no URL scheme at all — so on a Mac both the meta
+/// refresh and the button hit an unhandled scheme and Safari answered "the address is invalid",
+/// while the app behind it had already linked the device successfully. The merchant reads that
+/// tab, not the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserHandoff {
+    /// The shell registers a URL scheme, so the tab can offer a button straight back to it.
+    ///
+    /// Android uses `kasirmu://return`; the value is the URL the button and the redirect target
+    /// point at.
+    DeepLink(&'static str),
+    /// The shell registers nothing (the desktop app today), so the tab only says the flow
+    /// finished and that the window can be closed. No navigation, because there is nowhere to go:
+    /// an unhandled scheme is a browser error page, not a handoff.
+    CloseWindow,
+}
+
+/// Padding, colours and the button used by every page this module serves.
+const PAGE_STYLE: &str = "body{font-family:system-ui,-apple-system,sans-serif;padding:2rem;text-align:center;background:#0f172a;color:#f8fafc;}\
+    .btn{display:inline-block;margin-top:1.5rem;padding:0.75rem 1.5rem;background:#3b82f6;color:white;text-decoration:none;border-radius:0.5rem;font-weight:bold;}";
+
+/// Builds the page shown when the redirect carried a code: the flow succeeded.
+///
+/// Static on purpose: nothing from the query is interpolated, so no `link_error` value can
+/// inject markup into a page the user is looking at.
 ///
 /// Both site languages, because this page is served by the Rust side to a BROWSER: the app's
 /// Fluent bundles cannot reach it, and plumbing a locale through the IPC just to choose a
 /// sentence would cost more than the sentence. One line in each language beats one language
 /// that is wrong for half the merchants.
-const RELAY_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-    <title>kasir.mu</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-    <meta http-equiv=\"refresh\" content=\"0;url=kasirmu://return\">\
-    <style>body{font-family:system-ui,-apple-system,sans-serif;padding:2rem;text-align:center;background:#0f172a;color:#f8fafc;}\
-    .btn{display:inline-block;margin-top:1.5rem;padding:0.75rem 1.5rem;background:#3b82f6;color:white;text-decoration:none;border-radius:0.5rem;font-weight:bold;}\
-    </style></head><body>\
-    <h2>kasir.mu</h2>\
-    <p>You can close this window and return to the app.</p>\
-    <p lang=\"id\">Anda dapat menutup jendela ini dan kembali ke aplikasi.</p>\
-    <a class=\"btn\" href=\"kasirmu://return\">Kembali ke kasir.mu / Return to App</a>\
-    </body></html>";
+fn success_page(handoff: BrowserHandoff) -> String {
+    let back = match handoff {
+        BrowserHandoff::DeepLink(url) => {
+            format!("<a class=\"btn\" href=\"{url}\">Kembali ke kasir.mu / Return to App</a>")
+        }
+        BrowserHandoff::CloseWindow => String::new(),
+    };
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+        <title>kasir.mu</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+        <style>{PAGE_STYLE}</style></head><body>\
+        <h2>kasir.mu</h2>\
+        <p>You can close this window and return to the app.</p>\
+        <p lang=\"id\">Anda dapat menutup jendela ini dan kembali ke aplikasi.</p>\
+        {back}\
+        </body></html>"
+    )
+}
+
+/// The sentence pair for one server reason token, in both site languages.
+///
+/// The server's vocabulary is fixed (`apps/license-server/identities.go` for the identity
+/// outcomes, `desktop_link_google.go` for the transport ones), so the mapping is a match and not
+/// a lookup on user-controlled text. An unknown token gets the generic sentence: the tab must
+/// never show a token — or anything else — it did not author.
+fn failure_sentences(reason: &str) -> (&'static str, &'static str) {
+    match reason {
+        "refused_reserved" => (
+            "This email address belongs to the server's administrator account, which cannot be \
+            used to sign in to a shop. Use your own account.",
+            "Alamat email ini milik akun administrator server, yang tidak dapat dipakai untuk \
+            masuk ke toko. Gunakan akun Anda sendiri.",
+        ),
+        "refused_unverified" => (
+            "Google has not confirmed this email address, so it cannot be linked.",
+            "Google belum mengonfirmasi alamat email ini, sehingga tidak dapat ditautkan.",
+        ),
+        "refused_mismatch" => (
+            "This Google account does not belong to the organization this device is already set \
+            up for.",
+            "Akun Google ini bukan milik organisasi yang sudah terpasang di perangkat ini.",
+        ),
+        "conflict" => (
+            "This Google account is already linked to a different organization.",
+            "Akun Google ini sudah tertaut ke organisasi lain.",
+        ),
+        "access_denied" => (
+            "Sign-in was cancelled in Google. You can close this window and try again.",
+            "Proses masuk dibatalkan di Google. Anda dapat menutup jendela ini dan mencoba lagi.",
+        ),
+        "invalid_token" | "exchange_failed" => (
+            "Google's confirmation could not be verified. Close this window and try again.",
+            "Konfirmasi Google tidak dapat diverifikasi. Tutup jendela ini dan coba lagi.",
+        ),
+        "busy" => (
+            "Another sign-in is already in progress. Wait a moment, then try again.",
+            "Proses masuk lain sedang berjalan. Tunggu sebentar, lalu coba lagi.",
+        ),
+        "server_error" | "timeout" => (
+            "The licence server could not finish the sign-in. Close this window and try again.",
+            "Server lisensi tidak dapat menyelesaikan proses masuk. Tutup jendela ini dan coba lagi.",
+        ),
+        // The lead paragraph above already says the flow did not complete, so this sentence
+        // carries only what to do next.
+        _ => (
+            "Close this window and try again in the app.",
+            "Tutup jendela ini dan coba lagi di aplikasi.",
+        ),
+    }
+}
+
+/// Builds the page shown when the redirect carried a reason: the flow failed.
+///
+/// The app is about to say the same thing in its own words, but the tab is where the merchant is
+/// looking, and "you can close this window and return to the app" on a flow that failed is the
+/// same class of lie as the scheme bug: it claims an outcome the flow did not have.
+fn failure_page(reason: &str) -> String {
+    let (en, id) = failure_sentences(reason);
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+        <title>kasir.mu</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+        <style>{PAGE_STYLE}</style></head><body>\
+        <h2>kasir.mu</h2>\
+        <p>Sign-in was not completed.</p>\
+        <p>{en}</p>\
+        <p lang=\"id\">Proses masuk tidak selesai. {id}</p>\
+        </body></html>"
+    )
+}
 
 /// A bound loopback listener waiting for one device-link redirect.
 #[derive(Debug)]
 pub struct LoopbackListener {
     listener: TcpListener,
     port: u16,
+    handoff: BrowserHandoff,
 }
 
 impl LoopbackListener {
     /// Binds `127.0.0.1` on an ephemeral port.
     pub fn bind() -> Result<Self, BridgeError> {
+        Self::bind_with_handoff(BrowserHandoff::CloseWindow)
+    }
+
+    /// Binds 127.0.0.1 on an ephemeral port and serves pages shaped for the handoff.
+    ///
+    /// The caller names the handoff because only the shell knows whether it registered a URL
+    /// scheme — see BrowserHandoff.
+    pub fn bind_with_handoff(handoff: BrowserHandoff) -> Result<Self, BridgeError> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
             BridgeError::Internal(format!("could not bind the loopback listener: {e}"))
         })?;
@@ -65,7 +182,11 @@ impl LoopbackListener {
             .local_addr()
             .map_err(|e| BridgeError::Internal(format!("loopback address: {e}")))?
             .port();
-        Ok(Self { listener, port })
+        Ok(Self {
+            listener,
+            port,
+            handoff,
+        })
     }
 
     /// The ephemeral port the browser must be sent back to.
@@ -100,7 +221,7 @@ impl LoopbackListener {
             }
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if let Some(outcome) = serve(stream)? {
+                    if let Some(outcome) = serve(stream, self.handoff)? {
                         return Ok(outcome);
                     }
                 }
@@ -118,7 +239,10 @@ impl LoopbackListener {
 }
 
 /// Answers one request; `Some` when it carried the code or the reason.
-fn serve(mut stream: TcpStream) -> Result<Option<LinkCallback>, BridgeError> {
+fn serve(
+    mut stream: TcpStream,
+    handoff: BrowserHandoff,
+) -> Result<Option<LinkCallback>, BridgeError> {
     // The listener is non-blocking so the deadline is honoured; whether an accepted socket
     // inherits that is platform-defined, so say it explicitly — otherwise `read_line` can
     // return early on a request that has not arrived yet and the callback is lost.
@@ -136,12 +260,14 @@ fn serve(mut stream: TcpStream) -> Result<Option<LinkCallback>, BridgeError> {
         let _ = reader.read_line(&mut request_line);
     }
     let outcome = parse_callback_target(&request_line);
-    let (status, body) = if outcome.is_some() {
-        ("200 OK", RELAY_PAGE)
-    } else {
-        ("404 Not Found", "")
+    // The page states the outcome it actually has: a failed flow gets its reason and no
+    // "return to the app" line, because the app is about to say the sign-in did not go through.
+    let (status, body) = match &outcome {
+        Some(LinkCallback::Code(_)) => ("200 OK", success_page(handoff)),
+        Some(LinkCallback::Error(reason)) => ("200 OK", failure_page(reason)),
+        None => ("404 Not Found", String::new()),
     };
-    write_response(&mut stream, status, body)?;
+    write_response(&mut stream, status, &body)?;
     Ok(outcome)
 }
 
@@ -235,6 +361,12 @@ fn decode_component(raw: &str) -> String {
 /// async because every real opener is (the Tauri plugin is), and wrapping that in a
 /// blocking call would park the very runtime the command runs on.
 ///
+/// `handoff` shapes the page the browser is left on. It cannot be inferred here: the bridge is
+/// headless, so only the shell knows whether it registered a URL scheme the tab can aim at.
+/// Passing [`BrowserHandoff::DeepLink`] from a shell that registers none is how this flow
+/// produced "Safari cannot open the page because the address is invalid" on macOS while the
+/// device behind it had linked successfully.
+///
 /// A failure the server reports through the redirect (`link_error`) becomes
 /// [`BridgeError::Invalid`] so the wizard can explain it; a transport failure or a silent
 /// browser stays [`BridgeError::Internal`].
@@ -243,6 +375,7 @@ pub async fn link_device<F, Fut>(
     api_key: &str,
     machine_id: &str,
     timeout: std::time::Duration,
+    handoff: BrowserHandoff,
     open: F,
 ) -> Result<kasirmu_core::desktop_link::LinkedAccount, BridgeError>
 where
@@ -251,7 +384,7 @@ where
 {
     use kasirmu_core::desktop_link::{consume_desktop_link, generate_pkce, start_desktop_link};
 
-    let listener = LoopbackListener::bind()?;
+    let listener = LoopbackListener::bind_with_handoff(handoff)?;
     let redirect_uri = listener.redirect_uri();
     let pkce = generate_pkce();
     let state = kasirmu_core::attestation::generate_nonce();

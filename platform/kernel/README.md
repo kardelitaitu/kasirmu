@@ -1,0 +1,48 @@
+# platform-kernel
+
+The module system: lifecycle, dependency resolution and the event bus.
+
+- **Package:** `platform-kernel` · **Tier:** `platform/` · **Source of truth:** `src/lib.rs` module doc
+- **Depends on:** `foundation`
+
+## Purpose
+
+The kernel is how the POS becomes modular. A module registers, declares its
+dependencies, and the kernel loads and starts the set in dependency order. Modules
+talk through the event bus instead of calling each other.
+
+## Public surface
+
+| Item | What it does |
+|---|---|
+| `Kernel` | Registration, lifecycle (register → load → start → stop) and dependency resolution by topological sort. |
+| `ModuleStatus` | Lifecycle state of one module. |
+| `EventBus` | Topic-based dispatch for module-to-module events. |
+| `ModuleManifest` | JSON manifest parsing and validation, mirroring the JSON Schema. |
+| `Capability`, `CapabilityRegistry`, `ModuleCapabilities` | Capability declaration and lookup. |
+| `KernelContext` | The context a module receives. |
+| `KernelError` | Error type, including `MissingDependency`. |
+
+## Invariants
+
+- **A module missing a declared dependency fails to start** (`MissingDependency`),
+  rather than starting in a half-wired state.
+- **Partial starts are tracked.** Only started services receive `stop`.
+- **The event bus cannot deadlock on a reentrant handler.** The handler list is
+  snapshotted under a short-lived read lock.
+- **A panicking handler does not take the process down** (`catch_unwind`), and
+  poison is recovered through `into_inner`.
+- `#![deny(unsafe_code)]` at the crate root.
+
+## How to test
+
+```bash
+cargo test -p platform-kernel
+```
+
+## Related
+
+- [`foundation/README.md`](../../foundation/README.md) — the `Module`, `Service` and `EventHandler` traits.
+- [`docs/architecture/module-boot-sequence.md`](../../docs/architecture/module-boot-sequence.md) — the boot order.
+- [`docs/architecture/module-namespace-firewall.md`](../../docs/architecture/module-namespace-firewall.md) — what a module may reach.
+- [`docs/decisions/2026-01-15-module-system-design.md`](../../docs/decisions/2026-01-15-module-system-design.md) — the design decision.

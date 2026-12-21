@@ -49,9 +49,10 @@ pub use appliers::{ApplyOutcome, ResolvedItem};
 use appliers::{
     FinalizeSalePayload, PaymentPayload, RefundPayload, SalePayload, SettingsUpdatePayload,
     StockAdjustmentPayload, StockMovementPayload, VoidSalePayload, apply_refund_with_sale_in_tx,
-    apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx, credit_refund_effect_without_sale,
-    envelope_deltas, insert_payment_in_tx, payment_already_applied, refund_already_applied,
-    remote_effect_key, remote_sync_admits, sale_completed_here_in_tx,
+    apply_sale_line_deduction_in_tx, apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx,
+    credit_refund_effect_without_sale, envelope_deltas, insert_payment_in_tx,
+    payment_already_applied, refund_already_applied, remote_effect_key, remote_sync_admits,
+    sale_completed_here_in_tx,
 };
 
 /// Wraps the offline queue database operations with sync-specific helpers.
@@ -393,8 +394,15 @@ impl SyncQueue {
                     );
                     return Ok(());
                 }
+                // The deduction does NOT call the deprecated aggregate writer:
+                // on an install that keeps per-location rows that writer stamps
+                // inventory.qty (the cross-location total) over the canonical
+                // default location, so the default row gains every other
+                // location stock. apply_sale_line_deduction_in_tx dispatches by
+                // install shape exactly as the stock.adjusted arm does, and
+                // refuses a non-positive quantity instead of crediting stock.
                 for line in &payload.line_items {
-                    Store::new(tx).adjust_stock_in_tx(tx, &line.sku, -line.qty)?;
+                    apply_sale_line_deduction_in_tx(tx, &line.sku, line.qty)?;
                 }
             }
             "stock.adjusted" => {
@@ -631,7 +639,7 @@ impl SyncQueue {
             // "Non-production" is MEASURED, not inferred from the name. `apply_remote`
             // (this fn) has ZERO production callers — every production path goes
             // through `apply_remote_atomic` / `apply_remote_atomic_full`
-            // (`lib.rs:742`, `daemon_tick.rs:776`, `pg_daemon.rs:904`), and this
+            // (`lib.rs:947`, `daemon_tick.rs:954`, `pg_daemon.rs:1153`), and this
             // function is reached only from `queue_tests.rs`. The LIVE
             // `product.created` arm above dispatches to
             // `create_product_if_absent_with_tx`, which probes with

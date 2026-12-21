@@ -1,0 +1,60 @@
+# kasirmu-local-api
+
+Headless loopback REST API for the register. It embeds the `kasirmu-api` router
+on `127.0.0.1` so a merchant can run scripts against their own store.
+
+- **Package:** `kasirmu-local-api` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
+
+## Purpose
+
+Some merchants want to read their own data with curl, Python or Node. This crate
+serves one store's database over a loopback-only HTTP API, with the same routes
+the cloud API uses.
+
+It has no Tauri dependency, so a headless binary can drive it.
+
+## Public surface
+
+| Item | What it does |
+|---|---|
+| `start` / `start_with_audit` | Start the server; yield a `LocalApiHandle` that can be signalled to stop. |
+| `mint_token` | Mint an API token signed by the install secret. |
+| `rotate_secret` / `load_or_create_secret` | Manage the per-install signing secret. |
+| `StoreAuditSink` | Writes request auditing into the served store's `audit_log`. |
+| `SETTINGS_*` constants | Keys listed below. |
+
+## Settings keys (global DB, device-level)
+
+| Key | Meaning |
+|---|---|
+| `local_api.enabled` | `"1"` enables the API. Default off. |
+| `local_api.port` | TCP port. Default `3099`. |
+| `local_api.secret` | Per-install random hex, generated on first enable. Signs tokens and doubles as the operator admin key. |
+| `local_api.store_id` | The store to serve. Unset = the primary store. |
+
+## Invariants
+
+- **Loopback only.** Mirrors the `lan_server` precedent: settings-driven,
+  default-off, bound to `127.0.0.1`.
+- **One store at a time.** The store id resolves on the global DB and the file is
+  opened as a dedicated WAL connection to `store-{id}.sqlite` — the same file the
+  scoped Tauri commands read, so a script sees what the register shows.
+- **The secret never leaves the backend** except through the dedicated mint and
+  status commands. It is on the settings secret deny-list.
+- **Mutating requests are audited** into that store's `audit_log`.
+- **CORS is fail-closed** (empty allowlist). Local scripts are not browser pages.
+- `GET /api/openapi.json` serves `kasirmu_api::spec::local_spec()`, the shared
+  contract; every operation is tagged `x-oz-scope: "both"`.
+- `#![deny(unsafe_code)]` at the crate root.
+
+## How to test
+
+```bash
+cargo test -p kasirmu-local-api
+```
+
+## Related
+
+- [`crates/kasirmu-api/README.md`](../kasirmu-api/README.md) — the router this crate embeds.
+- [`docs/guides/developer/api-reference.md`](../../docs/guides/developer/api-reference.md) — the API surface.
+- [`docs/decisions/2026-09-19-adr55-server-origin-model.md`](../../docs/decisions/2026-09-19-adr55-server-origin-model.md) — local vs cloud origin.

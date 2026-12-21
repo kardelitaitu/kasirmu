@@ -1,3 +1,21 @@
+<!-- Correction 2026-12-14 (docs-auditor): Phase 2 step 2.6 described the old fixed-4 pad
+     ("auto-submits on the 4th digit", "no submit button"), which is no longer what the app
+     does — the pad auto-submits only at a length this device saw succeed and otherwise shows
+     a Confirm button (ADR-70). The row also carried live line coordinates into
+     StaffLoginScreen.tsx, a file this change rewrote around the pad; they are replaced by the
+     test id an automated run can rely on. Same lesson as the 12-09 note below, from the other
+     direction: a grep for a constant finds the declaration, not the behaviour that replaced it. -->
+
+<!-- Correction 2026-12-09 (docs-auditor): the 2026-12-08 stamp below says it "aligned every
+     NDK/JDK occurrence to CI". It aligned every occurrence of the STRINGS "NDK 27.x" and "JDK 17"
+     and missed the one place that named neither: the Windows setup block still set
+     `JAVA_HOME` to Android Studio's bundled JBR. That is the failure mode the repo warns about
+     most loudly — `apps/mobile-tauri/AGENTS.md:62-67` says `JAVA_HOME` must be a JDK 21 and never
+     the JBR, because the JBR tracks the newest JDK (25.0.3 measured 2026-09-19) and every Gradle
+     invocation dies during configuration on it. A grep for the version string cannot find a wrong
+     PATH; the lesson is to search for the variable, not for the value. -->
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · P2-7b: the prerequisites and setup demanded Android NDK 27.x (27.0.12077973) and JDK 17, but CI builds with NDK 30.0.14904198 (.github/workflows/android.yml:92, exported as ANDROID_NDK_HOME at :93) and temurin JDK 21 (:79-80); build.gradle.kts pins no ndkVersion so ANDROID_NDK_HOME selects it. Aligned every NDK/JDK occurrence to CI: 30.x / 30.0.14904198 and JDK 21. Prior marker kept below. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 3 minor) · Re-audit of a QA procedure. · THE MAJOR IS A FALSE EVIDENCE SENTENCE, twice repeated: the guide said the tracked `AndroidManifest.xml` "declares only `android.permission.INTERNET`" to prove no camera path exists. It declares TWELVE permissions, `CAMERA` among them (":41", with the camera features at `required="false"` ":42-43"). The conclusion was right and the evidence was wrong, which is the worst shape for a QA doc: a tester who opens the manifest to check the claim finds it contradicted and stops trusting the rest. · WHY THE PERMISSION IS DECLARED ANYWAY, which the manifest's own comment states (":26-40"): wry 0.55.1's generated `RustWebChromeClient` maps `VIDEO_CAPTURE` -> `CAMERA` and answers the WebView permission request, so the permission is wired for a WebView source with no app-side caller. The REAL evidence for "no camera scanner" is that `ui/src` has ZERO `getUserMedia`/`BarcodeDetector` hits, and the repair states that instead. · VERIFICATION CHECKLIST HAD CONTRADICTED THE BODY: Phase 1 said "no camera permission prompt to expect" while the checklist still asked the tester to confirm "Camera preview opens" and "Camera permission dialog (if barcode enabled)". Both rows now match Phase 6. · OTHER REPAIRS: tracked-file count 49 -> 57 (50 `gen/android/` + 7 `gen/schemas/`, re-derive published); the checklist's Android SDK floor said 34 while the prerequisite table and `build.gradle.kts` say 36; and eleven drifted line coordinates in `staff.ftl`/`sales.ftl`/`StaffLoginScreen.tsx`/`ProductLookupScreen.tsx`/`TabletAppLayout.tsx` (each ~24-30 lines low, re-derived, with the re-derive hint kept where a line number is inherently perishable). · VERIFIED AND LEFT ALONE: every Fluent id the guide quotes is REAL and says what the guide says it says (`staff-login-attempts-remaining`, `staff-login-lockout`, `session-lock-lockout`, `pos-cart-empty`, `payment-split-title`, `product-lookup-no-results`, `barcode-input-aria`); `applicationId = mu.kasir.mobile` and `compileSdk/targetSdk = 36` match; the 2026-10-09 `--debug` warning is accurate and important (a release build is not DEBUGGABLE, so no CDP socket); and the `grep ozpos`-not-`oz-pos` instruction is right because the process name is the applicationId. · Prior 2026-09-29 stamp retained below, delimiters stripped. · NOT re-measured: whether the procedure works on hardware — that needs a device and is the original work. -->
 <!-- Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file: 644 lines, no audit stamp, no footer and no marker — for a QA procedure someone runs against a physical device. That makes it an operational document, and under the rule this campaign has applied throughout, a stale COMMAND in a live procedure is a defect to repair rather than a historical detail to preserve. · REPAIRED, AND THE REPAIR IS A CAVEAT RATHER THAN A STRING. The APK paths (`oz-pos-tablet-arm64-v8a*.apk`) and the logcat tag (`-s "oz-pos-tablet"`) all use the pre-restructure product name, while `apps/mobile-tauri/tauri.conf.json` now declares `"productName": "kasir.mu"` and `"identifier": "mu.kasir.mobile"`. The obvious repair is to substitute the new name — and that would be guessing, because the generated APK filename is produced by the build, not by this document. Instead the guide now carries the same kind of warning its iOS siblings already carry: the artifact name must be resolved at build time, with the `ls` command that does it. · THE ASYMMETRY THAT PROMPTED THE REPAIR IS THE INTERESTING PART. Both iOS guides in this directory were already audited and already flag the instability explicitly — `ios-install-test.md` says outright that the project filename is not stable, that this guide and the build guide disagree on it, that neither can be verified until the scaffold exists, and that discovery beats a hardcoded name. The Android guide was the only one of the three that had no such note while using the same pre-restructure name. A QA engineer following it would hit a path that does not resolve, with nothing in the document to explain why. Closing that gap was worth more than a string substitution, and the note says so. · The device requirements table is the part most likely to be trusted blindly and it checks out: Android 8.0+ / API 26 is the stated `minSdkVersion`, consistent with what the mobile build documentation states. · NOT re-measured: whether the build, install and logcat procedure actually works on hardware. That is the original work and needs a device. · No stamp existed; this is the first. -->
 # Android APK Install Test — kasir.mu
@@ -39,9 +57,9 @@ on a physical Android device (phone or tablet).
 | Android device | 8.0+ (API 26 — the app's `minSdkVersion`) | Settings → About → Software info |
 | USB cable | Data transfer capable | `adb devices` shows device |
 | USB Debugging | Enabled | Developer Options → USB Debugging |
-| JDK | 17+ | `javac --version` |
+| JDK | 21+ (CI uses temurin 21 — `.github/workflows/android.yml:105`) | `javac --version` |
 | Android SDK | 36+ (`build.gradle.kts` sets `compileSdk = 36` / `targetSdk = 36`) | `sdkmanager --list \| grep 'platforms'` |
-| Android NDK | 27.x | `sdkmanager --list \| grep 'ndk'` |
+| Android NDK | 30.x — CI installs `30.0.14904198` (`.github/workflows/android.yml:131`) | `sdkmanager --list \| grep 'ndk'` |
 | Rust toolchain | stable (1.88+) | `rustc --version` |
 | Node.js | >=22 LTS | `node --version` |
 | cargo-ndk | latest | `cargo install cargo-ndk --locked` |
@@ -55,7 +73,7 @@ on a physical Android device (phone or tablet).
 1. Install [Android Studio](https://developer.android.com/studio)
 2. SDK Manager → SDK Platforms → Check **Android 15.0 (API 36)** — required by
    `compileSdk = 36`
-3. SDK Manager → SDK Tools → Check **NDK (Side by side)** → version 27.x
+3. SDK Manager → SDK Tools → Check **NDK (Side by side)** → version 30.x (match CI's `30.0.14904198`, `.github/workflows/android.yml:131`)
 4. Note the SDK path from **Android Studio → SDK Manager → Android SDK Location**
 
 **Option B — Command line (headless):**
@@ -69,7 +87,7 @@ export ANDROID_HOME=$HOME/Android
 # Accept licenses + install SDK + NDK
 yes | ~/Android/cmdline-tools/latest/bin/sdkmanager --licenses
 ~/Android/cmdline-tools/latest/bin/sdkmanager "platforms;android-36"
-~/Android/cmdline-tools/latest/bin/sdkmanager "ndk;27.0.12077973"
+~/Android/cmdline-tools/latest/bin/sdkmanager "ndk;30.0.14904198"
 ```
 
 ### Environment Variables
@@ -77,16 +95,20 @@ yes | ~/Android/cmdline-tools/latest/bin/sdkmanager --licenses
 ```bash
 # Add to ~/.bashrc or ~/.zshrc (Linux/macOS)
 export ANDROID_HOME=$HOME/Android/Sdk
-export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.0.12077973
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk  # or your JDK path
+export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/30.0.14904198
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk  # or your JDK path (CI: `java-version` 21, temurin, `.github/workflows/android.yml:105`)
 export PATH=$PATH:$ANDROID_HOME/platform-tools
 ```
+
+> The `build.gradle.kts` pins no `ndkVersion`, so `ANDROID_NDK_HOME` selects the NDK — CI sets `30.0.14904198` (`.github/workflows/android.yml:131`).
 
 ```powershell
 # Windows PowerShell — add to $PROFILE
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-$env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\27.0.12077973"
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\30.0.14904198"
+$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21"
+# NOT Android Studio's JBR: it tracks the newest JDK (25.0.3 measured 2026-09-19) and every
+# Gradle invocation dies during configuration on it -- see apps/mobile-tauri/AGENTS.md.
 ```
 
 ### Rust Targets
@@ -116,7 +138,7 @@ cargo tauri android init
 cd ../..
 ```
 
-The scaffold under `gen/android/` is **committed** (`.gitignore:167-169`: "The
+The scaffold under `gen/android/` is **committed** (`.gitignore:200-205`: "The
 generated scaffold under apps/*/gen/ is COMMITTED so CI and contributors don't
 need the Tauri CLI installed to build" — 57 tracked files under
 `apps/mobile-tauri/gen/` (50 under `gen/android/`, 7 under `gen/schemas/` — re-derive
@@ -245,7 +267,7 @@ adb install -r apps/mobile-tauri/gen/android/app/build/outputs/apk/debug/oz-pos-
 adb install -r apps/mobile-tauri/gen/android/app/build/outputs/apk/release/oz-pos-tablet-arm64-v8a.apk
 
 # Verify installation
-adb shell pm list packages | grep ozpos
+adb shell pm list packages | grep mu.kasir.mobile
 # Expected: package:mu.kasir.mobile
 ```
 
@@ -267,7 +289,7 @@ adb shell pm list packages | grep ozpos
 
 | Step | Action | Expected Result |
 |------|--------|----------------|
-| 1.1 | Tap the **kasir.mu Tablet** icon (launcher label from `res/values/strings.xml`) | App icon renders correctly (not missing/blank) |
+| 1.1 | Tap the **Kasir.mu** icon (launcher label from `res/values/strings.xml:2`) | App icon renders correctly (not missing/blank) |
 | 1.2 | Wait for splash screen | Splash screen appears within **8 seconds** |
 | 1.3 | Full load | Login screen appears in landscape orientation |
 | 1.4 | Check orientation | App locks to **landscape-primary** — rotating to portrait keeps landscape |
@@ -304,9 +326,9 @@ declared permission alone raises no dialog.
 | 2.1 | Tap PIN pad digit 1 | Key highlights on touch (visual feedback) | ☐ |
 | 2.2 | Enter PIN digits | Each tap produces haptic feedback (if enabled) | ☐ |
 | 2.3 | Tap Submit/OK | Loading spinner; transitions to workspace picker | ☐ |
-| 2.4 | Wrong PIN (3 attempts) | Invalid-PIN error with an attempts counter — the Fluent string is `staff-login-attempts-remaining` = "(N attempts remaining)" (`shared-ui/locales/staff.ftl:145` — re-derived 2026-10-11); there is no single sentence "Invalid PIN. 3 attempts remaining." | ☐ |
-| 2.5 | Wrong PIN (5 attempts) | **Timed** lockout: `staff-login-lockout` = "Locked out. Try again in {seconds}s" (`staff.ftl:146`); on the session lock the variant is `session-lock-lockout` = "Wait {seconds}s." (`staff.ftl:170`). It self-expires — no "Contact administrator" string exists anywhere in the locales, so do NOT file a FAIL when the pad re-enables by itself | ☐ |
-| 2.6 | PIN entry completion | The PIN **auto-submits on the 4th digit** (`StaffLoginScreen.tsx:377`, auto-submit on the 4th digit; the guarded setter is `:322`, and `MAX_PIN_LENGTH = 4` is declared at `:39`) — the PIN step has **no submit button and no empty-PIN error**, and digits 1–3 issue no request at all. The only action keys are `Clear` and `Backspace` (`:497` renders the four key slots; `Clear`/`Backspace` are disabled at length 0). `staff-login-pin-min-length` is defined in `staff.ftl`/`staff.id.ftl` but referenced nowhere in the code, so do NOT expect "PIN must be at least 4 digits." — and do not look for a submit control in this step; the screen's only `type="submit"` is the username step's (`:662`) | ☐ |
+| 2.4 | Wrong PIN (3 attempts) | Invalid-PIN error with an attempts counter — the Fluent string is `staff-login-attempts-remaining` = "(N attempts remaining)" (`shared-ui/locales/staff.ftl:151`); there is no single sentence "Invalid PIN. 3 attempts remaining." | ☐ |
+| 2.5 | Lockout after 3 failed attempts in 60 s | **Timed** lockout: `staff-login-lockout` = "Locked out. Try again in {seconds}s" (`staff.ftl:152`); on the session lock the variant is `session-lock-lockout` = "Wait {seconds}s." (`staff.ftl:178`). It self-expires — no "Contact administrator" string exists anywhere in the locales, so do NOT file a FAIL when the pad re-enables by itself | ☐ |
+| 2.6 | PIN entry completion | The pad **auto-submits only at a length this device has already seen succeed for that username**, and offers a **Confirm button** otherwise — it is NOT a fixed 4 (ADR-70, `docs/decisions/2026-12-14-adr70-pin-length-remembered-per-device.md`). A fresh device therefore does NOT submit at the 4th digit: type the whole PIN and tap Confirm (test id `staff-login-confirm`). After one successful sign-in the same operator submits at their own length with no tap. A wrong PIN clears the remembered length, so the retry is typed whole and Confirmed. Digits below 4 issue no request at all; the pad accepts up to 8. Do not expect a "PIN must be at least 4 digits." sentence — that string does not exist in the locales | ☐ |
 
 **Pass criteria:** Touch targets register correctly (≥ 48px), visual feedback
 works, PIN entry is reliable with no missed taps.
@@ -360,7 +382,7 @@ correctly, no ghost taps or missed taps.
 > correction banner at the top of this file — but nothing in the app requests it.
 >
 > The shipped surface is a **text field** on
-> the Products lookup screen (`ui/src/features/products/ProductLookupScreen.tsx:310`,
+> the Products lookup screen (`ui/src/features/products/ProductLookupScreen.tsx:312`,
 > `aria-label = barcode-input-aria` "Barcode input") — a HID keyboard-wedge
 > scanner "types" the code and sends Enter, and the same field accepts manual
 > typing.
@@ -487,7 +509,7 @@ adb shell dumpsys batterystats --charged mu.kasir.mobile
 # CPU usage — the Android process name is the applicationId `mu.kasir.mobile`
 # (build.gradle.kts:34), so grep on `ozpos` WITHOUT the hyphen; `grep oz-pos`
 # silently returns nothing.
-adb shell top -n 1 | grep ozpos
+adb shell top -n 1 | grep mu.kasir.mobile
 
 # Startup time
 adb logcat -b events | grep "am_proc_start"
@@ -511,7 +533,7 @@ adb logcat -v time *:E | grep -i "ozpos\|oz_pos\|rust\|panic"
 adb logcat -d > android-launch-log-$(date +%Y%m%d).txt
 
 # Filter by PID (get PID first — same un-hyphenated process name)
-adb shell ps | grep ozpos
+adb shell ps | grep mu.kasir.mobile
 adb logcat -v time --pid=<PID>
 ```
 
@@ -564,7 +586,7 @@ adb pull /sdcard/oz-pos-screenrecord.mp4
 ## Verification Checklist
 
 ```
-☐ Prerequisites: JDK 17+, Android SDK 36+, NDK 27, cargo-ndk, Rust targets
+☐ Prerequisites: JDK 21+, Android SDK 36+, NDK 30.x, cargo-ndk, Rust targets
 
 ☐ BUILD
    ☐ Frontend builds with vite.mobile.config.ts
@@ -586,7 +608,7 @@ adb pull /sdcard/oz-pos-screenrecord.mp4
 ☐ PHASE 2 — Login
    ☐ PIN entry works (touch numpad)
    ☐ Wrong PIN rejected
-   ☐ Account locks after 5 attempts
+   ☐ Account is locked out after 3 failed attempts in 60 s (timed, self-expiring)
    ☐ Valid PIN navigates to workspace picker
 
 ☐ PHASE 3 — Workspace
@@ -688,4 +710,4 @@ Notes:
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

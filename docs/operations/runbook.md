@@ -295,7 +295,7 @@ data is exposed:
 
 1. **Schema side (already shipped):** the generated PG migration enables RLS
    + a `tenant_isolation` policy on **29** tenant tables (the `RLS_TABLES` array at
-   `crates/kasirmu-core/migrations/20260813_init.pg.sql:3912-3916`; this line said 15
+   `crates/kasirmu-core/migrations/20260813_init.pg.sql:3921-3926`; this line said 15
    until 2026-10-11), and the sync data
    layer opens every transaction with `SET LOCAL oz.tenant_id`.
 2. **Cutover (must be run):** as the DB owner, run
@@ -316,7 +316,8 @@ data is exposed:
    migration tool as the owner; the app then boots without touching DDL.
    From then on, a missed `WHERE tenant_id = ?` returns zero rows instead
    of leaking. Reversible: `ALTER TABLE ... NO FORCE ROW LEVEL SECURITY`
-   on all 15 + `DROP ROLE oz_app` + `DROP ROLE oz_webhook_resolver`.
+   on all **22** FORCE'd tables (`scripts/rls-cutover.sql:186-192`; 29 tables carry
+   RLS, 22 of them are FORCE'd) + `DROP ROLE oz_app` + `DROP ROLE oz_webhook_resolver`.
 
 ### 6.4 Rate limits (self-protection — do not weaken)
 
@@ -430,7 +431,7 @@ docker volume prune
 | Dockerfile | `ops/docker/Dockerfile.unified` (under `ops/docker/`) |
 | Port | `80` (caddy; routes to :8080 PocketBase / :3099 Rust) |
 | Volume | single volume at `/data` (Northflank free tier = 1 volume) |
-| Build trigger | A push to **`main`** runs Dev CI, and `northflank-deploy` builds the linked branch automatically when `NORTHFLANK_API_TOKEN` is set (`dev-ci.yml:1671`, consumed as `secrets.NORTHFLANK_API_TOKEN` at `:1685`). A manual **Actions → Dev CI → Run workflow** also works — but dispatch it **from `main`**: Northflank builds the service's linked branch (`main`, see §8.6) and a dispatch from a `0.0.*` branch is deliberately refused (§8.5), so **code reaches production by landing on `main`, not by dispatching from a release branch**. |
+| Build trigger | A push to **`main`** runs Dev CI, and `northflank-deploy` builds the linked branch automatically when `NORTHFLANK_API_TOKEN` is set (`dev-ci.yml:1886`, consumed as `secrets.NORTHFLANK_API_TOKEN` at `:1989` — both re-pointed 2026-12-08; the workflow grew past the :1671/:1685 this line carried). A manual **Actions → Dev CI → Run workflow** also works — but dispatch it **from `main`**: Northflank builds the service's linked branch (`main`, see §8.6) and a dispatch from a `0.0.*` branch is deliberately refused (§8.5), so **code reaches production by landing on `main`, not by dispatching from a release branch**. |
 
 **Single-volume layout (DOCKER-11):**
 
@@ -666,7 +667,7 @@ The row this table used to carry for `AUTH_SERVICE_URL` / `VITE_AUTH_SERVICE_URL
 grep `ui/src` for either name and neither exists. `node scripts/check-server-origins.mjs` is the
 guard that keeps this table honest.
 
-### 8.5 Automated deploys — **not automated today**
+### 8.5 Automated deploys — token-gated, on merge to `main`
 
 > ⚠️ **This section claimed automation that does not happen.** Verified 08-09-26:
 > * `.github/workflows/deploy.yml` **does not exist** — `23c963303` retired it to
@@ -741,9 +742,12 @@ The mechanism below is real and is what `northflank-deploy` does when it runs: i
 triggers a Northflank API build of the exact commit (`POST
 /v1/projects/{projectId}/services/{serviceId}/build` with `{"sha": ...}`),
 polls until the build concludes (a combined service auto-deploys after a
-successful build), then smoke-tests `$NORTHFLANK_SERVICE_URL/health` and
-`/api/health`. The whole lifecycle is one auditable check on the commit — no
-dashboard clicks.
+successful build). The whole lifecycle is one auditable check on the commit — no
+dashboard clicks. **There is no post-deploy health smoke step.** The live job runs
+exactly three steps — *Check Northflank credentials* (`dev-ci.yml:1986`), *Trigger
+Northflank build* (`:1997`), *Wait for build to conclude* (`:2032`) — and
+`NORTHFLANK_SERVICE_URL` has no reader outside the retired `.github/workflows/attic/deploy.yml.bak`.
+A concluded build is the only signal CI gives that the service came up.
 
 **One-time setup:**
 
@@ -756,16 +760,16 @@ dashboard clicks.
    then `…/v1/projects/{projectId}/services`.
 3. **Set GitHub Actions secrets/vars:**
    - secret `NORTHFLANK_API_TOKEN`
-   - vars `NORTHFLANK_PROJECT_ID`, `NORTHFLANK_SERVICE_ID`,
-     `NORTHFLANK_SERVICE_URL` (the public `https://oz--cloud--…code.run` URL;
-     unset skips the smoke step)
+   - vars `NORTHFLANK_PROJECT_ID`, `NORTHFLANK_SERVICE_ID`
+     (there is deliberately no `NORTHFLANK_SERVICE_URL`: only the retired
+     `.github/workflows/attic/deploy.yml.bak` read one)
 
 **Behavior:** runs on push to `main` filtered to the unified-image inputs
 (`ops/docker/Dockerfile.unified`, `Cargo.toml`/`Cargo.lock`, `rust-toolchain.toml`,
 `crates/**`, `foundation/**`, `platform/**`, `modules/**`, `apps/**`) plus
 `workflow_dispatch` for manual redeploys. Fail-closed: missing token/IDs
-fails the job loudly. Until the §8 env table is fully applied, the smoke
-probes may 503 — that is the fail-fast gate working, not a workflow bug.
+fails the job loudly. A service that boots but cannot serve (a missing §8 env
+row) is NOT caught here: the job watches the build, not the running service.
 If the service's native git trigger beats the workflow to the API (HTTP
 409 "only one build may be active"), the workflow **adopts the in-flight
 build for the same commit** and watches it to conclusion — a merge shows
@@ -1230,8 +1234,9 @@ shells out to the same script.
 > is no longer empty. The `dev-ci.yml#website` job is unchanged — PRs only
 > check and build; only `website.yml` deploys, and only on push to main.
 > Everything below about the token holds for both paths; what differs is *who*
-> supplies the secret — the pipeline reads the GitHub secrets of the same name,
-> the manual path reads `.env` / `KASIRMU_CLOUDFLARE_*`.
+> supplies it — the pipeline reads the GitHub secrets `CLOUDFLARE_API_TOKEN` /
+> `CLOUDFLARE_ACCOUNT_ID`, the manual path reads the same **bare** names from `.env`
+> (or the environment). No `KASIRMU_`-prefixed spelling of either exists.
 >
 > ⚠️ **On Windows the documented command can hang.** `scripts/wrangler-deploy.sh` is
 > invoked as `bash ../scripts/wrangler-deploy.sh` — the only npm script in the repo
@@ -1253,10 +1258,10 @@ dashboard and simply names which account the token acts on.
   Zone/DNS/Pages/KV permissions required.
 - Create it at **My Profile → API Tokens → Create Token** (a user token; an Account
   token under Manage Account → API Tokens also works). The secret is **shown only
-  once** — copy it straight into wherever the deploy reads it from, which today is
-  the environment, not GitHub: `scripts/wrangler-deploy.sh:42` fails when
-  `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` are unset, and AGENTS.md feeds those
-  from `.env` / the `KASIRMU_CLOUDFLARE_*` user variables. A GitHub Actions secret of the
+  once** — copy it straight into wherever the deploy reads it from.
+  `scripts/wrangler-deploy.sh` reads the **bare** `CLOUDFLARE_API_TOKEN` /
+  `CLOUDFLARE_ACCOUNT_ID` (`:52-53`) and exits 1 without them (`:67-71`); there is no
+  `KASIRMU_CLOUDFLARE_*` spelling anywhere in the tree. A GitHub Actions secret of the
   same name is exactly what the restored pipeline reads:
   `git grep -l CLOUDFLARE_API_TOKEN -- .github/workflows` now matches the LIVE
   `.github/workflows/website.yml` (its fail-fast verify step and its deploy step)
@@ -1282,12 +1287,14 @@ dashboard and simply names which account the token acts on.
   `deploy` job (`website.yml.bak:144`). The live site keeps serving the last good
   build — here, the pre-portal 1-card docs hub — for ~20 failed runs before the
   outage was noticed.
-- **What replaced that failure mode: nothing.** No live workflow deploys the website,
-  so there is no run that can go red and no Actions list to look healthy or otherwise.
-  A rejected token now surfaces only as an error in the terminal of whoever typed
-  `npm run deploy`, and a forgotten deploy is invisible from GitHub altogether. That
-  is strictly less detection than 2026-08-17 had, and it is why probe #3 below is the
-  only real signal.
+- **What replaced that failure mode: a live workflow, since 2026-09-24.**
+  `.github/workflows/website.yml` (`name: Website Deploy`, `:34`) deploys on any push to
+  `main` touching `website/**`, `prototypes/**` or `scripts/wrangler-deploy.sh`
+  (`:36-47`), and its first step validates the credential and fails in ~1 s when it is
+  dead (`:90-131`). So a rotted token DOES have a CI surface again — that part of the
+  2026-08-17 lesson is repaired. **What is still missing is a schedule:** a token that
+  rots on a day with no `website/**` push is caught by nothing until someone deploys,
+  which is why §9.5 still asks for a scheduled probe #2.
 - **Policy:** give every token a **TTL ≤ 1 year** (Cloudflare's maximum is 10 years)
   and put the expiry date in the ops calendar. A TTL forces a deliberate review cadence
   instead of silent rot.
@@ -1295,11 +1302,13 @@ dashboard and simply names which account the token acts on.
 ### 9.3 Detection (run these on any deploy suspicion)
 
 ```bash
-# 1. There is no deploy run to list. Probe #1 was `gh run list --workflow "Website
-#    Deploy"`; that workflow went inert when 23c963303 renamed it to .bak on
-#    2026-09-02, so the command now returns an empty list. An empty list is the
-#    missing workflow, NOT evidence that deploys are healthy — the health evidence
-#    is probe #3 (the live site) and the wrangler output of the human who deployed.
+# 1. Did the deploy run, and did it go green? (the workflow is live again since
+#    2026-09-24 — `name: Website Deploy` at .github/workflows/website.yml:34)
+gh run list --workflow "Website Deploy" --limit 5
+# expect: a run per push to main touching website/**. A run whose first step
+# ("Verify Cloudflare credentials") failed in ~1s is a dead token, not a bad build.
+# An EMPTY list means nothing has been pushed to website/** since the restore —
+# check the site itself (probe #3) rather than reading emptiness as health.
 
 # 2. Is the token itself valid? (authoritative — Cloudflare's verify endpoint)
 curl "https://api.cloudflare.com/client/v4/user/tokens/verify" \
@@ -1313,10 +1322,12 @@ curl "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/token
 # A cfat_ token also EXPIRES by design — prefer a regular token with a TTL ≤ 1y
 # for the CI secret so the deploy never silently rots mid-cycle.
 
-# 3. Is the LIVE site carrying the latest portal? The 4-card docs hub ships only via a
-#    successful deploy — a 404 here while CI is green means the deploy is silently stale.
-curl -sf -o /dev/null -w '%{http_code}\n' \
-  https://ozpos.my.id/docs-portal/intro.html   # want 200
+# 3. Is the LIVE site carrying the latest build? The site is served from the Worker's
+#    static assets, so a stale deploy shows as old content while CI is green.
+curl -sf -o /dev/null -w '%{http_code}\n' https://kasir.mu/            # want 200
+curl -sf -o /dev/null -w '%{http_code}\n' https://kasir.mu/id/         # want 200
+# The docs PORTAL is deliberately NOT built by the pipeline, so this one wants 404:
+curl -so /dev/null -w '%{http_code}\n' https://kasir.mu/docs-portal/intro.html   # want 404
 ```
 
 GitHub's secret store exposes no expiry/rotation metadata, so rely on these three
@@ -1324,8 +1335,9 @@ probes (fold probe #3 into the §5 poller or an uptime monitor). The fail-fast s
 this section used to describe — "Validate Cloudflare deploy credentials
 (fail-fast)" — was restored with the workflow on 2026-09-24 as the first step of
 `.github/workflows/website.yml`, so probe #2 now runs automatically before every
-deploy (manual deploys still validate nothing up front). Probe #3 remains the
-ground truth for what actually shipped.
+CI deploy; the manual path validates at the top of `scripts/wrangler-deploy.sh`
+(`:67-71`, exit 1 on a missing credential). Probe #3 remains the ground truth for
+what actually shipped.
 
 ### 9.4 Rotation (zero-downtime, ~5 min)
 
@@ -1334,16 +1346,16 @@ ground truth for what actually shipped.
    immediately — shown only once.
 2. **Verify before touching GitHub:** run the §9.3 probe #2 with the new token →
    `"status": "active"`.
-3. **Update wherever the deploy actually reads the token:** the `.env` entry and the
-   `KASIRMU_CLOUDFLARE_API_TOKEN` user variable that feed `scripts/wrangler-deploy.sh`.
-   Updating only the GitHub secret (Settings → Secrets and variables → Actions →
-   `CLOUDFLARE_API_TOKEN`) rotates a credential nothing live consumes, and the manual
-   deploy would keep using the revoked token.
-4. **Confirm with a real deploy:** run `npm run deploy` from `website/` (the manual
-   route named at the top of §9) and confirm probe #3 returns 200. The two old routes
-   are gone: there is no Website Deploy run left to rerun, and pushing a `website/**`
-   change deploys nothing — the only live website job is `dev-ci.yml#website`, which
-   stops at Build, and `dev-ci.yml` has no push trigger at all.
+3. **Update BOTH consumers, or half the deploy path keeps a dead token:** the
+   `.env` / environment `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` that
+   `scripts/wrangler-deploy.sh` reads (`:52-53`), AND the GitHub Actions secrets of the
+   same two names (Settings → Secrets and variables → Actions) that `website.yml`
+   reads. They are independent copies; rotating one leaves the other stale.
+4. **Confirm with a real deploy:** either re-run the last `Website Deploy` run
+   (Actions → Website Deploy → Re-run), dispatch it manually, or run `npm run deploy`
+   from `website/`; then confirm probe #3 returns 200. Note the asymmetry that makes
+   the GitHub-secret half easy to forget: a `website/**` push DOES deploy
+   (`website.yml:36-47`), while `dev-ci.yml#website` only audits the site on PRs.
 5. **Revoke the old token** (API Tokens → Roll / Delete). Two overlapping tokens
    during rotation is fine — the old one must die only after the new one is proven.
 
@@ -1360,15 +1372,15 @@ ground truth for what actually shipped.
   unchanged — wire probe #2 into a scheduled workflow (or the §5 poller); no live
   workflow declares a schedule today, so that means writing one.
   The token is a repo secret; the verify endpoint needs no other permission.
-- **Live-portal poller:** probe #3 is the ground truth for "did the deploy actually
-  land" — a 404 on `/docs-portal/intro.html` means stale assets regardless of what CI
-  says. Add it to the §5 alert rules as a page-level check.
-- **Treat a stale site as an incident:** the retired Website Deploy workflow is what
-  used to be able to go red here, so "deploy job failed" is no longer an alert any
-  system can raise. Add the equivalent for probe #3 to §3 instead — a 404 on
-  `https://ozpos.my.id/docs-portal/intro.html` is now the ONLY signal that a deploy
-  did not land, because no live workflow deploys the site and a green PR tells you
-  nothing about what shipped.
+- **Live-site poller:** probe #3 is the ground truth for "did the deploy actually
+  land" — a stale page means stale assets regardless of what CI says. Add `https://kasir.mu/`
+  to the §5 alert rules as a page-level check, and expect **404** on
+  `/docs-portal/intro.html` (the pipeline does not build the portal).
+- **Treat a stale site as an incident:** `Website Deploy` can go red again (it was
+  restored 2026-09-24), so "the deploy job failed" is an alert a system can raise —
+  but only for pushes that touch `website/**`. A merge that changed nothing the site
+  consumes cannot refresh it, and a green PR tells you nothing about what shipped.
+  Page-level monitoring of probe #3 in §3 is what closes that gap.
 
 ---
 
@@ -1440,8 +1452,9 @@ incident-documented for the first of them at `init_script_re_applies_after_a_lat
 
 All four files are present in `crates/kasirmu-core/migrations/`. The reasoning is the SQL's
 own: each is a one-shot data/rename migration whose script **consumes the state it transforms**
-— `20260831` drops the `earn_multiplier` column it converted FROM, `20260906` renames six tables,
-and `20260911`/`20260913` drop and recreate `memos`/`memo_recipients`. The forward-only contract (DB-03, `crates/kasirmu-core/src/migrations.rs:20-37`) <!-- dead-ref: ok: verified 2026-10-19; cites the migrations.rs doc header band, not a symbol definition -->
+— `20260831` drops the `earn_multiplier` column it converted FROM; `20260906` renames two tables
+(`store_profiles`, `user_store_access`) and four columns; `20260911` rebuilds both `memos` and
+`memo_recipients`; and `20260913` rebuilds `memos` a second time to drop its `location_id`. The forward-only contract (DB-03, `crates/kasirmu-core/src/migrations.rs:20-37`) <!-- dead-ref: ok: verified 2026-10-19; cites the migrations.rs doc header band, not a symbol definition -->
 already assigns that class to *backup-plus-forward-repair* rather than to re-apply.
 
 **This is why an operator must not start an upgrade without the snapshot.** A migration that
@@ -1547,10 +1560,20 @@ generations with their verdicts (`:124-175`); `restore_status` reports what is p
 > which was true when written and false from the commit that registered them. A census of
 > registrations is one grep:
 > ```bash
-> grep -n 'list_restore_candidates\|restore_prepare\|restore_status' apps/*/src/lib.rs
+> grep -rn 'commands::data::\(list_restore_candidates\|restore_status\|restore_prepare\),' apps/*/src --include='*.rs'
 > ```
-> **Expected today: three hits, all in `apps/desktop-tauri/src/lib.rs` (`:1341`, `:1342`, `:1343`)
-> and none in `apps/mobile-tauri/src/lib.rs`.** If that changes, this section is stale again.
+> **Expected today: three hits, all in the desktop shell, and none at all in the tablet's.** The
+> pattern is registration-only on purpose — it matches the `generate_handler!` entries and skips
+> the bridge, the command bodies and their doc mentions — so it needs no file coordinate and cannot
+> be invalidated by a module split. It reads the same before and after one: run against the split
+> tree it answers three consecutive lines in the desktop shell's `app_builder.rs`; against the
+> pre-split tree, three consecutive lines in that shell's `lib.rs`. If the COUNT or the shell
+> changes, this section is stale again.
+>
+> This note used to spell out two file paths for the same grep. That is why it went stale on
+> 2026-12-10: one of the two named a file the shell split had introduced but never committed, so
+> the recipe reported zero hits for a tree that was shipping. A recipe that names no file cannot
+> lag a file.
 >
 > **It changed once, and the block above caught it — 2026-10-07.** The count and the file were
 > still right (three hits, all desktop, none mobile); the LINE numbers had moved `:971-973` →
@@ -1628,12 +1651,12 @@ in `crates/kasirmu-core/src/db/staff.rs:480-490`, e.g. `"user is inactive"`,
 earlier and separately, as `AppError::InvalidSession`
 (`apps/desktop-tauri/src/commands/data_tests.rs:135-151`). <!-- dead-ref: ok: verified 2026-10-19; :135-151 is the permission-refusal test block -->
 
-**The TABLET registers NONE of the three.** `apps/mobile-tauri/src/lib.rs:1101-1103` registers
-`export_data`, `import_preview`, `import_data`, `create_backup_to` and
-`export_data_without_session` from `commands::data` — and nothing else. A tablet operator
+**The TABLET registers NONE of the three.** The tablet's `generate_handler!` lists exactly five
+`commands::data` registrations — `export_data`, `import_preview`, `import_data`,
+`create_backup_to` and `export_data_without_session` — and no restore command. A tablet operator
 therefore still has **only the CLI path** (§11.8). This is the position this section previously
 stated for both shells; it is now true for exactly one of them. Re-derive it with the same grep
-above.
+above: the tablet side must return no line at all.
 
 **Re-check every claim in this table in one command:**
 ```bash
@@ -1657,7 +1680,7 @@ placeholder shell). Re-derive with
 **Why the in-app path is nonetheless the intended one.** On Android the default backup lands in
 app-private storage an operator cannot reach with a file manager, so a shell is not an available
 tool on that shell; that is the whole reason D5 chose a safe-mode boot consumer over an
-in-process restore (`manager-codebase-review-decisions.md:105-118` <!-- dead-ref: ok: a prose range in a dated record, not a symbol -->).
+in-process restore (`docs/plans/_active/manager-codebase-review-decisions.md:105-118` <!-- dead-ref: ok: a prose range in a dated record, not a symbol -->).
 
 **B. The CLI restore** — reachable on both shells today, and it does **not** use the request
 file. See §11.8.
@@ -1718,7 +1741,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
   `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:39`.
 
 > ⚠️ **The lock is `<db>.restore-boot.lock`, not `<db>.restore.lock`.** The design note in
-> `manager-codebase-review-checklist.md:112` names `<db>.restore.lock`; the constant that
+> `docs/plans/_active/manager-codebase-review-checklist.md:112` names `<db>.restore.lock`; the constant that
 > actually ships in both shells is `.restore-boot.lock`. Documenting the design name would send
 > an operator to a file that never exists.
 
@@ -1742,9 +1765,9 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
   stages a copy beside the live file and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:306-359`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:413-550`). Those are plain filesystem operations with
   **no retry and no wait**: any failure — an open handle, a read-only directory, a permissions
-  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:361-375`),
+  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:492-549`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.
@@ -1813,7 +1836,7 @@ the swap directly, which is why the app must be closed.
 - `<db>.restore-request.json.done` is the consumed request. Safe to delete once you have read
   it.
 - The tablet's copies sit beside its own `kasir.db` in app-private storage
-  (`apps/mobile-tauri/src/state.rs:499`), which is not operator-browsable. **On that shell
+  (`apps/mobile-tauri/src/state.rs:499`, `app_data_dir()`), which is not operator-browsable. **On that shell
   the in-app request path is not merely unavailable in the UI — none of the three IPC commands
   is registered at all (§11.2)**, so the CLI in §11.8 is the only route an operator has there.
   Getting the file onto a machine where the CLI can reach it is part of the procedure.
@@ -1828,11 +1851,12 @@ the swap directly, which is why the app must be closed.
 > previously read that the in-app request trigger "has no registered IPC command today" — true
 > when written, false from the commit that registered them. What is true now: the three
 > commands `list_restore_candidates`, `restore_status` and `restore_prepare` are registered
-> on the **desktop** shell (`apps/desktop-tauri/src/lib.rs:1416-1418`) and gated in
+> on the **desktop** shell and gated in
 > `apps/desktop-tauri/src/commands/data.rs` — `SETTINGS_EDIT` for `restore_prepare` (`:228`),
 > `SETTINGS_READ` for the two reads (`:177`, `:196`); the **tablet registers none of the
-> three** (`apps/mobile-tauri/src/lib.rs:1101-1103`). Re-derive the whole census with <!-- dead-ref: ok: verified 2026-10-19; :1101-1103 ARE commands::data::{export_data,import_preview,import_data}, the three the note counts -->
-> `grep -n 'list_restore_candidates\|restore_prepare\|restore_status' apps/*/src/lib.rs`
+> three** (its five `commands::data` registrations are the export/import/backup set, with no
+> restore command). Re-derive the whole census with <!-- dead-ref: ok: verified 2026-10-19; the tablet's data registrations ARE commands::data::{export_data,import_preview,import_data,…}, the five the note counts -->
+> `grep -rn 'commands::data::\(list_restore_candidates\|restore_status\|restore_prepare\),' apps/*/src --include='*.rs'`
 > (expect three hits, all desktop) or `python3 scripts/verify-ipc-parity.py`. This is the
 > second correction to this section in one day, so it is stated with its command rather than
 > as a fact to be trusted.
@@ -1841,16 +1865,48 @@ the swap directly, which is why the app must be closed.
 > derived from the verified identifier and `app_data_dir()` join, not observed by calling the
 > OS API.
 >
-> **Three line-number citations in this section were stale and were corrected 2026-10-11.**
-> The registrations move when commands are added, which is exactly what happened. The
-> CITATIONS below were wrong while every CLAIM they supported was right — re-verified at
-> HEAD: the desktop shell registers all three (`list_restore_candidates` at `apps/desktop-tauri/src/lib.rs:1416-1418`,
-> previously cited as `:971-973`), the tablet registers none of them
-> (`apps/mobile-tauri/src/lib.rs:1101-1103` holds the `commands::data::` block and contains no
-> restore command, previously cited as `:644-656`), and the three per-permission line numbers
-> in `apps/desktop-tauri/src/commands/data.rs` (`:177`, `:196`, `:228`) are still exact. A
-> reader who followed the stale pair landed in unrelated code — `:971-973` is a comment about
-> the LAN PSK tolerance, `:644-656` is the sync-wakeup loop — which reads as a contradiction
-> of the sentence rather than a moved citation.
+> **The 2026-10-11 citation repair note is retained as history.** The registrations move when
+> commands are added, which is exactly what happened. The current census is the grep above, which
+> names no file: the desktop shell registers all three and the tablet registers none, and that
+> answer is the same on either side of the 2026-12-10 shell split. The three per-permission line
+> numbers in `apps/desktop-tauri/src/commands/data.rs` (`:177`, `:196`, `:228`) remain exact —
+> that file did not split. The old coordinates `apps/desktop-tauri/src/lib.rs:971-973` and
+> `apps/mobile-tauri/src/lib.rs:644-656` are historical examples from the 2026-10-11 repair;
+> they landed respectively in the LAN PSK comment and sync-wakeup loop before the split. An
+> earlier revision of this note cited `app_builder.rs:85-87` and `:141-153` as though they existed
+> in the tracked tree; they are coordinates of an uncommitted split and were removed on
+> 2026-12-10 for that reason.
 
-> last audited 11-10-26 by docs-auditor
+### 12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired
+
+A full re-derivation of 1,868 lines in one pass is not what this was. The sections that decide
+whether an operator acts correctly during an incident were re-derived from source; the rest was
+read, not re-measured. What that means concretely:
+
+- **Repaired, §10.2.** The four one-shot migrations were described by a sentence that miscounted
+  two of them. "`20260906` renames six tables" — the migration renames **two** tables
+  (`ALTER TABLE store_profiles RENAME TO locations` and `user_store_access` →
+  `user_location_access`) and **four** columns; six *renames*, not six tables.
+- **Repaired, §10.2.** "`20260911`/`20260913` drop and recreate `memos`/`memo_recipients`" paired
+  each file with one table and got the second pair backwards. `20260911` rebuilds **both**
+  `memos` and `memo_recipients`; `20260913` rebuilds `memos` again, and the definition it writes
+  carries no `location_id` — which is the "successor drops it" the table row asserts.
+- **Verified true, §1–§2.** All thirteen metric names exist in the server's source;
+  `rate_limit.rs:17-20` matches the four documented buckets; `/health`, `/api/health` and
+  `/api/v1/health` are all routed, and it is `/api/v1/health` the compose healthcheck curls.
+- **Verified true, §7.** `RETENTION_DAYS` is 90 (`apps/cloud-server/src/prune.rs:20`); the compose
+  service is `pos-cloud-server` with **no** `container_name`; the log cap is `max-size: "10m"` ×
+  `max-file: "5"` per service, i.e. the 50 MB the §7 heading claims.
+- **Spot-checked, §8.** The env table's compose claim holds — `OZ_ADMIN_KEY` and `OZ_API_SECRET`
+  are `${VAR:?…}` in the compose file, so it does fail at parse time; `OZ_DB_POOL_SIZE` really
+  defaults to 8; `OZ_HEALTH_*_MAX_FAILS` are read by the healthcheck script, not the Go service,
+  exactly as the "do not set" note says.
+- **Verified true, §11.4.** `CandidateVerdict` still has those four variants, and the wire names
+  are still spelled out rather than derived from `Debug`.
+- **NOT re-measured:** §3–§6, the live Northflank environment behind §8.5–§8.8, the Cloudflare
+  token state behind §9, and §10.1/§10.3/§10.4 and §11.1–§11.3/§11.5–§11.9, which were read for
+  internal consistency only. A green citation check is a floor: this file grades 63/63 with 28
+  explicit `dead-ref: ok:` suppressions, and none of that catches a wrong NUMBER, which is how
+  both §10.2 defects survived four prior stamps.
+
+> last audited 09-12-26 by docs-auditor

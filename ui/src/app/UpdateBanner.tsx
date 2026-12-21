@@ -1,49 +1,36 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useContext } from 'react';
+import { LocaleContext } from '@/i18n/locale-context';
 import { Localized, useLocalization } from '@fluent/react';
 import { useVersionStatus } from '@/hooks/useVersionStatus';
-import { createBackup } from '@/api/data';
-import { openExternalUrl } from '@/api/browser';
+import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { getSetting } from '@/api/settings';
-import { plainErrorMessage } from '@/utils/app-error';
+import { isTabletShell } from '@/utils/shellKind';
+import {
+  LAST_BACKUP_KEY,
+  PREVIOUS_VERSION_KEY,
+  clearUpdaterSetting,
+  compareVersions,
+  isBelowManifestFloor,
+  minVersionFromManifest,
+} from '@/utils/updater-manifest';
+import { useUpdaterInstall } from '@/hooks/useUpdaterInstall';
 import './UpdateBanner.css';
 
 // ── Constants ─────────────────────────────────────────────────────
 
-/** Settings key for storing the previous app version before an update. */
-const PREVIOUS_VERSION_KEY = 'updater.previous_version';
-
-/** Settings key to check if a backup was created before the last update. */
-const LAST_BACKUP_KEY = 'updater.last_backup_path';
-
 /** Minimum supported version for compatibility checks. */
 const DEFAULT_MIN_VERSION = '0.0.1';
 
-// ── Helpers ────────────────────────────────────────────────────────
-
-/** Compare two semver strings. Returns -1, 0, or 1. */
-function compareVersions(a: string, b: string): number {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    const na = pa[i] || 0;
-    const nb = pb[i] || 0;
-    if (na > nb) return 1;
-    if (na < nb) return -1;
-  }
-  return 0;
-}
-
-/** Extract the `min_version` field from the update body if it's JSON. */
-function parseMinVersionFromNotes(notes: string | undefined): string | null {
-  if (!notes) return null;
-  try {
-    const parsed = JSON.parse(notes);
-    if (typeof parsed.min_version === 'string') return parsed.min_version;
-  } catch {
-    // Notes is plain text — no structured metadata.
-  }
-  return null;
-}
+/**
+ * The releases index — where a previous version can actually be found.
+ *
+ * Deliberately the index rather than `releases/tag/v<version>`: the version in
+ * the rollback marker is the build that was running, not a tag anything
+ * published, and a tag URL built from it 404s. Measured 2026-12-14 against the
+ * live repository (v0.0.41 and v0.0.42 both 404; v0.0.5 is the only published
+ * release).
+ */
+const RELEASES_URL = 'https://github.com/kardelitaitu/kasirmu/releases';
 
 // ── Update source ──────────────────────────────────────────────────
 //
@@ -62,11 +49,30 @@ function parseMinVersionFromNotes(notes: string | undefined): string | null {
  * 1. **DB backup** — Automatically creates a SQLite backup before installing
  * 2. **Version compatibility** — Checks `min_version` from the update manifest
  * 3. **Rollback recovery** — Detects failed updates on next boot
- * 4. **Staged rollout** — Multiple endpoints (beta → stable) in tauri.conf.json
- * 5. **Key rotation ready** — Public key embedded, private key never in git
+ * 4. **Key rotation ready** — Public key embedded, private key never in git
+ *
+ * It also has TWO endpoints configured (`latest.json` then `beta.json`), and it
+ * is worth being precise about what that buys, because the comment here used to
+ * call it "staged rollout (beta → stable)". It is not: `release.yml` copies
+ * `latest.json` to `beta.json` on every release (`:548`, and both are attached
+ * at `:585`), so the two serve IDENTICAL bytes. The endpoints are tried in
+ * order, so the second is a FALLBACK for a client whose first request fails —
+ * not a channel that can lag the first. A genuine staged rollout would need the
+ * two files to carry different versions, and nothing produces that today.
  */
 export default function UpdateBanner() {
   const { l10n } = useLocalization();
+  // The tablet shell has its own updater surface (Settings -> System
+  // Diagnostics, UpdateSettingsCard) and does not register the desktop updater
+  // plugin at all. This banner reads `useVersionStatus`, whose probe cannot
+  // tell a missing plugin from an unanswered check -- on a tablet that surfaced
+  // as "Update status unknown" on the status pill, and the banner's own
+  // Actions would call downloadAndInstall on a null instance.
+  const isTablet = isTabletShell();
+  // The website is path-prefixed (/en/…, /id/…) and the blocked banner's sentence
+  // tells the operator to reinstall FROM THE WEBSITE, so the link has to land on
+  // a page that exists rather than on a bare origin.
+  const locale = useContext(LocaleContext)?.locale ?? 'en';
   const {
     state: versionState,
     currentVersion,
@@ -74,26 +80,46 @@ export default function UpdateBanner() {
     instance: updateInstance,
   } = useVersionStatus();
 
-  // The manifest's `body` doubles as the release notes; `min_version` may be
-  // embedded there as JSON metadata (the Update type exposes no raw fields).
+  // The release notes are for display; the compatibility floor is a MANIFEST
+  // field, so it comes from rawJson (see minVersionFromManifest).
   const notes = updateInstance?.body ?? undefined;
-  const minVersion = parseMinVersionFromNotes(notes) ?? undefined;
+  const minVersion = minVersionFromManifest(updateInstance?.rawJson) ?? undefined;
   const updateAvailable = versionState === 'update';
 
   // ── State ─────────────────────────────────────────────────────
   const [dismissed, setDismissed] = useState(false);
-  const [installing, setInstalling] = useState(false);
-  /** Synchronous mirror of `installing` — see the re-entry guard in `handleInstall`. */
-  const installingRef = useRef(false);
-  const [backingUp, setBackingUp] = useState(false);
-  const [backupError, setBackupError] = useState<string | null>(null);
-  const [versionBlocked, setVersionBlocked] = useState(false);
 
   // ── Rollback recovery state ───────────────────────────────────
   const [previousVersion, setPreviousVersion] = useState<string | null>(null);
   const [showRollback, setShowRollback] = useState(false);
 
   // ── Detect a failed update (rollback recovery) ────────────────
+  //
+  // This effect used to treat ANY difference between the stored version and the
+  // running one as a failed update, and NOTHING ever cleared the marker. So the
+  // ordinary, successful case -- marker written before the install, app restarts
+  // on the NEW build -- produced "Update may have failed" on the first boot after
+  // every good update, and it stayed until the user dismissed it. A warning that
+  // fires on success is one the operator learns to click through, which is the
+  // worst possible training for the one case it is meant to catch.
+  //
+  // The marker says "this version was running when we started the install", so it
+  // is the COMPARISON that decides, not inequality:
+  //
+  //   currentVersion >= previous  -> the update landed (>) or the install never
+  //                                  took, which handleInstall already reported in
+  //                                  this banner's own error slot. Either way the
+  //                                  marker is spent: clear it silently.
+  //   currentVersion <  previous  -> running OLDER than the build we replaced.
+  //                                  Nobody asked for that, so it is the one case
+  //                                  worth telling the operator about.
+  //
+  // Clearing also drops the backup path, which was written as the pair's other
+  // half and would otherwise name a recovery point belonging to a finished update.
+  //
+  // Note what the old inequality test actually caught: it fired exactly when the
+  // update SUCCEEDED (prev written, new build boots, prev != current) and stayed
+  // silent when the install failed (current still equals prev). Inverted.
   useEffect(() => {
     // Wait for the shared probe to settle: `currentVersion` is the '0.0.0'
     // fallback until then, and comparing a stored version against that would
@@ -114,10 +140,21 @@ export default function UpdateBanner() {
         if (!prev) {
           prev = await getSetting(PREVIOUS_VERSION_KEY).catch(() => null);
         }
-        if (!cancelled && prev && prev !== currentVersion) {
-          setPreviousVersion(prev);
-          setShowRollback(true);
+        if (cancelled || !prev) return;
+
+        // >= rather than >: equal means the app is still on the build that
+        // started the install, so the marker is spent either way — the update
+        // banner will offer the install again, which is the useful next step.
+        // Only running OLDER than the replaced build is unexplained enough to
+        // report.
+        if (compareVersions(currentVersion, prev) >= 0) {
+          clearUpdaterSetting(PREVIOUS_VERSION_KEY);
+          clearUpdaterSetting(LAST_BACKUP_KEY);
+          return;
         }
+
+        setPreviousVersion(prev);
+        setShowRollback(true);
       } catch {
         // Settings API not available (browser mode).
       }
@@ -128,95 +165,75 @@ export default function UpdateBanner() {
 
   // ── Version compatibility check ───────────────────────────────
   //
-  // ⚠️ This used to set the flag and NEVER clear it. `versionBlocked` is a
-  // one-way latch in the same family as the F4 recovery bug found in round 9, and
-  // here it is worse because the flag's own render branch (:242) sits BEFORE the
-  // `updateAvailable` check (:276) and returns early. So once a single probe
-  // reported an update whose `min_version` was above the running build, the
-  // "Update not available" banner replaced the update banner for the REST OF THE
-  // SESSION — even after the probe reported a different (compatible) release, and
-  // even after the user installed one. There was no way back and no test.
+  // ⚠️ This was a `useState` flag set by an effect, and it has been wrong in BOTH
+  // directions. First it latched: once any probe reported an update below the
+  // floor, the "Update not available" banner replaced the update banner for the
+  // rest of the session — no way back, no test. Then it was derived but still
+  // COMMITTED a render late, and the flag's own branch returns early, so for one
+  // frame the blocked banner stood in front of an update that was no longer
+  // blocked. On a tablet cancelling the OS installer returns to this WebView and
+  // the probe can flip inside that same frame; a latch, or a value one render
+  // stale, is exactly wrong at that moment.
   //
-  // The flag is now DERIVED on every pass of the effect: set when the current
-  // update is genuinely blocked, cleared when it is not. That makes it a function
-  // of the inputs rather than a latch that only ever moves one way.
-  useEffect(() => {
-    const blocked =
-      updateAvailable &&
-      !!minVersion &&
-      !!currentVersion &&
-      compareVersions(currentVersion, minVersion) < 0;
-    setVersionBlocked(blocked);
-  }, [updateAvailable, minVersion, currentVersion]);
+  // So it is not state at all. Derived during render, it cannot lag the inputs it
+  // is computed from, and `install` below reads the SAME value the render used.
+  //
+  // ⚠️ The comparison goes through `isBelowManifestFloor` for a reason that is
+  // not stylistic: `currentVersion` is the string `'0.0.0'` until `getVersion()`
+  // answers, and `!!currentVersion` is TRUE for it. Tested inline, a desktop
+  // whose version read failed while the update check succeeded landed on
+  // `compareVersions('0.0.0', minVersion) < 0` — so the FULL-SCREEN "Update not
+  // available" banner took over, offering only "Download from the website", and
+  // hid the in-app install the user could actually have completed. The rollback
+  // effect above already skips that same sentinel; a floor is not evidence
+  // unless the version under it was read.
+  const versionBlocked = updateAvailable && isBelowManifestFloor(currentVersion, minVersion);
 
   // ── Install handler ───────────────────────────────────────────
-  const handleInstall = useCallback(async () => {
-    if (!updateInstance) return;
-
-    // 1. Version compatibility gate
-    if (versionBlocked) return;
-
-    // 2. Re-entry guard. updateInstance.downloadAndInstall() downloads, installs AND
-    // RESTARTS the app, and it is preceded by a full database backup -- so a replay takes
-    // two backups of the same store, writes LAST_BACKUP_KEY twice (the second path wins,
-    // which is fine) and then races two installers over one download directory. The two
-    // state flags are committed on the next render, after the second tap.
-    if (installingRef.current) return;
-    installingRef.current = true;
-    setInstalling(true);
-    setBackingUp(true);
-    setBackupError(null);
-
-    try {
-      // 2. Auto-backup the database before updating
-      const backupResult = await createBackup();
-      const currentVer = currentVersion || 'unknown';
-
-      // 3. Store current version for rollback recovery
-      await persistUpdaterSetting(PREVIOUS_VERSION_KEY, currentVer);
-      await persistUpdaterSetting(LAST_BACKUP_KEY, backupResult.path);
-
-      setBackingUp(false);
-
-      // 4. Install the update (Tauri handles download + install + restart)
-      await updateInstance.downloadAndInstall();
-    } catch (err) {
-      // Installation failed — banner stays visible.
-      installingRef.current = false;
-      setInstalling(false);
-      setBackingUp(false);
-      setBackupError(plainErrorMessage(err, 'Update failed'));
-    }
-  }, [updateInstance, versionBlocked, currentVersion]);// ── Helpers (module-level, no component state dependency) ─────────
-
-/**
- * Persist an updater setting through localStorage (F-007 / T11b).
- * The scoped settings command requires a session token which isn't
- * available in this context (the banner renders before login in some routes).
- * LocalStorage reliably survives app restarts and update binaries.
- */
-function persistUpdaterSetting(key: string, value: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(key, value);
-    }
-  } catch {
-    // Non-critical — backup already done; settings persistence is best-effort.
-  }
-}
+  // The install flow (backup, rollback marker, download progress, re-entry guard)
+  // lives in useUpdaterInstall: Settings -> System Diagnostics offers the same
+  // update, and a second implementation would be a second set of ways to lose
+  // the backup/marker pairing.
+  const {
+    installing,
+    backingUp,
+    installed,
+    downloadPercent,
+    error: installError,
+    install: handleInstall,
+  } = useUpdaterInstall({
+    instance: updateInstance,
+    blocked: versionBlocked,
+    currentVersion,
+  });
 
   // ── Rollback handler ──────────────────────────────────────────
   const handleRollback = useCallback(() => {
-    // Open the GitHub releases page so the user can download the previous version.
+    // Open the releases INDEX, not `releases/tag/v<previousVersion>`.
+    //
+    // The tag page is a 404 for every version this product has ever shipped:
+    // measured 2026-12-14, v0.0.41 -> 404 and v0.0.42 -> 404, and the repository's
+    // only published release is v0.0.5. `previousVersion` is whatever build was
+    // running before the install, which is a version number, not a published tag,
+    // so building a tag URL from it produced a dead link exactly when the
+    // operator was already dealing with a failed update. The index always
+    // resolves and lists whatever was actually published.
+    //
     // Routed through `openExternalUrl` rather than `window.open` — see the note
     // there. `openUrl` hands the URL to the OS browser, which also focuses it,
     // so the old `win.focus()` dance has nothing left to do.
-    if (previousVersion) {
-      void openExternalUrl(
-        `https://github.com/kardelitaitu/kasirmu/releases/tag/v${previousVersion}`,
-      );
-    }
-  }, [previousVersion]);
+    void openExternalUrl(RELEASES_URL);
+  }, []);
+
+  // ── Handle the blocked build's only useful action ────────────
+  //
+  // The blocked banner's own sentence says "Please reinstall from the website", and
+  // its only control was Dismiss -- so the one state where the operator must DO
+  // something offered no way to do it, on a desktop where the in-app updater
+  // deliberately refuses to install a package below the manifest's floor.
+  const handleDownloadFromWebsite = useCallback(() => {
+    void openExternalUrl(`${WEBSITE_ORIGIN}/${locale}/download/`);
+  }, [locale]);
 
   // ── Handle dismiss ────────────────────────────────────────────
   const handleDismiss = useCallback(() => {
@@ -225,6 +242,12 @@ function persistUpdaterSetting(key: string, value: string): void {
   }, []);
 
   // ── Render logic ──────────────────────────────────────────────
+
+  // Every hook above has run, so this is a conditional RENDER, not a
+  // conditional hook. The tablet shell does not register the desktop updater
+  // plugin, so no branch below can be driven there — and `useVersionStatus`
+  // cannot tell a missing plugin from an unanswered check.
+  if (isTablet) return null;
 
   // Priority 1: Rollback recovery banner (if a previous update may have failed)
   if (showRollback && previousVersion) {
@@ -238,8 +261,11 @@ function persistUpdaterSetting(key: string, value: string): void {
           </svg>
           <span className="update-banner-text">
             <Localized id="update-banner-rollback-title"><strong>Update may have failed:</strong></Localized>{' '}
+            {/* The FTL message carries the version; the child is the fallback
+                only, and states what the button does (opens a page) rather than
+                claiming an in-place restore this banner cannot perform. */}
             <Localized id="update-banner-rollback-desc" vars={{ version: previousVersion }}>
-              <span>Previous version {previousVersion} available for download.</span>
+              <span>This app is running version {previousVersion}, which is older than the version it just updated from.</span>
             </Localized>
           </span>
         </div>
@@ -297,6 +323,14 @@ function persistUpdaterSetting(key: string, value: string): void {
         <div className="update-banner-actions">
           <button
             type="button"
+            className="update-banner-btn update-banner-btn--primary"
+            onClick={handleDownloadFromWebsite}
+            aria-label={l10n.getString('update-banner-version-blocked-aria')}
+          >
+            {l10n.getString('update-banner-version-blocked-action')}
+          </button>
+          <button
+            type="button"
             className="update-banner-btn update-banner-btn--dismiss"
             onClick={handleDismiss}
             aria-label={l10n.getString('update-banner-dismiss-aria')}
@@ -308,7 +342,35 @@ function persistUpdaterSetting(key: string, value: string): void {
     );
   }
 
-  // Priority 3: Update available banner (existing + backup improvements)
+  // Priority 3: the update is INSTALLED and the app must be restarted.
+  //
+  // This branch exists because `downloadAndInstall()` only exits the process on
+  // Windows. On macOS and Linux it installs in place and resolves, so without
+  // this the banner fell straight back to Priority 4 -- a green "Update
+  // available" bar for a payload that was already on disk, install button live
+  // again and every tap taking another backup. `dismissed` is deliberately NOT
+  // consulted: closing the message must not make an un-restarted install look
+  // like it never happened.
+  if (installed) {
+    return (
+      <div className="update-banner update-banner--warning" role="status" aria-live="polite">
+        <div className="update-banner-content">
+          <svg className="update-banner-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+            <polyline points="22 4 12 14.01 9 11.01" />
+          </svg>
+          <span className="update-banner-text">
+            <Localized id="update-banner-restart-title"><strong>Update installed:</strong></Localized>{' '}
+            <Localized id="update-banner-restart-desc">
+              <span>Close and reopen the app to start the new version.</span>
+            </Localized>
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  // The update branch below.
   if (!updateAvailable || dismissed) {
     return null;
   }
@@ -342,31 +404,39 @@ function persistUpdaterSetting(key: string, value: string): void {
         </span>
       </div>
       <div className="update-banner-actions">
-        {backupError && (
+        {installError && (
           <span className="update-banner-error-text" role="alert">
-            {l10n.getString('update-banner-backup-error')}
+            {installError}
           </span>
         )}
         <button
           type="button"
           className="update-banner-btn update-banner-btn--primary"
           onClick={handleInstall}
-          disabled={installing || backingUp || versionBlocked}
+          disabled={installing || backingUp || versionBlocked || installed}
           aria-label={l10n.getString(
             backingUp
               ? 'update-banner-backing-up-aria'
               : installing
                 ? 'update-banner-installing-aria'
-                : 'update-banner-install-aria',
+                : installError
+                  ? 'update-banner-retry-aria'
+                  : 'update-banner-install-aria',
           )}
         >
-          {l10n.getString(
-            backingUp
-              ? 'update-banner-backing-up'
-              : installing
-                ? 'update-banner-installing'
-                : 'update-banner-install',
-          )}
+          {backingUp
+            ? l10n.getString('update-banner-backing-up')
+            : installing && downloadPercent !== null
+              ? l10n.getString('update-banner-downloading', {
+                  percent: String(downloadPercent),
+                })
+              : l10n.getString(
+                  installing
+                    ? 'update-banner-installing'
+                    : installError
+                      ? 'update-banner-retry'
+                      : 'update-banner-install',
+                )}
         </button>
         <button
           type="button"

@@ -3,7 +3,7 @@
  *
  * Staff and Roles register `fullscreen`, so AppShell renders them without
  * AppLayout — and AppLayout is what mounts the app's own StatusBar
- * (`app/StatusBar.tsx`, `AppLayout.tsx:324`).
+ * (`app/StatusBar.tsx`, `AppLayout.tsx:396`).
  *
  * Adopts the Global-Tier SaaS Status Bar pattern:
  * - Left zone: System health pulse (Synced / Syncing / Offline) + active workspace scope.

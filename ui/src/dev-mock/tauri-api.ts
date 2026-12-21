@@ -17,7 +17,7 @@
 // The real `version` command answers with `env!("CARGO_PKG_VERSION")`, so the
 // browser preview must not invent its own number: the literal here went stale
 // (still 0.0.9 while the app shipped 0.0.37) and made the lock-screen footer
-// look wrong in dev. ui/package.json is bumped by scripts/bump-version.ps1
+// look wrong in dev. ui/package.json is bumped by scripts/bump-version.mjs
 // alongside Cargo.toml/tauri.conf.json, so importing it keeps mock and app in
 // lockstep.
 // MOCK_STORE fed the location list and the regional/receipt fallbacks; all

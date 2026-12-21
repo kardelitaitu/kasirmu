@@ -411,6 +411,52 @@ def doc_section(lines: list[str], title: str) -> list[str]:
     return out
 
 
+def hook_body_scripts(body: str) -> list[str]:
+    """Scripts a pre-commit step actually INVOKES, ignoring prose and heredocs.
+
+    A hook step's body is mostly prose. Its header explains WHY the step exists and
+    routinely names the very scripts that motivated it, and a bare filename search
+    cannot tell "this step runs scripts/run-pre-push.py" from "this step explains
+    that scripts/run-pre-push.py is the one place that compiles today".
+
+    Measured 2026-12-14 on step 9 ("Rust compile: affected crates"): the only
+    occurrence of `scripts/run-pre-push.py` in its body is inside the explanatory
+    comment ("The one `cargo check --workspace` in the repo lives in pre-push
+    (`scripts/run-pre-push.py`)"), and the step invokes no script at all -- it runs
+    `$CARGO check --manifest-path ...`. The prose was read as an invocation, so the
+    scanner demanded a gates.json record for a step that has no check identity, and
+    that demand came back as a drift item against a correct tree.
+
+    The inverse matters more than this one report: prose is bidirectional. A comment
+    saying "scripts/verify-thing.py is NOT called here" reads as a call, and a step
+    that stopped invoking a script would keep looking wired while its prose still
+    named it. Stripping comments makes the scanner agree with the shell, which is
+    what actually runs.
+
+    Production *code* lines are kept whole -- including a trailing comment, since
+    nothing in the hook invokes a script from one and dropping the whole line when
+    it carries a trailing `#` would lose a real call. Heredoc bodies are dropped
+    because a `cat <<'EOF'` block is data the step writes, never a command the
+    shell executes.
+    """
+    lines: list[str] = []
+    heredoc_tag: str | None = None
+    for line in body.splitlines():
+        stripped = line.strip()
+        if heredoc_tag is not None:
+            if stripped == heredoc_tag:
+                heredoc_tag = None
+            continue
+        if stripped.startswith("#"):
+            continue
+        m = re.search(r"<<-?\s*'?\"?([A-Za-z_][A-Za-z0-9_]*)'?\"?", line)
+        if m is not None:
+            heredoc_tag = m.group(1)
+        lines.append(line)
+    return sorted(set(re.findall(
+        r"scripts/([A-Za-z0-9_.-]+\.(?:py|sh|mjs))", "\n".join(lines))))
+
+
 def hook_step_orphans(gates: list[dict]) -> list[str]:
     """Pre-commit steps whose tooling is unreachable from any gates.json record.
 
@@ -473,8 +519,7 @@ def hook_step_orphans(gates: list[dict]) -> list[str]:
         # and bare `go vet` have no script to name, and the EOL step is inline shell
         # in the hook itself -- requiring a manifest entry for those would demand a
         # record for something that is not a check with an identity.
-        scripts = sorted(set(re.findall(
-            r"scripts/([A-Za-z0-9_.-]+\.(?:py|sh|mjs))", body)))
+        scripts = hook_body_scripts(body)
         if scripts and not any(s in reachable for s in scripts):
             orphans.append(f"{name}  (invokes {', '.join(scripts)})")
     return orphans
@@ -785,6 +830,39 @@ def self_test() -> int:
         check("... and applied at both of drift's job extractors",
               Path(__file__).read_text(
                   encoding="utf-8", errors="replace").count(grammar), 2)
+
+        print("\n  hook_body_scripts")
+        # A script named only in the step PROSE is not an invocation. This is the
+        # exact shape that made a correct tree report drift on 2026-12-14.
+        check("a script named only in a comment is not an invocation",
+              hook_body_scripts(
+                  "# why: scripts/run-pre-push.py compiles on push\n"
+                  "$CARGO check --manifest-path \"$d/Cargo.toml\"\n"), [])
+        # ...but the same name on a command line IS one, or the fix is a blanket
+        # "never report anything" and the whole check goes deaf.
+        check("the same script on a command line is an invocation",
+              hook_body_scripts("python3 scripts/check-thing.py\n"),
+              ["check-thing.py"])
+        # An indented comment is still a comment; these steps sit inside `if`
+        # blocks, which is how the ftl-dedupe label went unresolvable once already.
+        check("an indented comment is still prose",
+              hook_body_scripts(
+                  "if [ -n \"$X\" ]; then\n"
+                  "    # see scripts/not-run.py for background\n"
+                  "    bash scripts/real.sh\nfi\n"), ["real.sh"])
+        # A heredoc body is data the step writes, not a command the shell runs.
+        check("a script inside a heredoc body is data, not a call",
+              hook_body_scripts(
+                  "cat <<'EOF' > note.txt\n"
+                  "run scripts/never-invoked.py later\n"
+                  "EOF\n"
+                  "python3 scripts/actually-runs.py\n"), ["actually-runs.py"])
+        # The control that keeps the stripper honest: with the comment removed the
+        # same prose line would be counted, so the difference is the stripping and
+        # not the needle.
+        check("  ... and the same line uncommented IS counted",
+              hook_body_scripts("run scripts/never-invoked.py later\n"),
+              ["never-invoked.py"])
 
         print("\n  hook_step_orphans")
         full = json.loads(

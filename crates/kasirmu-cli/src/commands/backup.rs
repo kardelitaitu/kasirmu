@@ -76,8 +76,9 @@ pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
         .unwrap_or_else(|| PathBuf::from("kasir.db"));
 
     // Fold any WAL frames back into the main file so nothing live is
-    // stranded in the sidecars (and so the pre-restore snapshot core takes
-    // carries the committed WAL content), then close.
+    // stranded in the sidecars, then close. Core's pre-restore snapshot reads
+    // through the WAL on its own (REC-01), so this is belt and braces rather
+    // than the only thing that keeps the snapshot complete.
     if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
         // In-memory or non-WAL databases return an error here; nothing
         // to checkpoint is fine — the swap below is the load-bearing step.

@@ -256,7 +256,7 @@ async fn a_rejected_create_records_no_security_event() {
     let denied = create_staff_scoped("lite-token".into(), create_args("jdoe"), &ctx).await;
     assert!(
         matches!(denied, Err(BridgeError::PermissionDenied(_))),
-        "the refusal must be the staff:create gate at staff.rs:1073, upstream of the \
+        "the refusal must be the staff:create gate at staff.rs:656, upstream of the \
          subscription read — any other error means this case no longer tests what it says: \
          {denied:?}"
     );

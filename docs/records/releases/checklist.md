@@ -19,17 +19,17 @@
 > | `git tag -a vX.Y.Z` + push | runs `release.yml`: `release-validate` → `release-build` → `release-publish` |
 > | Desktop installers built + attached | ✅ Linux (AppImage/deb), Windows (NSIS/MSI), macOS (dmg) |
 > | `latest.json` / `beta.json` | ✅ generated, signed, verified against the committed pubkey |
-> | SHA-256 + provenance attestation | ✅ over every released asset |
-> | **Mobile APK/AAB + IPA** | 🔴 **still `.bak`** — must be produced by hand |
+> | SHA-256 + provenance attestation | ✅ installers, macOS updater payload, manifests, checksum file and install scripts |
+> | **Mobile APK + `latest-android.json`** | ✅ `android.yml` on `v*` tags; **iOS IPA** 🔴 no live workflow — build and attach by hand |
 > | **Container images at release time** | 🔴 dropped from this workflow; backend images are built by Northflank on deploy |
 >
 > **Two things to check before trusting a release:**
 >
 > 1. **`UPDATER_PRIVATE_KEY` must be configured as a repository secret.** Without
->    it `release-publish` hard-fails rather than shipping an unsigned manifest —
->    that is deliberate, and the static gate
->    (`scripts/verify-release-workflow.py`) exists partly to stop anyone making
->    it optional again.
+>    it `release-build` hard-fails: the bundler signs the updater payload during
+>    `cargo tauri build` and will not emit it unsigned. That is deliberate, and
+>    the static gate (`scripts/verify-release-workflow.py`) exists partly to
+>    stop anyone making it optional again. `release-publish` never sees the key.
 > 2. **Windows installers are UNSIGNED unless `UPDATER_CERT` or SignPath is
 >    configured.** The build emits a `::warning::` and a no-op signCommand; it
 >    does not fail. Check the release page for a publisher, not just for assets.
@@ -109,9 +109,21 @@
       text here said `oz-pos-cloud:latest`, a pre-rebrand tag no script in the tree produces.)
 - [ ] Docker image size < 100 MB
 - [ ] Desktop **installers** build (raw `cargo build --release` is not a release artifact):
-  - Linux: `cargo tauri build --bundles appimage,deb`
-  - Windows: `cargo tauri build --bundles nsis,msi` (code-signed when `UPDATER_CERT` is set)
-  - macOS: `cargo tauri build --bundles dmg`
+  - Linux: `cargo tauri build --bundles appimage,deb` (needs `TAURI_SIGNING_PRIVATE_KEY`; wrap the seed with `scripts/updater-key-from-seed.py`)
+  - Windows: `cargo tauri build --bundles nsis,msi` (code-signed when `UPDATER_CERT` is set; also needs `TAURI_SIGNING_PRIVATE_KEY`)
+  - macOS: `bash scripts/build-dmg-macos.sh` — wraps `cargo tauri build --bundles dmg`
+    with `CI=true` (the bundler's own non-interactive path, which makes create-dmg skip
+    its Finder AppleScript) and then verifies the DMG: hdiutil checksum, mount, bundle id,
+    version parity, Applications symlink, exec arch, and signing posture. The raw command
+    fails at the last step on any host that has not granted Automation access to Finder
+    (`AppleEvent timed out (-1712)`), after spending the full compile.
+    Locally the build is ad-hoc signed and not notarized unless you export a Developer ID
+    (`APPLE_SIGNING_IDENTITY`; notarization additionally needs either the
+    `APPLE_API_KEY`/`APPLE_API_ISSUER`/`APPLE_API_KEY_PATH` trio or
+    `APPLE_ID`/`APPLE_PASSWORD`/`APPLE_TEAM_ID`). CI now consumes the same variables
+    through repository secrets — see the "Desktop (`release.yml`)" table in
+    `first-release-runbook.md` — and fails closed if signing is configured without
+    notarization credentials.
 - [ ] Desktop binary size < 80 MB
 - [ ] UI bundle builds: `cd ui && npm run build`
 - [ ] UI bundle size < 5 MB
@@ -120,9 +132,10 @@
 
 - [ ] Release contains `latest.json` + `beta.json` (matching `tauri.conf.json` updater endpoints)
 - [ ] `node scripts/generate-latest-json.mjs --self-test` and `node scripts/verify-updater-signature.mjs --self-test` pass
-- [ ] `node scripts/verify-updater-signature.mjs latest.json <platform> <installer>` verifies for every shipped platform
-- [ ] `UPDATER_PRIVATE_KEY` secret derives to the pubkey embedded in `tauri.conf.json` (the workflow fails otherwise)
-- [ ] Release contains `SHA256SUMS.txt` and provenance attestations for the exact installers
+- [ ] `node scripts/verify-updater-signature.mjs latest.json <platform> <payload>` verifies for every shipped platform — the **payload**, i.e. `kasir.mu.app.tar.gz` on macOS (not the `.dmg`), the `.AppImage` for `linux-x86_64`, the `.deb` for `linux-x86_64-deb`, the `.msi` for `windows-x86_64-msi`, and the `.exe` for `windows-x86_64`
+- [ ] The macOS updater payload `kasir.mu.app.tar.gz` is attached to the release (both `darwin-*` keys point at it; without the file every Mac's update URL 404s)
+- [ ] `UPDATER_PRIVATE_KEY` secret derives to the pubkey embedded in `tauri.conf.json` — the build signs with it and fails when it is missing (the workflow fails otherwise)
+- [ ] Release contains `SHA256SUMS.txt` and provenance attestations covering the exact installers, the macOS updater payload, both manifests, `SHA256SUMS.txt` itself and the install scripts
 
 ## Smoke Test
 
@@ -155,9 +168,8 @@
       A stale "CI does not check this" claim is not a safe default: it teaches the releaser
       that the version lock is unpoliced, when a mismatched tag now fails the pipeline.
 - [ ] GitHub Release created (draft → published only after asset inventory passes)
-- [ ] Docker image pushed to GHCR
-- [ ] Desktop installers built + attached (AppImage/deb, NSIS/MSI, DMG)
-- [ ] Mobile APK/AAB + IPA attached to the same release (via their tag workflows)
+- [ ] Desktop installers built + attached (AppImage/deb, NSIS/MSI, DMG, macOS updater payload)
+- [ ] Mobile APK + `latest-android.json` attached by `android.yml`; iOS IPA attached by hand (no live iOS workflow)
 - [ ] Rollback verified: previous version installer reinstalls cleanly on a test terminal (see `release-process.md`)
 - [ ] Release announced to team/channel
 

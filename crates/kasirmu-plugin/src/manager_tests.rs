@@ -658,10 +658,14 @@ fn fire_event_unregistered_event_is_noop() {
 fn fire_event_with_registered_hook_executes() {
     let lua_script = r#"
 function custom_hook(arg)
-    oz.apply_discount("custom", 42)
+    oz.apply_discount("cart", 42)
 end
 oz.register_hook("custom.event", "custom_hook")
 "#;
+    // PLG-QUEUEMONEY-01: the fixture target was an undocumented spelling
+    // ("custom") that the binding now refuses; "cart" keeps this test about
+    // hook dispatch (the queued percent is what it asserts on), not about the
+    // target vocabulary.
     let (_dir, plugins_root) =
         create_plugin_dir("custom-event", lua_script, &["cart:read", "cart:write"]);
     let mgr = PluginManager::new(&plugins_root).unwrap();
@@ -673,9 +677,9 @@ oz.register_hook("custom.event", "custom_hook")
 
     let discounts = mgr.drain_pending_discounts();
     assert_eq!(discounts.len(), 1);
-    assert_eq!(discounts[0].target, "custom");
+    assert_eq!(discounts[0].target, "cart");
     assert_eq!(discounts[0].percent, 42);
-}
+} // (target value updated with the fixture above — PLG-QUEUEMONEY-01)
 
 #[test]
 fn fire_event_registered_but_function_missing_is_ok() {
@@ -719,6 +723,76 @@ fn binding_apply_discount_allowed_with_cart_write() {
     assert_eq!(discounts[0].percent, 10);
 }
 
+// ── PLG-QUEUEMONEY-01: the target spelling is the guide's contract ──────
+
+/// Every target spelling the plugin guide documents, and the malformed ones
+/// this round closes. `docs/guides/developer/plugin-guide.md:177` is the
+/// published contract: `"cart"` or `"line:<SKU>"`.
+const UNDOCUMENTED_TARGETS: &[&str] =
+    &["", " ", "cartt", "Cart", "carts", "line", "line:", "line: "];
+
+#[test]
+fn apply_discount_refuses_a_target_the_guide_does_not_document() {
+    // The percent was validated at this binding from the start (P0-5); the
+    // TARGET never was. A typo therefore queued an opaque token that the
+    // checkout could not read, and the only spelling it does read is "cart"
+    // — so "cartt" or "line:" silently discounted the whole basket.
+    for (index, target) in UNDOCUMENTED_TARGETS.iter().enumerate() {
+        // The plugin NAME doubles as the fixture directory name, and a target
+        // like " " is not a kebab-case id — so the index carries the identity
+        // and the target stays only in the script body and the assertion.
+        let lua = format!("oz.apply_discount({target:?}, 20)\n");
+        let name = format!("bad-target-{index}");
+        let (_dir, plugins_root) = create_plugin_dir(&name, &lua, &["cart:write"]);
+        let err = PluginManager::new(&plugins_root).unwrap_err().to_string();
+        assert!(
+            err.contains("target must be") && err.contains(target),
+            "target {target:?} must be refused at load with the contract named, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn apply_discount_still_accepts_both_documented_spellings() {
+    // The guide advertises both spellings, so the binding must keep accepting
+    // them; what the CHECKOUT can honour is a separate question (the
+    // `line:<SKU>` half is PLG-LINETARGET-01, still open).
+    let lua = "oz.apply_discount(\"cart\", 10)\noz.apply_discount(\"line:SKU123\", 20)\n";
+    let (_dir, plugins_root) = create_plugin_dir("both-spellings", lua, &["cart:write"]);
+    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let discounts = mgr.drain_pending_discounts();
+    assert_eq!(discounts.len(), 2);
+    assert_eq!(discounts[0].target, "cart");
+    assert_eq!(discounts[0].percent, 10);
+    assert_eq!(discounts[1].target, "line:SKU123");
+    assert_eq!(discounts[1].percent, 20);
+}
+
+#[test]
+fn a_bad_target_inside_a_hook_fails_the_checkout_loudly() {
+    // A load-time push fails the plugin's load. The same typo inside a hook
+    // must fail the checkout rather than queue a token nobody can read.
+    let lua = r#"
+function h(sale)
+    oz.apply_discount("cartt", 20)
+end
+oz.register_hook("sale.before_complete", "h")
+"#;
+    let (_dir, plugins_root) = create_plugin_dir("hook-typo", lua, &["cart:read", "cart:write"]);
+    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let err = mgr
+        .fire_sale_before_complete(&[line("X", 1, 1000, "USD")], 1000, "USD", "u1")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("target must be"),
+        "a typo'd target inside a hook must fail the event, got: {err}"
+    );
+    assert!(
+        mgr.drain_pending_discounts().is_empty(),
+        "a refused push must not leave anything queued"
+    );
+}
 #[test]
 fn binding_get_time_denied_without_system_time() {
     let lua = "local t = oz.get_time()";
@@ -754,9 +828,12 @@ fn binding_register_hook_denied_without_cart_read() {
 /// Helper: write two plugins with the SAME global function name but
 /// different behavior, each registering it for `sale.before_complete`.
 fn create_isolation_pair(dir: &std::path::Path) {
+    // PLG-QUEUEMONEY-01: the targets were undocumented spellings the
+    // binding now refuses; the "line:" prefix keeps them distinct per plugin
+    // (which is all this pair asserts — that both hooks fired).
     for (subdir, name, percent, target) in [
-        ("plug-a", "plug-a", 5, "from-a"),
-        ("plug-b", "plug-b", 10, "from-b"),
+        ("plug-a", "plug-a", 5, "line:from-a"),
+        ("plug-b", "plug-b", 10, "line:from-b"),
     ] {
         let plugin_dir = dir.join(subdir);
         std::fs::create_dir_all(&plugin_dir).unwrap();
@@ -794,7 +871,7 @@ fn cross_plugin_globals_do_not_overwrite() {
     assert_eq!(discounts.len(), 2, "both isolated hooks must fire");
     let mut targets: Vec<&str> = discounts.iter().map(|d| d.target.as_str()).collect();
     targets.sort();
-    assert_eq!(targets, vec!["from-a", "from-b"]);
+    assert_eq!(targets, vec!["line:from-a", "line:from-b"]);
 }
 
 #[test]
@@ -820,9 +897,11 @@ fn hook_order_is_deterministic_by_plugin_id() {
     // Plugins load in id-sorted order (PLG-04), so hook execution order is
     // reproducible even though the temp dir iteration order is arbitrary.
     let dir = kasirmu_test_support::tempdir();
+    // PLG-QUEUEMONEY-01: targets are now validated spellings; the
+    // "from-<plugin>" discrimination this test needs survives as a SKU.
     for (subdir, name, target) in [
-        ("zebra", "zebra", "from-zebra"),
-        ("alpha", "alpha", "from-alpha"),
+        ("zebra", "zebra", "line:from-zebra"),
+        ("alpha", "alpha", "line:from-alpha"),
     ] {
         let plugin_dir = dir.path().join(subdir);
         std::fs::create_dir_all(&plugin_dir).unwrap();
@@ -852,7 +931,7 @@ fn hook_order_is_deterministic_by_plugin_id() {
             .iter()
             .map(|d| d.target.as_str())
             .collect::<Vec<_>>(),
-        vec!["from-alpha", "from-zebra"],
+        vec!["line:from-alpha", "line:from-zebra"],
         "hooks must fire in id-sorted plugin order"
     );
 }

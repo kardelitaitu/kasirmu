@@ -158,7 +158,7 @@ pub async fn provision_device(
 
 /// Re-seed the default role presets for this session's store.
 ///
-/// **Registered here under R3 (owner, 2026-09-20; `done-todo-owner-rulings.md:100`),
+/// **Registered here under R3 (owner, 2026-09-20; `done-todo-owner-rulings.md:79`),
 /// option (ii).** R3's option (i) — seeding as part of the setup completion path —
 /// is satisfied already and by a later design than the ruling assumed: ADR #56
 /// §2.2/§2.3 retired `complete_setup`/`write_setup` outright, and the replacement
@@ -167,7 +167,7 @@ pub async fn provision_device(
 /// references them). So the fresh-install hole R3 measured is closed.
 ///
 /// What remained is R3's own reachability gap: the desktop registered this command
-/// (`apps/desktop-tauri/src/lib.rs:1196`) and the tablet did not, so a tablet had no
+/// and the tablet did not, so a tablet had no
 /// path to re-seed on demand. This is that path, and it is a shim over the one bridge
 /// implementation, so both shells now offer the same surface.
 ///

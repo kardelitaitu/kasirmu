@@ -104,7 +104,7 @@ function findMockTable(args: unknown): MockTable | null {
 
 function createMockTable(args: unknown): MockTable | null {
   const raw = unwrap(args);
-  // The command takes the table either boxed as `table` (api/tables.ts:41) or
+  // The command takes the table either boxed as `table` (api/tables.ts:40) or
   // flattened; both shapes appear across the call sites.
   const input = (raw['table'] ?? raw) as Partial<MockTable>;
   const id = `table-mock-${Date.now()}`;
@@ -175,8 +175,9 @@ function releaseMockTable(args: unknown): MockTable | null {
   const id = String(raw['id'] ?? raw['tableId'] ?? '');
   const table = mockTables.find((t) => t.id === id);
   if (!table) return null;
-  // api/tables.ts:81 documents 'cleaning' as the post-release state a busier
-  // then turns over to 'available'.
+  // `updateTableStatusScoped` (api/tables.ts:67) is the status write the release
+  // path calls; a released table then sits in 'cleaning' until a busser turns it
+  // over to 'available'.
   table.status = 'cleaning';
   table.active_sale_id = null;
   return { ...table };

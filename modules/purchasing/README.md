@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE (re-verified, no repair) · Re-derived every load-bearing claim against HEAD; see the dated section at the end. -->
 # Purchasing Module
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit of the purchasing stub page; the 2026-08-31 stamp is merged at the bottom as plain text (delimiters stripped so it cannot nest). · NOTHING NEEDED REPAIR. Every claim re-derived at HEAD holds: manifest.json declares purchasing:view/order/receive/manage with dependencies ["inventory"], matching the Module Info table and `dependencies()`'s &["inventory"] and its rationale comment; PurchasingModule is genuinely lifecycle-only — the three hooks log stub messages and the crate holds no tables, no commands and no subscribe call, which is what the "Currently Owns" section correctly says it does NOT own; Feature::PurchaseOrders maps to "purchase-orders" (features.rs:493); the every_module_manifest_is_registered parity test the page leans on is real and lives in platform/startup/src/startup_tests.rs, with the per-crate manifest_json_matches_module_declaration sibling at modules/purchasing/src/lib_tests.rs:36. · The "why it exists now" argument is the interesting part and it is sound: registering a stub is what puts the purchasing -> inventory edge through the kernel's topological sort from the first commit, so the ordering is exercised before any business logic depends on it. · NOT re-measured: the receive-a-PO single-transaction invariant the checklist describes — it is work the promotion is meant to do, not a claim about present behaviour. · Superseded 2026-08-31 body follows as plain text:
@@ -53,4 +54,20 @@ cross-cutting one.
 All monetary amounts use `Money` (`i64` minor units) — unit cost, landed cost,
 and PO totals included. See `modules/README.md` for the full promotion path.
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+Nothing on this page had drifted. Re-derived:
+
+- `modules/purchasing/manifest.json` still declares `["inventory"]` and the four permissions
+  listed; `PurchasingModule` is registered in `platform/startup/src/lib.rs`.
+- The crate still owns nothing: no tables, no commands, no subscriptions.
+- The dependency edge is still exercised from the first boot, and the parity test that keeps
+  it wired is `every_module_manifest_is_registered`
+  at `platform/startup/src/startup_tests.rs:65`.
+- The flag is still `purchase-orders`, and the live receiving path the stub anticipates is
+  already in the bridge: `receive_purchase_order` at
+  `crates/kasirmu-bridge/src/purchasing.rs:483`.
+
+NOT re-measured: whether any UI surface drives purchase orders today.
+
+> last audited 09-12-26 by docs-auditor

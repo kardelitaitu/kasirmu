@@ -27,6 +27,22 @@ pub struct PendingDiscount {
     pub percent: i64,
 }
 
+/// The target spellings `oz.apply_discount` accepts.
+///
+/// The published contract is `docs/guides/developer/plugin-guide.md:177` —
+/// `"cart"` or `"line:<SKU>"` — and it is validated HERE, at the binding,
+/// for the same reason the percent is (P0-5): the only consumer of a queued
+/// `target` that can read a value is the checkout, and it reads exactly one
+/// spelling. An unvalidated target therefore turned a typo (`"cartt"`,
+/// `"line:"`, `""`) into a whole-basket discount with no error anywhere
+/// (PLG-QUEUEMONEY-01). Accepting a spelling is not a promise the checkout can
+/// honour it — see `line:` and PLG-LINETARGET-01.
+pub(crate) fn is_supported_discount_target(target: &str) -> bool {
+    target == "cart"
+        || target
+            .strip_prefix("line:")
+            .is_some_and(|sku| !sku.trim().is_empty())
+}
 /// A single loaded plugin's isolated environment and granted capabilities.
 #[derive(Debug)]
 pub struct PluginSandbox {
@@ -373,6 +389,16 @@ impl PluginManager {
                 if !(0..=100).contains(&percent) {
                     return Err(mlua::Error::RuntimeError(format!(
                         "oz.apply_discount: percent must be between 0 and 100, got {percent}"
+                    )));
+                }
+                // PLG-QUEUEMONEY-01: the target was never validated, so a typo
+                // queued an opaque token and the checkout — whose only readable
+                // spelling is "cart" — applied it to the whole basket with no
+                // error at any layer. Same shape, same door, same lesson as the
+                // percent check above.
+                if !is_supported_discount_target(&target) {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
                     )));
                 }
                 if let Ok(mut guard) = pd.lock() {

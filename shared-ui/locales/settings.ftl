@@ -427,6 +427,7 @@ settings-license-tenant-id = Tenant ID
 settings-license-allowed-types = Allowed Workspace Types
 settings-license-allowed-types-all = All
 settings-license-not-activated = No license activated. Activate a license to see details here.
+settings-license-activate = Activate in the web dashboard
 settings-license-server-tier = Server Tier
 settings-license-server-active = Server Active
 settings-license-server-expires = Server Expires
@@ -655,6 +656,9 @@ data-mgmt-restore-pending-desc = A restore has been requested and will run the n
 data-mgmt-restore-pending-requested = Requested
 data-mgmt-restore-pending-unreadable = The pending request could not be read
 data-mgmt-restore-cli-hint = You can also restore from the command line: run the kasir.mu CLI restore command while the app is closed.
+# Shown on the TABLET, where the CLI hint above is unusable: kasirmu-cli is not a
+# dependency of apps/mobile-tauri, so the device cannot run a restore command.
+data-mgmt-restore-tablet-unavailable = Restoring a backup is not available on the tablet. Open the store database from a desktop install of kasir.mu to restore one.
 
 # Toast notifications
 data-mgmt-toast-restore-success = Restore requested. It will run the next time kasir.mu starts.
@@ -1257,6 +1261,9 @@ settings-updater-title = Application Updates
 receipts-drawer-kick-failed = Could not open the cash drawer. Check the device.
 settings-pos-hardware-failed = The hardware action failed. Check the device and try again.
 settings-updater-check-failed = Could not check for updates. Try again.
+settings-updater-download-failed = Could not download the update. Try again.
+settings-updater-install-failed = Could not install the update. Try again.
+settings-updater-retry-btn = Try Again
 settings-updater-subtitle = Check for and install Android POS system updates safely.
 settings-updater-current-version = Current Version: { $version }
 settings-updater-latest-version = Available Version: v{ $version }
@@ -1266,6 +1273,10 @@ settings-updater-up-to-date = Your application is up to date.
 settings-updater-available-banner = A newer version is available for your device!
 settings-updater-download-btn = Download Update ({ $size })
 settings-updater-install-btn = Install Update Now
+settings-updater-ready-banner = Ready to install update (v{ $version }).
+settings-updater-installer-open = The Android installer is open. Confirm the update there; this screen will reopen when the new version starts.
+settings-updater-installer-unavailable = The Android package installer did not open. Install the downloaded update from your file manager, or check that this app may install unknown apps.
+settings-updater-installer-retry = Try the installer again
 settings-updater-permission-btn = Grant Install Permission
 settings-updater-permission-note = Android requires permission to install packages from this app.
 settings-updater-progress = Downloading: { $percent }% ({ $speed } MB/s)
@@ -1278,6 +1289,30 @@ settings-updater-offline-sync-now = Sync Now
 settings-updater-offline-ignore-proceed = Proceed Anyway
 settings-updater-cancel = Cancel
 settings-updater-android-only = In-app updates are available for Android only.
+# Shown when the release manifest states a floor ABOVE the running build. The
+# update path stays open on purpose: stranding the devices furthest behind would
+# be the worst reading, so this warns rather than blocks.
+settings-desktop-updater-title = Application Updates
+settings-desktop-updater-subtitle = Check whether this build is current and install a newer release in place. A database backup is taken before anything is replaced.
+settings-desktop-updater-current-version = Current version: { $version }
+settings-desktop-updater-available-version = Available: v{ $version }
+settings-desktop-updater-below-minimum = This release requires v{ $minimum } or newer, so it cannot be installed from this build. Download the current version from the website and install it.
+settings-desktop-updater-checking = Checking for updates…
+settings-desktop-updater-up-to-date = This build is the latest release. The app also checks on its own at startup.
+settings-desktop-updater-unknown = Could not reach the update server. The update status of this build is unknown.
+settings-desktop-updater-installed = The update is installed. Close and reopen the app to start the new version.
+settings-desktop-updater-check-again = Check again
+settings-desktop-updater-install = Install update
+settings-desktop-updater-installing = Installing…
+settings-desktop-updater-downloading = Downloading… { $percent }%
+settings-desktop-updater-backing-up = Backing up…
+settings-desktop-updater-retry = Try again
+settings-desktop-updater-error = The update did not install: { $error }
+settings-desktop-updater-download-website = Open the download page
+settings-updater-below-minimum-banner = This version is no longer supported. Install the update below to stay current.
+settings-updater-no-device-build = A newer version exists, but it has no build for this device. Download the current version from the website and install it over this app.
+settings-updater-below-minimum-reinstall = This version is no longer supported. Download the latest version from the website and install it over this app.
+settings-updater-download-website-btn = Open the download page
 
 
 

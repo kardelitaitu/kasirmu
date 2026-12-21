@@ -15,7 +15,7 @@
 --   both retired with that gate: `complete_setup` step 7 and
 --   `dismiss_setup_wizard`. So `value = 'false'` for that key is a LEGACY-ONLY
 --   fact, and the two directions it could be wrong are both closed by measurement:
---     * `provision_device` deliberately does NOT write it (db/provisioning.rs:596),
+--     * `provision_device` deliberately does NOT write it (db/provisioning.rs:394),
 --       and no migration seeds any `settings` row (`grep -n "INTO settings"
 --       crates/kasirmu-core/migrations/*.sql` -> no matches), so a fresh ADR-#56
 --       install never has the key and this migration is INERT there.

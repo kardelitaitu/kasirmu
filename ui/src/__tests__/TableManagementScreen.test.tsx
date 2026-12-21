@@ -86,10 +86,10 @@ const bundle = new FluentBundle('en-US');
 bundle.addResource(new FluentResource(tablesFtl));
 const l10n = new ReactLocalization([bundle]);
 
-function renderScreen() {
+function renderScreen(hideTitle?: boolean) {
   return renderWithWorkspace(
     <LocalizationProvider l10n={l10n}>
-      <TableManagementScreen />
+      <TableManagementScreen {...(hideTitle !== undefined ? { hideTitle } : {})} />
     </LocalizationProvider>,
   );
 }
@@ -164,6 +164,12 @@ describe('TableManagementScreen', () => {
   it('renders the title', async () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table Management')).toBeDefined());
+  });
+
+  it('omits its own title when the host header already shows it (hideTitle)', async () => {
+    renderScreen(true);
+    await waitFor(() => expect(document.querySelector('.tables-header')).toBeDefined());
+    expect(screen.queryByText('Table Management')).toBeNull();
   });
 
   it('shows All section button', async () => {

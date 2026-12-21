@@ -14,8 +14,8 @@ NOT FIXED/STILL. Exactly three hits, and I read all three rather than sampling:
 
 | heading | verdict |
 |---|---|
-| `todo-docs-restructure.md:179` — A2 notes.md BLOCKED | **still valid** — blocked on another session committing that directory hourly; its own re-check instruction says to re-read a commit table |
-| `todo-docs-restructure.md:910` — 8b step 6 STRUCTURALLY blocked | **still valid** — "structurally", with the reason |
+| `docs/plans/_active/todo-docs-restructure.md:179` — A2 notes.md BLOCKED | **still valid** — blocked on another session committing that directory hourly; its own re-check instruction says to re-read a commit table |
+| `docs/plans/_active/todo-docs-restructure.md:910` — 8b step 6 STRUCTURALLY blocked | **still valid** — "structurally", with the reason |
 | `todo-restaurant-pos-reliability.md:5786` — F40 device verification BLOCKED | **still valid**, and the sharpest of the three |
 
 The F40 one is worth keeping because it draws a distinction the other two imply: *"a verification

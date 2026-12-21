@@ -1,3 +1,14 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (3 major, 1 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. Re-derived against the tree rather than re-read.
+     REPAIRED — §7.1, the Premium row of the Midtrans map: it carried the SUPERSEDED Premium amounts. The canonical IDR prices are Rp 399.000/mo and Rp 3.999.000/yr.
+     REPAIRED — the same two amounts, second and third occurrence: the bundle variant block and the §11 go-live checklist each repeated the stale pair, so the checklist would have certified a wrong map.
+     REPAIRED — §7.1, the Restaurant Starter bundle: the monthly amount was Rp 74.000 against a pricing page that ships Rp 75.000, and the Snap charge amount comes FROM this map, so the mismatch would have charged a figure the site does not display.
+     REPAIRED — §7.1, the SMTP sender default: it said `no-reply@ozpos.my.id` and that an unset `OZ_SMTP_FROM` fails fast. The default is `no-reply@kasir.mu` (`smtp_mail.go:146`), and an unset value falls back to it and is then PROBED (`verifySMTPConfig`, `smtp_mail.go:162`) — only a permanent relay rejection is fatal.
+     REPAIRED — §7.2, the wrangler cite: `LICENSE_API_URL` is bound at `website/wrangler.toml:67`; :31 is inside the routes comment block.
+     VERIFIED — the boot gate itself is real: `verifySMTPConfig` is called at boot from `apps/license-server/main.go:102` and never queues a message.
+     VERIFIED — the CORS defaults still list both marketing names, `https://kasir.mu` and `https://ozpos.my.id` (`web_otp.go:436`), so the alias is deliberate and was left alone.
+     VERIFIED — the healthcheck tuning names this file tells operators NOT to set are read by the shell (`max_smtp_fails="${OZ_HEALTH_SMTP_MAX_FAILS:-3}"` at `apps/unified/healthcheck.sh:62`, and the Paddle counterpart at `:100`), which is why their absence from the Go service is correct and not a gap.
+     NOT RE-MEASURED — no licence-server deploy was run, so the map values are checked against the pricing content and the tier table, not against a live Midtrans charge. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Re-audit of the 2026-09-09 pass, whose evidence and two recorded code findings are merged below; this pass re-derived the env-var inventory rather than re-reading the 09-09 claim. · FINDING (minor, §7.7): the live corpus is now 45 names (check-env-docs.py exit 0), and two the binary reads were absent from THIS section despite its opening promise to document every variable in full — `LICENSE_KEY_COOLDOWN` (per-key activation cooldown, ratelimit.go:354) and `PADDLE_WEBHOOK_MAX_AGE` (Paddle webhook replay window, paddle_webhook.go:184). Both are named in .env.example, which is why the checker — whose contract is "documented in ANY of four surfaces" — never flagged them and its exit 0 was never green-on-nothing. Both now tabled in §7.7, and the distinction ("documented somewhere" ≠ "documented here") is written into the baseline note so the next reader does not mistake the checker's scope for this section's. · THE TWO 09-09 CODE FINDINGS STAND, re-confirmed at source: `LOGIN_LOCKOUT_DISABLED=1` is still a production-reachable kill switch whose off state is invisible in logs and /api/health; `OZ_ENTERPRISE_MRR_USD` still parses into a float64 (admin_stats.go), against the AGENTS.md money rule. Neither patched — both are code decisions. · VERIFIED STILL TRUE and left alone: the RSA key paths (`crates/kasirmu-core/oz-license.key.pub` present), the Dockerfile's `golang:1.25-alpine` → `alpine:3.22` two-stage build, `go.mod` at go 1.25.0, `/api/health` in `health.go`, the Northflank combined-service PATCH route note, the Midtrans/Paddle webhook sections, the Brevo/SendGrid/SES SMTP guidance and the boot-time sender-identity gate, and the §7.7.1 `OZ_ADMIN_EMAIL` write-once analysis. · NOT re-measured: the live Northflank deployment's actual environment, and the compliance/security posture of the recorded findings — this audit reads the repository. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded body kept verbatim:
@@ -237,7 +248,7 @@ The license server requires the RSA private key as an environment variable. **Ne
    - **Key:** `OZ_SMTP_HOST` — your relay's hostname
    - **Key:** `OZ_SMTP_PORT` — default `587` (TLS/STARTTLS) if unset
    - **Key:** `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` — credentials for the relay (omit for unauthenticated relays)
-   - **Key:** `OZ_SMTP_FROM` — sender address. **Must be set explicitly and verified with your relay** — the code defaults to `no-reply@ozpos.my.id`, which relays will reject or flag until that domain is yours. **Boot gate:** when `OZ_SMTP_HOST` is set, the server runs a sender-identity probe at startup (auth + `MAIL FROM` only — nothing is ever queued) and **fails fast** if `OZ_SMTP_FROM` is unset, is still the unowned default, or the relay permanently rejects it (e.g. Brevo `550 Sender address is not verified`). A transient relay outage only logs a warning, so a brief hiccup can't block a deploy. Unset `OZ_SMTP_HOST` skips the gate entirely (the endpoint answers 503 by design then).
+   - **Key:** `OZ_SMTP_FROM` — sender address. **Must be set explicitly and verified with your relay.** The code defaults to `no-reply@kasir.mu`, which is a real verified sender on Brevo and works once that domain's DKIM and DMARC records are in place — so leaving it unset is not an error by itself, it is a promise that the default domain is yours. **Boot gate:** when `OZ_SMTP_HOST` is set, the server runs a sender-identity probe at startup (auth + `MAIL FROM` only — nothing is ever queued). An unset `OZ_SMTP_FROM` falls back to that default and the probe then decides; the server **fails fast** only when the relay permanently rejects the sender (e.g. Brevo `550 Sender address is not verified`). A transient relay outage only logs a warning, so a brief hiccup can't block a deploy. Unset `OZ_SMTP_HOST` skips the gate entirely (the endpoint answers 503 by design then).
 
    **No custom domain yet?** Northflank does **not** provide SMTP/email to apps — you need a third-party transactional relay, and `code.run` / `workers.dev` are not domains you can add DNS records to (no SPF/DKIM there). Until you own a domain, use a provider that works with a **verified sender email** instead:
 
@@ -286,7 +297,7 @@ The license server requires the RSA private key as an environment variable. **Ne
       only the two `license.kasir.mu` URIs above. The two `license.ozpos.my.id` URIs are then not
       needed: the device link keeps its own state server-side (no host cookie) so a link started on
       the alias still completes on the canonical host, and the web flow cannot start on the alias at
-      all because `website/wrangler.toml:31` pins `LICENSE_API_URL` to `https://license.kasir.mu`.
+      all because the `LICENSE_API_URL` binding (`website/wrangler.toml:67`) pins it to `https://license.kasir.mu`.
       Leave the override unset and all four are required -- the web flow's `oz_oauth_state` cookie
       is host-scoped, so a flow started on one name and returned on the other dies at
       `400 invalid oauth state`.
@@ -348,13 +359,13 @@ The license server requires the RSA private key as an environment variable. **Ne
    - **Key:** `MIDTRANS_PRICE_TIERS` — comma-separated `gross_amount:tier_key[:period][:bundle_id]` pairs. **The six fixed IDR prices (subscription-tiers.md §2) are the canonical values — the checkout's Snap endpoint and the webhook's amount cross-check both read this exact map, so every gross_amount a buyer can be charged must be mapped:**
 
      ```
-     MIDTRANS_PRICE_TIERS=49000:plus:month,500000:plus:year,99000:pro:month,1000000:pro:year,199000:premium:month,2000000:premium:year
+     MIDTRANS_PRICE_TIERS=49000:plus:month,500000:plus:year,99000:pro:month,1000000:pro:year,399000:premium:month,3999000:premium:year
      ```
 
-     The webhook normalizes Midtrans's `gross_amount` formatting (`"49000.00"` → `49000`) before lookup; an unmapped amount answers 500 so Midtrans retries until the operator fixes the map. **Restaurant Starter bundle (C3.2, optional — add ONLY when the bundle goes live, and the amounts must match the pricing-page display, currently placeholder Rp 74.000/mo + Rp 750.000/yr):**
+     The webhook normalizes Midtrans's `gross_amount` formatting (`"49000.00"` → `49000`) before lookup; an unmapped amount answers 500 so Midtrans retries until the operator fixes the map. **Restaurant Starter bundle (C3.2, optional — add ONLY when the bundle goes live, and the amounts must match the pricing-page display, which is Rp 75.000/mo + Rp 750.000/yr):**
 
      ```
-     MIDTRANS_PRICE_TIERS=49000:plus:month,500000:plus:year,74000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,1000000:pro:year,199000:premium:month,2000000:premium:year
+     MIDTRANS_PRICE_TIERS=49000:plus:month,500000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,1000000:pro:year,399000:premium:month,3999000:premium:year
      ```
 
      An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
@@ -725,7 +736,7 @@ Run this in **sandbox first** (ADR #39 verification). Tick every box before cons
 **Pre-flight (sandbox):**
 
 - [ ] `MIDTRANS_SERVER_KEY` = `SB-Mid-server-…` from the sandbox dashboard (Settings → Access Keys) and `MIDTRANS_SNAP_URL=https://app.sandbox.midtrans.com` in the secret group (§7.1 step 8).
-- [ ] `MIDTRANS_PRICE_TIERS` = the six IDR prices exactly as written in §7.1 step 8 (`49000:plus:month,500000:plus:year,99000:pro:month,1000000:pro:year,199000:premium:month,2000000:premium:year`).
+- [ ] `MIDTRANS_PRICE_TIERS` = the six IDR prices exactly as written in §7.1 step 8 (`49000:plus:month,500000:plus:year,99000:pro:month,1000000:pro:year,399000:premium:month,3999000:premium:year`).
 - [ ] Redeploy and confirm the boot log line: `Midtrans webhook config verified: 6 amount→tier mapping(s)`. The server fails fast (no boot) if the map is malformed or the key is missing.
 - [ ] Sandbox webhook URL set in the Midtrans dashboard (§7.6).
 - [ ] Website Worker: `LICENSE_API_URL` [vars] binding points at the license server (`window.__OZ_CONFIG__.licenseApiUrl` is what the id-locale `CheckoutButton` calls for the snap token).
@@ -930,4 +941,4 @@ Alternatively, export manually from the admin UI (`/_/` → **Settings** → **E
 
 > 💡 **Tip:** The Dockerfile healthcheck uses the standalone `/pb/healthcheck` Go binary (no curl dependency). It pings `/api/health` which returns `{"status":"ok"}` when PocketBase is healthy. The healthcheck was set up correctly in the Dockerfile.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

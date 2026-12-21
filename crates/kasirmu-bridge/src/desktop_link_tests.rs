@@ -102,6 +102,82 @@ fn wait_for_callback_returns_the_code_and_answers_the_browser() {
 }
 
 #[test]
+fn the_default_page_offers_no_navigation() {
+    // The desktop shell registers no URL scheme, so a link or a meta refresh aimed at one is a
+    // browser error page, not a handoff — this is the "Safari cannot open the page because the
+    // address is invalid" bug, pinned from the served side.
+    let listener = LoopbackListener::bind().expect("bind");
+    let port = listener.port();
+    let client = std::thread::spawn(move || send(port, "/?link_code=abc123"));
+
+    listener
+        .wait_for_callback(Duration::from_secs(5))
+        .expect("callback");
+    let response = client.join().expect("client thread");
+
+    assert!(!response.contains("kasirmu://"), "{response}");
+    assert!(!response.contains("http-equiv=\"refresh\""), "{response}");
+    assert!(!response.contains("<a "), "{response}");
+    assert!(response.contains("close this window"), "{response}");
+}
+
+#[test]
+fn a_deep_link_handoff_puts_the_return_button_on_the_page() {
+    let listener =
+        LoopbackListener::bind_with_handoff(BrowserHandoff::DeepLink("kasirmu://return"))
+            .expect("bind");
+    let port = listener.port();
+    let client = std::thread::spawn(move || send(port, "/?link_code=abc123"));
+
+    listener
+        .wait_for_callback(Duration::from_secs(5))
+        .expect("callback");
+    let response = client.join().expect("client thread");
+
+    assert!(response.contains("href=\"kasirmu://return\""), "{response}");
+    // Only the button: a meta refresh would navigate the tab on its own, before the user has
+    // read anything, which is the half that made the macOS tab unusable.
+    assert!(!response.contains("http-equiv=\"refresh\""), "{response}");
+}
+
+#[test]
+fn a_refused_flow_is_described_on_the_page() {
+    // "You can close this window and return to the app" is a claim about the outcome. On a
+    // refused link the app says the sign-in did not go through, so the tab must not say the
+    // opposite — the admin address is the case the merchant actually hit.
+    let listener = LoopbackListener::bind().expect("bind");
+    let port = listener.port();
+    let client = std::thread::spawn(move || send(port, "/?link_error=refused_reserved"));
+
+    let outcome = listener
+        .wait_for_callback(Duration::from_secs(5))
+        .expect("callback");
+    let response = client.join().expect("client thread");
+
+    assert_eq!(outcome, LinkCallback::Error("refused_reserved".into()));
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    assert!(!response.contains("close this window"), "{response}");
+    assert!(response.contains("administrator account"), "{response}");
+    assert!(response.contains("lang=\"id\""), "{response}");
+}
+
+#[test]
+fn an_unknown_reason_gets_a_generic_sentence_and_never_the_token() {
+    let listener = LoopbackListener::bind().expect("bind");
+    let port = listener.port();
+    let client = std::thread::spawn(move || send(port, "/?link_error=totally_made_up_reason"));
+
+    listener
+        .wait_for_callback(Duration::from_secs(5))
+        .expect("callback");
+    let response = client.join().expect("client thread");
+
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    assert!(!response.contains("totally_made_up_reason"), "{response}");
+    assert!(response.contains("Sign-in was not completed"), "{response}");
+}
+
+#[test]
 fn a_favicon_request_does_not_end_the_wait() {
     // Browsers ask for /favicon.ico right after the redirect. Consuming the one-shot
     // accept on that request would strand the user at a blank page.
@@ -291,6 +367,7 @@ async fn link_device_walks_bind_start_redirect_consume() {
         "key-abc",
         "mach-1",
         Duration::from_secs(5),
+        BrowserHandoff::DeepLink("kasirmu://return"),
         |url: String| {
             fake_browser(&url, "/?link_code=code-1");
             async { Ok(()) }
@@ -349,6 +426,7 @@ async fn link_device_reports_a_refused_flow_as_invalid() {
         "key-abc",
         "mach-1",
         Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
         |url: String| {
             fake_browser(&url, "/?link_error=access_denied");
             async { Ok(()) }
@@ -383,6 +461,7 @@ async fn link_device_gives_up_when_the_browser_never_returns() {
         "key-abc",
         "mach-1",
         Duration::from_millis(150),
+        BrowserHandoff::CloseWindow,
         |_| async { Ok(()) },
     )
     .await;
@@ -415,6 +494,7 @@ async fn link_device_propagates_an_opener_failure() {
         "key-abc",
         "mach-1",
         Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
         |_| async { Err(BridgeError::Internal("no browser available".to_string())) },
     )
     .await;

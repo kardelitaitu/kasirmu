@@ -113,11 +113,14 @@ impl Device {
     /// the system working correctly:
     ///
     /// - `Ok(false)` — the idempotency ledger already knew this effect.
-    /// - `Err(Validation)` — a guard refused it. Measured during this
-    ///   test's development: applying a `-30` delta to a device holding 20
-    ///   is rejected with *"adjustment would cause negative stock"*, so the
-    ///   applier enforces a local floor rather than admitting the overspend
-    ///   through.
+    /// - `Err(..)` — a guard refused it. Measured during this test's
+    ///   development: applying a `-30` delta to a device holding 20 is
+    ///   rejected by the stock floor, so the applier enforces a local floor
+    ///   rather than admitting the overspend through. (Round 9 of the
+    ///   2026-12-10 hunt: the `complete_sale` applier dispatches to the
+    ///   per-location writer by install shape like the `stock.adjusted` arm,
+    ///   so the refusal is `InsufficientStockAtLocation` instead of the
+    ///   legacy `adjustment would cause negative stock` Validation.)
     ///
     /// An earlier version used `.expect()` here, which turned the guard
     /// firing into a test panic — reading a defence as a defect.
@@ -191,7 +194,15 @@ fn converged(a: &Device, b: &Device) -> (BTreeMap<String, i64>, BTreeMap<String,
 /// top. **Measured, not assumed:** the sync applier enforces a local floor
 /// and refuses B's `-30` on a device holding 20 with
 ///
-/// > `adjustment would cause negative stock (previous: 20, delta: -30)`
+/// > `insufficient stock for SKU COFFEE at location <default>: requested`
+/// > `delta -30, available 20`
+///
+/// (Until round 9 of the 2026-12-10 hunt this read `adjustment would cause
+/// negative stock (previous: 20, delta: -30)`: the `complete_sale` applier
+/// deducted through the deprecated aggregate writer, the same writer that
+/// stamped the cross-location aggregate over the default location. It now
+/// dispatches by install shape like the `stock.adjusted` arm, so the floor
+/// is the per-location one. The invariant measured below is unchanged.)
 ///
 /// so the pair converges at **20 on both sides** rather than at -10. The
 /// first version of this test asserted -10, on the assumption that
@@ -252,8 +263,9 @@ fn two_locations_overselling_the_same_stock_contain_the_overspend() {
             "{label} should have refused exactly one item, refused {refusals:?}"
         );
         assert!(
-            refusals[0].contains("negative stock"),
-            "INVARIANT VIOLATED: {label}'s refusal was not the stock floor: {}",
+            refusals[0].contains("insufficient stock for SKU COFFEE")
+                && refusals[0].contains("available 20"),
+            "INVARIANT VIOLATED: {label}'s refusal was not the per-location stock floor: {}",
             refusals[0]
         );
     }

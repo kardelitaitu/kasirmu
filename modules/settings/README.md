@@ -1,4 +1,29 @@
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Full re-audit; the 2026-10-08 + 2026-07-22 (with 31-08 and 12-09 extensions) stamps are retained as original evidence below. · Every claim re-verified against the tree: all §Currently Owns paths resolve; `modules/settings/manifest.json` matches; the kernel registration is at `platform/startup/src/lib.rs:127` as the README states; the three hooks are stubs with matching log strings; there is genuinely no `modules/settings/tests/boundary_contract.rs`; and the MSL-5 hazard note is exact — a tree-wide untruncated grep for `SettingsService`/`SettingsRepository` returns, outside the crate, only doc comments (`crates/kasirmu-core/src/db/mod.rs:207`), the hazard is pinned by `known_hazard_set_writes_a_deny_listed_credential_in_cleartext` (`modules/settings/src/repository_tests.rs:87`), the guard funnel `platform_core::settings::Settings::set_tracked` + `cleartext_credential_refusal` exists, and the deny list lives in `platform/core/src/settings/keys.rs`. · NOT re-measured: the runtime behaviour of the (unwired) settings mirror. -->
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) ·
+     Re-audit opened by the same gate-scope change as the sibling module pages.
+     · MINOR: the MSL-5 paragraph's self-check was unusable as written. It said "every reference
+     to `SettingsRepository` / `SettingsService` outside this crate is a doc comment, measured
+     untruncated at the time this was written" and told the reader to re-run
+     `git grep -n "SettingsService" -- .`. Run today that command returns NOTHING outside the
+     crate, which a reader takes as the sentence being wrong. Measured 2026-12-09:
+     `SettingsRepository` has exactly one hit outside the crate and it IS a doc comment
+     (`crates/kasirmu-core/src/db/mod.rs:210` dead-ref: ok: that line is a doc comment that only
+     NAMES SettingsRepository, so it defines no symbol to grade against); `SettingsService` has
+     none at all. Both counts are
+     now stated, so the published command either reproduces them or shows a real change.
+     · Same anchoring defect as the sales page: `platform/startup/src/lib.rs:127` is correct
+     (`k.register(Box::new(modules_settings::SettingsModule::new()))?`) but the line's backticked
+     anchors were `SettingsRepository`/`SettingsService`, which are not in that file at all — so
+     the checker reported SYMBOL-GONE for a coordinate that is exactly right.
+     · VERIFIED AND LEFT ALONE: the three hooks are stubs with the quoted log strings
+     (`modules/settings/src/lib.rs:88-104`, the `on_load`/`on_start`/`on_stop` stubs); there is genuinely no tests/ directory in this crate
+     (its absence is the point, so no path is cited); MSL-5's hazard is real and pinned by
+     `known_hazard_set_writes_a_deny_listed_credential_in_cleartext`
+     (`modules/settings/src/repository_tests.rs:87`); the funnel guard is
+     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:358`); every
+     §Currently Owns path resolves; manifest.json matches the table.
+     · NOT re-measured: whether any caller reaches the mirror's setters at runtime. -->
+
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Full re-audit; the 2026-10-08 + 2026-07-22 (with 31-08 and 12-09 extensions) stamps are retained as original evidence below. · Every claim re-verified against the tree: all §Currently Owns paths resolve; `modules/settings/manifest.json` matches; the kernel registration is at `platform/startup/src/lib.rs:127` as the README states; the three hooks are stubs with matching log strings; there is genuinely no `modules/settings/tests/boundary_contract.rs`; and the MSL-5 hazard note is exact — a tree-wide untruncated grep for `SettingsService`/`SettingsRepository` returns, outside the crate, only doc comments (`crates/kasirmu-core/src/db/mod.rs:207`), the hazard is pinned by `known_hazard_set_writes_a_deny_listed_credential_in_cleartext` (`modules/settings/src/repository_tests.rs:87`), the guard funnel `platform_core::settings::Settings::set_tracked` + `cleartext_credential_refusal` exists, and the deny list lives in `platform/core/src/settings/keys.rs`. · NOT re-measured: the runtime behaviour of the (unwired) settings mirror.  dead-ref: ok: superseded stamp quotes this coordinate without its symbol; the anchored form is in the body below. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
 
@@ -32,7 +57,7 @@ The Settings module owns the store configuration vertical. It handles store name
 - **API** — TypeScript API client (`ui/src/api/settings.ts`)
 - **Locale** — Fluent translation strings (`shared-ui/locales/settings.ftl`)
 
-In the current phase the runtime settings path still runs through the files above (notably `crates/kasirmu-core/src/settings.rs` and `db/settings.rs`). The crate now also carries a mirror — `repository.rs` (`SettingsRepository`) and `service.rs` (`SettingsService`). Precision, because the two halves are in different states: the **module** is wired (it is registered with the kernel at `platform/startup/src/lib.rs:127`), while the **mirror's setters are called by nobody** — every reference to `SettingsRepository` / `SettingsService` outside this crate is a doc comment, measured untruncated at the time this was written. Unlike tax/inventory there is also no `tests/boundary_contract.rs` pinning them. A subsequent phase will move the implementation fully into `modules/settings/`.
+In the current phase the runtime settings path still runs through the files above (notably `crates/kasirmu-core/src/settings.rs` and `db/settings.rs`). The crate now also carries a mirror — `repository.rs` (`SettingsRepository`) and `service.rs` (`SettingsService`). Precision, because the two halves are in different states: the **module** is wired (`k.register(Box::new(modules_settings::SettingsModule::new()))?` at `platform/startup/src/lib.rs:127`), while the **mirror's setters are called by nobody** — every reference to `SettingsRepository` / `SettingsService` outside this crate is a doc comment. Measured untruncated 2026-12-09: `SettingsRepository` has exactly one hit outside the crate and it is a doc comment (`crates/kasirmu-core/src/db/mod.rs:210`); `SettingsService` has none at all. Unlike tax/inventory there is also no `tests/boundary_contract.rs` pinning them. A subsequent phase will move the implementation fully into `modules/settings/`.
 
 ### The mirror's write door is unguarded (MSL-5)
 
@@ -91,4 +116,4 @@ kernel.start_all()?;
 
 > Extended 12-09-26 with the MSL-5 hazard note above.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

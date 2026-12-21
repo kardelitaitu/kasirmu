@@ -21,6 +21,7 @@
 import { Localized } from '@fluent/react';
 import DiagnosticsSection from '../sections/DiagnosticsSection';
 import { DiagnosticExportCard } from './DiagnosticExportCard';
+import { DesktopUpdateCard } from './DesktopUpdateCard';
 import { UpdateSettingsCard } from './UpdateSettingsCard';
 import { isTabletShell } from '@/utils/shellKind';
 import './screens-placeholder.css';
@@ -34,11 +35,17 @@ export function SystemDiagnosticsScreen() {
       </h1>
       <DiagnosticsSection />
       <DiagnosticExportCard />
-      {/* The in-app self-updater is Android-only by design: it downloads an APK
-          and hands off to the Android package installer, and only the tablet
-          shell registers those commands (C41/C47 shell-guard idiom). Mounting
-          it on desktop would call commands that shell never registers. */}
-      {isTabletShell() && <UpdateSettingsCard />}
+      {/* ONE updater surface per shell, and they are different features:
+          `UpdateSettingsCard` downloads an APK and hands off to the Android
+          package installer through the tablet's Kotlin bridge, and only that
+          shell registers those commands (C41/C47 shell-guard idiom) — mounting
+          it on desktop would call commands nothing registers.
+
+          `DesktopUpdateCard` is its Windows/macOS/Linux counterpart, driving the
+          Tauri updater plugin through the same `useVersionStatus` probe and the
+          same `useUpdaterInstall` flow the banner uses. Before it existed the
+          desktop diagnostics page said nothing about updates at all. */}
+      {isTabletShell() ? <UpdateSettingsCard /> : <DesktopUpdateCard />}
     </section>
   );
 }

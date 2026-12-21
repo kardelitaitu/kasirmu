@@ -581,6 +581,104 @@ pub async fn create_session(
                 "failed to seed the starter catalog; the store will render an empty menu"
             ),
         }
+        // ADR-69 / F14a, the tax half: `provision_device` step 5c writes the
+        // wizard TAX PRESET (`PPN 11%`, the `ppn11_service5` pair, or the 0%
+        // Non-PKP row) into the GLOBAL identity DB, but the POS computes tax from
+        // the STORE DB (`compute_sale_tax_for_location` -> `get_default_tax_rate`).
+        // Measured 2026-12-10: a fresh LOCAL install held 1 global rate and 0
+        // store rates, so every completed sale was stamped `tax_total = 0` while
+        // the wizard had promised PPN 11% -- the merchant collects tax they owe
+        // the state and the receipt says zero.
+        //
+        // LOCAL mode only. A linked terminal receives the licence snapshot, which
+        // upserts the authoritative `tax_rates` by id and never deletes; seeding
+        // the preset beside those rows would leave two `is_default = 1` rows, and
+        // `get_default_tax_rate` has no ORDER BY, so a sale would pick arbitrarily.
+        //
+        // Non-fatal on purpose, exactly like the catalog above: a tax seed is not
+        // worth the operator session. A no-op unless the store has NO tax rate at
+        // all, so a configured store is never reseeded.
+        match platform_core::database::starter_tax_rates::ensure_starter_tax_rates_in_store(
+            &global,
+            &store_guard,
+            &args.terminal_id,
+        ) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(
+                store_id = %args.store_id,
+                rows = n,
+                "seeded the provisioned tax preset into a fresh store"
+            ),
+            Err(e) => tracing::warn!(
+                store_id = %args.store_id,
+                error = %e,
+                "failed to seed the provisioned tax preset; the store will sell untaxed"
+            ),
+        }
+        // ADR-69 / F14a, the currency half (CUR-12): the setup wizard writes
+        // the merchant DEFAULT CURRENCY into the GLOBAL identity DB, but every
+        // store-scoped reader reads the STORE DB -- the General settings card,
+        // the receipt digit grouping, the AR/AP aging labels and the POS
+        // fallback. A store DB starts with no settings rows, so a fresh install
+        // lost the answer: General showed a hardcoded IDR and an IDR merchant's
+        // printed receipts lost the dot grouping the preview still drew.
+        //
+        // EVERY mode, unlike the tax seed above: the licence snapshot carries
+        // products, tax rates and users but no settings, so a linked store has
+        // exactly the same gap.
+        //
+        // Non-fatal on purpose, exactly like the two seeds above: a currency
+        // copy is not worth the operator session, and a no-op unless the store
+        // has no currency at all, so a configured store is never overwritten.
+        match platform_core::database::starter_currency::ensure_default_currency_in_store(
+            &global,
+            &store_guard,
+        ) {
+            Ok(false) => {}
+            Ok(true) => tracing::info!(
+                store_id = %args.store_id,
+                "seeded the provisioned currency into a fresh store"
+            ),
+            Err(e) => tracing::warn!(
+                store_id = %args.store_id,
+                error = %e,
+                "failed to seed the provisioned currency; the store will show the hardcoded IDR"
+            ),
+        }
+        // ADR-69 / F14a, the location half (LOC-01): `provision_device` writes
+        // the merchant LOCATION (name, currency, timezone) into the GLOBAL
+        // identity DB, but every store-scoped reader reads the STORE DB --
+        // `Store::tz_modifier` for every report day bucket,
+        // `get_primary_location_scoped` for the UI timezone and the Regional
+        // card, `list_locations_scoped` for the location list. The store DB is
+        // baselined with `Default Store` / `USD` / `UTC` (the column defaults),
+        // so a Jakarta install bucketed its business day seven hours off and
+        // showed a store name the merchant never typed.
+        //
+        // EVERY mode, unlike the tax seed above: the licence snapshot carries
+        // products, tax rates and users but no locations, so a linked store has
+        // exactly the same baseline row and the same wrong business day.
+        //
+        // Non-fatal on purpose, exactly like the seeds above: a location copy is
+        // not worth the operator session, and a no-op whenever the store row is
+        // no longer the untouched baseline, so a configured store is never
+        // overwritten.
+        match platform_core::database::starter_location::ensure_primary_location_in_store(
+            &global,
+            &store_guard,
+            &args.terminal_id,
+        ) {
+            Ok(false) => {}
+            Ok(true) => tracing::info!(
+                store_id = %args.store_id,
+                "seeded the provisioned location into a fresh store"
+            ),
+            Err(e) => tracing::warn!(
+                store_id = %args.store_id,
+                error = %e,
+                "failed to seed the provisioned location; the store will report in UTC"
+            ),
+        }
     }
 
     // ADR #5: the tenant subscription gates which workspace types a session

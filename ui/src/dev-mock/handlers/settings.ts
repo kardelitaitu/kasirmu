@@ -82,9 +82,9 @@ export const licenseHandlers: Record<string, MockHandler> = {
 // ⚠️ CORRECTION (2026-10-12): get_setting / get_setting_scoped answered a hard
 // null and every set_setting* write was dropped, so no single-key setting could
 // survive — and the key/value store backs real restaurant behaviour:
-// 'restaurant.auto_print_kitchen' (PosScreen.tsx:918), 'restaurant.course_firing'
-// (:824), 'restaurant.order_type_prompt' (:884), the unavailable-items list
-// (RestaurantMenu.tsx:489) and RATE_SYNC_ENABLED_KEY (ExchangeRateScreen.tsx:210).
+// 'restaurant.auto_print_kitchen' (PosScreen.tsx:1806), 'restaurant.course_firing'
+// (:1673), 'restaurant.order_type_prompt' (:1763), the unavailable-items list
+// (RestaurantMenu.tsx:301) and RATE_SYNC_ENABLED_KEY (ExchangeRateScreen.tsx:210).
 // A switch the cashier flipped refused to stay flipped, and the menu's
 // unavailable state reset on every load. Pinned by
 // __tests__/dev-mock-setting-persistence.test.ts.

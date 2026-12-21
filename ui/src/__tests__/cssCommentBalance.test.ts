@@ -198,7 +198,8 @@ describe('CSS comment balance (an unterminated comment disables every following 
       '.a { color: red; }\n/* this comment never closes\n.b { color: blue; }\n';
     // The exact defect: a glob in the prose opens a nested comment, so the one
     // closing delimiter only closes the inner one. RetailPosScreen.css:3631,
-    // AppLayout.css:572 and tablet.css:361 all had this shape.
+    // AppLayout.css:572 and tablet.css:361 all had this shape, fixed 12a54b3d4 /
+    // d79a48733 when the prose that opened the nested comment was blanked.
     const nestedProseGlob =
       '/* styles shared with features/retail/*.tsx */\n.panel { display: grid; }\n';
 

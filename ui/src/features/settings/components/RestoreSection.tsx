@@ -22,6 +22,7 @@
 import { Localized, useLocalization } from '@fluent/react';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
+import { isTabletShell } from '@/utils/shellKind';
 import { formatBytes, verdictId, type RestoreState } from '../hooks/useRestore';
 import type { RestoreCandidate } from '@/api/data';
 
@@ -50,7 +51,18 @@ export function RestoreSection({
 
   // Desktop-only surface. Saying so plainly beats an error toast from a command
   // the tablet shell does not register (see useRestore's isAvailable note).
+  //
+  // TWO REASONS this branch is unreachable-by-design, and they need DIFFERENT
+  // sentences: the tablet never registers the restore commands at all, while a
+  // desktop without a session simply has not unlocked them yet. The CLI hint
+  // that used to be the only copy here is TRUE on the desktop (kasirmu-cli is a
+  // workspace member with an `oz restore` subcommand) and FALSE on the tablet:
+  // kasirmu-cli is not a dependency of apps/mobile-tauri, so an Android device
+  // cannot run the tool the operator would be told to run. Telling a tablet
+  // operator to use a CLI that was never compiled for their device is a dead end
+  // dressed as guidance.
   if (!isAvailable) {
+    const tablet = isTabletShell();
     return (
       <div className="data-mgmt-tabpanel" role="tabpanel" aria-label={l10n.getString('data-mgmt-restore-status-aria')}>
         <Card shadow="sm">
@@ -58,12 +70,21 @@ export function RestoreSection({
             <Localized id="data-mgmt-restore-title">
               <h2 className="data-mgmt-section-title">Restore from backup</h2>
             </Localized>
-            <Localized id="data-mgmt-restore-cli-hint">
-              <p className="data-mgmt-section-desc">
-                You can also restore from the command line: run the kasir.mu CLI restore
-                command while the app is closed.
-              </p>
-            </Localized>
+            {tablet ? (
+              <Localized id="data-mgmt-restore-tablet-unavailable">
+                <p className="data-mgmt-section-desc">
+                  Restoring a backup is not available on the tablet. Open this store
+                  database from a desktop install of kasir.mu to restore one.
+                </p>
+              </Localized>
+            ) : (
+              <Localized id="data-mgmt-restore-cli-hint">
+                <p className="data-mgmt-section-desc">
+                  You can also restore from the command line: run the kasir.mu CLI restore
+                  command while the app is closed.
+                </p>
+              </Localized>
+            )}
           </div>
         </Card>
       </div>

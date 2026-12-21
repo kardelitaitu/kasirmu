@@ -141,15 +141,22 @@ async fn scoped_brand_logo_round_trips_through_the_store_db() {
     let tb = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
     let ctx = tb.ctx();
 
-    set_brand_logo_path_scoped(&ctx, "/logo.png", "tok", None)
+    // The app_data dir is simulated so the REAL validator runs (BR-S2: the None
+    // branch now refuses a non-empty path instead of persisting it unvalidated).
+    let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-roundtrip");
+    let logo = file_in(app_data.path(), "logo.png");
+    set_brand_logo_path_scoped(&ctx, &logo, "tok", Some(Ok(app_data.path().to_path_buf())))
         .await
         .unwrap();
 
-    // The write must land where the scoped reader reads.
+    // The write must land where the scoped reader reads. The stored value is the
+    // CANONICAL path (validate_logo_path canonicalises before returning), so the
+    // assertion names the canonicalised fixture rather than the string passed in.
+    let expected = std::fs::canonicalize(&logo).expect("canonicalise the fixture logo");
     let settings = get_brand_settings_scoped(&ctx, "tok").await.unwrap();
     assert_eq!(
         settings.logo_path.as_deref(),
-        Some("/logo.png"),
+        Some(expected.to_str().expect("utf-8 path")),
         "a logo written through the scoped setter must be read back by the scoped reader"
     );
 
@@ -292,4 +299,75 @@ fn validate_logo_path_allows_the_empty_clear_path() {
     let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-empty");
     let ok = validate_logo_path(&Ok(app_data.path().to_path_buf()), "").expect("empty clears");
     assert!(ok.is_empty());
+}
+
+// ── BR-S2: no AppHandle, no unvalidated write ───────────────────────────────
+//
+// MEASURED before the fix: both logo setters skipped validation entirely when the
+// caller passed `app_data: None` — the headless/test shape — and persisted the string
+// verbatim. That made the H-3 containment rule conditional on the SHELL (which one
+// supplies an AppHandle) rather than on the CALLER, so any readable image on the host
+// became a valid "logo" for that door. These tests pin the fail-closed behaviour on
+// BOTH twins: the ungated setter and the scoped one every real caller takes.
+
+/// The ungated twin refuses a non-empty path with no AppHandle.
+#[tokio::test]
+async fn set_brand_logo_path_refuses_an_unvalidated_path_without_an_app_handle() {
+    let conn = temp_conn();
+    let tb = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = tb.ctx();
+
+    let err = set_brand_logo_path(&ctx, "/etc/logo.png", None)
+        .await
+        .expect_err("a non-empty path with no app data dir must be refused, not persisted raw");
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("cannot be validated"),
+        "the refusal must name the missing validation context: {msg}"
+    );
+
+    // Nothing was written: the refusal happens BEFORE the connection is opened, so the
+    // stored logo path must still be unset.
+    let global = ctx.lock_global().await;
+    assert!(
+        Settings::get_brand_logo_path(&global).unwrap().is_none(),
+        "a refused write must leave the stored logo path unset"
+    );
+}
+
+/// The scoped twin refuses the same shape — this is the branch production takes.
+#[tokio::test]
+async fn set_brand_logo_path_scoped_refuses_an_unvalidated_path_without_an_app_handle() {
+    let conn = temp_conn();
+    seed_owner(&conn);
+    let tb = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let ctx = tb.ctx();
+
+    let err = set_brand_logo_path_scoped(&ctx, "/etc/logo.png", "tok", None)
+        .await
+        .expect_err("the scoped setter must refuse an unvalidatable path too");
+    assert!(
+        format!("{err}").contains("cannot be validated"),
+        "got: {err}"
+    );
+
+    // And the store connection was left untouched.
+    let settings = get_brand_settings_scoped(&ctx, "tok").await.unwrap();
+    assert!(
+        settings.logo_path.is_none(),
+        "a refused write must leave the store logo path unset"
+    );
+}
+
+/// The clear operation (empty string) is the one write that needs no filesystem, so it
+/// stays allowed with no AppHandle.
+#[tokio::test]
+async fn set_brand_logo_path_still_allows_the_empty_clear_without_an_app_handle() {
+    let conn = temp_conn();
+    let tb = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = tb.ctx();
+
+    set_brand_logo_path(&ctx, "", None)
+        .await
+        .expect("clearing the logo needs no app data dir");
 }

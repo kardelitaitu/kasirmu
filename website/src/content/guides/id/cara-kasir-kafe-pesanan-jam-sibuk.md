@@ -8,6 +8,18 @@ updated: "2026-10-25"
 order: 10
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: CORRECTED (1 finding) · Indonesian sibling of
+     `website/src/content/guides/en/cafe-order-management-rush-hours.md`, stamped in the same pass.
+     FINDING — the time-colour bullet said tickets turn yellow or red at 10 minutes; the code's amber
+     default is
+     - `yellowThresholdMin` (ui/src/features/kds/kdsSettingsModel.ts:31) at 5 minutes, red is
+     - `redThresholdMin` (ui/src/features/kds/kdsSettingsModel.ts:32) at 10. Rewritten to name both.
+     The `pair:` value is reciprocal and the section order matches the English sibling.
+     NOT re-measured: the operational estimates, and the twin's own choice to describe table tabs by
+     number rather than by the floor plan — weaker than the English wording, not false.
+-->
+
 Bagi barista, kasir, dan pemilik kedai kopi (*coffee shop*), jam sibuk (*rush hours*) adalah momen penentu keberhasilan harian. Pada jam istirahat makan siang atau jam pulang kantor, puluhan pelanggan datang bersamaan: ada yang memesan kopi *takeaway* terburu-buru, ada rombongan pelanggan *dine in* yang ingin duduk berjam-jam sambil memesan makanan bertahap, dan ada pula pelanggan yang meminta tagihan dibagi rata (*split bill*).
 
 Ketika meja kasir tidak memiliki alur kerja yang terstruktur, kekacauan cepat terjadi. Antrean kasir mengular lambat, barista di meja seduh salah membuat varian pesanan (*less sugar* tertukar normal), pesanan makanan dapur tertunda berjam-jam, dan bon kertas terselip hilang. Akibatnya, pelanggan mengeluh di media sosial dan enggan untuk kembali.
@@ -41,7 +53,9 @@ Kasir dapat menyelesaikan pembayaran orang pertama via uang tunai, lalu orang ke
 ### 3. Gantikan Kertas Bon dengan Kitchen Display System (KDS)
 Di era modern, tiket kertas di dapur dan meja bar seduh sudah usang dan menimbulkan sampah. Gunakan layar tablet khusus yang menampilkan antrean pesanan secara digital:
 - **Pembaruan Real-Time:** Begitu kasir menekan tombol kirim di mesin kasir depan, layar KDS di meja dapur langsung menampilkan tiket pesanan baru lengkap dengan waktu tunggu dalam menit.
-- **Warna Indikator Waktu:** Tiket yang belum selesai dalam 10 menit otomatis berubah warna menjadi kuning atau merah untuk memperingatkan staf dapur bahwa pesanan sudah terlalu lama.
+- **Warna Indikator Waktu:** Tiket berubah kuning pada menit ke-5 dan merah pada menit ke-10,
+  memperingatkan staf dapur bahwa pesanan sudah terlalu lama. Kedua ambang itu nilai bawaan dan
+  bisa diubah di Pengaturan → KDS (`ui/src/features/kds/kdsSettingsModel.ts:31-32`).
 - **Ketuk untuk Selesai (Bump Ticket):** Barista cukup mengetuk layar tablet saat kopi siap disajikan, memberi tahu pramusaji untuk segera mengantar minuman ke meja pelanggan.
 
 ## Keandalan Kasir Saat Koneksi Internet Kafe Padam
@@ -55,3 +69,5 @@ Melalui arsitektur lokal sistem [aplikasi kasir kafe](/id/cafe/) kasir.mu, kedai
 - **Hardware Terjangkau:** Tidak perlu membeli perangkat kasir khusus yang mahal. Anda dapat memanfaatkan tablet Android murah yang dipadukan dengan printer bluetooth, sebagaimana dirangkum dalam panduan [perangkat kasir toko](/id/panduan/perangkat-kasir-toko/).
 
 Dengan alur kerja pesanan yang jelas, pemisahan tagihan yang rapi, dan teknologi kasir yang tidak bergantung pada koneksi internet, kafe Anda dapat melewati jam sibuk terpadat sekalipun dengan tenang, cepat, dan profesional.
+
+> last audited 08-12-26 by docs-auditor

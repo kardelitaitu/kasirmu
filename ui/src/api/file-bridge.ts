@@ -24,7 +24,7 @@
 //
 //   * a `content://` URI is `SafeFilePath::Url`, and the mobile `resolve_file`
 //     returns from the `Url` arm WITHOUT consulting the scope
-//     (`tauri-plugin-fs src/commands.rs:1448-1477`);
+//     (`tauri-plugin-fs`'s `resolve_file` `Url` arm: the plugin's own `src/commands.rs` lines 1448-1477, not a path in this tree);
 //   * a cache path is `SafeFilePath::Path`, which takes the scope-checked arm
 //     (`:1474-1479` → `resolve_path` → `is_allowed` at `:1573`).
 //

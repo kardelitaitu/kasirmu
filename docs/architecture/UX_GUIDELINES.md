@@ -40,7 +40,7 @@ When building UI components for kasir.mu, adhere to these guidelines to ensure t
 - **Minimum sizing (`min-width` / `min-height`):** 1366×768 is the **minimum resolution that must be 100% supported**. Interactive elements (buttons, inputs) that would become unusable below this resolution **must** set a `min-width` and/or `min-height` in `px` or `rem`. This guarantees tappability at the minimum supported scale while still scaling up on larger screens.  
   Example: a square icon button can use `min-width: 64px; min-height: 64px; aspect-ratio: 1` — at 1366×768 (root font ~11.4px) this stays a comfortable tap target, and on 4K it scales up proportionally.
 - **Flexbox and Grid over Absolute Positioning:** Absolute positioning (e.g., pinning something `1.5rem` from the right edge) can cause overlapping on extremely wide or scaled screens. Always prefer robust flexbox or CSS grid layouts for positioning.
-- **Support Manual Overrides:** The zoom override exists in code and must keep working: `ZoomLevel` accepts `100`/`125`/`150`/`200` and the hook honours it (`ui/src/contexts/ZoomContext.tsx:44`), and the picker that offers those four values is `ui/src/features/settings/AppearanceSettings.tsx:361-365`. Never assume `window.innerWidth` is the sole source of truth for the active font size. <!-- dead-ref: ok: verified 2026-10-19; cites the zoom arithmetic at :44 exactly; `ZoomLevel`'s union is declared earlier in the file -->
+- **Support Manual Overrides:** The zoom override exists in code and must keep working: `ZoomLevel` accepts `100`/`125`/`150`/`200` and the hook honours it (`ui/src/contexts/ZoomContext.tsx:44`), and the picker that offers those four values is `ui/src/features/settings/AppearanceSettings.tsx:377-391`. Never assume `window.innerWidth` is the sole source of truth for the active font size. <!-- dead-ref: ok: verified 2026-10-19; cites the zoom arithmetic at :44 exactly; `ZoomLevel`'s union is declared earlier in the file -->
 
 ✅ **RESOLVED 2026-10-25 (round 158) — the control is reachable again.**
 
@@ -83,4 +83,4 @@ This draws the focus ring **inside** the element, sitting on top of the border. 
 
 Always pair with `outline: none` to suppress the native focus ring.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

@@ -1,4 +1,4 @@
-//! Store topology authoring, signing, and replication endpoints (ADR-66 / done-plan-topology-web-authoring.md Phase 2).
+//! Store topology authoring, signing, and replication endpoints (ADR-66 / docs/plans/_done/done-plan-topology-web-authoring.md Phase 2).
 //!
 //! Provides centralized planning, cryptographic signing, revision publication,
 //! and terminal replication for multi-store topology configurations.
@@ -808,7 +808,6 @@ pub async fn topology_publish_handler(
     }
 
     // 11. Write immutable audit log record (ADR-66 D5)
-    let audit_id = format!("audit-{}", Uuid::new_v4());
     let audit_details = serde_json::json!({
         "tenant_id": tenant_id,
         "org_id": org_id,
@@ -820,23 +819,37 @@ pub async fn topology_publish_handler(
     })
     .to_string();
 
-    let _ = tx.execute(
-        "INSERT INTO audit_log (
-            id, user_id, action, target_type, target_id, details, outcome, created_at
-        ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-        )",
-        params![
-            audit_id,
-            actor,
-            "topology.publish",
-            "branch_topology",
-            body.branch_id,
-            audit_details,
-            "success",
-            now_rfc3339,
-        ],
+    let mut audit_entry = kasirmu_core::AuditEntry::new(
+        &actor,
+        "topology.publish",
+        Some("branch_topology"),
+        Some(&body.branch_id),
+        Some(&audit_details),
+        "success",
     );
+    audit_entry.created_at = now_rfc3339.clone();
+
+    // Chain-hash through the core writer (TOPOLOGY-AUDIT-02). A hand-rolled
+    // eight-column INSERT left `hash` at its `''` default, and
+    // `Store::verify_audit_chain` walks `audit_log` with `WHERE hash != ''` —
+    // so the row sat OUTSIDE the chain it was supposed to join, and the one
+    // action ADR-66 D5 singles out as needing an immutable record was the one
+    // row the chain could not see. `log_audit_in_tx` is the caller-owned
+    // transaction twin: it computes `previous_hash` from the newest hashed
+    // row inside this same transaction and writes all ten columns, so the
+    // record commits or dies with the revision it describes.
+    if let Err(e) = Store::log_audit_in_tx(&tx, &audit_entry) {
+        // ADR-66 D5: the audit record is the only proof a revision was
+        // published. An unaudited revision must not exist, so this fails the
+        // whole publish — dropping `tx` rolls the revision row back with it,
+        // because the two share one transaction.
+        tracing::error!(error = %e, "failed to insert topology publish audit record");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "audit_log_insert_failed"})),
+        )
+            .into_response();
+    }
 
     // 12. Commit transaction
     if let Err(e) = tx.commit() {

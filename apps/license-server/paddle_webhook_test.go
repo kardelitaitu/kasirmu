@@ -1533,3 +1533,38 @@ func TestBuildReceiptEmail_RFC5322LineEndings(t *testing.T) {
 		}
 	}
 }
+
+// TestPaddleWebhook_FailedProvisioningDoesNotBurnEventID pins the handler's
+// own retry contract: a 500 means "Paddle retries until the operator fixes
+// the config", so that retry must re-enter provisioning. Recording the event
+// id before the work succeeds answers it "duplicate" and the paid licence is
+// never minted.
+func TestPaddleWebhook_FailedProvisioningDoesNotBurnEventID(t *testing.T) {
+	resetPaddleDedup()
+	setPaddleEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+
+	body := paddleCreatedBody("evt_retry_001", "sub_retry_001", "cus_001", "retry@example.com", "pri_unknown_plan")
+	header := signPaddle("test-webhook-secret", body, time.Now().Unix())
+	mux, _ := se.Router.BuildMux()
+
+	post := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, paddleWebhookPath, strings.NewReader(body))
+		req.Header.Set(paddleSignatureHeader, header)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := post(); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("first delivery expected 500 (Paddle retries), got %d: %s", rec.Code, rec.Body.String())
+	}
+	second := post()
+	if second.Code != http.StatusInternalServerError {
+		t.Fatalf("a retry after a failed provisioning must re-enter provisioning, got %d: %s", second.Code, second.Body.String())
+	}
+	if n := countRecords(t, app, "tenants"); n != 0 {
+		t.Errorf("no tenant should exist after two failed deliveries, got %d", n)
+	}
+}

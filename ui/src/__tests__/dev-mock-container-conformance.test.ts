@@ -57,12 +57,12 @@ const CASES: Case[] = [
   // `getInventoryTransaction` declares a TUPLE-or-null, so it is graded as array-or-null.
   { name: 'getWorkspaceInventoryLocations', call: () => inventory.getWorkspaceInventoryLocations(TOK, 'inst-1'), container: 'array' },
 
-  // ── Stock transfers: WarehouseConsole.tsx:161 does `list.map(...)` ──
+  // ── Stock transfers: WarehouseConsole.tsx:209 does `list.map(...)` ──
   { name: 'listInTransitTransfers', call: () => stockTransfers.listInTransitTransfers(TOK), container: 'array' },
   { name: 'listStockTransfers', call: () => stockTransfers.listStockTransfers(TOK), container: 'array' },
   { name: 'getStockTransferLines', call: () => stockTransfers.getStockTransferLines(TOK, 'tr-1'), container: 'array' },
 
-  // ── Local payment: LocalPaymentSettingsCard.tsx:86 does `rows.map(...)` ──
+  // ── Local payment: LocalPaymentSettingsCard.tsx:89 does `rows.map(...)` ──
   { name: 'getLocalPaymentMethodsScoped', call: () => localPayment.getLocalPaymentMethodsScoped(TOK, 'loc-1'), container: 'array' },
 
   // ── Settings: RetailPosScreen.tsx:1637 does `list.filter(...)` ──────

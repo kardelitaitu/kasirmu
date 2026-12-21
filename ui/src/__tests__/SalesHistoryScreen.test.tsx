@@ -615,6 +615,56 @@ describe('SalesHistoryScreen', () => {
     expect(screen.getByText('Rp 15.000')).toBeInTheDocument();
   });
 
+  it('keeps every line-items row the same width as its header', async () => {
+    const user = userEvent.setup();
+    const unreadMarginDetail = {
+      ...sampleDetail,
+      lines: [
+        { ...sampleDetail.lines[0]!, id: 'line-1' },
+        {
+          id: 'line-2',
+          sku: 'SKU-002',
+          name: 'Gadget',
+          qty: 1,
+          unit_price: { minor_units: 10000, currency: 'IDR' },
+          total_minor: 10000,
+          tax_amount: null,
+        },
+      ],
+    };
+    mockListSalesScoped.mockResolvedValue({ sales: [sampleSales[0]!], salesHistoryCapped: false });
+    mockGetSaleScoped.mockResolvedValue(unreadMarginDetail);
+    mockListRefunds.mockResolvedValue([]);
+    // Only the FIRST line has a margin read — the second must still fill all
+    // three margin columns with dashes instead of shifting the row left.
+    mockGetSaleLineMargins.mockResolvedValue([
+      {
+        sale_line_id: 'line-1', sku: 'SKU-001', name: 'Widget', qty: 2,
+        unit_price_minor: 25000, line_total_minor: 50000,
+        unit_cost_minor: 15000, margin_minor: 20000, margin_percent: 40,
+      },
+    ]);
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getAllByText('View').length).toBeGreaterThan(0);
+    });
+    await user.click(screen.getAllByText('View')[0]!);
+    await waitFor(() => {
+      expect(screen.getByText('Gadget')).toBeInTheDocument();
+    });
+
+    const table = document.querySelector('.sales-history-lines-table')!;
+    const headCells = table.querySelectorAll('thead tr th').length;
+    const rows = table.querySelectorAll('tbody tr');
+    expect(headCells).toBeGreaterThan(0);
+    rows.forEach((row) => {
+      expect(row.querySelectorAll('td').length).toBe(headCells);
+    });
+    // Untaxed sale: the header carries no Tax column, so no row paints a
+    // trailing em-dash cell for one.
+    expect([...table.querySelectorAll('thead th')].map((th) => th.textContent)).not.toContain('Tax');
+  });
+
   // ── F2-7: the estimated-stamp badge ─────────────────────────────────
   it('shows the estimated badge on a sale stamped as tax-estimated', async () => {
     const user = userEvent.setup();
@@ -917,6 +967,36 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
         expect(mockCreateFakturPenggantiScoped).toHaveBeenCalledWith('session-1', sampleDetail.id);
       });
     });
+
+    it('offers no e-Faktur write on a sale that never settled', async () => {
+      const user = userEvent.setup();
+      // A manager holds sales:process (stamp + pengganti) and sales:void, so the only
+      // thing that can hide the write actions below is the sale's own status.
+      mockIsManager.current = true;
+      mockPermissions.current = ['sales:process', 'sales:view', 'sales:void'];
+      const voidedDetail = { ...sampleDetail, status: 'voided' };
+      mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+      mockListStaff.mockResolvedValue([]);
+      mockGetSaleScoped.mockResolvedValue(voidedDetail);
+      mockListRefunds.mockResolvedValue([]);
+
+      renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+      await waitFor(() => {
+        expect(screen.getAllByText('View').length).toBeGreaterThan(0);
+      });
+      await user.click(screen.getAllByText('View')[0]!);
+
+      await waitFor(() => {
+        expect(screen.getByText('Sale Detail')).toBeInTheDocument();
+      });
+      // The section still explains the state...
+      expect(screen.getByText('Belum ada e-Faktur (Unstamped)')).toBeInTheDocument();
+      // ...but a voided sale cannot take an NSFP: the number is issued for a taxable
+      // supply, and the core refuses any status but completed. Offering a button that
+      // always fails is the defect this pins.
+      expect(screen.queryByText('Input e-Faktur NSFP')).toBeNull();
+    });
+
     // A double tap on Create Faktur Pengganti must not burn TWO revisions.
     //
     // This is NOT a duplicate-row defect and it is not refused by the backend. A pengganti
@@ -1499,6 +1579,17 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
 
     await user.click(backBtn);
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits its own title when the host header already shows it (hideTitle)', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen hideTitle />, salesFtl, sharedFtl);
+
+    await waitFor(() => {
+      expect(screen.getByText('sale-001…')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('heading', { name: 'Sales History' })).toBeNull();
+    expect(document.querySelector('.sales-history-header--toolbar')).not.toBeNull();
   });
 
   it('omits back button when onBack prop is not provided', async () => {

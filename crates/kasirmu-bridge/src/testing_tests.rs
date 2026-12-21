@@ -53,8 +53,10 @@ fn temp_conn_is_fully_migrated() {
 /// that goes red if someone widens the honouring rule past
 /// `tier_key() == "free"`. The smallest change that would do it SILENTLY IN
 /// BOTH profiles is one line in the root manifest:
-/// `[profile.release] debug-assertions = true` (`Cargo.toml:199-204` does not
-/// set it today), which compiles the sentinel arm into the SHIPPED binary and
+/// `[profile.release] debug-assertions = true` -- the root `Cargo.toml`'s own
+/// `[profile.release]` block (line 240) sets `opt-level`, `lto`, `codegen-units`,
+/// `strip` and `overflow-checks`, and NOT `debug-assertions`, which compiles the
+/// sentinel arm into the SHIPPED binary and
 /// lets it accept `BOOTSTRAP_FREE` for ANY payload.
 ///
 /// CI covers the release side only late: `dev-ci.yml`'s `release-bridge-test`

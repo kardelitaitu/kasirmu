@@ -206,7 +206,7 @@ async fn local_read_serves_seeded_memo_when_sync_unconfigured() {
     let memo_id = seed_published_memo(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     app.state::<AppState>()
         .session_store
@@ -239,7 +239,7 @@ async fn falls_back_to_local_read_when_cloud_unreachable() {
     }
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     app.state::<AppState>()
         .session_store
@@ -294,7 +294,7 @@ async fn ack_goes_to_the_cloud_and_carries_the_wire_contract() {
     kasirmu_core::settings::Settings::set_sync_api_key(&conn, "jwt-test").unwrap();
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     app.state::<AppState>()
         .session_store
@@ -336,7 +336,7 @@ async fn local_read_resolves_the_session_device_to_its_terminal_row() {
     let memo_id = seed_published_memo(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     app.state::<AppState>()
         .session_store
@@ -362,7 +362,7 @@ async fn local_read_is_empty_not_an_error_for_a_device_without_a_terminal_row() 
     seed_published_memo(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     app.state::<AppState>()
         .session_store
@@ -393,7 +393,7 @@ async fn fallback_ack_resolves_the_session_device_to_its_terminal_row() {
     kasirmu_core::settings::Settings::set_sync_api_key(&conn, "jwt-test").unwrap();
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     app.state::<AppState>()
         .session_store
@@ -433,7 +433,7 @@ async fn ack_for_a_device_without_a_terminal_row_is_a_typed_failure() {
     seed_published_memo(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     app.state::<AppState>()
         .session_store
@@ -467,7 +467,7 @@ async fn ack_falls_back_to_local_write_with_seeded_recipient() {
     }
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     app.state::<AppState>()
         .session_store
@@ -600,7 +600,7 @@ fn tablet_app_with_sync(
     kasirmu_core::settings::Settings::set_sync_api_key(&conn, "jwt-test").unwrap();
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     app.state::<AppState>()
         .session_store

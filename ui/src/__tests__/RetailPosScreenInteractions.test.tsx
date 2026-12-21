@@ -14,7 +14,7 @@ import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import { createUsePosStateMock } from '@/__tests__/test-utils/mocks/usePosState';
 import { mockedBarcode } from '@/__tests__/test-utils/mocks/barcodeScanner';
-import { retailProducts } from '@/__tests__/test-utils/mocks/retailPos';
+import { retailProducts, retailCategories } from '@/__tests__/test-utils/mocks/retailPos';
 import salesFtl from '@/locales/sales.ftl?raw';
 import productsFtl from '@/locales/products.ftl?raw';
 import tablesFtl from '@/locales/tables.ftl?raw';
@@ -608,7 +608,7 @@ describe('RetailPosScreen — interactions', () => {
       subtotal: { minor_units: 3500, currency: 'IDR' },
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    const diskonBtn = await screen.findByRole('button', { name: /^diskon$/i });
+    const diskonBtn = await screen.findByRole('button', { name: /^discount$/i });
     await userEvent.click(diskonBtn);
     await waitFor(() => expect(screen.getByRole('heading', { name: /Discount/i })).toBeInTheDocument());
   });
@@ -623,7 +623,7 @@ describe('RetailPosScreen — interactions', () => {
       setDiscount,
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    const diskonBtn = await screen.findByRole('button', { name: /^diskon$/i });
+    const diskonBtn = await screen.findByRole('button', { name: /^discount$/i });
     await userEvent.click(diskonBtn);
     // Use getByRole to avoid ambiguity with the dialog's aria-label="Discount"
     const discountInput = screen.getByRole('spinbutton', { name: /discount/i });
@@ -657,7 +657,7 @@ describe('RetailPosScreen — interactions', () => {
       setDiscount,
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    const diskonBtn = await screen.findByRole('button', { name: /^diskon$/i });
+    const diskonBtn = await screen.findByRole('button', { name: /^discount$/i });
     await userEvent.click(diskonBtn);
     return screen.getByRole('spinbutton', { name: /discount/i });
   }
@@ -778,7 +778,7 @@ describe('RetailPosScreen — interactions', () => {
       setDiscount,
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    const diskonBtn = await screen.findByRole('button', { name: /^diskon$/i });
+    const diskonBtn = await screen.findByRole('button', { name: /^discount$/i });
     await userEvent.click(diskonBtn);
     await userEvent.click(screen.getByRole('button', { name: /^Rp$/i }));
     const rpInput = screen.getByRole('spinbutton', { name: /discount \(rp\)/i });
@@ -804,7 +804,7 @@ describe('RetailPosScreen — interactions', () => {
       setDiscount,
     }));
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
-    await userEvent.click(await screen.findByRole('button', { name: /^diskon$/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /^discount$/i }));
     await userEvent.click(screen.getByRole('button', { name: /^Rp$/i }));
     await userEvent.type(screen.getByRole('spinbutton', { name: /discount \(rp\)/i }), typed);
     await userEvent.click(screen.getByRole('button', { name: /apply/i }));
@@ -1472,8 +1472,8 @@ describe('RetailPosScreen — interactions', () => {
 
   // ── An optimistic ADD must be rolled back when the create fails ──────
   //
-  // `handleSaveNewProduct` (RetailPosScreen.tsx:605) inserts the new product into `products`
-  // BEFORE awaiting `createProductScoped` (:606). The catch at :631 toasts and nothing else —
+  // `handleSaveNewProduct` (RetailPosScreen.tsx:700) inserts the new product into `products`
+  // BEFORE awaiting `createProductScoped` (:707). The catch at :726 toasts and nothing else —
   // it never removes the row.
   //
   // So when the create is refused the operator sees the product in the grid and believes it
@@ -1483,11 +1483,13 @@ describe('RetailPosScreen — interactions', () => {
 
   // ── A double-tap on Hold must not create two held carts ────────────────
   //
-  // `handleHold` (RetailPosScreen.tsx:1302) has no in-flight guard: no saving flag,
-  // no ref, no cooldown. It is reachable from two places that both allow a fast
-  // repeat — the Hold/Resume function-bar button (:1858/:1877, `disabled` only on an
-  // empty cart) and the F4 hotkey (:1587), whose guards cover overlays and typing but
-  // not re-entry.
+  // `handleHold` (RetailPosScreen.tsx:1510) is guarded by `holdingRef` AS OF
+  // 2026-12-11 — it DID have no in-flight guard when this case was written (no saving
+  // flag, no ref, no cooldown), and the function-bar button (:2177/:2196, `disabled` only
+  // on an empty cart) and the F4 hotkey (:1899), whose guards cover overlays and typing
+  // but not re-entry, both still allow a fast repeat. The test pins the OUTCOME
+  // (one hold for one sale), so it now exercises the ref rather than the absence of
+  // one.
   //
   // A DOM `disabled` cannot help either: React does not re-render between two clicks
   // that land inside one await, so both fire. Two holds for one sale leaves the
@@ -1701,9 +1703,9 @@ describe('RetailPosScreen — interactions', () => {
 
   // ── An optimistic EDIT must be rolled back too ────────────────────────
   //
-  // `handleSaveProductEdit` (RetailPosScreen.tsx:547) replaces the product in `products`
-  // at :549 and CLOSES the editor at :554, both BEFORE awaiting `updateProductScoped`
-  // (:560). The catch at :590 toasts and nothing else — it never restores the old values.
+  // `handleSaveProductEdit` (RetailPosScreen.tsx:601) replaces the product in `products`
+  // at :603 and CLOSES the editor at :607, both BEFORE awaiting `updateProductScoped`
+  // (:614). The catch at :644 toasts and nothing else — it never restores the old values.
   //
   // So a refused edit leaves the grid showing the operator's new values while the server
   // holds the old ones. The stale row survives until the next reload, and the toast is
@@ -1870,5 +1872,149 @@ describe('RetailPosScreen — interactions', () => {
     ).toBeNull();
     vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValue([]);
     vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(null);
+  });
+
+  // ── Cart line modifiers ─────────────────────────────────────────
+  //
+  // The cart's Modifiers button used to open ItemModifierModal with
+  // `groups={[]}` ("No options available") and discard the confirmed
+  // selections, because the retail toProduct() dropped ProductDto.notes —
+  // where the menu editor serializes modifier groups as JSON — on the way
+  // in. These cases pin the contract: groups are parsed from notes, the
+  // dialog shows real options, and Confirm writes the selections and the
+  // resulting price back to the line through updateLineModifiers.
+  describe('cart line modifiers', () => {
+    const modifierNotes = JSON.stringify([
+      {
+        id: 'grp-topping',
+        name: 'Topping',
+        minSelections: 0,
+        maxSelections: 2,
+        sortOrder: 0,
+        modifiers: [
+          { id: 'mod-cheese', name: 'Extra Cheese', priceMinor: 500, sortOrder: 0, isDefault: false },
+          { id: 'mod-egg', name: 'Fried Egg', priceMinor: 1000, sortOrder: 1, isDefault: false },
+        ],
+      },
+    ]);
+
+    async function renderWithNotes(
+      notes: string | null,
+      updateLineModifiers: ReturnType<typeof vi.fn>,
+    ) {
+      const productsApi = await import('@/api/products');
+      vi.mocked(productsApi.listProductsScoped).mockResolvedValue(
+        retailProducts.map((p) => (p.sku === 'SKU-001' ? { ...p, notes } : p)),
+      );
+      const posState = await import('@/features/sales/usePosState');
+      vi.mocked(posState.usePosState).mockReturnValue(createUsePosStateMock({
+        lines: [{
+          id: 'line-1' as LineId,
+          sku: 'SKU-001' as Sku,
+          name: 'Indomie Goreng',
+          category: 'cat-food',
+          qty: 1,
+          unit_price: { minor_units: 3500, currency: 'IDR' },
+        }],
+        subtotal: { minor_units: 3500, currency: 'IDR' },
+        total: { minor_units: 3500, currency: 'IDR' },
+        updateLineModifiers,
+      }));
+      await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+      await waitFor(() =>
+        expect(screen.getAllByText('Indomie Goreng').length).toBeGreaterThanOrEqual(1),
+      );
+      await waitFor(() =>
+        expect(document.querySelector('.retail-cart-modifier-btn')).not.toBeNull(),
+      );
+    }
+
+    it('shows the note-configured groups and writes choices back to the line', async () => {
+      const updateLineModifiers = vi.fn(() => true);
+      await renderWithNotes(modifierNotes, updateLineModifiers);
+
+      await userEvent.click(document.querySelector('.retail-cart-modifier-btn')!);
+      const dialog = await screen.findByRole('dialog', { name: /Customise Indomie Goreng/ });
+      expect(dialog.textContent).toMatch(/Topping/);
+      expect(dialog.textContent).toMatch(/Extra Cheese/);
+
+      await userEvent.click(screen.getByTestId('modifier-mod-cheese'));
+      await userEvent.click(screen.getByRole('button', { name: /Add to Cart/i }));
+
+      expect(updateLineModifiers).toHaveBeenCalledTimes(1);
+      expect(updateLineModifiers).toHaveBeenCalledWith(
+        'line-1',
+        [expect.objectContaining({
+          groupId: 'grp-topping',
+          groupName: 'Topping',
+          modifierId: 'mod-cheese',
+          modifierName: 'Extra Cheese',
+          priceMinor: 500,
+        })],
+        { minor_units: 4000, currency: 'IDR' },
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: /Customise Indomie Goreng/ })).toBeNull(),
+      );
+    });
+
+    it('toasts instead of opening an empty dialog when the product has no modifier groups', async () => {
+      const updateLineModifiers = vi.fn(() => true);
+      await renderWithNotes(null, updateLineModifiers);
+
+      await userEvent.click(document.querySelector('.retail-cart-modifier-btn')!);
+      await waitFor(() => {
+        expect(screen.getByRole('alert').textContent)
+          .toMatch(/No modifiers are configured for this item/);
+      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(updateLineModifiers).not.toHaveBeenCalled();
+    });
+
+    it('keeps the dialog open when the line price write is refused', async () => {
+      const updateLineModifiers = vi.fn(() => false);
+      await renderWithNotes(modifierNotes, updateLineModifiers);
+
+      await userEvent.click(document.querySelector('.retail-cart-modifier-btn')!);
+      await screen.findByRole('dialog', { name: /Customise Indomie Goreng/ });
+      await userEvent.click(screen.getByTestId('modifier-mod-cheese'));
+      await userEvent.click(screen.getByRole('button', { name: /Add to Cart/i }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert').textContent)
+          .toMatch(/Cannot change this item's price while the cart holds another currency/);
+      });
+      expect(screen.getByRole('dialog', { name: /Customise Indomie Goreng/ })).toBeInTheDocument();
+    });
+  });
+
+  // ── Category strip scoping ──────────────────────────────────────
+  // The store catalog holds both the shop's goods and a kitchen's menu.
+  // A category that only holds restaurant items (Food, Hot Drinks, ...)
+  // is not sellable here. Showing it as an empty tab was the dev-mock leak
+  // that put "Food" next to "Processors (CPU)" in the Store POS strip.
+  it('hides restaurant-only categories from the retail category strip', async () => {
+    const productsApi = vi.mocked(await import('@/api/products'));
+    productsApi.listProductsScoped.mockResolvedValue([
+      ...retailProducts,
+      {
+        sku: 'LATTE', name: 'Caffè Latte', category: 'Food',
+        price: { minor_units: 45000, currency: 'IDR' }, barcode: null, in_stock: true,
+        stock_qty: 20, tax_rate_ids: [], created_at: '', price_updated_at: '',
+        product_type: 'restaurant',
+      },
+    ]);
+    productsApi.listCategoriesScoped.mockResolvedValue([
+      ...retailCategories.map((c) => ({ ...c, icon: 'dots-1' })),
+      { id: 'cat-rest', name: 'Food', colour: '#f97316', icon: 'food' },
+      { id: 'cat-empty', name: 'Empty Tab', colour: '#10b981', icon: 'dots-1' },
+    ]);
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    expect(screen.queryByText('Food')).not.toBeInTheDocument();
+    // A category with no products at all stays visible — operators need a tab
+    // for a freshly created category before they have filed anything under it.
+    expect(screen.getByText('Empty Tab')).toBeInTheDocument();
   });
 });

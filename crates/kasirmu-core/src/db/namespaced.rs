@@ -369,7 +369,7 @@ impl Namespace<'_, '_> {
     /// wanted to prepare once outside a loop had to reach past the namespace API
     /// onto the raw `Connection` -- dropping `check_statement` with it. That is
     /// exactly what was attempted and reverted under O-L22 in
-    /// `todo-optimize-crates.md`.
+    /// `docs/plans/_active/todo-optimize-crates.md`.
     ///
     /// The check runs on **every call**, not once per SQL string: the cache is
     /// keyed by SQL text alone, so a cache hit must not be read as "already

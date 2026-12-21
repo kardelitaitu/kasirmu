@@ -36,7 +36,7 @@
  * nothing in RetailPosScreen.tsx or RetailModals.tsx was edited to make a case
  * pass. Selectors are the classes the screen already carries; the roster strings
  * are this file's own fixtures. The one piece of English asserted is 'No
- * customers found', read out of shared-ui/locales/sales.ftl:774 (retail-customer-
+ * customers found', read out of shared-ui/locales/sales.ftl:920 (retail-customer-
  * search-empty). Note RetailPosScreen is NOT registered in
  * screenExtraction.test.ts, so a class added here would have passed that
  * dead-class check invisibly - which is exactly why none was added.
@@ -187,7 +187,7 @@ describe('RetailPosScreen customer search - rows always match the query', () => 
       expectRowsToMatchQuery();
       if (step === 'zzz') {
         // The zero-match state is the .ftl row, not a blank panel
-        // (sales.ftl:774 retail-customer-search-empty).
+        // (sales.ftl:920 retail-customer-search-empty).
         expect(qs<HTMLElement>('.retail-customer-search-empty')!.textContent).toBe('No customers found');
       }
       expect(ghosts(), 'a keystroke is not a fetch').toHaveLength(0);

@@ -692,7 +692,7 @@ describe('WorkspaceContext', () => {
 
   // ── swapSessionToken reads the CURRENT picker ticket ──────────────────
   //
-  // swapSessionToken is declared with `[], // stable — reads from refs` (WorkspaceContext.tsx:293),
+  // swapSessionToken is declared with `[], // stable — reads from refs` (WorkspaceContext.tsx:393),
   // and that comment is the whole point: the callback is deliberately dep-free because it is handed
   // to children whose identity must not churn. But it reads `pickerTicket` at :262, which is a value
   // from useAuth, not a ref -- so with no prior session token it sends whatever ticket existed the

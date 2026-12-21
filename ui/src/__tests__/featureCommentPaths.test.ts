@@ -693,9 +693,9 @@ describe('feature-source comments cite OTHER files at a line that holds text', (
     // `ui/src/theme` JOINED THE WALK 2026-10-27 (round 43). It was the one
     // first-party directory with no line-citation grading at all, and tokens.css
     // proved the cost: a six-file citation list for --color-warning-border had
-    // THREE stale members (SettingsPage.css:1123 for a rule now at :1073,
-    // RestaurantSettingsScreens.css:1199 for :1335, CartPanel.css:201/:212 for
-    // :228/:239) and nothing could see it. Measured before widening: 15 resolvable
+    // THREE stale members (SettingsPage.css line 1123 for a rule now at line 1073,
+    // RestaurantSettingsScreens.css line 1199 for line 1335, CartPanel.css lines
+    // 201 and 212 for lines 228 and 239) and nothing could see it. Measured before widening: 15 resolvable
     // citations, 0 bad — so the widening cost no baseline and closed a real gap.
     const extra = [
       'ui/src/api',

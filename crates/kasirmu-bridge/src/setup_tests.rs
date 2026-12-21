@@ -406,8 +406,14 @@ async fn pilot_merchant_first_run_provisioning_simulation_end_to_end() {
         assert_eq!(loc_name, "Warung Kopi Nusantara");
         assert_eq!(loc_curr, "IDR");
         assert_eq!(loc_tz, "Asia/Jakarta");
-        // is_primary is 0 when a primary location already exists in the baseline DB (idx_locations_primary)
-        assert_eq!(is_primary, 0);
+        // The merchant's location IS the install's primary. This assertion used to read
+        // `assert_eq!(is_primary, 0)` with the note "is_primary is 0 when a primary
+        // location already exists in the baseline DB" — which pinned the defect rather
+        // than a requirement: the baseline's 'default'/'Default Store' row is a
+        // PLACEHOLDER, so demoting the merchant for it left boot resolving to a
+        // location with no workspaces, no session token, and silently dead
+        // session-scoped screens ("add role is not working", 2026-12-14).
+        assert_eq!(is_primary, 1);
 
         // Assert tax presets: PPN 11% (1100 bps, default) + Service Charge 5% (500 bps)
         let tax_rates: Vec<(String, i64, i32)> = db
@@ -707,4 +713,138 @@ async fn pilot_merchant_first_run_provisioning_simulation_end_to_end() {
     let report = store.get_shift_report(&shift.id).unwrap();
     assert_eq!(report.shift.total_cash_minor, cash_part);
     assert_eq!(report.shift.cash_difference_minor, Some(0));
+}
+
+// ── The install a real desktop reaches: placeholder primary, then provision ──
+
+/// The regression pin for "add role is not working" (measured 2026-12-14).
+///
+/// The desktop shell seeds a placeholder primary location (`apps/desktop-tauri/src/state.rs`
+/// `seed_primary_store`: id `'default'`, name `'Main Store'`) BEFORE the first-run wizard, so
+/// the install has a store to open and nothing to open it with. `provision_device` then used to
+/// ask only "does SOME primary row exist?" and answer yes, writing the merchant's own location
+/// as `is_primary = 0`.
+///
+/// Every consequence was silent, which is why it reached a user:
+/// - `terminals` is empty after provisioning, so `resolve_boot_store` has no binding and falls
+///   back to the primary row — the placeholder, which owns no `workspace_instances`;
+/// - `list_workspaces` for that id returns nothing, so the UI never sees an admin instance and
+///   never calls `create_session`;
+/// - no session token exists for the life of the app, so every session-scoped screen degrades
+///   instead of erroring: the Role panel sits on its loading skeleton and Save is a no-op, and
+///   the operator reports "add role is not working".
+///
+/// So this drives the whole chain the way boot does — placeholder, provision, resolve, list,
+/// mint a session, author a role — and asserts the role actually lands. The core test pins the
+/// `is_primary` flag; this one pins that the flag is what makes the app work.
+#[tokio::test]
+async fn a_role_can_be_authored_after_provisioning_over_the_install_placeholder() {
+    use crate::auth::now_unix_secs;
+    use crate::auth::{CreateSessionArgs, create_session};
+    use crate::picker;
+    use crate::staff::CreateRoleArgs;
+    use crate::workspaces::{list_workspaces, resolve_boot_store};
+
+    const PICKER_SECRET: &[u8] = b"test-picker-ticket-secret";
+    const DEVICE_ID: &str = "dev-first-run-01";
+
+    // The shell's pre-wizard state: a placeholder primary and NOTHING else.
+    // `fresh_db` rather than `temp_conn`: the harness baseline seeds the same
+    // id WITH its workspaces, which is the consistent state production never has.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary)
+         VALUES ('default', 'Main Store', '', '', 'USD', 'UTC', 1);",
+    )
+    .unwrap();
+
+    let tb = TestBridge::new()
+        .with_conn(conn)
+        .with_picker_ticket_secret(PICKER_SECRET.to_vec());
+
+    let provisioned = provision_device(
+        &tb.ctx(),
+        ProvisionDeviceArgs {
+            terminal_id: DEVICE_ID.into(),
+            location_name: "Atmaja Creative Store".into(),
+            currency: "IDR".into(),
+            timezone: "Asia/Jakarta".into(),
+            owner_username: "owner".into(),
+            owner_display_name: "Owner".into(),
+            owner_pin: "123456".into(),
+            preset: "simple-retail".into(),
+            features: kasirmu_core::features::preset_feature_keys("simple-retail").unwrap(),
+            location_kind: LocationKind::Retail,
+            mode: ProvisioningMode::Local,
+            tenant_id: None,
+            device_credential_id: None,
+            tax_preset: None,
+            seed_sample_products: None,
+        },
+    )
+    .await
+    .expect("provisioning must succeed");
+    assert!(provisioned.created);
+
+    // 1. Boot resolves to the MERCHANT's location, not the placeholder. This is the
+    //    assertion the whole defect reduces to: `store_id` here becomes the id the
+    //    next three steps query.
+    let boot = resolve_boot_store(&tb.ctx(), Some(DEVICE_ID.into()))
+        .await
+        .expect("boot resolution must not fail");
+    assert_eq!(
+        boot.store_id, provisioned.location_id,
+        "boot must resolve to the location that owns workspaces, not the shell's placeholder"
+    );
+
+    // 2. That location must have an admin workspace to open.
+    let ticket = picker::sign_picker_ticket(
+        PICKER_SECRET,
+        &provisioned.owner_user_id,
+        now_unix_secs().unwrap() + 300,
+    );
+    let workspaces = list_workspaces(&tb.ctx(), ticket.clone(), boot.store_id.clone())
+        .await
+        .expect("listing workspaces in the resolved location must succeed");
+    assert!(
+        !workspaces.is_empty(),
+        "the resolved location must have workspaces; zero here is what blanked the UI"
+    );
+    let admin = workspaces
+        .iter()
+        .find(|w| w.type_key == "admin")
+        .expect("provisioning must create an admin workspace");
+
+    // 3. A session must mint against it. A null token is the state in which Save
+    //    is a silent no-op, so this is the step that makes role authoring possible.
+    let session = create_session(
+        &tb.ctx(),
+        &CreateSessionArgs {
+            user_id: provisioned.owner_user_id.clone(),
+            role_id: "role-owner".into(),
+            store_id: boot.store_id.clone(),
+            instance_id: admin.instance_id.clone(),
+            type_key: admin.type_key.clone(),
+            terminal_id: DEVICE_ID.into(),
+            picker_ticket: ticket,
+            org_id: None,
+        },
+    )
+    .await
+    .expect("an owner session must mint on a provisioned install");
+
+    // 4. And the role the user was trying to add is actually created.
+    let created = crate::staff::create_role_scoped(
+        &tb.ctx(),
+        &session.session_token,
+        &CreateRoleArgs {
+            name: "Night Manager".into(),
+            description: "Evening shift".into(),
+            permissions: vec!["sales:view".to_owned()],
+        },
+        r#"["sales:view"]"#,
+    )
+    .await
+    .expect("authoring a role is the operation the user reported as not working");
+    assert_eq!(created.name, "Night Manager");
 }

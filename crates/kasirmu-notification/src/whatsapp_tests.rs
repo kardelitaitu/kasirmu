@@ -112,3 +112,78 @@ fn webhook_verification_with_invalid_signature() {
             .unwrap()
     );
 }
+
+// ── NOT-C: vendor fixtures for the success body ──────────────────────────
+//
+// `parse_response` had no coverage at all until these, which is exactly what
+// its own doc comment said. Every fixture below is copied from Meta's own
+// Cloud API reference for the send-message response (the URL is recorded on
+// `parse_response`), so these assert against the vendor's syntax rather than
+// against this crate's belief about it.
+
+/// A template send response as Meta documents it: `messages[0]` carries both
+/// `id` and `message_status`, and `message_status` is the only reason such a
+/// body can be read as accepted.
+#[test]
+fn parse_response_reads_id_and_status_from_a_template_body() {
+    let body = serde_json::json!({
+        "messaging_product": "whatsapp",
+        "contacts": [{"input": "+6281234567890", "wa_id": "6281234567890"}],
+        "messages": [{
+            "id": "wamid.HBgLMTY0NjcwNDM1OTUVAgARGBI1RjQyNUE3NEYxMzAzMzQ5MkEA",
+            "message_status": "accepted"
+        }]
+    });
+
+    let status = WhatsAppClient::parse_response(&body);
+    assert_eq!(
+        status.message_id.as_deref(),
+        Some("wamid.HBgLMTY0NjcwNDM1OTUVAgARGBI1RjQyNUE3NEYxMzAzMzQ5MkEA")
+    );
+    assert!(status.accepted);
+    assert_eq!(status.status, "accepted");
+}
+
+/// `send_text` is served by the same `parse_response`, and Meta documents
+/// `message_status` as "Only included if sending a template". A text send is
+/// therefore a success body that carries an `id` and NO `message_status` —
+/// which a single-field comparison against `message_status` reads as a
+/// refusal even though Meta accepted the send.
+#[test]
+fn parse_response_accepts_a_text_send_body_with_no_message_status() {
+    let body = serde_json::json!({
+        "messaging_product": "whatsapp",
+        "contacts": [{"input": "+6281234567890", "wa_id": "6281234567890"}],
+        "messages": [{"id": "wamid.HBgLMTY0NjcwNDM1OTUVAgs="}]
+    });
+
+    let status = WhatsAppClient::parse_response(&body);
+    assert_eq!(
+        status.message_id.as_deref(),
+        Some("wamid.HBgLMTY0NjcwNDM1OTUVAgs=")
+    );
+    assert!(
+        status.accepted,
+        "a text send Meta accepted must not be recorded as rejected"
+    );
+    assert_eq!(status.status, "accepted");
+}
+
+/// The whole response body is Meta's acceptance signal — "this response only
+/// indicates that the API successfully accepted your request, it does not
+/// indicate successful delivery" — so a body with no message at all is the
+/// one case that must stay a refusal, and that is where `message_id` has to
+/// carry the decision.
+#[test]
+fn parse_response_rejects_a_body_with_no_message() {
+    let body = serde_json::json!({
+        "messaging_product": "whatsapp",
+        "contacts": [],
+        "messages": []
+    });
+
+    let status = WhatsAppClient::parse_response(&body);
+    assert!(status.message_id.is_none());
+    assert!(!status.accepted);
+    assert_eq!(status.status, "rejected");
+}

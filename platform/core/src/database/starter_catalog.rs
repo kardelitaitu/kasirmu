@@ -108,17 +108,17 @@ pub fn ensure_starter_catalog_in_store(
         // seeded products WITHOUT their inventory: the menu rendered all five
         // items and every one of them read "Unavailable". `in_stock` is derived
         // from a positive stock count
-        // (apps/mobile-tauri/src/commands/products.rs:169,
+        // (apps/mobile-tauri/src/commands/products.rs:172,
         // `pwd.stock_qty.is_some_and(|q| q > 0)`), and that count comes from this
         // table - so a product without an inventory row is a product the POS
         // refuses to sell. That is F14a again for a different field: the menu is
         // no longer EMPTY, it is inert, which is arguably worse because it looks
         // stocked.
         //
-        // `provisioning.rs:642` writes both in one transaction for exactly this
-        // reason, and this mirrors it. NULL qty when the global row is absent, so
-        // an unstocked sample stays visibly unavailable rather than silently
-        // selling from a stock count nobody set.
+        // `crates/kasirmu-core/src/db/provisioning.rs:746-755` writes both in one
+        // transaction for exactly this reason, and this mirrors it. NULL qty when
+        // the global row is absent, so an unstocked sample stays visibly
+        // unavailable rather than silently selling from a stock count nobody set.
         tx.execute(
             "INSERT OR REPLACE INTO inventory (product_id, qty, updated_at)
              VALUES (?1, ?2, ?3)",

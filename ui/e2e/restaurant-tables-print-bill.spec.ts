@@ -83,7 +83,7 @@ test('Print Bill offers itself only for a table with a bill', async ({ page }) =
   // ⚠️ The reasoning that used to sit here was WRONG and is corrected 2026-10-18. It claimed
   // Escape "is owned by the SHELL, not by the detail panel" and that the panel "is NOT an
   // ARIA modal (`isAnyAriaModalOpen()` is false for it), so it could never claim Escape".
-  // The panel IS an ARIA modal (`TableManagementScreen.tsx:1972`) and its focus trap DOES
+  // The panel IS an ARIA modal (`TableManagementScreen.tsx:2030`) and its focus trap DOES
   // handle Escape. The real defect was order: `PosScreen`'s Escape cascade runs first and
   // closed the whole table view along with the panel (`.tables-table` 12 -> 0). That is fixed
   // and pinned in `restaurant-tables-toolbar.spec.ts`. This Close button stays because it is
@@ -118,7 +118,7 @@ test('a FAILED print says so instead of failing silently', async ({ page }) => {
   // (`mockDispatcher.ts:115`), so no reload is needed and the table list stays loaded.
   await page.evaluate(() => {
     // ⚠️ `print_sales_receipt_scoped`, not `print_sales_receipt`. The API layer calls the
-    // SCOPED variant (`api/sales.ts:985`), and the seam matches on the exact command name
+    // SCOPED variant (`ui/src/api/sales.ts:1019`), and the seam matches on the exact command name
     // — arming the unscoped one injected nothing and the print SUCCEEDED, which is how the
     // first version of this case failed: it looked for an error that was never raised.
     (window as unknown as { __MOCK_FAIL?: string[] }).__MOCK_FAIL = ['print_sales_receipt_scoped'];

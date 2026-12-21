@@ -35,7 +35,6 @@ const POPOVER_SURFACES: ReadonlyArray<{ selector: string; file: string }> = [
   { selector: '.store-switcher-dropdown', file: 'components/StoreSwitcher.css' },
   { selector: '.location-picker-dropdown', file: 'features/inventory/LocationPicker.css' },
   { selector: '.ssel-dropdown', file: 'features/settings/SettingsSelect.css' },
-  { selector: '.retail-cart-course-dropdown', file: 'features/retail/RetailPosScreen.css' },
   // '.retail-menu' was listed here (added by 766321c5f, a broad "popover tokens"
   // sweep) but NO component ever rendered it: git log -S retail-menu over
   // ui/src/features/retail/*.tsx returns nothing, and the family's only non-sheet

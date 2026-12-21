@@ -14,9 +14,9 @@
     {
       "shell": "tablet",
       "command": "create_backup",
-      "file": "ui/src/app/UpdateBanner.tsx",
+      "file": "ui/src/hooks/useUpdaterInstall.ts",
       "owner": "desktop-shell-isolation",
-      "reason": "UpdateBanner is rendered exclusively in desktop AppShell; tablet uses isolated TabletAppShell.",
+      "reason": "The updater install hook is reachable only from desktop-mount surfaces: UpdateBanner checks isTabletShell() and DesktopUpdateCard is rendered by SystemDiagnosticsScreen only when !isTabletShell().",
       "introduced": "2026-10-26",
       "expires": "2027-01-26"
     },

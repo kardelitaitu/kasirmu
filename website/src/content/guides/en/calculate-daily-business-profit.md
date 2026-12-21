@@ -4,9 +4,11 @@ description: "A practical guide to calculate daily business profit, gross margin
 target: "calculate daily business profit"
 commercialParent: "pricing"
 pair: "cara-hitung-omzet-laba-harian"
-updated: "2026-10-26"
+updated: "2026-12-08"
 order: 11
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (1 finding, 1 line) · FINDING: ":82 listed \"Negative-Margin Safeguards: Prevents staff from applying excessive discounts that reduce sale prices below recorded wholesale acquisition costs\"" — no below-cost floor exists in the product. Discounts are validated only as a 0–100 percentage (`crates/kasirmu-bridge/src/pos/cart.rs:61-66`, `"discount percent must be between 0 and 100"`) and gated by the SALES_DISCOUNT permission, which controls WHO may discount, not HOW DEEP relative to cost; `git grep -rniE 'below_cost|min_price|floor_price|max_discount|discount_limit' -- ui/src crates apps` returns nothing, and `crates/kasirmu-reporting/src/margin.rs:59-63` documents a negative margin as the normal outcome of a below-cost sale. The bullet now says what ships (a 0–100% cap plus a permission gate) and states plainly that below-cost lines are REPORTED, not refused — which is also the more useful point for the page's argument. Adjacent minor fix: ":81 said live margins appear on \"your analytics dashboard\"", but the dashboard is Plus+ (`tier.rs:270-272` `supports_daily_dashboard`); the per-line margin report itself is gated by REPORTS_VIEW, not by tier (`crates/kasirmu-bridge/src/reports.rs:175-182`), so the sentence now names the per-sale margin and reports rather than the dashboard. VERIFIED: the gross-profit and COGS model (`get_sale_line_margins_scoped`, `query_sale_lines_with_margin`), and the arithmetic in the worked examples (recomputed). · Convention note: user-facing Astro page; the footer below is stripped from the built site. -->
 
 Many independent retail shopkeepers, food stall operators, and boutique founders fall victim to a dangerous visual illusion: the cash drawer is overflowing with bills at the end of the evening, foot traffic is steady, and customers keep ordering. Yet when monthly rent falls due, wholesale supplier invoices arrive, or quarterly utility bills are presented, the business checking account is completely empty.
 
@@ -78,8 +80,10 @@ Attempting to estimate profit margins using handwritten ledger notebooks or arbi
 ## Automated Margin Visibility with kasir.mu
 
 The point-of-sale software from kasir.mu automates retail margin calculations instantly at checkout:
-- **Real-Time Gross Profit Tracking:** Every sale automatically references the underlying COGS stored in your master inventory database, displaying live profit margins on your analytics dashboard.
-- **Negative-Margin Safeguards:** Prevents staff from applying excessive discounts that reduce sale prices below recorded wholesale acquisition costs.
+- **Real-Time Gross Profit Tracking:** Every sale automatically references the underlying COGS stored in your master inventory database, showing live profit margins on each sale and in your reports.
+- **Discount Control, Not a Cost Floor:** Discounts are capped at 0–100% and gated by a discount permission you assign per staff role, so only the people you authorise can discount at all. The till will not refuse a sale below cost — instead every below-cost line carries a negative margin in the report, which is what makes the loss visible instead of invisible.
 - **Transparent and Predictable Overhead:** Software licensing costs should never eat into your hard-earned margins. Explore our straightforward, fee-free subscription options on our [pricing plans page](/en/pricing/).
 
 By isolating top-line revenue from net earnings, tracking cost of goods sold with discipline, and leveraging automated POS reporting, small business founders protect their cash reserves and build an enterprise primed for sustainable long-term profitability.
+
+> last audited 08-12-26 by docs-auditor

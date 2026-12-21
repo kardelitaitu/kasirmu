@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
-  "$id": "https://oz-pos.dev/schemas/module-manifest.json",
+  "$id": "https://kasir.mu/schemas/module-manifest.json",
   "title": "kasir.mu Module Manifest",
   "description": "Schema for validating module manifest.json files in the kasir.mu module system.",
   "type": "object",

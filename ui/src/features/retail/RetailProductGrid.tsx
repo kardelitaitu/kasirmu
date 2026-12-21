@@ -355,7 +355,13 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
               onClick={(e) => { e.stopPropagation(); e.preventDefault(); onSetWeighTarget(product); }}
               aria-label={weighProductAria}
             >
-              ⚖
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+                <path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+                <path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+                <path d="M7 21h10" />
+                <path d="M12 3v18" />
+                <path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2" />
+              </svg>
             </button>
           )}
         </div>
@@ -366,8 +372,12 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
 
 // ── Image-grid tile constants & cell component ────────────────────────
 
-const TILE_WIDTH = 140;
-const TILE_HEIGHT = 150;
+const TILE_WIDTH = 152;
+// 204 held a 136px thumb, a two-line name and a one-line price. The add
+// badge now shares a footer row with the price (24.5px instead of the 13px
+// price line), and at 204 the second name line was clipped to 20.5px of its
+// 26.25px line box (measured 2026-12-15). 216 gives the row its height back.
+const TILE_HEIGHT = 216;
 const TILE_GAP = 12;
 
 interface ProductTileCellExtraProps {
@@ -375,28 +385,52 @@ interface ProductTileCellExtraProps {
   catHue: (catId: string | null) => number;
   columnCount: number;
   onAddProduct: (p: ProductDto) => void;
+  outOfStockLabel: string;
+  /** SKU whose tile is in its 400ms "added" confirmation flash. */
+  addedSku: string | null;
 }
 
 const ProductTileCell = function ProductTileCell({
-  columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct,
+  ariaAttributes, columnIndex, rowIndex, style, products, catHue, columnCount, onAddProduct, outOfStockLabel, addedSku,
 }: CellComponentProps<ProductTileCellExtraProps>) {
   const idx = rowIndex * columnCount + columnIndex;
   if (idx >= products.length) return null;
   const product = products[idx]!;
   const isOutOfStock = !product.in_stock || (product.stock_qty != null && product.stock_qty <= 0);
+  const isAdded = product.sku === addedSku;
   return (
-    <div style={{ ...style, padding: TILE_GAP / 2 }}>
+    // react-window hands each cell its grid role and aria-colindex
+    // (ariaAttributes); without them the role=row wrapper has no gridcell
+    // children and axe rejects the grid with aria-required-children.
+    <div {...ariaAttributes} style={{ ...style, padding: TILE_GAP / 2 }}>
       <button
         type="button"
-        className={`retail-tile${isOutOfStock ? ' retail-tile--disabled' : ''}`}
+        className={`retail-tile${isOutOfStock ? ' retail-tile--disabled' : ''}${isAdded ? ' retail-tile--added' : ''}`}
         onClick={() => { if (!isOutOfStock) onAddProduct(product); }}
         disabled={isOutOfStock}
-        aria-label={`${product.name} ${formatMoney(product.price)}${isOutOfStock ? ' (out of stock)' : ''}`}
-        style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-start', gap: 4, padding: 8, border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm, 4px)', background: 'var(--color-bg)', cursor: isOutOfStock ? 'not-allowed' : 'pointer' }}
+        aria-label={`${product.name} ${formatMoney(product.price)}${isOutOfStock ? ` (${outOfStockLabel})` : ''}`}
       >
         <ProductThumb hash={product.image_hash ?? null} name={product.name} hue={catHue(product.category)} size={TILE_WIDTH - 16} className="retail-tile-thumb" />
+        {isOutOfStock && (
+          <span className="retail-tile-out-badge" aria-hidden="true">{outOfStockLabel}</span>
+        )}
         <span className="retail-tile-name">{product.name}</span>
-        <span className="retail-tile-price">{formatMoney(product.price)}</span>
+        <span className="retail-tile-footer">
+          <span className="retail-tile-price">{formatMoney(product.price)}</span>
+          <span
+            className={`retail-tile-add-icon${isOutOfStock ? ' retail-tile-add-icon--disabled' : ''}`}
+            aria-hidden="true"
+          >
+            <svg viewBox="0 0 24 24" className="retail-tile-add-badge" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              {isOutOfStock
+                ? <path d="M8 12h8" />
+                : isAdded
+                  ? <path d="M8.5 12.5l2.5 2.5 4.5-5" />
+                  : <path d="M12 8v8M8 12h8" />}
+            </svg>
+          </span>
+        </span>
       </button>
     </div>
   );
@@ -415,6 +449,45 @@ export default function RetailProductGrid({
 }: RetailProductGridProps) {
   const { l10n } = useLocalization();
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
+  // Tile add confirmation: mirrors the Restaurant POS card flash — the
+  // tapped tile shows a green check badge for 400ms so a busy cashier gets
+  // a visible receipt for the tap even when the cart is out of view.
+  const [addedSku, setAddedSku] = useState<string | null>(null);
+  const addedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
+  }, []);
+  // ARIA tab pattern (restaurant POS parity): arrows move focus between the
+  // category tabs (wrapping), Home/End jump to the ends. Activation stays on
+  // click/Enter/Space — arrows only move focus, so a keyboard user can survey
+  // categories without refiltering on every key.
+  const handleCategoryKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    const tabs = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]'),
+    );
+    if (tabs.length === 0) return;
+    const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === 'Home'
+      ? 0
+      : e.key === 'End'
+        ? tabs.length - 1
+        : e.key === 'ArrowRight'
+          ? (current + 1 + tabs.length) % tabs.length
+          : (current - 1 + tabs.length) % tabs.length;
+    e.preventDefault();
+    tabs[next]?.focus();
+  }, []);
+  const { onAddProduct } = actions;
+  const handleTileAdd = useCallback((p: ProductDto) => {
+    onAddProduct(p);
+    setAddedSku(p.sku);
+    if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
+    addedTimerRef.current = setTimeout(() => {
+      setAddedSku(null);
+      addedTimerRef.current = null;
+    }, 400);
+  }, [onAddProduct]);
 
   // ── Image-grid container measurement (react-window v2 responsive cols) ──
   const [gridWidth, setGridWidth] = useState(0);
@@ -479,66 +552,87 @@ export default function RetailProductGrid({
 
   return (
     <div className="retail-products">
-      <div
-        className="retail-categories"
-        onWheel={(e) => {
-          // Map both trackpad horizontal (deltaX) and wheel vertical (deltaY)
-          // scroll to horizontal scrolling, and stop the page from scrolling
-          // vertically underneath the category bar.
-          const delta = e.deltaX || e.deltaY;
-          if (delta) {
-            e.currentTarget.scrollLeft += delta;
-            if (e.cancelable) e.preventDefault();
-          }
-        }}
-      >
-        <button
-          className={`retail-cat-btn${!activeCategory ? ' retail-cat-btn--active' : ''}`}
-          onClick={() => actions.onSetActiveCategory(null)}
+      <div className="retail-categories-area">
+        <div
+          className="retail-categories"
+          onWheel={(e) => {
+            // Map both trackpad horizontal (deltaX) and wheel vertical (deltaY)
+            // scroll to horizontal scrolling, and stop the page from scrolling
+            // vertically underneath the category bar.
+            const delta = e.deltaX || e.deltaY;
+            if (delta) {
+              e.currentTarget.scrollLeft += delta;
+              if (e.cancelable) e.preventDefault();
+            }
+          }}
         >
-          {allLabel}
-        </button>
-        {categories.map((cat) => (
-          <button
-            key={cat.id}
-            className={`retail-cat-btn${activeCategory === cat.id ? ' retail-cat-btn--active' : ''}`}
-            onClick={() => actions.onSetActiveCategory(cat.id)}
-            aria-label={catLabels.get(cat.id) ?? cat.name}
-            aria-pressed={activeCategory === cat.id}
+          <div
+            className="retail-categories-tabs"
+            role="tablist"
+            aria-label={requiredLocalized(l10n, 'retail-categories-aria')}
+            onKeyDown={handleCategoryKeyDown}
+            tabIndex={-1}
           >
-            {catLabels.get(cat.id) ?? cat.name}
-          </button>
-        ))}
-        <Localized id="retail-add-category-btn">
-          <button
-            type="button"
-            className="retail-cat-btn retail-cat-btn--add"
-            onClick={actions.onAddCategory}
-            title={requiredLocalized(l10n, 'retail-add-category-btn-title')}
-            aria-label={requiredLocalized(l10n, 'retail-add-category-btn-aria')}
-          >
-            + Category
-          </button>
-        </Localized>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeCategory === null}
+              tabIndex={activeCategory === null || !categories.some((c) => c.id === activeCategory) ? 0 : -1}
+              className={`retail-cat-btn${!activeCategory ? ' retail-cat-btn--active' : ''}`}
+              onClick={() => actions.onSetActiveCategory(null)}
+            >
+              {allLabel}
+            </button>
+            {categories.map((cat) => {
+              const isActive = activeCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  tabIndex={isActive ? 0 : -1}
+                  className={`retail-cat-btn${isActive ? ' retail-cat-btn--active' : ''}`}
+                  onClick={() => actions.onSetActiveCategory(cat.id)}
+                >
+                  {catLabels.get(cat.id) ?? cat.name}
+                </button>
+              );
+            })}
+          </div>
+          <Localized id="retail-add-category-btn">
+            <button
+              type="button"
+              className="retail-cat-btn retail-cat-btn--add"
+              onClick={actions.onAddCategory}
+              title={requiredLocalized(l10n, 'retail-add-category-btn-title')}
+              aria-label={requiredLocalized(l10n, 'retail-add-category-btn-aria')}
+            >
+              + Category
+            </button>
+          </Localized>
+        </div>
       </div>
 
       {/* ── Search bar ────────────────────── */}
       <div className="retail-search-bar">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-          <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-        </svg>
-        <input
-          className="retail-search-input"
-          type="text"
-          value={searchQuery}
-          onChange={(e) => actions.onSetSearchQuery(e.target.value)}
-          placeholder={l10n.getString('retail-search-placeholder')}
-        />
-        {searchQuery && (
-          <button type="button" className="retail-search-clear" onClick={() => actions.onSetSearchQuery('')} aria-label={l10n.getString('retail-search-clear-aria')}>
-            &times;
-          </button>
-        )}
+        <div className="retail-search-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input
+            className="retail-search-input"
+            type="text"
+            value={searchQuery}
+            onChange={(e) => actions.onSetSearchQuery(e.target.value)}
+            placeholder={l10n.getString('retail-search-placeholder')}
+          />
+          {searchQuery && (
+            <button type="button" className="retail-search-clear" onClick={() => actions.onSetSearchQuery('')} aria-label={l10n.getString('retail-search-clear-aria')}>
+              &times;
+            </button>
+          )}
+        </div>
         {/* ADR #37 D5: popularity is a sortable option — click sorts desc (most
             popular first), repeat click flips to ascending. */}
         <button
@@ -548,7 +642,10 @@ export default function RetailProductGrid({
           aria-pressed={sortField === 'popularity'}
           title={requiredLocalized(l10n, 'retail-col-popularity-title')}
         >
-          🔥 {requiredLocalized(l10n, 'retail-col-popularity')}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+            <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />
+          </svg>
+          {requiredLocalized(l10n, 'retail-col-popularity')}
           <span className="retail-sort-icon">
             {sortField === 'popularity' ? (sortOrder === 'asc' ? ' ▲' : ' ▼') : ''}
           </span>
@@ -663,7 +760,9 @@ export default function RetailProductGrid({
                 products: filteredProducts,
                 catHue,
                 columnCount: gridColCount,
-                onAddProduct: actions.onAddProduct,
+                onAddProduct: handleTileAdd,
+                outOfStockLabel: requiredLocalized(l10n, 'retail-product-out-of-stock'),
+                addedSku,
               }}
               columnCount={gridColCount}
               columnWidth={gridCellWidth}

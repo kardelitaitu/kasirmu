@@ -50,8 +50,8 @@
 //! It does, and that is a finding rather than a shortcut. `settings.value` is
 //! a bare `TEXT` column (`crates/kasirmu-core/migrations/20260813_init.sql:633-637`)
 //! with no prefix, no version byte, no marker column, no discriminator of any
-//! kind. The only shape predicate in the codebase, `looks_like_ciphertext`
-//! (`crates/kasirmu-crypto/src/lib.rs:311`), is PRIVATE, so it cannot be reused
+//! kind. `looks_like_ciphertext`
+//! (`crates/kasirmu-crypto/src/lib.rs:939`) is PRIVATE, so it cannot be reused
 //! here and is reimplemented below. Because that predicate is a base64 length
 //! test and not a tag, a plaintext value that merely happens to be
 //! base64-shaped is indistinguishable from real ciphertext by inspection —
@@ -59,6 +59,33 @@
 //! operation that separates the two forms for certain is an attempt to decrypt
 //! with the family key. That is why no detection gate exists: there is nothing
 //! to gate ON.
+//!
+//! # Round 34: this file is the FOURTH copy of that predicate, not the only one
+//!
+//! The paragraph above used to claim `looks_like_ciphertext` was "the only
+//! shape predicate in the codebase". It never was, and by round 34 there were
+//! FOUR private copies: `crates/kasirmu-crypto/src/lib.rs:939`
+//! (`looks_like_ciphertext`), `platform/core/src/settings/typed.rs:813`
+//! (`has_ciphertext_shape`), `crates/kasirmu-cli/src/commands/credential_
+//! settings.rs:195` (`looks_like_ciphertext_shape`), and this file's own
+//! `:164` copy. All four are private to their crate, so the duplication is
+//! structural — no public discriminator exists for anyone to call.
+//!
+//! Round 34 narrowed the two LIVE copies to the one base64 dialect
+//! `base64_encode` (`crates/kasirmu-crypto/src/lib.rs:1006`) emits,
+//! `URL_SAFE_NO_PAD`, because each was accepting the STANDARD `+/=` dialect
+//! too: a pre-encryption credential in that dialect read as ciphertext, failed
+//! every candidate key, and came back `Err` instead of the password the
+//! operator typed — and `rewrap` then reported the row `Unreadable` and left
+//! the plaintext in `settings.value` for the life of the install. The CLI
+//! census copy keeps the wide dialect deliberately: it publishes the refusal
+//! (`EXCLUDED_ROWS_NOTE`, `credential_settings.rs:442`) instead of acting on
+//! it, which is a disclosed under-claim rather than a defect. This file's copy
+//! has to track the narrowed dialect, because a census whose classifier
+//! disagrees with the readers it certifies is the one place a fourth copy can
+//! do harm. `a_standard_base64_value_is_not_ciphertext_shape` pins that, and it
+//! also pins the other half — real ciphertext of ours still reads as
+//! shape-shaped — so the narrowing costs no detection.
 //!
 //! # Verdicts
 //!
@@ -129,25 +156,27 @@ fn raw_delta_values(conn: &Connection, key: &str) -> Vec<String> {
 // -- Classification ---------------------------------------------------------
 
 /// Reimplementation of the PRIVATE `kasirmu_crypto::looks_like_ciphertext`
-/// (`crates/kasirmu-crypto/src/lib.rs:311`), which this test cannot call. Kept here
+/// (`crates/kasirmu-crypto/src/lib.rs:939`), which this test cannot call. Kept here
 /// as a deliberate duplicate: a census having to copy a private heuristic in
 /// order to classify its own database is itself the evidence that no public
 /// discriminator exists.
+///
+/// # Round 34: one engine, the one the encoder emits
+///
+/// This copy chained all four base64 engines, so it accepted the STANDARD
+/// `+/=` dialect too. Round 34 narrowed the two LIVE gates to `URL_SAFE_NO_PAD`
+/// — the only dialect `kasirmu_crypto::base64_encode` writes — because a
+/// `+/=`-carrying credential then read as ciphertext, failed every candidate
+/// key and came back `Err` instead of the password the operator typed. This
+/// copy has to track them, or the census certifies a classification the
+/// readers no longer make. `a_standard_base64_value_is_not_ciphertext_shape`
+/// pins the narrowing; the length floor is unchanged, so ciphertext this repo
+/// wrote is still detected.
 fn looks_like_ciphertext_shape(value: &str) -> bool {
     use base64::Engine as _;
-    fn dec(s: &str) -> Option<Vec<u8>> {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(s)
-            .ok()
-            .or_else(|| base64::engine::general_purpose::URL_SAFE.decode(s).ok())
-            .or_else(|| {
-                base64::engine::general_purpose::STANDARD_NO_PAD
-                    .decode(s)
-                    .ok()
-            })
-            .or_else(|| base64::engine::general_purpose::STANDARD.decode(s).ok())
-    }
-    dec(value).is_some_and(|b| b.len() >= 12 + 16)
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(value)
+        .is_ok_and(|b| b.len() >= 12 + 16)
 }
 
 /// Ask the crypto family that owns `key`. `None` when the key has no family at
@@ -648,7 +677,7 @@ fn nothing_in_the_stored_form_marks_a_row_as_ciphertext() {
 
     assert!(
         looks_like_ciphertext_shape(&real) && looks_like_ciphertext_shape(fake),
-        "both rows pass the only shape test the repo has"
+        "both rows pass this file's shape test — one of four copies, see the module doc"
     );
     assert_eq!(
         classify("sync_api_key", Some(&real)),
@@ -662,6 +691,54 @@ fn nothing_in_the_stored_form_marks_a_row_as_ciphertext() {
         classify("stripe.api_key", Some(fake)),
         Form::Unknown,
         "a base64-shaped plaintext value cannot be classified without a key"
+    );
+}
+
+/// **RED (round 34, the census's own fourth copy).** This file reimplements the
+/// PRIVATE `kasirmu_crypto::looks_like_ciphertext` below, and it copied the
+/// FOUR-ENGINE version: `URL_SAFE_NO_PAD`, `URL_SAFE`, `STANDARD_NO_PAD`,
+/// `STANDARD`. `base64_encode` (`crates/kasirmu-crypto/src/lib.rs:1006`) emits
+/// only `URL_SAFE_NO_PAD`, so a value carrying `+`, `/` or `=` is provably not
+/// this repo's ciphertext — yet the copy called it shape-shaped. Round 34
+/// narrowed both live gates on exactly that argument; left unfixed here, this
+/// test file would be a fourth predicate that still tells an operator the old
+/// story, and the census would silently disagree with the readers it is
+/// certifying. The fixture is the same one
+/// `platform/core/src/settings/tests.rs` pins its twin with.
+#[test]
+fn a_standard_base64_value_is_not_ciphertext_shape() {
+    // 40 URL-safe-and-STANDARD characters: 38 alphanumeric, finishing with `+/`
+    // so ONLY the STANDARD engines decode it, to 30 bytes — past the 12 nonce +
+    // 16 tag floor this predicate measures.
+    let legacy = "skAbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/";
+    assert_eq!(legacy.len(), 40);
+    assert!(legacy.contains('+') && legacy.contains('/'));
+    assert!(
+        !legacy
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "fixture must carry a STANDARD-alphabet character, or it proves nothing"
+    );
+    assert!(
+        !looks_like_ciphertext_shape(legacy),
+        "a value in the STANDARD dialect is not ciphertext this repo wrote: \
+         only base64url-no-pad is ever emitted"
+    );
+
+    // The other half of the invariant, so narrowing this copy costs no
+    // detection: a real ciphertext of ours still reads as ciphertext-shaped.
+    // Same way the sibling test above obtains one.
+    let conn = setup();
+    Settings::set_sync_api_key(&conn, SENTINEL).unwrap();
+    let real = raw_settings_value(&conn, "sync_api_key").unwrap();
+    assert!(
+        looks_like_ciphertext_shape(&real),
+        "ciphertext this repo wrote is base64url-no-pad and must stay detected"
+    );
+    assert_eq!(
+        classify("sync_api_key", Some(&real)),
+        Form::Ciphertext,
+        "and it is only provably ciphertext by decrypting it, as above"
     );
 }
 

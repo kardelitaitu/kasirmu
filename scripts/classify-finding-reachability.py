@@ -376,7 +376,28 @@ def _self_test(root=None):
 
     # The shell-registration read must find both lib.rs files and read only the
     # generate_handler! list -- a whole-file grep would also match a bare re-export.
-    shells = shell_registrations()
+    # r166 wrote shell_registrations(root) so a FIXTURE's shells answer a fixture finding;
+    # these cases called the no-arg form, which lent them this checkout's registry, and that
+    # made the checker red for a reason no finding names: a concurrent lane's in-flight
+    # refactor of apps/desktop-tauri/src/lib.rs moved save_report_schedule out of its
+    # generate_handler! list, so both real-tree assertions failed while the checker's own
+    # parsing was untouched. The cases now own their shells, exactly as rungs 1..4 do -- a
+    # self-test grades the checker, not this checkout's registration state.
+    for rel, text in {
+            'apps/desktop-tauri/src/lib.rs':
+            # `start_and_store` is CALLED here but NOT in the list: that is the
+            # discriminator, and it must live in the file the parser actually reads.
+            ('fn build() { start_and_store(&"handle"); }' + chr(10)
+             + 'tauri::generate_handler![commands::reports::save_report_schedule,'
+             + ' commands::sales::checkout]'),
+            'apps/mobile-tauri/src/lib.rs':
+            'tauri::generate_handler![commands::sales::checkout]',
+    }.items():
+        dst = os.path.join(tmp, *rel.split('/'))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write(text)
+    shells = shell_registrations(tmp)
     case('both handler lists are read', sorted(shells), ['desktop', 'tablet'])
     case('the desktop list is non-empty', bool(shells.get('desktop')), True)
     case('the desktop registers the email commands',
@@ -384,10 +405,10 @@ def _self_test(root=None):
     case('the tablet does NOT register them',
          'save_report_schedule' in shells.get('tablet', set()), False)
     # THE DISCRIMINATOR for 'only the list is read'. `start_and_store` is called directly in
-    # apps/desktop-tauri/src/lib.rs but is NOT in its generate_handler! list, so a parser
-    # that scans the whole file reports it registered -- a false 'the desktop answers this'
-    # that would hide a real missing registration. Measured 2026-10-25: the four cases above
-    # all passed under exactly that mutation, which is why this one exists.
+    # the fixture's desktop lib.rs but NOT in its generate_handler! list, so a parser that
+    # scans the whole file reports it registered -- a false 'the desktop answers this' that
+    # would hide a real missing registration. Measured 2026-10-25: the four cases above all
+    # passed under exactly that mutation, which is why this one exists.
     case('a fn called outside the handler list is NOT counted',
          'start_and_store' in shells.get('desktop', set()), False)
     print(f'  self-test: {"PASS" if failures == 0 else f"FAIL ({failures})"}')

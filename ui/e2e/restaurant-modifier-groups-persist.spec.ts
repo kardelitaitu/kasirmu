@@ -5,7 +5,7 @@ import { loginAs, openRestaurantSidebarRow } from './helpers';
 //
 // Round 210 found that the dev-mock's `updateMockProduct` silently dropped `notes` — and
 // that modifier GROUPS live in `notes` as JSON (`serializeDraftModifierGroups`,
-// `menuEditorLogic.ts:257`), so the editor's whole Modifier Groups builder was a no-op.
+// `ui/src/features/restaurant/screens/menuEditorLogic.ts:260`), so the editor's whole Modifier Groups builder was a no-op.
 // It fixed the mock and pinned it with a unit test, but could not land the end-to-end
 // spec: its two halves needed one page load, and getting from the menu editor back to
 // the till without a reload proved fragile.

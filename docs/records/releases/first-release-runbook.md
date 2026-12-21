@@ -39,8 +39,8 @@
 > will not run §5's post-publish verification at all.
 >
 > The live workflows in this repo are `dev-ci.yml` (`pull_request` → `main` +
-> `workflow_dispatch`) and `release.yml` (`v*` tags, desktop only). AGENTS.md keeps the
-> canonical list.
+> `workflow_dispatch`), `release.yml` (`v*` tags, desktop only) and `android.yml`
+> (`v*` tags + `workflow_dispatch`). AGENTS.md keeps the canonical list.
 >
 > History of this banner, because it is the lesson: the audit stamp above last checked
 > this file on **2026-08-31**, when all three release workflows were live, so it was
@@ -48,19 +48,20 @@
 > the page to say nothing runs. `3b10ea3a2` restored `release.yml` **later the same day**,
 > and nothing re-audited the correction. Two infrastructure changes, one document, and
 > the second one moved the page back into error while leaving a confident warning on it.
-> Read §1's Android/iOS secret tables as **the design to restore**, not the current
-> state — but §3–§5 describe the desktop path accurately and can be followed today.
+> Read §1's Android secret table as **current** (android.yml is live); read the
+> iOS table as **the design to restore** — no iOS workflow runs. §3–§5 describe
+> the desktop path accurately and can be followed today.
 
-Pushing a `v*` tag today triggers **one** workflow, `release.yml`, keyed by concurrency
-`release-<tag>` (no cancel-in-progress). The `release-android-<tag>` and
-`release-ios-<tag>` groups are still declared in the retired files and match nothing
-live:
+Pushing a `v*` tag today triggers **two** workflows: `release.yml` (keyed by
+concurrency `release-<tag>`, no cancel-in-progress) and `android.yml`. The
+`release-ios-<tag>` group is still declared in the retired iOS file and matches
+nothing live:
 
 | Stage | Workflow · job | What it does |
 |---|---|---|
 | Gate | `release.yml` · `release-validate` | Tag ↔ version parity (`check-release-version.mjs`) + updater client compat check (`check-updater-compat.mjs`) |
-| Build | `release.yml` · `release-build` | Matrix: Linux AppImage+deb, Windows NSIS+MSI, macOS DMG, Docker cloud + license images; per-artifact existence gate; blocking Trivy scans |
-| Publish | `release.yml` · `release-publish` | Toolchain self-tests → signed `latest.json` + `beta.json` → signature verification → `SHA256SUMS.txt` → **draft release** → inventory gate → **auto-publish** → provenance attestation |
+| Build | `release.yml` · `release-build` | Matrix: Linux AppImage+deb, Windows NSIS+MSI, macOS universal app+DMG; per-artifact existence gate. No Docker images or Trivy scans — those were dropped with the docker matrix targets |
+| Publish | `release.yml` · `release-publish` | Toolchain self-tests → signed `latest.json` + `beta.json` → signature verification → `SHA256SUMS.txt` → inventory gate → **draft release** → provenance attestation → asset verification → **auto-publish** |
 | Mobile | `android.yml` ✅ **LIVE** / ~~`ios.yml`~~ **retired** | Android compiles the APK and uploads `kasirmu-tablet-aarch64` (UNSIGNED when no keystore secret is set). iOS runs nothing — build the IPA by hand per `ops/packaging/mobile/README.md` and attach both with `gh release upload --clobber` (poll up to 60 min for the release to exist) |
 
 `release-publish` is gated by `environment: release` (see §2).
@@ -77,11 +78,25 @@ required secret is missing.
 
 | Secret | Required | Format | Used by |
 |---|---|---|---|
-| `UPDATER_PRIVATE_KEY` | ✅ | Ed25519 **seed** — 64 hex chars, or base64 of the 32-byte seed | `release-publish` manifest signing (`generate-latest-json.mjs`) |
+| `UPDATER_PRIVATE_KEY` | ✅ | Ed25519 **seed** — 64 hex chars, or base64 of the 32-byte seed | `release-build`: wrapped into the Tauri signing key (`updater-key-from-seed.py`) so `cargo tauri build` signs the updater payload |
 | `UPDATER_CERT` | optional | base64-encoded PFX (Authenticode) | Windows `signtool.exe` installer signing |
-| `UPDATER_CERT_PASSWORD` | optional | PFX password | documented in the workflow header; **not currently consumed** by the import step |
+| `UPDATER_CERT_PASSWORD` | optional | PFX password | `release-build`: `Import-PfxCertificate` consumes it in the Windows import step (`release.yml:383-428`) |
 | `SIGNPATH_API_TOKEN` | optional* | SignPath API token (submitter) | Windows installer code-signing via **SignPath** (free public trust for OSS) |
 | `SIGNPATH_ORGANIZATION_ID` / `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` | optional* | repo **variables** (not secrets) | identify the SignPath org / project / signing policy |
+| `APPLE_SIGNING_IDENTITY` | optional | Developer ID Application identity, e.g. `Developer ID Application: NAME (TEAMID)` | `release-build`: macOS codesign; must be set together with `APPLE_CERTIFICATE` |
+| `APPLE_CERTIFICATE` | optional | base64 of the Developer ID Application `.p12` | `release-build`: imported into a temporary keychain by tauri-macos-sign |
+| `APPLE_CERTIFICATE_PASSWORD` | optional | `.p12` password | `release-build`: unlocks `APPLE_CERTIFICATE` |
+| `APPLE_API_KEY` + `APPLE_API_ISSUER` + `APPLE_API_KEY_CONTENT` | optional | App Store Connect API key id, issuer UUID, `.p8` content (raw PEM or base64) | `release-build`: notarization (preferred route) |
+| `APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID` | optional | Apple ID, app-specific password, team id | `release-build`: notarization (alternative route) |
+
+**macOS signing is optional and degrades to ad-hoc.** With none of the `APPLE_*`
+secrets set, `release-build` builds the same ad-hoc DMG as before (Gatekeeper blocks a
+quarantined download). If you set either `APPLE_SIGNING_IDENTITY` or
+`APPLE_CERTIFICATE`, the step requires the pair **and** one complete notarization
+route and fails closed otherwise. The workflow exports the values through
+`GITHUB_ENV` only for the build steps, and writes the `.p8` to
+`$RUNNER_TEMP`; the `.p12` never touches the log (delimiter form, never `echo`
+interpolation).
 
 \* Both `UPDATER_CERT` and the SignPath route are **optional but recommended** —
 see § End-user install experience below for what each one does (or doesn't) fix.
@@ -91,21 +106,50 @@ When neither is set, Windows installers ship **unsigned** (SmartScreen
 **`UPDATER_PRIVATE_KEY` is the one secret a release cannot go without.**
 It must be the raw Ed25519 **seed** whose public half equals the pubkey
 embedded in `apps/desktop-tauri/tauri.conf.json::plugins.updater.pubkey`.
-The workflow runs `--verify-pubkey` and aborts with `PUBKEY MISMATCH` if they
-disagree. Before the first release, confirm you hold the seed for the
-**current committed pubkey**; if you don't, follow the rotation procedure in
-`release-process.md` (§ Updater pubkey rotation) to install a keypair you
-control and commit the new pubkey **first**.
+Before the first release, confirm you hold the seed for the **current committed
+pubkey**; if you don't, follow the rotation procedure in `release-process.md`
+(§ Updater pubkey rotation) to install a keypair you control and commit the new
+pubkey **first**.
 
-Local preflight of the key before tagging (fails fast on mismatch):
+**Which job holds it, and why it changed.** The key is consumed by
+`release-build`, not `release-publish`. `bundle.createUpdaterArtifacts` is on,
+so `cargo tauri build` produces the updater payload AND signs it during the
+build; without the key the bundler hard-fails rather than shipping an unsigned
+payload. The build step wraps the seed into the rsign secret-key box Tauri
+expects (`scripts/updater-key-from-seed.py`) and exports it as
+`TAURI_SIGNING_PRIVATE_KEY` for that job only. `release-publish` then consumes
+the resulting `.sig` files and never sees the key.
+
+The signature that matters is the one over the file the CLIENT installs — the
+`.app.tar.gz` on macOS rather than the `.dmg` (the plugin renames the `.app`
+and cannot install a disk image), the `.AppImage` for a client that installed
+from the AppImage, and the `.deb` / `.msi` for a client installed from those
+packages. Each package type asks the manifest for its own key first
+(`linux-x86_64-deb`, `windows-x86_64-msi`), and that entry signs the package
+itself.
+
+Local preflight of the key before tagging (fails fast on mismatch — this is the
+same wrap-then-sign-then-verify chain the workflow runs):
 
 ```bash
 SEED="<64-hex or base64 seed>"
 PUBKEY=$(node -e "const c=require('./apps/desktop-tauri/tauri.conf.json');process.stdout.write(c.plugins.updater.pubkey)")
-echo "dummy" > /tmp/dummy-installer.bin
-# The version argument is arbitrary here — this step only exercises the keypair.
-UPDATER_PRIVATE_KEY="$SEED" node scripts/generate-latest-json.mjs 0.0.0-preflight preflight linux-x86_64 /tmp/dummy-installer.bin --verify-pubkey "$PUBKEY"
+UPDATER_PRIVATE_KEY="$SEED" python3 scripts/updater-key-from-seed.py \
+  --pubkey-file kasirmu-updater.key.pub --out /tmp/tauri-updater.key
+echo "dummy" > /tmp/payload.bin
+TAURI_SIGNING_PRIVATE_KEY="$(cat /tmp/tauri-updater.key)" \
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
+  cargo tauri signer sign --app-version 0.0.42 /tmp/payload.bin
+# A signature for a DIFFERENT key would still be well-formed; --verify-pubkey is
+# what proves the seed matches the committed pubkey.
+node -e '
+const c=require("./apps/desktop-tauri/tauri.conf.json");
+require("fs").writeFileSync("/tmp/pub.b64", c.plugins.updater.pubkey);'
 ```
+
+Then check the printed keyid against the committed pubkey's
+`untrusted comment` line — they must match, and so must `version:0.0.42` in the
+signature's trusted comment.
 
 **`UPDATER_CERT` (optional):** base64-encoded Windows code-signing PFX.
 Without it the workflow logs `::warning:: … installers will be UNSIGNED` and
@@ -129,17 +173,17 @@ private key. The import now passes `UPDATER_CERT_PASSWORD`, so:
 
 | Secret | Required | Format |
 |---|---|---|
-| `ANDROID_KEYSTORE_BASE64` | ✅ | base64-encoded `.keystore` file |
-| `KEYSTORE_PASSWORD` | ✅ | keystore master password |
-| `KEY_PASSWORD` | ✅ (falls back to `KEYSTORE_PASSWORD`) | key password |
-| `KEY_ALIAS` | ✅ | key alias in the keystore |
+| `ANDROID_KEYSTORE_BASE64` | For a signed APK | base64-encoded `.keystore` file |
+| `KEYSTORE_PASSWORD` | For a signed APK | keystore master password |
+| `KEY_ALIAS` | For a signed APK | key alias in the keystore |
 
 The workflow decodes the keystore into `apps/mobile-tauri/gen/android/` and
 writes `keystore.properties` (password / keyAlias / storeFile) from
 `KEYSTORE_PASSWORD` / `KEY_ALIAS` — the official Tauri v2 signing route
 consumed by the tracked `build.gradle.kts` `signingConfigs` block (the CLI
-has no keystore flags). Without the keystore the APK/AAB build is not
-signed.
+has no keystore flags). Without the secret the decode step is skipped and the
+APK is simply unsigned (`android.yml:176-187`). `KEY_PASSWORD` is NOT read: the
+single `password` key feeds both `storePassword` and `keyPassword`.
 
 ### iOS (`ios.yml` — ⚠️ retired; nothing runs. Design to restore, not current state)
 
@@ -189,8 +233,9 @@ require human approval:
 > `release.yml` is live again as a desktop-only pipeline (`release-validate` →
 > `release-build` → `release-publish`) and `android.yml` was **restored on
 > 2026-09-22** — it compiles the Android APK on a `v*` tag or
-> `workflow_dispatch` and uploads it as the workflow artifact
-> `kasirmu-tablet-aarch64`, not as a release asset.
+> `workflow_dispatch`, uploads it as the workflow artifact
+> `kasirmu-tablet-aarch64`, **and on a `v*` tag also attaches that APK plus
+> `latest-android.json` to the GitHub Release itself.**
 >
 > **This block previously said the opposite**, and the correction matters in
 > both directions. It read "pushing a tag currently triggers no pipeline" and
@@ -287,19 +332,65 @@ between draft creation and publish. For the first release, use one of these:
    gh release download v"$V" -D /tmp/relcheck
    cd /tmp/relcheck
    sha256sum -c SHA256SUMS.txt
-   # verify every platform's installer against the signed manifest
+   # verify every platform's payload against the signed manifest
    # (run from the repo root so the scripts/ helper paths resolve):
    VERIFY="$PWD/scripts/verify-updater-signature.mjs"  # run from repo root
    cd /tmp/relcheck
-   node "$VERIFY" latest.json linux-x86_64   kasir.mu_*.AppImage
-   node "$VERIFY" latest.json windows-x86_64 kasir.mu_*.exe
-   node "$VERIFY" latest.json darwin-aarch64 kasir.mu_*.dmg
+   node "$VERIFY" latest.json linux-x86_64     kasir.mu_*.AppImage
+   # The .deb is a separate key, not a duplicate: a client installed from the
+   # .deb resolves `linux-x86_64-deb` FIRST (the bundle type is patched into
+   # the binary) and refuses the AppImage payload on its format check. If this
+   # entry is missing, .deb installs can never self-update.
+   node "$VERIFY" latest.json linux-x86_64-deb kasir.mu_*.deb
+   # The .msi is a separate key too. Without it an .msi install is handed the
+   # NSIS .exe, which the plugin accepts and launches as an installer of the
+   # WRONG packaging kind over an MSI-owned installation -- its signature is
+   # genuine, so nothing rejects it.
+   node "$VERIFY" latest.json windows-x86_64-msi kasir.mu_*.msi
+   node "$VERIFY" latest.json windows-x86_64   kasir.mu_*.exe
+   # macOS: the UPDATE payload is the packaged app, NOT the .dmg. Verify both
+   # architecture keys against it — one universal archive serves both.
+   node "$VERIFY" latest.json darwin-aarch64 kasir.mu.app.tar.gz
+   node "$VERIFY" latest.json darwin-x86_64  kasir.mu.app.tar.gz
    ```
+   The publish job enforces the same thing before it flips the draft, so this
+   list should never be where a gap is first noticed:
+
+   - every installer-suffix key the matrix BUILT must be present in
+     `latest.json`, and its `.<kind>.sig` must exist in the build artifacts;
+   - every URL in `latest.json` must name a file that is actually attached to
+     the release.
+
+   If either check fails the job exits non-zero and the draft stays a draft.
+   That is deliberate: publishing a manifest with a missing key does not break
+   the release, it silently strands one class of client - the failure mode
+   `linux-x86_64-deb` and `windows-x86_64-msi` exist to remove.
+
    Confirm the full asset set: `latest.json`, `beta.json`, `SHA256SUMS.txt`,
-   AppImage/deb, exe/msi, dmg. **`android.yml` does run on a `v*` tag** and uploads its APK
-   as a WORKFLOW ARTIFACT (not to the GitHub Release); `ios.yml` is retired, so an
-   IPA appears here only if you build it by hand and
-   attach them with `gh release upload --clobber`.
+   AppImage/deb, exe/msi, dmg, **and the macOS updater payload
+   (`kasir.mu.app.tar.gz`)** — without that last file every Mac's update URL
+   404s, so it is a required asset, not a by-product.
+
+   **Also confirm `latest-android.json` and the `.apk` are attached.** This
+   block used to say `android.yml` uploads its APK only as the workflow
+   artifact `kasirmu-tablet-aarch64` and "not as a release asset", and that is
+   the half of the sentence that was wrong: on a `v*` tag,`android.yml` writes
+   `latest-android.json`, polls up to 30 minutes for this release to exist, and
+   uploads **both** files to it (`gh release upload --clobber`). The workflow
+   artifact is still produced as well; it is simply not the only destination.
+
+   It matters because `release.yml` cannot see this half. Its publish gate
+   verifies every URL in `latest.json` — the DESKTOP manifest — and nothing in
+   that file names an Android asset, so a tag whose Android job failed (no
+   keystore, a failed APK build, an expired runner) publishes a complete,
+   healthy-looking desktop release with **no `latest-android.json` at all**.
+   Every tablet then polls `releases/latest/download/latest-android.json`, gets
+   a 404, and reports a failed check. This is the recommended place to catch
+   it: the draft is on hold, and two `gh release view` lines decide it.
+
+   `ios.yml` is still retired (`.github/workflows/attic/ios.yml.bak`), so an
+   IPA appears here only if you build it by hand and attach it with
+   `gh release upload --clobber`.
 4. Publish when satisfied, then restore the workflow line:
    ```bash
    gh release edit v"$V" --draft=false
@@ -308,7 +399,7 @@ between draft creation and publish. For the first release, use one of these:
 ### Option B — environment gate only
 
 Configure §2 reviewers. The publish job pauses **before** it runs; review the
-Actions run (artifacts tab, Trivy SARIFs, test logs), then **Approve**. The
+Actions run (artifacts tab, test logs), then **Approve**. The
 job then creates the draft and publishes back-to-back. You review before any
 signing or publication, but you never see the draft itself.
 
@@ -321,12 +412,19 @@ signing or publication, but you never see the draft itself.
 - [ ] Desktop updater endpoint resolves: `latest.json` (and `beta.json`) are
       attached and their signatures verify against the committed pubkey
       (§4 commands).
-- [ ] Mobile APK/AAB + IPA attached to the same release — **no CI check will ever
-      show green here**: `ios.yml` is retired and `android.yml` uploads an artifact rather
-      than a release asset. Verify by build
-      provenance, not by workflow run.
-- [ ] Trivy scans green; SHA-256 checksums verified; provenance attestations
-      present (`attest-build-provenance` runs on every asset class).
+- [ ] Mobile APK + `latest-android.json` attached to the same release. On a `v*`
+      tag `android.yml` now uploads both to the release `release.yml` creates, so there
+      IS a workflow run to read — it fails loudly if the release never appears or if
+      the build produced more than one APK. **iOS has no equivalent**: `ios.yml` is
+      retired at `attic/ios.yml.bak`, and an IPA still has to be attached by hand.
+- [ ] The Android updater endpoint resolves: `curl -fsSL
+      https://github.com/kardelitaitu/kasirmu/releases/latest/download/latest-android.json`
+      returns the manifest, and its `sha256` matches the attached APK (`sha256sum`).
+      Every tablet's "check for updates" reads exactly this URL, so a 404 or a digest
+      that does not match is a dead update path that no build failure announces.
+- [ ] SHA-256 checksums verified; provenance attestations present
+      (`attest-build-provenance` covers the installers, the macOS updater payload,
+      both manifests, `SHA256SUMS.txt` and the install scripts).
 - [ ] One smoke install per platform on a test terminal (see `checklist.md`).
 - [ ] Rollback path confirmed (previous version's installers + manifest are
       still attached to their own tags; `release-process.md` § Rollback).

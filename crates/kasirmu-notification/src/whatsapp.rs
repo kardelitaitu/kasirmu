@@ -156,17 +156,39 @@ impl WhatsAppClient {
 
     /// Parse the WhatsApp API response into a NotificationStatus.
     ///
-    /// NOT-C: UNVERIFIED against the vendor contract. `accepted` is derived
-    /// from `messages[0].message_status`, and this function has NO test
-    /// coverage — it is reachable only through the two live HTTP paths below.
-    /// If a real Meta success body does not carry `message_status`, then
-    /// `accepted` is silently `false` for every successful send and nothing
-    /// would catch it. Do not "fix" this on suspicion: capture one real success
-    /// body as a fixture, assert against it, and only then change the field.
+    /// Vendor contract, captured as fixtures in `whatsapp_tests.rs` from Meta's
+    /// Cloud API reference for the send-message response (see
+    /// <https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages>):
+    /// the response body itself is the acceptance signal — "this response only
+    /// indicates that the API successfully accepted your request, it does not
+    /// indicate successful delivery" — and `messages[0]` carries `id` plus
+    /// `message_status`, where Meta marks `message_status` as "Only included if
+    /// sending a template".
+    ///
+    /// That last clause is what used to be a defect. `send_text` is served by
+    /// this same function, and a text send is a success body carrying an `id`
+    /// and NO `message_status`; deriving acceptance from `message_status`
+    /// alone therefore recorded every successful text send as rejected, which
+    /// the handlers then logged as `accepted = false` for a message Meta took.
+    ///
+    /// What is still unverified is pinned, not guessed: the LITERAL value of
+    /// `message_status`. Meta's schema documents its placeholder as
+    /// `<PACING_STATUS>` — a pacing value, not an acceptance verdict — so the
+    /// "accepted" comparison stays where the evidence put it, and an ABSENT
+    /// `message_status` now falls back to the `id` instead of being read as a
+    /// refusal. If a real body ever carries a pacing value this comparison
+    /// rejects, capture that body as a fixture first and revisit the arm.
     /// (`message_id` from `messages[0].id` is the part this crate relies on.)
     fn parse_response(body: &serde_json::Value) -> NotificationStatus {
-        let message_id = body["messages"][0]["id"].as_str().map(|s| s.to_string());
-        let accepted = body["messages"][0]["message_status"].as_str() == Some("accepted");
+        let message = &body["messages"][0];
+        let message_id = message["id"].as_str().map(|s| s.to_string());
+        let message_status = message["message_status"].as_str();
+        // Present `message_status` is the template arm's own signal; an absent
+        // one means a non-template send, which is never a refusal.
+        let accepted = match message_status {
+            Some(status) => status == "accepted",
+            None => message_id.is_some(),
+        };
         NotificationStatus {
             message_id,
             accepted,

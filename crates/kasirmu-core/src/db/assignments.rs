@@ -437,10 +437,10 @@ impl Store<'_> {
     /// `crates/kasirmu-bridge/src/auth/session.rs:401`,
     /// `apps/mobile-tauri/src/commands/auth.rs:780` and `:656` — each with a
     /// `// (fail-closed)` comment. For a row-less user the ENFORCEMENT path
-    /// behaves differently: `require_permission_for_resource` (`db/staff.rs:382`)
+    /// behaves differently: `require_permission_for_resource` (`db/staff.rs:435`)
     /// skips the scope check entirely when there is no assignment and still runs
     /// `authorize_with`, so such a user is permitted by SCOPE and decided by
-    /// ROLE (`users.role_id` fallback, `staff.rs:423`).
+    /// ROLE (`users.role_id` fallback, `staff.rs:460`).
     ///
     /// So the divergence is between a coverage verdict and an authorization one,
     /// which the tests name explicitly: "Some(true) is a coverage verdict, never

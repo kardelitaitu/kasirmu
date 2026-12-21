@@ -105,7 +105,7 @@ export function useWarehouseScanner({
     lastScanRef.current = { code: payload.code, time: now };
 
     // T21 (b2), same reason as the sales twin: no shell registers `lookup_by_barcode`, and
-    // screens that scan already resolve the store through a session token (AppShell.tsx:518,
+    // screens that scan already resolve the store through a session token (AppShell.tsx:98,
     // tablet/TabletAppShell.tsx:194). Not-found without a token matches the existing `catch`.
     if (!sessionToken) {
       onProductNotFoundRef.current?.(payload.code);

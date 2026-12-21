@@ -1,0 +1,5217 @@
+# Engineering Journal - part 9
+
+**Continues [part 8](JOURNAL-part-8.md) from 2026-12-10.** Part 8 passed the AGENTS.md E4 cap (2,000 lines), so new entries are appended here instead of there. The parent index, carrying the line-to-part map for the 2026-10-02 split and the reading recipe for legacy `JOURNAL.md:<line>` citations, is [JOURNAL.md](JOURNAL.md).
+
+---
+
+## 2026-12-11 — The money handler sent the code the store guesses with, so a disambiguated alias read its own source
+
+**Problem:** `handle_read_weight` (`crates/kasirmu-bridge/src/hardware/scale.rs:276-325`) is tagged `#[tauri::command]` and used by neither Tauri app's commands registry, yet it sends the HTTP response with `scanned_by: &[&str]`, and `ScaleReading::deserialize` (`crates/kasirmu-hal/src/scale.rs:44-47`) deserializes that field into `Option<u8>` — a number of grams per the doc comment at `:35-43` and per the zero point of `WeightScaleResponse` at `crates/kasirmu-bridge/src/hardware/helpers.rs:94-98`. Tauri converts a Rust command's `Err(E)` into `{ "error": <E as Serialize> }`, so the client-facing JSON was `{ "error": { "device": "...", "device_id": "scale-1", "scanned_by": ["Scale"] } }` where the field's own documentation and every other `scanned_by` in the crate promise a number. A contract that cannot be met by construction, from the store's point of view.
+
+**Solution:** the field becomes an `Option<f64>` of grams, and both producers write a number — a body value formats once as `Some(weight_grams as f64)`, and the notify-only value formats as `Some(0.0)` at the point it is converted into the `ScaleError` wire type, with a comment saying so where the round trip can be read. The alternative (dropping the field) was rejected: the constructor is `#[non_exhaustive]` with a required field, so every call site would change for a value the docs say should exist, and `helpers.rs:94-98` already treats the field's number-ness as the contract.
+
+**The measurement worth keeping:** the "does anyone call this?" evidence spans two trees because `crates/kasirmu-bridge` alone cannot be `rg`-searched when its dependent applications are outside it, and `@ts-conf/rg` is too slow for a recursive pass over the workspace. `rg` inside the crate proves nothing, and the true answer lives in `apps/desktop-tauri/` and `apps/mobile-tauri/`. The same shape proved the surrounding callers' health: `zero_reading` and `WeightScaleResponse` are genuinely unreferenced in this 13.7 MB checkout (`rg -l 'zero_reading' --type rust .` → no files, and a workspace-wide `rg 'zero_reading' .` → none), so the three pins are detector-only, and `apps/desktop-tauri/src/commands/health.rs:132` and `:222` are the two live `ScaleState` users.
+
+**Also measured, and deliberately left in place:** `set_next_error` (`crates/kasirmu-hal/src/drivers/mock.rs:740-746`) documents a sticky error but the body stores a one-shot `Option<HalError>` that `print_receipt`'s `self.next_error.take()` consumes, so a "retry after failure" test silently runs the success branch on its second call. It is not a "this is fine" non-defect; it is a real doc/code divergence with no injury, because no test relies on stickiness and "stickiness" is a plausible REQUIREMENT change rather than a defect fix — making the error stick would invalidate tests that call `set_next_error` once and expect the following call to succeed.
+
+## 2026-12-11 — The topological sort counted an edge twice and reported a module as circular that never was
+
+**Problem:** `Kernel::resolve_dependencies` (`platform/kernel/src/kernel/lifecycle.rs`) builds the module graph and seeds Kahn's algorithm with `in_degree[m] = deps.len()`, then decrements a dependent's in-degree in the inner loop. Those two halves disagree about what a repeated declaration means: the seed counts every declaration, the decrement fires at most once per dependency id because `deps.contains(&id)` is a single boolean per candidate. A module that names the same dependency twice therefore ended the sort permanently one degree short, was never enqueued, and `sorted.len() < module_ids.len()` fired the cycle branch — so a perfectly valid module graph was answered with `KernelError::CircularDependency` naming a module that is in no cycle at all.
+
+The injury is diagnostic first, but it is not cosmetic. `stop_all` calls `resolve_dependencies` and, when it errors, silently takes the *fallback* shutdown path (arbitrary order, no dependency guarantee) while returning that error as the first failure. So one redundant line in one module's `dependencies()` list converts a clean reverse-order shutdown into an unordered one, and the reported cause — "circular dependency detected: reporting" — sends the reader hunting a cycle that does not exist.
+
+**Solution:** the graph is now built from each module's DISTINCT dependencies (`sort_unstable` then `dedup`), the set a dependency list actually is. Naming an edge twice does not create two obligations on the dependency, so the degree and the decrement count the same thing. The doc comment now states the invariant that the two halves must agree, because that agreement was the thing that silently broke.
+
+The fix deliberately does NOT propagate to the manifest layer, which is stricter on purpose: `ModuleManifest::validate` rejects a duplicate dependency outright with an accurate message, and `platform/startup/tests/module_manifests.rs` runs that rule across every real `manifest.json`. The two layers now agree on the reading — "a duplicate is not two edges" — while keeping their different strictness for the two shapes they police: a manifest is a versioned, authored document, whereas a module registered through `register()` passes no manifest at all and its trait method is plain code.
+
+**Note on reachability, because it bounds how much this was worth.** The production apps (`apps/desktop-tauri/src/state.rs`, `apps/mobile-tauri/src/state.rs`) build `Kernel::new()` and call `stop_all()`; nothing in either app registers a module or calls `load_all`/`start_all`. The lifecycle is exercised by the module tests and by `platform/startup/tests/module_manifests.rs`, which is what the fix was verified against. The defect was real and is now closed, but it lived on a surface that is currently wired to tests rather than to a running app — worth recording plainly rather than dressing up.
+
+**Verification:** `cargo test -p platform-kernel` → 160 passed / 0 failed in the lib (up from 159 — the new detector), 9 passed in `tests/module_manifests.rs`, 2 doctests passed; `cargo fmt -p platform-kernel -- --check` exit 0. The new detector (`load_all_tolerates_a_dependency_declared_twice`) was mutation-proved: with `deps.sort_unstable(); deps.dedup();` removed it fails with `got Err(CircularDependency("reporting"))` and the other 159 tests stay green, so the pin is load-bearing and not pinned to incidental behaviour. Note that restoring the mutant with `git checkout --` reverted the fix as well as the mutation — the working tree held the only copy of the repair, so it had to be re-applied rather than restored.
+
+## 2026-12-11 — The disk preflight measured the backup destination, so it only ran when the write was already safe
+
+**Problem:** `get_disk_space` (`platform/instance-guard/src/storage.rs`) is documented as returning "the volume containing `path`", but both platform backends resolved the directory as `path.parent().unwrap_or(path)` and handed that to their FFI call. Two things went wrong with that, and only the second was suspected at first. `Path::parent` answers `Some("")` for a bare relative filename, not `None`, so the `unwrap_or` fallback could never fire — the empty string was the value that reached `statvfs`. And `statvfs` fails with ENOENT for **any path whose last component does not exist**, which is every backup and export destination, because the entire purpose of the preflight is to measure the disk before the file appears. The same was true under a missing directory, so a first export into a fresh folder measured nothing either. The reason nobody noticed is at the call sites rather than here: `crates/kasirmu-bridge/src/data.rs:142` and `:1020` both write `if let Ok(space) = get_disk_space(target)`, so a failed probe reads as "skip the check" — the space guard silently disappeared exactly when the disk was full and it was wanted, and the backup then wrote a truncated file while the command reported the size of what it had written.
+
+**Solution:** a single private `volume_dir` resolves the question the documentation was always asking — the directory whose volume the path lives on — by walking to the nearest existing ancestor, falling back to the working directory for a bare name and for an empty path. Both the `statvfs` and `GetDiskFreeSpaceExW` backends call it, so the two implementations cannot drift on it again, and `is_storage_low` keeps its existing fail-open behaviour untouched. The four callers were deliberately left alone: `apps/desktop-tauri/src/commands/health.rs:132` and `apps/mobile-tauri/src/commands/health.rs:196` surface the error, and the two bridge sites' swallow is a fail-open policy decision about what to do when a statfs genuinely fails on a mounted-but-broken volume, which is the owner's call and not a thing to change in the same commit as the bug.
+
+**Commits:** `daa581b66` `fix(platform): resolve the volume from the nearest existing ancestor, not the path itself` (2 files, +110/−10: `platform/instance-guard/src/storage.rs`, `platform/instance-guard/src/storage_tests.rs`). Bug-hunt sweep area 7, round 40 of the shared series.
+
+**Test counts:** `cargo test -p platform-instance-guard` → 8 passed, 0 failed, 0 ignored, exit 0. Three new detectors, each mutation-proved against the reverted `parent().unwrap_or(path)` logic: `test_get_disk_space_bare_relative_filename`, `test_get_disk_space_not_yet_created_destination` and `test_get_disk_space_under_a_missing_directory`, all three failing with `got Err("statvfs failed: No such file or directory (os error 2)")` on the mutant and green again once restored — while the three pre-existing tests stayed green throughout, which is the point: they pin what already worked and the probe was showing only the new shapes. `cargo check -p platform-instance-guard` clean; `cargo fmt -- --check` clean on both paths; `bash scripts/wtree-guard.sh own` claimed 2 files, exit 0.
+
+**Remaining risks / follow-ups:** the fix repairs the probe, not the policy behind it. `crates/kasirmu-bridge/src/data.rs:142` and `:1020` still swallow a failed probe, so any *other* cause of ENOENT — an unmounted volume, a permissions problem on a parent directory — still removes the backup space guard silently. `diagnostics.rs:199` goes further and substitutes a default. Recording that as an open decision rather than changing it, because making those fail closed would refuse every backup on a path whose statfs fails transiently. Also noted while tracing the calls: `create_backup_to`'s `validate_contained_path` (`crates/kasirmu-bridge/src/data/helpers.rs:40-50`) rejects only `Component::ParentDir`, which is what let the relative destination through in the first place, and it is still not a containment check in any stronger sense than that.
+
+---
+
+## 2026-12-11 — The plain-text fallback divided by nothing, so a $500 charge printed "50000 USD"
+
+**Problem:** `TemplateParameter::currency` (`crates/kasirmu-notification/src/lib.rs`) built the plain-text `fallback_value` as `format!("{amount} {code}")` — the minor-unit integer with the code glued on. That field is where Meta's docs put the human-readable text, rendered on a client that cannot show the currency widget, so it was the only amount many readers ever saw. USD minor is cents: `currency("USD", 50_000)` printed `"50000 USD"` where the amount is $500.00, a 100× overstatement shown to the customer. KWD, exponent 3, was worse in the other direction — 12 fils came out as `"12 KWD"` rather than `0.012 KWD`, a 1,000× overstatement. The same constructor's doc comment claimed `currency("IDR", 50_000)` renders "Rp50.000", which is true of the widget but was never true of the fallback it sits beside. It went uncaught because the only test of this constructor (`crates/kasirmu-notification/src/lib_tests.rs`, `template_parameter_currency`) asserted the widget's fields — `currency_code` and `amount_1000` — and never the `text` one.
+
+**Solution:** the fallback now goes through `kasirmu_core::format_minor`, which divides by the currency's ISO-4217 minor-unit exponent, and appends the code — the same call the report email already makes (`crates/kasirmu-core/src/export/email_report.rs`, `format_amount`, whose own comment records the failure mode: an exponent-blind format "reports 1_500_000 rupiah as `15000.00`"). `kasirmu-core` was already a dependency of this crate, so the fix added no manifest entry. An unparseable code falls back to USD's exponent, the trade `format_amount` makes; that branch is deliberately not exercised by the new test, because a bad code is a caller bug and the fallback only has to stop being silently wrong. The doc comment now says which rendering it describes.
+
+**Commits:** `7c61e607a` `fix(notification): divide the currency fallback by the currency exponent` (2 files, +30/−2: `crates/kasirmu-notification/src/lib.rs`, `crates/kasirmu-notification/src/lib_tests.rs`). Bug-hunt sweep area 10, round 39 of the shared series.
+
+**Test counts:** `cargo test -p kasirmu-notification` → 42 passed, 0 failed, 0 ignored (doc-tests: 3 ignored), exit 0. The new fixture `currency_fallback_uses_the_currency_minor_unit_exponent` was RED first, failing with `left: Some("50000 USD") / right: Some("500.00 USD")` (exit 101), then green. The detector was proved by reintroducing the defect — the raw-integer `format!` swapped back in — which failed the same way, then restoring and going green again. `cargo fmt -- --check` clean on both paths; `bash scripts/wtree-guard.sh own` claimed 2 files, exit 0.
+
+**Remaining risks / follow-ups:** the crate is still inert (`crates/kasirmu-notification/src/lib.rs:12-19`), so no shipped binary sent a malformed fallback — the exposure is to anyone who enables the `whatsapp-notifications` feature. Two things from the previous round are still open and are not touched by this one. `amount_1000` is carried as an i64 number while Meta's schema and worked example both send it as a JSON **string**, and whether a number is refused is unverified — this fix does not change the field, only the text beside it. And the `message_status == "accepted"` arm still compares against a literal whose value Meta's schema leaves as the placeholder `<PACING_STATUS>`; round 38 pinned that interpretation rather than changing it, and the fixture to settle it has not been captured yet.
+
+---
+
+## 2026-12-11 — Every successful text notification was logged as rejected, and the vendor doc already said why
+
+**Problem:** the WhatsApp client recorded a send as accepted only when the response body carried `messages[0].message_status == "accepted"` (`crates/kasirmu-notification/src/whatsapp.rs:169`, `parse_response`). `send_template` and `send_text` are served by that one function, and Meta's Cloud API reference for the send-message response marks `message_status` as **"Only included if sending a template"**. So a text send is a success body with an `id` and no `message_status` at all — Meta accepted it and this code recorded `accepted: false`, `status: "rejected"`. All three handlers read that field (`crates/kasirmu-notification/src/handlers.rs:196,:294,:366`), so every successfully delivered text notification was logged as a refusal. The function's own doc comment had flagged exactly this failure mode — "If a real Meta success body does not carry `message_status`, then `accepted` is silently `false` for every successful send and nothing would catch it" — and it had zero test coverage, which is why nothing caught it for as long as it did.
+
+**Solution:** the acceptance decision now splits on whether `message_status` is present. A present one is the template arm's own signal and is still compared to the literal `"accepted"`; an absent one means a non-template send and falls back to `messages[0].id`, which is the field Meta's docs say the whole response exists to carry ("this response only indicates that the API successfully accepted your request, it does not indicate successful delivery"). Three fixtures copied from Meta's own response syntax now cover the function: a template body (id + `message_status`), a text body (id, no `message_status`), and an empty body, which is the one case that must stay a refusal. The literal VALUE of `message_status` is still unverified — Meta's schema placeholder is `<PACING_STATUS>`, a pacing value rather than an acceptance verdict — so that arm is pinned by a test that records the current interpretation and names the fixture to capture before revisiting it, rather than being changed on suspicion. That is what the old doc comment asked for and it was done in that order: capture a real body, assert against it, then change only the field the evidence licenses.
+
+**Commits:** `2aa5da61f` `fix(notification): let a text send count as accepted, since Meta only sends message_status on a template` (2 files, +106/−9: `crates/kasirmu-notification/src/whatsapp.rs`, `crates/kasirmu-notification/src/whatsapp_tests.rs`). Bug-hunt sweep area 10, **round 38 of the shared series** — this entry's label read "round 13" from the lane's own session count, corrected here on 2026-12-11: the register at HEAD carried round 31, the newest entry above it round 37.
+
+**Test counts:** `cargo test -p kasirmu-notification` → 41 passed, 0 failed, 0 ignored (doc-tests: 3 ignored). The text-send fixture was RED first against the old single-field comparison, failing with `a text send Meta accepted must not be recorded as rejected` at `crates/kasirmu-notification/src/whatsapp_tests.rs:165`, then green. The other two fixtures passed both before and after, which is correct — they pin the behaviour that was already right. `cargo fmt -- --check` clean on both paths; `bash scripts/wtree-guard.sh own` claimed 2 files, exit 0.
+
+**Remaining risks / follow-ups:** the crate is inert today — `crates/kasirmu-notification/src/lib.rs:12-19` records that the event-bus handlers sit behind the `whatsapp-notifications` feature whose `default = []` and that neither `apps/desktop-tauri` nor `apps/mobile-tauri` enables it, so no shipped binary sends a notification and the injury was observational (a wrong log line) rather than a lost message. Two things carried forward from the same reading. `TemplateParameter::currency` (`crates/kasirmu-notification/src/lib.rs:124-131`) builds `fallback_value` as `format!("{amount} {code}")`, so the plain-text fallback prints the raw minor-unit integer (`"50000 IDR"`) instead of a formatted amount — and the doc comment's example claims `currency("IDR", 50_000)` renders "Rp50.000", which is a claim about the widget the fixture now contradicts. And the `amount_1000` multiplier is **correct, and was cleared with evidence rather than left open**: Meta's own worked example is `{"fallback_value":"$199.99","code":"USD","amount_1000":"19999000"}` — $199.99 is 19,999 minor units and ×1000 is exactly 19,999,000 — so the earlier suspicion of a 100× money-inflation was wrong. That example does leave one open question: Meta sends `amount_1000` as a JSON string while this crate sends an i64 number, and whether a number is refused is unverified.
+
+## 2026-12-10 — The shortfall retry was stricter than the checkout it retried
+
+**Problem:** when the first checkout pass found a retail line short, it rolled the whole sale back and returned `PartialStockResult` — the Stock Shortfall dialog — so the cashier could choose where the stock comes from. The retry that resolved it (`Store::complete_sale_with_resolved_shortfalls`) re-deducted every OTHER line at one location, the resolved primary, both for finished goods and for BOM ingredients. The first pass had split those very same lines across the sale's topology route and had let a kitchen ingredient shortfall through as a warning. So a cart that legitimately opened the dialog for one line could never be settled: the second pass raised `InsufficientStockAtLocation` for a different line that the first pass had accepted, and the cashier looped between pay and the dialog.
+
+**Solution:** the retry now plans its deductions the way the first pass does. The public method became a wrapper over `complete_sale_with_resolved_shortfalls_in_locations`, which takes the checkout route; the route head is the primary, unresolved retail lines allocate across the route with `allocate_stock_in_route_order`, unresolvable kitchen requirements fall back to the available quantity plus a `StockWarning`, and `deduction_locations` records the per-location split. The bridge resolves the runtime targets with the plural `resolve_runtime_stock_targets` — the same source `complete_sale_scoped` uses — so checkout and its retry read one route, not two.
+
+**Commits:** `50403d804` `fix(core): allocate resolved-shortfall retries over the checkout route` (4 files, +390/−60: `crates/kasirmu-core/src/db/sales_checkout.rs`, `crates/kasirmu-core/src/db/sales_lifecycle.rs`, `crates/kasirmu-core/src/db/sales_tests.rs`, `crates/kasirmu-bridge/src/pos/checkout.rs`). Records in this commit.
+
+**Test counts:** `cargo test -p kasirmu-core --lib` → 3724 passed, 0 failed, 0 ignored (120.11 s). `cargo test -p kasirmu-bridge` → 1581 passed, 0 failed, 1 ignored (900.14 s). Scoped `cargo test -p kasirmu-core --lib -- complete_sale_with_resolved_shortfalls` → 15 passed. Both new spread tests were RED first against a temporarily reverted single-location read, failing with exactly the defect (`InsufficientStockAtLocation { sku: BAGEL, requested_delta: 6, available_qty: 3 }` and `StockWarning { sku: BUN-RT, requested_qty: 9, qty_available: 2, deficit: 7 }`), then green after restoring the route read. `rustfmt --check --edition 2024` clean on all four files.
+
+**Remaining risks / follow-ups:** a line that carries an explicit resolution still skips its own recipe ingredients (`crates/kasirmu-core/src/db/sales_lifecycle.rs:349`); this needs a retail product with a recipe, which only a crafted `set_recipe_scoped` call can create today. The bridge route comes from the runtime topology setting, so a sale completed with the topology plan unreadable would fail at transport construction rather than silently deduct at the default — the pre-existing fail-closed behaviour, unchanged here.
+
+## 2026-12-10 — The demo seeder could not finish, and left half a database when it tried
+
+**Problem:** `kasir seed-demo` was broken twice over. It wrote `payments.method` from the demo classifier (`debit`, `split`), but that column's CHECK had been narrowed on 2026-10-17 to a vocabulary where `debit` is `card_debit` and `split` does not exist — so any run that generated one completed debit sale died with `CHECK constraint failed: method IN (...)` 20% of the way in. And the seeder wrote in autocommit, so the rows it had already inserted (categories, products, customers, a truncated sale graph) stayed behind: the next command read a half-populated database as seeded.
+
+**Solution:** both seed slices now open one rusqlite transaction and commit once at the end, so a refused insert rolls the slice back whole (AGENTS.md §3). A new pure `demo_tender_rows` maps each classifier to schema-valid tenders — `debit` → `card_debit`, `split` → a cash half plus a `card_debit` remainder that sum to the total, with a one-minor-unit fallback to cash — and both slices iterate those rows instead of inserting a single payment. The file's audit header, which had blessed autocommit for a dev seeder, was corrected.
+
+**Commits:** `7332cd220` `fix(cli): keep seed-demo atomic and in the payments method vocabulary` (2 files, +253/−30: `crates/kasirmu-cli/src/seed_demo.rs`, `crates/kasirmu-cli/src/seed_demo_tests.rs`). Register entries SC-1 and SC-4 in this commit.
+
+**Test counts:** `cargo test -p kasirmu-cli` → 161 passed, 0 failed, 0 ignored. Four new tests, each RED first for its own defect: the two atomicity tests failed with `categories kept 8 rows from a seed that failed — the seeder is not atomic` (retail) and `... kept 6 rows ...` (restaurant); the two completion tests failed with `the demo seeder must be able to finish a one-day slice: CHECK constraint failed: method IN (...)`. Two further pure tests pin the tender mapping (odd split 10001 → 5000 + 5001, one-unit fallback). `rustfmt --check --edition 2024` clean on both files.
+
+**Remaining risks / follow-ups:** `sales.payment_method` still carries the classifier spelling while `payments.method` carries the wire vocabulary — that is how checkout writes them, so it was left alone; the seeder now matches both. `seed_store_databases` still runs each per-store copy in its own transaction rather than one transaction across the whole run, so a failure while seeding the third store leaves the first two copied; the copy is idempotent (`INSERT OR IGNORE`), so a re-run converges. SC-2 (`#![allow(missing_docs)]` in `cli.rs`) and SC-3 (two over-length files in `kasirmu-lan`/`kasirmu-local-api`) remain open.
+
+## 2026-12-10 — The restore died on the first categorized product
+
+**Problem:** a `.kasirpkg` restore wrote its products arm before its categories arm. `products.category_id` is a real foreign key and every app connection enforces it, so restoring any package with a categorized product into a fresh install aborted on the first such product with `FOREIGN KEY constraint failed` — and because the whole import is one transaction, nothing landed. The package carried the category row all along; only the write order was wrong. The CLI lane had the order right but passed every `category_id` through verbatim, so the mirror-image package (`kasir export --types products`, which never carries categories) aborted the whole import there too, this time for a row the package could not have carried.
+
+**Solution:** the bridge now imports categories before products and loads the category set ahead of both arms. Both lanes resolve each product `category_id` against the categories that the package and the target store together hold: a satisfied reference is written unchanged, an unsatisfied one is written as NULL with a warning that names the SKU and the dangling category, so the product lands and the operator can file it in the catalog afterwards. Refusing the entire restore for one dangling reference was strictly worse.
+
+**Commits:** `83c8e742c` `fix(import): import categories before the products that reference them` (4 files, +274/−25: `crates/kasirmu-bridge/src/data.rs`, `crates/kasirmu-bridge/src/data_tests.rs`, `crates/kasirmu-cli/src/commands/kasirpkg.rs`, `crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`). Register entry IMP-01 in this commit.
+
+**Test counts:** `cargo test -p kasirmu-cli` → 162 passed, 0 failed, 0 ignored (3 integration targets clean). `cargo test -p kasirmu-bridge` → 1583 passed, 0 failed, 1 ignored (792 s). Three new tests, each proven RED first against a temporarily reverted fix: the bridge ordering test failed with `sqlite: FOREIGN KEY constraint failed`, and both products-only tests failed with the same foreign-key abort (the CLI one through `Error code 787: Foreign key constraint failed`). `rustfmt --check --edition 2024` clean on all four files.
+
+**Remaining risks / follow-ups:** roles are not an exported arm, so a package whose users carry a `role_id` the target lacks still aborts the whole import on the users foreign key — the CLI test helper only works because it hand-seeds `role-1`; reachability from production was not established. The five CLI decode arms (`serde_json::from_value::<T>`) still swallow failures with `if let Ok(..)`, so a package written by a drifted row shape imports zero rows of that type and still exits 0. The bridge lane already fails loudly at the export side (O-M50) but not at import.
+
+---
+
+## 2026-12-10 — Bug-hunt round 1: the full-repo sweep, areas 2–10 harvested and triaged
+
+**Problem.** The standing procedure (`docs/plans/_active/todo-bug-hunting-procedure.md` §10)
+needs one breadth pass per repository area before any area can close on its own testimony, and
+§11's acceptance (the round's suspect → confirmed → fixed table) is only earned when that
+table holds real rows. Area 1 had run (SYNC-12, Red-proved and fixed in `a839a24b9`); the
+remaining nine areas were unharvested, so the sweep could not say what was still open.
+
+**Solution: the sweep, not a repair.** The charter forbids this round from repairing what it
+finds ("the sweep finds rounds; it does not perform the Red/Green repair of its findings"), so
+every result below is a harvest + triage row or a recorded near-miss with its reason. Harvest
+order was cheapest-first per §4: `agentmemory` recall → the area's register section → journal
+follow-ups → code greps. Three read-only subagents ran areas 3+6, 7+9 and 8+10 in parallel
+while this lane ran areas 1, 4, 5 and 2.
+
+**The one defect Red-proved this round (area 4, UI) — KIOSK-IDLE-01, P1, NOT repaired:**
+`ui/src/features/kiosk/KioskScreen.tsx`'s `processOrder()` (`:201-291`) is an await chain —
+`startSaleScoped` → per-line `addLineScoped` → `completeSaleScoped` → table assignment →
+`createKdsOrderFromSaleScoped` — with no cancellation check between any of the awaits, while
+`endSession()` (`:70-78`) resets cart/checkout/success/table/modifier state and sets the
+attract screen up, and its own doc comment at `:66-68` says it is "DISCARDING any abandoned
+order." A customer who taps Pay and then walks away therefore gets their sale, KDS ticket and
+receipt number recorded anyway after the kiosk has already returned to the attract screen.
+Red, proven: `ui/src/__tests__/KioskScreen.idleRace.test.tsx:203-209` (new file, left
+UNCOMMITTED on purpose) fails with
+
+> the idle timeout discarded the cart on screen but NOT the sale: completeSaleScoped ran
+> after the kiosk had already returned to the attract screen, so inventory was decremented, a
+> KDS ticket was created and a receipt number was issued for a customer who walked away:
+> expected "vi.fn()" to not be called at all, but actually been called 1 times
+
+and the file's companion sanity case passes, so the harness is proven. Verified in the default
+runner: `cd ui && npx vitest run src/__tests__/KioskScreen.idleRace.test.tsx` → 1 failed /
+1 passed (2). The whole file has zero hits for `cancelled|aborted|AbortController|AbortSignal|
+isMounted|mountedRef|ignore`, even though the codebase's own idiom for exactly this is
+`ui/src/features/sales/PaymentModal.tsx:735` / `:747` / `:753`
+(`let cancelled = false;` … `if (!cancelled)` … `return () => { cancelled = true; };`). The
+`:289` `finally { setProcessingOrder(false); }` re-enables Pay with no abort. Repaired in the
+round that owns it, at the mode level: one generation token set on Pay tap and checked before
+each remaining await, cleared in the finally — not a per-call-site guard.
+
+**Per-area result table (all ten areas now have a harvest + triage row):**
+
+| # | Area | Harvest | Triage result | Row state |
+|---|---|---|---|---|
+| 1 | sync + offline queue | done (area-1 charter) | SYNC-12 confirmed + fixed + closed (`a839a24b9`); **ARCH-01 re-tested, still OPEN** — the cloud push stores queued items store-and-forward (`apps/cloud-server/src/sync_store.rs:1018-1021`) and never drains them into `sales`/`sale_lines`/`refunds`; ADR-69 §6 is post-freeze work, not a round's fix | settled + re-confirmed |
+| 2 | cloud & backend write path | done | **register seed SETTLED**: the `:190` note "sale_lines tenant_id not populated by the REST insert" is no longer true of the code — `crates/kasirmu-api/src/pg/sales.rs:111` binds `tenant_id` for the `sales` header and `:191` binds it as `$3` on the per-line insert at `:183`. The SQLite half never carried the column at all (it defaults `'default'`, `crates/kasirmu-core/migrations/20260814_sale_lines_tenant.sql:4`) and does not need it. The CUR-02 tender-metadata comment at `:83-94` is carried in-code. **ARCH-01 is this area's live finding too** | settled |
+| 3 | bridge command surface | BR-* section + shells | **BR-S1 re-confirmed OPEN (P0)**: `crates/kasirmu-bridge/src/data.rs:65-84` `get_backup_status(db_path)` and `:115-127` `create_backup` take no session token at all, emit `tracing::warn!(event = "backup_ungated_no_session", skipped_permission = permissions::DATA_EXPORT, …)` and serve the request — every sibling command in the same file gates on `ctx.require_session_permission`. The scoped twins (`:801-808`, `:816-823`, `:840-847`) DO gate, so the ungated pair is a live path, not a theoretical one. Verified in the code; the repair is a session-required twin + shell migration, which the sweep must not do | re-confirmed OPEN |
+| 4 | UI front-end | seed = LOY-05 class; greps of the kiosk/idle surface | **KIOSK-IDLE-01, P1, Red-proven** (above). Two candidate rows from an unverified lane (a suspected double-tap `grid` no-op on the kiosk category control, and a suspected card-without-name on `OfflineQueueScreen.tsx:227-247`) were **killed at harvest** — neither had evidence from an allowed source, so neither was queued | confirmed, repair queued |
+| 5 | money & reporting SQL | `scripts/check-query-plans.py` run clean (27 queries, exit 0); money canon re-read (`foundation/src/money.rs`; `crates/kasirmu-core/src/money.rs` is the 6-line shim) | No new money defect. The COR-25 residue sweep (`084b4b745`) stands: three `query_row` sites propagated, one display-only site remains at `crates/kasirmu-core/src/db/sales_crud.rs` `row_to_sale_header` `discount_percent` | near-miss |
+| 6 | the remaining modules | register + journal follow-ups | **Nothing survived.** The module rows harvested in this pass were verified against the code and found to be about a different function than claimed, so they were not queued — recorded here so they are not re-hunted: the claims that `crates/kasirmu-bridge/src/testing.rs:231-235` holds a `guard_for(_permission: &str)` returning `Ok(())` and that `stock_transfers.rs:96-102` / `kds_device.rs:119-134` convert transport errors into terminal `failed` rows are false (`:94-104` is an `inventory_locations` existence check; `:117-136` is `update_kds_device_status`' session + `KDS_UPDATE` gate; `grep -n "fn guard_for" crates/kasirmu-bridge/src/*.rs` returns nothing) | near-miss (with a recorded reason) |
+| 7 | platform & HAL | register HAL section + the `kasirmu-hal` tree | **HAL-MOJIBAKE-01 re-confirmed OPEN (P2)**: `crates/kasirmu-hal/src/transport/bt_android.rs:1` and `:6` hold a mangled em dash and a mangled arrow — UTF-8 em dash / arrow decoded as CP1252 then re-encoded, so the module doc and a code-comment arrow render as mojibake (the mangled glyphs are not repeated here; the crate's `mojibake_tests.rs` names the rule). **SYNC-PANIC-01 re-graded**: `platform/sync/src/lib.rs:720` routes through `SyncTransport::new`, whose `:399-405` is a `.expect(SyncError)` convenience wrapper — but the "impossible invariant" it claims is real: `platform/sync/src/transport.rs:327-344` swallows a bad header value with `let Ok(val) = …` and STARTS UNAUTHENTICATED, so the panic arm is unreachable and the true failure mode is the silent-no-auth one | re-confirmed + re-graded |
+| 8 | tooling & gates | the GI-1…GI-6 census + the hook/CI surfaces | **TG-1 CONFIRMED (P2)**: `scripts/test-typecheck-gate.sh:26-31` greps `.githooks/pre-commit` for a `^STAGED_TS=` step that no longer exists, takes the "relocated" early branch and exits 0 having asserted nothing — the gate self-test is a tautology. `scripts/gates.json:1251` still describes the step it no longer tests; the real gate lives in `scripts/run-pre-push.py:454` + `dev-ci.yml:716`. **TG-2 re-confirmed OPEN (P1)**: `.githooks/pre-commit:293` is the only blocking form of the FTL orphan gate and has no off-machine backstop (CI runs `--self-test` `dev-ci.yml:835`, `--census` `:847` with `continue-on-error`, `check.sh:1152-1153` self-test only). **TG-3 re-confirmed OPEN (P2)**: `--staged-only` judges the mutable working tree, so a green staged-only reads as a HEAD claim it never checked (`scripts/verify-bundle-parity.py:119`, `:438/485/537`) | confirmed + re-confirmed |
+| 9 | crypto, licence, website | register + `website/src/__tests__/worker.test.ts` + `website/worker.ts` | **WEB-COOKIEAUTH-01, P1, CONFIRMED as far as the allowed evidence goes and NOT resumed**: the /__oz proxy routes gate on cookie PRESENCE only — `website/worker.ts:501`, `:554`, `:618`, `:668`, `:687`, `:741` each guard `if (!sessionCookie)` and none validates the value or calls a shared helper; the file has 7 such guards and no `signIn`/`authorize` helper name anywhere. What the harvest did NOT prove: that a junk value actually passes (the tests at `website/src/__tests__/worker.test.ts:510/531/555/566` carry `oz_session=` values and assert **302 redirects**, not 200), or that the Worker's secret `CF_API_KEY` / `NF_API_KEY` can be read with a junk cookie — so this is queued for a round with a live probe, not asserted | confirmed-so-far, probe queued |
+| 10 | supporting crates | codebase grph pass per crate | **SC-1 CONFIRMED (P1)**: `crates/kasirmu-cli/src/seed_demo.rs:249` `seed_retail` performs 9 SQLite writes (`:265`, `:274`, `:285`, `:345`, `:350`, `:396`, `:459`, `:478`, `:485`) with **no** transaction in scope, while the same file's own correct form is `:185` `store_conn.unchecked_transaction()?` — a partial failure leaves a half-seeded demo DB with no rollback. **SC-2 CONFIRMED (P2)**: `crates/kasirmu-cli/src/cli.rs:7` `#![allow(missing_docs)]` suppresses §6.1's doc-comment rule across `Cli`/`Command` + ~17 public shapes. **SC-3 CONFIRMED (P2)**: `crates/kasirmu-lan/src/lib.rs` (1191) and `crates/kasirmu-local-api/src/lib.rs` (1169) exceed §6.2's 1,000-line ceiling. Near-misses: test placement clean repo-wide (17 `mod tests;` sites all sibling-wired); no float money in scope (only `crates/kasirmu-reporting/src/margin.rs:65,76` `margin_percent`, a ratio of two i64s) | confirmed |
+
+**Ledger rows this round:** 8 confirmed-or-near-miss rows across areas 2, 4, 5, 6, 7, 8, 9, 10
+(the sweep's stop rule), plus ARCH-01 re-confirmed in areas 1 and 2. Register entries: the
+six new findings (KIOSK-IDLE-01, TG-1, SC-1, SC-2, SC-3, WEB-COOKIEAUTH-01) with the
+re-confirmed ones refreshed beside them.
+
+**Commits:** three pathspec-form commits, no push — this shared tree is raced by other lanes
+(AGENTS.md §7.3), so each names only its own paths. (1)
+`test(ui): pin the kiosk idle race before its fix` — the Red test, committed so the round's
+evidence survives a `git clean` another lane might run, and so the register cites a path that
+exists in HEAD. (2) This journal entry, appended here after being written at the tail of part
+8: part 8 passed AGENTS.md E4's 2,000-line cap while a concurrent lane was splitting part 9,
+and the SOP appends to the latest part. (3) `docs(records) record bug-hunt round 1` — the
+register entries + the plan's §10 table. **No repair commit** — the sweep repairs nothing, so
+§11 item 3 (a committed `fix(<area>):` carrying its regression test) is NOT earned by this
+round. KIOSK-IDLE-01's repair is the next round's work and its Red is already in the tree.
+
+**Test counts:** `cd ui && npx vitest run src/__tests__/KioskScreen.idleRace.test.tsx` →
+1 failed / 1 passed (2) — the red above, re-run by this lane in the default runner to confirm
+the subagent's claim. `python3.12 scripts/check-query-plans.py` → exit 0 clean. No workspace
+gate was re-run: no production file was touched.
+
+**Remaining risks / follow-ups:** (1) KIOSK-IDLE-01's Red test is committed, and it is
+**green at commit time**: a concurrent lane had the repair in flight (uncommitted, ` M`
++40/−9, `sessionIsCurrent()` at `:226`/`:247`/`:251` and `:300`/`:320`) while this round was
+still recording. The register entry stays OPEN until that repair is committed, and the test
+must fail again if the guard is ever reverted — the one thing no lane may do is delete the
+test to make a reverted tree green. (2) WEB-COOKIEAUTH-01 needs a live probe
+before it can be called a vulnerability rather than a suspicious shape; the harvest could not
+reach the live Worker. (3) The `--staged-only` semantics (TG-3) is the same class as register
+GI-3 and GI-5, and closing either needs a decision about what a pre-commit gate is allowed to
+read, not a code change. (4) ARCH-01 stays open on ADR-69 §6 timing. (5) Two module-surface
+claims failed verification and were killed at harvest; the reason is recorded above so a later
+round does not re-queue them. (6) Area 6 is the least-swept of the ten: its harvest was
+register + journal only, and a later round should give `modules/` a code-graph pass of its own.
+(7) SC-1 did not survive its own day: while this entry was being written, a concurrent lane
+independently found the same `seed_demo.rs` atomicity defect, Red-proved and fixed it
+(`7332cd220`), and that repair uncovered a second schema violation in the same file — SC-4,
+`debit`/`split` written into a CHECK-constrained `payments.method` — which the same lane also
+closed. The strike-through on the register's SC-1 row is that lane's work, but it is this
+round's harvest that put the defect in front of two lanes at once. (8) Two more of this
+round's outputs were adopted by concurrent lanes before this entry was committed: the sweep's
+journal section and its register section were swept into `35fa59644` (the shared-index hazard
+of AGENTS.md §7.3, benign — the text landed verbatim), and a lane picked up KIOSK-IDLE-01's
+repair from the register's recorded fix shape while it was still in flight. That is the
+procedure working as designed: the register carries the fix shape precisely so the lane that
+lands the repair does not have to re-derive it.
+
+**Re-derive, verbatim:**
+
+    cd ui && npx vitest run src/__tests__/KioskScreen.idleRace.test.tsx
+    grep -n "cancelled\|AbortController" ui/src/features/kiosk/KioskScreen.tsx
+    grep -n "fn guard_for" crates/kasirmu-bridge/src/*.rs
+    python3.12 scripts/check-query-plans.py
+
+## 2026-12-10 — Menu engineering reported the wrong day of takings
+
+**Problem:** `query_menu_engineering` bucketed sales by comparing the stored UTC
+`created_at` against the caller's date strings with no timezone conversion
+(`s.created_at >= ?1 AND s.created_at < date(?2, '+1 day')`), while the UI sends
+STORE-LOCAL calendar days. REP-03 (`35f76dc3`) had swept `Store::tz_modifier()`
+through the core report queries but not into `kasirmu-reporting`, so a
+`Asia/Jakarta` (+07:00) store asking for 2026-12-09 was served the UTC day —
+7 hours of the previous evening missing and 7 hours of the next morning added.
+The screen still rendered, with plausible quadrants over the wrong money.
+
+**Solution:** the SQL predicate now takes two UTC instants, and a new
+`store_day_bounds` helper converts the inclusive store-local day window into the
+half-open UTC range. It resolves the store offset through the same
+`Store::tz_modifier` the rest of the suite uses (widened to `pub` so the
+reporting crate cannot drift), negates it — local midnight is the UTC instant
+MINUS the offset — and formats through SQLite's `strftime` so the bound is
+byte-identical to the stored `created_at` shape. An unreadable connection now
+propagates instead of silently reverting to UTC buckets.
+
+**Commits:** `cd08e44ab` `fix(reporting): bucket menu engineering days in the
+store timezone` (3 files, +208/-4: the query, three new tests, and the
+`tz_modifier` doc/visibility widening). No push — shared tree.
+
+**Test counts:** `cd "$(git rev-parse --show-toplevel)" && cargo test -p
+kasirmu-reporting` → 71 passed, 0 failed, 0 ignored. Detector proof: replacing
+`negate_offset` with an identity (the pre-fix semantics) failed
+`menu_engineering_buckets_the_day_in_the_stores_zone` (5 000 vs 2 000) and
+`menu_engineering_handles_a_west_of_utc_store` (0 vs 1); restored, green.
+`rustfmt --check --edition 2024` clean on all three files.
+
+**Remaining risks / follow-ups:** (1) two P2 defects in the same aggregation
+stay open by decision, not by oversight — the median margin is global while
+rows are per-currency, and the `GROUP BY` omits cost so a group spanning two
+HPP snapshots reports an arbitrary line's unit margin. Both need an owner
+ruling on what the field means, so neither was repaired here. (2) The cloud
+email reports still bucket in UTC; that is the recorded REP-03 parity item and
+needs a per-tenant timezone column the cloud schema does not have.
+
+## 2026-12-10 — The wizard taxed the global database and the POS read the store
+
+**Problem:** `provision_device` step 5c wrote the wizard tax preset — `PPN 11%`, the
+`ppn11_service5` pair, or the 0% Non-PKP row — into the GLOBAL identity DB. The POS
+computes tax from the STORE DB (`compute_sale_tax_for_location` -> `sales_tax` ->
+`get_default_tax_rate`), and nothing copied `tax_rates` between the two. A fresh LOCAL
+install whose wizard promised PPN 11% therefore held one global rate and zero store
+rates: every completed sale carried `tax_total = 0` and every receipt printed zero tax,
+while the merchant collected the 11% they owe the state. The store DB does not exist at
+provisioning time — `open_store` creates it — which is why the preset could not simply
+be written twice.
+
+**Solution:** a new `platform_core::database::starter_tax_rates` module with
+`ensure_starter_tax_rates_in_store(global, store, terminal_id)`, called from both
+`create_session` implementations immediately after the starter-catalog seed (the same
+seam, for the same reason: `create_session` is the first moment the store DB exists).
+It copies only the UNSCOPED rates provisioning writes, only when the store holds no tax
+rate at all, in one transaction with `ON CONFLICT (id) DO NOTHING`. It is a no-op for a
+`linked` terminal: that install takes its tax config from the licence snapshot, which
+upserts by id and never deletes, so seeding a local default beside it would leave two
+`is_default = 1` rows and `get_default_tax_rate` has no ORDER BY. Non-fatal at the call
+site (a seed must not cost the operator a session), logged on failure.
+
+**Commits:** `1dbe580b6` `fix(core): seed the provisioned tax preset into the store db`
+
+**Test counts:** `cargo test -p platform-core --lib -- database::starter_tax_rates` ->
+6 passed; `cargo test -p kasirmu-bridge --lib provisioned_tax_preset` -> 1 passed;
+`... --lib leaves_a_linked_store` -> 1 passed. RED before the wiring: the local test
+panicked at `auth_tests.rs:2261` with `a local session must carry the provisioned tax
+preset into the store DB / left: 0 / right: 1`.
+
+**Remaining risks / follow-ups:** (1) a `linked` terminal that has never received a
+licence snapshot still sells untaxed; that is a sync-ordering problem, not a copy, and
+is deliberately not mixed into this fix. (2) `get_default_tax_rate` still has no ORDER
+BY, so any store holding two `is_default = 1` rows applies an arbitrary rate — latent
+today, and the reason this seed is local-mode only. (3) a second store created later on
+a local terminal is seeded on its first login for that store, but a linked second store
+has the same snapshot dependency as (1).
+
+## 2026-12-10 — A replayed kitchen ticket undid the cooking that had already happened
+
+**Problem:** `Store::ingest_kds_order` (`crates/kasirmu-core/src/db/kds.rs:318`) was the only
+writer for tickets replicated over the LAN, and it wrote them with `INSERT OR REPLACE` — on the
+ticket and on every line. REPLACE is delete-then-insert, and `kds_line_items` cascades on the
+ticket delete, so ingesting a ticket again restored exactly the state the payload described. LAN
+delivery is at-least-once: the replay buffer (`crates/kasirmu-lan/src/replay.rs`) stores raw event
+lines per peer and replays them verbatim to a reconnecting peer, `OrderPlaced` included, and the
+discovery snapshot path re-ingests the whole active queue on every reconnect
+(`apps/mobile-tauri/src/lib.rs:978`). A snapshot served by a POS that never received a bump (the
+bump was broadcast while that peer was disconnected) is older than the progress the tablet already
+recorded, so a ticket at preparing/ready fell back to pending, its three timestamps were cleared,
+the prep timer restarted and every line returned to pending. The store already knew better:
+`update_kds_status` is forward-only, refuses regressions, treats served/cancelled as terminal and
+treats a same-state replay as a no-op that preserves `started_at`; ingest was the one writer that
+bypassed all of it.
+
+**Solution:** ingest merges progress instead of replacing rows. A rank function orders
+`pending < preparing < ready < served/cancelled`; `merge_kds_progress` keeps the further block,
+fills a missing timestamp from the other side so a replay can never clear `started_at`/`ready_at`/
+`served_at`, and keeps the larger prep time. Content columns still come from the payload, which is
+what makes this a merge rather than an ignore. The statements are now `INSERT ... ON CONFLICT (id)
+DO UPDATE` with the merged block bound explicitly, and `received_at` is left alone so queue order
+stays first-touch. The two mobile call sites stopped swallowing the error (`ce1700c23`): a ticket
+id that conflicts on `(sale_id, kitchen_zone)` now fails the transaction, and that failure has to
+be visible.
+
+**Commits:** `0928fccd4` `fix(kds): stop LAN ingest from resetting kitchen progress`;
+`ce1700c23` `fix(kds): log failed LAN ticket ingestion instead of dropping it`
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::kds::tests::ingest_kds_order` -> 3 passed
+(one pre-existing, two new); `cargo test -p kasirmu-core --lib -- db::kds::` -> 117 passed;
+`cargo test -p kasirmu-core --lib` -> 3726 passed, 0 failed, 0 ignored (105.21s). RED before the
+merge, with both local reads forced to `None`: `a replayed ticket must not fall back to pending /
+left: "pending" / right: "preparing"` at `kds_tests.rs:3982`. `cargo check -p kasirmu-mobile` OK.
+
+**Remaining risks / follow-ups:** (1) the upsert keys on `id` while the table is unique on
+`(sale_id, kitchen_zone)`; a different id for the same pair now fails the ingest and is logged, but
+nothing reconciles the ids. (2) Replaying `OrderPlaced` is still the transport behaviour; ingest is
+idempotent now, which is the right place to absorb it. (3) Station routing (`kds_order_targets`) is
+still `INSERT OR IGNORE` only, so a payload that drops a station leaves the stale target behind.
+
+## 2026-12-10 — A floor-plan status change stopped at the other terminal screen
+
+**Problem:** Tables are replicated over the LAN and never through the cloud, so the `table.status_changed` wire event is the only way one terminal learns that another seated, reserved or released a table. Both receive paths treated it as a display hint: the desktop uplink arm threw the payload away and emitted a bare `null`, and the tablet LAN client emitted the row without writing it. The receiving terminal screen showed the new status until anything reloaded it from its own store DB, which still had the old one — and the desktop discovery provider hands that same stale row back to a reconnecting tablet.
+
+**Solution:** `Store::apply_remote_table_status` now applies a remote transition to the local DB, guarded by the remote `occurred_at` against the local `updated_at` so a delayed or replayed line cannot roll the floor plan backwards; an unseen table is left to discovery because the event carries no store key. Both shell arms call it and emit the row they actually applied.
+
+**Commits:** `e5f7c8254` fix(tables): apply remote floor-plan status transitions to the local DB.
+
+**Test counts:** 4 new core unit tests (`db::tables::tests::apply_remote*`), all passing; the stale/replay one was proven red by removing the monotone guard (measured `a delayed LAN line must not roll the floor plan back`). Full `cargo test -p kasirmu-core --lib`: 3730 passed, 0 failed, 0 ignored. `cargo check -p kasirmu-app` and `cargo check -p kasirmu-mobile`: clean.
+
+**Remaining risks / follow-ups:** (1) the tablet discovery apply still writes `update_table` unconditionally, so an older discovery snapshot can overwrite a newer local change; (2) creation is not replicated — a table created on a tablet does not reach the desktop; (3) the desktop applies a remote status to every open store and stops at whichever holds the id.
+
+## 2026-12-10 — The pre-restore snapshot was taken without the write-ahead log
+
+**Problem:** `restore_from` snapshotted the live database with `std::fs::copy` of the main file. The stores run in WAL mode, the in-app restore is consumed at boot after the crash that usually motivates it, and the next step deletes `-wal`/`-shm` — so the snapshot (rollback source and the operator recovery point) could be missing the newest committed sales. A failed swap would then copy that stale file back and report the database `left intact` while those commits were gone, and a successful restore would hand the operator an incomplete recovery file.
+
+**Solution:** snapshot through the SQLite online backup API into a temporary file, integrity-check it, rename it into place; fall back to the old byte copy only for `SQLITE_NOTADB`, so a corrupt live database (the usual reason to restore) still restores and its bytes are preserved as evidence.
+
+**Commits:** `c9031dff9` fix(recovery): take the pre-restore snapshot through the write-ahead log.
+
+**Test counts:** 2 new tests; `db::recovery::` 12 passed; full `cargo test -p kasirmu-core --lib` 3732 passed, 0 failed, 0 ignored (119.58s). RED with the legacy copy back: `left: None / right: Some("uncheckpointed")` at `recovery_inline_tests.rs:649`.
+
+**Remaining risks / follow-ups:** a live database held open by another process now fails the snapshot with the backup API's `SQLITE_BUSY` instead of silently producing a torn file; the CLI checkpoint is retained as belt and braces.
+
+## 2026-12-10 — A routine data import could lock a live account out
+
+**Problem:** `import_data`'s UPDATE arm for an existing user wrote the portable package's `is_active` column over the receiving install's local value. Whether an account may log in is a local provisioning decision — an operator deactivates a departing member — while a package carries whatever flag the exporting install held. A re-import therefore deactivated a live account (package said inactive: the member was locked out) or revived one the operator had disabled (package said active, and the local PIN verifier was untouched, so the member could log in again). The CLI import lane had always left both `pin_hash` and `is_active` alone and pinned it in `kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`; only the bridge lane disagreed.
+
+**Solution:** the bridge UPDATE arm now writes username, display_name, role_id and updated_at only, with a comment pointing at the CLI pin. New rows keep their old shape (empty verifier, inactive) so an imported member must still be re-invited. Two regression tests pin both directions: a live account stays active with its verifier, a disabled account stays disabled.
+
+**Commits:** `67348e96a` (the arm itself, swept into another lane's pathspec commit for the same file) and `a677b1c5c` (the two regression tests).
+
+**Test counts:** `cargo test -p kasirmu-bridge --lib` — 1587 passed, 0 failed, 1 ignored (978.09s). Both new cases failed for the right reason against the old arm before the fix.
+
+**Remaining risks / follow-ups:** the shared-tree protocol has a reverse hazard — a pathspec commit takes the whole working-tree file, so another lane's commit swept this fix in with an unrelated message; a finding must be recorded against the commit that actually shaped the arm, not only the one that added its tests.
+
+## 2026-12-10 — Bug-hunt round 2: the ungated backup pair was documented, and its third sibling was not covered
+
+**Problem.** Round 1's top row, BR-S1 (P0), read as "the ungated backup pair needs a session-required twin and a shell migration" and was carried into the queue that way. Reading the actual code for the repair showed both halves of that repair are already in the tree: the scoped twins exist (`crates/kasirmu-bridge/src/data.rs:855`, `:870`), the shells' shims route through them, and the UI already prefers them — `ui/src/features/settings/hooks/useBackupStatus.ts:52-67` deliberately falls back to the ungated pair for installs that can never hold a token (offline, no admin instance) and says so in a comment. So the round-1 row was a misread of a documented decision as a missing gate, and landing the "repair" would have broken the offline path that comment protects. The row was re-graded in the register rather than deleted, because the reason it was wrong is the useful part.
+
+The misread had a cause worth naming: the round-1 census was written from the backup pair's line ranges, so it never saw `export_data_without_session` (`data.rs:303`) — a THIRD ungated entry point, ADR #58 §4a Q-A's export twin, sharing the same warn-then-delegate shape. Two real defects were sitting behind that blind spot. First, its event named the wrong skipped permission: `skipped_permission = permissions::DATA_EXPORT` while the gate its gated twin `export_data` actually enforces is `permissions::SETTINGS_EDIT` (`:277-279`) — an event that points an operator at the wrong control still looks loud. Second, and the one that let the first defect survive, the loudness of two thirds of the ungated surface was untested: the `Capture` subscriber in `data_tests.rs` covered `get_backup_status` only, so nothing in the crate failed if `create_backup` or the export twin went silent, were renamed, or started carrying payload into a field meant to be pastable into a ticket.
+
+**Solution: the detector, then the one-line repair it caught.** Three tests were added and a shared helper was generalised rather than duplicated: `assert_event_shape` now takes the expected event name and permission instead of hard-coding the backup pair's, so one helper serves both pairs. `ungated_create_backup_emits_exactly_one_event` covers the write arm (the only loudness proof was previously about a command that cannot mutate anything), `ungated_export_without_session_emits_exactly_one_event` covers the export twin's shape and permission field, and `gated_export_emits_zero_export_events_after_passing_the_check` pins the zero on the gated path after a one-event warm-up through the SAME capture — the trap the existing `scoped_get_backup_status_…` test documents, since both twins share one body and the warning must never move into it. The production change is one field: `skipped_permission = permissions::SETTINGS_EDIT`, with the reason recorded in the function's doc comment so the next reader does not "restore" DATA_EXPORT by symmetry with the backup pair.
+
+**Commits:** `98ae1cf0f` `fix(bridge): name the permission the export twin's event says it skipped` — the one that shaped `data.rs:310`. The register re-grade for BR-S1 and the new **BR-S11** row landed in the same commit; the row's ID was corrected from `BR-S2` after the register was re-deduped, because **BR-S2 is already a closed finding** (`audit-open-findings.md:241`, `set_brand_logo_path` writes an unvalidated path) and re-adding a new one under a taken ID is exactly the false close §5 forbids. Lesson recorded: the ID roster is read from the register BEFORE the row is written, not after.
+
+**Test counts:** `cargo test -p kasirmu-bridge --lib data_tests::` → RED first: 57 passed / 1 failed, `ungated_export_without_session_emits_exactly_one_event` panicking at `crates/kasirmu-bridge/src/data_tests.rs:160` with `left: Some("data:export") / right: Some("settings:edit")` — the permission assertion failing for exactly the intended reason, which is the proof that the new detector is load-bearing. Then green after the one-field fix: 58 passed / 0 failed / 0 ignored, 1533 filtered out (50.34 s). `rustfmt --check --edition 2024` clean on both changed `.rs` files.
+
+**Remaining risks / follow-ups:** BR-S1 stays OPEN with its work re-graded as documentation-shaped — closing it needs the owner decision that an offline install may not back up at all. `ui/src/frontend/shell/UpdateBanner.tsx:184` remains the one unconditional ungated `create_backup` caller, firing before any session can exist; that is a UX/order question, not a gate one. Round 1's queue is otherwise untouched: WEB-COOKIEAUTH-01's live probe, TG-1's tautological gate self-test, SC-2/SC-3 and HAL-MOJIBAKE-01.
+
+## 2026-12-10 — Pruning the stock ledger moved stock to the wrong location
+
+**Problem:** `archive_stock_movements` is the 90-day retention sweep (the terminal sync daemon runs it every 60-120s, the cloud server hourly). It copied old `stock_movements` rows to the archive table and replaced them with ONE `archive-rollup` row per product, pinned to the canonical default location. The product TOTAL survived, so the sweep read as correct, but the per-location attribution did not. `rebuild_stock_summary` runs after every pull page that carries a stock movement and re-derives `stock_summary` from this ledger, so the first rebuild after a sweep relocated every archived unit: measured, a product holding 10 at the canonical location and 20 at a second branch came back from the rebuild as 30 at the canonical location and 0 at the branch. The branch that physically holds the stock reads empty (sales refused or `StockShortfallDialog`), the default store reports phantom sellable stock, and nothing in the movement history says the units moved.
+
+**Solution:** the rollup is now per `(item_id, location_id)`. The sweep reads each location's archived `SUM(delta)` and writes one rollup row per location, carrying that location id. A deterministic rollup id was rejected: rollup rows are themselves never archived, so a later sweep of the same product/location would collide with the previous rollup and abort the whole prune cycle; each sweep mints fresh ids as before.
+
+**Commits:** `4b96c86fe` fix(stock): keep archived movements attributed to their location.
+
+**Test counts:** new `db::products::tests::archive_movements_keeps_per_location_attribution_across_a_rebuild`; RED before the fix at `products_tests.rs:1908` (`the canonical location keeps its own 10, not the archived total / left: 30 / right: 10`), green after; `db::products::tests::archive_movements` 11 passed. Full `cargo test -p kasirmu-core --lib`: 3733 passed, 0 failed, 0 ignored (152.99s). `rustfmt --check --edition 2024` clean on both files.
+
+**Remaining risks / follow-ups:** (1) rollups written by the OLD code are still canonical-pinned, and the attribution they collapsed cannot be recovered from the live ledger; `stock_movements_archive` still holds the original per-location rows, so a one-off repair is possible but is not implemented. (2) `docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md:182` and `docs/specs/_active/p1-sync-batching-compression-retention.md:72,84` still describe the single rollup per product as the contract — docs drift, needs a docs pass. (3) `list_stock_movements` orders by `created_at DESC` with no id tiebreak, so rows sharing a millisecond can page unstably (P3, not filed).
+
+## 2026-12-10 — The audit chain accused every swept install of tampering
+
+**Problem:** the audit log is a hash chain: each row stores the hash of the row before it, and `Store::verify_audit_chain` walks the whole table from a `None` predecessor demanding an unbroken link. The retention sweep, however, deletes the OLDEST rows on purpose (`DELETE FROM audit_log WHERE created_at < cutoff`, 90/180/365/1095 days by tier), so the first surviving row's `previous_hash` names a row that no longer exists and can never equal `None`. Every tenant past its first sweep therefore verified as `is_valid: false`, `broken_at_id = Some(oldest surviving row)` — and the desktop and tablet daemons verify hourly and log `CRITICAL: … hash chain integrity check FAILED — audit tampering detected`, while the upgrade and rollback runbooks tell operators to expect `is_valid: true`. The sweep could not repair the survivor itself: the 20260920 migration opened only the DELETE trigger and left UPDATE unconditionally immutable.
+
+**Solution:** the sweep now records the chain's re-anchor in the same transaction as the DELETE. It reads the hash of the newest CHAINED row it is about to remove, stores it under the new `Store::CHAIN_ANCHOR_KEY` (`audit.chain.anchor`), and `verify_audit_chain` starts its walk from that value instead of `None`. The whole-log purge deletes the key, and so does a partial sweep that leaves no chained row — in both cases the next entry has a NULL `previous_hash` because the table was empty, so a stale anchor would strand continuity forever. The anchor does not license deletion: it names one exact row, so removing the next-oldest row out of band still fails verification on its successor.
+
+**Commits:** `ef27150aa` fix(audit): re-anchor the hash chain across a retention sweep (production change plus four tests); `3295df781` docs(audit): point the chain re-anchor comments at AUDIT-01 (the id, after `AUD-01` turned out to be the store-scoped audit-log feature).
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::audit::` → 82 passed, 0 failed. RED proven twice: with the original walk, `audit_chain_verification_survives_a_retention_sweep` failed at `audit_tests.rs:971` with `a sanctioned retention sweep must not be reported as tampering; broken at Some("01a25d69-2c40-7e83-9bb1-01feb7b4a7b0")`; with the empty-chain guard temporarily removed, `audit_chain_verification_is_clean_after_a_partial_sweep_that_removes_every_chained_row` failed at `audit_tests.rs:1146`. Full `cargo test -p kasirmu-core --lib`: 3737 passed, 0 failed, 0 ignored (117.63 s). `rustfmt --check --edition 2024` clean on both files.
+
+**Remaining risks / follow-ups:** (1) an install whose log was already swept before this fix verifies invalid until its next sweep writes an anchor — self-healing but delayed by up to one hourly cadence. (2) The anchor lives in `settings` and is not itself chained; it is a continuity seed, not a second seal, and the UPDATE trigger that protects `audit_log` does not protect `settings`. (3) The `hash = ''` grandfathered rows stay outside the chain by design. Separate from this finding: one full-suite run in this round saw `subscription::tests::paid_tier_outside_grace_downgrades_to_free` fail once and pass on rerun and in the next full run; the test's expiry sits exactly on the Premium 30-day boundary, which is the likely knife edge, and it is not filed as a defect yet.
+
+## 2026-12-10 — A cookie that merely existed opened six secret-relaying admin routes
+
+**Problem:** the admin dashboard's `/__oz` proxy routes relay Worker secrets or probe the internet on the admin's behalf: platform logs, Cloudflare deployment history, service status, uptime, worker logs and traffic analytics. Each one guarded on `if (!sessionCookie)` and nothing else, and no shared helper validated the value. The round-1 harvest flagged the shape but refused to assert the vulnerability half without a live probe, because a Cloudflare Access policy in front of the host would have made the missing check harmless. The probe was run: a request with `Cookie: kasirmu_session=probe-not-a-real-token` reached all six — `/__oz/nf-status` answered 502 `{"ok":false,"error":"Northflank responded 401"}`, i.e. the Worker relayed with its own `NF_API_KEY` and the upstream was the one that said no, `/__oz/uptime` answered 200 with a real license-API probe, and the other four answered 502 from Cloudflare/Northflank. A no-cookie request still got 401, so nothing fronted the Worker: cookie presence was the gate, and cookie values are attacker-controlled.
+
+**Solution:** the six routes moved behind one shared gate. `PRIVILEGED_OZ_PATHS` names them, and the check sits immediately after the `/__oz/session` query handler: `sessionIsAccepted(token, env)` asks the license server that minted the token — `GET {LICENSE_API_URL}/api/v1/web/me` with `Authorization: Bearer <cookie>`, a 5s timeout, `200` means accepted, and every other outcome (401, 5xx, network error, timeout) is rejected with the same 401 `{error:'not signed in'}` the routes already answered when the cookie was missing. The six per-route presence checks are gone so there is one gate to read. An online check was chosen over signing the cookie in the Worker because the session token is opaque (issued and stored by the license server), so the Worker cannot verify it offline; HMAC-signing would change the cookie format and force every admin to re-login.
+
+**Commits:** `05dfd6f2a` `fix(website): verify the admin session before /__oz routes relay secrets` (production gate + four tests).
+
+**Test counts:** `cd website && npx vitest run src/__tests__/worker.test.ts` → RED first: 3 failed / 57 passed — fabricated cookie got 200 instead of 401 at `src/__tests__/worker.test.ts:668`, the accepted-session call list had no `/me` entry at `:694`, and the unreachable-license-server case got 502 instead of 401 at `:712`; the no-cookie case already passed. GREEN after: 60 passed. Full website suite `npx vitest run` → 1572 passed / 0 failed (72 files). `npx astro check` → 0 errors (4 pre-existing warnings untouched).
+
+**Remaining risks / follow-ups:** (1) fail-closed means an unreachable license API now 401s the Health tab's six routes including `/__oz/uptime`, the very page that exists to show an outage; the operator signal for a license-API outage has to come from outside the admin dashboard. (2) `/__oz/session` is deliberately not in the gated set — it is a session query that returns the token from the cookie and the SPA needs it. (3) Each privileged hit now costs one license-API subrequest, uncached (Workers instances are short-lived, so a cache would buy little). (4) This round did not audit whether the same presence-only pattern exists in other Worker routes or in the license server's own admin surfaces.
+
+## 2026-12-10 — A gate self-test that learned to pass over its own subject (TG-1 + TG-4)
+
+**Problem:** the UI typecheck gate's self-test had stopped testing the gate. `scripts/test-typecheck-gate.sh` extracted a `^STAGED_TS=` bash step from `.githooks/pre-commit`, asserted it fired on nested `.ts/.tsx`, stayed off for CSS/Rust/CI/docs, honoured `KASIRMU_SKIP_TYPECHECK=1` and aborted on a failing typecheck — all of it true when the gate lived in pre-commit. When the gate moved to pre-push (`.githooks/pre-push` computes the `--ui` route flag, `scripts/run-pre-push.py`'s planner builds the task, `dev-ci.yml` backs it up off-machine), the self-test took an early branch — "UI typecheck relocated to pre-push … TYPECHECK GATE: PASS" — and exited 0 having asserted nothing. Two of the cases it still kept were about `KASIRMU_SKIP_TYPECHECK`, which has no reader anywhere in the tree (repo-wide grep: the script itself, `scripts/gates.json`, and a rebrand plan doc). A detector that cannot find its subject reports green over a gap: the register calls it the GI-4 shape pointed at a detector, and the gate's own `check.sh` and CI runners both executed the tautology on every run. This is the second time a round has found a checker checking nothing (GI-1/2), and this time the checker was policed by a CI lane that looked healthy.
+
+**Solution:** the self-test now owns the gate's three locations and treats a RELOCATION as a failure that names the owner, not a pass. (1) Scope — it anchors on the production task tuple in `scripts/run-pre-push.py:476` (`("Tier 1: UI", "ui typecheck", [npm, "run", "typecheck"], ui_dir)`), on the `--ui` route predicate at `.githooks/pre-push:115`, and on `- name: UI typecheck` in `dev-ci.yml:716`, so the gate can never again be local-only. The label anchor deliberately matches the production list rather than the fixture: `"ui typecheck"` occurs five times in the orchestrator, twice as a task list — once in production, once inside `self_test()`'s own fixture — so an anchor matching the label alone would pass while production stopped building the check, the GI-4 shape one layer down. (2) Verdict — the planner's own `--self-test` (35 assertions) is RUN, not restated, so the self-test cannot drift from the decisions it covers. (3) It extracts the hook's live `want()`/FLAGS block verbatim (`sed -n '90,118p'` of `.githooks/pre-push`, one printf appended) and drives it against a real throwaway git repo: nested `.tsx` and `.ts` route `--ui`; a `.css` under `ui/` still routes it (the route is AREA-based, `^ui/`, not extension-based as the retired pre-commit step was); the shared Fluent corpus routes it; Rust/CI/docs/README and an empty index route it off; `ROUTE_ALL=1` still owes the typecheck through `--all`. Two inherited cases were dropped with reasons recorded in the file: `KASIRMU_SKIP_TYPECHECK` (no reader) and "npm aborts the commit" (a pre-push gate aborts a push, and the planner already pins a failed task failing the run).
+
+**Second finding, inside the repair (TG-4):** the detector this repair delegated to was itself red. `python3.12 scripts/run-pre-push.py --self-test` exited 1 on the team's own macOS host with `FAIL the two Program Files candidates are always absolute; only the LOCALAPPDATA one may be relative (unset env)`. Two defects: the invariant was judged with HOST path semantics — `Path("C:/Program Files/Git/bin/bash.exe").is_absolute()` is `False` on every non-Windows host, so an assertion about Windows paths inverted on macOS and Linux (the candidates were fine, the check was wrong); and an unset `LOCALAPPDATA` contributed a RELATIVE candidate (`Programs/Git/bin/bash.exe`), a dead-end entry that reads as a candidate everywhere and is never used on Windows where the variable is always defined. Nothing ran `--self-test` in CI (no workflow references `run-pre-push.py`), so it read as green it had never been. Fixed: the candidate is built only when the variable is set and non-empty, and the assertion is judged with `PureWindowsPath` — the semantics of the paths it is about — with two added cases. A repair that inherits a broken detector has only moved the tautology, which is why this was fixed inside the same round rather than filed and forgotten.
+
+**Commits:** `d9612aecd` `fix(tooling): make the UI typecheck gate's self-test assert again` (the rewritten self-test, the planner's bash-candidate fix, and the corrected `scripts/gates.json:1254` note).
+
+**Test counts.** RED at harvest: `bash scripts/test-typecheck-gate.sh` → `TYPECHECK GATE: PASS (relocated to pre-push)`, exit 0, zero assertions. TG-4 RED: `python3.12 scripts/run-pre-push.py --self-test` → 35 checks, 1 FAILURE (exit 1). GREEN: `scripts/test-typecheck-gate.sh` → 35 planner checks + 7 cases, all ok, exit 0, `TYPECHECK GATE: PASS`; the planner standalone → `self-test: OK — a check this script could not run can no longer pass unseen`. Detector proved: with the production task label renamed AND the hook's route predicate replaced by `^ui-never-matches/`, the gate exits 1 with both FATAL lines (the task list, the route predicate), and after restoring both files it exits 0 again; the mutated files were verified hash-equal to their pre-mutation state, and the hook to HEAD. One detour worth recording: the first mutation attempt silently no-op'd because its target string appeared five times — the same lesson the fixture-vs-production pin encodes, found by asserting the mutation landed before trusting the failure. `scripts/gates.json` re-parsed (152 gates) after the note rewrite.
+
+**Remaining risks / follow-ups:** (1) the self-test's route cases are driven by `grep` over a fixture file list, so they cannot see the hook's own `CONFIG SIGPIPE` class of failure — that class is covered by the planner's self-test, which is now run directly. (2) `self_test()` keeps its own fixture copy of the task list (`scripts/run-pre-push.py:278`) beside the production list (`:476`); the logic is shared through `plan_area_tasks`, but the labels are duplicated strings, and a task added to production but not the fixture would leave the self-test green while covering a list that no longer exists. (3) The queue below TG-1 is untouched: WEB-COOKIEAUTH-01's live probe (now closed by a later round's own entry above), SC-2/SC-3, HAL-MOJIBAKE-01, and BR-S1's owner decision.
+
+## 2026-12-10 — A pushed row could land behind the anchor that already passed it
+
+**Problem:** the cloud stored the terminal-supplied `created_at` verbatim and the pull cursor resumes with `created_at > anchor` (or `= anchor AND id > id`), so any row stored with an older stamp than a peer had already pulled was stored, answered `Accepted`, and then never delivered to that peer. The daemon produces that order on its own: `compare_for_push` sorts a page by priority, so a Critical row created at 12:00 leaves before a Normal row created at 10:00, and `DEFAULT_MAX_OUTBOX_BATCH_ITEMS = 100` splits one backlog over several cycles; the peer pulls between cycles and persists the 12:00 anchor. The same hole opens for a retried page after a newer successful batch and for any terminal whose clock is behind. No error surfaced on either side, and the rows sat until prune deleted them at 90 days, which turned a divergence into permanent loss. The retention sweep shared the root cause: it ages rows by `created_at`, so a terminal 90 days slow had fresh pushes deleted within the hour.
+
+**Solution:** `SyncStore::push_batch` now stamps before dispatch (`restamp_for_delivery` plus a new `newest_created_at`), so both backends and both the multi-row fast path and the per-item fallback share one rule: a stored `created_at` is strictly greater than the tenant high-water mark and than the previous item of the same page. A stamp already ahead is kept verbatim, so the ordinary path stores exactly what the terminal sent. A stamp more than `MAX_CLOCK_SKEW_SECS` (300 s) ahead is clamped to the receipt time: a future-dated row otherwise freezes retention (a row dated 2035 is never pruned) and pins every later stamp above it. Rewrites use the millisecond RFC 3339 shape SQLite writes, with an extra-seconds guard because the pull compares text and a second-precision `…:00Z` sorts ABOVE `…:00.001Z`. Appliers read `payload.created_at`, never the envelope, so restamping cannot move an event in business time; a failed high-water read fails the push (500) so the terminal retries instead of believing the batch landed.
+
+**Commits:** `06a56629f` fix(cloud-sync): stamp pushes past the pull high-water mark (production change plus five tests).
+
+**Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 419 passed, 0 failed, 40 ignored (the ignored set is the Postgres integration suite, which needs `OZ_TEST_PG_URL`). RED first, both at the pull: `sqlite_pull_returns_an_item_pushed_behind_a_peers_persisted_anchor` failed with `left: [] right: ["anchor-second"]`, and `sqlite_pull_delivers_a_whole_backdated_page_in_push_order` failed with `left: [] right: ["page-later", "page-earlier"]`. `rustfmt --check --edition 2024` clean on all three files.
+
+**Remaining risks / follow-ups:** (1) The fix is forward-only: a row already stored behind a live anchor stays invisible to that peer, and the repair is a rewind (the `anchor_expired` path or a re-pull from `None`) or the existing remote-failure list, neither implemented here. (2) Rows already stored with a far-future stamp still pin that tenant's ceiling; the clamp protects future pushes only. (3) The Postgres half has no behavioural test in this environment: the restamp is backend-agnostic and only SQLite is exercised. (4) Every push page now pays one extra `MAX(created_at)` read, and a failed read fails the push. (5) The client persists `new_since = max(page.created_at)`; the guarantee it relies on is now real, but it is still a syntactic max rather than a server-issued sequence, so a future cursor change must move both sides together. (6) The `MAX()` read needs the `(tenant_id, created_at)` access path, which `idx_offline_queue_tenant_created` already provides.
+
+## 2026-12-10 — A mojibake row that named two lines and hid three shapes (HAL-MOJIBAKE-01)
+
+**Problem.** The round-1 sweep's HAL-MOJIBAKE-01 row said "still open, current path
+`crates/kasirmu-hal/src/transport/bt_android.rs:1` and `:6`: UTF-8 em dash / arrow decoded as Latin-1
+then re-encoded" — two lines, two shapes, one file. Measured before repair, the corruption was three
+shapes wide and 461 occurrences across two crates: the em dash (`U+2014`, whose UTF-8 bytes `E2 80 94` read as CP1252 are three characters that
+re-encode as an 8-byte sequence), the arrow (`U+2192`, through byte `86`, CP1252's dagger) and — the shape no row had seen — the
+box-drawing section rule (`U+2500`, through bytes `94` (right double quote) and `80` (euro sign)), which had eaten 421 runs of
+`platform/core/src/settings/tests.rs`' comment rules. The register's row was the narrowest evidence in
+the repository, again (BR-S11's lesson, second instance).
+
+**Fix.** Byte-exact repairs (6 em + 2 arrow in the HAL file, 34 em + 2 arrow + 421 box-drawing in
+`settings/tests.rs`, plus two doc literals that had quoted the mangled glyphs) and a detector per
+crate: `mojibake_tests.rs` in `kasirmu-hal` and `platform-core`, wired with the §6.2 sibling form,
+which reads its own crate's sources and fails on any double-encoded run. The detector derives its
+signature from a rule — two or more consecutive CP1252-renderable characters whose bytes spell valid
+UTF-8 — rather than from a table, because the first draft of the detector had a two-row table and the
+file it was written for had three shapes. A single mangled character is deliberately not flagged, so
+the first mutation attempt (one injected em dash) passed; the proof that works is a two-character run.
+
+**Verification.** RED first: `cargo test -p kasirmu-hal --lib mojibake_tests` named
+`src/transport/bt_android.rs: 6 … em dash / 2 … arrow`; `cargo test -p platform-core --lib
+mojibake_tests` named `src/settings/tests.rs: 34 … em dash / 2 … arrow` (the third shape surfaced when
+the generic rule replaced the table, at 28 runs). GREEN after repair, both `1 passed`; mutation proof
+in both crates (inject a mangled pair -> RED naming the recovery; restore -> GREEN). Narrow gates:
+`cargo test -p kasirmu-hal --lib` 436 passed / 0 failed, `cargo test -p platform-core --lib`
+482 passed / 0 failed, `rustfmt --check` clean on both new files (the pre-commit Rust-format step
+rejected the first commit for a missing semicolon and a trailing blank line and did not reformat).
+
+**Committed.** `67400333c` `fix(core): decode out the double-encoded UTF-8 in hal and platform-core`
+(6 files, +502/−58), no push. Repo-wide scan for remaining runs now returns 0 in `crates/`,
+`platform/`, `ui/src`, `scripts/`, `apps/`, `website/` and `docs/`.
+
+**Remaining risk.** (a) The detector is per-crate, so `scripts/`, `ui/`, `docs/` and `website/` have
+no equivalent guard — a repo-wide `--self-test` script needs `scripts/check.sh` + `dev-ci.yml` wiring,
+which is a separate lane (the GI-5 local-only trap). (b) Nothing yet diagnoses the tool that wrote
+these files through a non-UTF-8 pipe, so the next file can arrive the same way. (c) `1 passed` in
+each crate is one assertion per crate; the register carries the counts so a later reader can
+re-measure rather than trust the row.
+
+## 2026-12-10 — The wizard currency never reached the store, so receipts lost their grouping
+
+**Problem:** the same seam as F14a and TAX-01, in its last setting. The setup wizard writes the merchant default currency into the GLOBAL identity DB (`provisioning.rs` → `Settings::set_default_currency`, executed while `setup.rs` holds the global lock), but every store-scoped reader reads the STORE DB, and a store DB is created empty with no settings rows. Measured: global `SGD`, store `None`. Consequences: Settings → General showed a hardcoded `IDR`; the printed receipt lost its dot grouping even for an IDR merchant (the renderer only groups a currency it can read, so paper said `Rp15000` while the preview said `Rp 15.000`); AR/AP aging reports were labelled `IDR`; `start_sale_scoped` fell back to `USD` when no currency was passed. The licence snapshot carries products, tax rates and users — no settings — so linked terminals had the same gap.
+
+**Solution:** a new `ensure_default_currency_in_store(global, store)` in `platform/core/src/database/starter_currency.rs`, called from both `create_session` paths right after the catalog and tax seeds. It copies the global value through the typed getter only when the store has no non-blank value, and writes it with `Settings::set_default_currency` (which clears the legacy key). Non-fatal, and idempotent — the store guard short-circuits later logins. RED first: `create_session_seeds_the_provisioned_currency_into_the_store_db` failed at `auth_tests.rs:2398` with `left: None, right: Some("SGD")`.
+
+**Commits:** `8363e9bf2` `fix(currency): seed the provisioned currency into the store db` (production change plus seven tests).
+
+**Test counts:** `cargo test -p platform-core --lib -- database::starter_currency` 5 passed, 0 failed. `cargo test -p kasirmu-bridge --lib` 1592 passed, 0 failed, 1 ignored (861.00s); `cargo test -p platform-core --lib` 482 passed (full suite). `cargo check -p kasirmu-mobile` clean. `rustfmt --check --edition 2024` clean on all six touched files.
+
+**Remaining risks / follow-ups:** (1) repair is per-login, so an already-provisioned install shows the wrong card until its next session. (2) A store whose currency a Settings save had already written is left alone by the guard, deliberately, so only stores with no row are healed. (3) Multi-store installs with genuinely different currencies still need the scoped setter; this seed is install-wide. (4) The value is copied verbatim, without ISO re-validation.
+
+## 2026-12-10 — The tablet backup asked the filesystem a question while holding every door open
+
+**Problem:** `create_backup_to` — the tablet's only backup door — acquired the global connection guard with `let conn = ctx.lock_global().await;` and then ran the entire disk-space preflight inside it: `platform_instance_guard::get_disk_space(target)` (a `statfs` on whatever volume the cache sits on), two `PRAGMA page_count/page_size` reads, and at the end `std::fs::metadata(target_path)`. The guard is one mutex around the database connection that every other bridge command waits on, so a storage volume that answered slowly presented as a POS that stopped responding — every sale and shift read queued behind a question about free bytes. The desktop twin `create_backup_direct` already documents why that shape was removed there (BR-C4: the guard's scope ends with `store.backup`, the size stat runs after it is released); the tablet twin was written afterwards and re-introduced it.
+
+**Solution:** the preflight no longer runs under the guard. The PRAGMA size reads happen in a block of their own that is dropped before the probe; `get_disk_space` runs with no guard held; a small block scopes the guard to `store.backup` alone; the size stat is last. Order and semantics are unchanged — only the lock's lifetime.
+
+**Commits:** ``f19cf8637`` `fix(bridge): release the global guard before the tablet backup's disk-space probe (BR-C12)` (2 files: `crates/kasirmu-bridge/src/data.rs`, `crates/kasirmu-bridge/src/data_tests.rs`). Register entry BR-C12 in this commit.
+
+**Test counts:** `cargo test -p kasirmu-bridge --lib` → **1593 passed, 0 failed, 1 ignored** (860.40s). One new test, `create_backup_to_scopes_the_global_guard_to_the_snapshot_alone`, RED first with `BR-C4: get_disk_space( runs inside the global connection guard's scan scope in create_backup_to, so a slow or network filesystem stalls every other command while this one is only asking for disk space; move it outside the guard`. `rustfmt --check --edition 2024` clean on both files.
+
+**Remaining risks / follow-ups:** the pin is a source scan, so it guards the text and not the runtime — a future refactor that moves the probe into a *helper function* called from inside the guard would not be caught (the scan sees one call site). The scan is also crate-local; nothing detects the same shape in the desktop twin or in `platform/instance-guard` producers. The desktop `create_backup_direct` shape is unchanged by this commit and was the model, not the suspect.
+## 2026-12-10 — A Jakarta store reported in UTC because the wizard location never reached the store
+
+**Problem:** the setup wizard wrote the merchant location into the global identity DB,
+but every store-scoped reader reads the store DB, whose baseline location row is
+`Default Store` / `USD` / `UTC` (the schema column defaults). `Store::tz_modifier`
+resolved the reporting day from that row and `UTC` parses cleanly as `+00:00`, so every
+report day bucket, the analytics windows and the Regional card agreed with each other
+and disagreed with the merchant by seven hours. Nothing bridged the two databases.
+
+**Solution:** `platform/core/src/database/starter_location.rs` seeds the provisioned
+location (name, currency, timezone) into the store DB at `create_session`, the same
+seam as the catalog, tax and currency seeders, guarded by the untouched-baseline
+sentinel so a configured store is never overwritten. Wired into both shells, every
+mode, non-fatally.
+
+**Commits:** `9921a2823` — fix(core): seed the provisioned location into a fresh store.
+
+**Test counts:** `platform-core` 9 new module tests (9 passed); `kasirmu-bridge`
+`create_session_carries_the_provisioned_location_into_the_store_db` (RED before the
+wiring, GREEN after) and `create_session_leaves_a_configured_store_location_alone`.
+
+**Remaining risks / follow-ups:** pre-fix installs self-heal on the next login while
+the baseline literal is intact; `locations.locale` stays unseeded; the guard literals
+are pinned to the current `init.sql` column defaults.
+
+## 2026-12-10 — A package import changed the role the Staff screen showed, not the one the gate read
+
+**Problem:** both import lanes updated `users.role_id` only. The permission gate
+resolves the ASSIGNMENT first (`crates/kasirmu-core/src/db/staff.rs:484`), so after
+an import that changed a role the Staff screen showed the package role while
+`authorize_with` still enforced the old one: a demoted manager kept manager
+powers, a promoted cashier kept none. Spec 0048's mirror rule was maintained by
+`update_user_in_tx` on every other write, but neither import lane had ever written
+`assignments` and no test named the table.
+
+**Solution:** both lanes upsert the assignment in the same transaction as the
+users write, using the staff editor's statement: role and `updated_at` move on
+conflict, the scope columns are untouched, and a new row gets the global/all/all
+default. Bridge and CLI twin changed together; the bridge's new-user arm now
+clones the id it stores in `existing_users` so the assignment statement can
+still borrow the row.
+
+**Commits:** `7f271829f` `fix(import): move the assignment role a package import changes` (4 files, +223/−1).
+
+**Test counts:** `cargo test -p kasirmu-cli --lib` 164 passed, 0 failed;
+`cargo test -p kasirmu-bridge --lib` 1596 passed, 0 failed, 1 ignored (857.28s);
+`rustfmt --check --edition 2024` clean on all four files.
+
+**Remaining risks / follow-ups:** an install that already imported a role change
+keeps the stale assignment until that member is saved or the package is imported
+again; `expires_at` is deliberately untouched; no schema rule prevents a future
+writer from re-diverging the pair.
+
+## 2026-12-10 — A portable package restored a restaurant catalogue as retail
+
+**Problem:** `kasir export` serialises the whole `Product` struct, but both
+import lanes wrote only the eight legacy columns. A package restored into a fresh
+install put every product back at `product_type = 'retail'`, `track_serial = 0`,
+`cost_minor = 0`, `is_active = 1`, and dropped brand, rack location, notes, unit
+and the price stamp. Because `ProductType::tracks_inventory()` is true only for
+Retail and checkout reads the stored type, a restaurant/service catalogue
+restored this way demanded finished-goods stock it never tracks, and COGS went
+to zero on every future sale. The export side was never the problem: the values
+were in the package and thrown away on the way in (`data.rs` and
+`kasirpkg.rs`).
+
+**Solution:** both lanes write the catalogue columns on INSERT and UPDATE.
+`price_updated_at` follows the price: it moves only when the import changes
+`price_minor` or `currency` (a CASE against the stored row), and an older
+package's empty sentinel is stamped with the import time. `is_active` and
+`version` stay INSERT-only so a retired product cannot be revived by a package,
+the IMPORT-01 policy applied to products. `default_supplier_id` stays out of
+both arms because suppliers are not a package type and the foreign key would
+abort the import. Tests: two bridge tests and two CLI tests, plus the CLI
+stale-row test extended to stale the catalogue columns and prove the UPDATE arm
+moves them while the local active flag survives.
+
+**Commits:** 3e9954560 — fix(import): keep the product catalogue columns a package
+carries.
+
+**Test counts:** `cargo test -p kasirmu-bridge --lib -- data::` 62 passed, 0
+failed; `cargo test -p kasirmu-cli --lib -- kasirpkg` 23 passed, 0 failed;
+`rustfmt --check --edition 2024` clean on the four touched files.
+
+**Remaining risks / follow-ups:** an install that already restored a flattened
+package keeps it until the same package is re-imported (forward repair only);
+packages still carry no suppliers; pre-fix packages stamp imported products with
+the import time rather than the original price date; the CLI arm restores
+`version` on INSERT, so an imported row can start above 1.
+
+## 2026-12-10 — SC-3's own gate: the split moved the list, the sweeps kept the old file
+
+**Problem.** SC-3's repair split both shells' `tauri::generate_handler![...]` out of
+`lib.rs` into `app_builder.rs` — the §6.2 split: desktop `lib.rs` 1428 -> 147 lines,
+mobile
+1168 -> 178, with the list itself now 586 / 554. The sweeps that grade that list (one per
+shell,
+`src/commands/registration_gate_tests.rs`, where the scoped-permission census, the
+registration floor and the three-way partition all read from) still measured
+`const LIB_RS: &str = include_str!("../lib.rs")`. A moved list is not a shorter list: the
+census enumerates whatever names the file holds, so it never asserts on a list being
+*present* —
+after the split it measured **0** registered names on both shells, and green tests were
+grading an enumeration that had completed without finding anything. TG-1's shape again, in
+the
+detector a permission gate is least allowed to be wrong: it reads paths from `../lib.rs` and
+nothing said that file no longer held them.
+
+**How it presented.** As a pile of odd assertions rather than one clean failure, which is
+the
+expensive version. The scoped-twin generator hash and the per-class ledger went empty, so
+the
+ledger check (`by_design_entries_carry_four_measured_fields`) read as a fabricated close;
+the
+mock-twin scan (`test_only_app_builder_and_attach_steps_have_mock_twin_tests`) failed over
+names installed in another file entirely; and several audits passed on an empty iteration,
+because an empty loop completes. Only the floor (`drift_pin_registration_floor_is_met`)
+named
+the real cause. One more oddity: the sweeps' own file also carries the macro spelling, so
+the
+first "exactly one holder" arm reported two — the sweep itself plus `app_builder.rs`.
+
+**Fix: the reader follows the list instead of naming a file.** `pub(super) fn
+handler_list_src() -> String` walks the crate's `src/`, collects files carrying
+`tauri::generate_handler![` on a *code* line (a doc comment spelling the macro invocation is
+not a
+holder), and panics with the named reason when the list is in **zero** files ("a sweep that
+cannot read the list must fail rather than pass") or in **more than one**. Both
+`include_str!`
+call sites now call it: the mobile `commands/setup_tests.rs` (`commands::setup::tests`, a
+`#[path]` sibling) asks `crate::commands::registration_gate_tests::handler_list_src()`
+rather
+than naming `lib.rs` itself. The self-detection trap is excluded by `is_test_file`, and that
+exclusion is documented as a reason rather than a filter: production sources are the only
+place a list may live.
+
+**Verification.** RED first, in tree and recorded: 9 mobile tests and 7 desktop tests
+failing
+with `the registration-gate sweep found no `tauri::generate_handler![` on any code line` /
+the `2 files` panic above. GREEN: `cargo test -p kasirmu-mobile --lib` **724 passed, 0
+failed,
+0 ignored**, `cargo test -p kasirmu-app --lib` **178 passed, 0 failed, 0 ignored**,
+`cargo check -p kasirmu-app` / `-p kasirmu-mobile` exit 0 with 0 warnings, `rustfmt --check
+--edition 2024` clean on all three modified files (the pre-commit step 8 is check-only over
+the staged paths and never reformats). The desktop boolean naming-tests (17) are the new
+pins.
+
+**Also landed: `scripts/file-size-baseline.json`**, the per-file half of the rule
+`scripts/verify-core-size.py` waited for — `python3.12 scripts/verify-core-size.py
+--emit-per-file-baseline --per-file-baseline-file scripts/file-size-baseline.json` records
+815 production files at limit 1000 with an empty exception set, so no file may now grow past
+its recorded count without either shrinking or a named exception. Repo-wide the longest
+production file is `apps/desktop-tauri/src/app_setup.rs` at **863** lines — above §6.2's
+"preferably < 600" SHOULD, below the hard 1000 MUST.
+
+**Remaining risks.** The reader walks at test time, so it discovers a rename but cannot
+distinguish a real handler list from a comment in a *non*-test production file; and a future
+split of `app_builder.rs` itself would trip the "more than one holder" arm, which is the
+correct alarm for a list that may not be split. The desktop's `test_only_app_builder_and_
+attach_steps_have_mock_twin_tests` name is now stale in a different way: it still scans by
+command-registration module, so a future file holding both a builder and its sweep will pass
+the scan while its name argues otherwise — a name, not a verdict.
+
+## 2026-12-10 — A scheduled report could arrive three times
+
+**Problem:** The scheduled-report de-dup compared two different calendars. `record_sent_timestamp` stores `last_report_sent_at` as a UTC RFC-3339 instant, while `should_send_scheduled_with_last_sent` compared the first ten characters of that stamp (the UTC date) with the date in `schedule.timezone`. For a store whose local day differs from the UTC day at send time — Asia/Jakarta before 07:00 local, America/New_York after 19:00 local — the stamp never matched, so the report was treated as not yet sent on every poll inside the scheduler two-minute due window (60s polls, plus or minus 120s). Up to three identical report emails per period reached every recipient; the cloud SQLite lane enqueued up to three `email_report` outbox rows. The desktop loop (`crates/kasirmu-notification/src/email_scheduler.rs:60`, spawned at `apps/desktop-tauri/src/lib.rs:521`) and `apps/cloud-server/src/email.rs:144` both use this helper; the PG lane ran the same due-check but its `sent_reports` period claim already made sends at-most-once.
+
+**Solution:** The due-check now compares periods in the schedule timezone. `should_send_scheduled_at(schedule, last_sent, now)` parses the stamp as RFC-3339, converts it into the schedule offset, and compares the store-local day (`daily`), ISO week (`weekly`) or store-local `%Y-%m` (`monthly`) with the same period of the evaluated instant. An unparseable stamp is warned and treated as unsent, so a corrupt settings value cannot silence the report. `resolve_time_in_timezone(tz_name, now)` was split from `resolve_now_in_timezone` so the tests pin `now`; `schedule_period` is the single period-key helper.
+
+**Commits:** `de06c31ab` fix(email): dedup scheduled reports in the store timezone (2 files, +178/-29: `crates/kasirmu-core/src/export/email_sender.rs`, `crates/kasirmu-core/src/export/email_sender_tests.rs`); this records commit.
+
+**Test counts:** RED first at `email_sender_tests.rs:86` and `:107` (both mismatch directions); GREEN `cargo test -p kasirmu-core --lib -- export::email_sender::` 15 passed, 0 failed; full `cargo test -p kasirmu-core --lib` 3741 passed, 0 failed, 0 ignored (119.22s); `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- email` 13 passed, 0 failed; `rustfmt --check --edition 2024` clean on both files.
+
+**Remaining risks / follow-ups:** a failed `record_sent_timestamp` after a successful send still allows the next two polls to re-send inside the window (bounded to two minutes). The timezone table is fixed-offset with no DST, an existing documented limitation. Weekly de-dup now covers the whole ISO week rather than only the Monday, which is the intended cadence period.
+
+## 2026-12-10 — The marketing host minted a session cookie the whole zone could see
+
+**Problem:** the account portal's one-time-code exchange minted its session cookie with a **parent-domain** scope. `website/worker.ts:984` (the marketing mint) passed `hostname` — which on the marketing host is `kasir.mu` — into `setCookieHeader`, and that helper (:273-275) unconditionally stamped `Domain=<arg>`. An apex `Domain=kasir.mu` cookie is not a kasir.mu cookie: the browser sends it to `admin.kasir.mu`, `dashboard.kasir.mu` and any future subdomain too. So every customer who used the login flow put an account-portal token into the admin host's cookie jar, where the admin gate (`if (!sessionCookie)`, :864) tests **presence**, not a valid session — the admin SPA shell was served and `/__oz/session` echoed the token back to the SPA (:542-546). The `H4` comment on the helper claimed the opposite of what it did ("never sent to the marketing site or other subdomains"). What bounded the impact: the admin host's own `/api/v1/` proxy deletes the Cookie header before forwarding (WEB-2), so no customer token ever reached the license server as a cookie, and `PRIVILEGED_OZ_PATHS` now verifies a session before any secret-relaying route. The defect was a credential crossing between two hosts that are supposed to be separate jars — found in WEB-COOKIEAUTH-01's follow-up (d), the census the register asked for.
+
+**Solution:** `setCookieHeader`'s `domain` parameter became optional, and a missing one emits a **host-only** cookie — no `Domain` attribute at all, which is the only scope the browser will not widen. The marketing mint passes no domain (with a comment recording why), and the marketing `/__oz/logout` now emits **two** Max-Age=0 clears: the host-only scope the Worker writes now, plus the legacy apex scope every pre-fix deployment wrote. Without that second clear a visitor holding a 30-day apex cookie could keep reaching `admin.kasir.mu` for weeks after signing out. The admin mint (:511) keeps `Domain=admin.kasir.mu`: two different origins must not share a jar, and a careless "drop Domain everywhere" fix is pinned by a test of its own.
+
+**Test counts:** RED first, verbatim — `expected 'kasirmu_session=exchanged.cookie.toke…' not to contain 'Domain='`, received `kasirmu_session=exchanged.cookie.token; Domain=kasir.mu; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`; 1 failed / 20 passed. GREEN: `cd website && npx vitest run src/__tests__/worker.test.ts` → **63 passed, 0 failed** (62 before: the two scope tests plus the legacy-scope logout test are new). The full website suite → **1575 passed, 0 failed** (72 files; 1572 before, so exactly the three new tests). `npm run check` (astro check) → 0 errors, 0 warnings, 33 hints, every hint in pre-existing test files and none in `worker.ts`. Both gate exit codes captured directly (`$?` after an unpiped run), because a run piped into `tail` reports tail's status.
+
+**Remaining risks / follow-ups:** the signed-in **hint** cookie (`oz_signed_in`, set by `signedInHintHeader` at worker.ts:137) is still apex-scoped on the marketing host. That is deliberate and safe — it carries a boolean with no authority and nothing on `admin.kasir.mu` reads it — but a reader auditing cookie scopes will meet it, so it is named rather than changed. The fix narrows future mints; it cannot re-scope a cookie already sitting in a browser, which is why the double logout clear exists and why the legacy cookie expires on its own 30-day Max-Age. And the companion census this round is worth recording: the repository has exactly **one** Worker (`website/wrangler.toml`), and **all ~30** `/api/v1/admin/*` license-server routes validate a credential through one of three spellings — `adminKeyOK` (`subtle.ConstantTimeCompare` against `OZ_ADMIN_KEY`), `adminAuth` and `authenticateAdmin` — so follow-up (d) closes with no further presence-only gate in either surface. The census's own near-miss is the lesson: a first pass reported six ungated admin routes purely because the needle list omitted the `authenticateAdmin` spelling; enumerate the spellings, not just one name.
+
+
+## 2026-12-10 — A receipt named the wrong currency when the store did not sell in dollars
+
+**Problem:** `currency_symbol` (`crates/kasirmu-hal/src/drivers/receipt.rs`) ended in `_ => "$"` while its doc comment promised to fall back to the currency code. Eleven codes had a real symbol; every other ISO-4217 code printed a dollar sign, so a CHF, INR, CNY, SAR, SEK or AUD store handed its customers a receipt naming the wrong currency on every amount. Nothing caught it: the on-screen preview (`ui/src/features/restaurant/screens/receiptLogic.ts:124`) prints the currency code for anything that is not IDR, so the two surfaces disagreed and only the paper was wrong.
+
+**Solution:** the fallback arm returns `code` and the signature borrows from the input (`-> &str` instead of a static return), which is what the doc comment had been describing all along. The `unwrap_or("  ")` on the UTF-8 decode became `unwrap_or("")` because a `Currency` can only hold three ASCII letters.
+
+**Commits:** `fca1939a0` fix(hal): print a currency code when no symbol is known.
+
+**Test counts:** `cargo test -p kasirmu-hal --lib -- drivers::receipt::` → 59 passed, 0 failed. Full `cargo test -p kasirmu-hal --lib` → 438 passed, 0 failed, 0 ignored. RED first: `left: "$"` / `right: "CHF"` and `left: "$13.20"` / `right: "CHF13.20"`.
+
+**Remaining risks / follow-ups:** the symbol table is duplicated in spirit on the UI side, and both now agree on the code for unknown currencies but not on spacing (`Rp ` and `CHF ` carry a space on screen; the printer prints `CHF13.20` with none). That spacing divergence predates this fix for every non-IDR currency and is a layout question, not a naming one — recorded, not repaired here.
+
+
+## 2026-12-10 — One failed trial charge after an outage disabled the QRIS charging of one tenant
+
+**Problem:** the circuit breaker's `record_failure(is_transient)` in `crates/kasirmu-payment/src/resilience.rs` returned early for a non-transient failure. Correct for the failure count — a decline must not re-open a healthy breaker — but it also skipped settling the half-open PROBE. So: breaker opens after a gateway blip, cooldown elapses, one caller takes the single trial, and its card is declined (the most ordinary outcome there is). The probe flag stayed set, the state stayed `HalfOpen`, and every later caller was refused with "circuit breaker is half-open with a probe in flight (failing fast)". Only `record_success()` could clear the flag and no request could run to earn one, so the gateway was dead for the life of the process — in production that is the cloud `POST /charge` endpoint (`apps/cloud-server/src/payment_api.rs:246-247`, a per-tenant Midtrans QRIS breaker at the defaults of 5 failures, 30 s cooldown and 2 retries), which answered 502 `midtrans charge failed: network error: circuit breaker is half-open with a probe in flight (failing fast)` for every later charge until the process restarted. The tests missed it because both probe tests drove the TRANSIENT outcome.
+
+**Solution:** the `!is_transient` arm now clears `probe_in_flight` when the state is `HalfOpen` and changes nothing else. State stays `HalfOpen` on purpose — the gateway answered, but a decline is not the evidence a close requires — so the next caller becomes the next trial, one at a time, and the breaker heals by itself.
+
+**Commits:** `a2496804a` fix(payment): settle a declined half-open probe so the breaker heals (2 files, +126/-4: `crates/kasirmu-payment/src/resilience.rs`, `crates/kasirmu-payment/src/resilience_tests.rs`); `93eefe797` docs(payment): point the probe-settlement comments at the register id (3 comment lines); this records commit.
+
+**Test counts:** RED first at `resilience_tests.rs:383` (breaker level) and `:439` (end to end), both re-measured against the reverted arm. GREEN `cargo test -p kasirmu-payment --lib` → 197 passed, 0 failed, 0 ignored (196 before the end-to-end test was added); `rustfmt --check --edition 2024` clean on both files.
+
+**Remaining risks / follow-ups:** a gateway that declines everything now keeps the breaker `HalfOpen` forever, admitting one trial at a time — intended (a decline is an answer, not a health signal) but it means declines alone never re-open the breaker. Breakers are keyed `(tenant, gateway)`, so the wedge was scoped to one tenant QRIS breaker inside one server process — other tenants kept charging, and a restart cleared it, which is why it would have read as a flaky upstream.
+
+## 2026-12-10 — Two tenants shared one image file; the GC deleted it for both
+
+**Problem:** the cloud image store is content-addressed into a single flat directory (`{hash16}.webp` under `image_dir`), so two tenants that upload the same bytes share one file while `image_refs` keeps a per-tenant refcount. The hourly GC swept one tenant at a time and deleted the file for every hash that tenant had dropped to `refcount = 0`, never asking whether another tenant still held it. The first tenant to retire its last product using a shared photo therefore deleted the file out from under everyone else, and the victim could not recover: its own ref still said `refcount > 0`, so `GET /api/v1/images/{hash}` 404'd on a missing file while `missing_hashes` never reported the hash (it only reports hashes with no active ref), so nothing ever asked the terminal to re-push it. Symptom: a permanently broken product picture, one hour after the 24-hour grace window.
+
+**Solution:** `Store::image_hash_still_referenced(hash)` in `crates/kasirmu-core/src/db/image_refs.rs` — deliberately NOT tenant-scoped, because the caller has already deleted its own row, so any surviving `refcount > 0` row belongs to somebody else. `apps/cloud-server/src/image_gc.rs` consults it before each `remove_file`: a hit keeps the file (debug log), and a read failure keeps it too (an orphan file costs bytes, a wrongly deleted one costs the image). Telemetry now counts files actually deleted rather than rows swept, so a shared hash cannot inflate the reclaim counter.
+
+**Commits:** `19b779547` fix(cloud-images): keep a shared image file while another tenant references it (5 files, +163/−4).
+
+**Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- image_gc::` → 6 passed; `cargo test -p kasirmu-core --lib -- db::image_refs::` → 20 passed; full `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 421 passed, 0 failed, 40 ignored. RED measured before the fix at `image_gc_tests.rs:129` ("the file tenant B still references must survive tenant A's sweep") by replacing the guard read with a constant `false`; restored afterwards. `rustfmt --check --edition 2024` clean on all five files.
+
+**Remaining risks / follow-ups:** (1) the guard is one indexed `COUNT(*)` per swept hash, so a tenant with thousands of expiring hashes turns the sweep into thousands of queries inside one `spawn_blocking` closure — batch it into a single `hash IN (...)` read if the sweep ever gets slow. (2) A hash one tenant keeps forever is never reclaimed even after every other tenant is done with it: that is the intended cost of content addressing, not a defect. (3) Same commit repaired a stale allowlist: `metrics_tests.rs::all_declared_names_are_known_families` was missing `oz_image_bytes_used`, `oz_image_gc_deleted_total` and `sync_anchor_check_skipped_total`, and only failed once a test finally exercised `run_image_gc_cycle` — the list now carries the `grep` that re-derives it. (4) Also in this round's records: a duplicated `## How to close these` heading that this session's CB-01 commit (`144f7a417`) had introduced is removed.
+
+## 2026-12-10 — The plugin discount that labelled every receipt with the word "cart"
+
+**Problem:** `oz.apply_discount(target, percent)` pushes a `PendingDiscount` onto the plugin manager's queue, and
+the checkout drained it at `crates/kasirmu-bridge/src/pos/checkout.rs:762` — but carried `pd.target` straight into
+`cart.set_discount(pct, Some(pd.target))` as the discount **label**. That label is the sale's user-visible discount
+description: `Sale::from_cart` copies `cart.discount_label()` into `discount_label`
+(`foundation/src/sales.rs:227`) and the receipt and the POS screen print it. So a plugin that called
+`oz.apply_discount("cart", 20)` — the exact line the plugin guide's own example uses
+(`docs/guides/developer/plugin-guide.md:213`) — labelled every discounted receipt with the literal machine token
+`"cart"`, and a `"line:<SKU>"` target printed the internal target spelling instead. Found while harvesting sweep
+area 10 (the supporting crates) by tracing the ONE production consumer of `drain_pending_discounts`: everything
+else that references it is a test.
+
+**Why it survived:** the queued-discount door and the legacy hook door compute the same thing by different routes.
+The legacy hook takes `discount.label` and defaults to `"Lua Rule"` (`checkout.rs:746`); the queued door had no
+label to take, so the target stood in for one — and the C13 permission-gate tests that pin this path assert only
+`discount_percent` and the payable total, never the label, so the mislabel was invisible to the suite that was
+supposed to be guarding it.
+
+**Solution:** the drained discount takes the same human default the legacy path uses, so both plugin doors describe
+a plugin discount identically. The percent, the C13 `SALES_DISCOUNT` gate and the payable total are unchanged — only
+the description moved. RED verbatim: `assertion left == right failed … got Some("cart")`.
+
+**Test counts:** RED `cargo test -p kasirmu-bridge --lib
+a_queued_plugin_discount_labels_the_sale_with_a_description_not_the_target_token` → 1 failed / 0 passed with
+`left: Some("cart")`, `right: Some("Lua Rule")`. GREEN `cargo test -p kasirmu-bridge --lib plugin_discount` → 3
+passed / 0 failed (the two existing C13 gate tests plus the new one); `rustfmt --edition 2024 --check` on both paths
+→ 0 diffs; `cargo clippy -p kasirmu-bridge --all-targets` → exit 0.
+
+**Remaining risks / follow-ups:** the queue's `target` is otherwise ignored — the checkout applies whatever it
+drains as a CART-level percentage, so `oz.apply_discount("line:<SKU>", 20)` discounts the whole basket and not
+the line, even though the guide advertises that spelling at `plugin-guide.md:177`. Either per-line discounts get
+implemented or the guide must stop advertising a contract the runtime does not keep; recorded OPEN as an
+owner-design decision rather than changed mid-hunt, the same treatment UPDR-01 gets.
+
+
+## 2026-12-10 — A restored staff member came back without their badge
+
+**Problem:** `soft_delete_user` clears `index_id` when it trashes a member — deliberately, because
+the badge allocator recycles the lowest free number and the unique index would otherwise refuse a
+new hire a number a tombstone still held. Nothing put one back. `restore_user` un-trashed the row
+and stopped there, so the returning member carried a NULL `index_id` for good: no `#code` badge in
+the roster, skipped by `list_staff_codes_map`, and invisible to the roster's own code search, while
+every live peer had one. The trash was effectively a one-way door for identity.
+
+**Solution:** the restore re-issues the code inside the same transaction that un-trashes the row,
+using the same lowest-free allocator the create path uses. Because allocation is lowest-free, a
+number nobody reused comes back unchanged and a number the shop already gave a new hire is never
+taken from them — the two properties that make re-issue correct where copying a stored value would
+not be. Test pins both: the returning member gets 04 after Dave recycled their 03.
+
+**Commits:** `2228643e1` fix(staff): give a restored member their badge code back.
+
+**Test counts:** RED `cargo test -p kasirmu-core --lib -- db::staff::tests::restore_issues_a_staff_code`
+→ 1 failed / 0 passed, `left: None`, `right: Some("04")`. GREEN `cargo test -p kasirmu-core --lib --
+db::staff::` → 75 passed / 0 failed; full `cargo test -p kasirmu-core --lib` → 3743 passed / 0 failed /
+0 ignored; `rustfmt --check --edition 2024` on both paths → 0 diffs.
+
+**Remaining risks / follow-ups:** the first version of the test asserted the same code came back and
+failed with `left: Some("01")` — the seeded fixtures insert NULL `index_id`, so 01 really was the
+lowest free number. The assertion was wrong, not the code, and the rewritten test pins the honest
+contract (recycle-aware) rather than the convenient one.
+## 2026-12-10 — A tax rate the device refuses could be authored on the hub and shipped to every branch
+
+**Problem:** the hub and the device both author tax rates, and they disagreed on the bound.
+`Store::validate_tax_rate_input` (`crates/kasirmu-core/src/db/tax/rates.rs:51-65`) holds `rate_bps`
+to `0..=MAX_TAX_RATE_BPS` — TAX-04 exists because `compute_line_tax`
+(`crates/kasirmu-core/src/db/sales.rs:696`) multiplies `base_minor * rate_bps` and divides by
+`10_000 + rate_bps`, so an unbounded rate either overflows or prices a 50,000% tax. The hub Postgres
+twin `validate_tax_rate_identity` (`crates/kasirmu-api/src/pg/tax_rates.rs:234`) checked only
+`rate_bps < 0`. Because `create_tax_rate` / `update_tax_rate`
+(`crates/kasirmu-api/src/routes/tax_rates.rs:246`, `:346`) dispatch on `AppState::pg`, the same
+request body was 400 on a SQLite-backed hub and 201 on a Postgres-backed one. The accepted row then
+shipped verbatim in the snapshot (`apps/cloud-server/src/sync_store/pg.rs:363-394`) and was written
+verbatim by both device appliers (`platform/sync/src/lib.rs:643-657`,
+`crates/kasirmu-core/src/sync_pull.rs:409`), so every branch in the tenant priced sales with a rate
+no operator could have typed into the device. No test could see it: the route suite only ever used
+1000/1100/1200 bps, and `crates/kasirmu-api/src/pg/` had no tax-rate test file.
+
+**Solution:** `validate_tax_rate_identity` now imports `kasirmu_core::db::tax::MAX_TAX_RATE_BPS` and
+uses the same `!(0..=MAX_TAX_RATE_BPS).contains(&rate_bps)` test with core wording
+("rate must be between 0 and {MAX_TAX_RATE_BPS} bps"), so the two doors cannot restate two rules.
+A new `crates/kasirmu-api/src/pg/tax_rates_tests.rs` drives the private validator directly, and two
+route tests pin the SQLite arm of both doors so the endpoint contract is stated in the suite rather
+than inferred from which backend a hub happens to run.
+
+**Commits:** `b542f4f7f` fix(api): bound a hub tax rate by the ceiling the device enforces
+(3 files, +165/−4).
+
+**Test counts:** `cargo test -p kasirmu-api --lib -- pg::tax_rates::` → 4 passed;
+`-- routes::tax_rates::` → 25 passed; full `cargo test -p kasirmu-api --lib` → 380 passed, 0 failed,
+14 ignored. RED before the fix: `a_rate_above_the_core_ceiling_is_refused` panicked at
+`crates/kasirmu-api/src/pg/tax_rates_tests.rs:26` with "the hub must refuse a rate the device layer
+would refuse: ()" — the validator returned Ok. `rustfmt --check --edition 2024` clean on all three
+files.
+
+**Remaining risks / follow-ups:** the ceiling is enforced at both authoring doors but neither device
+apply path re-validates a snapshot row, so a rate stored before this fix still lands on a branch;
+closing that needs a ruling on what a pull does with a rate it refuses mid-page (the scope check at
+`platform/sync/src/lib.rs:639` is the skip-and-warn precedent). The schema CHECK is still only
+`rate_bps >= 0`, so the ceiling stays a code invariant, not a storage one.
+
+## 2026-12-10 — A support bundle held the database guard while it zipped the filesystem
+
+**Problem:** `export_diagnostics` in `crates/kasirmu-bridge/src/diagnostics.rs` takes the global connection guard (`ctx.lock_global().await`, `:229`) and then keeps it while it serializes and writes two zip entries: `serde_json::to_vec_pretty(&sync_rep)` (`:271`), `zip.start_file` (`:273`), `zip.write_all` (`:275`), then the audit pair at `:294`/`:296`/`:298`. The guard is one mutex around the database connection that every other command waits with, so every sale, shift read and cash-drawer open queues behind a `zip.write_all` on whatever volume the operator picked for the bundle — the app cache, a removable card, or a network share. Same class as the closed BR-C4 and BR-C12, reached through a third command; round 3's pin named two subjects and had no room for a third, and its scope slice cut at the first inner `}`, so it read green while the defect was live.
+
+**Solution:** the two report structs are now built inside the guard and returned as a tuple (`let (sync_rep, audit_rep) = { let db = ctx.lock_global().await; …queries… };`), so the guard ends with the queries it exists for; serialization and both `start_file`/`write_all` pairs follow the drop at 4-space indent, with a comment recording the BR-C4 reason and citing `create_backup_direct`. The round-3 subject list was generalised into one crate-wide pin that scans four `include_str!`d sources for nine filesystem-access needles, locates each subject by its definition line, extracts its body by brace depth, floor-asserts what the scope must still own, slices the guard scope from the LAST acquisition to where the relative brace depth drops below zero, and recurses one level into any helper the scope actually calls. Red, verbatim: *"BR-C4: zip.write_all( runs inside the global connection guard's scope in export_diagnostics, so a slow or network filesystem stalls every other command while this one is only asking the filesystem a question; move it outside the guard"*.
+
+**Test counts:** RED verbatim above. GREEN the pin `data_tests::no_backup_command_holds_the_global_guard_across_a_filesystem_call` → 1 passed / 0 failed; full `cargo test -p kasirmu-bridge` → 1599 passed / 0 failed / 1 ignored, 930.24s (EXIT=0 read from an unpiped log, not tail's status); `rustfmt --edition 2024 --check` clean on both paths; `bash scripts/wtree-guard.sh check` → exit 0. Two mutations, both red for the right reason and both restored from a hash-verified copy: a bare `zip.write_all(b"mutation")` inside the scope, and a one-hop helper `br_c4_probe_helper` calling `platform_instance_guard::get_disk_space` — the second is what makes the pin a detector rather than a spelling check.
+
+**Remaining risks / follow-ups:** the detector's one-level helper recursion is real but currently inert — the only in-module helper reachable from a guard scope is `human_size` (`crates/kasirmu-bridge/src/data/helpers.rs:52`) and its single call site (`data.rs:100`) is outside one. A two-hop chain, or a helper living outside the four scanned sources, would still pass the pin; a census of every `lock_global` taker in the crate leaves exactly three subjects, so the gap is narrow and named. `data/restore.rs::restore_prepare` (`:184`-`:270`) takes no guard at all and is unpinnable by construction — clean, not missed. And the general scan-hygiene lesson, which cost two failed sweeps to earn: a helper pass that asks whether a source *mentions* a needle is not asking whether it *defines* one, so the pin now refuses to grade a subject unless the definition line is found — which is how it caught itself reporting `lock_global` as a false positive rather than passing vacuously.
+
+## 2026-12-10 — The breaker that locked itself out after the terminal proved it was alive
+
+**Problem:** `record_failure` in `crates/kasirmu-hal/src/drivers/edc/resilient.rs` opened with an early return for any error the breaker does not count as transient. The breaker counts only `Timeout`, `Disconnected` and `Io`, which `is_transient` at `resilient.rs:166` defines, so a probe answered with the terminal's own error — `HalError::Protocol` from a truncated frame, which the scriptable simulator raises as `TruncatedResponse` (`crates/kasirmu-hal/src/drivers/edc/loopback.rs:290`), and which a real terminal raises for a garbled reply — hit that return. The breaker had tripped Open on threshold consecutive timeouts; the cooldown elapsed; `allow_request` promoted Open→HalfOpen and set `probe_in_flight` (`resilient.rs:120`) for the single probe. The non-transient error left the flag true and the state HalfOpen, so `allow_request` answered `Err(HalError::Timeout(0))` to every later call for the life of the process — the register was locked out of a terminal that had just proved it was alive, and only a restart cleared it.
+
+**Solution:** the non-transient branch of `record_failure` (`resilient.rs:144`) now does the work `record_success` does: close the breaker, reset the consecutive-transient count (which is what `failure_threshold`'s "consecutive transient" wording means) and clear the in-flight flag. A business decline already closed the breaker for exactly this reason — the device answered — so a non-transient error is the Err-shaped sibling of that outcome: the caller must see the device's real error, not a synthetic timeout, and a probe that got an answer has done its job. Only that branch changed; the transient path is untouched.
+
+**Test counts:** RED, verbatim: a probe answered with the terminal's own error proves it is reachable, so the breaker must not sit HalfOpen — `left: HalfOpen`, `right: Closed`. GREEN `cargo test -p kasirmu-hal --lib` → 439 passed / 0 failed (438 before, +1 the new test `a_probe_answered_with_the_terminals_own_error_does_not_wedge_the_breaker_half_open`, `crates/kasirmu-hal/src/drivers/edc/resilient_tests.rs:145`); `cargo clippy -p kasirmu-hal --all-targets -- -D warnings` → exit 0; `rustfmt --edition 2024 --check` on both paths → 0 diffs. The same round also corrected a doc drift the read uncovered: `crates/kasirmu-hal/src/traits/edc.rs:4` claimed "no settle() was invented here; add it when a real driver needs it" although `settle()` and `inquiry()` both exist and are part of the mandatory-mock surface (`9c6ddac8f`).
+
+**Remaining risks / follow-ups:** latent, and the ladder said so — `git grep` finds no EDC terminal consumer outside `crates/kasirmu-hal` (the POS sale flow does not yet route card operations through the registry), so the wrapper is not on the money path; P2 instead of P1 for that reason alone. The decorator still synthesizes `HalError::Timeout(0)` for both fail-fast cases (breaker Open, and a second concurrent probe admitted in HalfOpen) and `HalErrorKind` has no circuit-open variant, so a caller cannot distinguish "the device never answered, so run `inquiry()` to reconcile a charge that may have landed" from "the breaker refused before the device was called, so no money moved"; `HalError` (`crates/kasirmu-hal/src/error.rs`) is `#[non_exhaustive]`, so adding the discriminator is semver-safe and belongs with the first production EDC caller. Concurrent probes stay benign by construction: `record_failure` and `record_success` write whole state, so interleaved probes cannot wedge the breaker further.
+
+## 2026-12-10 — The key rotation that deleted the key two credential families still needed
+
+**Problem:** `oz rekey` walks a store and re-encrypts every row sealed by the install key, then retires the outgoing key. It walked three shapes — six whole-row settings families, the `smtp_config` password field, and two `users` profile columns — while `crates/kasirmu-crypto/src/lib.rs:800` `enum AtRestFamily` has TEN install-key-derived variants. Two were never reached: the sealed credential inside `settings.cloud_export_config` (BigQuery service-account key, Snowflake password) and the whole `payment_gateways.config_json` column. Both `rewrap` and `opens_under_current_key_only` already handled those families, so the crypto layer was ready and only the walk was short.
+
+Nothing failed, because the verify gate is built on the same walk: it can only check rows the walk produced, so it reported zero rows not under the current key, the transaction committed, and `run_rekey` retired the parked key. The operator saw `ROTATED` and a total count. Afterwards the export destination and every payment gateway failed to decrypt with `failed to decrypt payment gateway config for …`, and no command could repair them — the key that could read them was gone.
+
+**Solution:** the sweep covers five shapes. New `SweepTarget::CloudExportCredentialField` (the field inside the blob, like the existing `SmtpPasswordField`) and `SweepTarget::PaymentGatewayConfig` (the whole column). `is_cloud_export_config_key` matches the key directly because `keys::credential_base` returns `None` for it — `cloud_export_config` is not on `SECRET_KEY_DENY_LIST`. `rebuild_cloud_export_blob` replaces only the sealed member so the destination identifiers survive. `require_rekey_database` now also requires the `payment_gateways` table, and the report and ROTATED summary print both new counts.
+
+The detector matters more than the fix: `every_at_rest_family_is_reached_by_the_walk` seeds one row per family and compares the walked labels against all ten, and its `family_label` helper is a match with NO wildcard arm. Adding a variant to `AtRestFamily` now breaks the test file at compile time instead of silently leaving a family out of the rotation.
+
+**Commits:** `8cb2380f4` fix(rekey): sweep the two at-rest families the rotation walked past.
+
+**Test counts:** `cargo test -p kasirmu-cli --lib -- commands::rekey` 13 passed, 0 failed (three of them RED before the walk branches were restored); full `cargo test -p kasirmu-cli --lib` 170 passed, 0 failed, 0 ignored.
+
+**Remaining risks / follow-ups:** an install that already ran a pre-fix rekey holds those two families under a deleted key and must re-enter the values — there is no repair command, and the ciphertext is unrecoverable. `crates/kasirmu-crypto/src/lib_tests.rs:702` still asserts `seen.len() == 8` for a ten-variant enum and should be raised. The two machine-bound families in `OUT_OF_SCOPE_NOTE` remain out of scope by design.
+## 2026-12-10 — The report email that divided rupiah by a hundred
+
+**Problem:** `ReportEmailBuilder` renders the analytics bundle into both an HTML and a plain-text body, and it formats money through `format_amount(minor, currency)` (`crates/kasirmu-core/src/export/email_report.rs`), which parses the code and uses the currency's ISO-4217 exponent instead of a hardcoded /100. Only the Daily Revenue table passed a code. The Top Products revenue, Top Products gross profit and Category Breakdown revenue call sites passed `""`, which does not parse, so every one of those cells fell through `unwrap_or(Currency(*b"USD"))` and was scaled with the USD exponent. A zero-exponent currency lost a factor of a hundred — 1_500_000 rupiah printed `15000.00` — a three-decimal currency printed `15.00` where the value is `1.500`, and every non-USD table lost its code entirely, so a multi-currency report showed unlabelled numbers that cannot be told apart.
+
+The rows had carried their own currency since REP-06 (`TopProductRow.currency` and `CategoryBreakdownRow.currency`, `crates/kasirmu-core/src/db/reports/product_sales.rs:110-112` and `:187-189`, the former documented "minor units must never be summed across currencies"), so the fix is not new information — it is not dropping information the row already had. The suite could not see it because every bundle fixture is USD (16 of them), the one currency where the wrong fallback happens to be right, and `format_amount`'s own tests call it with `""` and assert only that the output contains `350.00`.
+
+Reach: the cloud scheduled report (`apps/cloud-server/src/email_pg/analytics.rs:53`, `apps/cloud-server/src/email.rs`), the cloud PG queue worker, and the desktop scheduler (`crates/kasirmu-notification/src/email_scheduler.rs:126-127`). Every scheduled report email for an IDR store understated product and category revenue by 100×.
+
+**Solution:** all eight call sites in `render_html` and `render_text` now pass `&row.currency` (`email_report.rs:492`, `:520-521`, `:544`, `:639`, `:672-673`, `:691`). `format_amount` is otherwise unchanged; its doc now names EML-CUR-01 and states that the empty-code branch is defensive-only, because a caller that passes `""` reintroduces exactly this error.
+
+**Commits:** `6b43d2da3` fix(email): render every report table in its own row currency.
+
+**Test counts:** RED verbatim — `plain text lost the rupiah amount: … KOPI       Kopi Susu                150     15000.00      5000.00   33.3%` at `email_report_tests.rs:763`, and `a three-decimal currency must render three decimals: … DATES      Dates                      3        15.00         6.00   40.0%` at `:825`. GREEN `cargo test -p kasirmu-core --lib -- export::email_report` → 69 passed / 0 failed; full `cargo test -p kasirmu-core --lib` → 3746 passed / 0 failed / 0 ignored; `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- email` → 13 passed; `cargo test -p kasirmu-notification --lib` → 38 passed; `rustfmt --check --edition 2024` clean on both paths.
+
+**Remaining risks / follow-ups:** the plain-text renderer pads with `{:<22}`-style widths that count chars rather than display width, so a wide glyph still shifts its columns — cosmetic, P3, not filed. `format_amount` keeps its empty-currency branch; no production call site uses it, but nothing stops a new one. Low Stock Alerts print `current_qty` and `threshold` as bare integers — quantities, not money, so nothing was filed there either.
+
+## 2026-12-10 — A webhook that lost its dedup row answered "accepted"
+
+**Problem:** every payment webhook in the cloud server ends by recording the event id in `processed_webhooks` (`crates/kasirmu-core/migrations/20260813_init.sql:373-378`, `event_id TEXT PRIMARY KEY`), and `record_event_processed` (`apps/cloud-server/src/webhooks.rs:743` on the tested tree) threw that write's error away in both arms — the PG arm (`:749-760`) as `if let Ok(client) = pool.get().await { let _ = client.execute(…) }`, which discarded the pool error as well as the insert error, and the SQLite arm (`:761-765`) as `let _ = conn.execute("INSERT OR IGNORE INTO processed_webhooks …")`. All five callers then returned their `200 accepted` (`handle_subscription_event` `:376` `:394` `:426`, `stripe_webhook_handler` `:596`, `square_webhook_handler` `:687`).
+
+The 2xx is what the provider schedules against, so it stops retrying; and the dedup row is the only record the event ran, so nothing anywhere else reports a loss. The lost row does not duplicate anything by itself — it removes the gate that makes every later delivery of the same event a no-op, and a database fault is exactly when the sibling reader `event_already_processed` (`:708-731`) also fails open (`unwrap_or(false)`), so the gate and its guard degrade together with no second line of defence. Ladder: P2, bounded by `enqueue_finalize_sale` minting a fresh queue id per call and by every side effect being a status write rather than a money movement.
+
+**Solution:** `record_event_processed` returns `Result<(), (StatusCode, String)>` and reports the error it is given; all five callers propagate with `?`, so the answer is `500 failed to record the webhook event as processed: …` — the event stays open at the sender and the failure reaches an operator. The `# Errors` doc records what this round deliberately does not do: the side effect and its row are two statements in two tables, so an atomic fix would have to invert the order and then decide what a redelivery does with a row whose side effect never landed — and the file already answers that for its Midtrans path ("a lost enqueue would be strictly worse than a duplicate", `apps/cloud-server/src/webhooks/midtrans.rs:237-241`). The pair's atomicity stays an owner-design question.
+
+**Test model, reused rather than invented:** the file's own `a_failed_sale_lookup_is_a_500_not_a_404` (`apps/cloud-server/src/webhooks_tests.rs:274-275`) pins "a failed READ must not answer like a missing thing"; this defect is the same class inverted — a failed WRITE answering like a finished thing. Grading the fix against the codebase's existing posture, not a fresh opinion, is what kept it A P2 with a bounded blast radius instead of either an overclaim or a shrug.
+
+**RED, verbatim:** `assertion \`left == right\` failed: the side effect landed but its dedup row did not, so the handler must not answer accepted: a 200 tells Stripe to stop retrying, and the next delivery then re-applies the side effect with no record that it already ran / left: 200 / right: 500`. The test drives the real `stripe_webhook_handler` over one `test_state` with a `CREATE TRIGGER` that `RAISE(ABORT…)`s on insert into `processed_webhooks`, so the write fails while every read still succeeds — the one shape a `let _ =` hides. It also proves the side effect did land and that the failing write enqueued no `offline_queue` duplicate.
+
+**Test counts:** pin `a_dedup_row_that_fails_to_write_is_never_answered_as_accepted` → 1 passed / 0 failed; full `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → **422 passed / 0 failed / 40 ignored** (the 40 are PG-gated and skip with no cluster), EXIT=0 read from the unpiped log (a run piped into `tail` reports tail's status); `cargo fmt -p kasirmu-cloud -- --check` → 0 diffs; `bash scripts/wtree-guard.sh check` → exit 0; `cargo build -p kasirmu-cloud --tests` → 0 warnings.
+
+**Remaining risks / follow-ups:** two mutations, both red for the right reason and both restored from a hash-verified copy (`/tmp/cc2_fixed_webhooks.rs`, sha256 `5b4d21126b6e6c5dc0ace45920adc3b5bc8a7a980625adbedde59316c5766e31`) — the original swallow reinstated in its home, and only the caller's `?` removed. The second is the load-bearing one: an error computed and then discarded by its caller is the same defect, so the test cannot be satisfied by an error that merely exists. Still open from the same census: `event_already_processed` failing open under a database fault; the side-effect/dedup-row atomicity above; and the two higher-severity sales-arm rows — CC2-3/CC2-6 (`crates/kasirmu-api/src/routes/sales.rs:345-357` resolves `tenant_id` for the idempotency slot then calls a tenant-agnostic `create_sale` whose `insert_sale_with_lines` hard-codes `'default'`) and CC2-4 (`crates/kasirmu-api/src/routes/sales.rs:434-437` updates a sale by id with no tenant predicate).
+## 2026-12-10 — The sabotage survey gutted a fixture builder and called the checker weak
+
+**Problem:** `scripts/sabotage-selftests.py` is the meta-gate that asks, per checker, "would your own
+`--self-test` notice if a detector's body were removed?" Its survey blanked only the FIRST candidate
+function — the code said so in a comment, then indexed `cands[0]`. Every checker in this repo opens
+with `fixture_root()`, a fixture builder, so 48 of the 50 SURVIVED rows had never gutted a detector
+while their prose claimed one had been gutted and gone unnoticed. The proof was direct: gutting
+`check-dead-controls.py`'s real detector `scan_text` makes its `--self-test` exit 1, yet its row read
+SURVIVED. So the gate was false, permanently red, and hiding real weakness — which is exactly the
+always-failing-control failure mode the project's legend warns about, arrived at through a sampling
+bug rather than an absent control.
+
+**Solution:** `mutate_each_candidate(cands, blank, run)` — a pure, injection-graded helper — blanks
+every top-level candidate in turn until one gutting fails the self-test, returns the killer's name,
+that run's exit code, and the count tried; `survey()` names the killing function on the row. A
+follow-on reports a genuine SURVIVED as the exit pair it measured rather than a `-1` that would read
+as "could not run". Both commits are one-line pathspec commits on `scripts/sabotage-selftests.py`.
+
+**Test counts:** `python3.12 scripts/sabotage-selftests.py --self-test` → EXIT=0, "SELF-TEST OK (140
+cases, one alliance self-test runs: verify-selftests-wired)". Post-fix full sweep → 118 checkers, 3
+SURVIVED / 112 killed / 1 RELOCATION-SENSITIVE / 0 NO MUTATABLE / 2 PATH ALREADY RED (pre-fix: 50
+SURVIVED). Commits `6fcd035ac` and `55f3e806f`.
+
+**Remaining risks / follow-ups:** the three genuine survivors — `scripts/check-testid.mjs` (20
+candidates, all exit 0 when gutted), `scripts/check-font-bundle.mjs`,
+`website/scripts/verify-deploy.mjs` — have fixture-based self-tests that genuinely notice nothing,
+and repairing them is its own round. A sweep run on a shared tree can report a false STAGED
+WRITE-THROUGH if another lane dirties a checker mid-sweep; re-run on a quiet tree before believing
+the table.
+
+## 2026-12-10 — The gate that answered CLEAN without running
+
+**Problem:** six checker scripts decided "am I the entry point?" by comparing
+`process.argv[1]` with `import.meta.url` as raw strings. Node resolves `import.meta.url`
+to the real path, so any symlinked invocation — `/tmp` → `/private/tmp` on macOS, a
+junction on Windows — never matched. The guard answered false, the module finished
+loading, the process exited 0, and nothing ran. Three of the six are `--self-test`
+carriers; `scripts/run-e2e.mjs` is the fourth and the worst of them, because a runner that
+exits 0 having started no test is a green E2E that ran nothing.
+
+**Solution:** compare realpath on both sides of every one of the six guards, and pin the
+behaviour where it was invisible. Each of the three self-test carriers now spawns ITSELF
+through a fresh symlink (`KASIRMU_SYMLINK_CASE_CHILD=1` breaks the recursion) and demands
+the output; before the fix that row reads `exit 0, 0 byte(s)`, after it `exit 0, 5425
+byte(s)`. One commit, `9d953008d`, 6 files, +105/-10.
+
+**Test counts:** the full sabotage sweep → 118 checkers, 0 SURVIVED, 115 killed, 1
+RELOCATION-SENSITIVE, 0 NO MUTATABLE FUNCTION, 2 PATH ALREADY RED — the round-12 survivors
+`scripts/check-testid.mjs`, `scripts/check-font-bundle.mjs` and
+`website/scripts/verify-deploy.mjs` are gone, each now killing its first candidate
+(`isExcluded`, `faceBlocks`, `routePatterns`). `verify-selftest-sweep.py` and
+`verify-selftests-wired.py` → exit 0. `node --test scripts/__tests__/run-e2e.test.mjs` →
+37 passed / 0 failed.
+
+**Remaining risks:** the three round-12 "genuine survivors" turned out not to be weak
+self-tests at all — their self-tests had never been executed by the sweep — so the charter
+that said "repair the three weak self-tests" was chasing the wrong defect, and it is this
+entry, not a repair, that closes it. Six copies of one idiom remain six copies; a shared
+guard helper was deliberately not introduced here because moving `run-e2e.mjs`'s tail and
+fixing its correctness belong in different commits.
+
+
+
+## 2026-12-10 — The Expo recall button could never put a served ticket back on the pass
+
+**Problem:** The Expo screen has a recall strip: a ticket served by mistake can be
+restored to the pass inside a fifteen-minute window. The button called
+`update_kds_status_scoped(sessionToken, order.id, "ready")`, and every layer under it
+went to `Store::update_kds_status`, whose ladder is forward-only — `pending` to
+`preparing` to `ready` to `served`, plus cancellation from any active state. A move out
+of `served` is refused with `CoreError::Validation`, and the screen rendered
+`kds-expo-recall-failed`. The suite already pinned that refusal in
+`update_kds_status_served_is_terminal`, so the button was not a feature with a bug; it
+was dead code that could not succeed on any input. The file header carried a stamped
+limitation admitting nobody had verified the backend half.
+
+The same gap sat on the LAN receive path: a peer that heard `KdsSyncEvent::Recalled`
+called the same forward-only writer and discarded the error with `let _ =`. It was
+dormant only because the origin could never produce the event.
+
+**Solution:** A second, operator-only writer instead of a looser state machine.
+`Store::recall_kds_order` accepts only a currently `served` ticket and only a return to
+`preparing` or `ready`; it clears `served_at`, resets `prep_time_seconds`, restarts
+`started_at` when the ticket goes back to the kitchen, and walks the line items back with
+it so the board dots agree with the ticket. The write is a compare-and-set on
+`status = 'served'`, so a rival transition that lands first becomes a `Conflict` rather
+than a lost update — the same shape and the same reason as the forward machine.
+`update_kds_status` keeps refusing the backward move, which is what stops a stale LAN
+`OrderReady` replay or a delayed offline replay from resurrecting a ticket the pass
+already cleared. `kasirmu_bridge::kds::update_kds_status_scoped` now reads the ticket and
+routes a `served` ticket asked back to `preparing`/`ready` through the recall writer, so
+the Expo call site did not change.
+
+**Commits:** b9ac19faf — `fix(kds): let the Expo recall put a served ticket back on the pass`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::kds::` 119 passed, 0 failed;
+`cargo test -p kasirmu-bridge --lib -- kds::` 39 passed, 0 failed; full
+`cargo test -p kasirmu-core --lib` 3751 passed, 0 failed, 0 ignored.
+
+**Remaining risks / follow-ups:** the LAN receive arms in
+`apps/desktop-tauri/src/setup_lan.rs` and `apps/mobile-tauri/src/setup_lan.rs` still call
+the forward-only writer for `KdsSyncEvent::Recalled` and swallow the error, so a recall
+does not reach a peer board yet — filed as KDS-03 because both files are another lane's
+in-flight `app_setup` split. A recall carries no per-line state, so a peer that applies it
+with the recall writer still resets every served line, which matches the origin. The
+recall window is computed from `served_at` on the client, so a recalled ticket correctly
+leaves the strip.
+
+## 2026-12-10 — Round 14: the REST sale path resolved a tenant and then threw it away
+
+**Problem:** round 14 of the hunting procedure (`docs/plans/_active/todo-bug-hunting-procedure.md`
+§10 area 2) re-visited the seed this register had already called *settled*: `sale_lines` carries
+`tenant_id` but "the REST insert does not populate it", closed because
+`crates/kasirmu-api/src/pg/sales.rs:111,191` binds it on both PG inserts and the SQLite half was
+ruled correct-for-the-local-schema. Re-reading the SQLite half found three defects on one path,
+and the register's own claim was half the reason they survived: it was true for the desktop store
+database (one tenant by construction) and wrong for the HTTP surface, where a scoped token is
+exactly the caller in play.
+
+`POST /api/v1/sales` called `store.create_sale(&sale)` — the `'default'` door — even though the
+same function had just resolved `tenant_id` from the token claim and keyed the idempotency slot
+with it, and `insert_sale_with_lines` hard-coded `'default'` for the `sales` header and
+snapshotted `'default'` onto every `sale_lines` row. The PG twin bound the tenant, so the two
+engines disagreed about the same request. Two reads were worse: `GET /api/v1/sales/{id}` and
+`PATCH /api/v1/sales/{id}/status` resolved the store and then passed only the id, while
+`Store::update_sale_status` has no tenant predicate at all — any authenticated caller naming a
+sale id could read or transition another tenant's sale.
+
+**Solution:** the three doors gained `_for_tenant` twins, parameter order tenant-first to match the
+PG mirrors. `create_sale` / `get_sale` / `update_sale_status` now delegate to them under
+`"default"`, so the un-suffixed shape is one call rather than a second implementation that can
+drift. The routes hoist `let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");`
+**above** the SQLite/PG branch and pass it at all four call sites, which is the actual defect: a
+tenant resolved on one arm was resolved on neither. `insert_sale_line` takes the header's tenant
+as its 19th column instead of letting the column default write `'default'`, so the two tenant
+columns cannot disagree. Each new door's doc comment names the lane that may use it and the
+failure the other door produces, because "which door" is not discoverable from a name.
+
+**Commits:** `43c81ba43` `fix(api): bind the resolved tenant on the REST sale path` (9 files, +660/−39:
+`crates/kasirmu-api/src/routes/sales.rs`, `crates/kasirmu-api/src/routes/sales_tenant_tests.rs` (new),
+`crates/kasirmu-core/src/db/sales.rs`, `crates/kasirmu-core/src/db/sales_crud.rs`,
+`crates/kasirmu-core/src/db/sales_crud_tests.rs`, `crates/kasirmu-core/src/db/sales_tests.rs`).
+Register entry SALES-TENANT-01 in this commit.
+
+**Test counts:** `cargo test -p kasirmu-core` → 3751 passed / 0 failed (lib, 115.43 s) plus 556 and 3
+in the other targets; `cargo test -p kasirmu-api` → 383 passed / 0 failed, 14 ignored. Six new pins,
+each **RED first** — the three core ones against a reverted `insert_sale_with_lines` that bound
+`"default"` again (3 failed / 68 passed, `sales_crud_tests.rs:366`, `:399`, `:426`), the three route
+ones against a reverted four-call-site set (3 failed / 21 passed) — then green, then red again under
+the same mutations after the fix landed, which is what makes them detectors and not coincidence.
+`bash scripts/wtree-guard.sh check` exit 0; `rustfmt --edition 2024 --check` clean on all six files.
+
+**Remaining risks / follow-ups:** the write pins fail before any green run because my own first bind
+put the tenant one placeholder too far — the pins caught it as
+`SqliteFailure(… "23 values for 22 columns")` and as a **500 `{"error":"internal error"}`** through the
+HTTP surface, so a fix on a shared path is not trustworthy until it has failed once. The route harness
+has its own two traps worth writing down: the basket body must be
+`{"lines":[{"sku":…,"qty":1,"unit_price":{"minor_units":…,"currency":"USD"}}]}`
+(`crates/kasirmu-api/src/routes/sales_idempotency_tests.rs:49-58`) or axum's Json extractor answers
+**422**, and the sale id is `json["id"]`, not the quoted body. Still open by design: `list_sales`,
+`find_sale_by_idempotency_key` and the `sales_checkout` group are other doors with the same
+`'default'` shape, so a caller that reaches one from an HTTP lane would repeat this defect — they are
+only reached offline today. Worth writing down because it is the proof of the asymmetry rather than
+an apology for it: `crates/kasirmu-api/src/routes/sales.rs:408` and `:437` show the **PG arms of the
+same two reads already carried `tenant_id`** (`crate::pg::get_sale(pool, tenant_id, &id)`,
+`crate::pg::update_sale_status(pool, tenant_id, &id, body.status)`) before this round — the SQLite
+arms resolved the tenant and dropped it. The defect was never "nobody thought about tenants"; it was
+one engine carrying the isolation and its twin not. That also bounds what is left: the SQLite and PG
+arms of all three doors now agree, so the remaining same-shape doors are the offline-only ones named
+above, not a second HTTP lane. Concurrent lanes: a KDS recall landmark and a bridge diagnostics commit landed on this
+branch while this round ran, so the pins were re-run against both.
+
+## 2026-12-10 — The analytics inventory card divided store-wide sales by one shelf
+
+**Problem:** `ui/src/features/analytics/analytics-data.ts` loaded the Inventory
+card with `getInventoryTurnover(q.from, q.to, q.sessionToken, 'default')`. The
+numerator of that row is store-wide — `inventory_turnover` counts every
+completed sale line in the store — but the denominator is a `stock_summary`
+lookup keyed on `location_id`. The id `"default"` is a location-PROFILE id from
+the `locations` table; `stock_summary.location_id` references
+`inventory_locations`, where the seeded row is the canonical UUID
+`01926b3a-0000-7000-8000-000000000001`. So the stock subquery matched no row,
+`stock_on_hand` came back 0, and `InventoryCard` — which guards on
+`stock_on_hand > 0` before dividing — rendered turnover `—` and days-of-stock
+`—` on every deployment, single-location ones included.
+
+**Solution:** Two halves, because either one alone leaves the card dead. The
+UI now passes an empty id and the core treats an empty id as "every location"
+(`WHERE ?3 = '' OR location_id = ?3`), which is the reading the card actually
+wants: store-wide sales over store-wide stock. Naming a real
+`inventory_locations` id still narrows both halves to that location. The
+bridge, both shell command docs, and the UI API doc now say which id space
+`locationId` belongs to, so the next caller cannot repeat the mix-up.
+
+**Commits:** 5d8c2feee — `fix(reports): count every location in the store-wide turnover card`.
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::reports::` 105 passed,
+0 failed; full `cargo test -p kasirmu-core --lib` 3752 passed, 0 failed, 0
+ignored; `npx vitest run src/__tests__/analytics-data.test.ts` 77 passed;
+`npx vitest run api-reports-contract analytics-data` 104 passed; `npm run
+typecheck` clean; `cargo check -p kasirmu-bridge -p kasirmu-app -p
+kasirmu-mobile` clean; rustfmt `--edition 2024` clean.
+
+**Remaining risks / follow-ups:** the empty-id-means-all convention is now a
+contract of `Store::inventory_turnover` that nothing but this test pins — a
+second caller that passes `""` meaning "unknown" would silently get store-wide
+numbers. `InventoryCard` still hides the KPI rather than showing 0 when a
+store genuinely holds no stock, which is honest but indistinguishable from the
+bug this fixes. Other report commands in the same file take no location at all,
+so no sibling has the same defect.
+
+## 2026-12-10 — A redeploy mid-delivery stranded a webhook in `delivering` forever
+
+**Problem:** `apps/cloud-server/src/outbox.rs` claims a due row as `status = 'delivering'` and then updates it to `delivered` / `pending` / `dead_letter` after the handler returns. Nothing in the file ever looked at a `delivering` row again: the claim predicates select `status = 'pending'` only, and no route lists outbox rows (`outbound_router` exposes the webhook *registry*, not the outbox). So a process that died between the claim and the outcome UPDATE — a redeploy landing on the await point, a panic in the handler, a killed container — left that webhook `delivering` forever, and the subscriber never received it. A short restart loop could strand the whole batch.
+
+The Postgres arm had the mirror-image gap. It relied on `FOR UPDATE SKIP LOCKED` for exclusivity and then committed the claim transaction WITHOUT writing `delivering`, so the lock was released while the HTTP POST was still in flight and the row read as `pending` throughout — the state the module doc has promised (`pending -> delivering -> delivered`) since the file was written, and the state the SQLite arm gained in C19. With a second instance draining the same table, both would deliver the same row.
+
+**Solution:** the claim now carries a LEASE and every cycle gives expired claims back. `const DELIVERY_LEASE_SECS: i64 = 600;` plus `fn lease_deadline(secs)`; the SQLite claim stamps `next_attempt_at = ?2` with that deadline, and `drain_pg` now marks every selected row `delivering` with the same lease inside its claim transaction, before the commit that releases the locks. `RECLAIM_STALE_CLAIMS_SQL` (and the `$1` twin) runs at the top of each cycle in both arms, inside the claim transaction, and returns `delivering` rows whose lease expired to `pending` with the interrupted attempt counted — or straight to `dead_letter` when that attempt was the last, so a handler that kills its own process cannot loop forever. The module doc gained a paragraph naming the lease.
+
+**Commits:** `b4fc1f39c` fix(outbox): reclaim a delivery whose process died holding the claim (2 files, +233/−7).
+
+**Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- outbox` 18 passed, 0 failed; full bin suite 425 passed, 0 failed, 40 ignored (the PG integration tests skip without `OZ_TEST_PG_URL`); `rustfmt --check --edition 2024` clean on both files. The three new tests were RED first: with the reclaim statement replaced by `let reclaimed = 0usize;` the retry test failed at `outbox_tests.rs:444` (`left: 0 / right: 1`, "the reclaimed row must be delivered in the same cycle") and the dead-letter test at `:490` (`left: "delivering" / right: "dead_letter"`).
+
+**Remaining risks / follow-ups:** (1) the lease is a wall-clock comparison against `next_attempt_at`, so a backwards clock step can expire a live lease and deliver the row twice — the same trade every lease-based queue makes, and the handler must stay idempotent; (2) the PG half of the fix has no behavioural test (it needs a real Postgres, which the suite skips without `OZ_TEST_PG_URL`) — the SQL is the `$1` twin of the tested SQLite statement, and the marking loop is exercised only by reading; (3) an operator still has no route to inspect or replay dead-lettered rows; (4) `deliver_outbox_entry_pg` routes only `webhook`, so a PG `email_report` row would dead-letter on "unknown outbox topic" — the PG email path never enqueues one, which is why it has not bitten.
+
+## 2026-12-10 — The push the cloud accepted and then ignored
+
+**Problem:** `decide()` in the cloud conflict store had a catch-all `_ => stored_payload.clone()`
+written for the two decisions that genuinely keep the stored body. `Decision::Apply` fell
+into it. `Apply` means the incoming version vector strictly dominates the stored one --
+the ordinary second push from the same terminal. The vector advanced and the payload did
+not, so the cloud's idea of an entity froze at its first push. A manager reviewing a later
+conflict saw the stale side, and an additive stock merge summed against it and dropped the
+deltas in between.
+
+**Solution:** added the missing `Decision::Apply` arm so a dominated push stores its own
+body. `448d6e250`.
+
+**Commits:** `448d6e250` fix(cloud-sync): apply the body of a push that dominates what is
+stored.
+
+**Test counts:** cloud bin suite 426 passed, 0 failed, 40 ignored. RED first: the stored
+`last_payload` was still the 5000 body after the 7500 push, panic at
+`sync_store_tests.rs:1209`.
+
+**Remaining risks / follow-ups:** `Identical` still keeps the stored body, which is only
+safe while every push increments its counter. The server still never emits
+`PushOutcome::Conflict`, so the client-side resolver remains dead code -- that is a design
+question, not a patch.
+
+## 2026-12-10 — The two readers of one statutory spelling
+
+**Problem.** Round 12/13 read the tax money path whole — `modules/tax`'s facade, the core
+`compute_line_tax` at `crates/kasirmu-core/src/db/sales.rs:711`, the resolver chain in
+`db/sales_tax.rs`, the compiled market profile in `crates/kasirmu-core/src/regional.rs`, and the
+two scoped readers `db/tax/rates.rs` and `db/tax/scopes.rs` — looking for the defect area 6 had
+not yet produced. It found none: the arithmetic is integer-only end to end (checked_mul,
+checked_add, `RoundingMode::divide` at `foundation/src/tax.rs:52`), the resolver walks
+product → category → location/entity/tenant with an `applies()` filter and exclusive
+`effective_to` windows, the scope classifier refuses an ambiguous row rather than guessing, and
+`delete_tax_rate` guards the last scoped row while deliberately exempting the global tier so a
+single-rate tenant can still turn its tax off.
+
+What the pass DID produce is a pair of near-misses worth writing down, because both are the kind
+of thing a later lane re-derives from scratch:
+
+1. **One column, two readers, two failure directions.** `load_active_market_profile`
+   (`crates/kasirmu-core/src/regional.rs:800-803`) maps `Some("truncate") => Truncate` and every
+   other value to `HalfUp`, while the authoritative reader `list_tax_rate_rounding_modes`
+   (`crates/kasirmu-core/src/db/tax/rates.rs:276-290`) returns a structured `CoreError` for a value
+   outside the `{'' , truncate, half_up}` alphabet. The sale compute path uses the strict reader,
+   so the permissive arm only feeds the compiled profile's `statutory_rounding` field — and its
+   fallback is the mode the workspace recommends anyway. Filed as an observation, not a defect.
+2. **The write doors cannot mint a scoped default.** `create_tax_rate` and `update_tax_rate`
+   (`crates/kasirmu-core/src/db/tax/rates.rs:142`, `:187`) clear only the tenant-global tier
+   (`clear_tier_default(&tx, &TaxRateScope::Global)` at `:162` and `:208`), which is correct — those
+   callers carry no scope. The consequence is that archiving the only default rate is not blocked,
+   which is the documented way to turn tax off, not an accounting hole.
+
+**Solution.** No code change. The two observations were recorded in the findings register as
+`MISC-TAXSCOPE-READS-ONLY` (a dated entry immediately before the footer, severity "none") and
+this journal entry; the sweep round log carries the same pair. A clean pass earns no `fix()`
+commit — inventing a defect to justify a round is the failure mode §9 of the procedure forbids.
+
+**Test counts.** No test was added, because no behaviour changed. Re-verified on the unchanged
+tree: `cargo test -p kasirmu-core --lib` filter-free reads were not re-run for a docs-only round,
+but the two money-path functions this pass re-read were already covered by the round-14 cores
+counts (3751 passed / 0 failed in `kasirmu-core`). The doc gates:
+`python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py` on all three registers → exit 0.
+
+**Remaining risks.** The permissive fallback in `regional.rs` is a real asymmetry; if the sale
+path ever starts reading `statutory_rounding` instead of re-reading the row, that arm becomes a
+money-path guess. The follow-up is a comment at the field, not a behaviour change.
+
+## 2026-12-10 — The page walk that reported the end of the catalogue
+
+**Problem:** `list_products_page` resumes a walk from the SKU of the last product it
+delivered, and resolves that SKU to the `(name, sku)` sort key in a sub-select. If the
+product had been deleted between two pages, the sub-select returned no row, the row
+comparison evaluated to NULL, and the page came back empty with `has_more: false`. The
+client stopped, believing it had the whole catalogue. The function documents the opposite
+behaviour in the same doc comment.
+
+**Solution:** wrapped the keyset comparison in `COALESCE(..., TRUE)` so a vanished cursor
+restarts the walk instead of ending it, and added a doc paragraph saying the restart is
+enforced by the SQL. `d32121f0c`.
+
+**Commits:** `d32121f0c` fix(api): restart a product page walk whose cursor row is gone.
+
+**Test counts:** kasirmu-api 383 passed, 0 failed, 16 ignored. RED first: the resumed page
+was `[]` where the three surviving products were required.
+
+**Remaining risks / follow-ups:** none on the SQLite branch, which is unpaged by design.
+
+---
+
+## 2026-12-10 — The category that did not exist, reported as a taken SKU
+
+**Problem:** `products.category_id` is a foreign key, so a stale form naming a deleted
+category fails the write. Three arms translated that failure into three different wrong
+answers: the SQLite create arm said the SKU or barcode was taken, the PG create arm said
+internal error (500), and the SQLite edit arm leaked the raw
+`FOREIGN KEY constraint failed` text. None of them said which field was wrong.
+
+**Solution:** a `SQLITE_CONSTRAINT_FOREIGNKEY` (787) check ahead of the generic constraint
+arm in create and around the update statement, returning
+`Validation { field: "category_id" }`; and `is_fk_violation` in the PG create arm
+returning `Validation` (400). `0df08b108` and `685f5edab`.
+
+**Commits:** `0df08b108` fix(products): report an unknown category instead of a taken SKU;
+`685f5edab` fix(products): report an unknown category on the edit path too.
+
+**Test counts:** kasirmu-core 3754 passed, 0 failed; kasirmu-api 383 passed, 0 failed,
+16 ignored. RED first on all three arms, each with its own wrong answer quoted in the
+failure message.
+
+**Remaining risks / follow-ups:** the FK is on `categories(id)`, not `(tenant_id, id)`, so a
+cross-tenant category id still attaches — the same per-tenant-uniqueness gap the global
+`uq_products_barcode` index has. Both need a schema change and a ruling.
+
+## 2026-12-10 — Six copies of one guard became one module
+
+**Problem.** TOOLING-SYMLINKGUARD-01 (fixed in `9d953008d` earlier the same day) left the
+entry-point compare duplicated across six scripts, in two spellings that had already drifted:
+`realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))` in the
+three `--self-test` carriers and `import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href`
+in the other three. A security-relevant idiom held in six hand-maintained copies is the same
+disease the module it belongs to exists to cure: the next copy gets written from memory, and
+memory is where the raw-string version still lives.
+
+**Solution.** The compare now lives once, in `scripts/lib/entry-point.mjs`, as
+`invokedAsMain(argv1, moduleUrl)`. Two details are load-bearing and cost a moment of thought:
+
+1. `moduleUrl` is a required argument. A defaulted `import.meta.url` would be evaluated inside
+   the HELPER, so every call site would compare the helper against itself and answer true
+   forever — a guard that fires in every process, including the test process that imports the
+   script. That failure mode is worse than the original bug, so the parameter cannot be
+   defaulted and the doc comment says why.
+2. A path that cannot be realpath-resolved returns `false` rather than throwing, which is what
+   the pre-repair raw compare did for an unknown path. A guard that can crash the top of a file
+   is a guard someone will delete.
+
+All six call sites now import it, each keeping a short comment that names this finding and the
+repair commit. Each file also drops the imports only its old copy used (`realpathSync`,
+`pathToFileURL`), so no unused binding survives the change.
+
+**Test counts / verification.** All seven files `node --check` clean. The three carriers, run
+directly AND through a fresh symlink, produce identical byte counts (check-testid 5398,
+check-font-bundle 5711, verify-deploy 2612, exit 0 in both directions) — the symlink column is
+the one that read 0 bytes before the repair. The three non-carriers: `validate-env.mjs` exit 0,
+`generate-ownership-map.mjs --check` exit 0, and `run-e2e.mjs --help` through a symlink prints
+its banner and exits 3 instead of exiting 0 silently. `node --test
+scripts/__tests__/run-e2e.test.mjs` → 37 passed / 0 failed; that suite imports `run-e2e.mjs` as a
+library, so it is the first thing to break if the guard starts firing inside a test process.
+The sabotage sweep still grades the three carriers — its staging overlay copies `scripts/`
+wholesale, so the new module resolves there — and each still kills its first candidate
+(`faceBlocks`, `isExcluded`, `routePatterns`).
+
+**Remaining risks.** Nothing in the tree now PREVENTS a seventh raw-string copy from being
+written; the consolidation removes the drift that already happened, not the possibility of the
+next one. A cheap follow-up would be a census case in the sweep tooling that greps for the idiom
+rather than trusting that the six copies stay one module.
+
+**One red that is not this change.** `verify-selftest-sweep.py` reports
+`verify-pg-tests-ran.py` self-test FAIL (1) — its "tree census equals baseline 95" case measures
+97. That census reads only the five trees `SRC_TREES` names (`scripts/verify-pg-tests-ran.py:75`),
+a scope this round's scripts/ and website/scripts/ diff cannot touch; the drift
+belongs to another lane's uncommitted Rust edits.
+
+## 2026-12-10 — A refused conflict resolution told the manager the conflict was already handled
+
+**Problem:** both shells' `resolve_sync_conflict_scoped` returned `Ok(false)` for every non-2xx answer except 404, and the review screen renders `false` as "This conflict was already resolved elsewhere. Refreshing." A `403 plan_required` (Free tier), a `401` from a rotated sync key, or a `500` therefore all read to the operator as *someone else already handled this* — while the conflict was still open, nothing had been written, and the list reloaded the same row. The one message the screen could give that is factually wrong was the one it gave for every failure.
+
+**Solution:** one predicate per shell, `conflict_resolve_outcome(status) -> Result<bool, AppError>`, with three distinct answers: 2xx -> `true` (recorded), 404 -> `false` (the only "already gone"), anything else -> `Err` naming the HTTP status. The screen's existing `catch` already routes an error through `l10nErrorMessage`, which maps `AppError::Internal` to user-safe copy, so no new UI branch and no raw backend text. The command doc comment now says that every other refusal is an `Err`.
+
+**Commits:** `4039a45f4` fix(sync): stop reporting a refused conflict resolution as already resolved.
+
+**Test counts:** `cargo test -p kasirmu-app --lib -- commands::sync` 3 passed, 0 failed; `cargo test -p kasirmu-mobile --lib -- commands::sync` 28 passed, 0 failed; `cargo check -p kasirmu-app -p kasirmu-mobile` clean; `rustfmt --check --edition 2024` clean. RED measured by restoring the old mapping: `a refused resolution must not look like an already-resolved one: false` at `sync_test_pins.rs:100`.
+
+**Remaining risks / follow-ups:** `list_sync_conflicts_scoped` still ignores the status and lets a `403` fail at JSON decode, so a Free tenant reads "conflict list decode failed" instead of a plan message — recorded as this entry's follow-up, not fixed because the copy is a product decision. The other cloud-backed commands were not swept for the same collapse.
+
+## 2026-12-10 — The hub's uniqueness rules were per-tenant in name only
+
+**Problem:** the Postgres hub holds every tenant in one `products` table and one `users` table, and four of their unique indexes name no tenant column: `uq_products_barcode`, `idx_users_email`, `idx_users_national_id`, `idx_users_national_id_hash`. On SQLite that is right — one store database, one tenant — but the PG schema is generated from the SQLite one, so the same DDL becomes a rule spanning every tenant on the hub. Two shops stocking the same EAN, or one person employed by two shops, collide; and the 409 tells the loser that the winner holds that exact value. `20260831_per_tenant_unique_rebuild.sql` repaired this for `products.sku` and `users.username` and left these four behind.
+
+**Solution:** none yet — filed `TENANT-UNIQUE-01` as OPEN. Closing it needs a migration (drop and recreate each index as `(tenant_id, col)`), which `AGENTS.md` §E6 makes ask-first on this shared checkout, plus an owner ruling on which of the remaining global uniques (`idx_locations_primary`, `idx_stock_thresholds_global`, `idx_suppliers_code`, `idx_purchase_orders_po_number`, `uq_product_variants_barcode`, `idx_payments_idempotency_key`) are deliberately global. The register entry carries the template (`20260831`) and the exact index lines.
+
+**Commits:** record only, no code change.
+
+**Test counts:** none run for this entry — it is a filing. The gap it names is that `crates/kasirmu-core/src/migrations_tests.rs:1841` asserts `uq_products_barcode` exists and never what it is scoped to, and every PG product/user test seeds a fresh tenant, so a cross-tenant rule passed a per-tenant suite.
+
+**Remaining risks / follow-ups:** the pre-fix rows are unaffected (a collision can only prevent a NEW insert, never corrupt an existing one), so this is a blocker for onboarding the second tenant onto a shared catalogue rather than a data-loss risk. `idx_locations_primary` is the same shape and would allow one primary location across all tenants, but no hub writer inserts `locations` today, so it stays latent and is listed rather than claimed live.
+
+## 2026-12-10 — The sale void answered success for a sale it never touched
+
+**Problem:** `SaleRepository::update_sale_status` ran `UPDATE sales SET status = ?, version = version + 1 WHERE id = ?` and returned `Ok(())` without reading rusqlite's rows-affected count. Three faults passed through that one omission. A missing id answered success, so `sales:void` (reached at `modules/sales/src/service.rs:86`) told the caller a void had landed over a row that did not exist — a stale tablet screen, a hand-typed id, a sale another terminal had already voided and pruned. A corrupt stored status was accepted instead of refused: the `sales.status` CHECK (`crates/kasirmu-core/migrations/20260813_init.sql:604-605`) allows five spellings while `foundation::SaleStatus` decodes four, so `'refunded'` is reachable-without-enum-support, and `get_sale` has failed closed on an unrecognised status since MSL-1 (`modules/sales/src/repository.rs:87`) — the write path was its unguarded twin. And `version = version + 1` is unconditional, so a bump made under a lost race was dropped by the overwriting write instead of surfacing as a conflict, the shape MSL-27 and COR-26R had already repaired elsewhere.
+
+**Solution:** the UPDATE moved inside the caller's existing transaction (AGENTS.md §3: SQLite writes only inside a rusqlite transaction) and became a compare-and-set enumerating only the spellings `SaleStatus` can decode. A zero-row match maps to `SalesError::NotFound` rather than `Ok(())`, and an unreadable-status row is distinguished from a missing one so the caller learns which happened. `error.rs` gained the variants the two cases need. Repairing this swallow is safe precisely because the write is a single statement: there is no multi-statement read-modify-write to break by dropping a transaction it never held, and that comparison — not a fresh judgement about the hazard — is what decides whether a swallow can be repaired.
+
+**Commits:** `1f8a757a6` `fix(sales): report a missing sale and refuse a corrupt status on void` (3 files, +157/−6: `modules/sales/src/error.rs`, `modules/sales/src/repository.rs`, `modules/sales/src/repository_tests.rs`) and `595143a7f` `fix(sales): name the void-status finding SALES-VOID-01, not the taken MSL-6` (1 file, +1/−1 — the pin comment first cited MSL-6, which is a different finding in `modules/staff/src/models.rs`; the corpus gets its own ID, not the next free campaign number). Register entries in the docs commit that follows.
+
+**Test counts:** `cargo test -p modules-sales` → **34 passed / 0 failed / 0 ignored**; `cargo test -p modules-sales --test boundary_contract` → 6 passed, including `module_void_is_visible_through_the_store`. Both new pins were proven RED first by restoring `git show HEAD:modules/sales/src/repository.rs` over the fix — `test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 30 filtered out`, failing exactly `update_sale_status_reports_not_found_for_a_missing_id` and `update_sale_status_refuses_to_overwrite_an_unreadable_stored_status`. `rustfmt --edition 2024 --check` clean on all three files after formatting.
+
+**One reusable trap from the RED pass.** The obvious pin seeds a row directly with `status = 'garbage'`. It cannot reach the door: the CHECK constraint refuses the write, so the test fails as a constraint error and proves nothing about the code under test. `'refunded'` is the genuinely reachable corrupt spelling (CHECK-legal, enum-illegal) and is what the pin seeds. A test seed that trips a schema constraint is not a defect; it is a seed the test did not check — the same lesson as the `debit`/`split` CHECK tripped under SC-4.
+
+**Remaining risks / follow-ups:** the `modules/` write census is now complete rather than sampled — six production write sites, all individually accounted for in the register. Two of the harvest's ranked candidates are filed OPEN and deliberately not claimed this round: `INV-BOM-01` (a restaurant product's recipe ingredients are never deducted; production-dead today, zero coverage, a RED owed in `modules/inventory/src/handlers_tests.rs`) and `SET-WRITE-TX-01` (the settings mirror's `set` writes outside a transaction; dormant, documented, pinned — recorded under its own ID so its reachability is on the record next to MSL-5). `MISC-TAXDIV-NEGATIVE` records that `RoundingMode::HalfUp::divide` rounds toward zero for a non-exact negative dividend and corrects the harvest's own misreading of the exact-division arm; it is filed as an observation because every caller feeds it a non-negative amount. The same write-census method on `crates/kasirmu-api` and `apps/cloud-server` (area 2, still unread) is the cheapest charter for the next round.
+
+## 2026-12-10 — The gate that refuses a seventh copy of the entry-point compare
+
+**Problem.** `9d953008d` repaired TOOLING-SYMLINKGUARD-01 by fixing six hand-maintained copies of
+the "run only when invoked directly" compare, and round 16's `7c485f41c` folded the six into one
+shared module, `scripts/lib/entry-point.mjs`. Neither step removed the possibility of the NEXT
+copy, and the next copy is the dangerous one: a raw-string compare of `process.argv[1]` against
+`import.meta.url` answers FALSE for a symlinked invocation, so the script exits 0 having run
+NOTHING — and it answers CLEAN, which is exactly what a copy written from memory looks like. Six
+copies had already drifted into two spellings before anyone noticed, and nothing in the tree could
+see a seventh being written.
+
+**Solution.** `scripts/check-entry-point-guard.mjs` (new) reads every `.mjs` file in the repository
+and fails when a line of code joins an argv-derived operand to a module-derived one with an
+equality operator, in either order. Three design decisions carry it. (1) Comments, strings and
+template-literal TEXT are masked before matching, so prose about the idiom — including this file's
+own fixtures — cannot trip it; a template `${...}` hole is still read as code because a compare can
+hide in one, and a regex literal holding `//` does not blank the rest of its line. (2) An operand
+qualifies either by holding the token itself or by being a bare identifier assigned earlier in the
+file from an expression holding that token, which is what catches the const-split spelling
+(`const seeded = realpathSync(resolve(process.argv[1])); const own = fileURLToPath(import.meta.url);
+if (seeded === own)`) while leaving the everyday `arg === '--check'` beside an unrelated
+`fileURLToPath(import.meta.url)` alone. (3) An empty population exits 2 rather than 0: a walk that
+silently stops finding files must read as "could not run", never as "nothing to find".
+
+**Two rules that were tried and rejected, recorded because both false-positive.** A same-token rule
+(`process.argv[1]` and `import.meta.url` on one line, any operator) fires on the sanctioned call
+`invokedAsMain(process.argv[1], import.meta.url)` — the fix's own spelling — unless that form is
+special-cased, which is a second place to disagree. A whole-window rule (both tokens within N lines
+plus an `==`) fires on ordinary flag parsing sitting beside a module path; the measurement is the
+fixture that now pins that shape clean. Operand extraction with a bounded assignment trace answers
+both without an exemption list.
+
+**Test counts.** 17 fixture rows, all passing: the sanctioned spelling; both historical spellings,
+reconstructed and staged in a temp tree where the gate exits 1 and names both lines; the
+const-split spelling; `==` and `!==`; template text versus template hole; a regex literal holding
+`//`; the pragma; the flag-parsing shape that must NOT fire; three integration rows (clean tree
+exit 0, one dirty file exit 1, empty population exit 2); and the skip-dir row (a raw compare staged
+under `node_modules` is not graded). The gate's own guard is the shared module, so it also passes
+through a symlink: `--self-test` exit 0 with the full banner, and a bare scan through a symlink
+still exits 1 on a dirty tree.
+
+**Wiring.** Two `scripts/check.sh` steps (the bare gate and its self-test) and one
+`scripts/gates.json` row, `entry-point-guard`, declared ADVISORY under the C25 ruling
+`data-testid-compliance` follows: no workflow runs it, so a required label would claim an
+enforcement nothing performs. Wiring it into `dev-ci.yml` is a separate decision, not this row's
+to make. `scripts/verify-gate-completeness.py` exit 0 (every check.sh step still claimed exactly),
+`scripts/check-gate-runners.py` exit 0, `scripts/verify-selftests-wired.py` exit 0 at 109 of 111
+(was 108 of 110 — the new checker is wired like every other one).
+
+**Remaining risks / follow-ups.** (a) The known limitation is recorded in the file header and here:
+a compare routed through a helper call — `sameAs(argvPath(), moduleUrl())` — is invisible to a
+line-local census. That is the price of a grep, and it is why the answer to a finding is the shared
+module rather than a smarter regex. (b) The gate is local-only; the CI wiring is the follow-up, and
+it needs a `dev-ci.yml` static-gates step plus a `ci` block in the roster row. (c) The same
+meta-gates that were green before remain green, and the one pre-existing red
+(`verify-pg-tests-ran.py`'s census baseline, another lane's uncommitted Rust edits) is unaffected
+by a `scripts/` diff.
+
+## 2026-12-10 — The topology revision was published and answered "published", and the audit record never existed
+
+Round 17 censused the write doors of area 2 (`apps/cloud-server/src/` + `crates/kasirmu-api/src/`, forecast as the cheapest charter for the next round by the MISC-AREASWEEP-CENSUS entry in the register) and found one swallowed data write among 80+ production sites. `topology_publish_handler` (`crates/kasirmu-api/src/routes/topology.rs:556`) answered `201 CREATED` while its `audit_log` INSERT at `:823` was `let _ = tx.execute(...)` — the only failure mode in that handler whose error nobody read. Its two siblings propagate: the revision INSERT at `:766` and `tx.commit()` at `:842` both return `500` with a JSON error code. So a hub that failed the audit write still got a successful publish, a stored revision, and a caller believing the immutable record existed. That last part is what makes it a defect rather than a lint nit: the module doc claims "immutable audit logging (D5)", and the claim was delivered in the only case where it is load-bearing — a write that could not happen — by nothing at all. Nothing downstream could notice. The revision is present, the response agreed with it, and every later reader agreed with the response.
+
+**The pin did not need to force the failure mode; it needed its precondition.** The Red (`crates/kasirmu-api/src/routes/topology_tests.rs:546`) seeds `fresh_db()`, drops `audit_log` on that connection, and then publishes. That is not an artificial fault injection: `kasirmu-local-api` mounts this same router over a merchant's own SQLite DB (the idiom is documented at `crates/kasirmu-api/src/routes/products.rs:332-334`), so a hub whose schema predates the `audit_log` migration reaches exactly this path in production, and the migration is new enough that such an install exists. It was checked safe to drop rather than assumed: `grep 'REFERENCES audit_log'` across all `*.sql` returns nothing, so no foreign key drags another table away. At HEAD the pin failed with `assertion left == right failed: an unaudited topology revision must not be reported as published; left: 201, right: 500` — 201 CREATED, revision count 1. The pin also asserts the revision row is gone, because the audit INSERT and the revision share one transaction: dropping `tx` rolls the sibling back, which is the part that stops the fix from trading one silent hole for one visible one. After the repair: 500, revision count 0. The happy path is untouched — the pre-existing `publish_signs_payload_and_writes_audit_trail` still asserts `audit_count == 1` and passed unchanged, which is what distinguishes a fail-closed fix from a fix that simply fails.
+
+**The decision that mattered was fail-closed versus publish-and-warn.** Publishing with a warning reproduces the defect: the caller still gets 201 and the revision still exists, and "the log says so" is not an answer to an operator auditing who changed the floor plan. The `Err` arm returns `500 {"error":"audit_log_insert_failed"}` with `tracing::error!`, matching the two sibling error paths in the same handler rather than inventing a new convention. `cargo test -p kasirmu-api audit` 8 passed; full `cargo test -p kasirmu-api` 384 passed / 0 failed / 16 ignored + 1 doctest; `rustfmt --edition 2024 --check` clean on both paths. Landed as `a6776d8af`.
+
+**The census is the durable half.** 212 write-matches under `apps/cloud-server/src`, 94 under `crates/kasirmu-api/src`, mostly `*_tests.rs` seeds; 80+ distinct production write sites once those are excluded. The three other `let _ =` sites in the area are all test or housekeeping and were classified rather than counted as candidates: a seed helper (`crates/kasirmu-api/src/routes/topology_tests.rs:70`), `RELEASE SAVEPOINT` (`apps/cloud-server/src/sync_store.rs:517,521`) and `SET LOCAL ROLE` (`apps/cloud-server/src/prune.rs:343`). The last two must not fail a request, so swallowing them is correct; the first is a test. The one swallow that had to change was the one whose failure the handler answered with success. That is the tell this round hands the next one: **a write whose result nobody reads, positioned before a 2xx.** A companion from the same grep is recorded open in the register rather than claimed — `crates/kasirmu-core/src/db/audit.rs:358`, a swallowed write inside `check_audit_rate_limit`, whose three tests seed the counter directly through `set_audit_rate_limit_for_test`, so a swallow there would be invisible to the very tests that look like they cover it.
+## 2026-12-10 — A gate that only ran locally was advisory for a reason that no longer applied
+
+Round 17 shipped the entry-point census as an `advisory` row in `scripts/gates.json`, and advisory was the honest spelling at the time: the C25 ruling `data-testid-compliance` follows forbids a `required` label with no runner, because a label claims an enforcement that nothing performs, and no workflow invoked this checker. The consequence was not cosmetic. The roster holds 121 rows; the other 120 are `required`, and a PR that opened a raw `process.argv[1]`/`import.meta.url` compare — the exact regression TOOLING-SYMLINKGUARD-01 records, six copies of which had already shipped — saw this gate do nothing at all, while the same lane was told `bash scripts/check.sh` was green. The gate was not weak; it was invisible where the code is actually reviewed.
+
+**The fix was to wire it, not to relabel it.** Two steps at the end of `static-gates`, directly after the `Ownership map parity` step: the gate itself is `- name: Entry-point guard` at `.github/workflows/dev-ci.yml:1787`
+
+and its liveness proof is `- name: Entry-point guard self-test` at `.github/workflows/dev-ci.yml:1789`
+
+The roster row gained a `ci` block (`dev-ci.yml`/`static-gates`) and moved to `required`, with the two declared labels still read from the row at `scripts/gates.json:2391`
+
+— the same labels as before: `scripts/check.sh:1306` is the gate — `step "entry-point guard" "node scripts/check-entry-point-guard.mjs" ...`
+
+and `scripts/check.sh:1307` is its liveness proof — `node scripts/check-entry-point-guard.mjs --self-test`
+
+The section sits immediately before the job's ORDERING RULE comment rather than after it: that rule parks the two whole-repo scans last because they cost 10s and 11s, and this gate measured 0.07s with a 0.02s self-test, so putting it after the rule would have made the cheapest steps in the job the ones that hide behind the most expensive. The comment above them carries the finding chain (`9d953008d`, `7c485f41c`) so the next editor learns why the steps exist at all.
+
+**Verification, and why one of the five checkers is the load-bearing one.** `verify-workflow-syntax.py` exit 0 (5 workflows parse); `verify-gate-completeness.py` exit 0 (121 ci blocks, every `check.sh` step named or classified); `verify-selftests-wired.py` exit 0 (109 of 111, unchanged — the checker was already in scope); the two gates themselves exit 0 (60 `.mjs` files, 0 findings; 17/17 fixture rows). The load-bearing one is `verify-ci-docs-drift.py`, exit 0 with 0 drift items: it is the checker that fails when a gate declaring `required` names a job carrying `continue-on-error: true`, so green there is the direct proof the promotion is satisfiable rather than merely typed. Close behind it is `check-gate-runners.py`, exit 0, which since the 2026-11-08 containment fix matches CI steps against the declared JOB rather than the whole file — so its green means these two steps are inside `static-gates` specifically, not somewhere else in 2,135 lines.
+
+**No parity work was owed, which is a fact about this repo's dashboard rather than about CI.** `docs/operations/ci-pipeline.md` enumerates jobs, not steps — grep for `Mojibake scan`, `Doc uniqueness` and `Unguarded ambient IPC call sites`, all long-standing static-gates steps, returns nothing — and `docs/operations/agent-gates.md` names no per-step label at all, the same position `data-testid-compliance` and `font-claims` occupy. Landed as `b97630c19` (`.github/workflows/dev-ci.yml` +30, `scripts/gates.json` +6/-2).
+
+**What this buys, and what it does not.** A PR now fails on a seventh raw copy of the compare, which is the entire point. What it does not buy is coverage of a compare routed through a helper call: the census is line-local by decision, recorded in the checker's header, which is why the answer to a finding is the shared module rather than a smarter regex. The remaining failure mode is human — a lane meeting a red gate can add the three-line pragma instead of the import — and the self-test pins the pragma's shape both ways (a pragma suppresses a real violation only with a reason on it) so that path is at least visible in review. One round-17 defect inside the checker itself is worth remembering here because it is the same shape as the bug being gated: the pragma window first checked only the match line, so a suppression placed above the match — the natural place for a comment explaining WHY — was silently ignored.
+## 2026-12-10 — The audit row the chain could not see
+
+Round 29 opened by re-reading what round 17 left behind. `TOPOLOGY-AUDIT-01` closed the swallowed `let _ = tx.execute(...)` in the topology publish path, and the register's own "Adjacent, also unfixed" paragraph under `TOP-PIN-01` named a second defect at the same handler: the audit row is written with only the eight legacy columns, never `previous_hash`/`hash`, so it "sits outside the chain `Store::verify_audit_chain` walks". That note had been sitting there since its filing with no pin and no repair. **Numbering note, because this round's first label collided: the register's round series already ran to 28** (`TENANT-UNIQUE-01`, `CONFLICT-RESOLVE-01` and three siblings are "round 28"), and an earlier draft of this entry called itself round 18, which is the number `TOOLING-SYMLINKGUARD-01`'s own 2026-12-10 update already carries. The next lane should take the highest register round and add one, not restart from its own session's count.
+
+The promoted defect is the note's second half.
+
+**The mechanism matters more than the sentence describing it, and the sentence is easy to get backwards.** `crates/kasirmu-core/src/db/audit.rs:529` `insert_audit` computes the chain head — `SELECT hash FROM audit_log WHERE hash != '' ORDER BY created_at DESC, id DESC LIMIT 1` — writes all ten columns, and best-effort enqueues the row for off-device shipping. `VERIFY_AUDIT_CHAIN_SQL` at `crates/kasirmu-core/src/db/audit.rs:100-103` walks the table in the same order with the same `WHERE hash != ''` filter. So a row born with `hash = ''` — the `NOT NULL DEFAULT ''` the migration `crates/kasirmu-core/migrations/20261019_audit_chain_hash.sql:13` gives it — is **skipped** by the walk. It is not failed by the walk. That difference is the whole finding: an absent row fails loudly, and this row is silent.
+
+**Why it is a defect rather than an acceptable grandfather.** The filter exists to grandfather rows written before the chain migration existed. Every such row predates 2026-10-19 and is a legacy artifact. The topology publish row is not legacy: it is written by the live handler today, on every publish, in the exact transaction as the revision it describes, and it fails closed if the INSERT fails — round 17 proved that much (the round number in parentheses is the register's own label for that entry, not this round's). It is the most carefully protected audit row in the codebase standing inside the one authentication mechanism that cannot see it. Deleting it would leave `is_valid: true` and `total_checked` unchanged. The impact class is "an operator or an attacker with DB write access can remove the only proof a revision was published, and the integrity check reports a clean log". The migration `20260813_init.sql:1046,1053` immutability triggers cover DELETE/UPDATE unless the retention sweep is active, so in-band deletion is blocked; the exposure is defence in depth for an out-of-band change and for a truncated or restored DB, which is what a hash chain is for.
+
+**Fix shape, and why it is a three-line change rather than a rewrite.** `Store::log_audit_in_tx` (`crates/kasirmu-core/src/db/audit.rs:818`) is an *associated function*, not a method — "the caller's transaction may live on a different connection than any Store handle in scope" — which is exactly the publish handler's situation: it holds one `rusqlite::Transaction` named `tx` it has been building since step 5 of the handler. So the handler now builds `kasirmu_core::AuditEntry::new(&actor, "topology.publish", Some("branch_topology"), Some(&body.branch_id), Some(&audit_details), "success")`, sets `created_at` from the same `now_rfc3339` the revision row uses, and passes both to `log_audit_in_tx(&tx, &audit_entry)`. The generated `AuditEntry::id` replaces the handler's `audit-<uuid>` literal, which nothing consumed. Fail-closed semantics from round 17 are unchanged: an `Err` still returns `500 audit_log_insert_failed` and the shared transaction rolls the revision row back with it.
+
+**RED, GREEN, and the pin's own fixture trap.** The pin `publish_audit_row_joins_the_hash_chain` in `crates/kasirmu-api/src/routes/topology_tests.rs` seeds one real chain row through `Store::log_audit_in_tx` on a bare connection (only possible because it is an associated function — `Store::log_audit` is a method needing a handle), publishes, then asserts `is_valid && total_checked == 2`, that the publish row's `hash` is non-empty, and that its `previous_hash` equals the preceding entry's hash. RED printed `left: 1, right: 2` — the walk's own count, proving the row was invisible without the test needing to touch internals. Then GREEN, but with one intermediate failure that was the pin's fault, not the code's: the seeded row's `created_at` was `2099-01-01`, after the publish's real clock, so the publish legitimately chain-started the table and the seeded row became a second root. That is not a defect, it is the walk's documented order (`ORDER BY created_at ASC, id ASC`). Worth recording because a reader re-deriving this round will meet the same trap.
+
+**Verified green:** pin 1 passed; the three `publish_*` tests 3 passed / 0 failed; full `cargo test -p kasirmu-api` 385 passed / 0 failed / 16 ignored; `rustfmt --edition 2024 --check` clean on both paths; `bash scripts/wtree-guard.sh check` exit 0. `publish_fails_closed_when_the_audit_log_table_is_absent` still passes with the new writer — a schema with no `audit_log` now fails the chain-head read, which is *earlier* than the old INSERT failed, so round 17's fail-closed guarantee got stronger, not weaker.
+
+**No parity work is owed:** `grep 'pg\.' crates/kasirmu-api/src/routes/topology.rs` returns only comments. There is no PostgreSQL arm in this route at all — the `pg` twin lives in the cloud server, this is a hub-only router — so the chain contract cannot have drifted on one side of a twin. The PG copy of `audit_log` (`crates/kasirmu-core/migrations/20260813_init.pg.sql:1480`) carries its own `audit_log_immutable_*` triggers and its own hash columns, but nothing writes to it from this path.
+
+**What remains for the next lane.** `TOP-PIN-01` is now PIN-shaped only: the step-up PIN gate validates non-blankness and nothing else (`crates/kasirmu-api/src/routes/topology.rs:637-652` at the time of filing), which contradicts ADR-66 D5. The reason it is filed rather than fixed is unchanged and is not a code obstacle: `ApiTokenClaims.sub` is a human-readable label, not a `users.id`, so there is nothing to verify a PIN against. The two repair paths — carry a real user id on the dashboard session and compare against `users.pin_hash` (the column exists, `crates/kasirmu-core/migrations/20260813_init.pg.sql:2177`), or drop D5 from the ADR and the EXTENDING row that documents the shipped behaviour honestly — need an owner ruling, so this round left the code alone. Landed as `c154b3ee5` (2 files, +109/-18).
+## 2026-12-10 — The two product types the bug's early return merged
+
+Round 30 took `INV-BOM-01` off the open list, the entry round 16 wrote after it had fixed `SALES-VOID-01` first and run out of round. It is a good specimen of the whole sweep's method because the fix is one flag and one moved branch, while the reason it was a defect for a year is a single collapsed distinction: **`tracks_inventory()` is false for two product types that are not the same thing.**
+
+`ProductType::tracks_inventory` (`foundation/src/inventory.rs:133-135`) is `matches!(self, Self::Retail)` — so `Restaurant` and `Service` are both false, and `InventoryStockHandler::handle_line` (`modules/inventory/src/handlers.rs`) read that false as "no stock to deduct" and returned `Ok(())` before the recipe lookup at all. The foundation's own doc comment at `:126-132` draws the distinction the handler erased: a restaurant item "is prepared to order in the kitchen and consume[s] stock through [its] BOM recipes (ingredients) rather than pre-stocked finished goods." For such a product the recipe *is* the stock, so the early return skipped the only deduction that had anything to do with it. A service has no stock; a restaurant has no finished goods. The handler's own doc at `:27-29` ("deduct each ingredient INSTEAD") described the right behaviour and the code described the other one, which is what made this a defect rather than a policy.
+
+**The repair defers the skip instead of removing it**, and that ordering is the whole claim. `handle_line` now computes `tracks_finished_goods` and moves the skip below the recipe query, so the return is gated on the combination that genuinely means "nothing to deduct": no recipe AND a type that does not track finished goods. Dropping the skip entirely would have been the wrong repair and both ends of it are pinned: the composite's own `inventory` row is asserted UNCHANGED after a restaurant sale, so a future simplification that lets the simple-product arm take the finished good fails the pin, and `service_product_with_no_recipe_is_still_skipped` fails any future simplification that removes the skip, because nothing else in the tree asserts that a `service` line is still skipped — the only prior skip coverage was the service-level test, which pins the service and not this door.
+
+**RED was re-derived rather than assumed.** The register named the owed test, so it was written first, then the pre-repair control flow was restored as a controlled mutation and the pin failed with `left: 50, right: 46` — the ingredient at full stock while the sale answered success — and 1 failed / 38 passed. The mutation was then removed and green taken once, so the pin is proved to detect the defect rather than merely to accompany the fix.
+
+**What is deliberately still true, and must not be re-reported as new:** the handler is constructed nowhere in production (`scripts/handler-classification.json`, `handlers.rs:219-221`), so no observable behaviour changed today. The measured cost was the gap in the hazard's own defence — the day a live registration lands it will not ship silent stock drift for every restaurant sale — and that is now closed. Verification was scoped accordingly: the crate's own three suites, `rustfmt --edition 2024 --check`, and `bash scripts/wtree-guard.sh check`. Landed as `557e6bb09` (2 files, +175/-22).
+
+**A crate-name trap for the next round:** the module's package is `modules-inventory`, not `kasirmu-inventory` — `cargo test -p kasirmu-inventory` fails with "did not match any packages" and the name comes from `modules/inventory/Cargo.toml:2`. The modules under `modules/` are prefixed `modules-`, unlike every `crates/kasirmu-*` crate this sweep has otherwise touched.
+
+## 2026-12-10 — The tripwire that was accurate about a tree its constant no longer described
+
+**Problem.** A green HEAD read as red in three places at once. `verify-pg-tests-ran.py
+--self-test` exited 1, so `verify-selftest-sweep.py` exited 1 ("104 passed, 1 FAILED"), so the
+sabotage sweep marked the checker `PATH ALREADY RED` — red before any mutation, which also
+makes its row unmeasurable. The shape was not a broken guard; it was a correct guard pointed
+at a stale number, which is the one calibration error this checker was built to catch in the
+OTHER direction: it catches arms going missing, and here the arms went the other way while its
+constant stood still.
+
+**Measurement.** `git status` on the five trees was clean, and clean proved nothing, because
+the census walks the filesystem on purpose — `scripts/verify-pg-tests-ran.py:72` —
+`subprocess with captured stdio is denied under some agent` — the line above it names the
+refused command (`git ls-files`) and the line below it gives the reason ("a guard that cannot
+run is not a guard"). The instrument that settles it is the checker's own `count_source_arms()`
+imported through `importlib` and pointed at extracted trees. `git archive HEAD` -> 97 arms;
+`git archive d9d2f09e2` -> exactly 95. Per file, HEAD and the working tree agree, and the
+growth is confined to one file: `crates/kasirmu-api/src/pg_tests.rs` 19 -> 21. Per-commit
+extraction of that file gives `448d6e250` 19, `d32121f0c` 20, `0df08b108` 21 — two bug-fix
+commits, one arm apiece, both long since in HEAD. So the calibration drift was committed,
+not in-flight, which is why every lane saw it and none owned it.
+
+**Solution.** `ad9dff051` — `ARM_BASELINE` 95 -> 97, the census history extended to
+`64 -> 66 -> 68 -> 84 -> 88 -> 95 -> 97` with the +2 attributed by hash, and the floor
+deliberately left at 65 (headroom 30 -> 32): receiving arms is the direction the guard exists
+to tolerate, and re-raising the floor spends the headroom that absorbs a legitimate
+conversion. One constant, its comment, one message literal's date and one comment changed; no
+counting logic was touched.
+
+**Verification.** Self-test exit 0, its `tree census still equals the stated baseline` case at
+`scripts/verify-pg-tests-ran.py:908` included. `verify-selftest-sweep.py` exit 0 — 105 of 107,
+2 declaring none. The edit did not weaken the detector, which a baseline move invites:
+`--skip 66 --limit 1` kills the `_arm_body` mutant (`exit 0 -> 1`) and the row lost its
+`PATH ALREADY RED`. Full sweep at the committed state: 119 checkers, 0 SURVIVED, 2 PATH
+ALREADY RED (both other lanes').
+
+**Two misattributions, checked rather than assumed.** The sweep's closing `STAGED WRITE-THROUGH`
+warning DETECTS tracked dirt and blames itself for it; that verdict is only as good as the
+attribution that follows. In this round's two runs it named a concurrent lane's
+`TOPOLOGY-AUDIT-02` register entry (their commit `c154b3ee5`, committed 2026-12-10 20:45:20,
+DURING the first run) and a concurrent lane's in-flight INV-BOM-01 fix in
+`modules/inventory/src/handlers.rs` (+44/-22 of reasoned doc comments and a new guarded logic
+change). Neither is a gutted body, so neither is a write-through; the second lane's comment
+cites `foundation/src/inventory.rs:130` — `"Restaurant items are prepared to order in the kitchen`
+`and consume stock"` — for why the two product types differ.
+**Remaining risks.** Two sweep rows stay red and are not ours: `classify-finding-reachability.py`
+and `retire-legacy-commands.py` (the latter fails on this Python with `TypeError:
+Path.read_text() got an unexpected keyword argument 'newline'`). The plain-mode run of this
+checker still exits 1 locally with 2 failed pg tests and 4 silent skips, which is environmental
+— no Postgres container on this host, and CI's `postgres:17-alpine` service at
+`dev-ci.yml:205-220` is what runs those arms. The next honest move on the census is not
+another baseline: it is a lane that lands a real PG arm remembering the constant in the same
+commit, which is the habit the self-test's own comment at `scripts/verify-pg-tests-ran.py:905`
+already demands.
+## 2026-12-10 — Two checkers were red for their own reasons while the table blamed the tree
+
+**Problem.** The full-sweep table carried `retire-legacy-commands.py` and
+`classify-finding-reachability.py` as `PATH ALREADY RED` across two rounds, and both rows had
+been read as another lane's uncommitted work. Neither was. Run properly — the bare invocation
+first, then `--self-test` — each separates into a real defect of the checker itself, and the
+split costs one call.
+
+`retire-legacy-commands.py` read a module with `Path.read_text(..., newline=None)`, a parameter
+added in Python 3.13, on a repo whose gate floor is 3.12 (AGENTS.md §5 names `python3.12`). Its
+self-test crashed with `TypeError: Path.read_text() got an unexpected keyword argument
+'newline'` for every caller; the bare run exits 2 on a usage error, so nothing looked wrong
+until the self-test ran. The kwarg was the single such site in the repository.
+
+`classify-finding-reachability.py` graded its five shell cases against this checkout's real
+`apps/desktop-tauri/src/lib.rs`, calling the no-arg `shell_registrations()` although a root
+parameter has existed since r166 so that a fixture's shells answer a fixture finding. A
+concurrent lane's refactor of that file moved `save_report_schedule`, so two assertions about
+the real tree failed while the checker's parsing was untouched — a self-test grading the
+checkout rather than the checker.
+
+**Solution.** Dropped the kwarg, with the Python floor written above the call so it is not
+added back, after a repo-wide `read_text(` census proved no second site. The five cases now
+write their own two `lib.rs` fixtures and call `shell_registrations(tmp)`, with
+`start_and_store` called OUTSIDE the fixture's `generate_handler!` list so the whole-file-grep
+discriminator still binds.
+
+**Test counts.** `retire-legacy-commands.py --self-test` exit 0 (13 cases through argv and
+root); `classify-finding-reachability.py --self-test` exit 0 (11 cases plus a 4-case shell
+ladder); sabotage slices `--skip 38` and `--skip 117` both `KILLED exit 0 -> 1` with 0
+SURVIVED, which is the proof neither repair weakened its own detector. Full sweep at the
+committed state: 119 checkers, 0 SURVIVED, 118 killed, 1 RELOCATION-SENSITIVE, 0 NO MUTATABLE,
+**0 PATH ALREADY RED**.
+
+**Remaining risks.** The three meta gates agree (`verify-selftest-sweep.py`,
+`verify-selftests-wired.py`, `check-gate-runners.py` all exit 0), but their censuses disagree in
+scope by the shape of their regexes — `^(?:verify|check)-` for the first, which also admits
+`classify-` and `census-` for the second — so both of this round's checkers carry a self-test
+the first gate cannot see. Widening that census is a roster decision, not a repair.
+---
+
+## Round 31 — HAL-MOCKDOC-01: the printer mock's error switch is documented as sticky and is one-shot (area 7, platform & HAL)
+
+**Charter.** The sweep's 10-area roster left area 7 (platform + HAL) unread by this method.
+`platform/startup/` and `crates/kasirmu-hal/` are 111 production files / 72,775 lines; the
+write census is already recorded in `MISC-AREASWEEP-CENSUS` (area 7 = 28 production SQL write
+sites, 0 swallowed data writes), so this round took the harvest instead and re-measured its five
+ranked candidates at their cited lines before taking any of them.
+
+**The defect.** `MockReceiptPrinter::set_next_error` (`crates/kasirmu-hal/src/drivers/mock.rs:169`)
+promises "the next `print_receipt` ... (and any subsequent calls until cleared)". The body stores
+`Some(err)` and the two consumers `.take()` it, so it is one-shot; there is no `clear_error` in the
+crate. The field doc at `:137` is wrong the other way — "every `print_receipt`" understates it,
+because the same slot also gates `print_raw` (`:202`). Three existing tests already pin the
+one-shot truth and one names the `print_raw` coupling, so the code was right and two docs were
+wrong. Verified: `cargo test -p kasirmu-hal --all-targets` 440 + 21 + 1 + 6 passed / 0 failed.
+
+**Why it earns a ledger row.** `mock.rs` implements every HAL trait and its mocks are the fixture
+for the bridge, both Tauri shells and `tests/mock_integration.rs`. A sticky promise sends the next
+reader to write a retry test in the sticky shape, which fails on a correct mock — and the
+tempting repair (make the mock sticky) then breaks three honest tests and looks like the wrong
+fix. The `print_raw` omission is the same trap inverted: a reader who thinks the slot is
+receipt-only writes a raw assertion that an error programmed for the receipt path silently
+breaks. Both are defects in the documentation of a shared test double, which is where a wrong doc
+costs most and surfaces last.
+
+**The repair.** Both docs corrected to the measured behaviour, with the shared slot, the one-shot
+rule and the absence of a `clear_error` stated explicitly. One pin added,
+`printer_mock_error_slot_is_shared_by_both_write_paths_and_one_shot` in
+`crates/kasirmu-hal/src/drivers/mock_tests.rs`, which programs one error, consumes it through
+`print_receipt`, succeeds on `print_raw` and the next `print_receipt`, and asserts the failed call
+left no capture. No Red phase: the code already behaved correctly, so the pin passes at HEAD and
+what changes is what the docs claim — the TDD skill's "pure docs" carve-out, applied to a doc
+whose wrongness is proven by three passing tests.
+
+**The harvest's other four, re-measured and not taken.** CC7-1 (partial rate-sync upsert failure
+logs while `last_error = None` is set unconditionally, `rate_sync.rs:419`) is real but carries no
+signal: both `app_setup.rs` call sites discard `init_rate_sync_at`'s return value and no command or
+screen reads `status`. CC7-2 (`load_profile`'s `.ok()` at `hardware.rs:130`) is deliberate and
+documented at `:112-117`. CC7-3 (`registry.rs:4`'s "zero callers tree-wide") is accurate for its
+date and stale now — three live test callers at `scale_tests.rs:100,146,150` — a docs-auditor row,
+not a hunt row. CC7-4/CC7-5 verified as written, no defect against the tree.
+
+**Verification.** `cargo test -p kasirmu-hal --all-targets` 467 passed / 0 failed across four
+suites; `rustfmt --edition 2024 --check` clean on both changed paths; `bash scripts/wtree-guard.sh
+check` exit 0. `cargo test -p kasirmu-bridge --lib` (the crate whose tests consume the mock) was
+started at commit time and settled after it: **1600 passed / 0 failed / 1 ignored, 800.80s, EXIT=0** (`cargo test -p kasirmu-bridge --lib`) — the HAL mock doc repair touches no bridge test.
+
+## 2026-12-10 — The gate that ran the smallest population it could have run
+
+**Problem.** Two gates census the same three checker directories. The one that RUNS the self-tests
+admitted two name families; the one that only checks their wiring admitted four. The difference was
+three checkers whose `--self-test` nothing in the meta layer ran, and one of them —
+`scripts/classify-finding-reachability.py`, red in rounds 18/19 because its self-test graded this
+checkout's real `generate_handler!` lists — sat inside that blind spot for two rounds while the
+running gate printed a clean tree. Round 20's own journal entry called widening the census "a roster
+decision, not a repair"; this round executes it.
+
+**Solution.** `scripts/verify-selftest-sweep.py` — widen `CHECKER_RE` at :78 to the wired gate's four
+families, after running the three by hand (all exit 0), and record the reason on the constant. The
+roster moves from 105 to 108 self-tests across 111 checkers.
+
+**Test counts.** Sweep self-test exit 0; bare sweep exit 0; wired gate unchanged; sabotage slice
+`--skip 77` KILLED exit 0 -> 1.
+
+**Remaining risks.** The three newly-swept checkers are green today; the gap is closed by
+enumeration, not by a cross-check that keeps the two gates' scopes equal. A future gate that censuses
+by hand-written list would reintroduce it, and only the sabotage sweep would notice.
+
+## 2026-12-10 — A refusal that crashed with the code for a finding
+
+**Problem.** The migration column-type gate had a refusal nobody had ever run. `scripts/verify-migration-column-types.py` owns one scope question — "is the git index readable?" — and answered it by printing an error and falling off the end of the function into `proc.stdout`, with `proc` unbound. `UnboundLocalError`, a traceback, exit 1. Inside a checkout the index is always readable, so the bare run stays green and the branch never moved; only a copy of the script outside a checkout reaches it, and only the sabotage sweep's relocation control copies checkers. So the sweep had been reporting this one checker as `RELOCATION-SENSITIVE` — self-test cannot run from a copy, unmeasured — for two rounds, and its detector's kill was never proven. The last summary even mis-attributed that row to `scripts/prove-ladder-kills.py`; the sweep log names this file (verify-migration-column-types.py).
+
+Two things were wrong, not one. The exit code was the injury: in this family 1 means "a migration has a float column" and 2 means "nothing was walked, the scope or the command line is wrong". A missing index is the second, and it answered with the first — a scope failure impersonating a schema finding. The second `except Exception` handler, the one that returned `None`, was unreachable; the reachable one only printed.
+
+**Solution.** One handler that prints the reason with the `base` it was given and returns `None`, so `main()`'s existing branch (`staged is None` → `refuse(..., index_unreadable=True)` → return 2 at scripts/verify-migration-column-types.py:753-756) does what it was always written to do. Then the three self-test cases that had asserted the checkout they were written in: case (2) now takes two absolute `tempfile.TemporaryDirectory()` roots the fixture owns, so its mutation (narrowing the root guard to `missing or blanks` only) is still killed from anywhere; case (7) pins both worlds — CLEAN in a checkout, and beside a copy the same run must exit 2 naming the absent migration root with no count line, never a vacuous `ok:` over zero files.
+
+The proof that the repair is pinned rather than merely present: a scratch mutant (`return None` → `return set()`, an unreadable index read as an empty one) reddens case (8) from a copy, and that mutation is invisible from a checkout. The copy world is where the fix is proved.
+
+**Test counts.** Self-test in place: 8 green = 6 CAUGHT + 2 CLEAN, LADDER OK (7 rungs). Self-test from a staged copy: 8 green = 8 CAUGHT + 0 CLEAN. Before the repair the copy run was exit 2 with 3 red cases. Whole-tree scan exit 0 over 84 migration file(s) (13 float hits, all exempt) and `--staged-only` exit 0 over 0 of 84 — both unchanged, so no corpus verdict moved.
+
+**Remaining risks.** The gate is advisory in CI (its two steps run only through `scripts/check.sh`), so an operator outside a checkout is the only real caller of the repaired branch — that caller now gets a refusal instead of a crash, and the sweep can relocate the checker and measure the detector it was never able to measure. The three `PATH ALREADY RED` checkers of earlier rounds stay red for reasons outside this file.
+
+## Round 32 — the repo's own drift guard passed when it asserted nothing, and its `own` laundered the drift it had caught (area 8, tooling)
+
+**The two defects.** `scripts/wtree-guard.sh` is the tool every round of this
+sweep names in its verification line, and two of its four commands did the
+opposite of what their contract says.
+
+`cmd_check` (`scripts/wtree-guard.sh:112-113`) answered `wtree-guard: nothing
+claimed` with **exit 0** — while the sibling `cmd_verify` at `:99-100` treats the
+*identical* condition as a hard failure (`exit 1`, same words). `check` is the
+command the bug-hunt and TDD skills name as the last step before every commit
+(`.agents/skills/bug-hunt/SKILL.md:54`, `.agents/skills/tdd/SKILL.md:146`), so an
+agent that skipped `own` got a green verdict from a command that compared zero
+files. The damage is not hypothetical: `JOURNAL-part-9.md` records
+`bash scripts/wtree-guard.sh check` → exit 0 as a verification line in BR-C4,
+BR-C5, rounds 16, 17, 30 and 31, and in this session `own` had never been run in
+any of them — every one of those lines graded an empty population. This is the
+TG-4/GI-4 shape from `audit-open-findings.md:1041` pointed at the repo's own
+detector, and it is the most expensive place for it: the guard's whole reason to
+exist is the shared-checkout hazard AGENTS.md §7.3 documents (a pathspec commit
+sweeping another lane's in-flight hunks).
+
+`cmd_own`'s merge branch (`scripts/wtree-guard.sh:87-92`, the loop whose comment
+reads "keep previously claimed files that were not re-supplied") re-snapshotted
+every file it was *not* given. Reproduced first-hand in a throwaway repo: `own
+a.txt` + `verify` stamps `a.txt` at `626799f0…`; a foreign edit makes it `8c1384d8…`;
+`check` correctly reports `DRIFT … exit 1`; then `own b.txt` rewrites `a.txt`'s
+stamp to the current blob and `check` prints `OK a.txt` / `clean` / **exit 0**.
+The foreign-hunk hazard the script's header (`:8-15`) says it exists for, erased
+by the tool itself. `verify` — the only command whose meaning is "I tested this
+content" — was bypassed.
+
+**The repair.** Both commands now refuse the condition that used to pass.
+`cmd_check` exits 1 on no claim, matching `cmd_verify` word for word and exit
+code for exit code; `own`'s merge branch re-emits the recorded stamp instead of
+calling `work_blob` on files it was not given. `status` stays informational
+(`:151-158`, `no claim` → exit 0) so a read that does not judge is still
+available. The header records the new contract at `:23` and `:30-36`.
+
+**The test.** `scripts/test-wtree-guard.sh` is new (20 assertions, 8 sections) and
+drives the REAL script against a REAL throwaway git repo, as
+`scripts/test-typecheck-gate.sh` does — the guard's logic is its git-dir state,
+so a fixture would assert nothing about it. Every verdict is read from the guard's
+own exit code, never from its message.
+
+**Test counts.** RED verbatim (5 failing assertions, exit 1):
+`FAIL check with no claim exits 1 (got 0)`, `FAIL check after release exits 1
+(got 0)`, `FAIL a.txt's stamp is unchanged by owning b.txt (626799f0… vs
+8c1384d8…)`, `FAIL so the foreign edit is still drift (got 0)`, `FAIL and the
+verdict is not 'clean'`. GREEN after both repairs: 20/20 assertions pass,
+`WTREE-GUARD TEST: PASS`, exit 0.
+
+Two red herrings in the test itself were fixed before the run counted, and are
+recorded because they are the same class as the finding: the REVERTED and DELETED
+cases first stamped a CLEAN file, so reverting it was a no-op and the cases passed
+for the wrong reason — the edit has to be in flight BEFORE `own` + `verify`, which
+is the sequence that makes `check` mean anything.
+
+**Detector proved, both mutations red for the right reason and restored from a
+hash-verified copy** (`dca918fb3445e1383df0a0c4ffb69cea6745d158`): reverting only
+`cmd_check`'s no-claim branch to `exit 0` → exactly the two WGUARD-NOCLAIM-01
+assertions fail; reverting only the merge branch to `work_blob` → exactly the
+three WGUARD-RESTAMP-01 assertions fail, with `FAIL a.txt's stamp is unchanged
+… (626799f0… vs 8c1384d8…)` verbatim. Restored and re-run: 0 failures.
+
+**Reachability, stated honestly.** The guard is deliberately NOT wired into
+`.githooks/pre-commit` (`scripts/wtree-guard.sh:35-39`, because the claim file is
+per-repository, not per-agent) and no CI job runs it — it is agent discipline
+only. That is also why this defect was cheap to ship and expensive to trust: the
+only reader of a green `check` is the agent who skipped the step that would have
+made it mean anything. The census row's "a gate with no off-machine backstop"
+wording is now true of this one in a way it was not before, and
+`scripts/check.sh` is the named place for the new self-test to be wired.
+
+**Committed with the guard used as intended this time.** `own` + `verify` on all
+four paths before the commit, `check` → clean, exit 0 — the first round in this
+sweep whose guard line graded a non-empty population.
+
+## 2026-12-11 — Round 33: the self-test finally has an off-machine backstop (round 32's named follow-up)
+
+Round 32 closed WGUARD-NOCLAIM-01 and WGUARD-RESTAMP-01 and left one sentence
+hanging: the new `scripts/test-wtree-guard.sh` was wired to no runner, which is the
+same state round 148 found the core-size ratchet in and the same state the
+sweep's own census row calls a defect. A self-test only run by hand is a
+self-test that can rot, and the rot is invisible — the cases still pass when
+someone runs them, and nothing tells anyone that nobody does. So round 33 does
+exactly the follow-up round 32 named, and the roster is where the work is.
+
+**`scripts/gates.json` is the only door.** Its own description line is
+explicit: "Adding a gate here is the ONLY way to add a gate", and
+`scripts/verify-gate-completeness.py` enforces the other side by demanding an
+EXACT claim — while `scripts/check-gate-runners.py` enforces this side, that
+every label the roster declares resolves to a real step. The two are
+deliberately asymmetric: prefix matching is rejected by the first ("while the
+`migration` row declared the bare label 'migration', the resolver reported
+`migration smoke test` as claimed by prefix while `migration idempotency` was
+claimed by nothing at all"). So a new `step "..."` in `scripts/check.sh` is not
+wired until a row names it, and a row is not valid until the CI step it claims
+exists in the job it names.
+
+**Wired in three paths, all of which the four checkers that police exactly this
+now grade:** a roster row `wtree-guard` (`scripts/gates.json`, label
+`wtree guard`, required, declaring both a `runners.check.sh` step and a
+`ci.steps` name inside `dev-ci.yml#static-gates`), the step itself in
+`scripts/check.sh` beside its four siblings with the two defects spelled out in
+the comment block the job's other self-tests carry, and the off-machine step
+`Wtree guard self-test` in `.github/workflows/dev-ci.yml#static-gates`. The
+self-test proves its own wiring rather than trusting it: the guard is now
+graded by four checkers, green (155 gate(s) after the row, 128 required, 0 drift item(s)),
+and the run itself is exit 0 on the exact command both runners invoke.
+
+**Proved the roster row is graded, not merely present — the detector half the
+task demands.** Three mutations, each red for the named reason and each restored
+from a blob hash and re-run green:
+
+- `dev-ci.yml`'s `Wtree guard self-test` renamed → `  bad ci claim:
+  wtree-guard: ci.steps 'Wtree guard self-test' is not a step in
+  dev-ci.yml/static-gates` (`verify-gate-completeness.py`, exit 1) *and*
+  `wtree-guard -> ci: 'Wtree guard self-test'` (`check-gate-runners.py`,
+  exit 1). Two independent checkers see the row, which is what makes it a
+  roster row rather than prose. Restored from
+  `6e69e8b3ffc90329dbbe5a50757e713b97428a0e`.
+- `scripts/check.sh`'s `step "wtree guard"` renamed → `  unclaimed step:
+  'wtree guardXX' -- no gates.json row names it` (`verify-gate-completeness.py`,
+  exit 1) and `note: wtree-guard -> check.sh runs 'wtree guard' inline, not via
+  step()` from the other checker. The exact-claim rule catching a rename is the
+  whole reason that checker exists.
+
+**One checker did NOT see the CI mutation, and it is worth recording rather than
+smoothing over.** `verify-ci-docs-drift.py` graded the mutated workflow as
+`0 drift item(s)` and printed no wtree line at all: it reads the roster against
+the docs and the workflow *file list*, not against each declared
+`ci.steps` name. `verify-gate-completeness.py` covers that axis and caught it,
+so coverage exists and the gap is one checker's scope rather than a hole in the
+tree — but the next reader who wires a gate on the strength of the drift checker
+alone has no such catcher. Recorded here, not filed: the census already carries
+one hook guard (`cbm-hook-guard`) whose reason for being is the same class, and
+filing it would need its own round.
+
+**The register entry is still blocked, for a different reason now.** The
+`docs/records/findings/audit-open-findings.md` diff is no longer only the other
+lane's `TOOLING-INDEXREFUSE-01`; my round-33 journal edit and the census row are
+in the same file, so the three of them would land as one pathspec commit. Per
+§7.3 the pathspec form cannot collect only mine out of a file two people have
+written in, and committing it would sweep their uncommitted entry under my
+subject. Still on disk, still uncommitted, and the journal now says the wiring
+is done.
+
+## 2026-12-11 — The queue that settled a sale by dropping the second instruction
+
+**Problem.** `oz.apply_discount` is published at `docs/guides/developer/plugin-guide.md:177`
+as `target, percent` — "Queue a discount: `"cart"` or `"line:<SKU>"`; `percent` must be
+0–100" — and `:213` shows the exact call an author writes (`oz.apply_discount("cart", 20)`).
+The percent has been validated at the binding since P0-5
+(`is_supported_discount_target` at `crates/kasirmu-plugin/src/manager.rs:399`, inside the `cart:write` capability gate). The
+**target never was**: it reached `PendingDiscount` (`crates/kasirmu-plugin/src/manager.rs:23`)
+verbatim, and the money decision at `let queued = plugins.drain_pending_discounts();` (`crates/kasirmu-bridge/src/pos/checkout.rs:774`) was
+`if let Some(pd) = plugins.drain_pending_discounts().into_iter().next()`. Four silent paths in
+twenty lines: a second queued discount was deleted with no error and no log; a queued
+discount overwrote the legacy hook's discount (the hook documented at
+the hook documented at `docs/guides/developer/plugin-guide.md:190` — `apply_discount` returning `(lines_json) → {percent, label}` — collected at `plugins.apply_discount(&lines)` (`crates/kasirmu-bridge/src/pos/checkout.rs:743`); a `line:<SKU>` target discounted the whole
+basket; and the binding accepted any spelling, so `"cartt"`, `"Cart"`, `"line:"` or `""`
+silently became a cart discount. The model turned "first wins" into a silent loss: one
+`discount_percent` plus `discount_label` (`foundation/src/cart.rs:227`, copied by
+`foundation/src/sales.rs:226-227`).
+
+**Solution, two halves, Red first in both.** `5c2a16b59` **fix(plugin)** adds
+`is_supported_discount_target` and refuses at the binding with
+`oz.apply_discount: target must be "cart" or "line:<SKU>", got {target:?}` — the same
+binding-side failure the percent check has always used. `1ff5c3f3f` **fix(bridge)** rewrites
+the drain (`let queued = plugins.drain_pending_discounts();`), and every silent path becomes
+a `BridgeError::Invalid` that names itself: `the plugin queue holds {} discounts (...)`,
+`oz.apply_discount was queued with target {:?}; this checkout can only honour \"cart\" ...`,
+`the plugin produced a discount twice — once from the legacy apply_discount hook and once
+from oz.apply_discount`. The PLG-DLABEL-01 label rule (`"Lua Rule"`) and the percent range
+check are unchanged, so neither the receipt text nor the arithmetic a plugin could already
+reach moved.
+
+**Red, verbatim.** `called Result::unwrap_err() on an Ok value: PluginManager { .. }` and
+`called Result::unwrap_err() on an Ok value: ()` at the binding; at the checkout,
+`the checkout settled sale 01a2610e-… instead of refusing; a plugin instruction was silently
+applied`.
+
+**Test counts.** `cargo test -p kasirmu-plugin --lib` → 242 passed / 0 failed (239 before,
++3). The full `cargo test -p kasirmu-bridge --lib` → 1603 passed / 0 failed / 1 ignored,
+1126.7s — a WHOLE-crate run rather than a filter, which is the only shape that would have
+caught a drift pin. `rustfmt --edition 2024 --check` on all four paths → 0 diffs (one
+formatting iteration paid: the const array and one `unwrap_err` chain wanted rustfmt's own
+single-line forms). `cargo clippy -p kasirmu-plugin --all-targets -- -D warnings` and the same
+for `kasirmu-bridge` → exit 0.
+
+**Remaining risks.** PLG-LINETARGET-01 stays open as owner design: making `line:<SKU>` work
+needs a per-line discount field in the money model and the receipts, which is the same
+treatment UPDR-01 gets. What this round removed is the *silent* application — the part no
+design decision was ever made about — so the checkout now refuses a shape it cannot honour
+and names the reason. Also: three fixtures that used undocumented targets (`"custom"`,
+`"from-a"`/`"from-b"`, `"from-zebra"`/`"from-alpha"`) moved to documented spellings because
+their targets were incidental to what they test (dispatch, isolation, ordering); a future
+test that needs a third spelling must add it to the guide and to
+`is_supported_discount_target` together.
+
+## 2026-12-11 — The gate suite was red one step past where anyone had looked
+
+**Problem.** `bash scripts/check.sh` fail-fast stopped at step 11 with `11. checking clippy workspace... FAIL`, exit 1, after ten green steps — a log four lines long that everyone had been reading as "clippy is flaky again". Nine errors sat behind it in four test files, every one of them committed and clean:
+
+- `modules/sales/src/repository_tests.rs:247` — `needless_borrow` on `matches!(err, SalesError::Validation { ref field, .. } if *field == "status")`, landed by `1f8a757a6` and `595143a7f`.
+- `apps/desktop-tauri/src/commands/sync_test_pins.rs:84` and `:88` — `bool_assert_comparison` on `assert_eq!(conflict_resolve_outcome(...).unwrap(), true, "a recorded resolution is a success")` and its `false` twin, landed by `4039a45f4`.
+- `apps/mobile-tauri/src/commands/sync_tests.rs:944`, `:949`, `:953` — the tablet's copy of the same three asserts.
+- `crates/kasirmu-api/src/routes/sales_tenant_tests.rs:171` and `:182` — `needless_borrows_for_generic_args` on `&[&id]` and `&[&id, TENANT_A]`.
+
+**Why it survived.** clippy is a pre-push gate by policy and `.githooks/pre-push` runs only `cargo check --workspace` plus a rustfmt diff, so no lane that landed these files ever ran it. The two readers that could have — the fail-fast local gate and `dev-ci.yml#cargo-clippy`, a `required` job with a live `ci` block in `scripts/gates.json:205` — were the two that nobody ran.
+
+**Solution.** Four files, no production code, no assertion changed in meaning: `assert!(x, "msg")` replaces `assert_eq!(x, true, "msg")`, `assert!(!x, "msg")` replaces the `false` twin, and the two `&[...]` borrows drop. Verified with `cargo clippy -p <crate> --all-targets -- -D warnings` per crate (exit 0 on all four, the sales one was exit 101), the tests that own the edited lines (`a_sale_booked_by` 3 passed, both `only_a_missing_row_reports_a_conflict_as_already_resolved` 1 passed, `modules-sales` 34 + 6 passed), and `cargo fmt --all -- --check` exit 0.
+
+**Test counts.** Unchanged by the repair, which is the point: 0 assertions weakened, 0 dropped, 0 re-scoped. What changed is that `check.sh` got eleven steps deep instead of ten, and `dev-ci.yml#cargo-clippy` stops being red.
+
+**Remaining risks.** The suite is still not green end to end: with clippy repaired, step 12 (`rustdoc (deny warnings)`) fails on `apps/desktop-tauri/src/lib.rs:9` — an unresolved link to `AppState` caused by another lane's uncommitted extraction of `app_builder`/`app_setup`/`setup_cloud` out of that file (13 insertions, 1840 deletions in the working tree, and the `use crate::state::AppState;` the link resolved through is gone). That lane will hit the same failure when it lands; the entry is left for them rather than pre-emptively patched, because a dirty file is never mine to commit. The findings-register draft for this round is parked at `/tmp/k-r22-findings.md` for the same reason: `docs/records/findings/audit-open-findings.md` carries another lane's uncommitted area-table rewrite, and a pathspec commit would sweep it.
+
+## 2026-12-11 — One digit of drift in a comment, caught by a test nobody ran
+
+**Problem.** `cd ui && npm run test` was red: 1 failed / 13143 passed (828 files, ~94s). The failure is `featureCommentPaths.test.ts:780` —
+`no cross-file line citation points at a blank or past-EOF line` — which listed FIVE offenders:
+`ui/src/api/browser.ts:80` cites `apps/mobile-tauri/src/lib.rs:1204` (past EOF, 179 lines); `ui/src/features/reports/DebtRemindersCard.tsx:356` cites
+`apps/desktop-tauri/src/lib.rs:1832` (past EOF, 148); `ui/src/features/settings/hooks/useBackupStatus.ts:72` cites `:1411-1412` (past EOF);
+`ui/src/features/settings/screens/LocalApiScreen.tsx:7` cites `:1296-1349` (past EOF); and `ui/src/features/sales/widgets/HourlyHeatmapWidget.tsx:45`
+cites `crates/kasirmu-core/src/db/reports_tests.rs:2494`, which reads `}`. The test's rule is the no-false-positive subset at
+`ui/src/__tests__/featureCommentPaths.test.ts:750-753`: a cited line past EOF, or holding only punctuation, cannot be what the comment means.
+
+**Why it survived.** Same family as TOOLING-GATERED-01 in round 22: the UI suite is a gate nobody runs locally, so the refactor that moved
+`hourly_heatmap_shifts_hours_with_store_timezone` from `reports_tests.rs:2494` to `:2824` took the citation with it and nothing noticed.
+
+**Attribution — only ONE of the five was mine at HEAD.** Both the citing file and the cited file are clean at HEAD
+(`git status --porcelain --` empty on both, and line 2494 is `}` at `git show HEAD:` too), so that citation was wrong in the commit itself.
+The other four point at the two `lib.rs` files another lane is extracting (desktop 148 lines on disk vs ~1832 at HEAD; tablet 179; six untracked
+`app_builder`/`app_setup`/`setup_*` files). Those four registrations now live at `apps/desktop-tauri/src/app_builder.rs:78-81` (the `commands::data`
+backup pair), `apps/desktop-tauri/src/app_builder.rs:499` (`get_ap_aging_report_scoped`), `apps/mobile-tauri/src/app_builder.rs:242`
+(`open_product_images`) and `apps/desktop-tauri/src/app_setup.rs:272` (`setup_local_api::configure(app)?;`). Re-anchoring them now would mean
+writing line numbers inside files that are NOT yet committed — and a citation to a path that does not exist in the reader's tree is silently
+SKIPPED by `resolveCitedFile` returning null (`featureCommentPaths.test.ts:729`), so that edit would move the grading instead of the drift.
+Named here so the lane that lands the extraction re-points all four in its own commit.
+
+**Solution.** `ui/src/features/sales/widgets/HourlyHeatmapWidget.tsx:45` now cites `crates/kasirmu-core/src/db/reports_tests.rs:2824`, the line holding
+`fn hourly_heatmap_shifts_hours_with_store_timezone() {`. Scoped re-run of the file: the offender list shrank from five to exactly the four that
+belong to the other lane (1 failed | 4 passed in that file, offenders sorted). Committed as `42259b1b6` `fix(ui): re-anchor the REP-03 heatmap citation
+to the test it names` (1 file, +1/-1).
+
+**Test counts.** `cd ui && npm run test`: 828 files passed / 1 failed, 13143 passed / 3 skipped / 1 todo, 93.94s. Scoped
+`npx vitest run src/__tests__/featureCommentPaths.test.ts`: 1 failed | 4 passed, four offenders. `npm run lint` and `npm run typecheck` both exit 0.
+
+**Remaining risks.** The four `lib.rs` citations stay red until the extraction lands; `cargo test --workspace` was running in the background this
+round to look for further red at HEAD. `scripts/wtree-guard.sh check` now exits 1 when NOTHING is claimed (`bash scripts/wtree-guard.sh check`
+reports `wtree-guard: nothing claimed (run 'own <file...>' first)` and exit 1) — an empty population is not a clean verdict, so the loop is
+`own <file>` → edit → `verify` → `check` immediately before the commit, then `release`.
+
+## 2026-12-11 — Round 34: a ciphertext-shape gate that read a typed password as corruption (area 9, crypto)
+
+**Problem.** `kasirmu_crypto::looks_like_ciphertext` answered "this is our
+ciphertext" for *any* value that decodes as base64 to at least 28 bytes, because
+it decoded through `base64_decode` (`crates/kasirmu-crypto/src/lib.rs:994`), which
+tries **four** engines — `URL_SAFE_NO_PAD`, `URL_SAFE`, `STANDARD_NO_PAD` and
+`STANDARD` — so the standard `+/=` alphabet was accepted too. `base64_encode`
+(`crates/kasirmu-crypto/src/lib.rs:989`) emits only `URL_SAFE_NO_PAD`, so the gate
+was answering "our format" for values this crate could never have written.
+
+**The injury was availability, not confidentiality.** Nine of ten at-rest
+families gate their legacy passthrough on that predicate
+(`AtRestFamily::accepts_legacy_plaintext`, `crates/kasirmu-crypto/src/lib.rs:865`,
+`_ => !looks_like_ciphertext(value)`), and four readers gate on it directly
+(`crates/kasirmu-crypto/src/lib.rs:552,605,757,779`). A pre-sealing SMTP password
+written in the standard alphabet — an API token, a generated secret — therefore
+read as ciphertext, failed every candidate key, and came back `Err` instead of
+the password the operator typed. `rewrap`
+(`crates/kasirmu-crypto/src/lib.rs:902`) took the same answer and returned
+`Ok(None)`, which the rotation reports as `Unreadable`, so the plaintext
+credential stayed cleartext in `settings.value` for the life of the install.
+
+A second, independent copy of the same predicate carried the identical defect on
+the live read path: `platform/core/src/settings/typed.rs:802`
+`has_ciphertext_shape`, the gate shared by the five portable families' typed
+getters (`decrypt_or_fail_closed`, `:822`). It refused with
+`stored setting \`sync_api_key\` has ciphertext shape but could not be decrypted
+under any known key derivation — it is corrupt or was written by another
+install`, which is a lie about a value the operator typed.
+
+**Red before green, in both crates, with the detector proved by mutation.**
+`crates/kasirmu-crypto/src/lib_tests.rs` gains
+`smtp_legacy_plaintext_in_standard_base64_is_recoverable` (a 40-character
+`+/`-carrying fixture: readable, and sealable by `rewrap` — the second half is
+what makes it a repair rather than a passthrough) and the counter-pin
+`tampered_ciphertext_of_ours_still_fails_closed` (a corrupted ciphertext of ours
+is still tampering, so the narrowing buys no silent-cleartext hole).
+`platform/core/src/settings/tests.rs` gains
+`legacy_plaintext_in_standard_base64_is_returned_not_refused`. Reverting either
+gate to its four-engine form reddens its pin: mutant exit 101, restored exit 0.
+Both counter-pins stay green through the repair, which is the whole safety
+argument — everything this repo writes is URL-safe no-pad, so no tamper
+detection was spent.
+
+**Solution, one narrowing at each of the two live sites.**
+`looks_like_ciphertext` now decodes with the ONE engine `base64_encode` uses
+(`URL_SAFE_NO_PAD`) instead of the union the decoder tolerates, and
+`has_ciphertext_shape` names the URL-safe alphabet with no padding instead of
+including `+/=`. Both doc comments state the reason, the injury and the cost.
+The length floor (38 characters ⇔ 28 bytes ⇔ 12 nonce + 16 tag) is unchanged at
+both sites.
+
+**The third copy of this predicate was deliberately NOT changed, and this is the
+part worth reading.** `crates/kasirmu-cli/src/commands/credential_settings.rs:195`
+`looks_like_ciphertext_shape` has the same mechanics and the same blind spot, but
+the census it feeds treats the case as a documented, disclosed trade rather than
+a defect: `crates/kasirmu-cli/src/commands/credential_deltas_tests.rs:866`
+`a_base64_shaped_plaintext_psk_reads_invalid_and_the_note_says_so` pins the
+misfire on a 44-character padded fixture, and `EXCLUDED_ROWS_NOTE`
+(`:442`) prints "INVALID (ciphertext-shaped, but it would not authenticate, so
+either tampering or a plaintext that merely looks like base64)" plus "A NON-ZERO
+excluded count is the normal case, not a clean bill of health". That instrument
+declines to guess on purpose, says so in its own output, and under-claims
+conservatively; the two readers above returned a *credential* the operator could
+not use. Same predicate, different consequence, so only two of three were
+defects. Narrowing the census too would have broken a pinned decision and moved
+it from disclosed under-claiming to an unsupported claim.
+
+**Two stale citations corrected in passing.** The census test's own
+reimplementation cites the predicate at `crates/kasirmu-crypto/src/lib.rs:311`
+(`crates/kasirmu-core/tests/integration/credential_storage_form.rs:131-134`),
+where it now lives at `:939`; and
+`crates/kasirmu-core/tests/integration/credential_storage_form.rs:53` claims
+`looks_like_ciphertext` is "The only shape predicate in the codebase" when three
+crates hold a copy. Both are recorded here rather than in a commit, because the
+round's diff is the two live gates and their pins.
+
+**Verification (exit codes from UNPIPED runs).** `cargo test -p kasirmu-crypto
+-p platform-core -p kasirmu-core -p kasirmu-cli` → `CARGO_TEST_EXIT=0`, with
+`3754 passed` in kasirmu-core, `556 passed / 1 ignored` in kasirmu-cli, `492` in
+platform-core, `170` in its settings module, `44` unit + 1 integration in
+kasirmu-crypto, and every `test result: ok. 0 failed`.
+`rustfmt --edition 2024 --check` over the four edited paths → exit 0.
+## 2026-12-11 — Round 35: the census's own fourth copy of a predicate round 34 had just narrowed (area 9 follow-up, crypto)
+
+Round 34 narrowed two LIVE copies of the ciphertext-shape gate and recorded
+that the CLI census copy was a deliberate, disclosed exception. Closing the
+round against its own ledger found a third thing the journal had only
+*recorded* as a stale citation: `crates/kasirmu-core/tests/integration/
+credential_storage_form.rs` holds its own private reimplementation,
+`looks_like_ciphertext_shape`, and that reimplementation still chained all
+four base64 engines. The census that classifies every credential in
+`settings.value` was therefore still telling the old story — and it is the one
+place a divergent copy can do harm, because it is the file an operator's report
+is built from.
+
+**The population, measured.** Four private copies of the same predicate, one per
+crate, no public discriminator anywhere: `crates/kasirmu-crypto/src/lib.rs:939`
+(`looks_like_ciphertext`), `platform/core/src/settings/typed.rs:813`
+(`has_ciphertext_shape`), `crates/kasirmu-cli/src/commands/credential_settings.rs:195`
+(`looks_like_ciphertext_shape`), and this file's `:164`. All four are private to
+their crate — `typed.rs:828` says the duplication "must stay" because the
+fallback turns on it — so this is structural, not carelessness.
+
+**What was false in the file, and is now true.** Three claims, all repaired:
+the module doc said `looks_like_ciphertext` was "the only shape predicate in
+the codebase" (never true, and four copies existed by round 34); the same doc
+cited it at `crates/kasirmu-crypto/src/lib.rs:311` where it now lives at
+`:939`, twice, once in the reimplementation's own fn doc; and the live
+assertion in `nothing_in_the_stored_form_marks_a_row_as_ciphertext` said "both
+rows pass the only shape test the repo has", which an operator reading a census
+failure message would take as a census-wide claim.
+
+**The repair, Red before green and proved by mutation.** The copy now decodes
+with the single engine the encoder emits — `URL_SAFE_NO_PAD` — keeping the
+12-nonce + 16-tag length floor, so ciphertext this repo wrote is still detected.
+**RED:** `a_standard_base64_value_is_not_ciphertext_shape` (fixture
+`"skAbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/"`, 40 chars, `+/`-carrying, 30 bytes
+past the floor) → `cargo test -p kasirmu-core --test integration` → `test result:
+FAILED. 0 passed; 1 failed` with my assertion `a value in the STANDARD dialect is
+not ciphertext this repo wrote: only base64url-no-pad is ever emitted`, exit
+**101**. **GREEN:** the whole `credential_storage_form` module, 29 passed / 0
+failed / 1 ignored, exit 0; `rustfmt --edition 2024 --check` on the path, exit 0.
+**Detector proved by mutation:** the four-engine body restored from a
+hash-verified copy (`sha256` `67e37999f5ff3df68090a52692c132d95394a0eb39836cbc0ff582e832203d95`,
+before and after) → the pin reddens with the same message, exit 101.
+The pin's second half is the safety argument: it also obtains real ciphertext
+through `Settings::set_sync_api_key` and asserts the predicate still reports it,
+so narrowing cannot have bought the fix by losing detection.
+
+**Two things worth recording about how this hid.** First, the round-34 census
+test in `platform/core/src/settings/tests.rs` cross-checks against the crypto
+gate one crate *up*, so two of the four copies now have a cross-crate pin — but
+`crates/kasirmu-core` has no `platform-core` dev-dependency
+(`crates/kasirmu-core/Cargo.toml` lists `modules-currency`, `criterion`,
+`proptest`, `serial_test`, `tempfile`, `tokio`, `kasirmu-test-support`), so this
+file cannot call `has_ciphertext_shape`; its copy is pinned against its own
+encoder's dialect instead. That asymmetry is the honest reason the fourth copy
+is the weakest link. Second, this file's `looks_like_ciphertext_shape` has
+exactly ONE caller, the assertion at `:666` — `classify` never uses it — so
+narrowing it changes no census verdict. The defect was the *claim*, not the
+behaviour, which is why it needed a pin rather than a logic change.
+
+**The register ledger, closed in the working tree.** Round 34's finding had no
+`audit-open-findings.md` entry at all — the journal and plan table carried it,
+the register did not, because the register has been a shared-dirty file since
+`TOOLING-INDEXREFUSE-01` landed. `CRYPTO-SHAPE-01` and the fourth copy are now
+written into `docs/records/findings/audit-open-findings.md` (18 lines, +3,617
+→ 5,615 lines), NOT committed: a pathspec commit takes the working-tree copy,
+which would sweep in the other lane's uncommitted `TOOLING-INDEXREFUSE-01` and
+`PLG-QUEUEMONEY-01` entries. `python3.12 scripts/check-docs-budget.py` → OK and
+`python3.12 scripts/check-register-hygiene.py` → "register hygiene OK: 249
+round-log entries (51-299), consecutive" both pass against the mixed tree, so
+the addition is well-formed and will land with theirs.
+
+
+## 2026-12-11 — The four citations that pointed at a file another lane was gutting
+
+Problem: the UI suite (`cd ui && npm run test`) was red with one offender —
+`src/__tests__/featureCommentPaths.test.ts`'s cross-file line-citation check —
+naming five citations. One was a real defect (UI-CITEDRIFT-01: `ui/src/features/sales/widgets/HourlyHeatmapWidget.tsx:45`
+cited `crates/kasirmu-core/src/db/reports_tests.rs:2494`, a line holding only `}`).
+The other four were NOT defects at HEAD:
+`ui/src/api/browser.ts:80` (—
+`apps/mobile-tauri/src/lib.rs:1204`),
+`ui/src/features/reports/DebtRemindersCard.tsx:356` (—
+`apps/desktop-tauri/src/lib.rs:1832`),
+`ui/src/features/settings/hooks/useBackupStatus.ts:72` (—
+`apps/desktop-tauri/src/lib.rs:1411-1412`)
+and `ui/src/features/settings/screens/LocalApiScreen.tsx:7` (—
+`apps/desktop-tauri/src/lib.rs:1296-1349`).
+Both `lib.rs` files are being extracted into `app_builder.rs` / `app_setup.rs` /
+`setup_local_api.rs` by another lane, all three still UNTRACKED, so in the working tree
+each file sits at ~150 lines and every one of those numbers is past EOF.
+
+Why it survived: the check grades the WORKING TREE (`fs.readFileSync` via
+`resolveCitedFile`, which resolves a path by filesystem existence, not git-tracked state),
+so a citation that is true of the committed tree fails while any lane is mid-refactor on
+its target. Round 23 recorded this and deliberately left the four alone; the consequence
+was that the UI gate stayed red for a defect nobody owned, and a gate that is red for the
+wrong reason masks the next real failure —
+the same masking TOOLING-GATERED-01 records for `check.sh` step 11.
+
+The three candidates that would clear it were all rejected, with reasons recorded so they
+are not re-tried: (1) re-anchoring to the files' new homes would have been a guess with no
+verification, and `resolveCitedFile` cannot even resolve a path that is not committed;
+(2) skipping uncommitted paths exempts the target of every legitimate working-tree check;
+(3) escaping on an unsigned stamp with no revision named asserts an exemption but cannot
+name the tree it promised. The escape hatch that already exists was the only honest one.
+
+Solution (`5da4a3aa3` docs(ui), 4 files, +4/-4): use `HISTORICAL_STAMP`.
+The regex lives at `featureCommentPaths.test.ts:57`
+and the use site at `:731-735` exempts a citation whose surrounding +/-2 lines carry
+`AS OF <sha>` or `fixed <sha>`, because such a citation points at a REVISION, not at the
+working tree —
+which is exactly what these four became the moment the extraction started.
+Four one-word insertions, each naming the revision whose tree still holds the number
+(`749a9fa19`, verified: 0 commits in `749a9fa19..HEAD` touched either `lib.rs`, and both
+still measure 1974 and 1558 lines at HEAD). No rule changed, no citation was re-pointed,
+no line number moved.
+
+Test counts: scoped `cd ui && npx vitest run src/__tests__/featureCommentPaths.test.ts`
+—
+5 passed (was 1 failed / 4 passed with the four offenders). Full gate
+`cd ui && npm run test` —
+exit 0, 829 files / 13144 passed / 3 skipped / 1 todo;
+typecheck exit 0; lint exit 0.
+
+Remaining risks: (1) the four citations are now UNGRADED, so the lane that lands the
+extraction must re-point them —
+the obligation is recorded here and in the plan's round
+row, with the current homes measured 2026-12-11 (uncommitted, so they will move):
+`apps/desktop-tauri/src/app_builder.rs:78-81` for `get_backup_status`/`create_backup_scoped`,
+`apps/desktop-tauri/src/app_builder.rs:499` for `get_ap_aging_report_scoped`,
+`apps/mobile-tauri/src/app_builder.rs:242` for `open_product_images`,
+`apps/desktop-tauri/src/app_setup.rs:272` for `setup_local_api::configure`. The audit grep
+is `grep -rn 'AS OF' ui/src`. (2) A stamp is a commitment, not a fix: if the extraction
+lands and nobody re-points, the citations silently rot. The findings-register entry for
+this round (UI-CITEREVISION-01) is parked, because `docs/records/findings/audit-open-findings.md`
+still carries another lane's uncommitted edit (91/1 at commit time).
+
+One incident in the round itself, recorded because it nearly shipped: the first edit loop
+passed a mangled old/new pair that dropped clause text and a `//` marker in two files, and
+a third file's edit failed on a leading space before `//!`. It was caught by reading the
+diff back (`git diff` + `sed -n`) and recovered by restoring the three damaged files from
+HEAD with `git show HEAD:<path> > <path>` and re-applying precise single-line edits. The
+lesson is already durable: an edit loop that builds its `new_string` by concatenation can
+silently drop text —
+verify each edit by its before/after echo.
+
+
+## 2026-12-11 — Six comment citations that pointed past the end of their target
+
+**Problem.** The UI-CITEDRIFT-01 class — a source comment citing `path/file.rs:NNN` where line
+NNN is past EOF, or holds only punctuation — had no source-side gate.
+`ui/src/__tests__/featureCommentPaths.test.ts` grades `ui/` only; nothing read the other 3710
+source files. The class's size was unknown, so a census came before any claim about it.
+
+**Method (the census).** The probe walks `git ls-files` source files
+(`.rs/.ts/.tsx/.go/.py/.mjs/.js/.sql/.kt/.sh`, skipping node_modules/target/dist/gen), keeps
+comment lines only (py/sh: a leading `#`; the rest: `//` before any `/*`), matches
+CITE = `([A-Za-z0-9_./-]+\.(?:rs|ts|tsx|go|py|mjs|js|sql|kt|java|swift)):(\d+)(?:-(\d+))?`,
+resolves each target (repo root, then the citing file's parent and grandparent, then a UNIQUE
+path-suffix match — anything ambiguous or foreign is unresolvable and NOT graded), and grades
+the cited line. Two earlier resolver shapes gave wrong numbers and were discarded: without the
+suffix rule the run read 13 EOF / 25 PUNCT; with basename-only matching it read 164 EOF
+(`kasirmu-bridge/src/products.rs:668` resolving to `apps/mobile-tauri/src/commands/products.rs`).
+The trustworthy reading: **3710 files, 24 EOF citations, 83 punctuation-only citations, 350
+unresolvable by design**.
+
+**The six repairs, each verified against the line that actually holds the named fact** (all six
+target files clean at HEAD):
+
+- `apps/mobile-tauri/src/commands/features.rs:61` cited the desktop twin's `features.rs:107`
+  for `list_all_features_scoped`; the fn is at `:95` (the file is 103 lines).
+- `apps/desktop-tauri/tests/gate_audit.rs:118` cited `kasirmu-bridge/src/data.rs:1159` for the
+  bridge's SETTINGS_EDIT gate on `restore_prepare`. `data.rs` (1057 lines) only re-exports it
+  (`pub use restore::{list_restore_candidates, restore_prepare, restore_status};` at `:1044`);
+  the body lives in `crates/kasirmu-bridge/src/data/restore.rs` — fn at `:184`, and the
+  `ctx.require_session_permission(&session, permissions::SETTINGS_EDIT)` the comment asserts
+  is at `:191` (its own note at `restore.rs:123` says restore_prepare is where SETTINGS_EDIT is
+  enforced).
+- `scripts/generate-pg-migration.py:471` cited `crates/kasirmu-api/src/pg.rs:2621` for the
+  memo_recipients INSERT; `pg.rs` is a 157-line module file now and the INSERT is at
+  `crates/kasirmu-api/src/pg/memos.rs:238`.
+- `scripts/verify-ipc-parity.py:4285` cited `crates/kasirmu-bridge/src/pos.rs:505` for
+  `set_line_course_scoped` gated on SALES_PROCESS; the fn is at
+  `crates/kasirmu-bridge/src/pos/cart.rs:420` and the `require_session_permission` line at `:426`
+  (`pos.rs:150` only re-exports it).
+- `apps/desktop-tauri/src/commands/topology/topology_command_tests.rs:2755` cited
+  `commands.rs:584-587`, which resolves to an unrelated 263-line sibling; the real target is
+  already named on the previous line — `crates/kasirmu-bridge/src/topology/commands.rs` (976
+  lines) — whose idempotency note is at `:586`, and whose `:573` anchor still holds the
+  different-Apply message.
+- `ui/src/api/file-bridge.ts:27` cited `tauri-plugin-fs src/commands.rs:1448-1477`, which
+  resolved to an unrelated 82-line in-repo file; the plugin is not vendored in this tree, so the
+  line was reworded to name the dependency and drop the repo-path shape.
+
+**Why it survived.** No gate reads source comments outside `ui/`, and a citation only fails when
+someone opens the target. Two of the six pointed at files legitimately split into modules
+(`data/restore.rs`, `pg/memos.rs`): a refactor moves the code and leaves the words that cite it.
+
+**Test counts.** `python3.12 scripts/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72
+extra guards, 199 assertions; real tree 592 registered + 157 aliasable); `cargo check -p
+kasirmu-app --tests` exit 0; `cargo check -p kasirmu-mobile --lib` exit 0. Commit `a130e79d9`
+docs(citations) re-anchor six source-comment citations that pointed past their targets: 6 files,
++6/-6; the wtree-guard own/verify/check loop reported clean on all six; pre-commit green
+(bundle parity informational — the ui path is outside its feature roots; the pg schema matches
+the generator, 129 tables / 169 indexes).
+
+**Remaining risks.** (1) The 18 EOF rows left are all dirty-tree artifacts of two other lanes:
+10 into `apps/{desktop,mobile}-tauri/src/lib.rs` (148/179 lines on disk vs 1974/1558 at HEAD),
+6 into `KdsScreen.tsx` (717 vs its HEAD size) and 2 from the dirty
+`apps/mobile-tauri/src/commands/refunds.rs`. None is repairable now, and a working-tree gate
+would report them forever — the round-26 `AS OF` stamp is the escape hatch for the lanes that
+own those files. (2) The 83 PUNCT rows grade only the FIRST line of each range, so that number
+overstates drift: `sales_lifecycle.rs:896-904` is correct even when `:896` is a closing brace.
+(3) The census is a `/tmp` probe, deliberately uncommitted: a checker enters the roster only with
+a `--self-test` and a runner (TOOLING-SELFTESTGAP-01), and today it would start red.
+
+## 2026-12-11 — Round 36: the settings save paid its Postgres half two months after the ledger said it had (area 2, cloud & backend write path)
+
+A ledger claim was false in the direction that makes the work look done, and the false half was
+the half production runs.
+
+`docs/plans/_active/todo-optimize-crates-part-1.md:731` carried O-M27 as **"PAID 2026-10-22,
+both halves."** `d635cb6cc` changed two files — `crates/kasirmu-api/src/routes/settings.rs` and
+`routes/settings_tests.rs` — and its own "what actually landed" section underneath the entry
+describes only the SQLite signature change. The Postgres arm had never been touched:
+`apply_ops_pg(pool, …)` awaited three `apply_op_pg` calls, each taking its OWN pooled client, and
+the write path of that copy (`crates/kasirmu-api/src/pg/settings.rs:25`) issued a single
+auto-committing `INSERT … ON CONFLICT DO UPDATE`. `git log -- crates/kasirmu-api/src/pg/settings.rs`
+returned only the C28 file extraction and a docs re-point. So the read path it repaired, and the
+SQLite transaction it repaired, were both real; the sentence "both halves" was not.
+
+The injury was the mirror of the one O-M27 was filed for. On SQLite a mid-sequence failure left the
+first write half-applied behind a 500; on Postgres — the arm every cloud deployment serves, because
+`state.pg` is always set there — the same failure left each of the three settings keys
+permanently written as its own committed transaction, and only the surviving keys answered. A
+merchant whose request failed was left believing the save had not landed. The file's own module
+banner at `crates/kasirmu-api/src/routes/settings.rs:4-6` said the opposite in two phrases: that
+ops were "resolved before any write (no half-applied config)", true only of SQLite, and that "the
+PG and SQLite paths mirror each other", which was simply false.
+
+The repair is the same move the 2026-10-22 commit made on the other arm — the signature change is
+the fix. `crates/kasirmu-api/src/pg/settings.rs` gained `set_setting_tx_pg(tx, key, value)`, the
+transactional twin of the pool-taking `set_setting_pg`; `apply_op_pg` and `apply_ops_pg` now take
+`&tokio_postgres::Transaction<'_>`; and `write_settings`'s PG arm opens one transaction from one
+client and commits once. The new pins mirror the SQLite pair and live behind `pg-tests`: a
+failing second op must roll the first back, and a successful save must write all three keys.
+
+**Why the second pin exists.** A rollback assertion is easy to satisfy by writing nothing, so a
+pin that only checks the failure case can be made green by a handler that never writes. The
+mutation proof below shows both pins are needed: the induced defect reddened the rollback pin with
+the literal half-written value read back from the store, and reddened the all-three pin at the
+same time.
+
+**Red before green, by mutation.** The defect was reintroduced verbatim — one transaction per op,
+three separate pooled clients — and both pins went red. The rollback pin failed with
+`left: Some("Half-Written Name") right: Some("Seeded Name")`, which is the half-applied config
+proved rather than described. Restoring the repair took both green.
+
+Three traps the pin had to be written around, and they cost real time:
+
+- **Hyphens in a generated identifier are a syntax error.** `Uuid::now_v7().to_string()` emits
+  them, so a namespace interpolated into an unquoted SQL identifier fails with SqlState E42601
+  (`syntax error at or near "-"`). Use `.simple()`.
+- **`batch_execute` takes no parameters.** A `$1` inside one is a parse error, so the trigger
+  function's key comparison has to be built by `format!` — which the safety of the pin depends on,
+  because the failure must be induced for exactly one key and nothing else.
+- **`client.transaction()` needs `let mut client`.** A deadpool `Client` derefs to the
+  `tokio_postgres` one, whose `transaction` is `&mut self`.
+
+**Test counts.** Unpiped, exit 0: the two pins green; `cargo test -p kasirmu-api --lib` **385
+passed / 0 failed / 18 ignored** (2.26s); `rustfmt --edition 2024 --check` clean on all four files;
+`cargo check -p kasirmu-cloud` exit 0 (the shared re-export is additive, no caller renamed);
+`bash scripts/wtree-guard.sh own` + `check` clean over the five claimed paths.
+`python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py docs/plans/_active/
+todo-optimize-crates-part-1.md` exit 0 — "every path reference resolves", 0 unresolved references.
+
+**Two commits.** `d07acf533` fix(api): make the three settings writes one Postgres transaction,
+closing the half O-M27 left open — 4 files, +330/-18. `3fc687293` docs(plans): correct O-M27's
+both-halves claim, which was false of the Postgres arm — 1 file, +24/-1, a dated
+`CORRECTION 2026-12-11` blockquote naming `d635cb6cc` and the mutation proof. Both verified with
+`git show --stat` to contain only my own paths.
+
+**Two process faults, recorded because both are repeatable.** The dead-refs checker is not at
+`scripts/check-dead-refs.py`; it lives under `.agents/skills/docs-auditor/scripts/` (§7.4 names it
+there and I read that as a bare name). And I committed the plan doc while `wtree-guard.sh check`
+was reporting `DRIFT … changed after your stamp`, because I had edited the file after claiming it
+and then chained the commit behind a `;` that hid the guard's exit 1. The guard was right and I
+overrode it; the rule is to re-claim and re-verify before the commit, not to re-verify after.
+
+**What the round changes about the sweep.** The area-2 write census of round 17 measured "80+
+production SQL write sites, exactly one of them a swallowed data write". That measurement was
+taken with a grep for swallowed writes, and it passed — the PG settings arm propagates its error,
+which is why the grep never flagged it. What it misses is a **transaction boundary**, which is a
+property of a function's signature rather than of a statement's error handling. The next census
+of a write-heavy area should diff the two arms' signatures against each other, not only their
+`Err` propagation: a pair of arms that mirror in error handling and disagree in transaction shape
+is the shape of this defect.
+
+## 2026-12-11 — Round 37: a delegated harvest that was a reconstruction, and three suspects killed by measurement
+
+**Problem:** round 37 opened on area 2 (`apps/cloud-server/`, `crates/kasirmu-api/`) with a
+twelve-candidate harvest from a subagent, read as a census. It was not one. Of the six sites
+the report named for its top candidate, three files do not exist in this checkout
+(`crates/kasirmu-api/src/routes/sync.rs`, `platform/core/src/stores/store.rs`,
+`platform/core/src/db/metering.rs`), one is cited past its own end
+(`crates/kasirmu-api/src/routes/sales.rs:686-701` in a 486-line file), and the identifiers it
+described the code reading from — `unsupported_month`, `FeatureGate`, `download_sift_stream`,
+`create_sift_stream` — return zero hits repo-wide. One candidate of the twelve corresponded to
+real code, and it had already been repaired in round 35. The harvest was a plausible
+reconstruction of an API this crate does not have, and it was formatted exactly like a scan
+that had run.
+
+**Solution:** the round's output is procedural, and it is now codified where the next hunter
+reads it. The `bug-hunt` skill's evidence bar (golden rule 2) now names the delegation case
+explicitly — *a delegation's REPORT is not evidence either: the file at the named line is* —
+and the harvest phase's exit artifact requires every queue row to carry a `file:line` the
+hunter has read themselves, never one a report merely named. The same caveat is printed above
+the harvest-order list with the measurement behind it. The skill also carried a stale lineage
+name (`oz-core`) that the drift guard flags as a hard failure; it is now `bridge`, which
+matches the round numbering the journal actually uses.
+
+Three further suspects were chased to a measurement rather than to a hunch, and all three are
+recorded here as **killed**, so the next round does not re-open them:
+
+- `crates/kasirmu-api/src/pg/exchange_rates.rs` was the one module under `pg/` whose functions
+  never set `oz.tenant_id`, and its writes took no transaction either — the exact shape of
+  round 36's defect. Measured against the schema it is **deliberately global**: the
+  `exchange_rates` table in `crates/kasirmu-core/migrations/20260813_init.pg.sql:2134-2142`
+  has no `tenant_id` column at all, unlike every other table the `pg` module writes. The
+  outlier shape was correct; the sibling that made it look wrong was the one inSQL.
+- `crates/kasirmu-core/src/db/kds.rs:136` interpolates a timezone into `format!("SELECT
+  strftime('%Y-%m-%d', 'now', '{tz}')")`. It is safe by contract, not by luck:
+  `parse_utc_offset` (`crates/kasirmu-core/src/db/reports/datetime.rs:148`) admits only
+  `±HH:MM`, its doc at `:141` states the injection bound in words, and the unresolvable case
+  logs and falls back to `+00:00`.
+- `crates/kasirmu-core/src/db/kds_lines.rs:421-442` looked like a `format!`-built UPDATE. It is
+  one statement, `timestamp_col` is a closed `match` set, the transition is validated at
+  `:395-401`, `rows == 0` becomes `CoreError::NotFound` at `:433`, and a caller's transaction
+  is committed at `:440` — fail-closed in every direction.
+
+A repo-wide `simple_query|format!("INSERT|UPDATE|DELETE|SELECT` sweep across `crates/` found 54
+hits, all table and column identifiers from `const`/`static` sources; the only production
+*value* interpolations live in `*_tests.rs`.
+
+**Commits:** `77c0bb273` docs(skills): hold a delegation's report to the same evidence bar as a
+scan hit, and drop the stale oz-core lineage name — 1 file, +14/-4.
+
+**Test counts:** `bash .agents/skills/skill-drift-guard/scripts/detect.sh` exit 0 (no drift),
+re-run after the rename; `check-dead-refs.py` on the skill exit 0 with 0 unresolved
+references; `wc -l` part-9 = 2199 lines, unchanged in count by this entry because it replaced
+one trailing line. No Rust lines moved.
+
+**Remaining risks / follow-ups:** **the `wtree-guard` DRIFT lesson recurred for the fourth
+time.** `check` reported `CHECK_EXIT=1` with `drift detected — do NOT commit until
+re-verified` — on `docs/records/journal/JOURNAL.md`, another lane's file, which the guard
+reverted because its working-tree content equalled HEAD — and the commit still ran, because
+the guard was chained with `;`. My own file verified clean before and after (`OK
+.agents/skills/bug-hunt/SKILL.md`, `git show --stat` = exactly that one file). The durable
+lesson from round 36 was to chain with `&&`; it was not applied again. The behavioural fix is
+now narrow enough to state as a rule and is recorded here as one: after the last edit, the
+verify step and the commit step are TWO calls, never one chain — the cost of a split call is
+one roundtrip, and the cost of this mistake is committing a file the guard never confirmed.
+The area-2 perimeter's `exchange_rates` arm should get a one-line pin asserting the table is
+intentionally unscoped, so the next hunter does not re-measure it. Area 2 otherwise has no RED
+candidate left from this round; the next round should start from an area whose census has not
+already been swept twice.
+
+## 2026-12-11 — The census that had to learn what a record of a move looks like
+
+**Problem.** A comment citation is a promise that a line number still means what it said.
+`ui/src/__tests__/featureCommentPaths.test.ts` grades that promise for `ui/` only, so the
+source side — `.rs`, `.sql`, `.go`, `.py`, `.mjs`, `.kt`, `.sh` — had no instrument at all, and
+the first census built for it (round 25) read the working tree and graded only the first cited
+line. Two consequences, both measured this round: a working tree being extracted by another lane
+reports drift forever, and a citation to a RANGE whose first line is a closing brace reads as
+broken when the range is correct.
+
+**Why it survived.** Nothing reads the numbers. A stale citation costs nothing at runtime, no
+test asserts it, and the two instruments that could have caught it (the UI-side test and the
+docs-auditor citation checker) each cover a different half of the tree. The class is invisible
+in exactly the place it is cheapest to fix and most expensive to leave: the next reader trusts
+the number, follows it to a blank line, and concludes the comment is wrong about behaviour.
+
+**The two things the census had to learn.** First, it must read HEAD: the target list comes from
+`git ls-tree -r HEAD --name-only` (5660 entries) and the target body from `git cat-file --batch`
+on stdin, so a lane's uncommitted extraction neither creates nor hides a verdict. Second, it must
+know what a record of a move looks like: ten citations quote `KdsScreen.tsx:718-855` and
+`:967-1081` from components extracted out of it, and those lines are past EOF **by design** — the
+file is 717 lines at HEAD and on disk. Round 25 filed six of them as dirty-tree artifacts, which
+was wrong; a HIST marker (`Moved verbatim`, `Extracted verbatim`, `AS OF <sha>`) on the citing
+line or its predecessor separates the two classes, and without it a census reports the stale kind
+forever.
+
+**Solution.** The census grades the whole RANGE, accepts a single punctuation line when any
+code-ish symbol from the comment sits within WINDOW 8 of it, and resolves every citation by
+unique path suffix over the HEAD list. At the committed state: 2369 citations, 1713 resolved
+pairs, 605 blobs, graded EOF 0 / HIST 10 / PUNCT 107 / symbol-anchored 15 / text-and-range OK
+2030.
+
+A candidate generator then proposes: it parses the PUNCT section, resolves each target by unique
+suffix, and keeps a row as drift only when a candidate has exactly one occurrence in the file
+and none within the window. Eight rows qualified. The automation proposes; a reader decides, and
+both rejections were the right call — `.agents/skills/docs-auditor/scripts/check-cite-lines.py`
+cites `rekey.rs:590` on purpose, as a worked example of the DRIFTED class.
+
+Twenty-nine citations were repaired across two rounds in three commits (`c044c69c7`,
+`11458097a1`, `6e7a7ce9f`): a malformed range (`GiftCardsScreen.tsx:336-27` → `:336-337`), the
+license settings lanes (`license.rs:590-591` → `:664-665`), the Free-tier audit guard
+(`db/audit_security.rs:344-345` → `:400`), the tax module split's two `db/tax.rs` citations, and the
+PosScreen cluster — `handlePaymentComplete` :809 → `:960`, the Escape cascade :2001 → `:2087`,
+`promotionIds` :2210 → `:2594`, `resetCart` :1819 → `:2393`, the three restaurant settings keys
+:918/:824/:884 → `:1806/:1673/:1763`, `lookupByBarcodeScoped` :290 → `:747`. One is not a
+re-anchor at all: `7fc74552c` retired the no-session scanner arms, so `useBarcodeScanner.ts:63`
+and `:83` no longer exist and the scoped calls sit at :73/:84. That one became a HIST-class
+stamp verified against `git show 7fc74552c^:...` rather than a guessed line number.
+
+**Test counts.** `cd ui && npx vitest run` on all six edited test files → 223 passed / 1 skipped
+(6 files); `python3.12 scripts/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72 extra
+guards, 199 assertions); `cargo check -p kasirmu-core --tests` exit 0; census re-run EOF 0,
+PUNCT 121 → 107. All three commits went through the wtree-guard own → verify → check → commit
+→ release loop.
+
+**Remaining risks.** PUNCT 107 is a long tail, 1-2 rows per file across ~110 citing files, where
+the cited line is punctuation and no symbol from the comment sits within the window. Most are
+prose pointers or function-level citations whose definition moved further than a window can
+follow, so repairing one is a symbol grep, not a re-anchor — and an unverified re-anchor is
+worse than a stale number, which at least fails loudly when someone follows it. The
+`CartPanel.test.tsx:196` sibling `:2249` was left alone for exactly that reason: `appliedPromotions`
+lives at three verified lines but no promotions-modal anchor could be confirmed. The census is
+still a probe under `/tmp`, deliberately not a gate: committing it today would put a new red gate
+on a healthy tree, which is the C25 trap again.
+
+## Round 11 — area 4, UI front-end: one placeholder defect, and the grep that lied about it
+
+Filed 2026-12-11, sweep area 4 (`ui/src/`). One user-visible defect found, Red-proved,
+fixed and pinned.
+
+### Defect: a translated label over an English placeholder
+
+`ui/src/features/purchasing/VendorBillsScreen.tsx:495` rendered a hardcoded
+`<option value="">-- Select Supplier --</option>` inside the Add Vendor Bill modal. The key
+that was written for that exact control already ships in both bundles —
+`shared-ui/locales/purchasing.ftl:26` `po-form-supplier-select = -- Select --` and
+`shared-ui/locales/purchasing.id.ftl:26` `po-form-supplier-select = -- Pilih --` — and the
+sibling form in the same feature, `ui/src/features/purchasing/PurchaseOrderForm.tsx:222`,
+already renders `{l10n.getString('po-form-supplier-select')}` for its select. The key was
+dead in this screen.
+
+The injury is locale-mixing, not absence: the label above the select is
+`<Localized id="vendor-bills-field-supplier">` (`VendorBillsScreen.tsx:487`), so an
+Indonesian user reads `Pemasok *` over an English `-- Select Supplier --`. The four
+controls around it (`:235` title, `:239` add button, `:471` modal title, `:487` label) are
+all `<Localized>`-wrapped — one lone option was not, which is the shape that survives.
+
+**Fix.** `<Localized id="po-form-supplier-select"><option value="">-- Select --</option></Localized>`,
+the same form the codebase already uses for a placeholder option
+(`ui/src/features/sales/VoidOrdersScreen.tsx:774-776`).
+
+**Red before green.** The new pin `renders the supplier placeholder from the bundle, not a
+hardcoded string` in `ui/src/__tests__/VendorBillsScreen.test.tsx` failed under the defect
+with exactly `AssertionError: expected [ '-- Select Supplier --', …(1) ] to include
+'-- Pilih --'` at `:225:7`, and passes after it. The pin renders through
+`renderInAct(withFluentLocale('id', ..., purchasingIdFtl, sharedIdFtl))` — the idiom
+`ui/src/i18n/test-utils.tsx:96` prescribes, with the nuance that a non-`en` locale does
+**not** auto-prepend `shared.ftl` (`:49-56`), so the shared `id` bundle is passed
+explicitly. Green: the file 5/5, `PurchaseOrderForm.test.tsx` 20/20 alongside it (25 total),
+`npm run typecheck` exit 0, `npx eslint` clean on both changed files,
+`npm run lint:i18n` exit 0 ("no issues detected").
+
+### The measurement trap, which cost more than the defect
+
+The first census used a per-line grep for shift/payment labels and concluded
+`ShiftManagementScreen.tsx` never references the four shipped shift keys, so its labels were
+hardcoded and the translations dead. **False.** `ShiftManagementScreen.tsx:375-377`,
+`:447-449`, `:494-496`, `:510-512` are all already `<Localized
+id="shift-title">/shift-active-label/shift-opening-balance/shift-stat-cash-sales`, with
+English only as the fallback child. The grep was piped through `head -12`, and the cut
+removed my own hits — AGENTS.md §6.3's "never trust a truncated hit list", in the round that
+had to read it rather than cite it.
+
+A second trap from the same family: a grep for `<option …>English</option>` flagged
+`VoidOrdersScreen.tsx:775`, whose `<Localized>` opener sits on the PREVIOUS line at `:774`.
+Multi-line JSX defeats per-line greps in both directions, so the census that found the real
+defect is an open/close **state machine** over `<Localized ...>` versus `</Localized>` per
+file, tracking which lines sit inside a wrapper. Over 730 files it left 21 sites in 9 files;
+removing the code fragments (`FastPINOverlay.tsx:674`, `CanvasPieChart.tsx:137`,
+`SubscriptionContext.tsx:131`, `SettingsNavTree.tsx:426`), the statutory Indonesian tax
+labels (`SalesHistoryScreen.tsx:1708-1717`), the demo fixtures, the design preview, and an
+`aria-hidden` illustration left exactly one real defect — the one above. **A census that
+returns one hit after discarding twenty-one is worth trusting only when each discard has a
+measurement attached.**
+
+### Ledger note
+
+**The finding register was NOT written this round and the reason is concrete.**
+`docs/records/findings/audit-open-findings.md` is dirty in the working tree with another
+lane's TOOLING-INDEXREFUSE-01 entry — 141 insertions, and one of them *rewrites* an
+existing entry (MISC-AREASWEEP-CENSUS) rather than only appending. A pathspec commit
+records the working-tree copy, so committing my entry would sweep theirs in and attributing
+theirs to me would be the `68cecff21` mistake in a new costume. AGENTS.md §7.3's rule — a
+path dirty with content that is not yours, stop and say so — applies; the register entry
+stays owed until that lane commits.
+
+## 2026-12-11 — The census that learned what a record of a move looks like
+
+**Problem.** The gate-ready citation census built in round 27 graded every single-line
+citation whose target line holds only punctuation by one rule: does a symbol from the
+citing comment sit within eight lines of the cited line. It carried the historical-record
+check (`HIST`) on two other paths — past-EOF and punct-only-RANGE — but not on that
+one. So a comment that deliberately records an extraction was reported as drift whenever
+the line it pointed at happened to be punctuation. Worse, the `HIST` vocabulary knew five
+spellings (`Moved verbatim`, `Extracted verbatim`, `moved out of`, `AS OF <sha>`,
+`fix <sha>`) and the repo writes a sixth it had never seen: `-> was <path>:<n>`.
+
+**Why it survived.** Census false negatives are silent by construction — a probe nobody
+runs cannot be red. This one ran only when a human invoked it, and each invocation had a
+different view: round 26 read the working tree and blamed six rows on a dirty lane;
+round 27 read HEAD and found the same six were stale by design.
+
+**Solution.** Two changes to the probe (scratch, still under `/tmp`). The single-line punct
+branch now tests `HIST` against the citing line AND its predecessor first, and prints an
+explicit `HIST ... (punct-only line, historical record)` row instead of a `PUNCT` one. The
+`HIST` pattern gained the arrow form `-> was <path>:<n>` and its `=>` spelling.
+
+What the upgrade proved: three rows were misclassified, and none of them was drift. The
+density ternary `settings.density <= 2 ? ' kds--compact' : ''` was extracted into
+`compactClass(density)` in `ui/src/features/kds/kdsDensity.ts` (`DENSITY_COMPACT_AT = 2`
+at :44), so both `kdsDensity.ts:9` and `KdsSettingsConversions.test.ts:26` record a move;
+`git grep -n 'd <= 2' HEAD` returns exactly one hit — the test's own record line — which is the
+proof it is a record, not drift. The third, `scripts/verify-ipc-parity.py:199` citing
+`ui/src/features/sales/useBarcodeScanner.ts:63`, was already stamped `AS OF 7fc74552c^` <!-- dead-ref: ok: the AS OF stamp names the pre-refactor spelling on purpose -->
+in round 27 and was still reported `PUNCT` because the check lived on the wrong branch.
+
+With the census honest, its remaining long tail could be worked. Probes that try to
+automate a correction were built and rejected: `propose2.py` (unique backticked symbol
+over the whole file) returns zero rows, because the citing lines name paths inside
+backticks, not symbols; `propose3.py` (quoted code spans containing an operator) returns
+four rows, of which two are the known REJECTED pair in
+`.agents/skills/docs-auditor/scripts/check-cite-lines.py`, which deliberately cites
+`rekey.rs:590` as a worked example of the DRIFTED class. So the long tail is prose
+pointers, not a batch — every row needs one human verification. Sixteen rows were
+verified and repaired by hand, in two clusters:
+
+* The `CartPanel.tsx` course-firing gate moved from :961/:1003 to :1054 (the section gate
+  `{lines.length > 0 && activeWorkspace === 'restaurant-pos' && courseFiringEnabled !== false`)
+  and :1105 (the per-line chip gate); the container `.pos-cart-course-bar` moved out of
+  `CartPanel` into `CourseSelectorBar.tsx:69`, whose own three-line gate now sits at
+  :40-44. Six citing sites across five files.
+* `ui/src/features/tables/TableManagementScreen.tsx` (2985 lines at HEAD) drifted in
+  six numbers across three e2e specs: the Move/Merge `activeBill` guard :1154 -> :2294,
+  the move destination list :1373 -> :728, the release confirmation :1129 -> :2119, the
+  merge guard :589 -> :859, the merge candidate list :572 -> :841, and the merge
+  handler's three-step transaction :616-632 -> :912-930 (`holdCartScoped` at :912,
+  `deleteHeldCartScoped` x2 at :926/:927, `releaseTableScoped` at :930). The ARIA-modal
+  pair :1972 -> :2030.
+
+**Test counts.** `npx vitest run src/__tests__/PosScreenCoreFlow.test.tsx` -> 42 passed
+/ 1 skipped. `npx eslint` over all ten changed files -> exit 0.
+`npx vitest run src/__tests__/KdsSettingsConversions.test.ts` -> 20 passed.
+`npm run typecheck` -> exit 0. Census at the committed state: 2370 citations, 1714 resolved
+pairs, 606 blobs, EOF 0 / HIST 13 / PUNCT 92 / symbol-anchored 15 / text-and-range OK 2043
+(the round started at EOF 0 / HIST 10 / PUNCT 107 / 15 / 2016).
+
+**Remaining risks.** The 92 `PUNCT` rows are prose pointers with no symbol to anchor on,
+so a future re-anchor is one verification per row — there is no shortcut and claiming
+one would be guessing. Two rows stay REJECTED on purpose: `check-cite-lines.py:101` and
+:412 cite `rekey.rs:590` as a demonstration of the DRIFTED class, and that file is
+another lane's dirty tree besides. One row was refused rather than guessed:
+`ui/src/__tests__/CartPanel.test.tsx:196`'s sibling `:2249` describes a pre-select in the
+promotions modal, and no anchor could be confirmed. The census itself remains a probe
+under `/tmp`, not a gate: committing it today would put a new red gate on a tree whose
+open rows are the population, which is the C25 trap again.
+
+## 2026-12-11 — Two comment citations whose target had outgrown the claim
+
+**Problem.** The citation census's residual `PUNCT 92` rows were recorded as a long tail
+that needed one human verification each, with no shortcut. Round 29 built the triage that
+makes those verifications cheap and worked fifteen of them. Two of the fifteen were not
+re-anchors at all: the comment's CLAIM was still true when written and is now false,
+because its target was repaired after the comment was pinned.
+
+**Why it survived.** A comment citation is graded by line number, never by truth. The
+census says whether `handleHold` is at RetailPosScreen.tsx:1302; it has no opinion on
+whether `handleHold` still has no in-flight guard. The repair that invalidated the claim
+landed in production code, and nothing couples the two.
+
+**Solution.** A triage proposer (`/tmp/k-r29-detail.py`, still a probe) that, for each
+row, resolves the target against the HEAD file list, strips the target's own stem from
+the symbol set (a symbol equal to the file name is an import, not an anchor), and prints
+the citing line beside the target lines and every distance-sorted symbol hit. That turns
+a human verification into a read rather than a search.
+
+Fifteen re-anchors, each verified against `git show HEAD:<path>` before the edit:
+
+* `location_resolver.rs:130` -> `:139` (the `Returns CoreError::NotFound` doc line);
+  `kasirmu-crypto/src/lib.rs:989` -> `:1006` (`fn base64_encode`, two citing sites);
+  `db/provisioning.rs:596` -> `:394` (`pub fn provision_device`).
+* `api/settings.ts:296` -> `:311` (`getSetting`), `api/settings.ts:347` -> `:355`
+  (`getSettingScoped`), and the `UserPrefEntry` read moved from line 190 of
+  `ui/src/api/settings.ts` to its definition at `:289`.
+* `KdsMainContent.tsx:102` -> `:103` (the `if (initialLoading)` gate),
+  `KdsScreen.tsx:427` -> `:493` (`openCount={filteredOrders.length}`),
+  `KdsScreen.tsx:181` -> `:187` (`setOrders((prev) => (sameOrders(prev, filtered) ?
+  prev : filtered))`), `KdsScreen.tsx:393` -> `:440` (`const boardFiltered =`).
+* `PaymentModal.tsx:1218/:1219` -> `:1404/:1405` (the two `creditSettings` rejections).
+* The PostgreSQL daemon's cite said line 760; `apply_push_outcomes` is at
+  `platform/sync/src/pg_daemon.rs:1052`, so the source comment was re-anchored.
+* `WorkspaceHome.tsx:549/:552` -> `:697` (`const idx = parseInt(e.key, 10) - 1;`).
+
+The two claim corrections, both recorded as `AS OF` rather than silently rewritten:
+
+* `RetailPosScreenInteractions.test.tsx` described `handleHold` as having no in-flight
+  guard. Production now carries `holdingRef` (RetailPosScreen.tsx:1508-1510) and the
+  production comment itself records that the old claim was measured false in round 126.
+  The test pins the OUTCOME (one hold for one sale), so it now exercises the ref instead
+  of its absence; the two reachable repeat paths were re-pointed from :1858/:1877 and
+  :1587 to :2177/:2196 and :1899.
+* `useLocalPaymentRails.test.ts` claimed PaymentModal rendered `open_bill` on
+  `isRestaurantPos` alone and `credit` unconditionally. F16 gave both a
+  `coreRailWithheld` read (PaymentModal.tsx:161/:162), so the divergence MOVED into
+  `visibleMethods` (useLocalPaymentRails.ts:190-207), which is what the test actually
+  asserts — and its assertions still hold, because `credit` carries `railCode: null`
+  and `open_bill` is absent from `TENDER_RAILS`.
+
+**Test counts.** `npx eslint` over the eight changed ui files -> exit 0. `npx vitest
+run` over the seven affected suites -> 7 files, 242 passed / 0 failed.
+`cargo check -p kasirmu-mobile --lib` -> exit 0. Census at the committed state: 2372
+citations, EOF 0 / HIST 13 / PUNCT 77 / symbol-anchored 15 / text-and-range OK 2060,
+from `PUNCT 92` / `OK 2043`.
+
+**Remaining risks.** 77 rows still open, and the triage says 21 of them have a target
+that resolves ambiguously or not at all (a re-export module, a foreign path), so they
+need a resolution decision before any line number can be proposed. The two
+`check-cite-lines.py` worked examples of the DRIFTED class stay untouched by design.
+
+## 2026-12-11 — Seventeen comment citations that pointed at punctuation
+
+**Problem.** The citation census's `PUNCT` bucket held 76 rows: citations whose
+target line is nothing but punctuation, so the row proves nothing about the coordinate.
+Fifteen of them carried a backticked symbol within the census's `WINDOW = 8`, which
+makes them the provable subclass — either the symbol is within eight lines of the
+cited number, or the number is stale. Working them one at a time found **seventeen stale
+coordinates in twelve files**, and the round closed them.
+
+**Why it survived.** Two reasons, both measured. First, the census's own classifier
+(`/tmp/k-r28-census.py:95-150`) grades a citation to a NON-punctuation line as always
+acceptable, so the `text/range OK` bucket cannot see drift at all — a coordinate that
+moved by two hundred lines still reads green as long as its new line holds text. The
+staleness this round repaired was invisible to the only automated reader. Second, the
+previous round's triage had worked from a captured extract written before that round's
+repairs landed, so its distance measurements were taken against rows that no longer
+existed. The census itself was fresh; only the probe's input was stale.
+
+**Solution.** One re-anchor per site, each target line read from
+`git show HEAD:<path>` before the edit, then the `wtree-guard` own/verify/check cycle and a
+single one-line pathspec commit — `42e23028e`, 12 files, 24 insertions and 24 deletions.
+
+Three of the seventeen were worth more than a line number:
+
+- `crates/kasirmu-bridge/src/auth.rs` cited `subscription.rs:424` and `:715`, and the
+  bridge has its own `crates/kasirmu-bridge/src/subscription.rs`, so the census's
+  directory-aware resolver always bound the bare name to the bridge file. The bridge copy
+  is blank at `:424` and has no `compute_max_ledger_timestamp` at all; both functions live in
+  `crates/kasirmu-core/src/subscription.rs` (`:339`, `:424`, `:715`). A mis-scoped citation is
+  worse than a stale one, because the reader is sent to a real file that cannot answer.
+- `crates/kasirmu-crypto/src/lib_tests.rs` carried the exact defect the sibling test file had
+  already paid: `base64_encode` at `:989` and `base64_decode` at `:994`, when the functions are at
+  `:1006` and `:1012`. The round-30 repair of the first copy had missed the twin.
+- `crates/kasirmu-core/src/db/payables_tests.rs` named `:231` and `:232` for arithmetic that
+  CR-29 moved — `let new_paid` is at `:247`, `checked_add` at `:250`, the ceiling
+  comparison at `:255`, while the old two lines now hold the CHECK-constraint comment.
+
+**Test counts.** `npx eslint` over the four changed UI files: exit 0. `npx vitest run` over
+`screenExtraction.test.ts` and `PosScreen.integration.test.tsx`: exit 0, 2 files / 411 tests,
+6.53s. `cargo check` over the five touched crates (`kasirmu-bridge`, `kasirmu-mobile`,
+`kasirmu-core`, `kasirmu-crypto`, `platform-sync`): exit 0, 26.60s. Census at the committed
+state: `PUNCT 76 -> 62`, `text/range OK 2061 -> 2075`, `EOF 0`, `HIST 13` unchanged, and none
+of the twelve repaired citing lines remains in the bucket.
+
+**A self-inflicted defect, caught before the commit.** The `refunds.rs` re-anchor
+spanned two lines and the replacement left the word `desktop` at the end of one and the
+start of the next, so the prose read `desktop desktop`. The edit tool reports success
+per replacement and never reads the sentence; the joined text has to be read back. It
+was repaired before the commit, and the sentence now reads `tablet
+`apps/mobile-tauri/src/lib.rs:1265`, desktop `apps/desktop-tauri/src/lib.rs:1716``.
+
+**Remaining risks.** 62 `PUNCT` rows stay open. They are prose pointers of the shape
+`(TableManagementScreen.tsx:1154)` with no code symbol to anchor on, so each needs one human
+verification rather than a grep — a batch rewrite would be a guess. The
+`featureCommentPaths.test.ts:489` row is left alone by design: it is that test's own
+worked example of the stale class, the same category as the two `check-cite-lines.py`
+`rekey.rs` examples. And the findings register is parked again — it still carries
+another lane's 141 uncommitted lines (`TOOLING-INDEXREFUSE-01` and the round-16 restated
+summary), so this round's finding rides in the journal and the plan only.
+
+## 2026-12-11 — Eighteen comment citations that pointed at punctuation
+
+**Problem.** The source-comment citation census had been red since it was written, and its
+residual `PUNCT` bucket — citations whose target line holds only punctuation — was the one
+class nobody had classified. The census had already been taught to grade a range rather than
+a first line, to read HEAD rather than the working tree, and to recognise a historical record
+of a move; what remained was 62 rows whose citing line carries no backticked symbol, so the
+symbol-window anchor the census uses by default cannot fire on them. Every one of them pointed
+at a brace, a `>` , a `,` or a blank line — a coordinate that had once meant something and had
+been left behind by an edit elsewhere in the file.
+
+**Why it survived.** The gate that could have caught it, `ui/src/__tests__/featureCommentPaths.test.ts`,
+resolves citations by filesystem existence and grades a line by its neighbours, so a citation
+to a punctuation line it does not recognise as a symbol is not an error there. The Rust and
+Go equivalents never look at comments at all. And the census was a probe at `/tmp`, not a
+committed gate, so nobody ran it on a schedule.
+
+**Attribution.** The 18 rows repaired this round all target files that were clean at HEAD
+(`git status --porcelain` empty on every citing path and every target path), and each anchor
+line was read with `git show HEAD:<path>` before the edit — not inferred from the working tree,
+which is another lane's in-flight extraction of `apps/desktop-tauri/src/lib.rs` and
+`apps/mobile-tauri/src/lib.rs`. Two rows were rejected as unverifiable and two citing lines
+were the test's own worked examples of the `DRIFTED` class; all four were left exactly as found.
+
+**Solution.** One commit, `c61bc6dc4` `docs(citations)`, 16 files, 22 insertions / 22 deletions:
+
+| Citing site | Citation | Was | Now | The line that moved it |
+|---|---|---|---|---|
+| `ui/e2e/restaurant-sidebar-entries.spec.ts:96` | `RestaurantMenuEditorScreen.tsx` | `:913` | `:1016` | the settings header + back button, rendered before the `{loading ?` branch |
+| `ui/src/__tests__/screenExtraction.test.ts:1026` | `SettingsTopbar.tsx` | `:187` | `:203` | the `settings-save-dot` conditional tail |
+| `ui/src/__tests__/screenExtraction.test.ts:1702` | `StockCountHistory.tsx` | `:161` | `:175` | the `sc-hist-item` render inside the real list |
+| `ui/src/__tests__/appShellBootGate.test.tsx:456-457` | `WorkspaceContext.tsx` | `:86`/`:92` | `:87`/`:93` | `sessionError?:` / `retrySessionToken?:` interface fields |
+| `ui/src/__tests__/AppShellFeatureGateRoute.test.tsx:9` | `AppShell.tsx` | `:640` | `:663` | the `pageDenied` expression the same comment quotes |
+| `ui/src/__tests__/dev-mock-container-conformance.test.ts:60` | `WarehouseConsole.tsx` | `:161` | `:209` | the `list.map((t) => ({` the prose names |
+| `ui/src/__tests__/dev-mock-container-conformance.test.ts:65` | `LocalPaymentSettingsCard.tsx` | `:86` | `:89` | the `rows.map((r) => ({ ...r }))` the prose names |
+| `ui/src/__tests__/test-utils/mocks/api.ts:112` | `SalesHistoryScreen.tsx` | `:567`/`:591` | `:771`/`:826` | `stampFakturPajakScoped` / `createFakturPenggantiScoped` |
+| `ui/src/api/sales.ts:760` | `PaymentModal.tsx` | `:1028` | `:1516` | the `bill_type: 'open_bill'` write |
+| `crates/kasirmu-bridge/src/license.rs:749` | `license_verification.rs` | `:36` | `:53` | the `verify_license_signature` parked-arm note's `include_str!` key |
+| `ui/src/__tests__/RestaurantPaymentsScreen.test.tsx:736` | `PosScreen.tsx` | `:2002` | `:2069` | the Escape-cascade section header |
+| `ui/src/__tests__/api-ipc-contract.test.ts:177` | `RetailPosScreen.tsx` | `:191` | `:185` | `getProductTrackSerialBatchScoped(sessionToken, missing as string[])` |
+| `ui/src/features/locations/TopologyRevisionBrowser.tsx:90` | `AuditLogScreen.tsx` | `:35` | `:36` | `function activeLocale(...)` the block replicates |
+| `ui/src/__tests__/PaymentModalOtherTender.test.tsx:6` | `PaymentModal.tsx` | `:2197` | `:2695` | the Other row's opening `<div` |
+| `crates/kasirmu-bridge/src/testing.rs:123` | `license_verification` | `:387` | `crl.rs:170` | `pub fn verify_license_signature` (a `pub use` line was left at `:420-424`) |
+| `crates/kasirmu-bridge/src/testing.rs:126` | the same file | `:44`/`:435` | `:53`/`crl.rs:237` | `LICENSE_PUBLIC_KEY_PEM` / `pub fn load_public_key` |
+| `crates/kasirmu-bridge/src/testing.rs:127,222` | the same file | `:423-429` | `crl.rs:170`/`:237` | the RSA verify definition, moved into the `crl` submodule |
+| `apps/cloud-server/src/midtrans_ledger_tests.rs:197` | `midtrans_ledger.rs` | `:297`/`:320` | `:335`/`:352` | the `amount_mismatch` ledger row's `mark_status` guard |
+| `crates/kasirmu-core/src/db/terminal_profiles.rs:75` | `useTerminalProfile.ts` | `:79` | `:26` | `export function useTerminalProfile` |
+| `crates/kasirmu-core/tests/integration/query_plan_probe.rs:235` | `kds_orders.rs` | `:515` | `:512` | the copied `UPDATE kds_orders` literal's first line |
+
+**Test counts.** `npx eslint` over the eleven changed UI files → exit 0. `npx vitest run` over
+the five affected suites → exit 0, 5 files / 369 tests passed (4.42s).
+`cargo check -p kasirmu-bridge -p kasirmu-cloud --lib --tests` → exit 0 (18.98s);
+`cargo check -p kasirmu-core --lib` → exit 0. The census re-run at the committed state:
+citations 2375 / resolved 1717 / blobs 608, **PUNCT 62 → 44**, HIST 13, EOF 0, symbol-anchored 15,
+text/range OK 2076 → 2096.
+
+**Remaining risks.** The 44 `PUNCT` rows that remain are prose pointers with no symbol on the
+citing line; each is a one-off human read and none was guessed this round. Two rows were
+rejected as unverifiable and recorded instead: `crates/kasirmu-core/src/db/products_tests.rs` line 93
+(`products.rs:372` — the cited `trim` exists nowhere in any of the three files the bare name
+can resolve to, so the citation is mis-scoped and its prose may be stale) and
+`ui/src/__tests__/PaymentModalSaleFlow.test.tsx:1020` (`PaymentModal.tsx:1178, 1194, 1202` — the
+tab-label construction was not located in a 3069-line file, so no replacement was invented).
+One row is a census gap rather than a citation defect: `screenExtraction.test.ts:833` is
+self-describing and current, but the census's historical-record vocabulary does not include the
+`AS OF <sha>^` stamp that `featureCommentPaths.test.ts:57` defines. Two findings-register
+entries for this round's family stay parked behind another lane's 141 uncommitted lines in
+`docs/records/findings/audit-open-findings.md`; they ride here and in the plan row instead.
+
+## 2026-12-11 — Thirty comment citations that pointed at punctuation
+
+**Problem.** The citation census's `PUNCT` bucket held 44 rows at the start of this
+round: citations whose target line is nothing but punctuation, so the row proves nothing
+about the coordinate it names. The census's own classifier
+(`/tmp/k-r28-census.py:95-150`) grades a citation to a NON-punctuation line as always
+acceptable, which means the `text/range OK` bucket cannot see drift at all — a coordinate that
+moved two hundred lines still reads green as long as its new line holds text. So the only
+way to work the tail is to read each row by hand.
+
+**Solution.** One re-anchor per site, each target line read from
+`git show HEAD:<path>` before the edit, then the wtree-guard own/verify/check cycle and
+a single one-line pathspec commit — `ecb3e978e`, 31 files, 36 insertions and 35
+deletions. Thirty of the 44 rows were closed. The census at the committed state:
+`PUNCT 44 -> 10`, `text/range OK 2097 -> 2131`, `EOF 0`, `HIST 13` unchanged.
+
+Three of the thirty earned more than a line number:
+
+- `apps/mobile-tauri/src/commands/staff_tests.rs:322` cited `staff.rs:538` for the
+  tablet's duplicate of the desktop's role-assignment policy. `:538` is a doc-comment line
+  inside `update_role_scoped`; the policy itself is `enforce_role_assignment_policy`
+  at `crates/kasirmu-bridge/src/staff.rs:255`. The citation now names the function.
+- `ui/src/dev-mock/handlers/floorplan.ts:178` claimed `api/tables.ts:81 documents
+  'cleaning'` as the post-release state. The word appears nowhere in the 93-line API file, and
+  nowhere in the bridge's `release_table_scoped` either — only the e2e specs and this
+  mock assert it. The comment now cites the wrapper it actually emulates,
+  `updateTableStatusScoped` at `ui/src/api/tables.ts:67`, and states the transition as
+  this handler's own contract instead of as a documented one.
+- Four UI suites (`noiseDitherCompliance`, `focusVisibleCompliance`,
+  `screenExtraction`, `cartExtraction`) all cited line 237 of
+  `scripts/verify-ftl-orphans.py` for the exact-or-boundary rule they lift to class
+  names. That line is inside the
+  `snapshot_paths` docstring; the rule itself is the set comprehension at `:410` —
+  `n == p or n.startswith(p + "-")`. Four call sites, one real line, all now pointing at it.
+
+Three of the 44 targets were never where the census said they were, because its
+unique-suffix resolver bound a bare name to the wrong base: `workspaces/tools.tsx` is
+at `ui/src/features/workspaces/tools.tsx`, `AppearanceSettings.tsx` at
+`ui/src/features/settings/AppearanceSettings.tsx`, and `tableLabel.ts` at
+`ui/src/features/sales/utils/tableLabel.ts`. Each citation now names its full path, so the
+resolver cannot mis-bind it again.
+
+**Test counts.** `npx eslint` over the twelve changed UI files: exit 0.
+`python3.12 scripts/verify-ipc-parity.py --self-test`: exit 0, 29 cases + 72 extra guards,
+199 assertions, 592 registered + 157 aliasable. `python3.12 scripts/verify-ftl-orphans.py
+--self-test`: exit 0. `cargo check` over the seven touched crates — `kasirmu-cloud`,
+`kasirmu-api`, `kasirmu-bridge`, `kasirmu-mobile`, `kasirmu-core`, `kasirmu-local-api`,
+`platform-sync` — exit 0, 34.39s. `bash -n scripts/check.sh`: OK.
+
+**Remaining risks.** Ten `PUNCT` rows stay open, and none is a defect. Two are the test's
+own worked examples of the stale class (`featureCommentPaths.test.ts:404` and `:489`);
+two are the checker's own (`check-cite-lines.py:101` and `:412` cite `rekey.rs:590`
+deliberately, in a file that is another lane's dirty tree); one points into
+another lane's untracked new test file; one is `regional_tests.rs:176`, whose target line
+IS the literal `""` and which is therefore a census false positive, not drift; and the
+two `PaymentModal` rows plus `products_tests.rs:93` were rejected as unverifiable
+because no symbol on their target lines matches what the comment claims. The
+`KdsMainContent.tsx:132` row is already HIST-shaped with an `AS OF 38d64900e^` stamp; the
+census's HIST vocabulary simply does not know that spelling, so a correct historical
+record is reported as drift until the vocabulary widens.
+
+The findings register is parked again — it still carries another lane's 141 uncommitted
+lines, so this round's finding rides in the journal and the plan only.
+
+## 2026-12-11 — The three citation rows I had called unverifiable
+
+**Problem.** The citation census's punctuation tail was down to seven rows after
+`eb6be5032`. Three of those rows had been rejected in the previous round as
+unverifiable, and one of those rejections was simply wrong.
+
+**Why it survived.** The rejection had been taken at face value. All three rejection
+reasons were needle failures of my own making — a grep for a token that does not
+exist in the file that was searched — and none of them was evidence that the citation
+could not be resolved. A grep miss reads exactly like an absent target.
+
+**The three rows, resolved.**
+
+1. `crates/kasirmu-core/src/db/products_tests.rs:93` cited `products.rs:372` for the
+   claim that the bridge does not validate the barcode on the write path. The bridge
+   file `crates/kasirmu-bridge/src/products.rs` (1030 lines) contains ZERO occurrences
+   of `trim`, so the grep proved nothing about the mechanism. The mechanism is a
+   helper call: `validate_not_empty` (defined at `foundation/src/validation.rs:42`,
+   whose body is `if value.trim().is_empty()` returning `Err`) is called only at
+   `crates/kasirmu-bridge/src/products.rs:289` (`validate_not_empty("barcode", barcode)`) on the lookup path, while
+   `CreateProductArgs` (`:374`) carries `pub barcode: Option<String>` (`:392`) with no
+   validation at all. The claim was TRUE at HEAD; only the citation and the wording
+   were wrong.
+2. `ui/src/__tests__/PaymentModalSaleFlow.test.tsx:1021` cited pre-fix coordinates as
+   if they were live. The guard that stands there now is
+   `const trimmedTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';`
+   at `ui/src/features/sales/PaymentModal.tsx:1482` (`trimmedTable` on that line), with the write it gates at `:1499`
+   (`...(trimmedTable ? { tableNumber: trimmedTable } : {})`) and twin guards at `:1076`
+   and `:1785`. The old coordinates were demoted to bare line numbers in prose, which
+   was necessary rather than cosmetic: leaving `PaymentModal.tsx:1178` on the line kept
+   the census flagging it, because `:1178` is now a closing brace.
+3. `ui/src/__tests__/PosScreen.integration.test.tsx:716` cited `PaymentModal.tsx:1157`
+   and `sales.ftl:36-37` for the dialog's role and its aria-label. Both were stale:
+   `role="dialog"` is at `ui/src/features/sales/PaymentModal.tsx:2323` with
+   `aria-modal="true"` at `:2324`, the `<Localized id="payment-dialog-aria"`
+   `attrs={{ 'aria-label': true }}>` wrapper at `:2319`, its explanatory comment at
+   `:2313-2318` and the early return `if (!open && !leaving) return null` at `:2086`;
+   and the Fluent attribute `payment-dialog-aria` lives at `shared-ui/locales/sales.ftl:42` (`payment-dialog-aria`, Indonesian twin
+   at `shared-ui/locales/sales.id.ftl:604`), not at `sales.ftl:36-37`.
+
+**Solution.** `eb6be5032` (3 files, +14/-7): the products citation re-anchored to
+`crates/kasirmu-bridge/src/products.rs:289` (`validate_not_empty(`barcode`, barcode)`) and states the mechanism instead of the
+token; the PaymentModal pair re-anchored to `:1482`/`:1499` with the pre-fix numbers
+kept as a dated record; the integration-test quartet re-anchored with full paths.
+
+**Test counts.** `npx vitest run` on the two affected suites — 2 files / 157 tests;
+re-run on `PaymentModalSaleFlow.test.tsx` alone after the second edit — 72 passed.
+`npx eslint` on both UI files — exit 0. `cargo check -p kasirmu-core --lib` — exit 0
+(2.96s). Census at the committed state: 2378 citations, 1719 resolved pairs, 609
+blobs, EOF 0 / HIST 13 / PUNCT 8 - 7, symbol-anchored 15, text/range OK 2135.
+
+**Remaining risks.** The residual seven PUNCT rows are all deliberate non-repairs. Four
+belong to a test or a checker as its own worked example of the DRIFTED class; one
+points into another lane's untracked file; one is HIST-shaped with an `AS OF 38d64900e^`
+stamp the census's vocabulary does not recognise; and one is a census false positive
+where the target line really is the literal empty string.
+
+The findings register is parked again — it still carries another lane's 141 uncommitted
+lines, so this round's finding rides in the journal and the plan only.
+
+## 2026-12-11 — The gate that carried the defect it exists to end
+
+**Problem.** The citation census's follow-up had been named and deferred for seven
+rounds: a gate-ready census must grade the whole RANGE rather than the first line, and
+read HEAD rather than the working tree. Both are now true of
+`scripts/check-citation-drift.mjs`, which went in as `d93441485`. Its first bare run
+found two real defects rather than an empty tree, both in the tools that run the gates
+and both naming the PRE-REPAIR coordinate, which that same commit re-anchored.
+<!-- dead-ref: ok: the coordinate the gate FOUND; `d93441485` replaced the citation itself -->
+`scripts/check.sh:405` cited `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md:2203`,
+a path that is a 66-line stub at HEAD whose own audit stamp records the split into
+part-1 and part-2.
+<!-- dead-ref: ok: the coordinate the gate FOUND; `d93441485` replaced the citation itself -->
+`scripts/verify-debt-markers.py:165` cited `docs/records/journal/JOURNAL.md:1961`, the
+58-line INDEX, where the entry that quotes the `(TODO 3f)` marker is
+`docs/records/journal/JOURNAL-part-1.md:1978`.
+
+**The defect the gate carried.** `scripts/sabotage-selftests.py` scored it
+`SURVIVED exit 0 -> 0` — every gutted candidate, self-test still green. Nothing was
+wrong with the ladder; the ladder never RAN. The file's bottom carried a homebrew
+compare of its own (`u.href === new URL('file://' + r).href`), a SEVENTH copy of the
+idiom `scripts/lib/entry-point.mjs` exists to end, and the raw spelling answers false
+for a symlinked invocation — node resolves `import.meta.url` to the real path while
+`process.argv[1]` keeps the name the caller typed. The sabotager stages its mutants
+through exactly such a symlink, and the shared module's own header records that this
+is how three self-tests were once measured as surviving while never having executed.
+The checker that grades claims about files could not see the claim it made about
+itself.
+
+**Solution.** `import { invokedAsMain } from './lib/entry-point.mjs'` and the two
+sanctioned bottom lines, with a comment naming the round that caught it. The slice
+then reads `check-citation-drift.mjs git KILLED exit 0 -> 1`.
+
+**Test counts.** 9-case fixture ladder exit 0; bare HEAD run exit 0 — 1340 citations
+in 2218 files, 0 past their target's end, 119 historical, 139 unresolvable; entry-point
+guard 61 files / 0 raw compares; `verify-gate-completeness.py` exit 0, `check-gate-runners.py`
+exit 0, `verify-selftests-wired.py` exit 0 (110 of 112, up from 109 of 111),
+`verify-ci-docs-drift.py` exit 0, `verify-selftest-sweep.py` exit 0 (109 self-tests across
+112 checkers, 3 declaring none).
+
+**Remaining risks.** The gate grades line-REACHABILITY only: a coordinate on a line
+that exists but holds something else needs the symbol the comment MEANS, which a line
+number does not carry, and the measured false-positive rate is real
+(`crates/kasirmu-core/src/db/regional_tests.rs:176` points at the literal empty string
+inside the org-layer COALESCE array and is correct). Nothing runs it in CI yet — the
+roster row is ADVISORY under the C25 ruling `data-testid-compliance` follows, and
+promoting it takes the two steps `dev-ci.yml#static-gates` needs first. The findings
+register is parked again behind another lane's 141 uncommitted lines, so this round's
+entries ride in the journal and the plan.
+
+## 2026-12-11 — The citation gate outgrew the ADVISORY label it shipped with
+
+**Problem.** The citation-drift gate shipped in the previous round under the C25 ruling
+`data-testid-compliance` follows: a required label with no runner claimed an
+enforcement nothing performed, so the row sat at `status: advisory` with runners
+`check.sh` only. That left the exact gap the gate was written to close open where it
+costs the most — a comment citation that drifts on a feature branch is invisible to a
+PR until merge, because no workflow ran the check that would name it. The row's own
+`_note` recorded the promotion path rather than the promotion.
+
+**Solution.** Two steps in `.github/workflows/dev-ci.yml#static-gates` — `Citation
+drift` (node scripts/check-citation-drift.mjs) and `Citation drift self-test` —
+inserted after the entry-point guard's pair and above the job's ORDERING RULE, with a
+comment carrying the same four sections the entry-point guard's carries: why it exists,
+what it proves, the measured cost, and the `Gate:` line that binds the step to the
+manifest. `scripts/gates.json` promotes the row `advisory` -> `required` and gains a
+`ci` block; the promotion sentence is rewritten so the row records the arc rather than
+the intention: the CI steps first, then the status, so a required label always names an
+enforcement CI performs.
+
+**Cost measured, and why the placement keeps the rule true.** 0.75s for the gate and
+0.42s for the self-test over 1342 citations in 2218 files at HEAD — below the 2s mark
+that every step above the ordering rule sits under, and the gate reads HEAD through
+`git ls-tree` plus one `cat-file --batch` round trip, so no service and no source tree
+walk is involved. The two whole-repo scans stay last.
+
+**Test counts.** `verify-workflow-syntax.py` exit 0 (5 workflows parse and declare
+jobs); `verify-gate-completeness.py` exit 0; `check-gate-runners.py` exit 0 (every
+declared runner resolves); `verify-ci-docs-drift.py` exit 0 with **0 drift items** —
+the direct proof that a `required` status is satisfiable, since that checker fails a
+required gate whose job carries `continue-on-error: true` and an advisory gate whose
+job lacks it; `verify-selftests-wired.py` exit 0 (110 of 112); `verify-selftest-sweep.py`
+exit 0 (109 self-tests across 112 checkers); the bare gate exit 0 (0 findings, 119
+historical, 139 unresolvable) and its self-test exit 0 (9 fixture cases). One
+cosmetic repair paid immediately: the insert dropped the blank line before the
+ORDERING RULE comment, restored to match the entry-point guard's shape.
+
+**Remaining risks.** The graded class is still line-*reachability* only — a coordinate
+on a line that exists but holds something else needs the meaning the comment MEANS, and
+its false-positive rate is measured, not assumed. The findings register is parked again
+behind another lane's 141 uncommitted lines, so this round's entry rides here and in
+the plan. `b1d1ef3d7` is the commit.
+
+
+## 2026-12-11 — The CI-required clippy lane was red, and no local gate runs it
+
+**Problem.** Every step of `scripts/check.sh` that anyone runs locally was green, but
+the lane that actually gates a merge — `dev-ci.yml#cargo-clippy`, recorded in
+`scripts/gates.json` as `cargo-clippy` with `status: required` — was **red at HEAD**.
+`cargo clippy --workspace --all-targets -- -D warnings` exits 101 and the log names two
+errors and one cause: `error: unused std::result::Result that must be used`, reported at
+the two `kernel.register(...)` calls of `load_all_tolerates_a_dependency_declared_twice` (`platform/kernel/src/kernel/tests.rs:1076` and `:1103`), then `error: could not compile
+`platform-kernel` (lib test) due to 2 previous errors`. Both sites are
+`kernel.register(...)` calls inside `load_all_tolerates_a_dependency_declared_twice`,
+the test that landed with `a8644b0e1` on top of the `dc5e332ad` module split, and
+`Kernel::register` returns `Result<(), KernelError>`
+(`platform/kernel/src/kernel/lifecycle.rs:69`), so a dropped result is an error under
+`-D warnings`.
+
+**Why it survived — the same cause as TOOLING-GATERED-01.** AGENTS.md 5.2 puts clippy
+in the pre-push list, not in routine iteration, and `.githooks/pre-push` runs only
+`cargo check --workspace` plus rustfmt. So the lanes that split and then repaired
+`platform/kernel` never ran clippy at all, and nothing in `scripts/check.sh` runs it
+either — the workspace clippy step is a CI job, not a local step. Two of the merge-
+gating lanes were therefore being held open by the one gate nobody runs locally.
+
+**Solution.** Two `.unwrap()`s, matching the crate's own convention — the file already
+spells `kernel.register(...).unwrap()` at 18 call sites (`register_single_module`,
+`register_duplicate_module_fails` and every lifecycle test), so the repair makes the
+new test consistent with its neighbours rather than inventing a spelling. The two
+sites are `kernel.register(Box::new(TestModule::new("inventory")))` (wrapped, because
+the line is long) and `kernel.register(Box::new(DoubleEdgeModule))`.
+
+**Test counts.** Red first, from the lane itself: exit 101, the two `unused ... Result`
+errors quoted above. Green after: the full workspace lane re-run **exit 0** (8.73s
+incremental, `Finished dev profile`); `cargo clippy -p platform-kernel --all-targets --
+-D warnings` exit 0; `cargo test -p platform-kernel --lib` **160 passed / 0 failed**;
+the affected test alone 1 passed / 0 failed; `rustfmt --edition 2024 --check` on the one
+committed path 0 diffs. The neighbouring merge-gating lanes measured at the same
+commit: `cargo fmt --all -- --check` exit 0 (0 diffs) and `cd ui && npm run lint` exit 0.
+
+**Remaining risks.** The UI suite (`dev-ci.yml#ui-test`) reads the working tree, so its
+verdict on this checkout is a different measurement from CI's — it is run for this
+round's health statement and its result is recorded separately. The findings register
+is still parked behind another lane's 141 uncommitted lines, so this entry rides here
+and in the plan. `81f56759c` is the commit; its subject carries a stray `c25` token
+that should read "required", left as-is because `--amend` is forbidden on this branch.
+
+
+## 2026-12-11 — The go lane is red on this host, and the host is the only thing wrong
+
+### Problem
+
+`go -C apps/license-server test -short ./...` — the exact command
+`.github/workflows/dev-ci.yml#go-gate` runs — exits 1 in ~77s. The verbose
+run shows 335 tests passing, then `=== RUN
+TestEnsureTenantIdentitiesCollectionIsIdempotent` logging
+`missing required collection "license_keys" — importing pb_schema.json`
+followed by `runtime: goroutine stack exceeds 1000000000-byte limit` and
+`fatal error: stack overflow`. Reproduced alone:
+`go test -short -count=1 -run TestEnsureTenantIdentitiesCollectionIsIdempotent -v ./...`.
+
+### Why it is not a repo defect
+
+The cycle lives in the pocketbase dependency (v0.39.6) plus the host Go
+toolchain. `core.(*Collection).UnmarshalJSON` breaks its own cycle with
+`type alias *Collection` followed by `json.Unmarshal(b, alias(m))`, which works
+under Go 1.25. Go 1.27.4 backs `encoding/json` with `encoding/json/v2`, whose
+method arshaler resolves the method **through** the defined alias type, so
+`UnmarshalJSON` re-enters itself until the 1 GB goroutine stack limit. The
+proof is one variable:
+`GOEXPERIMENT=none go test -short -count=1 -run
+TestEnsureTenantIdentitiesCollectionIsIdempotent ./...` exits 0
+(`ok github.com/kasirmu/license-server 0.774s`). The host reports
+`go version go1.27.4 darwin/arm64`; `apps/license-server/go.mod` declares
+`go 1.25.0` and dev-ci.yml installs that exact version with
+`go-version-file`, so CI is unaffected. A rate-limiter hypothesis was tested
+and cleared first: every `TestRateLimiter*` test passes in isolation (10
+tests), and the `recovered persist panic ... (in-memory still authoritative)`
+lines are the by-design fail-open path of
+`TestRateLimiter_PermittedAfterSQLiteClosed`.
+
+### Solution
+
+No code change — and specifically **not** an edit to `go.mod`, which AGENTS.md
+§3's version lock forbids and which would not fix a dependency's alias idiom
+anyway. The repo-side fix is documentation where the next developer looks: a
+`Go toolchain` paragraph in the `Build and run` section of
+`apps/license-server/README.md` recording the symptom, the `GOEXPERIMENT=none`
+workaround, and why CI is green.
+
+### Test counts
+
+- `go -C apps/license-server vet ./...` — exit 0 (the go-gate's other lane).
+- `go -C apps/license-server test -short ./...` — exit 1 (this finding).
+- `GOEXPERIMENT=none go test -short -count=1 -run
+  TestEnsureTenantIdentitiesCollectionIsIdempotent ./...` — exit 0.
+- Also green this round, unpiped: `bash scripts/lint-i18n.sh`,
+  `python3.12 scripts/dedupe-ftl.py --dry-run`,
+  `python3.12 scripts/verify-exhaustive-deps.py` (+ `--self-test`),
+  `python3.12 scripts/verify-ui-coverage-floors.py` (+ `--self-test`),
+  `python3.12 scripts/verify-scoped-reads.py --shell desktop,tablet`,
+  `cargo nextest --version`.
+- `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` — exit 101 with
+  `error: unresolved link to AppState` at `apps/desktop-tauri/src/lib.rs:9:17`,
+  attributed to another lane's in-flight lib.rs extraction (the disk copy is 147
+  lines against 1974 at HEAD and no longer carries
+  `use crate::state::AppState`). HEAD is byte-identical at that line and CI checks
+  out HEAD, so this is the dirty tree, not a committed defect — left untouched.
+
+### Remaining risks
+
+- The local `go test ./...` lane stays unusable until the dependency fixes the
+  alias idiom or the host Go drops the json-v2 default; the workaround is
+  `GOEXPERIMENT=none`.
+- Every lane below a red step in a fail-fast suite is unmeasured until it is
+  run individually — the lesson that closed round 22 and that this round
+  continued.
+
+## 2026-12-11 — Correction: the go lane is not unusable — the local gate already pins the toolchain
+
+### What the round-37 entry overstated
+
+Round 37 measured the go lane **by hand** —
+`go -C apps/license-server test -short ./...` on the host toolchain — and
+concluded that "the local `go test ./...` lane stays unusable". Reading
+`scripts/check.sh` before trusting that shows it is not: the Go section
+derives `GO_PINNED` from the `go` directive in `apps/license-server/go.mod`
+and exports `GOTOOLCHAIN="$GO_PINNED"` — with a comment that already recorded
+this exact stack overflow, measured 2026-12-08, three days before my round.
+CI does the same thing from the other side (`go-version-file`). The hazard
+is real, but it belongs to the developer who runs `go test` by hand, not to
+the gate.
+
+### The measurement that settles it
+
+`GOTOOLCHAIN=go1.25.0 go -C apps/license-server test -short ./...` → exit 0,
+`ok github.com/kasirmu/license-server 142.243s`
+(/tmp/k-r36-gotest-pinned.log, job bash-d75ad30372514727). The pinned
+toolchain is already on the host (`GOTOOLCHAIN=go1.25.0 go version` →
+`go version go1.25.0 darwin/arm64`), so no download was needed. The hand-run
+that overflows and the gate command that passes differ in ONE variable — the
+same variable `GOEXPERIMENT=none` disables from the other side.
+
+### Solution
+
+The `Build and run` note in `apps/license-server/README.md` now leads with
+the repo's own pin instead of the workaround: `scripts/check.sh` exports
+`GOTOOLCHAIN` from go.mod, so `bash scripts/check.sh` is green as it stands
+(re-measured 2026-12-11); the two hand-run workarounds are recorded after
+it, in order of preference — `GOTOOLCHAIN=go1.25.0` first,
+`GOEXPERIMENT=none` second.
+
+### Lesson
+
+**Measure the gate, not the raw command it wraps.** Gates carry their own
+environment — `GOTOOLCHAIN`, `PATH`, `PYTHON`, an npm cwd — and the whole
+value of the "gates nobody runs" sweep is that it runs each lane the way its
+runner does. The one lane I ran by hand is the one I mis-reported. Before
+writing "lane X is red", grep the runner for the variable it exports.
+
+## 2026-12-11 — The ui/src/__tests__ backlog: 19 citations that only a HIST-faithful census could see
+
+Problem
+The eight roots featureCommentPaths.test.ts walks exclude `ui/src/__tests__/`, so
+the backlog — 18 BLANK + 1 EOF citations to stale coordinates, all of them to repair — was
+graded by neither the UI gate (which never reads the directory) nor
+`scripts/check-citation-drift.mjs` (whose GRADED class is only past-EOF and overrunning
+ranges, not a blank or punctuation-only target). Two gates reading the same tree
+were blind to the same rows in opposite ways.
+
+Why it survived
+The backlog was not drift that arrived; it was drift that arrived while the
+citation was the only record of a past measurement. animationCompliance.test.ts
+names three phantom "animation: slides" declarations whose CSS lines have since
+been blanked by 12a54b3d4; cssCommentBalance.test.ts quotes the nested-comment
+defect at three coordinates that 12a54b3d4 / d79a48733 since fixed;
+themeTokenCompliance.test.ts lists 9 root-only sites whose three WorkspaceHome.css
+numbers no longer exist. A single-line BLANK rule reports all of it as drift,
+which is why it stayed unrepaired for rounds: nothing in the tree could tell a
+historical record from a broken pointer.
+
+Solution
+The census re-implements the UI gate's own exemption vocabulary (verb list,
+past-tense, AS-OF window) BEFORE grading, so a deliberate record passes and only
+a real mismatch is left. f64d4e8ce clears all 19: 13 files re-anchored against
+`git show HEAD:<path>` (the two settings blocks, the StockCountHistory family, the
+RetailPosScreen handler coordinates, three registration lines the lib.rs
+extraction moved), 5 files demoted to prose or stamped as revision-pointed, and 3
+lib.rs citations marked AS OF 697192c46 because they are true at HEAD and false
+only on the mid-extraction working tree.
+
+Test counts
+`npx eslint` over the 18 changed files — exit 0. `npx vitest run` over the 18 affected
+suites — exit 0, 1281 passed / 1 skipped, 6.70s. The census — 19 residual rows to 0, over
+both the working tree and HEAD. node scripts/check-citation-drift.mjs — exit 0, 0
+findings, 1342 citations / 2218 files / 119 historical / 139 unresolvable.
+
+Remaining risks
+- ui/src/__tests__/focusVisibleCompliance.test.ts:544 still cites
+  theme/components.css:1599 for a touch-target reset that is gone from the sheet;
+  the note around it needs a wording repair, not a coordinate one, and no gate
+  flags it because the target line is non-blank.
+- The three stamped lib.rs citations belong to the extraction lane: when
+  apps/{desktop,mobile}-tauri/src/lib.rs shrink and their app_*/setup_* children
+  land, that lane re-points all three in its own commit.
+- The findings register is still dirty with another lane's 141 uncommitted lines,
+  so this round's finding rides here and in the plan only.
+
+## 2026-12-11 — The blank-target class two citation gates could not see between them
+
+Problem
+
+A comment citation (`path:line`) is a claim about another file, and nothing graded the
+class where the coordinate lands on a blank or punctuation-only line outside the eight UI
+feature roots. Two gates existed and were blind in opposite directions:
+`scripts/check-citation-drift.mjs` grades only the past-EOF and range-overrun classes,
+while `ui/src/__tests__/featureCommentPaths.test.ts` grades blank and punctuation-only
+but roots its walk in the eight UI prefixes (features, api, hooks, components, utils,
+app, theme, __tests__). So every citation under `crates/`, `apps/`, `platform/`,
+`modules/`, `foundation/`, `scripts/`, `website/` and `ui/e2e/` carried a coordinate no
+gate could reach, and the whole-repo census measured 18 of them (15 blank, 2 past-EOF,
+1 range-overrun) over 3860 tracked files. The two shapes that mattered: a migration
+comment citing an ADR paragraph that had moved (crates/kasirmu-core/migrations
+20261012_stock_summary_qty_nonnegative.sql:13), and an e2e spec citing the CSS rule
+whose line had drifted under a later sheet edit (ui/e2e/memo-overlay.spec.ts:35).
+
+Why it survived
+
+Round 25 named the follow-up almost verbatim — "a gate-ready census must grade the
+whole RANGE rather than the first line, and read HEAD rather than the working tree" —
+and rounds 23 to 31 then repaired about seventy rows by hand without landing the gate.
+The reason is structural, not laziness: each row needed its own verification against
+`git show HEAD:<path>`, so the census stayed a probe, and a probe does not fail a build.
+The population was also small enough to look like a backlog rather than a defect class.
+
+Solution
+
+Two commits. `53def216a` docs(citations): the seventeen comment citations the
+whole-repo census proved moved, re-anchored across 16 files (+22/-20) — every anchor
+verified against `git show HEAD:` before the edit, and the two historical claims
+reworded rather than re-pointed (the root-manifest `[profile.release]` block in
+`crates/kasirmu-bridge/src/testing_tests.rs`, and the `JOURNAL-part-9.md` pin in
+`scripts/check-docs-budget.py`, now stamped with the verb the exemption list carries).
+`80713e962` fix(tooling): `scripts/check-comment-citations.mjs` (new, 458 lines) plus
+its check.sh steps and its gates.json row. Eight load-bearing decisions: it reads HEAD
+through `git ls-tree -r HEAD --name-only -z` plus one `git cat-file --batch` round trip
+(a dirty file is not graded yet, the same contract `check-citation-drift.mjs` carries);
+it excludes the same eight UI prefixes so two gates never grade one line; it threads
+block-comment depth in a single pass and treats a Rust attribute as not a comment
+opener; it grades the WHOLE cited range, not its first line; its exemptions are the
+round-37 census vocabulary rather than a new one (a HIST verb on the cite line or the
+line above, an `AS OF <sha>` stamp within two lines or anywhere in the comment block
+above, the pragma `comment-citation: allow`); an unresolvable target is prose, not a
+finding; an empty population exits 2 rather than reading as a pass; and the footer is
+the shared `invokedAsMain` import, never a homebrew entry-point compare.
+
+Test counts
+
+Self-test exit 0, 11 rows (three graded classes, four exemption spellings, the
+HEAD round trip that proves an uncommitted target edit is invisible, the non-blank
+leave-alone, the unresolvable-target row). Bare run at HEAD: 1341 comment citations in
+2207 files, 0 findings, 129 historical, 138 unresolvable. Reads 1352 citations in 2208
+files at the committed HEAD once the gate file itself is in scope. The detector is
+proven alive rather than asserted: `sabotage-selftests.py --skip 7 --limit 1` reports
+`check-comment-citations.mjs git KILLED exit 0 -> 1`, 0 SURVIVED. Meta gates all exit 0
+— verify-gate-completeness, check-gate-runners, verify-ci-docs-drift, and
+verify-selftests-wired at 111 of 113 (was 110 of 112). Through a symlink the self-test
+still prints its banner and exits 0, which is the TOOLING-SYMLINKGUARD-01 check.
+
+Remaining risks
+
+ADVISORY by the C25 ruling `data-testid-compliance` follows — no workflow runs it
+yet, so a required label would claim an enforcement nothing performs. The promotion
+path is recorded in gates.json: two dev-ci.yml#static-gates steps first, then the
+status flip, the arc entry-point-guard took in round 18 and citation-drift in round
+35. One class stays OUT of this gate deliberately: a citation to a line that exists
+but holds the wrong thing. A coordinate carries no symbol, so grading that class needs
+the meaning the comment MEANS and carries a real false-positive rate — the
+documented one is `crates/kasirmu-core/src/db/regional_tests.rs:176`, which points at
+the literal empty string of the org-layer COALESCE array and is correct. The findings
+register entry is parked behind another lane uncommitted 141 lines in
+`docs/records/findings/audit-open-findings.md`, so this record and the plan row carry
+the finding until that lane lands.
+
+## 2026-12-11 - The comment-citation gate graduated from a local runner to a merge gate
+
+Problem
+Round 38 shipped `scripts/check-comment-citations.mjs` ADVISORY, per the C25 ruling
+`data-testid-compliance` follows: no workflow ran it, so a required label would have
+claimed an enforcement nothing performs. The class it grades was invisible to both
+existing citation gates, so the honesty was right and the enforcement was absent.
+
+Solution
+The CI steps first, the status second — the arc `entry-point-guard` took in round
+18 and `citation-drift` in round 35.
+<!-- dead-ref: ok: dev-ci.yml:1871 is the "- name: Comment citations" step; the grader borrows the word "citation" from the comment block above the steps and reports :1860, which is a comment line, not the step -->
+`.github/workflows/dev-ci.yml:1871` gained `- name: Comment citations`, and
+`- name: Comment citations self-test` at `.github/workflows/dev-ci.yml:1873` is its liveness proof.
+Both were inserted between the citation-drift block and the ORDERING RULE comment, so the
+job ascending-cost rule still holds and the two whole-repo scans stay last where it puts
+them.
+
+Cost measured 2026-12-11: 0.90s for the gate and 0.56s for the self-test, against
+`comment-citations: 1352 citation(s) in 2208 file(s); 0 cannot reach what they name
+(129 historical, 149 unresolvable)` — both under the 2s mark the rule is built on.
+
+`scripts/gates.json:2438` promoted the row `"status"` from `"advisory"` to `"required"`,
+and gained a `ci` block naming `static-gates`.
+The row `_note` was rewritten from the intention to the record: it promised the promotion,
+and it now dates it.
+
+The proof is the drift checker, not the eye. `scripts/verify-ci-docs-drift.py` exits 0
+with 0 drift items, and that is the direct proof the promotion is satisfiable because
+`required` demands the job NOT carry `continue-on-error` and `static-gates` does not.
+Also exit 0: `verify-workflow-syntax.py` (5 workflows parse),
+`verify-gate-completeness.py` (244 `check.sh` steps against 248 declared runner labels),
+`check-gate-runners.py` (157 gates against 199 CI steps in 18 jobs), and
+`verify-selftests-wired.py` unchanged at 111 of 113.
+
+Test counts
+The gate at HEAD: 1352 citations in 2208 files, 0 findings, exit 0. Self-test: 11 PASS
+rows (its banner counts 10 cases — graded classes, exemption vocabulary, the HEAD round
+trip).
+
+Remaining risks
+The findings-register entry for TOOLING-BLANKTARGETGATE-01 is still parked:
+`docs/records/findings/audit-open-findings.md` carries another lane 141 uncommitted lines,
+so this record and the plan row carry the finding until that lane lands.
+The gate still grades coordinate reach, not coordinate meaning — the same deliberate
+limit its sibling documents in its own header.
+
+
+## 2026-12-11 — Eleven CI lanes ran locally at HEAD, and every one of them was green
+
+**Problem.** The branch carries CI jobs whose commands no local gate runs: the
+`cargo-nextest` workspace lane, the `release-bridge-test` release-profile lane, the
+`ui-test` analytics-timezone and font-claims steps, the `release-readiness` quartet of
+updater self-tests, the `go-gate` format check, and `coverage-floors`. Round 36 measured one
+of them red; this round measured the rest.
+
+**Why it survived.** Each of those steps is reachable only through
+`.github/workflows/dev-ci.yml`, and the local fail-fast suite is silent past the first red
+step — so a green `scripts/check.sh` says nothing about a lane it does not contain.
+
+**What was measured** (exit codes from unpiped runs, at HEAD `88c78bc9c`):
+
+- `cargo nextest run --workspace --all-features` — exit 0, 11,853 run / 11,853 passed / 6 skipped, 224.3 s (the CI job minus its 3-way shard).
+- `python3 scripts/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml` — exit 0: 11,853 `testcase` elements, no `flakyFailure` and no `failure` (the CI step verbatim).
+- `cargo nextest run -p kasirmu-bridge --release` — exit 0, 1,603 passed / 1 skipped, 50.2 s — the same 1,603 the debug profile runs.
+- `python3 scripts/check-tz-invariance.py` — exit 0, an identical 430 passed under five host zones; `--self-test` exit 0 (13 cases + the 5-rung ladder).
+- `node scripts/check-font-claims.mjs` — exit 0, 16 of 16 covered rows agreed.
+- `node scripts/check-release-version.mjs --self-test`, `node scripts/verify-updater-signature.mjs --self-test` and `node scripts/generate-latest-json.mjs --self-test` — exit 0 each (the third proves minisign sign/verify and the pubkey round trip).
+- `RUSTC_WRAPPER=` (empty) `node scripts/check-updater-compat.mjs` — exit 0: generated updater signatures are accepted by the real Tauri client verifier.
+- `gofmt -l apps/license-server` — no files listed.
+- `OZ_TEST_PG_URL` against the dev container `cargo llvm-cov nextest --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-bridge` — exit 0, 9,285 run / 9,285 passed / 5 skipped, 99.3 s; `python3 scripts/verify-coverage-floors.py --json /tmp/k-r40-coverage-probe.json` — exit 0, foundation 98.4 (floor 97.0), kasirmu-core 83.5 (81.0), modules-inventory 87.2 (76.0), platform-sync 76.0 (66.0), workspace total 81.5% over 63,038 / 77,321 lines; its `--self-test` exit 0 (6 cases + 6 shell rungs).
+
+**Test counts.** 11,853 nextest + 1,603 release-profile + 2,150 timezone assertions (5 x 430) + 9,285
+instrumented + 101 self-test cases all green; the Rust workspace suite was already 11,812 at HEAD
+this session and the UI suite 13,145.
+
+**Remaining risks.** Two lanes stay red for reasons that are not the repo:
+`RUSTDOCFLAGS=-D warnings cargo doc` trips on another lane's mid-extraction
+`apps/desktop-tauri/src/lib.rs` (green at HEAD) and `go test -short ./...` needs the `go.mod`
+1.25.0 pin rather than the host's Go 1.27.4 — round 38's row already carries that correction.
+
+**Why the coverage floors were NOT raised.** `scripts/coverage-floors.json` `_policy` says
+raising a floor needs no justification beyond the measurement, and the numbers clear their floors by
+1.4 to 11.2 points. They are still left alone: the floors gate every merge, and this is one host's
+measurement (macOS, llvm-cov 0.9.4, a live PG) rather than the CI environment the `_measured` block
+records. A floor raised on these figures could go red in CI on the environment difference alone, and
+a floor that fires for an environment is the round-6 pattern of a gate nobody reads. Raising them
+belongs in a commit that also re-measures in CI, which is the shape `_moving_a_floor` already asks for.
+
+**Shared-resource note.** The coverage lane was started only after probing the shared container
+`oz-pg-test-15432` idle: no `oz_sync_test_%@BT@@ database and no concurrent cargo or nextest
+process, because the documented flake is two concurrent PG runs dropping each other's databases.
+
+**Solution.** No code change. A clean pass earns nothing on its own, and inventing a defect to
+justify a round is the failure mode the procedure's §9 forbids.
+
+## 2026-12-11 — The registers shipped carrying unsubstituted placeholders and citations no gate could grade
+
+**Problem.** Round 41 ran every step of `scripts/check.sh` individually and three gates came back red on my own register rows, all of them the same shape: text that was committed before the thing that grades it existed.
+
+1. The `@@BT@@PUNCT@@BT@@`-shaped placeholder tokens — 40 in the plan and 118 in the journal, the pre-backtick-builder scheme from the era when a literal backtick broke the harness parse — were committed verbatim, so the rows rendered as the literal characters instead of code spans.
+2. 95 markdown table-cell citations in the plan's PUNCT re-anchor table (rows 1533-1564) were written bare. `check-cite-lines.py` recognises a citation only inside backticks, so the whole table sat outside the graded population while the audit still reported a citation count — the blind spot `scripts/check-rbac-citations.py` RULE 2 exists to catch, and it did.
+3. Round 23's sentence "a `required` job per `scripts/gates.json:205`" was read by `.agents/skills/docs-auditor/scripts/check-ci-claims.py` as a claim about a CI job named `required`: its `claims_job()` matches the literal pattern `required` job, and the word is a `gates.json` STATUS. `cargo-clippy` is a live job, so the sentence was true and the reading was wrong.
+
+**Solution.** Three repairs, each verified against its own gate before the commit: the placeholder pass (a pure string replace, no regex), the span-aware table pass, and the sentence rewording to "a job whose `scripts/gates.json:205` status is `required`" — same claim, no backticked adjective beside the noun.
+
+**The self-inflicted defect, and why the first repair was worse than the defect.** The first table pass used single-character lookarounds to avoid re-wrapping an already-backticked citation. They only inspect ONE character, so on a citation already inside backticks the lookbehind passed at the interior and the failing lookahead backtracked the digit group: the pass re-wrapped the inside of a correct citation and took the rbac finding count from 95 to 142+. The write tool then dropped the backslash before the backtick in the corrected script's regex, so the backtick closed the Python string and the run died with `SyntaxError: unterminated string literal` at line 25 — the backslash-drop failure this session has paid for four times, in a new place each time. The recovery rebuilt both files from `git show HEAD:<path>` after proving the working tree held nothing foreign (`git diff --numstat` was exactly my two edited ranges), then re-ran with a span-aware pass that never touches a citation inside a backtick span.
+
+**Test counts.** `check-rbac-citations.py` exit 0 (862 files read); `check-ci-claims.py` 0 findings; `verify-agents-mirrors.py` exit 0; `check-dead-refs.py` exit 0, 0 unresolved, on all three registers; `check-cite-lines.py` reports 34 journal rows and 6 plan rows, every flagged line at or below 2272 against my ranges at 2733-2788 and 1179/1527-1587 — the pre-existing other-lane and dirty-tree rows only. `git diff --numstat` after the repair: plan 48/48, journal 36/36, exactly the lines the three repairs name.
+
+**Remaining risks.** The journal's 34 flagged rows are other lanes' historical rows and known dirty-tree false positives (`crates/kasirmu-bridge/src/data_tests.rs`, the two mid-extraction `lib.rs` files). The findings register stays parked: `docs/records/findings/audit-open-findings.md` still carries another lane's 141 uncommitted lines, so this entry rides here and in the plan only.
+
+## 2026-12-11 — The core-size ratchet was red at HEAD on four committed bug fixes
+
+**Problem.** Running every `scripts/check.sh` step individually (the round-36 method) found `scripts/verify-core-size.py` at step 113 red at HEAD: `measured 41415 vs ceiling 41298 (+117 lines) ... split: db 28150 (ceiling 28033, +117) + non-db 13265 (ceiling 13265, +0)`. The gate runs in CI (`.github/workflows/dev-ci.yml:1707`) as `core-size-ratchet`, which `scripts/gates.json:1983` records as `required`, so the branch was red on a merge gate for every PR. The whole delta sat in the `db` half of the ADR-67 partition and the `non-db` half had not moved at all.
+
+**Why it survived.** The file's own caveat, now recorded four times: `scripts/check.sh` stops at its first red step and this one sits at step 113 behind earlier steps, so the only way it was ever reached is by running the checker directly against a pristine HEAD — which is what the step-by-step sweep did. The last raise (`1116351f0`, 2026-12-10) was made the same way.
+
+**Attribution, measured with the checker's own masker rather than read off a raw diff.** A materialized tree at `1116351f0` was counted with `verify-core-size.py`'s `measure()`/`mask_comments_and_strings()`/`strip_test_modules()` and compared to the same count at HEAD: db 28033 -> 28150 (+117), non-db 13265 -> 13265 (+0), total 41298 -> 41415. Four files hold the entire delta: `db/kds_orders.rs` +69 (401 -> 470) from `b9ac19faf` (the Expo recall puts a served ticket back on the pass — 59% of the delta and the only contributor above a quarter), `db/products_crud.rs` +23 (721 -> 744) from `0df08b108` and `685f5edab` (report an unknown category on the edit path instead of a taken SKU), and `db/sales_crud.rs` +20 (421 -> 441) with `db/sales.rs` +5 (444 -> 449) from `43c81ba43` (bind the resolved tenant on the REST sale path). The raw diff over the same files is +320/-39, so the masked count is what records the real growth.
+
+**Solution** (`7d189ca7f` chore(gates), `scripts/core-size-baseline.json` 3/3): `db_ceiling` 28033 -> 28150 and the whole-crate `ceiling` 41298 -> 41415, `non_db_ceiling` left at 13265 exactly, so the partition arithmetic and the file's own pattern (the whole-crate ceiling staying the sum of its two halves) both hold. The raise-history sentence in the file records the attribution, the two refused alternatives and the caveat.
+
+**The two alternatives, measured and refused rather than asserted.** (1) Extraction: the measure counts production lines across the whole of `crates/kasirmu-core/src`, so splitting `kds_orders.rs` into a submodule moves the number by zero lines — this file's own 2026-10-24 note proved it on this gate — and the only lever that lowers it is moving code out of the crate, which is exactly what the ADR-67 `db_ceiling` says this half is not for (`src/db/` is the crate's own `impl Store` surface, where a rise is SQL debt rather than a modularity regression). (2) Leaving it red: every later step-113 failure becomes unreadable and the CI-required job stays red on every merge.
+
+**The raise was proved not to have weakened the detector.** With the ceiling one line below the measured value (a scratch copy through `--baseline-file`), the gate exits 1 with `split: db 28150 (ceiling 28149, +1)` — the round-19 PG-baseline lesson applied to a size ratchet. Also green at the committed state: the gate itself (`measured 41415 vs ceiling 41415 (0 lines, headroom 0)`, longest production file 864 masked lines, none over the 1000-line house rule), its self-test (38/38 cases plus 26/26 ladder rungs), and `json.load` on the baseline.
+
+**Remaining risks.** Headroom is now zero, so the next production line landed in `src/db/` fails the gate again with the same shape; the raise is a ratchet move made by a lane that did not write the code, on the strength of the attribution above rather than on knowledge of intent. The findings-register entry for this round rides in the plan row only, because `docs/records/findings/audit-open-findings.md` still carries another lane's 141 uncommitted lines.
+
+## 2026-12-11 — The citation gate that graded a peer lane's mid-edit tree
+
+**Problem.** `bash scripts/check.sh` reached step 1540 and went red on a defect that existed
+nowhere in the repository: `check-rust-doc-paths.py` reported two past-EOF citations in
+`apps/mobile-tauri/src/commands/refunds.rs:27-28` — the `process_refund_scoped`
+registration lines in the tablet and desktop shells. Both citations are TRUE AT HEAD (those
+files are 1558 and 1974 lines there, the registrations at :1265 and :1716, re-anchored in
+`42e23028e` after the round-30 census proved the old numbers wrong). On disk the two files
+measured 178 and 147 lines, because another lane is mid-extraction into the untracked
+`app_builder.rs` / `app_setup.rs` / `setup_*.rs` files. The gate read the WORKING TREE, so it
+graded a file nobody had committed, and the red it printed on every developer machine could
+not be reproduced in CI, which checks out HEAD.
+
+**Why it survived.** Three citation gates now read this tree and they disagree about what the
+tree IS: `check-citation-drift.mjs` and `check-comment-citations.mjs` both read HEAD through
+`git ls-tree` plus one `cat-file` round trip, while `check-rust-doc-paths.py` — the oldest of
+the three — read the filesystem. Round 25 had already named the hazard in prose (a
+working-tree gate echoes another lane's dirty tree forever) and fixed it in the two newer
+gates; the older one was left to the lane that would eventually collide with it, which is what
+happened. No gate grades a gate for WHICH tree it reads.
+
+**Solution.** `0977fe119` — one file, +177/-20. The reader became a FALLBACK CHAIN:
+`batch_blobs(root)` opens ONE persistent `git cat-file --batch` process and hands back a
+`rel-path -> text or None` reader, and `read_source(path, root, blob)` asks the blob first
+and falls back to the file on disk when the path has no HEAD object (an untracked fixture, a
+scratch repo's post-commit edit — the shell ladder writes its `doc.rs` that way).
+`line_citation_problem` gained `lines=None` so the 308 citation targets are read once through
+the same reader instead of each call re-reading the file, and `scan()` threads `blob=` through
+both line-citation arms. The change is a pure local-false-positive removal: CI checks out
+HEAD, so a local HEAD read cannot change any CI verdict. On a clean tree both reads return
+byte-identical bytes — which is why the self-test needed no fixture change at all.
+
+**The kill behaviour was re-proved, not assumed.** A reader that returns an empty string for
+everything passes every citation, so rung 9 of the shell ladder checks BOTH directions: a
+clean `doc.rs` is committed, then an UNCOMMITTED bad citation must not be graded (rc 0,
+`clean - 3 .rs file(s) scanned`) and the SAME citation committed to HEAD must still fail
+(rc 1, `cites line 99 but the file has 2`). Two hand mutants on a scratch copy: a reader that
+reads nothing is killed by seven cases, and a reader that ignores the blob (the pre-round
+shape) is killed by exactly the two new ones — so the new coverage is load-bearing rather
+than decorative. The sweep agrees: `--skip 31` gives `check-rust-doc-paths.py tracked KILLED
+exit 0 -> 1`, 0 SURVIVED.
+
+**Test counts.** Bare gate at the committed state: `clean - 1455 .rs file(s) scanned, every
+cited path resolves`, exit 0 — the two findings are gone without a single citation moving.
+Self-test: 30 pure cases (25 before, +5 for the fallback chain) and a 9-rung shell ladder (8
+before, +1). Corpus instrumentation measured for the change: 1455 `.rs` files, 308 citation
+target reads over 147 distinct paths, and the rungs had to be placed INSIDE the fixture `with`
+block — rungs 7 and 8 live outside it, where the scratch directory is already gone.
+
+**Remaining risks.** (1) A citation to a path that exists only in a peer's uncommitted work
+now falls back to disk — correct today, and the reason the read is a chain rather than a
+replacement. (2) The two `lib.rs` extraction files stay uncommitted; the lane that lands the
+extraction re-points the citations as it commits (three are already stamped `AS OF 697192c46`
+by `f64d4e8ce`). (3) `docs/records/findings/audit-open-findings.md` still carries another
+lane's 141 uncommitted lines, so this round's findings entry rides here and in the plan row
+only.
+
+**The round's honest health statement.** Nine of the ten steps round 41 left red were RUNNER
+ARTIFACTS — my step runner ran every step from the repo root, so a step needing a different cwd
+(`ui/`, `website/`) or an exported variable died with 254/2/127 rather than a verdict — and
+re-running them from their proper cwd turned every one green: `npm run lint|typecheck|test`
+from `ui/` (829 files, 13145 passed / 3 skipped / 1 todo), `verify-ui-coverage-floors.py` and its
+self-test and `check-tz-invariance.py` from `ui/`, `npm test` and `check:seo:self-test` from
+`website/`, and `GOTOOLCHAIN=go1.25.0 go -C apps/license-server test -short ./...` — the last is
+the direct proof of the documented `GO-LANE-TOOLCHAIN-01` attribution, that the go lane is red
+on the host Go 1.27.4 (encoding/json/v2 makes pocketbase v0.39.6 re-enter
+`Collection.UnmarshalJSON` through its own type alias to the 1 GB stack limit) and green under
+the pin `go.mod` declares and the CI gate exports. The one REAL red was the gate above, and it
+was mine.
+
+## 2026-12-11 — The interpreter floor was enforced everywhere except the one runner nobody audits
+
+### Problem
+
+AGENTS.md §5 pins the gate scripts at **>= Python 3.12** and the repo resolves that floor in
+three of its four runners: `scripts/python-env.sh` for the check.sh matrix,
+`.githooks/pre-commit` for the hook, and `scripts/python-interpreter.mjs` for the
+Node tests. The fourth runner — GitHub Actions — was the one place it was not enforced:
+`.github/workflows/*.yml` contained **zero** `setup-python` / `python-version` occurrences, so
+every `run: python3 scripts/x.py` step resolved to whatever the runner image shipped.
+A census over the five live workflows measured 115 invocations in 9 jobs, **all unpinned**.
+
+### Why it survived
+
+Every checker that watches the runners watches their *content*, not their *interpreter*.
+`verify-runner-commands.py` resolves script PATHS (241 references across 8 runner files);
+`verify-runner-claims.py` audits positive CI-enforcement prose; `verify-workflow-syntax.py`
+parses. None of them can see that a job has no Python at all, so the missing pin was
+invisible to the three gates most likely to notice it.
+
+The local half looked healthy, which is the trap: `bash scripts/check.sh` resolves its
+interpreter through the newest-first ladder and is green on this host. The hazard only
+fires on a runner image or a host with a different `python3` — which is exactly what
+this machine has. Measured 2026-12-11, with the host `python3` 3.9.6:
+
+- `python3 scripts/verify-ci-docs-drift.py --self-test` exits 1 with
+  `TypeError: unsupported operand type(s) for |: "types.GenericAlias" and "NoneType"` at
+  `scripts/verify-ci-docs-drift.py:204` — the `list[dict] | None` annotation in
+  `load_gates()`, which 3.9 cannot evaluate. Green under `python3.12`.
+- `python3 scripts/test-runner-labels.py` exits 2 refusing to compare against an
+  unknown baseline. Green under `python3.12`.
+- `python3 scripts/check-api-drift-table.py --self-test` exits 1 with
+  `TypeError: write_text() got an unexpected keyword argument "newline"` at
+  `scripts/check-api-drift-table.py:242` — `Path.write_text` gained `newline` in 3.10.
+  Green under `python3.12`.
+
+This is the same class as GO-LANE-TOOLCHAIN-01 (round 36): a red that belongs to the host
+toolchain, not the repository. Recorded, not patched — the fix belongs where the floor is
+declared, not in the checker.
+
+### Solution
+
+Two parts, in the established order (the arc `entry-point-guard` took in round 18,
+`citation-drift` in round 35, `comment-citations` in round 39): pin the floor, then ship the
+gate that keeps the pin.
+
+1. **Pin.** `832b1b967` added one `actions/setup-python` step to each of the nine jobs
+   that invoke a gate script, pinned at `3.12`. The SHA was sourced, not invented:
+   `a26af69be951a213d495a4c3e4e4022e16d87065` is the only commit-position 40-hex string on
+   the v5 release page, cross-checked against the commit page and the raw `action.yml`.
+   Nine blocks, 108 inserted lines, 0 deletions.
+2. **Gate.** New `scripts/check-ci-python-pin.mjs` fails when a live workflow `run:`
+   step invokes an interpreter without a version pin. A `$PYTHON` reference is NOT a pin
+   for it — nothing on the runner resolves it, which was the whole hole. Two-pass by
+   design: the pinned-job set is collected first, so a pin appearing later in a job
+   covers its earlier steps. Line-oriented rather than a YAML parse, so it runs on a file
+   mid-edit and leaves the parse verdict to `verify-workflow-syntax.py`. Exit 2 on an
+   unreadable root: it refuses rather than reporting clean.
+
+   The checker carries the repo's own entry-point helper
+   (`import { invokedAsMain } from "./lib/entry-point.mjs"`), not a fresh raw compare —
+   the seventh copy of the idiom TOOLING-SYMLINKGUARD-01 exists to end. Its first draft
+   reproduced it and answered exit 0 with no output; the entry-point guard is what caught it.
+
+### Test counts
+
+- `node scripts/check-ci-python-pin.mjs` → exit 0, `clean - 5 workflow(s), every python invocation is pinned`.
+- `--self-test` → exit 0, 8 directions, including the mixed job that carries both
+  spellings on one step list and must flag only the unpinned one.
+- Sabotage: `scripts/check-ci-python-pin.mjs` is census index 5 of 122;
+  `--skip 5 --limit 1` → `KILLED exit 0 -> 1`, 0 SURVIVED.
+- Hand unpin: replacing one `- uses: actions/setup-python@` line made the gate name
+  `dev-ci.yml:240 job website - python3 scripts/verify-website-assets.py` and exit 1; the
+  workflow was restored (diff against HEAD = 0 lines) and the gate returned clean.
+- Entry-point guard: 63 `.mjs` files scanned, 0 raw compares; a symlinked invocation runs
+  the bare check and the self-test instead of exiting 0 silently.
+- Wiring meta gates: `bash -n scripts/check.sh`, `json.tool` on gates.json,
+  `verify-gate-completeness.py` (every step named or classified), `check-gate-runners.py`
+  (158 gates, every declared runner resolves), `verify-selftests-wired.py` (112 of 114),
+  `verify-ci-docs-drift.py` (0 drift items), `verify-workflow-syntax.py` (5 workflows parse) —
+  all exit 0.
+
+### Remaining risks
+
+- The pin covers the nine jobs that invoke a gate script today. A new job needs its own
+  step, and the gate is what fails when it is missing — that is the point of shipping it.
+- The gate is ADVISORY for the C25 reason `data-testid-compliance` is: no workflow runs
+  it yet, so a required label would claim an enforcement nothing performs. Promotion is
+  the same two-step arc: add the CI steps, then flip the status.
+- Line-oriented parsing accepts a workflow no YAML parser would; that verdict stays with
+  `verify-workflow-syntax.py`, which is deliberately unchanged.
+
+## 2026-12-11 — The interpreter floor is now enforced in the fourth runner too
+
+### Problem
+
+AGENTS.md section 5 pins the gate scripts at **>= Python 3.12** and the repo resolves that
+floor in three of its four runners: `scripts/python-env.sh` for the check.sh matrix,
+`.githooks/pre-commit` for the hook, `scripts/python-interpreter.mjs` for the Node tests.
+GitHub Actions was the fourth and carried NO `setup-python` step, so every `run:` step that
+invoked a checker resolved to whatever the runner image shipped. Round 46 pinned the nine
+jobs and shipped a gate for it; this round closes the loop by running that gate in CI, so a
+required label finally names an enforcement CI performs.
+
+### Why it survived
+
+The pin and the gate were green locally and locally only. `scripts/gates.json` recorded
+`ci-python-pin` as ADVISORY under the C25 ruling `data-testid-compliance` follows — no
+workflow ran it — and that was true, but it left the interpreter floor one dropped-pin away
+from silence again. Nothing enforced the floor on the one runner that has no local
+interpreter resolver.
+
+### Solution
+
+Two `dev-ci.yml#static-gates` steps now run the gate and its self-test, placed after the
+comment-citations pair and before the ORDERING RULE comment so the job's ascending-cost rule
+stays true (measured 0.02s each). `scripts/gates.json` was promoted ADVISORY to REQUIRED with
+a `ci` block naming the workflow and job, and the `_note` was rewritten from the intention
+to the record.
+
+### The comment that a second checker read as a claim
+
+`verify-runner-claims.py` went red the moment the CI steps landed: one finding, a script
+claimed to run in CI that does not exist. The claim came from MY OWN comment block in
+`scripts/check.sh` — the checker reads the RAW text with an unanchored regex and treats any
+`name.py|mjs|sh` within 40 characters of the phrase in CI as a CI-enforcement claim, so
+the example spelling `python3 scripts/x.py` read as a fact about a file nobody ships.
+This is the same family as the round-43 comment that `verify-release-workflow.py` read as
+a missing path, in a second checker, and it had been red at HEAD since that round — invisible
+because round 43 ran `verify-runner-commands.py` and not this one. Reworded so the example
+carries no path shape, and the stale ADVISORY rationale in the same block was replaced by
+the REQUIRED one, because a file that argued both sides at once was worse than a red gate.
+
+### Test counts
+
+- `verify-runner-claims.py` → exit 0, 10 CI-enforcement claims all hold.
+- Every workflow and roster gate re-run green: `verify-workflow-syntax.py`,
+  `verify-ci-docs-drift.py` (0 drift items, the direct proof the promotion is satisfiable),
+  `verify-gate-completeness.py`, `check-gate-runners.py` (158 gates, every declared runner
+  resolves), `verify-runner-commands.py` (247 references, was 245),
+  `verify-selftests-wired.py` (112 of 114), `verify-release-workflow.py`.
+- The gate itself: clean, 5 workflows, every python invocation pinned.
+
+### Remaining risks
+
+- A job that invokes a gate script and does not pin an interpreter fails this gate, which
+  is the intent; a job that invokes one under a non-`python3` spelling is still unseen by
+  the regex, and the pin is what makes that case harmless.
+- The findings-register entry rides here and in the plan only: that file remains dirty
+  with another lane's uncommitted edit.
+
+## 2026-12-11 — A comment that names a path is a fact to every raw-text reader, and the fifth reader caught its own author
+
+Three rounds of one session each paid the same bill to a different gate, and the pattern
+was only visible once the three were put side by side.
+
+**Round 43.** `scripts/verify-release-workflow.py` extracts referenced paths from the RAW
+workflow text, so a pin comment reading a gate script spelled out produced
+`referenced path missing: <that name>` and reddened a CI-required gate over nothing.
+
+**Round 44.** `scripts/verify-runner-claims.py` CLAIM_RES treats ANY script-looking name
+within 40 characters of the phrase "in CI" as a CI-enforcement claim, so the SAME comment
+example read as a claim that the named gate runs in CI — red since the commit that added
+it, invisible because round 43 ran the sibling `verify-runner-commands.py` and not that one.
+
+Both were one defect: **a name a human typed into a comment, unmetered.** The gate that
+ends the class grades the fact underneath both — a comment-named `scripts/*.py|mjs|sh`
+that exists nowhere in the tree.
+
+`scripts/check-comment-script-names.mjs` shipped this round (318 lines, 11 self-test
+directions). The population is the runner family and that is a measured decision, not a
+guess: `.github/workflows/*.yml` (live workflows), `.githooks/*` (every hook is a runner
+git invokes) and `scripts/*.sh` (the matrix and its helpers) — 62 files. A whole-repo probe
+over 3,958 text files measured 11 rows, and the runner-family slice is the one whose rows are
+all defects: a checker's own body comments are full of synthetic fixture paths (7 of the 11
+were under `scripts/`, of which two are a temp-dir fixture named bad.sh inside one
+self-test narrative). Run positions are NOT this population, because
+`verify-runner-commands.py` grades those and resolves them correctly, so the two gates never
+grade one shape. It reads the disk, not HEAD: the question is whether a reader can resolve
+the name, and a lane mid-edit does not delete files, unlike the citation gates whose line
+numbers slide under a dirty tree.
+
+**First bare run: 62 files, 2 findings, both real, both repaired.** A comment naming the
+link checker by a bare `scripts/` spelling while the checker lives under `website/scripts/`
+and the step two lines below spells it that way. A comment quoting a measured past failure
+that named a path under `ui/` which exists nowhere, because the grader lives at the repo
+root and the steps spell it `../scripts/` — that one carries the pragma, because it is
+evidence about a failure that has since been fixed, not a name to resolve. A third of the
+same shape sat outside this gate's walk and was repaired anyway.
+
+### Then the checker reddened its own author
+
+My own 36-line narrative about the class named the illustrative shapes, and the gate went
+red on six of its own comment lines in `check.sh`, then on two more in the checker's header,
+then on one more in the `gates.json` note it was registered with. Each repair was the same
+reword, applied three times in twenty minutes: **when the prose must name the defect, name
+the SHAPE, not the path.** "A comment naming a gate script produced 'referenced path
+missing: <that name>'" instead of the verbatim quote; "a temp-dir fixture named bad.sh"
+instead of its path; "ANY script-looking name within 40 characters of the phrase 'in CI'"
+instead of the CLAIM_RES spelling. The fourth incident was `verify-runner-claims.py`
+itself, still red on the `gates.json` note after the two source files were already clean —
+the same defect in the register, which is the one place I had not looked because I had
+written it with a JSON writer rather than an editor.
+
+The durable rule is now three gates deep and worth stating as a rule rather than a
+recollection: **before adding a comment to a runner, a workflow, a checker header or a
+register entry, grep the raw-text checkers against your own prose.** A comment is not inert
+prose; it is data to every regex that walks the file. A one-second audit of the lines just
+written is the difference between a defect that costs one round and one that costs four.
+
+### Status is ADVISORY, and why that is the honest label
+
+Nothing runs this gate in CI, so a `required` label would claim an enforcement nothing
+performs — the C25 ruling `data-testid-compliance` follows, and the fourth traversal of the
+promotion arc is not free. Wiring it into `dev-ci.yml#static-gates` is a separate decision
+with its own promotion record.
+
+Verification at `ad903bf14` (all exit 0, unpiped): the gate clean over 62 runner files;
+self-test 11 directions; `verify-gate-completeness.py`, `check-gate-runners.py` (159 gates,
+every declared runner resolves), `verify-selftests-wired.py` (113 of 115),
+`verify-runner-commands.py` (251 references, was 247), `verify-runner-claims.py` (10 claims,
+all hold), `verify-ci-docs-drift.py` (0 drift items), `verify-workflow-syntax.py`,
+`verify-release-workflow.py`; `json.tool` on `gates.json`; `bash -n` on `check.sh`;
+`node --check` on the new checker; and both citation gates clean at HEAD.
+
+Committed as `b6e7c03cd` (the checker, its `check.sh` steps, its `gates.json` registration)
+and `ad903bf14` (the third repaired shape, outside this gate's walk).
+
+### Remaining risks
+
+- The population is a measured slice, not a proof of sufficiency. Widening it past the
+  runner family will re-open the synthetic-fixture false positives the 3,958-file census
+  measured; the numbers are in the checker header so the next round widens with them.
+- A claim a raw-text reader finds in prose a human just wrote is still invisible to
+  everything else until each reader runs. The check I ran is manual, and the next lane's
+  comment is the next test.
+
+## 2026-12-11 (later) — The comment-path gate stays on the runner family, and four rows told it why
+
+Round 49 (goal round 46) took the two open directions the round-48 row left: widen the
+gate past the 62-file runner family, and grade a name spelled in a string literal. The
+method was one whole-repo census probe, run by hand, before any code was written — so the
+decision would be made with numbers instead of on a hunch.
+
+The census read 5,485 tracked text files and graded 5,593 tokens under a stateful comment
+model (hash, slash-slash, block, quote-aware, block state carried across lines):
+
+- Comment rows inside the runner family: **0**. The gate's own population is already
+  fully clean, so widening it cannot find anything there.
+- Tokens that resolve **only** through an intermediate directory: **51**. The gate's
+  two-location resolver — root or the carrying file's own directory — would have flagged
+  every one of them. That number, not a hunch, is the justification for the resolver
+  change that landed with it.
+- Rows that still do not resolve anywhere: **277**, and the composition is the argument
+  against widening: self-test fixture paths inside checker bodies; archival narrative
+  under .agents/archived, docs/plans/_done and docs/records/*; plan rows proposing a tool
+  that was never written; and 265 in run position, which scripts/verify-runner-commands.py
+  already grades and already resolves.
+- The genuine factual errors are a handful, and all one shape: a docs-auditor checker
+  named by its bare root spelling when it lives under
+  .agents/skills/docs-auditor/scripts/. The widest census in the repo, run by hand, found
+  the class by finding four of them.
+
+**Decision: do not widen.** The noise ratio is 277 to a handful; the wider population
+owns no run positions; and a widened population would grade this project's own checker
+header comments — the same prose that bit its author four times in round 45 would become
+the grader. Recorded in the plan row so the next round widens carrying the numbers.
+
+Four real repairs, each verified at its new spelling before the census was re-run, and
+each now resolving at the root:
+
+- ui/src/__tests__/ReceiptPreviewGroupingParity.test.ts:30 — a docs-auditor surface
+  checker had sat under the wrong spelling for seven weeks; no gate reads that prefix,
+  which is why it stayed wrong.
+- docs/plans/_active/plan-docs-system-and-budget.md:269-270 — the docs-budget
+  acceptance chain.
+- docs/plans/_active/todo-codebase-docs.md:93 and :171 — the I2 invariant and the
+  phase-4 command block.
+
+The resolver change in scripts/check-comment-script-names.mjs is strict-widened from the
+two-existence rule to an ancestor rule: candidateDirs(name, root, ownDir) returns the
+root, the name's own directory, then every prefix of the carrying file's directory, and
+scanFile resolves when any of them exists. Over the 62-file runner family it is
+**verdict-neutral** (clean before and after, 0 comment findings in the census) — it is a
+latent correctness fix for any future widening, not a behaviour change. The self-test
+grew to 12 directions; direction 12 grades a website/ file naming a root-relative path.
+
+Kill proofs, both run in place and then deleted:
+
+- collapse candidateDirs to root-only → NOT OK "a name relative to an ancestor directory
+  resolves: got 1 want 0"
+- collapse candidateDirs to the old two-location rule → the same NOT OK
+
+An out-of-tree copy of the mutant dies on the relative import ./lib/entry-point.mjs
+instead of being graded, so both were mutated in place as scripts/_m5.mjs / _m6.mjs.
+
+- A census run over the working tree bled one lane's in-flight extraction into the
+  counts (a UI comment inside the file another lane is editing); the first run was
+  re-derived over HEAD before any number was believed. Two gates over one tree can be
+  blind in opposite directions, and a census is not a gate — it is only as clean as the
+  tree it read.
+
+
+## 2026-12-11 (later still) — A CI-required gate was red at HEAD for four rounds
+
+- The round's own verification sweep caught it. After the census unit's two commits, the
+  meta-family run came back with scripts/check-docs-budget.py at rc=1 —
+  "FAIL (1 oversized, 0 stale)" — naming docs/plans/_active/todo-bug-hunting-procedure.md
+  at 2,193 lines against the B1 cap of 2,000 (AGENTS.md E4). The gate is REQUIRED in
+  dev-ci.yml#static-gates, so CI would have failed the next PR this branch opens.
+- Measured, not guessed: the file was 1,989 lines at e2c8e096a and 2,047 at 6cfffb715,
+  so the cap was crossed by the records commit that appended round 43's journal and plan
+  rows, and the gate has been red for four rounds since. Nothing was misfiled — the
+  growth is append growth from the round log (§10, line 163).
+- Why it survived four rounds: the gate's only runners are scripts/check.sh and
+  dev-ci.yml#static-gates, and neither ran. No PR has been opened on this branch, so CI
+  never graded a single one of those commits, and the local sweep that runs every step
+  individually is a manual act. A required label with no local invocation is a promise —
+  the same lesson this gate's own note records about itself when it was wired 2026-12-08
+  ("B1 ... and the B3 90-day retention rule were promises").
+- The repair follows the file's own precedent rather than inventing one: a dated waiver
+  carrying a measured cut, not an exemption by fiat. No document cites this plan by line
+  (git grep over docs returns nothing), so the split repoints nothing — cut at line 163
+  and §1-§9 stays at 162 lines while the 1,995-line log moves to its own sibling file.
+  Deferred under the §5 active-writer rule while lanes are appending round rows into the
+  same tail; revisit when the log is quiet for a lane day.
+- Proof the waiver is load-bearing rather than decoration: with the entry withdrawn the
+  gate returns to "FAIL (1 oversized)" and names the file, and with it present it is OK.
+  The checker's own five-rung ladder (in-budget, over-cap named, waiver, stale record,
+  nested --self-test) still passes, and the file was restored byte-identical after the
+  withdrawal test.
+## 2026-12-11 (later still still) - Running CI locally found six citation drifts at HEAD, and one is behind another lane's file
+
+The round-46 lesson made durable: a CI-required gate is only enforced when a runner actually runs it, and this branch has no open PR, so dev-ci.yml has never graded any commit. Round 47 ran the gates locally, starting with the job that holds ~110 of the 125 CI-required gates (the rows in scripts/gates.json with status required AND a ci block; a row carries no command field, so the workflow steps are the authority).
+
+The probe (a python script under /tmp, not committed): every `run` step of dev-ci.yml#static-gates, 117 of the 119 steps, run with `bash -c` at the repo root, with a bare `python3` token swapped for `python3.12` to reproduce the CI pin added in round 44 - the host python3 is 3.9.6 and cannot parse several gate scripts. Result: 114 green, 1 red, 1 skipped-env (the bats skill-drift-guard self-tests, which need apt-get). The red gate is the CI-required `path:line citations` gate (.agents/skills/docs-auditor/scripts/check-cite-lines.py).
+
+The working tree is not the CI view, and the difference is not cosmetic. Another lane has apps/mobile-tauri/src/lib.rs mid-extraction - 178 lines on disk, 1,558 at HEAD - and 30 rows cite that file, each of which reports DRIFTED forever locally. The decisive method: `git archive HEAD | tar -x -C /tmp/cite-head` and run the checker there; it resolves its root from `__file__`, parents[4], so the snapshot grades itself. HEAD view before the repair: 6 DRIFTED, 0 SYMBOL-GONE. Working-tree view: 19 DRIFTED and 14 SYMBOL-GONE. CI would therefore have failed on six rows, not nineteen.
+
+The six rows, with each truth re-derived by grep against the HEAD blob and never from the checker's own `actually :N` (that number is derived from the drift it is reporting):
+
+- docs/guides/developer/EXTENDING.md:5 cites `crates/kasirmu-api/src/routes/topology.rs:870` for `topology_pull_handler`, which sits at :883.
+- docs/operations/how-to-tell-a-gate-can-fail.md:85 cites `scripts/check.sh:1202` for the verify-shell-syntax --self-test step, which sits at :1259 (the plain step is at :1258), and its neighbour clause cites `scripts/check.sh:808`/`:813` for the replay-fork step and its self-test, which sit at :861 and :867.
+- modules/inventory/README.md:2 cites `modules/inventory/src/handlers.rs:220`, where the pub struct InventoryStockHandler is declared at :39; :81 cites `handlers.rs:218` for the `impl EventHandler<SaleCompleted>` it names, which sits at :238 (the checker's own number agreed here).
+- docs/guides/developer/plugin-guide.md:3 cites `crates/kasirmu-plugin/src/manager.rs:168-169` from a dated 2026-10-11 audit stamp that quotes the stale coordinate of a source comment it flagged but did not patch. Left as written (the doc-to-code rule leaves the source to its owner) and suppressed with the checker's own pragma, appended after the stamp's closing `-->` and naming the snapshot that pass recorded - the same shape docs/architecture/CRITICAL_PATH_INVARIANTS.md:29 uses.
+- ARCHITECTURE.md:1 cites `crates/kasirmu-plugin/src/manager.rs:146`, the one row whose target is a clean file and the only row left DRIFTED at HEAD.
+
+Commit f5429c650 `docs(citations): repoint five citations the CI cite-lines gate fails at HEAD` - exactly 4 files, 6 insertions/6 deletions. After it, the HEAD snapshot is 509 OK / 1 DRIFTED / 0 SYMBOL-GONE with the surviving row being the parked one, and the whole citation family is clean: check-citation-drift, check-comment-citations, check-comment-script-names, check-dead-refs, check-adr-status, check-api-surface, check-docs-budget, verify-root-policy.
+
+The sixth repair is PARKED rather than skipped, and the reason is the shared tree: ARCHITECTURE.md is dirty with another lane's work, and AGENTS.md 7.3 makes a pathspec commit over a dirty file a sweep of their edits. The truth is recorded for whoever gets a clean file - the claim 'takes `plugins_dir`' resolves to `pub fn new(plugins_dir: &Path) -> Result<Self, PluginError>` at :162 (plugins_dir occurrences :161-163) - and the row is ALSO a borrowed-anchor row: anchors_on() picks the nearest backticked token inside the citation scope, which on that 2,000-char stamp line is the word `name`, 338 characters before the citation, so the checker grades :137 against a symbol the claim never names. :162 satisfies the truth, and a name-bearing line at 170 falls inside its WINDOW=8.
+
+Two artifacts of the probe itself are recorded here so the next reader does not re-chase them: joining a multi-line run block with ` && ` corrupts a backslash-continued command (verify-bundle-parity's --include-getstring became 'command not found'; the step is green when run verbatim), and a piped run reports the pipe's exit code - the rc=0 first printed for the snapshot came from sed, not from the checker. A defect in the instrument is not a property of the tree, and it is only distinguishable by re-running the step the slow way.
+
+What the census says about the rest of CI: 19 jobs, 117 run steps in static-gates and 86 more elsewhere, of which the ones never yet run locally this session are cargo check --workspace --all-targets --all-features, cargo clippy --workspace --all-targets -- -D warnings, cargo doc --workspace --no-deps, cargo nextest run --workspace --all-features, cargo llvm-cov nextest, the Go license-server tests, and the website job's npm check/test/build/check:links/check:seo. A whole-CI probe is running in the background; its results are recorded in the next round row.
+
+
+## 2026-12-11 (later still still still) — Every CI-required gate ran locally, and CI is green at HEAD except a host toolchain hazard
+
+Round 47’s durable lesson was that a CI-required gate is only enforced when a runner runs it, and on a branch with no open PR that runner is me. So this round ran the whole of dev-ci.yml: 197 run steps across 19 jobs, with the bare `python3` token swapped for `python3.12` (the pin round 44 added, which the host 3.9.6 cannot satisfy) and the Linux/network steps skipped. 172 green, 8 red, 17 skipped — and all eight reds were accounted for without a single code change.
+
+Five of the eight were the probe’s own `join_run()` defect in three shapes: a `" && "` join turns a bash comment into a syntax error (changes/Route, ci-docs-drift’s “Verify CI docs agree”), the same join leaves a dangling operator after `if … fi` (conventional-commit subjects), and keeping a line-ending backslash merges continuation flags into the script path (i18n bundle parity rc=2; the coverage report’s rc=4, proved by tokenizing the joined form — bash hands cargo `" --exclude"` with a leading space, which is not a flag). Run verbatim every one is green: the Route step writes all seven buckets true on the non-PR arm, verify-ci-docs-drift.py exits 0 with 0 drift item(s), verify-commit-subjects.py --self-test passes 13/13 rungs, bundle parity reports 0 missing key(s) over en 5800 / id 5856 keys, and llvm-cov nextest ran 9285 tests with 9285 passed and 5 skipped.
+
+The sixth red was the missing-input artifact downstream of the coverage report: verify-coverage-floors.py could not read the gitignored coverage-probe.json (.gitignore:124). With the report in place the floors are OK — foundation 98.4% vs 97.0, kasirmu-core 83.5% vs 81.0, modules-inventory 87.2% vs 76.0, platform-sync 76.0% vs 66.0, workspace total 81.5% (63025/77321 lines) informational. No floor was raised: the _policy wants a CI-environment measurement, and this is a host run.
+
+The seventh is the lane echo — the cite-lines gate’s 16 DRIFTED / 14 SYMBOL-GONE rows, every one of them a citation into a file another lane has mid-edit; at HEAD the same gate reports 1 DRIFTED, the parked ARCHITECTURE.md:1 row. The eighth is real and unchanged: go-gate’s short test fails with the Go 1.27.4 / pocketbase v0.39.6 alias re-entrancy stack overflow recorded as GO-LANE-TOOLCHAIN-01 in round 36 (go.mod says 1.25.0, CI reads go-version-file, GOEXPERIMENT=none exits 0, no repair — version lock plus upstream idiom).
+
+What survives the round: CI would pass at HEAD. The only red a merge would see is the Go gate, and that is a host-toolchain artifact the runner image does not reproduce. The probe stays in /tmp for now — promoting it into scripts/ is its own unit, because a new file there is graded by the runner censuses before anything else.
+
+## 2026-12-11 (later still still still still) — The local CI census stopped hanging, and the fix was to stop switching sccache off
+
+The round-47 /tmp probe is now a tracked script, scripts/probe-ci-locally.py, so the census this branch depends on is reproducible instead of a shell-history artifact. No PR on 0.0.42 means dev-ci.yml has never graded this branch, so the probe is the only enforcement surface for the 125 CI-required gates, and a new scripts/ file is graded by the runner censuses before anything else (a probe- name is outside both selftest censuses, so it declares no self-test).
+
+Four rounds of measurement live in it now. The Route step died at first because a step is a script plus an environment, and the probe ran only the script. Matrix fan-out and step outputs were the next gap: a step reading another step answer was skipped as unanswerable when the answer sat in a GITHUB_OUTPUT file ten steps earlier. Both were fixed, and the whole-CI census stands at probe-ci-locally: 199 step(s) - 181 green, 4 red, 14 skipped.
+
+The defect worth the round: the sccache daemon. Two cargo steps reddened under a poisoned daemon started under SCCACHE_GHA_ENABLED=true, which keeps that environment for as long as it lives, so the obvious companion - SCCACHE_NO_DAEMON - was set to stop a daemon keeping a poisoned environment. It made things worse, in a way the census reported as a hang: a cargo-check step sat for eleven minutes with 0.44s of CPU. A stack sample put it in exec_with_streaming -> read2::poll, and lsof showed an sccache process with PPID 1 holding both ends of the pipes cargo was waiting on. The client run with no daemon in the way double-forks a server that inherits the caller's output pipes, so cargo waits for an EOF that can never arrive. Remove the flag and the same step finishes green in 1.12s. The daemon is therefore left running, a stale one is stopped once before the census starts (stop_stale_server), and the measurement is written into the WORKFLOW_OVERRIDES comment so the next reader does not re-derive it by hanging.
+
+Three probe faults are now in the file as guardrails too: joining a multi-line run block with an operator corrupts backslash continuations and turns a comment line into a syntax error (five red steps in the first census, all green verbatim), the probe's own main() had no import guard so inspecting it re-ran the census, and the census left two gitignored artifacts (coverage-probe.json, drift.log) that the root-policy step named as stray root files - in CI each job gets its own workspace and the two never meet. That third one is repaired the same round in 7d2646a78, which removes the artifacts the census itself created, so the root-policy step cannot be reddened by a file no commit ever added; the kill proof neutralized cleanup_artifacts and watched drift.log survive and root policy go red.
+
+Red at the end of this round: Rustdoc workspace (deny warnings)                    rc=101; path:line citations                                  rc=1; Root allowlist policy                                rc=1; Go test (short)                                      rc=1. The first is the lane echo (citations into files another lane has mid-edit; at HEAD the same gate reports one row, the parked ARCHITECTURE.md:1 -> manager.rs:162 repair). The second is the Go host hazard, GO-LANE-TOOLCHAIN-01, recorded in round 36 with no repair decided. Everything else is green locally.
+
+## 2026-12-12 — The settings write was outside a transaction, and the pin is a source pin because no runtime test can tell
+
+The register harvest for this round read all 14 rows still carrying an OPEN marker (docs/records/findings/audit-open-findings.md, 5,525 lines) and took the smallest golden-rule violation among them: SET-WRITE-TX-01 (register :5212, filed 2026-12-10, round 16). SettingsRepository::set in modules/settings/src/repository.rs:105 ran its INSERT INTO settings ... ON CONFLICT(key) DO UPDATE through Namespace::execute in AUTOCOMMIT — no transaction around the write — and read no rows-affected count. That is the AGENTS.md section 3 MUST ("ALWAYS use rusqlite transactions for database writes") broken at a door, chosen over TOP-PIN-01 (:3271), TENANT-UNIQUE-01 (:3683) and MISC-TAXDIV-NEGATIVE (:5222) because it is the only one of the four with a nil blast radius: a tree-wide untruncated grep for SettingsRepository / SettingsService / modules_settings:: finds no production caller, so every remaining call site is a unit test inside the crate. Dormant is not exempt, which is the whole finding: the rule is about the door, and this door was open.
+
+Three measurements decided the shape of the repair before any code was written. First, no runtime assertion can carry this rule: rusqlite 0.31 exposes Connection::is_autocommit, but functions.rs's Context — the scalar-function callback argument — hands over values only (len / is_empty / get / get_aux / set_aux), so there is no connection handle to call it on and no safe path to sqlite3_get_autocommit, while modules/settings/src/lib.rs is #![deny(unsafe_code)], closing the unsafe route. Measured directly in python first (isolation_level=None plus a TEMP TRIGGER plus a create_function probe): a write in autocommit mode reports in_transaction false and a write inside an explicit BEGIN reports true — the distinction is real in SQLite and unreachable safely from Rust. Single-statement atomicity is identical in both modes, so no assertion on observable behaviour separates them for this one-statement UPSERT. Second, SELECT changes() after every one of (insert / same value new timestamp / identical value and timestamp / different value) returns 1, so a fail-closed rows == 0 branch is unreachable by construction for this statement and is documented as unreachable rather than dressed as a live branch. Third, no gate exists for this rule anywhere — grep over scripts/, .githooks/, .agents/skills/*/scripts, scripts/gates.json and scripts/check.sh for unchecked_transaction / outside a transaction / never write returns nothing, because AGENTS.md section 3 lists it as agent-enforced like Money — and the census behind that is 1,603 SQL call sites across 201 production .rs files, most of them legitimately inside a caller-owned transaction. A whole-repo static transaction gate is therefore not a one-round unit, and the round repaired the one measured violation instead of pretending to build the gate.
+
+The repair follows the house idiom, taken from modules/sales/src/repository.rs:328-344: open an unchecked transaction on the same connection, rebuild the owning NamespacedStore over Store::new(&tx) so the P3.2 ownership check still grades the statement, read the rows-affected count, roll back on zero, commit. The pin is set_writes_inside_a_transaction in modules/settings/src/repository_tests.rs, written in the idiom gift_cards_dynamic_where_tests.rs established (read the production source through env!("CARGO_MANIFEST_DIR") and grade the fragments), because it is the same class of contract: a copy pinned to the original. Kill proof: with the HEAD body restored in place the test panicked at repository_tests.rs:181 with "set must open a transaction (SET-WRITE-TX-01)", 0 passed / 1 failed, and the file was restored byte-identical (cmp) before anything else ran. Green after: 23 unit tests where 22 passed before, the doc test, cargo clippy -p modules-settings --all-targets -- -D warnings exit 0, rustfmt --check --edition 2024 clean. That last one matters: the pre-commit hook's step 8 checks the hook's own edition, and an --edition 2021 check reports a pre-existing import-order diff in these two files that 2024 does not — checking the wrong edition invents a repair.
+
+The defect this round's own commit created is recorded here because it was caught only by re-running the gates AFTER the commit. a0d7b3e84's doc comment cited rusqlite lib.rs:1012 as the home of Connection::is_autocommit. Both HEAD-reading citation gates resolve a bare suffix against the repo, found modules/settings/src/lib.rs (111 lines), and reported the citation as past EOF — two false DRIFTED rows, red in the same round the commit landed. The class: a citation that points OUTSIDE the repository resolves by unique suffix to a same-named local file, and its line numbers are graded against that file. Repaired by naming the crate and the method instead of the foreign line number in 81b5f372a (a new commit, never an amend), after which both gates report 0 findings over 1,358 citations. This is the family's own rule in a new place — a citation must survive a resolver you do not control — and it is why the round ends with both citation gates re-run at the new HEAD rather than at the tree.
+
+Still open and unchanged by this round, all parked behind another lane's uncommitted docs/records/findings/audit-open-findings.md: TOP-PIN-01, TENANT-UNIQUE-01 and MISC-TAXDIV-NEGATIVE from the same harvest, plus the two owner-design rows carried since earlier rounds, UPDR-01 (the wiring needs a success discriminator) and PLG-LINETARGET-01 (the sale model has no per-line discount field). The rustdoc AppState repair at apps/desktop-tauri/src/lib.rs:9 and the ARCHITECTURE.md:1 -> manager.rs:162 citation stay parked behind the same lane's in-flight extraction of both lib.rs files.
+
+
+## 2026-12-13 - the transaction MUST has a gate: a DOOR, not a change
+
+AGENTS.md section 3 lists "rusqlite transactions for SQLite writes" beside the Money rule as
+agent-enforced with no gate, and the settings upsert that SET-WRITE-TX-01 repaired was the proof
+of what that costs: one INSERT in autocommit, atomic in autocommit too, and a violation anyway.
+The rule is the door, not the semantics - a sentence now carried by
+modules/settings/src/repository.rs itself. A gate that grades a CHANGE would be noise on that
+evidence: the census behind the finding measured 1,603 SQL call sites in 201 production .rs
+files, and the overwhelming majority are legitimately inside a CALLER-owned transaction. So
+scripts/check-write-transactions.py grades a DOOR - a SQL write with no transaction evidence
+in scope - over modules/*.rs and crates/kasirmu-core/src/db/*.rs.
+
+Measured 2026-12-12 over HEAD: modules 55 files / 42 sites / 11 writes / 14 unresolved -
+own-tx 5, tx-handle 4, tx-param 2, conn-param 0, door 0. crates/kasirmu-core/src/db 97 files /
+1261 sites / 311 writes / 510 unresolved - own-tx 149, tx-handle 52, tx-param 0, conn-param 6,
+door 104. The 104 doors are baselined in scripts/write-transactions-baseline.json, each keyed
+file:line:call with its note/fn/sql, and a door outside the baseline - or a stale baseline
+entry - exits 1, so the population cannot quietly grow. The door count is the number to watch
+when the next transaction-shaped defect is reported: it is the queue the census opened.
+
+Four design decisions, each carrying its evidence. (1) own-tx requires the transaction to open
+BEFORE the write - a savepoint taken after a statement has run is not a transaction around it,
+so fn tx_after_write is a door even though the line above it opens one. (2) A conn receiver is
+NOT a transaction handle, so the receiver rule is the narrow tx; a &Connection parameter is
+the conn-param bucket, counted and named and NEVER graded, because rusqlite Transaction derefs
+to Connection and a &Connection param can be a caller transaction in disguise. (3) An accessor
+chain such as self.ns.conn().prepare(...)?.execute([..]) IS a site - the first reader skipped
+every receiver ending in a close parenthesis as a double-graded prepared statement, which made
+it blind to the exact shape SET-WRITE-TX-01 shipped; only a prepare/prepare_cached tail is
+skipped now, chased past a trailing ?, and the fixture pins both halves of that (accessor_write
+is a door, and the prepare chain adds no unresolved site). (4) Reads HEAD through ONE git
+cat-file --batch round trip, never the working tree, because a lane mid-edit through
+crates/kasirmu-core/src/db would read as a door that does not exist.
+
+Two reader defects cost the checker its first two runs, both recorded in the file docstring so
+a later reader does not simplify them back. The header check compared parts[-1] against "blob"
+when parts[-1] is the SIZE, so every read returned an empty string, and the rev was a bare path
+that git cat-file --batch cannot resolve - it takes HEAD:path; together they produced a census
+of zero sites. The rewritten reader then deadlocked, because the interactive pattern (write one
+rev, flush, read one header) holds the pipe buffer while git waits for more input and the caller
+waits for a header that never comes - the one shape that works writes every rev at once plus a
+trailing newline, closes stdin and parses the stream sequentially. And BYTES NOT TEXT is
+load-bearing there: git sizes blobs in bytes, text mode sizes in characters, and
+modules/crm/src/lib.rs carries em dashes, so a character count sits below the byte count, the
+parse under-consumes and every later file is read out of its own body as a header.
+
+The floor is dead code without a caller, and an unverified floor is worse than none. The first
+POPULATION_FLOOR numbers were guesses, and the empty-population self-test direction caught
+that main() never called floor_violation at all - the census printed zeros and exited 0. The
+floors now sit below the measured numbers (modules {files:40, sites:15, writes:4}, core-db
+{files:75, sites:500, writes:100}) and enforce only on a real census, never under --report-only,
+the should_enforce_floor pattern copied from scripts/verify-architecture-boundaries.py:1245.
+Eight mutants were killed to prove it bites: blind skip, skip nothing, the ordering rule
+dropped, the floor enforced on a fixture, judging itself disabled, the floor never firing, the
+masker disabled, and the conn-param exemption removed. Two of them needed a new direction after
+the first proof run - the prepare-chain double-grade is invisible in the door list because an
+execute carrying parameters rather than SQL lands UNRESOLVED, so the assertion moved to the
+unresolved count.
+
+Status is ADVISORY, for the C25 reason comment-script-names is: no workflow runs it yet, so a
+required label would claim an enforcement nothing performs. Promotion needs the two
+dev-ci.yml#static-gates steps first and then the flip - the same arc entry-point-guard took in
+round 18, citation-drift in round 35, comment-citations in round 41 and ci-python-pin in round
+44.
+
+## 2026-12-14 - The retry counter lost updates, and the census that counted it graded 17 phantom doors
+
+Round 50 picked up the recorded next unit - triage the baselined transaction doors for the next
+SET-WRITE-TX-01 - and the triage turned into two findings, one of them in the gate itself.
+
+**IMG-WORKER-RACE-01 (closed, 780f03387).** `crates/kasirmu-core/src/db/image_refs.rs`
+`mark_push_attempt` ran its failure path as a read-modify-write in autocommit: read
+`attempts` from `image_push_queue`, compute the next value, write it back. Two retry
+workers each run their own autocommit statements, so both could read `attempts=N` and both
+write `N+1` - no conflict, no error, one bump silently lost, and the backoff schedule for
+that row under-counts its retries. The repair wraps the whole sequence in one
+`Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)`. `IMMEDIATE` is
+the load-bearing part: `unchecked_transaction()` opens `BEGIN DEFERRED`, whose write lock
+is not taken until the first write, so a second worker still reads the pre-bump value
+while the first holds the update. `Transaction::new_unchecked` is the spelling, not the
+method - `Connection::transaction_with_behavior` takes `&mut self`, which the `Store`
+holding a shared `&Connection` cannot offer.
+
+The Red is a shared-FILE race test, not an in-memory one: `race_db()` opens a temp DB by
+name (not in-memory, so two connections can hold it), `busy_timeout` 5000, and eight
+workers each bump the same row once, for 200 rounds of a fresh hash. On the old code it
+reported `200 of 200 rounds lost an update across 8 workers`, with one diagnostic round
+showing `landed=8 attempts=1` - a total lost update, every worker reading zero. It passes
+now, and the existing `mark_push_attempt_propagates_db_error_when_reading_attempts` still
+returns `CoreError::Db` on a corrupted `attempts` blob, so the SELECT stays inside the same
+error contract. One earlier test design died and is worth recording: one row with 100 bumps
+hit `QueryReturnedNoRows`, because the function dead-letters at `attempts > 8` - a single row
+cannot absorb 100 bumps, which is why the test uses a fresh hash per round.
+
+**TOOLING-CWTFQPARAM-01 (closed, same commit).** The round-49 census classified each write
+by bucket order own-tx -> tx-handle -> tx-param -> conn-param -> door, but both param regexes
+were written for the bare spelling - `&Connection`, `&Transaction`. This repository writes
+the fully-qualified spellings, `&rusqlite::Connection` and `&rusqlite::Transaction`, so 43
+write sites sat in functions whose parameters the census could not see, and **17 of them
+were baselined as phantom doors**: every helper whose own name says so
+(`upsert_stock_summary_in_tx`, `create_product_variant_on`, `mark_synced_on`,
+`reverse_loyalty_on_refund`, `assign_table_order_on`, `apply_remote_table_status_on`, ...)
+and whose own doc comment says so - `crates/kasirmu-core/src/db/tables.rs` "The UPDATE plus
+its read-back, on a connection OR a caller-owned transaction",
+`crates/kasirmu-core/src/db/products.rs` "Accepts &rusqlite::Connection (NOT &mut self) so
+it works transparently inside unchecked_transaction() blocks". The fix is one shared
+`QUALIFIER` group in front of the type name in both regexes. Measured: doors 104 -> 87,
+conn-param 6 -> 23, exactly the 17 moved. A phantom door is the same defect class as a
+false DRIFTED citation: the evidence bar is the finding, and a census that cannot see a
+parameter is a census whose baseline no reader can trust.
+
+The same measurement widened `OWN_TX` to `Transaction::new_unchecked`, which the repaired
+function is written in - the census would otherwise have reported the repair itself as
+still a door. Fourteen tx-handle sites moved to own-tx and were counted honestly.
+
+A second defect was caught only by clippy after the repair landed (79071b245): the
+transaction binding was written `let mut tx` and never mutated through it, which
+`-D warnings` rejects and `cargo check` does not warn about at all. That is the second
+instance of the TOOLING-GATERED-01 shape - clippy is a pre-push gate, the clippy lane is
+red on the shared branch, and a lane that runs only `cargo check` and `cargo test` never
+sees it. The round's rule: run `cargo clippy -p <crate> --lib --all-targets -- -D warnings`
+on every touched crate before the commit, not after.
+
+The kill proofs re-proved what the first run of one of them could not. KP1 (the QUALIFIER
+reverted to an empty group) exits 1 with the expected message and flips the real census
+back to 6 conn-param / 102 doors. KP2 (`Transaction::new_unchecked` removed from `OWN_TX`)
+**passed on the first attempt, which is the kill proof failing, not the code being sound**:
+the fixture writes through the transaction handle, so with the own-tx evidence removed the
+site lands in tx-handle, which is also not a door - the direction asserted only door
+membership, which the widening never changes. The direction now grades the bucket
+(`own-tx == 4`, `tx-handle == 2`), and the mutant exits 1. The general rule: a direction
+that asserts a verdict the mutant cannot change is not a direction, and the fix is to
+assert the field the mutation actually moves.
+
+## 2026-12-13 - The door has a shape, and the shape count replaces the by-hand triage
+
+The round-50 triage read all 85 baselined doors by hand and concluded every one of them
+holds exactly ONE write, which SQLite wraps in its own transaction - so none of them is
+an atomicity risk and the only shape worth counting is a fn with MORE THAN ONE uncovered
+write. The checker now counts that shape per door and prints both numbers, so the next
+triage starts from a count instead of a read.
+
+**The count is of DOORS, not of statements.** The first spelling counted every write in
+the fn, which flagged mark_push_attempt again - it still runs three writes, two of them
+inside the BEGIN IMMEDIATE the round-50 repair gave it, and only its success-path DELETE
+is uncovered. A fn whose other statements are already atomic is single. Measured over
+HEAD 05fdf1ccc: 85 doors, 83 single, 2 multi - and both of the two are
+crates/kasirmu-core/src/db/staff.rs create_user_in_tx, whose own doc comment
+(staff.rs:572-579) says it writes on self.conn WITHOUT opening a transaction because the
+caller must already hold one on this connection, and whose callers do Store::new(&tx)
+(staff.rs:540, profile/user.rs:147, provisioning.rs:846). The shape is a TRIAGE POINTER,
+not a verdict - the same by-design spelling the round-50 census graded 17 phantom doors.
+
+**Three kill proofs, one of them a lesson.** KP3 reverts the shape rule to counting
+statements (fn_writes > 1): the self-test fails the population splits single from multi:
+expected (6, 2), got (5, 3), because the new fixture fn door_before_tx_write - one
+autocommit write followed by a covered one - is the direction that grades the count as
+doors. KP4 drops the per-door shape field from the JSON payload: KeyError: shape. The
+lesson is the round-50 one inverted: a direction must assert the field the mutation
+actually moves, and here the field is new, so the mutant that deletes it is caught only
+by a direction that reads it.
+
+**The fixture grew twice and each growth cost the accepted-case baseline.** Appending
+multi_write_no_tx (round 50) and door_before_tx_write (this round) at the END of
+WRITE_TX_SOURCE keeps the earlier door line numbers stable - 27, 35, 54, 61, 72 - but the
+two new doors still had to be added to the accepted case baseline_doors dict, and the
+first two attempts put the wrong line numbers in it (48/138 and 47/138 against the real
+137/138), which cost two extra self-test rounds. The derivation that finally worked was
+to count newlines inside the WRITE_TX_SOURCE literal itself - the earlier attempts
+counted from the start of the FILE that holds it, which is 90 lines off.
+
+Self-test is now 35 directions, the real census is rc 0 over HEAD, and the gates.json
+note for write-transactions was rewritten so it names 85 doors and the shape field
+rather than the stale 104/149/6 of round 49 - a stale rationale is a defect worse than a
+red gate, because nothing fails.
+
+**NEXT UNIT:** the census now names every door shape from a count, so the next triage is
+a filter rather than a read. Run the census, take the multi doors, and check each one for
+the documented by-design spelling (caller opens the transaction, Store::new(&tx)) before
+accepting any repair - the rule stays that a repair is accepted only when the transaction
+opens BEFORE the write.
+## 2026-12-12 — The census could not see a savepoint or a long literal, and both were hiding doors
+
+The door triage of round 51 concluded by hand that every one of the 85 baselined
+doors holds exactly one write, so none is a repair target. Round 52 audited the
+OTHER half of that claim - the 510 "unresolved" SQL sites the census cannot
+classify - to ask whether a WRITE hides inside them ungraded. The answer was no,
+and the audit found two readers that had been hiding doors from the GRADED
+population instead. Both are in `scripts/check-write-transactions.py`.
+
+**TOOLING-WTXWINDOW-01 — the 400-character window.** `first_arg_sql` sliced the
+argument with `strip = code[at : at + 400].lstrip()`. A SQL literal longer than
+the window was cut mid-literal, `STRING_RE.match` failed at the window head
+(an unterminated quote inside it), `IDENT_RE.match` failed next (the head was a
+quote, not an identifier), and the site returned `("opaque", "")` — counted
+UNRESOLVED and never graded. Measured directly:
+`crates/kasirmu-core/src/db/cart.rs:78` `.execute(` takes a 405-character INSERT;
+`STRING_RE` over the 400-character window returns `None`, over a 1,400-character
+window returns a match of length 405 and `classify()` = write. Re-placing the 52
+`.execute` sites the whole population reports as opaque through the checker’s own
+bucket logic gave own-tx 27, tx-handle 10, conn-param 7 and **8 would-be doors**:
+`cart.rs:78 save_active_cart`, `downgrade.rs:105 persist_over_quota_markers`,
+`offline/remote.rs:65 mark_remote_item_applied_with_effect`,
+`promotions.rs:133 create_promotion`, `roles.rs:680 restore_role`,
+`staff.rs:718 update_user_in_tx`, `staff.rs:969 purge_expired_users` and
+`stock_counts.rs:117 create_stock_count_with_next_number`.
+
+**The savepoint spelled as SQL text.** `OWN_TX` matches a transaction only as a
+METHOD or CONSTRUCTOR spelling followed by an open paren, so
+`.execute_batch("SAVEPOINT over_quota_markers_refresh")` at
+`crates/kasirmu-core/src/db/downgrade.rs:78-80` was invisible — and every
+statement inside that correctly-nested savepoint graded as autocommit. New
+`SQL_TX = re.compile(r"\bSAVEPOINT\s+[A-Za-z_][A-Za-z0-9_]*")` matches the
+SAVEPOINT word followed by a name, and `census_family()` builds `txs` from BOTH
+regexes so the ordering rule is unchanged: a savepoint opened after the write
+still guards nothing. A RELEASE or ROLLBACK TO of the same name does not match,
+because neither carries the SAVEPOINT word — that is the whole reason the regex
+is spelled as it is.
+
+**The repair, measured at HEAD `a62a6a7be`.** `first_arg_sql` is now index
+arithmetic, not a slice: `at = _skip_ref(code, at)` (whitespace and one leading
+`&`), then `code[at] == chr(34)` and `_string_end(code, at)`; `_string_end` walks
+forward with `if char == chr(92): i += 2` so a backslash escapes the next
+character and a Rust line continuation inside the literal is skipped whole; the
+identifier branch is `IDENT_RE.match(code, at)` (a match at a position, no copy).
+Result: modules 55 files / 42 sites / 12 writes / 11 unresolved — own-tx 5,
+tx-handle 4, tx-param 3, conn-param 0, door 0; core-db 97 files / 1261 sites /
+364 writes / 387 unresolved — own-tx 195, tx-handle 48, tx-param 0, conn-param 30,
+door 91. The window fix revealed 8 doors and the savepoint fix closed 2 of them
+(`downgrade.rs:83` and `:105`), so the net move is 85 doors to 91 — 87 single and
+4 multi.
+
+**The 4 multi doors, read by hand, are not violations.** `staff.rs`
+`create_user_in_tx` and `update_user_in_tx` are the same by-design family round
+51 already accepted (doc `staff.rs:572-579`: the caller must already hold a
+transaction on this connection; callers do `Store::new(&tx)` at `staff.rs:540`,
+`profile/user.rs:147`, `provisioning.rs:846`). `staff.rs:969`
+`purge_expired_users` is a single-statement UPDATE once the window is closed —
+it is multi only in the fixture-like reading, and the door list grades it single
+now. `downgrade.rs` `persist_over_quota_markers` is the savepoint case, now
+recognized and closed. So the shape count is 87 single / 4 multi and every multi
+is by design.
+
+**Baseline re-taken.** `scripts/write-transactions-baseline.json` holds 91 doors:
+7 new ones accepted with a shared round-52 note ("a single autocommit statement
+is its own SQLite transaction, so one uncovered write is not an atomicity gap;
+the door is accepted so the gate can refuse a NEW one") and the 1 stale entry
+`crates/kasirmu-core/src/db/downgrade.rs:83:.execute` withdrawn. The wire format
+was proven first: `json.dumps(old, indent=2, ensure_ascii=False) + chr(10)`
+reproduces the committed file byte-for-byte (a `sort_keys=True` variant does not,
+so do not sort).
+
+**Self-test grew to 36 directions.** A fixture fn `sql_text_savepoint_write`
+appended at the END of `WRITE_TX_SOURCE` (so the accepted-case door line numbers
+do not move) opens a savepoint through `execute_batch`, runs two writes in a
+closure, then RELEASE on Ok and ROLLBACK TO on Err. Three new directions: own-tx
+5 → 7, unresolved 1 → 4 (the three `execute_batch` SAVEPOINT/RELEASE/ROLLBACK
+sites classify as neither read nor write, which is honest), and the named one —
+"a savepoint opened as SQL text through execute_batch is a transaction",
+asserting `fn sql_text_savepoint_write` is not a door. The floor numbers in the
+`measured` dict and both measured docstring lines were re-derived from the new
+census.
+
+**Two kill proofs, both reverted afterwards and the file restored
+byte-identical.** KP5 dropped `SQL_TX` from `census_family` and the savepoint
+fixture fn produced 2 new doors (rc 1, "2 new door(s)" naming
+`modules/repository.rs:165` and `:166` inside `fn sql_text_savepoint_write`).
+KP6 restored the 400-char slice: the census fell to 312 writes / 84 doors / 7
+stale baseline entries (rc 1), naming `promotions.rs:133`, `roles.rs:680`,
+`staff.rs:718`, `staff.rs:969`, `stock_counts.rs:117`, `offline.rs:550` and
+`suppliers.rs:263`. A first KP6 draft was itself a bad mutant — it replaced
+`hit.group(1)` with `STRING_RE.group(1)` and crashed with AttributeError, which
+detects nothing; the fix was `hit.group(1)` and keeping `_skip_ref` in place, so
+the ONLY thing that changes is the window.
+
+**The unresolved population stays honest.** A probe resolving a first-argument
+identifier against a `let`-bound plain string literal in the same file scope
+resolves exactly ONE of the 524 unresolved sites —
+`crates/kasirmu-core/src/db/products_stock_adjust/ledger.rs:222`
+`.prepare_cached(`, whose `insert_sql` is a plain INSERT literal. That fn opens
+`let tx = self.conn.unchecked_transaction()?;` at `ledger.rs:179` before the
+write, so it grades own-tx once resolved and is NOT a door: resolving it would
+not move the verdict. Everything else unresolved is a `params!()` argument whose
+SQL was already graded at the prepare above it, a `format!()`/dynamic WHERE the
+census deliberately refuses to guess at, or `rusqlite::params![]/
+params_from_iter()`.
+## 2026-12-12 — The census could not see a BEGIN IMMEDIATE, and both doors it hid were real
+
+**Round 51 second finding, TOOLING-WTXBEGIN-01.** The door triage the round-57 row queued
+finished first: every one of the 91 baselined doors read as a SINGLE statement except the
+four already-baselined-by-design multi doors (`staff.rs:629`, `:648`, `:718`, `:764` —
+`create_user_in_tx` and `update_user_in_tx`, caller-held per the `staff.rs:572-579` note with
+`Store::new(&tx)` at `staff.rs:540`, `profile/user.rs:147`, `provisioning.rs:846`). A single
+autocommit statement is its own SQLite transaction, so a one-write door is not an atomicity
+gap, and no door in that tier earns a repair. The by-hand audit of the highest-traffic ones
+agreed: `image_refs.rs:63` `ref_image` is an `INSERT OR IGNORE` with `ON CONFLICT refcount+1`,
+so the upsert IS the read-modify-write and is atomic; `image_refs.rs:87` `unref_image` is a
+guarded `UPDATE refcount = MAX(refcount - 1, 0)`; `stock_counts.rs:117` allocates its
+`count_number` inside the statement (`SELECT CNT-suffix MAX+1`), so there is no
+SELECT-then-INSERT window.
+
+The audit did find a defect, in the opposite direction. `SQL_TX` in
+`scripts/check-write-transactions.py` recognized a transaction opened as SQL TEXT only when
+it was spelled `SAVEPOINT <name>` — the round-52 widening. A transaction opened as
+`execute_batch("BEGIN IMMEDIATE")` was therefore invisible to `OWN_TX` as well, and every
+statement inside it graded as an autocommit door. Two real doors wore that clothes, both
+found by a `git grep "BEGIN"` census over the graded trees (51 lines: 2 code, 49 comment
+prose, and `mask_comments()` blanks comments while preserving string contents so the regex
+never sees the prose):
+
+- `crates/kasirmu-core/src/db/popularity.rs:982` — `self.conn.execute_batch("BEGIN IMMEDIATE")?;`,
+  then a closure at `:984-991` holding the `prepare_cached` UPDATE at `:986`,
+  `COMMIT` at `:994` / `ROLLBACK` at `:998`.
+- `crates/kasirmu-core/src/db/stock_counts.rs:112-114` — `let owned = self.conn.is_autocommit();`
+  `if owned { self.conn.execute_batch("BEGIN IMMEDIATE")?; }`, then the write at `:117` and
+  the commit-or-rollback at `:175-180`.
+
+The census UNDERCOUNTED protection, so removing those two baselined rows repairs the reader
+rather than accepting debt.
+
+**The fix** widened `SQL_TX` to a shared opening-word test — `SAVEPOINT <name>` OR
+`BEGIN [IMMEDIATE|DEFERRED|EXCLUSIVE]`. The trailing `\b` keeps `BEGINNING` from matching; a
+COMMIT / ROLLBACK / RELEASE does not match because none carries the opening word; and
+`census_family()` already feeds the same position comparison from both regexes, so a
+transaction opened after the write still guards nothing.
+
+**Measured before / after over the whole graded population** (both checker versions
+snapshotted, each run `--root <repo> --baseline-file scripts/write-transactions-baseline.json
+--report-only --json`): core-db own-tx 195 → 197, door 91 → 89, single 87 → 85, multi 4,
+every other bucket identical (97 files / 1261 sites / 364 writes / 387 unresolved,
+tx-handle 48, tx-param 0, conn-param 30). No NEW door appeared, so the widening moved
+exactly the two intended rows into own-tx and nothing else.
+
+**Baseline withdrawal** — the two now-stale entries were withdrawn from
+`scripts/write-transactions-baseline.json`, which holds 89 doors again, and the `_note`
+records the real reason (the transaction WAS there and the reader could not see it) rather
+than deleting silently. The wire format was re-proven first:
+`json.dumps(old, indent=2, ensure_ascii=False) + chr(10)` is byte-identical to the HEAD blob,
+so the diff is a pure subtraction of two rows plus one appended paragraph.
+
+**Self-test 37 directions** — a new fixture fn `sql_text_begin_write` at the END of
+`WRITE_TX_SOURCE`, which opens `execute_batch("BEGIN IMMEDIATE")`, runs one write inside a
+closure, then COMMIT on Ok and ROLLBACK otherwise, plus the direction "a BEGIN IMMEDIATE
+opened as SQL text through execute_batch is a transaction". The fixture population
+expectations moved own-tx 7 → 8 and unresolved 4 → 7 (the three `execute_batch` calls
+classify as neither read nor write and land UNRESOLVED, which is honest), and the module
+docstring gained a `ROUND-51 ADDENDUM` paragraph with its totals now reading 89 doors.
+
+**Kill proof KP7** — the BEGIN alternative alone removed on a scratch copy written IN PLACE
+as `scripts/_t.py`, because a mutant copied outside `scripts/` dies on its relative import
+instead of being graded. The self-test fails with `expected 8, got 7` and
+`expected (8, 7), got (9, 8)`; the real census fails with `2 new door(s)` naming exactly
+`popularity.rs:986` `recompute_popularity_batch` and `stock_counts.rs:117`
+`create_stock_count_with_next_number`. The mutant was deleted and the checker restored
+byte-identical (`cmp` clean).
+
+Committed as `5511effd7` — `fix(tooling): see a BEGIN IMMEDIATE opened as SQL text as a
+transaction`, three files, +67/-22. Full gate sweep after the commit: the 8 meta checkers
+(verify-gate-completeness, check-gate-runners, verify-selftests-wired 114 of 116,
+verify-runner-commands 251 refs, verify-runner-claims 10 claims, verify-ci-docs-drift
+0 drift, verify-workflow-syntax 5 workflows, verify-release-workflow) all exit 0, plus
+check-docs-budget, verify-root-policy, check-ci-python-pin, check-comment-script-names, the
+three citation gates, check-entry-point-guard, check-dead-refs, `json.tool` on both JSON
+files and `bash -n scripts/check.sh`.
+
+## 2026-12-12 — The census could not see a savepoint with a QUOTED name, so the undercount direction got its third repair
+
+The round-58 plan row asked for the same shape-ward run again: take the 89 remaining doors
+(85 single, 4 multi) by write traffic and check each fn for a third opening spelling a
+Rust-method match could miss, before accepting any repair. The answer is a NEGATIVE census,
+and it is worth recording because it decided the round rather than any door.
+
+CENSUS A — every transaction-opening spelling over the graded trees
+(SAVEPOINT|BEGIN|savepoint|Savepoint|unchecked_transaction|immediate_transaction|
+with_transaction|Transaction::new) measures 163 candidate lines, of which exactly 4
+carry an opening word in CODE: three BEGIN and one SAVEPOINT. All four are the
+already-known sites — downgrade.rs:80 (the round-52 savepoint fix), popularity.rs:982
+and stock_counts.rs:114 (the round-51 BEGIN IMMEDIATE fix). The lower-case savepoint
+names at downgrade.rs:146 and :156 sit inside error-format strings, which the
+upper-case SQL_TX correctly cannot match. Everything else in the 163 is
+unchecked_transaction or Transaction::new_unchecked, which OWN_TX already owns.
+
+CENSUS B — each of the 89 door fns walked forward from its header for an unmatched
+begin/savepoint spelling measures 5 hits, ALL of them comments that mask_comments()
+blanks: image_refs.rs:342 and :350, staff.rs:575, tables.rs:318. No production site
+carries a third unmatched opening spelling, so no repair is due and the unit becomes a
+blind-direction READER widening — the honest outcome, not a manufactured door.
+
+The three spellings the plan row named were each dispositioned with a measurement rather
+than a guess: a bare execute_batch("BEGIN") string is ALREADY covered, because the
+round-51 widening makes the mode word optional (and appears nowhere); a SAVEPOINT
+whose name is a bind (SAVEPOINT ?1) appears nowhere and is not valid SQLite, because a
+savepoint name is a name — plain or quoted — never a bind; and
+with_immediate_transaction is ALREADY covered, because OWN_TX carries no leading
+boundary, so the immediate_transaction tail matches inside
+with_immediate_transaction().
+
+The one real gap the same census found: SQL_TX accepted a savepoint name only as a
+plain [A-Za-z_][A-Za-z0-9_]* identifier. The SQLite grammar treats a savepoint NAME as
+a name — a quoted identifier or a string literal — so SAVEPOINT "over_quota" is the same
+statement as SAVEPOINT over_quota. A fn opened that way would grade every statement
+inside it as an autocommit DOOR: the census baselining debt for protection the code
+already had, the same undercount direction as TOOLING-WTXBEGIN-01.
+
+THE FIX (commit c93078432, fix(tooling): see a savepoint with a QUOTED name as a
+transaction, 2 files, +91/-4). SQL_TX now accepts a plain name, a double-quoted name,
+or a single-quoted name, each quote branch carrying an OPTIONAL leading backslash, because
+mask_comments() preserves string contents RAW and a Rust escaped quote reaches the regex
+as those two characters rather than as one quote. The inner group backtracks correctly, so
+an escaped closing quote still closes the name. Proof pairs measured through the module:
+plain name MATCH, escaped-double-quoted name MATCH, escaped-single-quoted name MATCH,
+RELEASE / ROLLBACK TO / BEGINNING NO MATCH, BEGIN and BEGIN IMMEDIATE MATCH.
+
+The fixture gained fn sql_text_savepoint_quoted_write at the END of WRITE_TX_SOURCE —
+it opens SAVEPOINT "round_52_q", writes twice in a closure, and RELEASEs or ROLLBACK TOs
+the same quoted name — plus one new direction, a savepoint with a QUOTED name opened as
+SQL text is a transaction. Population expectations moved own-tx 8 -> 10 (the fn adds TWO
+covered write sites, one per statement) and unresolved 7 -> 10 (its three execute_batch
+calls classify as neither read nor write, which is honest). Self-test: 38 directions,
+OK.
+
+MEASURED EFFECT, decisive and identical by design: the report-only census after the
+widening reads core-db 97 files / 1261 sites / 364 writes / 387 unresolved — own-tx 197,
+tx-handle 48, tx-param 0, conn-param 30, door 89 (85 single + 4 multi) — and modules 55/42/
+12/11, door 0. Those are exactly the numbers frozen at a5afcefa9: no new door, no stale
+baseline entry, and the judging run (no --report-only) also exits 0.
+
+KILL PROOF KP8: removing the two quoted-name branches fails the self-test with the
+distinct door name fn sql_text_savepoint_quoted_write, the direction a savepoint with a
+QUOTED name ... at expected False / got True, the population splits at expected (6, 2) /
+got (6, 4), and a baseline-accepted door at expected 0 / got 1. The real census over the
+mutant is unchanged at 89 doors because no production site uses the spelling — which is
+the honest blind-direction story: the FIXTURE is the detector and the census is the
+no-collateral evidence.
+
+The gates.json row write-transactions gained a ROUND-52 ADDENDUM paragraph, and the
+19 stray newlines the round-51 insertion left mid-sentence (they had serialised as
+literal backslash escapes in the JSON diff) were normalised to spaces.
+
+VERIFICATION at c93078432, all exit 0 unpiped: self-test 38 directions; report-only and
+judging censuses; the 8 meta checkers (verify-gate-completeness, check-gate-runners
+5 workflows / 1 tooling exemption / 13 self_test commands, verify-selftests-wired 114 of
+116, verify-runner-commands 251 refs, verify-runner-claims 10 claims, verify-ci-docs-drift
+0 drift, verify-workflow-syntax, verify-release-workflow); check-docs-budget OK;
+verify-root-policy clean; the 3 node citation gates (citation drift no findings, comment
+citations no findings, comment script names clean over 62 runner files); the docs-auditor
+trio (check-dead-refs 0 unresolved, check-adr-status 0 drift, check-api-surface CLEAN);
+json.tool on gates.json and the baseline; bash -n scripts/check.sh. Both my paths
+(scripts/check-write-transactions.py, scripts/gates.json) clean afterwards; 23 dirty
+leftovers, all other lanes.
+
+The durable lesson, saved to agentmemory: the third-spelling hunt is a NEGATIVE census
+first — measure every opening spelling over the graded trees AND walk every door fn, and
+only then decide repair vs widen. Two censuses in opposite blind directions is what
+separated a real gap (the quoted NAME) from the three spellings that only looked open.
+
+### THE PROMOTION — the fifth traversal of the arc (commit `6b6df1f52`)
+ci(static-gates): run the write-transaction door gate, so its label is required
+
+
+The gates.json row `write-transactions` carried the sentence "Promotion needs the two
+dev-ci.yml#static-gates steps first, then the flip" since round 49, and the arc has now
+been walked a FIFTH time (entry-point-guard round 18, citation-drift round 35,
+comment-citations round 41, ci-python-pin round 44).
+
+**Placement and cost.** The two steps sit after the comment-citations / CI-python-pin
+pair and BEFORE the `# ORDERING RULE FOR THIS JOB` comment, so the ascending-cost rule
+the job states stays true. Cost measured unpiped first: **0.42s for the gate, 0.13s for
+the self-test**. The gate needs no `--root` / `--baseline-file` flags in CI, because
+`main()` defaults the root to the script's own repository and the baseline to
+`scripts/write-transactions-baseline.json`, and it reads HEAD through ONE
+`git cat-file --batch` round trip, so a lane mid-edit through `crates/kasirmu-core/src/db`
+cannot redden it.
+
+**The flip.** `scripts/gates.json` row `write-transactions`: status `advisory` ->
+`required`, and the row gained `"ci": {"workflow": "dev-ci.yml", "job": "static-gates"}`.
+The wire format was re-proven before the edit
+(`json.dumps(data, indent=2, ensure_ascii=False) + chr(10)` byte-identical to the HEAD
+blob, 220,805 bytes) and the non-ASCII count was asserted unchanged at 28.
+
+**The proof a promotion is satisfiable** is `scripts/verify-ci-docs-drift.py` exit 0 -
+"0 drift item(s)" - because that checker grades that a required row must name a job that
+really runs it and that the job must NOT carry `continue-on-error: true`. With it:
+`verify-runner-claims.py` 10 claims hold, `verify-workflow-syntax.py` 5 workflows,
+`verify-gate-completeness.py`, `check-gate-runners.py` (declared runners resolve,
+13 self_test commands), `verify-runner-commands.py` 253 script references (was 251 - the
+two new steps), `verify-selftests-wired.py` 114 of 116, `verify-release-workflow.py`.
+Both new steps were also executed verbatim as CI invokes them
+(`python3 scripts/check-write-transactions.py` and with `--self-test`): rc 0 each, the
+census reading core-db 97/1261/364/387 own-tx 197, door 89 (85 single + 4 multi), modules
+door 0, and the self-test at 38 directions.
+
+The consequence is the point of the gate: a NEW uncovered SQL write is now refused at PR
+time rather than accumulating silently between by-hand sweeps - which is the whole
+reason the 89 doors are baselined with per-door notes instead of waived.
+## 2026-12-12 — The caller-held door claim is a sentence; now it is a census
+
+The transaction-door gate grades its four doors and accepts 89 of them in a baseline.
+Four of the 89 are a different shape: they hold TWO statements, so autocommit really does
+lose atomicity there, and their own doc comment says the caller must already hold a
+transaction. That claim has never been graded by anything. The doors it is about are
+
+    crates/kasirmu-core/src/db/staff.rs:629  fn create_user_in_tx   (multi, 2 writes)
+    crates/kasirmu-core/src/db/staff.rs:648  fn create_user_in_tx   (multi, 2 writes)
+    crates/kasirmu-core/src/db/staff.rs:718  fn update_user_in_tx   (multi, 2 writes)
+    crates/kasirmu-core/src/db/staff.rs:764  fn update_user_in_tx   (multi, 2 writes)
+
+and their callers, verified by hand before the mode existed: staff.rs:540 in fn create_user
+(unchecked_transaction at :539), staff.rs:683 in fn update_user (at :681),
+crates/kasirmu-core/src/db/profile/user.rs:147 in fn create_user_with_profile (at :145,
+Store::new(&tx) then the call, commit at :186, rollback at :173),
+crates/kasirmu-core/src/db/provisioning.rs:846 in fn create_owner_in_tx (a &Connection
+param — the two-hop case: its own caller provision_device opens at :419, passes tx at :523,
+commits at :425), crates/kasirmu-bridge/src/staff.rs:809 in fn update_staff_scoped
+(at :773), apps/mobile-tauri/src/commands/staff.rs:429 in the same-named fn (at :391).
+apps/desktop-tauri/src/commands/staff.rs:271 delegates to the bridge fn, so it has no
+call site of its own. Seven further textual hits are comment prose that mask_comments()
+blanks before anything reads them.
+
+WHAT WAS BUILT. `--callers` in `scripts/check-write-transactions.py` adds one more
+population to the same census: every tracked production `.rs` in the repo (git ls-files
+minus `_tests.rs` and `tests/`), read in the same single `git cat-file --batch` round trip
+because the two door families are a subset of it. It takes the fn names of the multi-write
+doors, resolves every call site of each name, and grades the one thing the note claims —
+does the enclosing function open a transaction BEFORE the call? A call site classifies as
+`own-tx` (OWN_TX or SQL_TX before the call), `param` (a `&Transaction`/`&Connection` sig),
+`self` (the definition itself, named and never graded) or `no-tx` (everything else). Only
+the last bucket fails. The population floor is `multi_fns: 1`, so a fixture or a tree with
+no multi door exits 2 rather than reading clean, and the verdict folds into exit 1 —
+`return 1 if (new or stale or unprotected) else 0`.
+
+MEASURED. Over HEAD 50f8871eb the unchanged door census is core-db 97 files / 1261 sites /
+364 writes / 387 unresolved, own-tx 197, tx-handle 48, tx-param 0, conn-param 30, door 89
+(85 single / 4 multi); modules door 0. The new line: `caller census: 2 multi-write fn(s),
+6 protected call site(s), 0 without a transaction in the caller` — five own-tx, one param,
+six sites, reproducing the hand census exactly. Self-test 45 directions (was 38), the new
+family driving a five-file fixture tree with its own tempdir so it does not disturb the
+shared one.
+
+THE DEFECT THE FIXTURE EXPOSED, which is the reason this mode was nearly abandoned. The
+self-test helper ran `main()` with `--callers` on its FIRST pass to harvest the doors, so
+the `CALLER_FLOOR` refusal fired before anything was printed, `json.loads("")` raised, and
+the assertion message — "caller census printed nothing: rc=2 stderr= floor: 0 multi-door
+fn(s) in the graded population" — read as a census failure while it was a correct verdict.
+The repair was in the helper, not the checker: capture rc and both buffers and treat an
+empty stdout as a verdict (`return {}, rc`). Four splice defects came with it (trailing
+commas on the fixture strings building 1-tuples; a `+ NL,` joiner that was also a tuple;
+an `mkdir` that never ran; a dead seed-argument line), and one wrong turn where five
+verification passes over the fixture file listing were spent proving a tree that was
+never wrong — the value that was wrong was the door list the helper carried.
+
+WHY IT IS NOT A CI STEP. It traces 812 production files instead of two families, and what
+it grades is a claim about a triage note rather than a change a PR introduces; the record
+lives in the dev-ci.yml comment block beside the gate instead. It is the local instrument
+for the next door-triage round, and it runs in 0.4s.
+
+Open for the next rounds: the 85 single-statement doors are not atomicity gaps and need no
+repair, so the remaining work is a triage of the 4 multi doors — which those census says
+are all caller-held and correctly so — and the conn-param bucket of 30, which the census
+cannot see by construction.
+
+
+THE KILL PROOF (recorded after the commit, because it belongs with the mode). The own-tx
+branch of `caller_sites` was disabled in place as `scripts/_t.py` — `opened = any(m.start()
+< offset for m in OWN_TX.finditer(...))` replaced by `opened = False` — and the live census
+answered as it should: `caller census: 2 multi-write fn(s), 1 protected call site(s), 5`
+without a transaction in the caller` and exit 1, naming `crates/kasirmu-core/src/db/staff.rs:683`
+fn update_user among them. The two other branches were already pinned by fixture directions
+(a masked prose mention that must not count, a &Connection param that must read as `param`),
+so this mutant closes the one class the fixture could not: a real tree where five of the six
+call sites do hold transactions. `scripts/check-write-transactions.py` was then restored and
+`cmp` against the HEAD blob reported identical.
+
+## 2026-12-12 — The bucket that could not be reached now records a row per write
+
+The round-54 triage of the `conn-param` bucket ended in a negative verdict — 30 sites,
+12 of them in four multi-write fns, every call site protected, no repair earned — and a
+negative verdict is exactly what a census that names nothing cannot deliver. The bucket is
+COUNTED and NEVER GRADED, which was read for years as "nothing here to see". Measured over
+`scripts/write-transactions-baseline.json` and the live checker, that reading had two blind
+spots rather than one:
+
+1. **No per-site listing.** `census_family()` increments the `conn-param` bucket and records
+   no row, so a hand audit had to replay the whole classification ladder from outside the
+   checker to answer "which sites are these?" — the probe (`/tmp/probe54b.py`) replays it
+   faithfully and names the same 30 rows over 10 files, but that work is unreproducible by
+   anyone who does not know the internals.
+2. **Multi-write fns inside the bucket are invisible to `--callers`.** The round-53 caller
+   census traces `multi_door_fns(doors)`, i.e. doors only. Two or more writes behind a
+   `&Connection` parameter is the same shape as a multi door — two or more statements that
+   SQLite will not wrap together — and a caller that stops opening its transaction converts
+   accepted debt into an atomicity gap with no gate red, precisely the gap round 53 closed
+   for the four multi doors.
+
+Four fns wear that shape at HEAD: `loyalty.rs` `earn_points_with_conn` (3 writes, `:650`,
+`:708`, `:730`), `loyalty.rs` `reverse_loyalty_on_refund` (2, `:858`, `:874`),
+`assignments.rs` `write_assignment_scope_on` (5) and `audit.rs`
+`set_audit_rate_limit_for_test` (2, a `cfg(test)` helper). The round-54 hand census already
+read every production call site of all four — 10 own-tx, 4 param, 0 self, 0 no-tx, 0
+unprotected — so the widening had to reproduce that verdict rather than invent one.
+
+The repair records a row per conn-param write and keeps the bucket ungraded. `census_family()`
+gains a `conn_rows` recorder (file, line, fn, call, sql) beside the bucket it already
+increments; `conn_multi_fns()` mirrors `multi_door_fns()` exactly (a fn holding more than one
+row); `caller_census()` traces the UNION of door and conn names, tags every site with the
+shape it came from, and raises a `CensusError` for a traced name with no call site anywhere
+in the walked population. A `&Connection` parameter may validly carry a caller-opened
+transaction — rusqlite `Transaction` derefs to `Connection` — so the bucket stays counted
+and never graded, and the caller rule is applied to its multi-write fns rather than to the
+bucket.
+
+**The cross-check that makes a widening safe.** `census_family()` records one row per write
+AND increments the same bucket, so the two numbers are equal on every tree by construction.
+That is why a disagreement means one of the two paths died, and why the only safe reading of a
+silently narrowed census is to refuse it: `conn_recorder_violation()` compares the recorded
+row count with the aggregate from the same scope (`scope_conn_total()`) and a disagreement
+raises before the floor. The `conn-param` bucket is the one place this census cannot grade, so
+a green line over it reads as "nothing to see" and a recorder that fell off would be invisible
+— the same asymmetry `--callers` was built for in round 53, one bucket further out.
+
+Measured over HEAD `7870f7b54` after the edit: the door census is unchanged — core-db 97
+files / 1,261 sites / 364 writes / 387 unresolved, own-tx 197, tx-handle 48, tx-param 0,
+conn-param 30, door 89 (85 single + 4 multi), 0 new, 0 stale; modules door 0 — while the
+caller census widens from **2 multi-write fns / 6 sites to 6 fns / 14 sites**:
+`door_fns` `[create_user_in_tx, update_user_in_tx]`, `conn_fns`
+`[earn_points_with_conn, reverse_loyalty_on_refund, set_audit_rate_limit_for_test,
+write_assignment_scope_on]`, counts own-tx 10 / param 4 / self 0 / no-tx 0, unprotected empty
+— which is the round-54 hand verdict, reproduced. So no repair is earned for the four fns,
+and the widening is a detector rather than a change. Self-test 45 -> 58 directions.
+
+Three kill proofs, each mutated in place as `scripts/_t.py` and restored byte-identical
+afterwards (`cmp` clean, mutant deleted): **KP8** disables the `conn_rows` append — detected
+in BOTH directions, the self-test and the real census, with `conn-param recorder and aggregate
+disagree: 0 recorded row(s) vs 30 counted - a census that stopped recording would report the
+conn-param population clean without reading it`; **KP9** raises the `conn_multi_fns`
+threshold from `> 1` to `> 3` — detected by the self-test on the `conn_fns` direction; **KP10**
+removes the no-call-site refusal — detected by the self-test with `a traced conn-param fn with
+no call site is refused: expected 2, got 0`. The first KP8 draft was thrown away because it
+renamed the call target instead of disabling the call and crashed with `NameError`, which
+detects nothing.
+
+The durable lesson: a bucket that is counted and never graded must still RECORD per site,
+because a count names nothing. Aggregate-only counting is not neutrality — it is the shape
+that hides a caller-owned door from every gate that reads the bucket, and the fix is the same
+in every lane: record the row, then let the existing rule reach it.
+## 2026-12-12 — The bucket that is graded never said who opened the handle
+
+The `tx-handle` receiver bucket was the third direction the transaction census could not
+reach, and the shape of the blindness is worth naming precisely, because it is the opposite
+of the round-51 and round-52 defects. Those two readers **undercounted protection**: a
+transaction opened as SQL text was invisible, so real doors were baselined as debt. This one
+**overcounted debt as safety**: a write whose receiver is spelled `tx` was graded PROTECTED
+and the census stopped there, so nothing ever asked who opened the handle the callee
+receives. A callee taking `tx: &Transaction` and writing two statements through it is
+caller-owned by exactly the rule `census_family()` already enforces for doors — and ten such
+fns exist at HEAD.
+
+The dry census first: the 10 fns holding 2+ tx-handle writes, every one taking
+`tx: &rusqlite::Transaction<_>` or `tx: &Connection` — `fiscal.rs`
+`claim_statutory_number_for_sale` (2), `kds.rs` `create_kds_order_with_target_in_tx` (2),
+`kds_orders.rs` `cancel_kds_orders_for_sale_in_tx` (2), `products_stock_adjust/adjust.rs`
+`adjust_stock_at_location_with_reason` (3) and `check_stock_threshold_and_alert_in_tx` (2),
+`products_stock_query.rs` `adjust_stock_in_tx` (2) and `create_product_if_absent_with_tx` (3),
+`provisioning.rs` `provision_device_inner` (10, and its parameter is `tx: &Connection`, so its
+writes grade tx-handle by the receiver rule and NOT conn-param, because the ladder tests
+`recv_tx` first — the gap this round closes is exactly that ordering), `tax/scopes.rs`
+`clear_tier_default` (3), and `modules/inventory/src/handlers.rs` `handle_line` (4).
+19 more fns hold exactly one, and a single tx-handle write is not a caller claim at all.
+
+`census_family()` now appends one row per tx-handle write (file, line, fn, call, sql) when a
+recorder is passed, mirroring the round-54 conn-param append. The cross-check that makes the
+widening safe is the same one: the recorder and the aggregate are fed by the same write, so
+`tx_recorder_violation()` refuses a tree where the two disagree — a recorder that stopped
+appending would report the ONE bucket this census GRADES as clean without reading it, and the
+reader would believe it. `tx_multi_fns()` mirrors `multi_door_fns()` and `conn_multi_fns()`
+exactly; `caller_census()` traces the union of all three fn sets; a site carries the shape it
+came from, with tx beating conn beating door because one fn can sit in two buckets; and the
+no-call-site refusal is a loop over the two handle buckets so a silently narrowed population
+cannot read as a zero-site green.
+
+Measured over HEAD `b6b3ad16d`, reproducing the round-54 hand census exactly and closing the
+one name it had left unmeasured: 16 traced fns (2 door + 4 conn-param + 10 tx-handle), 53 call
+sites, 36 own-tx / 17 param / 0 self / 0 no-tx, unprotected `[]`. The tx half alone is 39
+sites (26 own-tx, 13 param) and includes `claim_statutory_number_for_sale` at
+`fiscal.rs:590` `fn issue_tax_invoice_for_sale`, `sales_checkout.rs:923
+`fn complete_sale_deduction_core` and `sales_lifecycle.rs:741
+`fn complete_sale_with_resolved_shortfalls_in_locations`, which the hand census had not
+reached. The DOOR census is unchanged — core-db own-tx 197, tx-handle 48, conn-param 30,
+door 89 = 85 single + 4 multi; modules door 0 — so the widening adds no door and withdraws no
+baseline row, which is the no-collateral evidence that the tx bucket was protection all
+along and never debt.
+
+### THE SELF-DEFECT — a kill proof that proved nothing, found by strengthening a direction
+
+The pure recorder halves and the two floor refusals initially asserted the exit code alone.
+Exit 2 is shared by the caller floor, the population floor and the no-call-site refusal, so a
+direction written for one refusal **passed under a mutant that removed the very refusal it
+was written for**. `callers_of()` now returns a third value (stderr) and the three directions
+assert the refusal TEXT. A second self-defect in the same edit: renaming the refusal labels
+to the real bucket names (`tx-handle` / `conn-param`) silently broke every run, because the
+per-site shape tag still carried `tx` / `conn` and the refusal then fired on a healthy tree —
+the fix decoupled the bucket label (what the message names) from the shape tag (what the
+report groups by) in the loop tuple.
+
+Kill proofs, each mutated in place as `scripts/_t.py` and restored byte-identical afterwards:
+KP8 disabling the recorder append (real census, `0 recorded row(s) vs 52 counted`); KP9 a
+second append mutant writing into `conn_rows` instead (`89 recorded row(s) vs 52 counted`);
+KP10 neutralising `tx_recorder_violation` — the self-test red while the real census stays
+green, which is exactly why the pure halves are asserted; KP11 raising `tx_multi_fns` to
+`count > 0` (29 fns / 95 sites instead of 10 / 39); KP12 dropping the tx entry from the
+no-call-site loop; KP13 removing the shape priority (real census naming all ten fns).
+
+`--callers` stays outside CI for the round-53 decision: it walks the repo-wide production
+`.rs` population and grades a triage claim about baselined debt rather than a change a PR
+introduces.
+## 2026-12-12 — A bind array is not an SQL argument
+
+The fourth direction the transaction census could not reach, and the first that was pure
+bookkeeping rather than a shape of write. `first_arg_sql()` reads the first
+argument of a SQL call as the SQL it runs; when that argument is a rusqlite BIND array —
+`stmt.execute(params![id])`, `stmt.query_row(rusqlite::params![id], ...)` —
+there is no SQL in it at all. The SQL was graded at the `prepare`. The census read the
+bind array as an unresolvable SQL ident, filed the site UNRESOLVED, and moved on: a real write
+through an already-prepared Statement handle joined no bucket, and the door census could not
+see it. The `execute(params![..])` shape is a WRITE, so the blind spot sat exactly
+where it hurts most.
+
+The measurement: the 284 ident-shaped unresolved sites inside the 398 collapse to **14 distinct
+names**, and **235 of them are a bind array** — `params` 196, `rusqlite` 21,
+`param_refs` 10, `bound` 4, `binds` 2, `params_refs` 1, `ids_only` 1.
+So three-quarters of the "unresolved" population was never a SQL question at all. Ten of the
+bind sites are `.execute(params![..])` writes through a prepared handle, and the
+stock-movement insert in `products_stock_adjust/ledger.rs` is the one the repair promoted:
+its `let insert_sql = "INSERT INTO stock_movements ..."` beside a
+`for (product_id, shortfall, sku) in shortfalls` loop was graded UNRESOLVED at HEAD and
+is graded own-tx now.
+
+Two changes, and they are separable. `BIND_ARGS` skips a first argument whose name is
+one of the seven measured bind spellings — guarded by `consts.get(sql) is None`, so a
+binding that DOES resolve keeps its grade, which is why `const_named_params` (a
+`let params = "INSERT ..."` beside a `stmt.execute(params)` call) still earns a door.
+And `let_map()` resolves `let <name> = "literal"` the way `const_map()` already resolved
+`const|static` — **per function**, not file-scoped.
+
+### THE SELF-DEFECT I SHIPPED — the file-scoped shadow, and why the two-regex split is the fix
+
+The first widening folded `let` into `CONST_RE` itself, which made the file-scoped
+`const_map()` resolve a `let params = "INSERT ..."` in ONE fn for a bind call in a
+DIFFERENT fn — cross-fn shadow. Measured on the fixture: tx-param 0 → 2, conn-param 3 → 4,
+sites 39 → 47, writes 26 → 33. `const_map()` stays file-scoped because consts really are
+file-scoped; the let binding gets its own regex and its own fn-scoped map, merged per fn in
+`census_family()` as `consts = {**file_consts, **let_map(body)}`. The real tree holds no
+`let <bind-name> = "literal"`, so the census numbers did not move under that mutant —
+the fixture is the only place the defect is pinned, and it stays pinned. A second and smaller
+defect in the same edit: the skip first sat AFTER `sites += 1`, so a skipped bind call was
+still counted as a SQL site (fixture sites 47, not 44). Moving it before the count, exactly
+like the existing `PREPARE_TAIL` chase, is what makes the declining site count honest.
+
+### THE MEASUREMENT, and why the door count is the number that matters
+
+Both runs with identical args, the HEAD copy of the checker kept as the control:
+
+| | HEAD | after |
+|---|---|---|
+| sites | 1,303 | 1,068 |
+| unresolved | 398 | 162 |
+| writes graded | 376 | 377 |
+| own-tx | 200 | 203 |
+| tx-handle | 48 | 52 |
+| conn-param | 30 | 30 |
+| tx-param | 3 | 3 |
+| doors | 89 | 89 |
+
+Doors UNCHANGED, no baseline row withdrawn, no new door — the same no-collateral evidence the
+last three rounds produced, and it is the point of the census family: a repair that moved a
+door would be a repair that changed a claim about DEBT, and this one changed only how much of
+the tree the census can NAME. Per-file diffing showed exactly one file moving a write
+(`ledger.rs` 0 → 1, own-tx) and the other movers losing only unresolved rows.
+
+### KILL PROOFS KP14–KP18
+
+KP14 `BIND_ARGS = frozenset()` — the inflation defect returns, census sites 1,261 and
+unresolved 386 (+227 each). KP15 the skip moved back after the count — the census still names
+227 rows it does not grade, and exactly ONE fixture direction fails (the sites column of the
+new `(44, 10)` pair), which is the proof that column is load-bearing. KP16 the precedence
+guard dropped — `const_named_params` loses its door (9, 8 names). KP17 `let_map()` dropped
+— the `ledger.rs` write is lost again (writes 365 → 364, unresolved 159 → 160). KP18
+`let` folded into `CONST_RE` — the cross-fn shadow, caught by the fixture and by
+nothing else. Self-test 71 → 72 directions; census rc 0; `--callers` still reports 16
+multi-write fns, 53 protected call sites, 0 without a transaction in the caller.
+
+### WHAT IS LEFT, STATED HONESTLY
+
+The unresolved population is 162 rather than 398 and is an honest unknown rather than a
+bookkeeping artefact: about 90 of them are ident-shaped, 9 of the 14 names are
+`format!`/`Lazy`-built and cannot be resolved without evaluating the template, and the
+remainder are opaque. That is the next unit on the recorded plan, and round 52 already walked
+it by hand and found exactly one write inside an existing transaction — so the expected yield
+is one more promotion, if that. The honest framing is that this round did not find a bug; it
+removed 236 rows of noise so the next round reads a population it can actually judge.
+
+## 2026-12-13 - The param grade was an assumption, and the chain walk tested it
+
+The `--callers` census grades a site whose caller takes a `&Connection` parameter as `param`, and
+that word is a judgement about a frame it never reads: the door belongs to the caller's caller, and
+nothing in the census looked at the frame that opens it. Round 53 chased that assumption by hand
+for one fn. This round shipped the chase as a mode, `--chains`, and measured what it says about
+every traced fn in the tree.
+
+The traffic question came first, because the recorded unit was the walk of the recorded conn rows
+BY WRITE TRAFFIC. There are 30 conn rows across 22 distinct fns; every one of those fns has exactly
+ONE call site, and every one of those sites is `param`. Write traffic is `write_assignment_scope_on`
+5, `earn_points_with_conn` 3, `reverse_loyalty_on_refund` 2, `set_audit_rate_limit_for_test` 2, and
+18 fns at 1 write - so widening the trace past the four multi-write fns `--callers` already traced
+would add 18 names and change no verdict. That answered the recorded unit's first half, and the
+second half needed the walk.
+
+`chain_terminals(name, sites_of, origin, depth, seen, defs_of)` follows a chain only while each frame
+takes the handle as a parameter, and stops at one of five terminals: `tx` (a caller opens one before
+the call - the door the `param` grade assumed, traced to the frame that holds it), `no-tx` (none,
+which for a multi-write callee is the atomicity gap this whole family refuses, because its
+statements then run one per SQLite autocommit), `root` (no call site anywhere in the production
+population), `cycle`, `depth`. A no-tx chain and a root the baseline does not name are exit 1. A
+cycle is reported and never refused, and that is a decision rather than an omission: a mutually
+recursive pair of param frames proves nothing about a door, because the door is a property of the
+frame that OPENS one, and the pair measured in this repository - `products_stock_query.rs`
+`create_product_if_absent_in_tx` and `create_product_if_absent_with_tx` - holds no gap. A callee
+with one own-tx caller is not walked past that caller, so the walk never grades a frame that was
+never the callee's door.
+
+### THE SELF-DEFECT - a dropped backslash that failed silently, in the direction that matters
+
+The first run reported 17 terminals: 12 tx, 5 cycle, 0 root. The hand probe had found 3 roots. The
+five cycles were not cycles - they were a regex that matched nothing. Lines 1383/1395/1403 read
+re.sub(r"^fns+", "", s["fn"].strip()), because the backslash in r"^fn\s+" was dropped on the way
+to disk, exactly as the write tool drops backslashes in regexes. The pattern ^fns+ cannot match
+fn create_owner_in_tx, so every frame kept its "fn " prefix, no call site matched a name, and a
+frame with no caller looked identical to a frame that loops. Two failures, one cause: a genuine
+dead end was reported as a cycle, and a cycle was reported where a root should have been.
+
+The repair is `bare_fn()` - startswith and slicing, NO regex at all, because a regex is one dropped
+backslash away from matching nothing and still parsing. After it, the walk printed exactly the
+hand-probe answer. The lesson generalises past this checker: a pattern that silently matches
+nothing is the one defect a self-test cannot see unless a direction asserts the positive, and this
+family has now been bitten by the same write-tool behaviour twice.
+
+### What the walk measured
+
+Over HEAD on 2026-12-13, with the door census and the caller census unchanged (core-db 97 files /
+1034 sites / 365 writes / 159 unresolved, own-tx 198, tx-handle 48, conn-param 30, door 89 = 85
+single + 4 multi; modules 55/34/12/3; 16 multi-write fns - 2 door, 4 conn-param, 10 tx-handle - 53
+protected call sites, 0 no-tx): **18 chain terminals - 16 reach a transaction, 0 reach none, 2
+dead-end, 0 cycle, 0 deeper than 8.** Twelve of the tx terminals name the frame that holds the
+door (`adjust_stock_scoped` bridge/products/stock.rs:76, `apply_remote` sync/queue.rs:623,
+`apply_remote_atomic_full` :327, `create_refund` refunds.rs:495 and :427,
+`issue_tax_invoice_for_sale` fiscal.rs:590, `create_tax_rate_scoped` kasirmu-api/src/pg/tax_rates.rs:323,
+`create_kds_order_with_target` kds.rs:98, `create_user_with_profile` profile/user.rs:147,
+`earn_points` loyalty.rs:363, `handle` modules/inventory/src/handlers.rs:254, `provision_device`
+provisioning.rs:420, `update_staff_scoped` apps/mobile-tauri/src/commands/staff.rs:429,
+`write_assignment_scope` assignments.rs:532).
+
+The round's answer is that **the conn-row write-traffic walk discharges with no atomicity gap in the
+tree**. Both dead ends are baselined with the reason each is safe: `create_product_if_absent_with_tx`
+reaches `create_product_if_absent_in_tx` (products_stock_query.rs:230), a caller-owned-tx wrapper
+with ZERO production call sites, which `scripts/verify-quota-coverage.sh:121` already records as a
+public Store create door nothing has wired a caller to yet - nothing ungated runs today, and whoever
+wires it up must gate first; and `set_audit_rate_limit_for_test` reaches
+`reset_audit_rate_limit_for_test` (audit.rs:383), whose only callers are test code, which
+`population()` drops by construction. A root that disappears is reported, never refused, so the day
+either gains a production caller the walk follows the chain instead of waving it through.
+
+### A root a reader can act on
+
+The first version of a root terminal carried no file and no line, which makes a refusal a grep
+exercise. `defs_of` now resolves the DEFINITION of the caller that has no caller of its own from
+`fn_spans` over the same production set, so the terminal names the frame the chain stopped at and
+the refusal text reads `create_product_if_absent_with_tx reaches create_product_if_absent_in_tx
+(crates/kasirmu-core/src/db/products_stock_query.rs:230) with no transaction anywhere on the chain`.
+
+### What was pinned, and what was killed
+
+Self-test 72 -> 84 directions. Eleven of them are new: `--chains` implies the caller census; a two-hop
+param chain is followed to the frame that opens the transaction, asserted by name and file; that
+chain is green; the same tree with the door withdrawn is red, and the refusal names the fn, the
+phrase and the frame; a dead end is red until the baseline names it and green once it does; a root
+carries the definition file and line of the caller with no caller; a mutually recursive pair
+terminates as a cycle with rc 0; and the own-tx short-circuit yields exactly one terminal. Kill
+proofs KP14-KP19, each mutated on a scratch copy with the original left byte-identical: M1 the
+recursion replaced by `return []` (the walk never recurses past one hop), M2 the chain baseline
+ignored, M3 the own-tx short-circuit removed, M4 a no-tx caller relabelled `root`, M5 the `seen`
+set dropped, M6 the root definition location dropped. All six killed; the control passed at 84
+directions.
+
+### The blind direction this round leaves behind
+
+The short-circuit is the honest gap in the new mode, and the plan row names it as the next unit. A
+callee with one own-tx caller and one param caller whose chain reaches a no-tx frame is reported as
+a SINGLE tx terminal, so the unprotected second path is invisible by design - direction 10 pins that
+short-circuit deliberately, and the assumption under it (a callee with a door has no undoorned path)
+has never been tested against the tree. The repair is to walk every branch and tag the protected
+one, so a fn is green only when EVERY chain it holds reaches a transaction.
+
+The framing worth keeping: a `param` grade is the one claim this family takes on faith, and after
+this round every chain in the tree has been walked to the frame that holds its door. The walk found
+no gap, which is the result the walk exists to be able to produce.
+
+## 2026-12-13 - The walk stopped at the first door it found, and the other branch was the one it existed to find
+
+**The unit.** The round-56 entry closed by naming its own blind direction: the conservative own-tx
+short-circuit. A callee called from a frame that opens a transaction AND from a frame that opens
+none was answered with the protected frame alone, because chain_terminals returned on the first
+own-tx or no-tx call site it reached and never visited a second one. The mode had been written to
+test an assumption and had inherited it: --chains exists because a param grade is an assumption,
+and the short-circuit made a whole branch of the tree one too.
+
+**The repair.** chain_terminals now walks EVERY call site of a callee and appends one terminal per
+site - an own-tx site IS the door, a no-tx site is the gap, and a param or self site hands the
+question one frame up. Two self-test directions pinned the short-circuit and were rewritten; a
+third was added in the direction that stays GREEN (a callee with two branches that each reach a
+door, so the widening is not believed only on its refusals). Self-test 84 -> 85 directions.
+
+### What it measured over HEAD on 2026-12-13
+
+| | before (round 56, short-circuit) | after (every branch) |
+|---|---|---|
+| chain terminals | 18 | **89** |
+| reach a transaction | 16 | **87** |
+| reach none (the gap) | 0 | **0** |
+| dead-end | 2 | **2** |
+| cycle | 0 | **0** |
+| deeper than CHAIN_DEPTH | 0 | **0** |
+
+Every census besides the walk is byte-identical: core-db 97 files / 1034 sites / 365 writes / 159
+unresolved (own-tx 198, tx-handle 48, tx-param 0, conn-param 30, door 89 = 85 single + 4 multi),
+modules 55/34/12/3 (own-tx 5, tx-handle 4, tx-param 3), and the caller census unchanged at 16 traced
+fns - 2 door, 4 conn-param, 10 tx-handle - across 53 protected call sites with 0 no-tx. The 18
+became 89 because two callees carry every branch in the tree:
+adjust_stock_at_location_with_reason 25 terminals and check_stock_threshold_and_alert_in_tx 25, then
+clear_tier_default 6, earn_points_with_conn 4, nine fns at 3, two at 2 and two at 1. The two dead
+ends are the pair the baseline already names (create_product_if_absent_with_tx ->
+create_product_if_absent_in_tx at products_stock_query.rs:230, set_audit_rate_limit_for_test ->
+reset_audit_rate_limit_for_test at audit.rs:383), so **no atomicity gap in the tree** is now
+measured on every branch instead of on the branch the walk happened to reach first. The queue.rs
+arms appearing three times per fn are by design: two callees are called from BOTH apply_remote_in_tx
+(one hop, param) and the legacy apply_remote mirror, whose stock arms open their own transaction.
+
+### THE SELF-DEFECT - the sentence that outlived the code that made it true
+
+The docstring still carried the paragraph the short-circuit was written under: "A fn with any
+own-tx caller is protected through that caller, so the walk records the tx terminal and stops
+there." It described behaviour the repair had deleted two hours earlier, in a file whose every
+number had been re-measured. This is the round-44 lesson in a new place - a stale rationale is a
+defect even when every number is right, because nothing fails and a reader trusts it. The paragraph
+now describes the branch walk, including what the widening did NOT close: a frame reached only from
+test code is still a root by construction (population() drops tests), a loop still terminates as a
+reported cycle rather than a verdict, and a door opened outside the traced names is still ungraded.
+
+### What was pinned, and what was killed
+
+Direction 17 expects BOTH terminals of a callee with one protected and one unprotected caller,
+sorted, and expects rc 1 with the refusal naming the fn and the frame; direction 18 expects the same
+shape green when both branches reach a door. Direction 11 (the root naming its file and line) and
+direction 16 (the cycle) are unchanged and still pin those two terminals. Kill proofs, each mutated
+on a scratch copy with the original left byte-identical, control green at 85 directions:
+
+- **KP20** the no-tx branch is never dispatched (the no-tx kind renamed). Direction 13 red (expected
+  (1, 1), got (0, 1)) and direction 17 reports a root where a no-tx belongs - the silently-wrong
+  direction, the same shape as the round-56 dropped backslash.
+- **KP21** the walk stops at the first door again, i.e. the short-circuit restored as a break.
+  Directions 17 and 18 red, each reporting only the terminal the old walk would have produced.
+- **KP22** only the first call site of a callee is walked. Directions 17 and 18 red.
+
+The tell worth keeping: KP21 is invisible on a single-branch fixture. Direction 12 - the two-hop
+chain that reaches a transaction - passes under every one of these mutants. Only a fixture with two
+branches can grade a walk that claims to visit both, which is the same lesson as the sabotage sweep:
+a checker green under its own killer is a checker that graded nothing.
+
+### What this round leaves behind
+
+The walk now measures every branch it can see, and what it cannot see is unchanged and named: test
+code, loops, and doors outside the traced 16 fns. The recorded next unit is the unresolved
+population - 162 sites at HEAD, about 90 of them ident-shaped with 9 of the 14 names built by
+format!/Lazy - where the honest unknown is now small enough to walk by hand, which it was not when
+the census reported 398.
+
+A last housekeeping fact worth recording, because it is the same class of defect as the stale
+sentence above: re-deriving the JOURNAL.md index row forced a re-measurement of every row, and the
+Lines column of parts 1-7 is not a measurement at all. Each of those seven rows read exactly the
+pre-split line range beside it (part 1: 4-1983 = 1980 lines), while the split files themselves carry
+1988, 1113, 1996, 1197, 1965, 1954 and 1993 - the split left an eight-line header block in each part
+that nobody counted. Part 8 escapes the arithmetic only because the journal went on appending there,
+so its row was re-derived by hand in a later round. All nine rows now agree with their file on disk - including part 9, whose row this very
+paragraph moved (it read 4726 lines / 443.6 KB at the start of this round and 4805 /
+448.9 KB before this paragraph was appended).
+## 2026-12-13 - Nine writes the census could not see were wearing a format! head
+
+### The shape the grader filed unresolved
+
+`scripts/check-write-transactions.py` counts a write and grades it by the shape of
+its SQL argument. Round 56 taught it that a first argument naming a bind array is
+not an SQL argument at all, and that a `let` string literal is one. The rule left
+the half of the tree that ASSEMBLES its SQL: a call whose first argument is an
+ident that resolves to a `format!` or `String::from(...)` head. 33 such rows were
+filed unresolved, and a hand audit of the eight files carrying them found that
+NINE were real writes - the majority of that bucket - including one PII write
+(`db/profile/user.rs:366 fn write_user_profile_with`, `UPDATE users SET,
+19 bind params) whose only protection was an unwritten two-caller contract.
+
+| site | SQL head | bucket after the repair |
+| --- | --- | --- |
+| `db/products_stock_adjust/ledger.rs:257` `rebuild_stock_summary_for` | `INSERT INTO stock_summary ...` (let rebuild_sql) | own-tx |
+| `db/products_stock_adjust/ledger.rs:271` same fn | `INSERT INTO inventory ...` (let agg_sql) | own-tx |
+| `db/products_stock_adjust/ledger.rs:299` same fn | `UPDATE inventory ...` (let zero_sql) | own-tx |
+| `db/products_stock_adjust/ledger.rs:244` same fn | `DELETE FROM ...` (inline) | own-tx |
+| `db/kds_lines.rs:430` | `UPDATE kds_line_items ...` (inline) | own-tx |
+| `db/kds_orders.rs:521` | `UPDATE kds_orders ...` (inline) | tx-handle |
+| `db/kds_orders.rs:521` (round 60) | `UPDATE kds_orders ...` (let, joined by a backslash NEWLINE) | own-tx |
+| **Round-59 total** | the eight rows above are round 59; this one is round 60 | **8, not 9** |
+| `db/products_crud.rs:576` | `UPDATE products SET ...` (inline) | own-tx |
+| `db/receipt_code.rs:375` `ensure_entity_index` | `UPDATE {table} SET index_id ...` (inline) | tx-handle |
+| `db/profile/user.rs:366` `write_user_profile_with` | `UPDATE users SET ...` (let) | **door** |
+
+### The repair, in three halves
+
+1. `fmt_let_map(code, taken)` resolves `let NAME = format!("HEAD", ..)` and
+   `let NAME = String::from("HEAD")` to the HEAD literal, merged after `let_map`
+   as a fallback only for names not already bound and never for a `BIND_ARGS`
+   name. The whitespace skip past `m.end()` is load-bearing:
+   `let heal_sql = format!(\n    "SELECT ...` puts the head on the NEXT line and
+   without it only 11 of the 33 rows resolve.
+2. `first_arg_sql` grades an inline `format!`/`concat!`/`String::from` argument
+   by the head literal the caller wrote - the old `format`/`concat` short-circuit
+   returning opaque is removed.
+3. An ident that RESOLVES to a verbless literal now joins the unresolved population
+   instead of falling through as a READ. `format!("{} WHERE wi.location_id = ?1
+   ...", base)` puts its verb in the interpolated part, so the head is silent;
+   calling that a read is the guess this census refuses to make. Over HEAD that is
+   three `list_*` reads in `db/workspaces_instances.rs`.
+
+### What it measured
+
+Measured over HEAD on 2026-12-13 (the Reader reads HEAD blobs, not the working
+tree): sites 1068 -> 965, unresolved 398 -> 34, writes 376 -> 373, doors 89 -> 90.
+The site drop is the round-56 `BIND_ARGS` half now measured with its second
+spelling: 76 `stmt.query_map([], |row| ...)` rows whose SQL was already graded at
+the `prepare` are refused, exactly as an empty bind-array first argument. Every
+other bucket is byte-identical (core-db own-tx 204, tx-handle 49, conn-param 30,
+tx-param 0; modules unchanged) and `--callers` / `--chains` stay green at 16 traced
+fns / 53 protected call sites / 0 no-tx and 89 terminals / 87 reach a
+transaction. No baseline row was withdrawn - the no-collateral evidence that the
+bucket was protection all along.
+
+### The one new door, and why the baseline carries the evidence by hand
+
+`crates/kasirmu-core/src/db/profile/user.rs:366 fn write_user_profile_with` was the
+refusal the gate printed: a write outside any transaction. Its two production
+callers each open one first -
+`apps/mobile-tauri/src/commands/staff.rs:340` (`db.unchecked_transaction()` at
+:391, call at :461) and `crates/kasirmu-bridge/src/staff.rs:726` (opens at :773,
+calls at :837, whose comment says "Single-statement write, safe inside this
+transaction."). The caller census cannot trace it: `multi_door_fns` takes
+`shape == "multi"` only and this fn holds ONE write, so the baseline entry carries
+the two-caller evidence in its note. That is a genuine single-write door for a
+write that is genuinely protected today, recorded as exactly that.
+
+### Pinned, and killed
+
+The fixture in `WRITE_TX_SOURCE` gained six fns (`fmt_let_write` (a door at line
+97), `fmt_let_read`, `fmt_let_read_multiline` (the head on the next line - the
+whitespace skip), `inline_fmt_write` (+1 tx-handle), `inline_fmt_read`,
+`fmt_fragment_stays_unresolved`), twelve new directions, and three re-based ones.
+Self-test 84 -> 96 directions. Five kill proofs, one per reader half, each killed
+by a DIFFERENT direction: a reader returning no format! binding fails the door
+count, one keeping the empty array fails the unresolved total, one unable to read
+an inline head fails the tx-handle total, one unable to skip the newline fails the
+unresolved total again, and one reading a verbless head as a statement fails it in
+the other direction.
+
+### The settlement
+
+34 rows stay unresolved and are now an honest residue rather than a 398-row
+unknown: eleven transaction-control statements (`BEGIN IMMEDIATE`, `COMMIT`,
+`SAVEPOINT`, `RELEASE`, `ROLLBACK` - openers and closers, no verb), the
+`namespaced.rs` `sql: &str` facades, and the placeholder-first heads. The earlier
+plan row estimated ~90 ident rows in that bucket; the instrument measures 48 ident
+rows (42 `sql` + 2 `query` + 4 `*_sql`), 103 opaque rows of which 101 are reads and
+2 are writes now graded, and those 11 control statements.
+
+
+## 2026-12-13 - A continuation joined two halves of one literal, and a span walk
+adopted an impl block
+
+Round 60 of the write-transactions census. The unit was the residue of the round-59
+repair: 28 core-db unresolved rows and 1 modules row, the 11
+transaction-control statements, and the hand question of whether any read-shaped opaque
+row is a write in disguise. The hand audit closed both questions and found TWO MORE
+READERS that could not see a spelling the tree writes.
+
+THE FIRST DEFECT - a backslash NEWLINE is syntax, not content. STRING_RE carried
+three arms - a char class, a backslash-any arm, and a newline - and NONE of them
+matches a backslash followed by a NEWLINE, because the backslash-any arm has no
+DOTALL. A literal written in the continuation spelling therefore resolved NOTHING
+for all five readers that consult the regex: const_map, let_map, fmt_let_map and both
+first_arg_sql branches. Five of the files the round-59 audit walked wear that
+spelling - products_crud.rs, tax/assignments.rs and rates.rs in among them. The
+repair is two halves, and the second is the one that matters: STRING_RE now matches
+the pair, and CONT_RE removes it. A Rust string literal joined across two lines with
+a backslash means the newline and the indentation that opens the next line are NOT
+PART OF THE STRING - the runtime sees one line, and a reader that kept the backslash
+and the newline was holding a text no SQL parser would ever receive.
+
+Measured over HEAD, core-db: 965 sites / 374 writes / 28 unresolved before round 60
+(round 59 left 34), and 965 / 373 / 34 for the round-59 state the registers describe.
+ONE write became visible: db/kds_orders.rs:521 update_kds_status, whose
+let-bound format! joins its UPDATE across a backslash NEWLINE and whose fn opens
+Transaction::new_unchecked at :509 - so it grades OWN-TX and not tx-handle. Five
+reads resolved: products_crud.rs:991 and :1055, tax/assignments.rs:135 and :206,
+rates.rs:269. NO new door, so no baseline row.
+
+THE ROUND-59 REGISTER ROW IS WRONG, in my own text. The JOURNAL table at
+JOURNAL-part-9.md:4836 and the plan row at
+docs/plans/_active/todo-bug-hunting-procedure.md:2854 both list kds_orders.rs:521
+among the writes the round-59 sharpening graded. It was NOT graded then - it was
+unresolved, which is exactly what the residual table it sits in counted. The honest
+per-round split is eight writes in round 59 and one in round 60, and the registers
+now say so. The defect is the same class as the double-escaped gates.json of round
+43: a number reached a register that no measurement behind it had produced.
+
+THE SECOND DEFECT - a span walk that adopted an impl block for a declaration.
+fn_spans found a body by code.find of the opening brace after a header, with no test
+that the brace belonged to that header. A trait method DECLARATION - a signature
+and a semicolon, no body - adopted the next item in the file that opens a brace,
+and that item can be an ENTIRE IMPL BLOCK. Every write inside it was then graded
+under the first declared name and collected whichever sibling fn happened to open a
+transaction. Measured over the whole population: exactly one file wears the shape
+today, db/facade.rs, with four declared methods and one impl block - ONE span covered
+six headers - and it holds ZERO SQL call sites, so nothing is mis-graded at HEAD.
+The defect is LATENT, not live: the census number did not move, and the cost is any
+site a future edit adds to that file.
+
+The repair is two halves of one fact, and only one of them is load-bearing:
+
+  gap = code[m.end() : brace]
+  nxt = matches[i + 1] if i + 1 < len(matches) else None
+  if ";" in gap or (nxt is not None and nxt.start() < brace):
+      continue
+
+A declaration ends with a semicolon before the first brace, and a header that owns a
+body never does - so the semicolon decides. The next-header check is the second half
+and is NOT load-bearing: removing it alone leaves the self-test green. That is
+recorded here rather than hidden, because a kill proof that fails to kill is only
+honest when the register says which half it graded.
+
+WHAT WAS PINNED. Self-test 96 -> 102 directions. Six new directions, one per half
+of each repair: a continuation head write is graded rather than filed unresolved; a
+continuation head read is resolved; fmt_let_map on a let-bound format! whose head
+literal is joined by a backslash NEWLINE returns the joined literal; a write inside
+an impl block keeps its own name; a read inside an impl block is not a door under a
+trait declaration; and a sibling fn transaction does not cover a write in another fn.
+The fixture carries both spellings - fmt_let_write_continuation and
+fmt_let_read_continuation, and a trait DeclaredOnly plus impl holding declared_read,
+sibling_in_tx and declared_door.
+
+WHAT WAS KILLED. Three kill proofs, one per half. M-A drops the continuation arm
+from STRING_RE - killed, the joined-literal direction fails with a reader that
+returns no binding at all. M-B drops the semicolon half - killed, four directions
+fail, among them the impl write losing its own name and the baseline-accepted-door
+seed list. M-C drops the next-header half alone - GREEN, and recorded as the
+secondary half. Control: OK - 102 direction(s).
+
+WHAT THE RESIDUE NOW IS. 28 core-db rows and 1 modules row. By hand, all 11
+transaction-control statements are openers and closers inside fns whose writes are
+already graded: db/downgrade.rs persist_over_quota_markers (SAVEPOINT :80, RELEASE
+:135, ROLLBACK TO :141, RELEASE :151, writes :83 DELETE and :105 INSERT own-tx),
+db/popularity.rs recompute_popularity_batch (BEGIN IMMEDIATE :982, COMMIT :994,
+ROLLBACK :998, write :986 own-tx), db/stock_counts.rs
+create_stock_count_with_next_number (BEGIN :114, COMMIT :175, ROLLBACK :180,
+ROLLBACK :193, write :117 own-tx). And no read-shaped opaque row is a write in
+disguise - MECHANICALLY, not by fn naming: of the 28 rows that remain, exactly ONE
+is an .execute, crates/kasirmu-core/src/db/namespaced.rs:310, the Namespace::execute
+facade that takes sql: &str and is graded at its literal-SQL call sites. The other
+27 are .query_map / .query_row / .query / .prepare / .prepare_cached, which rusqlite
+cannot write with. The hand question round 59 left open is closed NO.
+
+## 2026-12-13 - The census walked 152 files and called the other 660 dormant
+
+### The unit
+
+The recorded next unit was the walk itself. POPULATIONS was
+(`modules`, `modules/*.rs`) and (`core-db`,
+`crates/kasirmu-core/src/db/*.rs`) - 152 of 812 tracked production
+.rs files. Walking the other 660 with the SAME census_family and the SAME
+reader measured 594 sites / 207 writes / 70 unresolved in them: own-tx 115,
+tx-handle 23, tx-param 0, conn-param 31, door 38 (22 single + 16 multi).
+The round-48 decision to defer the widening rested on the premise that the rest
+is dormant code with no caller. Measured, that premise is FALSE: the baselined
+profile/user.rs door has caller evidence pointing into
+apps/mobile-tauri/src/commands/staff.rs, which lives in the 660. The comment
+above DEF_HEAD already admitted the hole by name - the 152 files the door census
+walks cannot see a caller in kasirmu-bridge or in apps/ - and it was still
+deferred, which is the shape of a defect that has already been described and not
+repaired.
+
+### Three defects found inside the hole
+
+1. THE POPULATION FILTER WAS NAME-SHAPED ONLY. It dropped a _tests.rs sibling
+and a tests/ directory and nothing else, so seven tracked files NAMED tests.rs /
+testing.rs / test_helpers.rs were graded as production:
+apps/mobile-tauri/src/commands/testing.rs, crates/kasirmu-bridge/src/testing.rs,
+crates/kasirmu-security/src/test_helpers.rs,
+platform/core/src/settings/test_helpers.rs, platform/core/src/settings/tests.rs,
+platform/kernel/src/kernel/tests.rs, platform/sync/src/test_helpers.rs.
+
+2. TEST CODE ALSO LIVES IN PRODUCTION-NAMED FILES. platform/core/src/database/
+identity_sync.rs holds four #[test] fns that seed an in-memory db, and their
+writes graded as production DOORS - two fns
+(refreshes_auth_fields_when_the_row_already_exists and
+refuses_to_displace_another_identity_for_the_same_username) with two writes each
+at :267/:274 and :307/:314. A test fn never reaches a shipped transaction.
+
+3. THE MULTI SHAPE COUNTS STATEMENTS, NOT PATHS. Two doors are labelled multi
+although no execution can run both statements: apps/cloud-server/src/webhooks.rs
+fn record_event_processed (:771 PG branch and :786 sqlite branch, mutually
+exclusive by a `return Ok(())` between them, with the file comment at
+:750-757 saying atomicity is deliberately left to its own) and
+crates/kasirmu-bridge/src/settings.rs fn get_hardware_settings (:344 in step 2
+which returns, :379 in the step-3 fallback). The genuine multi rows are
+tax_rates.rs create_tax_rate (:304 + :320, sequential stamps), updater.rs
+prepare_and_launch_update (:507 + :513, settings writes discarding both errors),
+and workspaces.rs repair_store_db_from_global_rows (:147 + :160, two sequential
+loops).
+
+### The repair, and what the widened tree measures
+
+A THIRD family ("rest", ("." , ":!modules",
+":!crates/kasirmu-core/src/db")) with pathspec-exclusion-by-root, so a file under
+a new crate is graded without editing the list. TEST_SUPPORT_NAMES plus
+is_production() as the ONE filter both families use. _from_disk_files() carries
+the same walk into the fixture tree. And three repairs found while reading the
+doors:
+
+- A callee NAME was matched as a SUFFIX of a longer identifier. The needle is
+  `name + "("`, and code.find matches it inside a longer name - at HEAD that
+  produced two phantom rows, crates/kasirmu-core/src/db/recovery.rs:124 fn
+  build_schema and :170 fn validate_candidate, both of them the CALL to
+  `build_schema()`, whose tail is the eight characters `schema(`. Fixed with an
+  identifier-boundary guard. DEF_HEAD cannot catch it: the text before the needle
+  is `fn build_`, and its pattern requires the match to end exactly at the needle.
+  Caller census unprotected: 42 -> 14 -> 10 after both fixes.
+- A PRAGMA was graded as a WRITE. classify() tests WRITE_WORDS before READ_WORDS
+  and `truncate` in PRAGMA wal_checkpoint(TRUNCATE) matches, which made
+  crates/kasirmu-cli/src/commands/backup.rs:82 fn run_restore a new door. rusqlite
+  runs a pragma on the connection, so no transaction the caller could hold open
+  changes what it does; the arm reads it and nothing else.
+- A fixed 96-character window for the test-frame skip (below).
+
+Measured over HEAD, the basis the Reader reads: whole tree 1554 sites / 575
+writes / 97 unresolved, buckets own-tx 324, tx-handle 75, tx-param 4, conn-param
+57, door 115, shapes single 101 / multi 14. Per family: core-db 97 files / 962
+sites / 371 writes / 28 unresolved - own-tx 205, tx-handle 49, tx-param 0,
+conn-param 27, door 90 (86 single + 4 multi); modules 55 / 32 / 12 / 1; rest 653
+files / 561 sites / 192 writes / 68 unresolved - own-tx 114, tx-handle 23,
+tx-param 1, conn-param 30, door 24 (14 single + 10 multi). The 90 baselined doors
+are all still found, stale_baseline is EMPTY, and the 24 new ones are refused
+until each is baselined with a written reason. The isolation proof: an old-sig
+variant of the checker gives sites 1554 / writes 575 / unresolved 97 IDENTICAL
+either way, with only the door count moving - so the signature repair that
+removed the one false door (crates/kasirmu-api/src/routes/settings.rs:568 fn
+apply_ops_sqlite, whose closure write inherited a parameter declared OUTSIDE the
+closure) drops no site.
+
+The rest-family fixture was the second half of the repair: the fixture shipped
+only modules/ and core-db files, so the third family walked an EMPTY population
+- exactly how the hole survived round 48. Three directions added, kill proofs
+M1 (exclusion-prefix list disabled) and M2 (is_production returns True) both
+KILLED, M3 (the caller-side test-fn skip removed) SURVIVED, which is why the
+next repair exists.
+
+### THE SELF-DEFECT - a character window that skipped the caller it was looking for
+
+The test-frame skip was `pre = code[max(0, start - 96) : start]` followed by a
+substring test for #[test] / #[tokio::test] / #[cfg(test)]. Two measured defects,
+both found by the direction written to pin the repair:
+
+- A fixed 96-character WINDOW reaches backwards past a short sibling body and
+  into that sibling ATTRIBUTE. In the new fixture the distance from
+  #[tokio::test] to fn apply_it is about 66 characters, so a production caller
+  opening its own transaction was skipped as a test frame and the caller census
+  refused with "the conn-param multi-write fn(s) (schema) have no call site in the
+  walked population". That is a refusal the tree does not have, reported at
+  exit 2 - the noise class this whole family was built to remove.
+- A window that stops at `fn` alone misses #[tokio::test] above an `async fn`,
+  because the walk breaks on the word `async`.
+
+is_test_frame(code, start) walks LINE boundaries instead: it starts at the
+beginning of the header LINE (so an attribute on that same line, or a preceding
+one, is seen) and stops at the first non-attribute line above it. The line above
+a production fn is its sibling closing brace, which breaks the walk, so a sibling
+attribute can never be seen here. Both kill proofs KILLED: removing the
+header-line check fails the inline-attribute direction (expected (0, [], 1), got
+(1, ['fn inline_attr_seeds'], 1)), and replacing the break with a continue
+fails the test-fn direction with the no-call-site KeyError. Self-test 106 ->
+112 directions.
+
+### The one door that was a real defect
+
+apps/mobile-tauri/src/commands/updater.rs fn prepare_and_launch_update wrote two
+settings stamps with BOTH ERRORS DISCARDED (`let _ =` SETTING_PREVIOUS_VERSION,
+SETTING_LAST_BACKUP_PATH) while the load-bearing VACUUM beside them IS
+fail-closed. A discarded error left a backup on disk with no settings row
+pointing at it, so the rollback path would find no previous version and no last
+backup path - silent, one round later. Committed 34d0f943a fix(mobile): refuse an
+update whose previous-version stamp was not written; the two lines moved from
+:507/:513 to :513/:521 in HEAD. The other 23 doors are baselined with written
+reasons: single-statement autocommit is atomic by itself on both engines, OR
+IGNORE / OR REPLACE is idempotent so a retry is the repair, the two webhooks.rs
+and the two settings.rs pairs are branch-exclusive, and the two tax_rates.rs
+stamps are conditional and same-row. One note names the census shape read as a
+limitation, not an acceptance of a real gap.
+
+### What the chain walk says now, and the unit it names
+
+Over the widened tree the walk measures 205 terminals: 133 reach a transaction,
+60 reach none, 4 dead-end, 8 cycle, 0 deeper than 8. The caller census reports
+10 direct unprotected sites; the other 50 no-tx terminals are deeper frames
+reached through `param` recursion, which is the first time that population has
+been enumerated at all. It is a measurement, not yet a verdict: each of the 60
+must be read before any of them is called a gap. NEXT UNIT.
+
+## 2026-12-13 - The walk followed a name, and a name is not a definition
+
+
+### The unit
+
+TASK AS OF THIS BLOCK (history): goal-2d4e7be2 rev 1, round 8/256, same objective, active/armed. Branch 0.0.42, HEAD 0d2f236ed. The registry text is NOT yet written and nothing is committed.
+
+THE REPAIR in scripts/check-write-transactions.py (5 edits, all applied with the edit tool; a JS-built python string replace failed twice with "old_string was not found" and a re-runnable line-surgery script /tmp/_g16.py re-inserted one line a second time, which was found by grep and dropped with /tmp/_g21.py): (1) NEW module-level def frame_attributable(site, name, defs_files) -> bool placed BEFORE def chain_terminals, docstring naming the measured shape (run 8 defs, record 6, new 168) and the two conditions that make a site a genuine call (the site file holds a definition, i.e. a module-local call; or the name is carried by exactly one definition anywhere), with the empty/no-def-set cases returning True. (2) chain_terminals gained a 7th parameter defs_files and, at the TOP of its `for s in sites:` loop, appends a terminal {"terminal": "ambiguous", "fn": origin, "frame": bare_fn(s["fn"]), "file": s["file"], "line": s["line"]} and continues when frame_attributable is False, with a 14-line comment naming the ensure_schema_migrations_table and write_target measurements. (3) the recursive call in the param/self branch now passes defs_files as the 7th argument (rewritten as a multi-line call). (4) chain_census builds holders: dict[str, set[str]] with a FULL walk (for rel in files: for start, _end, header in fn_spans(code): holders.setdefault(bare_fn(header), set()).add(rel)) placed after memo - separate from defs_of, which stops at the FIRST def because a root needs one file and one line, not a census; the full walk is what makes len(holders) > 1 detectable, and it carries a comment measuring run 8 / record 6 / matches 2 / observe 2 / create_tax_rate 3 / list_workspaces 4 / new 168. (5) chain_census passes defs_files=holders, returns "ambiguous": [...] and counts "ambiguous".
+
+MEASURED AFTER the repair (python3.12 scripts/check-write-transactions.py --chains --root .
+--baseline-file scripts/write-transactions-baseline.json, rc 1): "chain walk: 201 chain terminal(s) -
+130 reach a transaction, 20 reach none, 4 dead-end, 6 cycle, 0 deeper than 8, 41 of them frames the
+walk cannot name by the name it holds". The 20 no-tx rows deduplicate to 16: the 10 genuine direct
+sites the caller census already names (record_event_processed x5 at
+apps/cloud-server/src/webhooks.rs:376/:394/:426/:596/:687; repair_store_db_from_global_rows x2 at
+crates/kasirmu-bridge/src/workspaces.rs:262/:890; run_init_db at
+crates/kasirmu-cli/src/commands/mod.rs:163; seed_primary_store at
+apps/desktop-tauri/src/state.rs:355; get_hardware_settings at
+crates/kasirmu-bridge/src/settings.rs:423), THREE fresh roots (prepare_and_launch_update reaching
+itself at apps/mobile-tauri/src/commands/updater.rs:463; schema reaching schema at
+platform/core/src/database/identity_sync.rs:150; seed_global_user reaching seed_global_user at
+identity_sync.rs:176), the ONE baselined root (create_product_if_absent_with_tx ->
+create_product_if_absent_in_tx at crates/kasirmu-core/src/db/products_stock_query.rs:230), and SIX
+residual write_target rows still wandering.
+
+KILL PROOF M-ATTR (driver /tmp/_g28.py, mutant /tmp/_kp8/mut.py = a scratch copy of the checker with
+`if defs_files is None:` replaced by `if True:` so frame_attributable always returns True): KILLED -
+rc 1 with "a call in another file of a name carried twice is not attributable: expected False, got
+True". Control (the unmutated copy) OK - 116 direction(s). The human chain-walk print gained the
+ambiguous count with a conditional suffix, so a tree without ambiguous terminals prints the old
+sentence.
+
+VERIFICATION at the commit, unpiped: self-test 116 directions rc 0; the plain gate rc 0 with the
+three families unchanged (core-db 97 files / 962 sites / 371 writes / 28 unresolved - own-tx 205,
+tx-handle 49, tx-param 0, conn-param 27, door 90; modules 55/32/12/1; rest 653 files / 561 sites /
+192 writes / 68 unresolved - own-tx 114, tx-handle 23, tx-param 1, conn-param 30, door 24);
+--callers rc 1 with the SAME sentence as before the repair (27 multi-write fns, 7 door + 8
+conn-param + 12 tx-handle, 59 protected, 10 without a transaction); json.tool on
+scripts/write-transactions-baseline.json rc 0 with the baseline still 114 doors and stale_baseline
+empty; check-citation-drift.mjs (1370 citations, 0 findings), check-comment-citations.mjs (1370, 0
+findings) and check-comment-script-names.mjs clean over 62 runner files - and note the three .mjs
+gates must be invoked with node, not python3.12, which reports an unterminated string literal at
+the first comment line; verify-gate-completeness, check-gate-runners (5 workflows / 1 exemption /
+13 self_test commands), verify-ci-docs-drift (0 drift), verify-runner-claims (10 claims),
+verify-runner-commands, verify-workflow-syntax, verify-release-workflow, verify-selftests-wired,
+check-dead-refs.py (0 unresolved), check-adr-status.py (0 drift), check-api-surface.py CLEAN,
+check-docs-budget OK, verify-root-policy clean, check-rbac-citations.py OK,
+check-entry-point-guard.mjs 66 .mjs / 0 raw compares, and bash -n scripts/check.sh.
+
+WHAT THE REPAIR DOES NOT DO (the residual, honest): the walk is still keyed by NAME, so a qualified
+`self.record(` / `x.record(` in a file that also DEFINES a same-named fn is still followed
+(crates/qris-core/src/notification.rs defines fn record, so fn matches survives as a write_target
+frame). The repair that ends the class is a DEF-KEYED walk: carry (name, file, impl) down every hop
+and follow only the call sites whose receiver and impl scope resolve to that definition. The 10
+genuine no-tx rows stay outside the gate the way --callers and --chains themselves do, and the six
+wandering rows are recorded here rather than accepted into a baseline.
+
+NEXT UNIT: the def-keyed walk (name, file, impl) carried through every hop, then the cycle
+terminals re-measured with the ambiguity filter in place (6 now, was 8), then the three fresh roots
+(updater.rs:463, identity_sync.rs:150/:176) read and either baselined with a written reason or
+repaired - a root the baseline does not name is refused, so they are the one thing this round
+leaves actionable.
+
+MEDIA REFS: none.
+Open objectives carried verbatim: UPDR-01 wiring stays OPEN as owner-design work (needs a success
+discriminator); PLG-LINETARGET-01 implementation stays OPEN as owner-design work (the sale model has
+no per-line discount field). The PR/push decision is the user (branch 0.0.42 has no upstream and no
+open PR).

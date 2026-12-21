@@ -103,8 +103,34 @@ describe('StatusBar (activation screen unified status area)', () => {
   it('shows up-to-date tooltip for version (green)', async () => {
     renderBar();
     await waitFor(() => {
-      expect(screen.getByText('Version up to date')).toBeInTheDocument();
+      // The tooltip ends with the click affordance, so the assertion is a prefix:
+      // clicking this pill re-runs the check, and a control whose effect is
+      // invisible needs to say so somewhere the operator will look.
+      expect(screen.getByText(/^Version up to date/)).toBeInTheDocument();
     });
+  });
+
+  it('offers a check-again hint on the version tooltip', async () => {
+    renderBar();
+    await waitFor(() => {
+      expect(screen.getByText(/Click to check again/)).toBeInTheDocument();
+    });
+  });
+
+  it('reports an unanswered check as unknown, not as up to date', async () => {
+    // The muted bug this pins: check() rejecting (offline, every endpoint failed,
+    // or an endpoint that does not exist yet) used to render the SAME green tick
+    // and the same 'Version up to date' sentence as a device that really was
+    // current. The indicator that is trusted most is the one that must not guess.
+    mockUpdaterCheck.mockRejectedValue(new Error('all endpoints failed'));
+
+    renderBar();
+    await waitFor(() => {
+      expect(screen.getByText(/^Update status unknown/)).toBeInTheDocument();
+    });
+    // Not green: a yellow dot says 'look at this', which is the honest reading.
+    expect(screen.getByLabelText('Version').className).toContain('statusbar-tone--warn');
+    expect(screen.queryByText(/^Version up to date/)).toBeNull();
   });
 
   it('shows version-update tooltip (yellow) when update is available', async () => {
@@ -112,7 +138,7 @@ describe('StatusBar (activation screen unified status area)', () => {
 
     renderBar();
     await waitFor(() => {
-      expect(screen.getByText('Update available')).toBeInTheDocument();
+      expect(screen.getByText(/^Update available/)).toBeInTheDocument();
     });
   });
 
@@ -121,7 +147,7 @@ describe('StatusBar (activation screen unified status area)', () => {
     // its tooltip must anchor to the icon's right edge (bubble extends left).
     renderBar();
     await waitFor(() => {
-      expect(screen.getByText('Version up to date')).toBeInTheDocument();
+      expect(screen.getByText(/^Version up to date/)).toBeInTheDocument();
     });
 
     const tooltip = document.querySelector<HTMLElement>('.tooltip-content--align-right');

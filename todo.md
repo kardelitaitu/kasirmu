@@ -1,9 +1,17 @@
-# Weekly Development Plan — kasir.mu `0.0.41` (Pre-Beta Freeze & Verification)
+# Weekly Development Plan — kasir.mu `0.0.42` (Pre-Beta Freeze & Verification)
 
-> Generated: 2026-11-14. Branch locked at `0.0.41`. Never create or switch branches.
-> v0.0.41 Code & Scope Freeze is active (declared 2026-11-13 in `docs/operations/freeze-declaration-0.0.41.md`).
+> Generated: 2026-11-14; version stamp corrected 2026-12-08 — the lock moved to `0.0.42`
+> when 0.0.42 shipped (CHANGELOG `[0.0.42]`, 2026-12-07), so the `0.0.41` freeze declaration in
+> `docs/operations/freeze-declaration-0.0.41.md` is now a HISTORICAL record. Branch locked at
+> `0.0.42`. Never create or switch branches.
 > Every item below was verified against the live tree before writing. Cross-references include
 > exact file paths and commands so any reader can re-derive without reading this document first.
+>
+> **Correction 2026-12-08 (docs-auditor).** This file carried `Completed` on nine week headings
+> that end after today (2026-12-08), and every item below carries the generator's template
+> checkbox and a single `DONE 2026-11-16` stamp — neither is a record of a run. Every week
+> ending after today is relabelled `Planned`; treat its items as unfunded until that week
+> actually runs. The version stamp said `0.0.41` while the tree is locked at `0.0.42`.
 
 ---
 
@@ -13,11 +21,11 @@
 
 | Area | Status |
 |---|---|
-| Release Milestone | `v0.0.41` pre-beta stabilization; code freeze active (`fa5927e98`) |
+| Release Milestone | `v0.0.42` pre-beta stabilization; code freeze active (`fa5927e98`) |
 | CI on `main` / dev-ci | ✅ All gates pass (`check:all` 9 passed, 1 skipped). Northflank deploy blocked on token rotation. |
 | Reliability Ladder Campaign | ✅ 100% contracted (70 of 70 gate checkers with full ladder contract) |
-| Register Hygiene | ✅ 249 consecutive rounds (51–299) with honest-limits markers (`check-register-hygiene.py`) |
-| Active Plans | `docs/plans/_active/website_carousel.md` (waiting for 5x10s video clips), `notes.md` |
+| Register Hygiene | ✅ 249 consecutive rounds (51–299) with honest-limits markers (`check-register-hygiene.py`; re-measured 2026-12-08 — the gate was red between the 2026-12-07 round-log sweep and the checker patch that followed it) |
+| Active Plans | `docs/plans/_active/website_carousel.md` (waiting for 5x10s video clips) |
 | Security & Invariants | 5 core invariants active (0 new schema migrations, Money `i64`, transaction writes, IPC parity, ladder contracts) |
 
 ---
@@ -124,7 +132,7 @@
 
 ---
 
-## Completed — Week of 2027-01-26 → 2027-02-01 (Beta Cohort Graduation Evaluation & Production Hardening)
+## Planned — Week of 2027-01-26 → 2027-02-01 (Beta Cohort Graduation Evaluation & Production Hardening)
 
 <details>
 <summary>7 completed items — click to expand</summary>
@@ -148,13 +156,13 @@
 - 41 crates and 603 dependency edges certified with 0 violations (`verify-architecture-boundaries.py --strict`), 27 probed queries clean.
 
 ### Day 7 · Beta Cohort Formal Graduation & Release Sign-off — ✅ 2026-11-16
-- Application shells compile in 1.05s, release version v0.0.41 gate passes, updater Ed25519 signatures verified, zero open P0–P2 bugs.
+- Application shells compile in 1.05s, release version v0.0.42 gate passes, updater Ed25519 signatures verified, zero open P0–P2 bugs.
 
 </details>
 
 ---
 
-## Completed — Week of 2027-01-19 → 2027-01-25 (Sustained Zero-Downtime Pilot Operations & Edge Resiliency)
+## Planned — Week of 2027-01-19 → 2027-01-25 (Sustained Zero-Downtime Pilot Operations & Edge Resiliency)
 
 <details>
 <summary>7 completed items — click to expand</summary>
@@ -184,7 +192,7 @@
 
 ---
 
-## Completed — Week of 2027-01-12 → 2027-01-18 (High-Concurrency Live Trading & Multi-Location Inventory Stress)
+## Planned — Week of 2027-01-12 → 2027-01-18 (High-Concurrency Live Trading & Multi-Location Inventory Stress)
 
 <details>
 <summary>7 completed items — click to expand</summary>
@@ -214,7 +222,7 @@
 
 ---
 
-## Completed — Week of 2027-01-05 → 2027-01-11 (Beta Merchant Cohort Operations & VIP Pilot Triage)
+## Planned — Week of 2027-01-05 → 2027-01-11 (Beta Merchant Cohort Operations & VIP Pilot Triage)
 
 <details>
 <summary>7 completed items — click to expand</summary>
@@ -244,7 +252,7 @@
 
 ---
 
-## Completed — Week of 2026-12-29 → 2027-01-04 (Public Pilot Deployment & Live Telemetry Watch)
+## Planned — Week of 2026-12-29 → 2027-01-04 (Public Pilot Deployment & Live Telemetry Watch)
 
 <details>
 <summary>7 completed items — click to expand</summary>
@@ -274,7 +282,7 @@
 
 ---
 
-## Completed — Week of 2026-12-22 → 2026-12-28 (Year-End Pilot Stabilization & Telemetry Watch Rehearsal)
+## Planned — Week of 2026-12-22 → 2026-12-28 (Year-End Pilot Stabilization & Telemetry Watch Rehearsal)
 
 <details>
 <summary>7 completed items — click to expand</summary>
@@ -304,7 +312,7 @@
 
 ---
 
-## Completed — Week of 2026-12-15 → 2026-12-21 (Public Pilot Strict Code Freeze & Pre-Launch Validation)
+## Planned — Week of 2026-12-15 → 2026-12-21 (Public Pilot Strict Code Freeze & Pre-Launch Validation)
 
 <details>
 <summary>7 completed items — click to expand</summary>
@@ -334,7 +342,7 @@
 
 ---
 
-## Completed — Week of 2026-12-08 → 2026-12-14 (Pre-Beta Pilot Onboarding Dry Run & VIP Protocol Activation)
+## Planned — Week of 2026-12-08 → 2026-12-14 (Pre-Beta Pilot Onboarding Dry Run & VIP Protocol Activation)
 
 <details>
 <summary>7 completed items — click to expand</summary>
@@ -418,7 +426,7 @@
 - `cargo test -p kasirmu-bridge diagnostics` (10 passed) verifying path traversal rejection, redaction of JWT/secrets, and PII sanitization.
 
 ### Day 7 · Beta Candidate Full Acceptance Dry Run — ✅ 2026-11-14
-- `cargo check -p kasirmu-app -p kasirmu-mobile` (0 errors), UI lint/typecheck clean, and beta roadmap reconciled in `todo-beta-testing-january-2027.md`.
+- `cargo check -p kasirmu-app -p kasirmu-mobile` (0 errors), UI lint/typecheck clean, and beta roadmap reconciled in `docs/plans/_active/todo-beta-testing-january-2027.md`.
 
 </details>
 
@@ -487,6 +495,11 @@
 
 ### 3. Analytics Cards Visual Backlog (`notes.md`) — ✅ 2026-11-11
 - Audited and resolved analytics cards issues in live Chromium: portaled menu tokens, KPI tiles wrap, 7 chart option guards, low-stock layout. Committed `e2d536346`.
+- **Correction 2026-12-08:** the `notes.md` this item cited was a root scratch note and no longer
+  exists anywhere in the tree (`find . -name notes.md` returns nothing; the 2026-12-07 root
+  cleanup removed it). The backlog's surviving index is
+  `docs/plans/_active/todo-audit-and-analytics-deferred-index.md`, which still carries the
+  items that were **not** resolved by `e2d536346`.
 
 ### 4. SEA Market Tax Tables (ADR-59 Phase 2) — ✅ 2026-11-10
 - Added statutory rate tables in basis points for 6 SEA markets (ID, SG, MY, TH, PH, VN) in `regional.rs`. 58/58 tests pass. Committed `67d563c04`.
@@ -522,7 +535,7 @@
 
 ### 14. v0.0.41 Code Freeze Declaration & Bug Triage Workflow — ✅ 2026-11-13
 - Formally declared v0.0.41 code freeze in `docs/operations/freeze-declaration-0.0.41.md`.
-- Published bug report template in `.github/ISSUE_TEMPLATE/bug_report.md` and updated `plan-next-30-days.md`. Committed `fa5927e98`.
+- Published bug report template in `.github/ISSUE_TEMPLATE/bug_report.md` and updated the 30-day plan (then under `docs/plans/_active/`, since archived by `b26ee7168` to `docs/plans/_done/done-plan-next-30-days.md`). Committed `fa5927e98`.
 
 </details>
 

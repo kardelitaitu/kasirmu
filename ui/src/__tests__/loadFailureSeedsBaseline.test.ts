@@ -30,7 +30,7 @@
 // It does NOT detect the INDIRECT spelling, where a `.catch(() => null)` result
 // flows into a default and seeds the baseline further down — that needs dataflow
 // analysis. Known indirect sites are recorded in the plan; the live one is
-// RestaurantPaymentsScreen.tsx:454-455. So a green run here means "no direct
+// useEdcTenderPhase.ts:158-162. So a green run here means "no direct
 // re-introduction", NOT "F4 is impossible".
 //
 // THE DETECTOR IS SELF-TESTED, because two earlier guards in this repo passed

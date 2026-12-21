@@ -132,8 +132,24 @@ impl ResilientEdcTerminal {
         guard.probe_in_flight = false;
     }
 
+    /// Record an operation that failed.
+    ///
+    /// Only a *transient* error (timeout, disconnect, i/o) is a communication
+    /// failure and drives the breaker towards [`CircuitState::Open`].
+    /// Anything else — protocol, busy, unsupported, permission — is the
+    /// terminal's own answer, which proves the device is reachable, so it
+    /// clears the breaker exactly like a business decline does: the caller
+    /// sees the device's real error instead of a synthetic timeout, and a
+    /// probe that got an answer has done its job.
     async fn record_failure(&self, is_transient: bool) {
         if !is_transient {
+            // NOT a no-op: a HalfOpen probe answered with the terminal's
+            // own error must close the breaker AND clear the in-flight flag.
+            // Returning early here without doing so left `probe_in_flight`
+            // stuck true, so every later call failed fast for the life of
+            // the process — the register locked out of a terminal that had
+            // just proved it was alive (HAL-PROBEWEDGE-01).
+            self.record_success().await;
             return;
         }
         let mut guard = self.breaker.write().await;

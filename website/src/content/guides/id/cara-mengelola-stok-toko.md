@@ -8,6 +8,16 @@ updated: "2026-10-25"
 order: 9
 ---
 
+<!-- Audit stamp: 2026-12-08 · docs-auditor ·
+     status: ACCURATE — 0 findings · Indonesian sibling of
+     `website/src/content/guides/en/grocery-store-inventory-management.md`, stamped in the same pass.
+     The product capabilities it claims are the same ones the English sibling was verified against:
+     low-stock alerts, instant checkout depletion, and shift reconciliation all have code behind them.
+     The worked reorder example uses different goods and figures from the English page and its own
+     arithmetic is correct; the extra "15–20 minutes" morning-count figure is the twin's own advice.
+     NOT re-measured: the methodology sections, which are advice rather than claims about this product.
+-->
+
 Bagi pengelola toko kelontong, minimarket sembako, atau kios ritel, persediaan barang dagangan (inventaris) adalah aset terbesar sekaligus risiko finansial tertinggi. Uang modal Anda tidak tersimpan di rekening bank, melainkan berwujud ratusan kardus mie instan, karung beras, botol minyak goreng, dan kaleng susu di rak penjualan maupun gudang belakang.
 
 Namun, mengendalikan arus keluar-masuk ribuan produk berkemasan bukanlah perkara mudah. Dua masalah klasik sering kali menguras keuntungan toko:
@@ -70,3 +80,5 @@ Melalui sistem [kasir minimarket](/id/minimarket/) kasir.mu, pengelolaan inventa
 - **Operasional Tetap Berjalan Tanpa Internet:** Sinkronisasi stok antarkomputer kasir dan pemindai barcode lokal tetap akurat 100% meskipun koneksi internet toko padam seharian.
 
 Dengan menerapkan prinsip FIFO, menetapkan titik pesan ulang yang terukur, dan memanfaatkan pencatatan digital otomatis, modal usaha Anda akan terlindungi dari pemborosan barang rusak serta siap melayani setiap pelanggan yang datang dengan rak barang yang selalu terisi rapi.
+
+> last audited 08-12-26 by docs-auditor

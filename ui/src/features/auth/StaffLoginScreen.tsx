@@ -3,6 +3,9 @@ import { useKeyboardAvoidance } from '@/hooks/useKeyboardAvoidance';
 import { useVersionStatus } from '@/hooks/useVersionStatus';
 import { formatDisplayVersion } from '@/build-id';
 import { checkUsername } from '@/api/staff';
+import { PIN_MAX_LENGTH, PIN_MIN_LENGTH, pinDotCount, shouldAutoSubmit } from '@/utils/pin-length';
+import { rememberPinLength, rememberedPinLength } from '@/utils/pin-length-memo';
+import PinConfirmButton from '@/components/PinConfirmButton';
 import { useAuth } from '@/contexts/AuthContext';
 import { useBrand } from '@/contexts/BrandContext';
 import StatusBar from '@/components/StatusBar';
@@ -36,7 +39,6 @@ function BackspaceIcon() {
 
 // ── Constants ───────────────────────────────────────────────────────
 
-const MAX_PIN_LENGTH = 4;
 const MAX_PIN_ATTEMPTS = 3;
 
 // ── Resized Logo Helper (1:1 PNG at target size) ───────────────────
@@ -178,7 +180,7 @@ export default function StaffLoginScreen() {
   const { l10n } = useLocalization();
   const { login, loading: authLoading, error, clearError, session } = useAuth();
   // The footer reports the REAL version and the stamped commit, not literals.
-  // `currentVersion` reached the screen as a hardcoded 'v0.0.41' until
+  // `currentVersion` reached the screen as a hardcoded 'v0.0.42' until
   // 2026-10-04, so a build from any point in the release's life looked
   // identical; `buildId` is what actually distinguishes one build from another.
   const { currentVersion, buildId } = useVersionStatus();
@@ -223,6 +225,21 @@ export default function StaffLoginScreen() {
     } catch { /* ignore */ }
   }, []);
 
+  /**
+   * The username whose PIN step is open.
+   *
+   * Deliberately NOT the username input state: that input keeps accepting edits
+   * behind the PIN step, and a remembered PIN length keyed to a half-edited name
+   * would describe a different account. Written once, when the pre-check passes.
+   */
+  const [pinUser, setPinUser] = useState('');
+  /**
+   * The PIN length this device last saw succeed for pinUser, or null when it has
+   * never seen one. Read after the pre-check rather than on every render:
+   * localStorage in a render body is a synchronous disk read.
+   */
+  const [expectedPinLength, setExpectedPinLength] = useState<number | null>(null);
+
   const usernameInputRef = useRef<HTMLInputElement>(null);
   const pinWrapRef = useRef<HTMLDivElement>(null);
   const pinSubmitted = useRef(false);
@@ -240,6 +257,13 @@ export default function StaffLoginScreen() {
       try {
         localStorage.setItem('oz-last-login', new Date().toISOString());
         const u = username.trim();
+        // Teach this device what a successful PIN for this account looked like, so
+        // the pad can submit itself next time. Only reached once a session exists,
+        // i.e. after the credentials verified -- never on a failed attempt, which
+        // would record the length of a typo instead of the PIN.
+        if (u && pin.length >= PIN_MIN_LENGTH && pin.length <= PIN_MAX_LENGTH) {
+          rememberPinLength(u, pin.length);
+        }
         if (u) {
           const raw = localStorage.getItem('kasirmu-recent-cashiers');
           const parsed = raw ? JSON.parse(raw) : [];
@@ -256,7 +280,7 @@ export default function StaffLoginScreen() {
         }
       } catch { /* ignore */ }
     }
-  }, [session, username]);
+  }, [session, username, pin.length]);
 
   // ── Shake card + toast + rate-limit on PIN error ──────────────
 
@@ -272,6 +296,12 @@ export default function StaffLoginScreen() {
 
     addToast({ type: 'error', message: error, duration: 5000 });
     setPin([]);
+    // A rejection is the only evidence that the remembered length is out of date:
+    // a PIN that grew can never be finished, because the pad would auto-submit at
+    // the old length before the new digits are in. Drop the hint so the retry is
+    // typed whole and submitted by the Confirm button. Without this the stale hint
+    // is a permanent trap — the exact lockout this change exists to remove.
+    setExpectedPinLength(null);
 
     // Parse backend rate limit error to sync lockout timer.
     const lockoutMatch = error.match(/Try again in (\d+)s/);
@@ -327,7 +357,7 @@ export default function StaffLoginScreen() {
   const handlePinDigit = useCallback((digit: string) => {
     if (isLocked) return;
     setPin((prev) => {
-      if (prev.length >= MAX_PIN_LENGTH) return prev;
+      if (prev.length >= PIN_MAX_LENGTH) return prev;
       return [...prev, digit];
     });
   }, [isLocked]);
@@ -346,13 +376,15 @@ export default function StaffLoginScreen() {
   // ── Attempt login ────────────────────────────────────────────
 
   const attemptLogin = useCallback(() => {
-    // S1: Enforce minimum 4-digit PIN — both client-side (prevents
-    // wasted server round-trips) and server-side (defense in depth).
-    if (pin.length < MAX_PIN_LENGTH) return;
+    // The pad grows to PIN_MAX_LENGTH, so the ONLY client-side length rule is the
+    // server's own minimum (defense in depth: the bridge refuses anything shorter).
+    // It used to require exactly MAX_PIN_LENGTH digits, which is why a 6-digit PIN
+    // could never be submitted: the pad stopped at four and this guard agreed.
+    if (pin.length < PIN_MIN_LENGTH) return;
     // Count every submitted PIN as an attempt for internal lockout defense-in-depth.
     pinAttemptsRef.current += 1;
-    login(username.trim(), pin.join(''));
-  }, [pin, username, login]);
+    login(pinUser || username.trim(), pin.join(''));
+  }, [pin, pinUser, username, login]);
 
   // ── Back button ──────────────────────────────────────────────
 
@@ -382,7 +414,7 @@ export default function StaffLoginScreen() {
         goBack();
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        if (pin.length >= MAX_PIN_LENGTH && !pinSubmitted.current) attemptLogin();
+        if (pin.length >= PIN_MIN_LENGTH && !pinSubmitted.current) attemptLogin();
       }
     },
     [step, authLoading, handlePinDigit, handlePinBackspace, handlePinClear, goBack, attemptLogin, pin.length],
@@ -409,6 +441,10 @@ export default function StaffLoginScreen() {
       // on account existence or activation status.
       await checkUsername({ username: trimmed });
       setUsernameAccepted(true);
+      // Bind the PIN step to THIS account, and look up what a success looked like
+      // last time. Read here, after the round trip, rather than in a render body.
+      setPinUser(trimmed);
+      setExpectedPinLength(rememberedPinLength(trimmed));
       setStep('pin');
     } catch {
       addToast({ type: 'error', message: l10n.getString('staff-login-error-connection') });
@@ -441,6 +477,10 @@ export default function StaffLoginScreen() {
       try {
         await checkUsername({ username: selectedUser });
         setUsernameAccepted(true);
+        // Same binding as the typed path: a quick-login chip must open the PIN step
+        // for the account it names, including that account's remembered length.
+        setPinUser(selectedUser);
+        setExpectedPinLength(rememberedPinLength(selectedUser));
         setStep('pin');
       } catch {
         addToast({ type: 'error', message: l10n.getString('staff-login-error-connection') });
@@ -462,21 +502,29 @@ export default function StaffLoginScreen() {
     });
   }, []);
 
-  // ── Auto-submit when PIN reaches max length ──────────────────
+  // ── Auto-submit at a KNOWN length, never at a guess ──────────
 
   useEffect(() => {
     // Reset error gate when user starts re-entering a PIN after error
     if (pin.length === 1) {
       toastShownForError.current = null;
     }
-    if (pin.length === MAX_PIN_LENGTH && !authLoading && !pinSubmitted.current) {
+    // Submitting at MAX_PIN_LENGTH was the defect: the pad stops at four, so a
+    // six-digit PIN was cut short and every attempt was a rejection. Submit only
+    // when this device KNOWS the PIN is finished -- the length that last verified
+    // for this account. With no memo (first sign-in here, or a changed PIN) the
+    // Confirm button is the path, which is a tap instead of a wasted attempt.
+    if (shouldAutoSubmit(pin.length, expectedPinLength) && !authLoading && !pinSubmitted.current) {
       pinSubmitted.current = true;
       attemptLogin();
     }
-    if (pin.length < MAX_PIN_LENGTH) {
+    // Re-arm whenever the typed PIN can no longer be a submitted one. Compared
+    // against the same threshold that triggers the submit, so a pad whose cap and
+    // whose submit rule disagree can never leave the gate stuck closed.
+    if (!shouldAutoSubmit(pin.length, expectedPinLength)) {
       pinSubmitted.current = false;
     }
-  }, [pin, authLoading, attemptLogin]);
+  }, [pin, authLoading, attemptLogin, expectedPinLength]);
 
   // ── Focus on screen tap ──────────────────────────────────────
 
@@ -497,11 +545,19 @@ export default function StaffLoginScreen() {
   // would have to be cleared in the same place and could drift.
   const pinErrorForA11y = error !== null && step === 'pin' && pin.length === 0;
 
+  // How many dots to draw. A remembered length is what the user is being asked
+  // for; without one, show the capacity rather than a number that would hide
+  // where the pad actually stops.
+  const dotCount = pinDotCount(pin.length, expectedPinLength);
+
 
   const renderPinDots = () => (
     <div
       className="staff-login-pin-dots"
-      aria-label={l10n.getString('staff-login-pin-aria', { length: pin.length, max: MAX_PIN_LENGTH })}
+      /* The pad renders as many slots as the PIN is believed to need: the
+       * remembered length when there is one, otherwise the maximum. A fixed four
+       * was a promise the entry rule could not keep. */
+      aria-label={l10n.getString('staff-login-pin-aria', { length: pin.length, max: dotCount })}
       /* A failed attempt is announced by the toast (role=alert), but the FIELD
        * itself never became invalid: the shake is a CSS class, which a screen
        * reader cannot perceive, and `setPin([])` clears the dots without saying
@@ -509,7 +565,7 @@ export default function StaffLoginScreen() {
        * user has to retry, not only to a transient notification. */
       aria-invalid={pinErrorForA11y || undefined}
     >
-      {Array.from({ length: MAX_PIN_LENGTH }, (_, i) => (
+      {Array.from({ length: dotCount }, (_, i) => (
         <span
           key={i}
           className={`staff-login-pin-dot ${i < pin.length ? 'staff-login-pin-dot--filled' : ''}`}
@@ -764,6 +820,17 @@ export default function StaffLoginScreen() {
               aria-label={l10n.getString('staff-login-pin-section-aria')}
             >
               {renderPinPad()}
+              {/* The explicit path. Rendered here rather than only in the pad so it
+               * sits where a form submit would, and so a 6-digit entry has an action
+               * instead of relying on the auto-submit knowing when to fire. */}
+              <PinConfirmButton
+                entered={pin.length}
+                expected={expectedPinLength}
+                onSubmit={attemptLogin}
+                className="staff-login-confirm-btn"
+                testId="staff-login-confirm"
+                disabled={authLoading || isLocked}
+              />
             </div>
           )}
 

@@ -38,7 +38,7 @@ function findRoot(): string {
   let dir = process.cwd();
   for (let up = 0; up < 6; up += 1) {
     if (
-      fs.existsSync(path.join(dir, 'done-todo-restaurant-pos-reliability.md')) ||
+      fs.existsSync(path.join(dir, 'docs/plans/_done/done-todo-restaurant-pos-reliability.md')) ||
       fs.existsSync(path.join(dir, 'todo-restaurant-pos-reliability.md'))
     ) return dir;
     const parent = path.dirname(dir);
@@ -51,15 +51,33 @@ function findRoot(): string {
 const ROOT = findRoot();
 const PLAN = path.join(
   ROOT,
-  fs.existsSync(path.join(ROOT, 'done-todo-restaurant-pos-reliability.md'))
-    ? 'done-todo-restaurant-pos-reliability.md'
+  fs.existsSync(path.join(ROOT, 'docs/plans/_done/done-todo-restaurant-pos-reliability.md'))
+    ? 'docs/plans/_done/done-todo-restaurant-pos-reliability.md'
     : 'todo-restaurant-pos-reliability.md'
 );
 
+/**
+ * The plan is an INDEX plus ordered body parts — the 2026-12-07 split
+ * (plan-docs-system-and-budget.md, P1/I7) moved the evidence index into the parts and
+ * left the status header and a line map in the index. Guards that extract from the
+ * body must read the LOGICAL document (index first, then every part in name order) or
+ * they grade a fragment and report drift that is only location.
+ */
+function planText(): string {
+  const dir = path.dirname(PLAN);
+  const base = path.basename(PLAN).replace(/\.md$/, '');
+  const parts = fs
+    .readdirSync(dir)
+    .filter((f) => f.startsWith(base + '-part-') && f.endsWith('.md'))
+    .sort();
+  return [path.basename(PLAN), ...parts]
+    .map((f) => fs.readFileSync(path.join(dir, f), 'utf-8'))
+    .join('\n');
+}
+
 /** The evidence index: the contiguous table whose first column is `| F<n> |`. */
 function evidenceRows(): string[] {
-  return fs
-    .readFileSync(PLAN, 'utf-8')
+  return planText()
     .split('\n')
     .filter((l) => /^\| F\d+ \|/.test(l));
 }

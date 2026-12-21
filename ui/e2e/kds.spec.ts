@@ -59,7 +59,7 @@ test.describe('Kitchen Display System', () => {
     // WAIT FOR THE BOARD TO LOAD before reading the count.
     //
     // The header paints during the loading skeleton — `initialLoading` gates
-    // only KdsMainContent (KdsMainContent.tsx:102), so `.kds-header` is on
+    // only KdsMainContent (KdsMainContent.tsx:103), so `.kds-header` is on
     // screen while `orders` is still `[]`. The count the assertion below reads
     // is `filteredOrders.length` (KdsScreen.tsx:427), which is 0 for exactly
     // that window. Under 4 parallel workers the fetch can take longer than the

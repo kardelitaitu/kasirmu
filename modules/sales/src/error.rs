@@ -37,6 +37,20 @@ pub enum SalesError {
         id: String,
     },
 
+    /// A compare-and-set write matched zero rows: the row moved between the
+    /// read that chose the predicate and the write that carried it.
+    ///
+    /// The sales twin (`crates/kasirmu-core/src/db/sales_crud.rs`) resolves the
+    /// same race with `CoreError::Conflict`, so a module caller can tell "gone"
+    /// (`NotFound`) from "changed under me" without string matching.
+    #[error("conflict: {entity} {field} changed before the write landed")]
+    Conflict {
+        /// The kind of entity whose row moved.
+        entity: &'static str,
+        /// The field that changed.
+        field: &'static str,
+    },
+
     /// Input validation failure.
     #[error("validation error on {field}: {message}")]
     Validation {

@@ -23,6 +23,18 @@
 
 set -euo pipefail
 
+# ── Interpreter resolution ───────────────────────────────────────────
+# Prefer `python3`, fall back to `python` (the .githooks/pre-push convention;
+# a caller that already resolved one passes it in). Measured 2026-12-08: this
+# file called bare `python`, which the current macOS host does not have, so its
+# own --self-test failed 2 of 8 cases with "python: command not found"
+# (scripts/check.sh step 47). Refusing loudly beats reporting the gate wrong.
+PYTHON="${PYTHON:-$(command -v python3 || command -v python || true)}"
+if [ -z "$PYTHON" ]; then
+    echo "verify-docker-persistence.sh: no python3 or python on PATH - refusing" >&2
+    exit 2
+fi
+
 # ── Verdict vocabulary ───────────────────────────────────────────────
 # Defined ABOVE the self-test block (moved 2026-11-06) so the cases grade the real
 # functions. Before the move, case 3 called fail() before it existed: bash answered
@@ -87,7 +99,7 @@ if [ "${1:-}" = "--self-test" ]; then
     #    required collection exists; anything else names the missing ones. A checker that
     #    accepted a partial set would pass a first boot with the schema half-provisioned.
     colls() {
-        printf '%s' "$1" | python -c "
+        printf '%s' "$1" | "$PYTHON" -c "
 import sys, json
 names = {c['name'] for c in json.load(sys.stdin)['items']}
 need = {'license_keys','tenants','subscriptions','tenant_machines'}
@@ -220,12 +232,12 @@ pass "cloud healthy"
 # Create a product via the API.
 TOKEN=$(curl -sf -X POST "http://localhost:$CLOUD_PORT/api/v1/tokens" \
     -H "Content-Type: application/json" \
-    -d '{"label":"persist-verify","expiry_hours":1}' | python -c "import sys,json; print(json.load(sys.stdin)['token']['token'])")
+    -d '{"label":"persist-verify","expiry_hours":1}' | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['token']['token'])")
 PRODUCT_ID=$(curl -sf -X POST "http://localhost:$CLOUD_PORT/api/v1/products" \
     -H "Content-Type: application/json" \
     -H "Authorization: Bearer $TOKEN" \
     -d '{"sku":"PERSIST-VERIFY-001","name":"Persistence Probe","price":{"minor_units":1234,"currency":"USD"}}' \
-    | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+    | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['id'])")
 pass "product created ($PRODUCT_ID)"
 
 echo "── Cloud: replace container on same volume ──"
@@ -244,7 +256,7 @@ for i in $(seq 1 30); do
 done
 TOKEN2=$(curl -sf -X POST "http://localhost:$CLOUD_PORT/api/v1/tokens" \
     -H "Content-Type: application/json" \
-    -d '{"label":"persist-verify-2","expiry_hours":1}' | python -c "import sys,json; print(json.load(sys.stdin)['token']['token'])")
+    -d '{"label":"persist-verify-2","expiry_hours":1}' | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['token']['token'])")
 if curl -sf "http://localhost:$CLOUD_PORT/api/v1/products/PERSIST-VERIFY-001" \
     -H "Authorization: Bearer $TOKEN2" | grep -q "Persistence Probe"; then
     pass "cloud product survived restart"
@@ -281,9 +293,9 @@ MSYS_NO_PATHCONV=1 docker exec "$LICENSE_CONTAINER" /pb/pocketbase superuser ups
 LIC_TOKEN=$(curl -sf -X POST "http://localhost:$LICENSE_PORT/api/collections/_superusers/auth-with-password" \
     -H "Content-Type: application/json" \
     -d '{"identity":"admin@persist.test","password":"StrongPass-123"}' \
-    | python -c "import sys,json; print(json.load(sys.stdin)['token'])")
+    | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['token'])")
 COLLS=$(curl -sf "http://localhost:$LICENSE_PORT/api/collections" \
-    -H "Authorization: Bearer $LIC_TOKEN" | python -c "
+    -H "Authorization: Bearer $LIC_TOKEN" | "$PYTHON" -c "
 import sys,json
 names = {c['name'] for c in json.load(sys.stdin)['items']}
 need = {'license_keys','tenants','subscriptions','tenant_machines'}
@@ -297,7 +309,7 @@ KEY_ID=$(curl -sf -X POST "http://localhost:$LICENSE_PORT/api/collections/licens
     -H "Authorization: Bearer $LIC_TOKEN" \
     -H "Content-Type: application/json" \
     -d '{"key":"OZ-PERSIST-VERIFY-001","tier_key":"pro","status":"unused","max_stores":2,"max_pos_instances":3,"allowed_types":["restaurant-pos","store-pos"],"expires_at":"2027-08-03 00:00:00.000Z"}' \
-    | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+    | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['id'])")
 pass "license key created ($KEY_ID)"
 
 echo "── License: replace container on same volume ──"
@@ -319,7 +331,7 @@ done
 LIC_TOKEN2=$(curl -sf -X POST "http://localhost:$LICENSE_PORT/api/collections/_superusers/auth-with-password" \
     -H "Content-Type: application/json" \
     -d '{"identity":"admin@persist.test","password":"StrongPass-123"}' \
-    | python -c "import sys,json; print(json.load(sys.stdin)['token'])")
+    | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['token'])")
 if curl -sf "http://localhost:$LICENSE_PORT/api/collections/license_keys/records" \
     -H "Authorization: Bearer $LIC_TOKEN2" | grep -q "OZ-PERSIST-VERIFY-001"; then
     pass "license key survived restart"

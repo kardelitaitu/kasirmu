@@ -11,7 +11,11 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
-import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
+import {
+  CHECK_TIMEOUT_MS,
+  useVersionStatus,
+  resetVersionStatus,
+} from '@/hooks/useVersionStatus';
 import { getVersion } from '@/api/tauri';
 import { check as updaterCheck } from '@tauri-apps/plugin-updater';
 
@@ -59,14 +63,20 @@ describe('useVersionStatus', () => {
     expect(result.current.availableVersion).toBeNull();
   });
 
-  it('reports latest when the updater plugin is unavailable (throws)', async () => {
+  it('does not claim latest when the check threw', async () => {
+    // This case used to assert 'latest' for a THROWN check, which is what the
+    // hook really did: an offline device, a rate-limited endpoint, or a release
+    // URL that does not exist yet (GitHub 404s releases/latest/download until
+    // the first release is cut) rendered a green 'Version up to date' tick.
+    // 'latest' now means the plugin ANSWERED; a non-webview has nothing to answer.
     vi.mocked(getVersion).mockResolvedValue('0.0.37');
     vi.mocked(updaterCheck).mockRejectedValue(new Error('plugin missing'));
 
     const { result } = renderHook(() => useVersionStatus());
-    await waitFor(() => expect(result.current.state).toBe('latest'));
+    await waitFor(() => expect(result.current.state).toBe('unknown'));
 
     expect(result.current.currentVersion).toBe('0.0.37');
+    expect(result.current.availableVersion).toBeNull();
   });
 
   it('reports update with the available version when an update exists', async () => {
@@ -160,6 +170,179 @@ describe('useVersionStatus', () => {
     await waitFor(() => expect(second.result.current.state).toBe('latest'));
 
     expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-probes a MOUNTED consumer when an explicit reset is requested', async () => {
+    // The bug this pins: resetVersionStatus only replaced module state. A mounted
+    // consumer watched a store that was never NOTIFIED, so it kept rendering the
+    // old answer; and no probe was restarted, because ensureProbe runs from
+    // subscribe(), which does not fire again. A "check again" control wired to
+    // this function was therefore a no-op that looked like it worked.
+    vi.mocked(getVersion).mockResolvedValue('0.0.39');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('latest'));
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+
+    // The endpoint comes back with an update: the second probe must see it
+    // WITHOUT the component remounting.
+    vi.mocked(updaterCheck).mockResolvedValue({
+      version: '0.0.40',
+    } as Awaited<ReturnType<typeof updaterCheck>>);
+
+    act(() => resetVersionStatus());
+
+    await waitFor(() => expect(result.current.state).toBe('update'));
+    expect(result.current.availableVersion).toBe('0.0.40');
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not probe when nothing is listening', async () => {
+    // resetVersionStatus is called by tests, and could be called by tooling with
+    // no UI mounted. Spending a request that no consumer can display is waste.
+    vi.mocked(getVersion).mockResolvedValue('0.0.39');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const first = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(first.result.current.state).toBe('latest'));
+    first.unmount();
+
+    act(() => resetVersionStatus());
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+  });
+
+
+  it('retries a failed check when the network comes back, without a manual tap', async () => {
+    // A settled answer is cached for the whole session: `ensureProbe` returns
+    // early unless the state is still 'checking', and only `resetVersionStatus`
+    // clears it. That is right for a "latest"/"update" answer, which cannot go
+    // stale within one session — but WRONG for 'unknown', whose usual cause is
+    // the machine coming up before the network did. A till boots, the check
+    // fails, and the status pill reads "Update status unknown" for the rest of
+    // the day unless the operator happens to open Settings and press Check
+    // again. Coming back online is exactly the moment to ask once more.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    vi.mocked(updaterCheck).mockRejectedValueOnce(new Error('offline'));
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('unknown'));
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(() => expect(result.current.state).toBe('latest'));
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not re-probe on a network return when the answer is already settled', async () => {
+    // The retry is for the UNKNOWN state only. A 'latest' answer is a fact for
+    // this session, and re-checking it on every connectivity blip would spend
+    // the plugin's per-endpoint requests to learn what is already known.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('latest'));
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    // Let any re-probe that the mutation would start actually reach `check()`.
+    // A bare synchronous assertion here passes even when the code re-probes,
+    // because the probe is async -- the assertion has to outlive the mistake it
+    // is looking for.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again when the operator returns to a stale unknown answer', async () => {
+    // A till stays up for days and never reloads. The 'online' listener only
+    // covers a device that booted before its network; an endpoint that was down
+    // at mount or a rate-limited API never fires it, so the status bar wore
+    // "Update status unknown" for the rest of the shift.
+    //
+    // The trigger is the operator coming BACK to the app — not a timer. A timer
+    // armed here leaked into unrelated suites that flush pending timers, and it
+    // polled a device whose pill nobody was looking at.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-14T10:00:00Z'));
+      vi.mocked(getVersion).mockResolvedValue('0.0.42');
+      vi.mocked(updaterCheck).mockRejectedValueOnce(new Error('endpoint down'));
+      vi.mocked(updaterCheck).mockResolvedValue(null);
+
+      const { result } = renderHook(() => useVersionStatus());
+      await vi.waitFor(() => expect(result.current.state).toBe('unknown'));
+      expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+
+      // Still inside the stale window: returning to the app must NOT re-ask.
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+
+      // Past it: the next return asks again.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);
+      });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      await vi.waitFor(() => expect(result.current.state).toBe('latest'));
+      expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a settled answer alone when the operator returns', async () => {
+    // The retry is for a FAILED question, not a poll. Re-checking a settled
+    // 'latest' on every return would spend the plugin's per-endpoint requests
+    // all shift to relearn what this build already knows.
+    vi.mocked(getVersion).mockResolvedValue('0.0.42');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    const { result } = renderHook(() => useVersionStatus());
+    await waitFor(() => expect(result.current.state).toBe('latest'));
+
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    // The assertion has to outlive the mistake it looks for: the probe is async,
+    // so a bare synchronous check passes even when the code re-probes.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the check so a stalled connection cannot hang the probe', async () => {
+    // The plugin's own default is NO timeout: `check()` builds its reqwest client
+    // with `timeout: None` and reqwest's connect/read/total timeouts all default
+    // to None. A socket that connects and then goes silent therefore left this
+    // promise pending forever, and the state at 'checking' — which `ensureProbe`
+    // treats as "a probe is already running", and which the Settings card renders
+    // as a spinner inside a branch whose action row is gated on
+    // `state !== 'checking'`. No control, no retry, restart the app.
+    vi.mocked(getVersion).mockResolvedValue('0.0.39');
+    vi.mocked(updaterCheck).mockResolvedValue(null);
+
+    renderHook(() => useVersionStatus());
+    await waitFor(() => expect(vi.mocked(updaterCheck)).toHaveBeenCalledTimes(1));
+
+    expect(vi.mocked(updaterCheck).mock.calls[0]?.[0]).toEqual({
+      timeout: CHECK_TIMEOUT_MS,
+    });
+    // A budget the operator can wait out, not a whole-shop timeout.
+    expect(CHECK_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(CHECK_TIMEOUT_MS).toBeLessThanOrEqual(60_000);
   });
 
   it('exposes the update handle so a second consumer can install it', async () => {

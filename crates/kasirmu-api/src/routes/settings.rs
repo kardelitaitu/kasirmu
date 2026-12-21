@@ -296,7 +296,8 @@ pub async fn put_settings_handler(
                 // "not-an-email" were all accepted and stored, while the cloud
                 // report loop refuses to send anything that fails this same
                 // validate() (apps/cloud-server/src/email.rs:49-51; the PG lane
-                // reaches it through the same send_email at email_pg.rs:244).
+                // reaches it through the same send_email at email.rs:39, from
+                // email_pg/queue_worker.rs:213).
                 // So nothing rejected here was ever SENDABLE on this lane — the
                 // write only moved the failure from the console to 08:00. It
                 // runs before the merge and long before write_settings, so the
@@ -463,7 +464,22 @@ async fn write_settings(
     schedule_op: Op,
 ) -> Result<(), String> {
     if let Some(pool) = &state.pg {
-        apply_ops_pg(pool, tenant, store_op, smtp_op, schedule_op).await
+        // O-M27, Postgres half: the three writes are ONE unit here too. The
+        // pool-taking shape gave each op its OWN pooled client and its own
+        // autocommit, so a failure on the second or third op still left the
+        // first APPLIED — the SQLite defect the transaction above fixed,
+        // untouched on the arm every cloud deployment actually serves.
+        //
+        // One client, one transaction, commit only on the success path:
+        // dropping the `Transaction` without `commit()` rolls back, which is
+        // what makes the `?` in the callee sufficient — exactly as on SQLite.
+        let mut client = pool.get().await.map_err(|e| e.to_string())?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("DB error: {e}"))?;
+        apply_ops_pg(&tx, tenant, store_op, smtp_op, schedule_op).await?;
+        tx.commit().await.map_err(|e| format!("DB error: {e}"))
     } else {
         let db = state.db.lock().await;
         // O-M27: the three writes are ONE unit. Without this transaction each
@@ -487,39 +503,43 @@ async fn write_settings(
 
 /// Apply one field-level operation for a tenant on Postgres.
 async fn apply_op_pg(
-    pool: &deadpool_postgres::Pool,
+    tx: &tokio_postgres::Transaction<'_>,
     tenant: &str,
     base: &str,
     op: &Op,
 ) -> Result<(), String> {
-    use crate::pg::set_setting_pg;
+    use crate::pg::set_setting_tx_pg;
     match op {
         Op::Leave => Ok(()),
         Op::Delete => {
-            let client = pool.get().await.map_err(|e| e.to_string())?;
-            client
-                .execute(
-                    "DELETE FROM settings WHERE key = $1",
-                    &[&scoped_key(base, tenant)],
-                )
-                .await
-                .map_err(|e| format!("DB error: {e}"))?;
+            tx.execute(
+                "DELETE FROM settings WHERE key = $1",
+                &[&scoped_key(base, tenant)],
+            )
+            .await
+            .map_err(|e| format!("DB error: {e}"))?;
             Ok(())
         }
-        Op::Write(value) => set_setting_pg(pool, &scoped_key(base, tenant), value).await,
+        Op::Write(value) => set_setting_tx_pg(tx, &scoped_key(base, tenant), value).await,
     }
 }
 
+/// Apply all three settings writes inside ONE Postgres transaction.
+///
+/// The `&Transaction` in the signature is the fix, not a style choice — the
+/// same move `apply_ops_sqlite` made for the SQLite half. A caller that holds
+/// a transaction cannot hand each op its own autocommit, so the defect is
+/// unrepresentable rather than merely tested.
 async fn apply_ops_pg(
-    pool: &deadpool_postgres::Pool,
+    tx: &tokio_postgres::Transaction<'_>,
     tenant: &str,
     store_op: Op,
     smtp_op: Op,
     schedule_op: Op,
 ) -> Result<(), String> {
-    apply_op_pg(pool, tenant, STORE_NAME_SETTINGS_KEY, &store_op).await?;
-    apply_op_pg(pool, tenant, SMTP_CONFIG_SETTINGS_KEY, &smtp_op).await?;
-    apply_op_pg(pool, tenant, REPORT_SCHEDULE_SETTINGS_KEY, &schedule_op).await?;
+    apply_op_pg(tx, tenant, STORE_NAME_SETTINGS_KEY, &store_op).await?;
+    apply_op_pg(tx, tenant, SMTP_CONFIG_SETTINGS_KEY, &smtp_op).await?;
+    apply_op_pg(tx, tenant, REPORT_SCHEDULE_SETTINGS_KEY, &schedule_op).await?;
     Ok(())
 }
 

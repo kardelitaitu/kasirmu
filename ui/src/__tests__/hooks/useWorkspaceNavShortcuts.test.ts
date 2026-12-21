@@ -1,23 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import { useEffect } from 'react';
-
-function useWorkspaceNavShortcuts(active: string | null, onBack: () => void) {
-  useEffect(() => {
-    if (!active) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (e.ctrlKey && e.shiftKey) {
-          onBack();
-        } else if (!document.querySelector('[aria-modal="true"]')) {
-          onBack();
-        }
-      }
-    };
-    document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
-  }, [active, onBack]);
-}
+import { useWorkspaceNavShortcuts } from '@/app/workspace-nav-shortcuts';
 
 describe('useWorkspaceNavShortcuts', () => {
   beforeEach(() => {
@@ -30,7 +13,7 @@ describe('useWorkspaceNavShortcuts', () => {
 
   it('calls onBack when Escape is pressed and no modal is open', () => {
     const onBack = vi.fn();
-    renderHook(() => useWorkspaceNavShortcuts('store-pos', onBack));
+    renderHook(() => useWorkspaceNavShortcuts('admin', onBack));
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
@@ -43,7 +26,7 @@ describe('useWorkspaceNavShortcuts', () => {
     modal.setAttribute('aria-modal', 'true');
     document.body.appendChild(modal);
 
-    renderHook(() => useWorkspaceNavShortcuts('store-pos', onBack));
+    renderHook(() => useWorkspaceNavShortcuts('admin', onBack));
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
@@ -56,7 +39,7 @@ describe('useWorkspaceNavShortcuts', () => {
     modal.setAttribute('aria-modal', 'true');
     document.body.appendChild(modal);
 
-    renderHook(() => useWorkspaceNavShortcuts('store-pos', onBack));
+    renderHook(() => useWorkspaceNavShortcuts('admin', onBack));
 
     document.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', ctrlKey: true, shiftKey: true, bubbles: true }),
@@ -67,7 +50,7 @@ describe('useWorkspaceNavShortcuts', () => {
 
   it('does NOT call onBack on non-Escape keys', () => {
     const onBack = vi.fn();
-    renderHook(() => useWorkspaceNavShortcuts('store-pos', onBack));
+    renderHook(() => useWorkspaceNavShortcuts('admin', onBack));
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F11', bubbles: true }));
@@ -85,9 +68,35 @@ describe('useWorkspaceNavShortcuts', () => {
     expect(onBack).not.toHaveBeenCalled();
   });
 
+  it.each(['store-pos', 'restaurant-pos'])(
+    'reserves plain Escape in %s so the POS screen unwinds its own layers',
+    (workspace) => {
+      const onBack = vi.fn();
+      renderHook(() => useWorkspaceNavShortcuts(workspace, onBack));
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+      expect(onBack).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['store-pos', 'restaurant-pos'])(
+    'still honours Ctrl+Shift+Escape as the emergency escape in %s',
+    (workspace) => {
+      const onBack = vi.fn();
+      renderHook(() => useWorkspaceNavShortcuts(workspace, onBack));
+
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', ctrlKey: true, shiftKey: true, bubbles: true }),
+      );
+
+      expect(onBack).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('removes the keydown listener on unmount', () => {
     const onBack = vi.fn();
-    const { unmount } = renderHook(() => useWorkspaceNavShortcuts('store-pos', onBack));
+    const { unmount } = renderHook(() => useWorkspaceNavShortcuts('admin', onBack));
 
     unmount();
 

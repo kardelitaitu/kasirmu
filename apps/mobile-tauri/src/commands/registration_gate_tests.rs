@@ -3,7 +3,7 @@
 //! # What this is
 //!
 //! A ratchet over the CLASS, not the instances. The tauri::generate_handler! macro in
-//! ../lib.rs is the whole renderer-reachable surface of this shell: 318 registered
+//! The whole renderer-reachable surface of this shell: 318 registered
 //! names as measured 12-09-26. Every registered name is parsed out of this crate's own
 //! source at test time and placed in exactly one of three states:
 //!
@@ -74,7 +74,7 @@ use std::path::{Path, PathBuf};
 #[path = "registration_gate_debt.generated.rs"]
 mod debt;
 
-/// The registered surface of this shell, measured from `../lib.rs` as 324 names on
+/// The registered surface of this shell, measured from the file that carries the list as 324 names on
 /// 20-09-26 (320 on 18-09-26, one more than the 319 the floor and the ledger's
 /// `REGISTERED_TOTAL` had carried together since the 09-16 passes). A moved include_str
 /// path must not be able to pass by finding nothing, and the ledger's total is asserted
@@ -99,7 +99,8 @@ mod debt;
 /// `products_images::products_clear_image_scoped` are ADR #49 shims over `kasirmu-bridge`
 /// modules that name a permission, so `gated_bridge_stems()` reads them Gated and they
 /// moved no ceiling and no ledger row. The eighth, `auth::has_users`, was authored in
-/// another lane and travelled here because `lib.rs` could not be committed without it —
+/// another lane and travelled here because the shell's router file could not be committed
+/// without it —
 /// it is the single new debt row, and it is recorded in docs/records/journal/JOURNAL.md. Raising
 /// this records what landed; it does not approve it.
 ///
@@ -153,7 +154,8 @@ mod debt;
 /// the two shells' floors cannot drift apart on a command both of them register.
 ///
 /// The 345 -> 342 step is C17 (2026-09-22), the first floor move for a RETIREMENT since the
-/// ADR #56 §2.2 step: the three unscoped branding setters left `lib.rs` because the UI had
+/// ADR #56 §2.2 step: the three unscoped branding setters left the shell's registration
+/// list because the UI had
 /// already stopped naming them (`ui/src/api/branding.ts` calls only the `_scoped` twins), so
 /// the shell kept the doors that derive identity from the session and dropped the ones that
 /// took it on faith — the same move T11 made for `settings::set_hardware_settings`. Their
@@ -161,7 +163,8 @@ mod debt;
 ///
 /// The 342 -> 339 step is C17 slice 2 (2026-09-23), the same move one slice later: the
 /// tablet's three ungated settings READS — `settings::get_receipt_settings`,
-/// `get_store_settings` and `get_credit_settings` — left `lib.rs` because no shipped
+/// `get_store_settings` and `get_credit_settings` — left the registration list because no
+/// shipped
 /// UI file named them (`ui/src/api/settings.ts` calls only the `_scoped` twins, and
 /// the IPC parity gate printed all three under `tablet-unrequested` as "named by
 /// neither side"). Their three ledger rows left with them, so the floor, `DEBT_CEILING`
@@ -214,7 +217,7 @@ mod debt;
 /// docs/records/journal/JOURNAL.md.
 ///
 /// The 345 -> 349 step, 2026-10-02. Four payment gateway commands were registered in
-/// `apps/mobile-tauri/src/lib.rs` for parity with desktop:
+/// the desktop shell's registration-gate sweep for parity:
 /// `local_payment::get_payment_gateway_config_scoped`,
 /// `local_payment::list_payment_gateways_scoped`,
 /// `local_payment::set_payment_gateway_config_scoped`, and
@@ -222,7 +225,7 @@ mod debt;
 /// so they move no debt ledger row or ceiling, making this registration floor
 ///
 /// The 352 -> 359 step, 2026-10-04. Seven shift management commands were registered in
-/// `apps/mobile-tauri/src/lib.rs` for parity with desktop:
+/// the desktop shell's registration-gate sweep for parity:
 /// `shifts::open_shift_scoped`, `shifts::close_shift_scoped`,
 /// `shifts::get_active_shift_scoped`, `shifts::list_shifts_scoped`,
 /// `shifts::get_shift_scoped`, `shifts::create_cash_payout_scoped`, and
@@ -288,8 +291,63 @@ const REGISTERED_FLOOR: usize = 437;
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
 const REGISTERED_SLACK: usize = 24;
 
-/// This shell's own registration list, embedded at compile time.
-const LIB_RS: &str = include_str!("../lib.rs");
+/// This shell's own registration list, read from whichever file holds it.
+///
+/// The 2026-12-10 SC-3 split moved `tauri::generate_handler![...]` out of
+/// `lib.rs` into `app_builder.rs` (§6.2: no production file over 1,000 lines).
+/// An `include_str!("../lib.rs")` reading here then measured zero names, so the
+/// sweep failed a compliant tree — and the reason it failed loudly rather than
+/// silently passing is the "the list exists" assertion below, which is exactly
+/// the property that must survive the move: read the whole crate's sources and
+/// refuse to pass when the list is missing, duplicated, or unreadable. A doc
+/// comment that spells the macro invocation is not a holder; the invocation
+/// must sit on a line of code.
+pub(super) fn handler_list_src() -> String {
+    const KEY: &str = "tauri::generate_handler![";
+    let mut files = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut holders: Vec<String> = files
+        .iter()
+        // A detector's own source is not a registry: this sweep spells the key
+        // in its own `const KEY`, so counting test sources would report two
+        // holders on every shell and fail a compliant tree. Production-only,
+        // which is also the only place a `generate_handler!` list may live.
+        .filter(|p| {
+            !is_test_file(p)
+                && fs::read_to_string(p).is_ok_and(|src| {
+                    src.lines()
+                        .any(|l| !l.trim_start().starts_with("//") && l.contains(KEY))
+                })
+        })
+        .map(|p| p.display().to_string())
+        .collect();
+    holders.sort();
+    match holders.as_slice() {
+        [] => panic!(
+            "the registration-gate sweep found no `{KEY}` on any code line under src/: the \
+             registry was renamed or moved out of this crate, and a sweep that cannot read the \
+             list must fail rather than pass"
+        ),
+        [one] => fs::read_to_string(Path::new(one))
+            .unwrap_or_else(|e| panic!("the handler list lives in {one} and cannot be read ({e})")),
+        many => panic!(
+            "the handler list appears in {n} files ({many:?}): exactly one file may register \
+             this shell's commands, so a split list cannot be measured",
+            n = many.len()
+        ),
+    }
+}
+
+/// Whether a walked path is a test source rather than a production one: the
+/// sweep must measure the registration list, never a detector's own copy of it.
+fn is_test_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with("_tests.rs") || n == "tests.rs")
+}
 
 /// One registered name's measured state.
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
@@ -355,8 +413,8 @@ fn registered_names(src: &str) -> Vec<(String, String)> {
     const KEY: &str = "tauri::generate_handler![";
     let Some(at) = src.find(KEY) else {
         panic!(
-            "no {KEY} in this crate's lib.rs: the macro was renamed or moved, so this \
-             sweep is reading a file that no longer holds the registration list"
+            "no {KEY} in the source this sweep was handed: the sweep passes the file that \
+             holds the list, so this panic means it was given something else"
         )
     };
     let chars: Vec<char> = src[at + KEY.len()..].chars().collect();
@@ -511,9 +569,9 @@ fn resolves_session(text: &str) -> bool {
 
 /// Spellings that mean "this body checked a permission".
 ///
-/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:317`, which has
-/// carried the bespoke half of this list since its own census; this shell's copy had only
-/// the first four, and that was not cosmetic. `inventory_counts.rs` and
+/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:532`, where the
+/// `GUARD_MARKERS` list carrying the bespoke half of this vocabulary begins; this shell's
+/// copy had only the first four, and that was not cosmetic. `inventory_counts.rs` and
 /// `stock_transfers.rs` route all twenty of their scoped commands through a domain helper
 /// (`require_inventory_count_permission(&state, &session.user_id)`, defined at
 /// `commands/inventory_counts.rs:178-186` as a real
@@ -635,7 +693,7 @@ fn gated_bridge_stems() -> BTreeSet<String> {
 }
 
 fn run_sweep() -> Sweep {
-    let pairs = registered_names(LIB_RS);
+    let pairs = registered_names(&handler_list_src());
     let want: BTreeSet<String> = pairs.iter().map(|(_, f)| f.clone()).collect();
     let sources = fn_sources(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands"),
@@ -951,11 +1009,11 @@ pub const BY_DESIGN_UNGATED: &[ByDesignEntry] = &[];
 /// The floor now reads the tree exactly, matching the desktop pin's contract.
 #[test]
 fn drift_pin_registration_floor_is_met() {
-    let pairs = registered_names(LIB_RS);
+    let pairs = registered_names(&handler_list_src());
     assert!(
         pairs.len() >= REGISTERED_FLOOR,
         "PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT: the sweep parsed only {} registered \
-         commands out of lib.rs, below the measured floor of {REGISTERED_FLOOR}. A moved \
+         commands in the handler list, below the measured floor of {REGISTERED_FLOOR}. A moved \
          include_str path, a renamed macro or a relocated commands directory each look \
          exactly like this, and every other leg in this file silently checks nothing when \
          it happens. Fix the sweep before reading anything else here.",
@@ -982,7 +1040,7 @@ fn drift_pin_registration_floor_is_met() {
     assert_eq!(
         pairs.len(),
         REGISTERED_FLOOR,
-        "PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT: lib.rs registers {} commands and this \
+        "PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT: the handler list registers {} commands and this \
          floor says {REGISTERED_FLOOR}. The floor reads the tree on purpose, so the only way \
          to be red here is that names were registered -- and a command that arrives ALREADY \
          GATED moves no ceiling and no ledger row, which makes this leg the only thing in the \
@@ -1226,7 +1284,7 @@ fn drift_pin_generated_ledger_is_the_sweeps_own_output() {
     let rows = measured_ledger();
     let path = ledger_path();
     let current = read(&path);
-    let total = registered_names(LIB_RS).len();
+    let total = registered_names(&handler_list_src()).len();
 
     if std::env::var(REGENERATE_ENV).as_deref() == Ok("1") {
         let rendered = rendered_ledger_file(&current, &rows, total);
@@ -1724,7 +1782,7 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
     // in the opposite direction: a command would read as RBAC-gated because it calls
     // something that says "require".
     let exemptions: BTreeMap<&str, &str> = BTreeMap::from([
-        // commands/audit.rs:103. Returns AppError::PermissionDenied, but it inspects
+        // commands/audit.rs:81. Returns AppError::PermissionDenied, but it inspects
         // build_entitlements(...).tier -- the SUBSCRIPTION plan, not the caller's role.
         // A Premium-plan user holding no audit:read passes it, so it cannot stand as
         // evidence that the seven audit commands check permissions.
@@ -1738,6 +1796,16 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
         (
             "require_role_assignable",
             "role-assignment validity check in the store layer",
+        ),
+        // commands/updater.rs: require_pre_update_backup is a fail-closed preflight
+        // around the pre-update `VACUUM INTO` snapshot, not a permission check: it
+        // refuses an update whose safety backup could not be written. The command's
+        // real RBAC gate is `require_permission_for_session(.., SETTINGS_EDIT)`,
+        // which the sweep already counts, so marking this as a gate would only
+        // relabel a preflight as authorization.
+        (
+            "require_pre_update_backup",
+            "fail-closed pre-update backup preflight, not a per-user permission check",
         ),
     ]);
 

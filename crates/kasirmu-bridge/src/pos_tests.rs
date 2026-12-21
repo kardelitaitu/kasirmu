@@ -2911,6 +2911,170 @@ async fn plugin_discount_with_sales_discount_succeeds() {
     );
 }
 
+#[tokio::test]
+async fn a_queued_plugin_discount_labels_the_sale_with_a_description_not_the_target_token() {
+    // PLG-DLABEL-01: the checkout drained a plugin-queued discount and handed
+    // `pd.target` straight to `cart.set_discount` as the LABEL. That field is
+    // the sale's user-visible discount description (Sale::from_cart copies
+    // cart.discount_label, and the receipt/POS print it), so a plugin calling
+    // `oz.apply_discount("cart", 20)` wrote the machine token `"cart"` onto
+    // every receipt it discounted -- and a `"line:<SKU>"` target wrote the
+    // internal target spelling instead. The legacy hook path already defaults
+    // to "Lua Rule"; this door must do the same.
+    let dir = plugin_dir(
+        "labeller",
+        "oz.apply_discount(\"cart\", 20)\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+
+    let bridge = plugin_gate_bridge(
+        "role-plugin-label",
+        "user-plugin-label",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let settled = settle_plugin_gate_cart(&ctx).await;
+
+    let result = match settled {
+        Ok(result) => result,
+        Err(err) => panic!(
+            "a plugin discount WITH SALES_DISCOUNT must settle exactly as before, got: {err:?}"
+        ),
+    };
+
+    let store_conn = bridge.db_manager().open_store("store-plugin-gate").unwrap();
+    let db = store_conn.lock().unwrap();
+    let stored = Store::new(&db)
+        .get_sale(&result.sale_id)
+        .unwrap()
+        .expect("the settled sale must be readable");
+    assert_eq!(
+        stored.discount_percent, 20,
+        "the plugin's discount must survive the permission gate"
+    );
+    assert_eq!(
+        stored.discount_label.as_deref(),
+        Some("Lua Rule"),
+        "a plugin-queued discount must label the sale with the same human description the \
+         legacy hook path uses, never the machine target token \"cart\" or \"line:<SKU>\" -- got {:?}",
+        stored.discount_label
+    );
+}
+
+// ── PLG-QUEUEMONEY-01: the queue is an instruction list, not a lottery ───
+
+/// Assert the checkout refused and that the refusal named `marker`.
+///
+/// The message is the contract here: every silent path this round closed must
+/// name itself, so a plugin author reading the error knows which of the four
+/// they hit. The BridgeError variant is deliberately not pinned — a refusal
+/// is a refusal, and pinning the variant would make the next classification
+/// change look like a defect.
+fn assert_plugin_refusal(settled: Result<CompleteSaleResult, BridgeError>, marker: &str) {
+    match settled {
+        Ok(result) => panic!(
+            "the checkout settled sale {} instead of refusing; a plugin instruction was silently applied",
+            result.sale_id
+        ),
+        Err(err) => {
+            let text = format!("{err:?}");
+            assert!(
+                text.contains(marker),
+                "the refusal must name {marker:?}, got: {text}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_second_queued_plugin_discount_is_refused_not_silently_dropped() {
+    // The checkout used to drain the queue and take `.next()` — the FIRST
+    // entry. A plugin that queued two discounts (a standing 10% plus a
+    // conditional 20%, say) had the second one deleted with no error and no
+    // log, and the customer was charged the first percent. The sale carries
+    // exactly one discount (cart.discount_percent + discount_label,
+    // foundation/src/cart.rs:227), so "first wins" was never a decision —
+    // it was a silent loss.
+    let dir = plugin_dir(
+        "two-queued",
+        "oz.apply_discount(\"cart\", 10)\noz.apply_discount(\"cart\", 20)\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+
+    let bridge = plugin_gate_bridge(
+        "role-plugin-two",
+        "user-plugin-two",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let settled = settle_plugin_gate_cart(&ctx).await;
+
+    assert_plugin_refusal(settled, "queue holds 2 discounts");
+}
+
+#[tokio::test]
+async fn a_queued_discount_and_a_legacy_hook_discount_are_refused_not_silently_overwritten() {
+    // Both doors are documented and both ran in the same checkout: the
+    // legacy `apply_discount` hook (plugin-guide.md "Legacy top-level hooks")
+    // collected 30%, then the drain OVERWROTE it with the queued 20% and no
+    // note that both had produced a discount. One instruction was silently
+    // discarded — the same injury as the case above, through a different door.
+    let dir = plugin_dir(
+        "two-doors",
+        "function apply_discount(lines)\n    return { percent = 30, label = \"Legacy\" }\nend\noz.apply_discount(\"cart\", 20)\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+
+    let bridge = plugin_gate_bridge(
+        "role-plugin-doors",
+        "user-plugin-doors",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let settled = settle_plugin_gate_cart(&ctx).await;
+
+    assert_plugin_refusal(settled, "produced a discount twice");
+}
+
+#[tokio::test]
+async fn a_line_targeted_plugin_discount_is_refused_because_the_checkout_cannot_honour_it() {
+    // PLG-LINETARGET-01, the silent half. The guide advertises
+    // `oz.apply_discount("line:<SKU>", percent)` (plugin-guide.md:177), but
+    // the sale model has no per-line discount field anywhere — sales carries
+    // one discount_percent/discount_label pair (foundation/src/sales.rs:226-227)
+    // — so the checkout applied the drained percent to the WHOLE basket. A
+    // customer who queued 20% off one coffee had their entire order discounted,
+    // with the same label on the receipt as a real cart discount.
+    // Implementing the spelling is owner design; applying the wrong thing
+    // silently is not an acceptable stand-in.
+    let dir = plugin_dir(
+        "line-target",
+        "oz.apply_discount(\"line:PLUGIN-COFFEE\", 20)\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+
+    let bridge = plugin_gate_bridge(
+        "role-plugin-line",
+        "user-plugin-line",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let settled = settle_plugin_gate_cart(&ctx).await;
+
+    assert_plugin_refusal(settled, "line:PLUGIN-COFFEE");
+}
 // ── C2: the shortfall door passes the plugin tax overrides ──────────
 
 #[tokio::test]

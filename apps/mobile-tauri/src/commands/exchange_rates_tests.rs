@@ -17,7 +17,7 @@ fn args(from: &str, to: &str, effective_date: Option<&str>) -> CreateExchangeRat
 async fn create_exchange_rate_rejects_same_currency_pair() {
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test())
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let err = create_exchange_rate(args("USD", "USD", None), app.state())
         .await
@@ -32,7 +32,7 @@ async fn create_exchange_rate_rejects_same_currency_pair() {
 async fn create_exchange_rate_rejects_non_iso_currency_code() {
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test())
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let err = create_exchange_rate(args("US1", "IDR", None), app.state())
         .await
@@ -47,7 +47,7 @@ async fn create_exchange_rate_rejects_non_iso_currency_code() {
 async fn create_exchange_rate_rejects_malformed_effective_date() {
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test())
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let err = create_exchange_rate(args("USD", "IDR", Some("2026-02-30")), app.state())
         .await
@@ -63,7 +63,7 @@ async fn create_exchange_rate_accepts_valid_input() {
     let conn = kasirmu_core::migrations::fresh_db();
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let dto = create_exchange_rate(args("USD", "IDR", Some("2026-08-11")), app.state())
         .await

@@ -1,0 +1,66 @@
+# kasirmu-lan
+
+Headless LAN event transport. It broadcasts domain events to KDS tablet peers
+over TCP and carries the multi-terminal KDS state sync.
+
+- **Package:** `kasirmu-lan` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
+- **Wiring status: implemented and wired** — the desktop serves it, the tablet dials it
+
+## Purpose
+
+Tablets and the register must see the same kitchen state without a cloud round
+trip. This crate owns the TCP listener, the per-peer offline buffers and both PSK
+transports. It has no Tauri, windowing or GUI dependency, so a headless binary
+can drive it.
+
+**Who starts it:** the desktop shell starts it on every launch
+(`apps/desktop-tauri/src/lib.rs`), through
+`platform_startup::spawn_daemon("LAN event forwarder", forwarder.run())`, and
+subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
+`kds.sync`.
+
+**Who consumes it:** the tablet. `apps/mobile-tauri/src/lib.rs` builds a
+`LanClientConfig` and calls `start_lan_client`, parking the returned
+`LanClientHandle`.
+
+## Public surface
+
+| Item | What it is |
+|---|---|
+| `LanEventForwarder` | Construct with a bind address and an optional PSK. `handle()` yields a cloneable `LanForwarderHandle`; `run()` spawns the accept loop. |
+| `start_lan_client` / `LanClientConfig` / `LanClientHandle` | The tablet side. |
+| `SaleCompletedHandler`, `CourseFiredHandler`, `KdsSyncHandler` | Event-bus bridges. |
+| `KdsDiscoverResponse` | KDS discovery payload. |
+| `kds_sync` module (re-exported) | Typed events, station-scoped delivery, reconnect snapshots. |
+| `replay` module | The per-peer offline buffer. |
+
+## Invariants
+
+- **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
+  `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
+- **Two transports, selected by the first byte.** `0x01` = Noise
+  (`Noise_XXpsk3_25519_ChaChaPoly_SHA256`, PSK mixed into message 3 so it never
+  crosses the wire); `{` = legacy JSON hello. Old KDS clients keep working.
+- **The PSK compare is constant-time.** Hashing both inputs and comparing via
+  `verify_slice`.
+- **Replay is device-keyed and bounded.** A reconnecting tablet dials from a new
+  ephemeral port, so the queue is keyed by `device_id` when the peer presents
+  one. Retention is capped twice: 1,024 events per queue and 8,192 total,
+  drop-oldest, with a `tracing::warn!`.
+- **The handshake runs inside the spawned task**, so the accept loop cannot be
+  blocked by a slow peer.
+- `#![deny(unsafe_code)]` at the crate root.
+
+## How to test
+
+```bash
+cargo test -p kasirmu-lan
+cargo test -p kasirmu-lan --test crdt_replication_tests
+cargo test -p kasirmu-lan --test reconnect_snapshot_tests
+```
+
+## Related
+
+- [`apps/mobile-tauri/README.md`](../../apps/mobile-tauri/README.md) — the tablet client.
+- [`crates/kasirmu-core/README.md`](../kasirmu-core/README.md) — the event types it broadcasts.
+- Decision **D6** (2026-09-30) kept this crate: *unwired-but-implemented is kept and labelled honestly.* It is wired now, so the label stays for the audit trail.

@@ -1348,7 +1348,7 @@ const UNDECLARED_LEAD_FAMILIES: Array<{ name: string; file: string; reason: stri
       + 'example-tenant) -- none of which the app bundles. Whether that costs anything is '
       + 'an open question this rule does NOT answer: `var(--brand-font-family)` has 0 '
       + 'references anywhere in ui, apps, crates or website, so the slot is currently '
-      + 'written and never read -- see docs/plans/_active/notes.md item 32. Bundling tenant faces '
+      + 'written and never read -- see docs/plans/_active/todo-audit-and-analytics-deferred-index.md item 32. Bundling tenant faces '
       + 'or deleting the slot is a branding decision (docs/decisions/'
       + '2026-07-15-whitelabel-branding-system.md), not this plan\'s.',
   },
@@ -3083,9 +3083,10 @@ describe("literal tail vs block relation", () => {
     // sweep of this class cannot land without a deliberate decision about this line -- that is
     // the tree stating the boundary, not a comment asking politely. The floor VALUE is not
     // moved by that commit; it was lowered once, at 218 -> 153, and stopped.
-    // The 9 root-only sites still in the tree (features/analytics/AnalyticsScreen.css:69,
-    // features/kds/KdsScreen.css:730/1728/1738, features/sales/ReceiptPreview.css:30/227,
-    // features/workspaces/WorkspaceHome.css:498/1398/1401) are deliberately NOT swept: 150
+    // The 9 root-only sites still in the tree (features/analytics/AnalyticsScreen.css,
+    // features/kds/KdsScreen.css, features/sales/ReceiptPreview.css and
+    // features/workspaces/WorkspaceHome.css, each counted in the 150 sweep above) are
+    // deliberately NOT swept: 150
     // minus any of them is a red, and a floor lowered twice in one night is a ratchet.
     // below failing at exactly 153 was the measurement). The floor is calibration, not
     // law -- it exists to prove this case has an input, so it must stay far above zero and
@@ -3144,7 +3145,7 @@ describe("literal tail vs block relation", () => {
 
 /* ── Appended at the bottom 2026-09-15: the leading-token FREEZE, not a rule ──
  *
- * docs/plans/_active/notes.md item 10 (:1360) parks the question this guard
+ * docs/plans/_active/todo-audit-and-analytics-deferred-index.md item 10 (:1360) parks the question this guard
  * deliberately does NOT answer: is the three-step --leading-* scale a target
  * the UI normalises onto, or a convention literals are allowed to take? :1364
  * says answer the scale question before funding any sweep, so this block
@@ -3294,22 +3295,35 @@ const LINE_HEIGHT_LITERAL_BASELINE: Array<[string, string, number]> = [
   ["1.4", "ui/src/features/marketplace/AddonsMarketplace.css", 1],
   ["1.6", "ui/src/features/memo/MemosScreen.css", 1],
   ["1", "ui/src/features/products/BundleManagementScreen.css", 1],
-  ["1", "ui/src/features/products/ProductLookupScreen.css", 1],
+  // Removed 2026-12-15: .product-card-price now uses var(--leading-tight);
+  // the sheet has no literal line-height left (stock-inquiry card restyle).
   ["1", "ui/src/features/promotions/PromotionManagementScreen.css", 1],
   ["1", "ui/src/features/reports/CustomReportScreen.css", 1],
   ["1", "ui/src/features/reports/DashboardScreen.css", 1],
   ["1", "ui/src/features/reports/MenuEngineeringScreen.css", 1],
   ["1", "ui/src/features/restaurant/RestaurantMenu.css", 3],
-  ["1", "ui/src/features/retail/RetailPosScreen.css", 10],
+  ["1", "ui/src/features/retail/RetailPosScreen.css", 9],
+  // 10 -> 9 on 2026-12-15: .retail-undo-bar-dismiss now uses
+  // var(--leading-tight) instead of its hardcoded 1 line-height (undo bar restyle).
   // 3 -> 2 on 2026-10-07, named step: .retail-product-name carried
   // `line-height: 1.2` and was struck with the rest of the orphaned retail block
   // (retail-product-name and retail-product-price had zero references anywhere in
   // ui/src). The remaining two sites are live, so this is a paid-down deletion and
   // not a value that vanished.
-  ["1.2", "ui/src/features/retail/RetailPosScreen.css", 2],
+  // 2 -> 1 on 2026-12-15: .retail-header-clock now uses var(--leading-tight)
+  // instead of its hardcoded 1.2 line-height (header refresh).
+  // 1 -> 0 on 2026-12-15: the row was REMOVED, not moved. .retail-tile-name
+  // now uses var(--leading-tight) too (product tile grid refresh), so no 1.2
+  // literal remains in this sheet.
   ["1.3", "ui/src/features/retail/RetailPosScreen.css", 1],
-  ["1.4", "ui/src/features/retail/RetailPosScreen.css", 2],
-  ["1.8", "ui/src/features/retail/RetailPosScreen.css", 1],
+  // 2 -> 1 on 2026-12-15: .retail-reminder-row now uses var(--leading-tight)
+  // instead of its hardcoded 1.4 line-height (reminder popup restyle).
+  // 1 -> 0 on 2026-12-15: the row was REMOVED, not moved. .retail-cart-course-chip
+  // now uses var(--leading-tight) (course chip + dropdown refresh), so no 1.4
+  // literal remains in this sheet.
+  // 1 -> 0 on 2026-12-15: the row was REMOVED, not moved. .retail-shift-summary
+  // now uses var(--leading-snug) (shift modal refresh), so no 1.8 literal
+  // remains in this sheet.
   // Decision recorded 2026-10-01: `line-height: 1` on `.pos-cart-table-select-btn`
   // is deliberate optical tightening, not a prose measure -- the control is a
   // flex-centred button whose height is padding + content, and `normal` (~1.2)
@@ -3610,7 +3624,7 @@ describe("leading-token freeze -- appended closes (definition values, a fourth s
       const nowNames = [...LEADING_STEP_VALUES.keys()].sort();
       expect(
         nowNames,
-        "the --leading-* namespace gained or lost a step. A FOURTH step is not drift and is not this guard's to rule on: item 10 (docs/plans/_active/notes.md :1360) parks the scale question with the owner, so a new spelling has to be said out loud and restated here WITH that decision:",
+        "the --leading-* namespace gained or lost a step. A FOURTH step is not drift and is not this guard's to rule on: item 10 (docs/plans/_active/todo-audit-and-analytics-deferred-index.md :1360) parks the scale question with the owner, so a new spelling has to be said out loud and restated here WITH that decision:",
       ).toEqual(frozenNames);
       for (const [name, values] of LEADING_STEP_VALUES) {
         const frozen = LEADING_STEP_BASELINE.find(([n]) => n === name)?.[1] ?? "(unfrozen)";

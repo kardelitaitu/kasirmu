@@ -64,7 +64,7 @@ git config core.hooksPath .githooks
 chmod +x .githooks/pre-commit
 ```
 
-Once enabled, verify with `git config --get core.hooksPath` (output should be the path you set; empty result means the commands above didn't take). `.githooks/pre-commit` then runs **eight steps** before every commit (<1s): LF line-ending normalization + bundle parity: staged files only (`scripts/verify-bundle-parity.py --staged-only …`) + FTL dedupe dry-run (`scripts/dedupe-ftl.py --dry-run`, when `.ftl` staged) + migration column-type lint (`scripts/verify-migration-column-types.py --staged-only`, when migrations are staged) + PG schema drift guard (`scripts/generate-pg-migration.py --check`, when any migration file, the migration registry, or the generator script is staged) + a conditional Go gate (gofmt re-stage + `go vet ./...`, only when `apps/license-server/*.go` is staged) + **FTL orphan lint** (`scripts/verify-ftl-orphans.py --staged-only`, only when a `.ftl` is staged) + **Rust format, staged only** (check-only `rustfmt --check` over the `.rs` files this commit stages — it never auto-formats).
+Once enabled, verify with `git config --get core.hooksPath` (output should be the path you set; empty result means the commands above didn't take). `.githooks/pre-commit` then runs **nine steps** before every commit: LF line-ending normalization + bundle parity: staged files only (`scripts/verify-bundle-parity.py --staged-only …`) + FTL dedupe dry-run (`scripts/dedupe-ftl.py --dry-run`, when `.ftl` staged) + migration column-type lint (`scripts/verify-migration-column-types.py --staged-only`, when migrations are staged) + PG schema drift guard (`scripts/generate-pg-migration.py --check`, when any migration file, the migration registry, or the generator script is staged) + a conditional Go gate (gofmt re-stage + `go vet ./...`, only when `apps/license-server/*.go` is staged) + **FTL orphan lint** (`scripts/verify-ftl-orphans.py --staged-only`, only when a `.ftl` is staged) + **Rust format, staged only** (check-only `rustfmt --check` over the `.rs` files this commit stages — it never auto-formats) + **Rust compile, affected crates** (`cargo check --all-targets` over the crates this commit stages, added 2026-12-14 — the other eight never invoked cargo, and `HEAD` sat unbuildable for 207 commits because of it; this step is seconds, not the pre-push workspace check).
 
 Two corrections to keep this count honest, because it has been wrong twice:
 
@@ -228,4 +228,4 @@ If this passes locally, the PR is ready. For the full local matrix in one comman
 
 ---
 
-> last audited 12-11-26 by skill-drift-guard
+> last audited 16-12-26 by skill-drift-guard

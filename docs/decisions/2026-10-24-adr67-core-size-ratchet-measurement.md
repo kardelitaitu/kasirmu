@@ -188,3 +188,104 @@ grade the partition, and disabling the bucket assignment reddens exactly those t
 the matching message and exit 1; the live run is green at `db 27481 + non-db 13135 = 40616`; and
 a baseline **without** the new keys still grades exactly as before, which is the compatibility
 promise the optional-key design makes.
+
+## 9. Re-verified 2026-12-08 (docs-auditor) — and what the ratchet has done since
+
+**The most important reading in this ADR is no longer in this file.** D1's argument was that four
+raises in five days meant the ratchet was measuring something it could not influence. Re-measured
+at HEAD, there have been **five more raises since this ADR was written**, every one of them
+attributed, and the baseline's own `description` is where that record lives:
+
+| ceiling | when | what moved |
+|---|---|---|
+| 40,616 → 40,793 | 2026-10-25 (round 181) | `db_ceiling` 27,481 → 27,658; +177, all in the db budget |
+| 40,793 → 40,805 | 2026-10-26 (round 254) | `db_ceiling` 27,658 → 27,670; +12, the gift-card currency guard |
+| 40,805 → 40,809 | 2026-11-08 (round 117) | `non_db_ceiling` 13,135 → 13,139; +4, one migration registry entry |
+| 40,809 → 40,873 | 2026-11-09 | `non_db_ceiling` 13,139 → 13,203; +64, ADR-59 SEA market presets |
+| 40,873 → 40,900 | 2026-11-10 | `non_db_ceiling` 13,203 → 13,230; +27, statutory tax rate tables |
+
+So the whole-crate ceiling has gone **39,068 → 40,900: +1,832 lines across nine raises**, against
+the +1,548 across four that D1 was arguing about. **D1 was never ratified, and this table is the
+evidence rather than a complaint about it** — §4 says D1 "needs ratification", the status line says
+the same, and a proposal that is not adopted does not stop being a proposal because the behaviour
+it argued against continued. But a reader arriving at §1 sees "four raises on record" as the
+current state, and it is not. The state is nine.
+
+Two things worth noting in that table, because they cut against the pessimistic reading:
+`db_ceiling` has not moved since 2026-10-26 — the budget this ADR said a rise in means "SQL debt,
+a product decision" has been flat for six weeks, which is what D2 wanted a visible number to make
+possible. And every `non_db` raise since 2026-11-08 is small and named (+4, +64, +27), against
+four whole-crate raises of +1,548 / +365 / +1,348 / +180 in the week before the split. **The split
+did not stop the raises; it made them small and attributable**, which is a weaker claim than D2
+made but a measurable one.
+
+**Re-measured at HEAD — the numbers in §2 and §8, superseded:**
+
+- The gate is green: `db 27,670 (ceiling 27,670, +0) + non-db 13,230 (ceiling 13,230, +0)`, total
+  **40,900**. The partition still adds up exactly, and the whole-crate `ceiling` in
+  `scripts/core-size-baseline.json` is still left at the tree's measured value rather than
+  re-expressed in the new unit — the compatibility promise §8 makes is intact.
+- `--self-test` is **31/31**, not the 21/21 §8 records, and the checker has grown a second harness
+  the ADR does not mention: a **15/15 rung ladder**. Both pass.
+- §3.2's dependency measurement: `kasirmu-api` still reaches `kasirmu_core` from **39 files** —
+  exactly the figure the ADR gives — but the distinct qualified `kasirmu_core::` paths it uses
+  have grown from 41 to **54**. The claim §3.2 makes survives in the stronger direction: the edge
+  is bigger than when the ADR said extracting topology would not remove it.
+
+**Re-measured at HEAD — and EXACT, which is the surprising part.** All five per-file counts in §3
+are unchanged to the line, six weeks later, measured with the checker's own masker rather than by
+counting raw lines: `topology.rs` **669**, `workspace_type.rs` **15**, `db/popularity.rs` **834**,
+`db/audit.rs` **743**, `export/mod.rs` **620**. The crate grew by 284 production lines in that time
+and **none of it landed in any of the five files this ADR proposed extracting** — so the movable
+total is still 684 lines and still 1.7%. §1's other structural claims hold too: `modules/` carries
+**fourteen** modules and `crates/kasirmu-core/src/modules/` does not exist.
+
+**D3 was not executed, and that is not a defect:** `crates/kasirmu-core/src/topology.rs` and
+`workspace_type.rs` are still where they were, and `foundation/src/topology.rs` does not exist.
+D3 approved the move "in principle but NOT URGENT", to happen "when `topology.rs` is next edited
+for its own reasons" — and §3's own measurement shows it has not been edited. The decision and the
+tree agree.
+
+**Two citations in §3.1 have drifted, and one of them would send a reader to the wrong code:**
+
+- The two executable constants are `VENDORED` at `scripts/verify-topology-parity.py:104` and
+  `MATRIX` at `:111` — not `:91` and `:98`. The **shape** of the claim is intact and still the
+  point: of the places that name a `kasirmu-core` path, only those two are executable, and the rest
+  are prose in the docstring and in two operator-facing messages.
+- The gate is wired at `.github/workflows/dev-ci.yml:1572` (with its `--self-test` at `:1584`) and
+  at `scripts/check.sh:1128` (`--self-test` at `:1131`) — not `:1429` and `:967`.
+
+**NOT re-measured:** whether the `topologySemantics.json` byte-plant still produces
+`DRIFT ... first divergence around line 2`, and the `cargo test -p kasirmu-core --lib
+topology_matrix` lane. The gate's own `--self-test` was not run either.
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER RE-RECORD — 2 drifted
+     citations in §3.1, 4 superseded counts, 0 defects in the argument. This ADR is the clearest
+     case in the corpus of a document whose THESIS is checkable and whose ANCHORS are not:
+     the argument (a ratchet raised correctly every time is a changelog) is confirmed by the
+     baseline file it depends on, which now records FIVE raises after the ADR was written —
+     39,068 -> 40,900 across nine raises, against the four / +1,548 D1 argued about.
+     §9 above carries that table so a reader does not have to reconstruct it from a 7,000-character
+     JSON `description`.
+     THE TWO REAL DEFECTS, both in §3.1: `VENDORED` and `MATRIX` are at
+     `scripts/verify-topology-parity.py:104` and `:111` (recorded `:91`/`:98`), and the wiring is
+     `.github/workflows/dev-ci.yml:1572` and the `topology contract parity` step in
+     `scripts/check.sh` at line 1128 (recorded `:1429`/`:967`).
+     A reader following either coordinate lands somewhere unrelated.
+     THE SUPERSEDED COUNTS, all dated records rather than errors: total 40,616 -> 40,900,
+     db 27,481 -> 27,670, non-db 13,135 -> 13,230; `--self-test` 21/21 -> 31/31 plus a 15/15 rung
+     ladder the ADR never mentions; `kasirmu-api` distinct `kasirmu_core::` paths 41 -> 54.
+     THE STRONGEST RESULT IN THIS PASS: §3's five per-file masked production counts are unchanged
+     to the line six weeks later — 669 / 15 / 834 / 743 / 620, re-measured by importing
+     `verify-core-size.py`'s own `count_lines` rather than by counting raw lines (which would have
+     read `topology.rs` as 896 and been wrong by a third). The crate grew 284 lines and none of it
+     touched the five files the ADR proposed extracting, so the movable total is still 684 and the
+     extraction cost/benefit in §3 is still current.
+     RE-VERIFIED AND KEPT: 14 modules under `modules/`; `crates/kasirmu-core/src/modules/` absent;
+     the partition arithmetic 27,670 + 13,230 = 40,900; the whole-crate `ceiling` still left at the
+     tree's value rather than re-expressed; D3 unexecuted and correctly so (`topology.rs` still in
+     core, no `foundation/src/topology.rs`), which is what "approved in principle, not urgent"
+     predicted.
+     NOT MEASURED: the byte-plant DRIFT behaviour §3.1 describes, the `topology_matrix` cargo lane,
+     and the gate's `--self-test`. -->
+> last audited 08-12-26 by docs-auditor

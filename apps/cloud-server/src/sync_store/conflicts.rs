@@ -756,6 +756,15 @@ fn decide(
             merge_additive_deltas(stored_payload.as_deref(), Some(incoming_payload))
                 .or_else(|| stored_payload.clone())
         }
+        // SYNC-15: `Apply` is the ORDINARY case, not an edge one -- the
+        // incoming push causally follows what is stored (the same terminal
+        // pushing the same entity a second time, counter 1 then 2). It had
+        // no arm here, so it fell through to the catch-all below: the vector
+        // advanced while the BODY stayed at the entity's FIRST push. Every
+        // later review then compared against that stale side, and an
+        // `AutoMerge` of stock deltas summed against it, silently dropping
+        // every intervening delta.
+        Decision::Apply => Some(incoming_payload.to_string()),
         // The stored side won, or the pair is unresolved:
         //   * `LastWriterWins { winner_is_remote: false }` -- the
         //     winner's body must survive; writing the incoming one

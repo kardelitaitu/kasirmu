@@ -1,3 +1,12 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (4 major, 1 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. The Prerequisites tables had not been re-derived since the toolchain moved; the SAME file already documented the correct versions in its CI and Troubleshooting sections, so this was one document disagreeing with itself.
+     REPAIRED — Rust floor: the table said 1.80+; the workspace declares a higher one, so a 1.80 toolchain cannot build this repo.
+     REPAIRED — JDK: the table said 17+ and offered Android Studio's bundled JBR as an option, while the Troubleshooting rows below say 21 and name 17 the retired pin — and name the JBR as the thing that breaks Gradle.
+     REPAIRED — NDK: the table said 27.x and both env examples pinned `27.0.12077973`; CI installs a much later revision and exports it, so following the page produced a build against a different NDK than the pipeline.
+     REPAIRED — Android SDK: the table said 34+; the committed scaffold sets `compileSdk = 36` and `targetSdk = 36` (`apps/mobile-tauri/gen/android/app/build.gradle.kts:30`).
+     VERIFIED — the Android CI section needed no change: JDK 21 (`.github/workflows/android.yml:76`), the explicit NDK install (`.github/workflows/android.yml:92`), and the tag-only trigger were all correct when the 2026-10-11 pass checked them and are still correct.
+     VERIFIED — `minSdk = 26` (`apps/mobile-tauri/gen/android/app/build.gradle.kts:35`), which is the Android 8.0 floor the platform guides quote.
+     NOT RE-MEASURED — no APK was built, so the versions are checked against the workflow, the scaffold and the workspace manifest, not against a completed build. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 2 minor) · Re-audit of the mobile build guide; the 2026-10-08 and 2026-07-22 stamps are merged at the bottom as original evidence, delimiters stripped so they cannot nest. · MINOR 1: the Resources list labelled its link 'ADR #4: Frontend Restructure' while the target file is docs/decisions/2026-03-01-frontend-restructure.md, whose front matter reads num: 3 and title 'ADR #3: Frontend Restructure'. ADR #4 is a DIFFERENT decision (Store-First Tenancy & Workspace Type/Instance Architecture, 2026-07-10), so a reader following the label lands on the wrong record. Corrected to #3. · MINOR 2: the troubleshooting row for INSTALL_FAILED_UPDATE_INCOMPATIBLE told the reader to run `adb uninstall mu.kasir.tablet`. No such applicationId exists: apps/mobile-tauri/tauri.conf.json:5 sets identifier mu.kasir.mobile, and apps/mobile-tauri/gen/android/app/build.gradle.kts:34 sets applicationId = mu.kasir.mobile. The tablet app was com.ozpos.tablet before the rebrand (recorded in-tree at apps/mobile-tauri/src/state.rs:472), so the row named a bundle id that has never been the post-rebrand one; the command would have failed with 'Failure [DELETE_FAILED_INTERNAL_ERROR]'. Corrected, with the pre-rebrand spelling recorded beside it. · VERIFIED AND LEFT ALONE (each re-derived at HEAD, not inherited): every cited path resolves — ui/vite.mobile.config.ts, ui/src/main.mobile.tsx, ui/src/app/tablet/, ui/src/hooks/{useOrientation,useSwipe,useKeyboardAvoidance}.ts, ui/index.mobile.html, apps/mobile-tauri/{Cargo.toml,AGENTS.md}, apps/mobile-tauri/gen/android/, docs/guides/platform/ios-build-guide.md, .github/workflows/attic/ios.yml.bak; the crate-type claim is exact (Cargo.toml:12 = ["staticlib", "cdylib", "rlib"]); the CI section was re-read against the live .github/workflows/android.yml and is correct in every particular — triggers are push tags ['v*'] plus workflow_dispatch with NO pull_request, JDK 21 (:79), NDK 30.0.14904198 installed explicitly (:92) with ANDROID_NDK_HOME exported (:93), cargo-ndk installed (:126), beforeBuildCommand 'npm run build:mobile --prefix ../ui' taken from apps/mobile-tauri/tauri.conf.json:9 (:109), the keystore.properties block is conditional on ANDROID_KEYSTORE_BASE64 (:138-148) so an absent keystore yields an unsigned APK, and the four named secrets match the workflow's own header (:31-34); the retired-iOS record matches .github/workflows/attic/ios.yml.bak:13-19 which lists exactly the six APPLE_* / KEYCHAIN_PASSWORD names the page cites. · THE TWO PAGES IN THIS BATCH CARRY A DELIBERATE-REBRAND POLICY and it was honoured: ops/packaging/README.md retains three legacy `oz-pos` strings ON PURPOSE, and I verified all three are genuinely load-bearing — NF_PROJECT_ID at .github/workflows/dev-ci.yml:1675 defaults to 'oz-pos' with an in-file comment confirming the project was never renamed, and PREFIX_ALLOWLIST in .agents/skills/skill-drift-guard/scripts/detect.sh:802 contains 'oz-pos oz-cloud' as deliberate exceptions. `ops/install/uninstall.sh` keeps the legacy binary and .desktop names at :63-65 and :87-88 as upgrade cleanup, which is correct: install.sh writes its own kasir.mu.desktop (:282, :304) and removing the legacy sweep would strand pre-rebrand installs. · AMBIGUOUS, NOT CLAIMED AS DRIFT: the APK/AAB output filenames (kasirmu-mobile-arm64-v8a.apk, kasirmu-mobile.aab) are Tauri-bundler-generated and cannot be falsified without running a mobile build; tauri.conf.json's productName is 'kasir.mu', so the exact artifact name is not derivable from the tree. Left as written. · NOT re-measured: any real device round-trip, an actual APK/AAB/IPA build, the Android toolchain versions resolving on a host, and the iOS scaffold (still ungenerated — gen/apple/ does not exist, exactly as the prerequisite banner states). -->
 
 <!-- dead-ref-prefix-ok: apps/mobile-tauri/gen/ -->
@@ -40,7 +49,7 @@
 
 | Tool | Version | Install |
 |------|---------|---------|
-| **Rust** | stable (1.80+) | `rustup install stable` |
+| **Rust** | stable (1.88+) | `rustup install stable` |
 | **Node.js** | 22+ | `winget install OpenJS.NodeJS.LTS` or [nodejs.org](https://nodejs.org) |
 | **Tauri CLI** | ^2 | `cargo install tauri-cli --version "^2" --locked` |
 
@@ -48,9 +57,9 @@
 
 | Tool | Version | Install |
 |------|---------|---------|
-| **JDK** | 17+ | `winget install EclipseAdoptium.Temurin.17.JDK` or Android Studio bundled JDK |
-| **Android SDK** | 34+ | Android Studio → SDK Manager |
-| **Android NDK** | 27.x | SDK Manager → SDK Tools → NDK |
+| **JDK** | 21 | `winget install EclipseAdoptium.Temurin.21.JDK` (not Android Studio's bundled JBR — see Troubleshooting) |
+| **Android SDK** | platform 36 (the scaffold sets `compileSdk = 36`) | Android Studio → SDK Manager |
+| **Android NDK** | 30.0.14904198 | SDK Manager → SDK Tools → NDK (pin it to the revision CI installs) |
 | **cargo-ndk** | latest | `cargo install cargo-ndk --locked` |
 | **Rust targets** | 3 targets | `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android` |
 
@@ -58,8 +67,8 @@ Set these environment variables (or add to a `.env` file in the project root):
 
 ```env
 ANDROID_HOME=C:\Users\YourUser\AppData\Local\Android\Sdk
-ANDROID_NDK_HOME=C:\Users\YourUser\AppData\Local\Android\Sdk\ndk\27.0.12077973
-JAVA_HOME=C:\Program Files\Android\Android Studio\jbr
+ANDROID_NDK_HOME=C:\Users\YourUser\AppData\Local\Android\Sdk\ndk\30.0.14904198
+JAVA_HOME=C:\Program Files\Eclipse Adoptium\jdk-21
 ```
 
 ### iOS (macOS only)
@@ -122,8 +131,8 @@ cargo tauri ios build --release
 ```bash
 # Required for Android build tools
 export ANDROID_HOME=$HOME/Android/Sdk
-export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.0.12077973
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/30.0.14904198
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
 ```
 
 ### Build Commands
@@ -455,4 +464,4 @@ Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 majo
 Audit stamp: 2026-07-22 · Hermes-Agent · status: ACCURATE (0 findings, 1 low-severity observe) · all concrete paths verified: ui/vite.mobile.config.ts, ui/src/main.mobile.tsx, ui/src/app/tablet/, ui/src/hooks/{useOrientation,useSwipe,useKeyboardAvoidance}.ts, ui/index.mobile.html, .github/workflows/{android,ios}.yml, apps/mobile-tauri/Cargo.toml crate-type [staticlib,cdylib,rlib], apps/mobile-tauri/AGENTS.md (linked) · observe: line 429 references ui/dist-mobile/ as a stale build dir to delete — that is a gitignored vite build artifact, not in tree (expected; it is an instruction, not a claim the dir exists) · iOS/Android build commands + signing env vars match the mobile-tauri setup · WCAG 2.2 44x44 touch targets consistent with docs/a11y.md
 -->
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

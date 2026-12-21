@@ -158,6 +158,83 @@ async fn create_tax_rate_returns_400_on_validation_error() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+/// TAX-RATE-CEILING: the endpoint refuses a rate core would refuse, on the
+/// arm this suite can exercise.
+///
+/// The ceiling itself is pinned in `pg::tax_rates::tests` against the
+/// Postgres validator (the arm that used to accept any non-negative rate).
+/// This test pins the OTHER arm of the same endpoint, so a future change
+/// cannot make the two disagree again in either direction: the SQLite arm
+/// delegates to core `Store::create_tax_rate_scoped`, whose bound is
+/// `MAX_TAX_RATE_BPS`.
+#[tokio::test]
+async fn create_tax_rate_refuses_a_rate_above_the_device_ceiling() {
+    let mut over = body();
+    over.rate_bps = kasirmu_core::db::tax::MAX_TAX_RATE_BPS + 1;
+    let response = create_tax_rate(
+        State(state()),
+        HeaderMap::new(),
+        Extension(claims(None)),
+        Json(over),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "a rate the device layer refuses must not be creatable through the hub"
+    );
+}
+
+/// The update door shares the same bound as the create door.
+#[tokio::test]
+async fn update_tax_rate_refuses_a_rate_above_the_device_ceiling() {
+    let app_state = state();
+    let created = create_tax_rate(
+        State(app_state.clone()),
+        HeaderMap::new(),
+        Extension(claims(None)),
+        Json(body()),
+    )
+    .await
+    .into_response();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let bytes = to_bytes(created.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let id = json["id"].as_str().expect("created id").to_owned();
+
+    let update = UpdateTaxRateRequest {
+        name: "VAT 10%".into(),
+        rate_bps: kasirmu_core::db::tax::MAX_TAX_RATE_BPS + 1,
+        is_default: true,
+        is_inclusive: false,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+        rounding_mode: None,
+    };
+    let response = update_tax_rate(
+        State(app_state.clone()),
+        HeaderMap::new(),
+        Extension(claims(None)),
+        axum::extract::Path(id),
+        Json(update),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let db = app_state.db.lock().await;
+    let rate: i64 = db
+        .query_row(
+            "SELECT rate_bps FROM tax_rates WHERE name = 'VAT 10%' AND is_active = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rate, 1000, "the refused update left the row untouched");
+}
 #[tokio::test]
 async fn create_tax_rate_allows_duplicate_name() {
     // The store has NO uniqueness constraint on tax_rates.name (verified:

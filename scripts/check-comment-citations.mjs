@@ -1,0 +1,458 @@
+#!/usr/bin/env node
+// check-comment-citations.mjs -- census of comment citations: a `path:line`
+// written in a LEADING comment line whose coordinate cannot reach what it names.
+//
+// WHY IT EXISTS: two gates now walk this tree by comment citation and they are
+// blind in opposite directions. `scripts/check-citation-drift.mjs` grades only the
+// past-EOF and range-overrun classes, so a citation that drifted onto a blank or
+// punctuation-only line is invisible to it. `ui/src/__tests__/featureCommentPaths.test.ts`
+// grades the blank and punct classes but walks only the eight UI feature roots, so
+// `ui/e2e`, `ui/src/dev-mock`, `apps/`, `crates/`, `platform/`, `modules/`,
+// `foundation/`, `scripts/`, `website/` and `.agents/` are outside its reach. Round 25
+// named this follow-up ("a gate-ready census must grade the whole RANGE rather than
+// the first line, and read HEAD rather than the working tree"); round 37 cleared the
+// ui/src/__tests__ half by hand and measured the whole-repo population at 18 rows.
+//
+// GRADED CLASS: (a) the start line is past the target end of file; (b) a range
+// overruns it; (c) every line of the cited range is blank or punctuation-only, so no
+// comment can be about it. (c) is the class no gate could see outside the UI roots.
+//
+// NOT GRADED: a citation to a non-blank line is always accepted. The coordinate may
+// still be the wrong line -- that class needs a symbol anchor, which is the job of
+// `featureCommentPaths.test.ts` and `.agents/skills/docs-auditor/scripts/check-cite-lines.py`,
+// not of this gate. A gate that graded everything would be a gate nobody trusts.
+//
+// READS HEAD, NEVER THE WORKING TREE: `git ls-tree -r HEAD --name-only -z` plus one
+// `git cat-file --batch` round trip, so another lane in-flight edit is not graded
+// until it lands. That is the same contract the sibling gate carries, and it is why
+// this file cannot be used to blame a dirty tree.
+//
+// EXEMPTIONS: a claim about the past, not the tree -- the HIST verb list, the
+// past-tense list, an `AS OF <sha>` stamp within two lines or anywhere in the comment
+// block above the citation, and its own `comment-citation: allow` pragma (the
+// `dead-ref: ok:` idiom). Cost: under a second for the whole repo, no service, no net.
+
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { invokedAsMain } from './lib/entry-point.mjs';
+
+const NL = String.fromCharCode(10);
+
+/** The citation shape. A bare `path` with no `:N` is prose, not a coordinate. */
+const CITE = /([A-Za-z0-9_./-]+\.(?:rs|tsx?|css|js|mjs|cjs|go|py|sh|sql|kt|java|swift|md|ftl|toml|ya?ml|json|html)):(\d+)(?:-(\d+))?/g;
+/** The eight UI roots the sibling UI gate owns; two gates grading one line is a line with two opinions. */
+const EXCLUDED_PREFIXES = ['ui/src/features', 'ui/src/api', 'ui/src/hooks', 'ui/src/components', 'ui/src/utils', 'ui/src/app', 'ui/src/theme', 'ui/src/__tests__'];
+/** A claim about the past, not the tree. */
+const HIST_VERBS = /\b(moved|was|were|formerly|previously|used to|at tip|deleted|removed|retired)\b/i;
+/** The second spelling the round-37 census carried: a record of a build, not a pointer. */
+const HIST_PAST = /\b(built|constructed|interpolated|duplicated|hand-built)\b/i;
+/** A range pinned to a commit is counterfactual by construction. */
+const HIST_STAMP = /AS OF\s+[0-9a-f]{7,}|fix(?:ed)?\s+[0-9a-f]{7,}/i;
+/** The block-wide stamp: `AS OF <sha>` anywhere in the comment block above the line. */
+const BLOCK_AS_OF = /as of/i;
+const BLOCK_HEX = /[0-9a-f]{7,}/;
+/** The pragma, this gate own spelling of the `dead-ref: ok:` idiom. */
+const PRAGMA = 'comment-citation: allow';
+/** A line no comment can be about: nothing, or only structure. */
+const BLANK = /^[\s)\]\};,`]*$/;
+/** Comment openers per language family. A Rust attribute is not a comment. */
+const SLASH_MARKERS = ['//', '/*', '*'];
+const HASH_MARKERS = ['#'];
+const SQL_MARKERS = ['--'];
+const CITING_EXT = new Set(['.rs', '.ts', '.tsx', '.mjs', '.js', '.py', '.go', '.sh', '.sql', '.css']);
+
+/** Run git in `root`; hand back the raw spawn result so exit 1 is data, not a throw. */
+function git(root, args, input) {
+  const opts = { maxBuffer: 512 * 1024 * 1024 };
+  if (input !== undefined) opts.input = input;
+  const r = spawnSync('git', ['-c', 'user.name=comment-citations', '-c', 'user.email=comment-citations@invalid', '-C', root].concat(args), opts);
+  if (r.error) throw r.error;
+  return r;
+}
+
+function markersFor(ext) {
+  if (ext === '.py' || ext === '.sh') return HASH_MARKERS;
+  if (ext === '.sql') return SQL_MARKERS;
+  return SLASH_MARKERS;
+}
+
+function lineCount(text) {
+  if (text === '' || text === null || text === undefined) return 0;
+  const parts = text.split(NL);
+  return text.endsWith(NL) ? parts.length - 1 : parts.length;
+}
+
+/** HEAD paths, NUL-separated, so a path containing a space cannot be split. */
+function headPaths(root) {
+  const r = git(root, ['ls-tree', '-r', 'HEAD', '--name-only', '-z']);
+  if (r.status !== 0 || r.error) return null;
+  return r.stdout.toString('utf8').split('\0').filter((s) => s.length > 0);
+}
+
+/** Citing files: our extensions, minus every prefix the UI gate already grades. */
+function citingScope(paths) {
+  return paths.filter((p) => {
+    const ext = path.posix.extname(p).toLowerCase();
+    if (!CITING_EXT.has(ext)) return false;
+    return !EXCLUDED_PREFIXES.some((pre) => p === pre || p.startsWith(pre + '/'));
+  });
+}
+
+/** One cat-file --batch round trip: HEAD blob text for every requested path. */
+function headContents(root, relPaths) {
+  const map = new Map();
+  if (relPaths.length === 0) return map;
+  const req = relPaths.map((x) => 'HEAD:' + x).join(NL) + NL;
+  const r = git(root, ['cat-file', '--batch'], req);
+  if (r.status !== 0 || r.error) return map;
+  const buf = r.stdout;
+  let i = 0;
+  let idx = 0;
+  while (idx < relPaths.length && i < buf.length) {
+    const nl = buf.indexOf(0x0a, i);
+    if (nl < 0) break;
+    const parts = buf.toString('utf8', i, nl).trim().split(' ');
+    const size = Number(parts[2]);
+    if (parts[1] !== 'blob' || !Number.isFinite(size)) {
+      map.set(relPaths[idx], null);
+      i = nl + 1;
+      idx += 1;
+      continue;
+    }
+    const start = nl + 1;
+    map.set(relPaths[idx], buf.toString('utf8', start, start + size));
+    i = start + size + 1;
+    idx += 1;
+  }
+  return map;
+}
+
+/**
+ * Every LEADING comment line in a blob, with the block-comment depth threaded in
+ * one pass. A Rust attribute is not a comment opener, so `#[derive(..)]` cannot open a
+ * region that swallows the lines after it. Returns the per-line comment flags, which
+ * `isHistorical` also needs for its block walk.
+ */
+function commentScan(relPath, text) {
+  const ext = path.posix.extname(relPath).toLowerCase();
+  const markers = markersFor(ext);
+  const lines = text.split(NL);
+  const flags = [];
+  const rows = [];
+  let depth = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const tr = lines[i].trim();
+    const tracksBlocks = markers.indexOf('/*') >= 0;
+    const opened = tracksBlocks ? (lines[i].match(/\/\*/g) || []).length : 0;
+    const closed = tracksBlocks ? (lines[i].match(/\*\//g) || []).length : 0;
+    const wasInBlock = depth > 0;
+    depth = Math.max(0, depth + opened - closed);
+    const isComment = wasInBlock || opened > 0 || markers.some((m) => tr.startsWith(m));
+    flags.push(isComment);
+    if (!isComment) continue;
+    CITE.lastIndex = 0;
+    let m = CITE.exec(lines[i]);
+    while (m !== null) {
+      rows.push({ file: relPath, line: i + 1, target: m[1], from: Number(m[2]), to: m[3] === undefined ? null : Number(m[3]), text: tr });
+      m = CITE.exec(lines[i]);
+    }
+  }
+  return { rows, flags, lines };
+}
+
+/**
+ * A claim about the past, not the tree. Four spellings, in the order the census
+ * carried them: the verb list (cite line plus the line above, so a verb introduced in
+ * the previous sentence still binds), the past-tense list, an `AS OF <sha>` stamp
+ * within two lines, the pragma on the line or either neighbour, and the block-wide
+ * stamp -- an `AS OF` plus a commit-ish anywhere in the comment block ABOVE, which is
+ * the round-37 discovery (the stamp often sits one line BELOW the citation).
+ */
+function isHistorical(lines, flags, idx) {
+  const citeLine = (lines[idx - 1] || '') + ' ' + (lines[idx] || '');
+  if (HIST_VERBS.test(citeLine)) return true;
+  if (HIST_PAST.test(citeLine)) return true;
+  const lo = Math.max(0, idx - 2);
+  const hi = Math.min(lines.length - 1, idx + 2);
+  for (let k = lo; k <= hi; k += 1) {
+    if (HIST_STAMP.test(lines[k] || '')) return true;
+  }
+  for (let k = Math.max(0, idx - 1); k <= Math.min(lines.length - 1, idx + 1); k += 1) {
+    if ((lines[k] || '').includes(PRAGMA)) return true;
+  }
+  const block = [];
+  for (let up = idx - 1; up >= 0 && block.length < 14; up -= 1) {
+    const tr = (lines[up] || '').trim();
+    if (tr === '' || !flags[up]) break;
+    block.push(tr.toLowerCase());
+  }
+  if (block.length > 0) {
+    const joined = block.join(' ');
+    if (BLOCK_AS_OF.test(joined) && BLOCK_HEX.test(joined)) return true;
+  }
+  return false;
+}
+
+/** Near-path first, then a UNIQUE basename suffix. Ambiguous or absent means prose. */
+function resolveTarget(citingRel, tgt, pathSet) {
+  const dir = path.posix.dirname(citingRel);
+  const cands = [tgt, dir === '.' ? tgt : path.posix.join(dir, tgt), path.posix.join(dir, '..', tgt)];
+  for (const c of cands) {
+    if (pathSet.has(c)) return c;
+  }
+  let hit = null;
+  let count = 0;
+  for (const p of pathSet) {
+    if (p.endsWith('/' + tgt)) {
+      hit = p;
+      count += 1;
+      if (count > 1) return null;
+    }
+  }
+  return count === 1 ? hit : null;
+}
+
+/** Grade one repository against its own HEAD. */
+function analyse(root) {
+  let error = null;
+  const paths = headPaths(root);
+  if (paths === null) {
+    return { error: 'cannot read HEAD in ' + root + ' (not a git repository, or git is unavailable)', scanned: 0, citations: 0, unresolved: 0, exempt: 0, blank: 0, findings: [] };
+  }
+  const pathSet = new Set(paths);
+  const scope = citingScope(paths);
+  if (scope.length === 0) {
+    return { error: 'no comment-bearing source files in scope under ' + root, scanned: 0, citations: 0, unresolved: 0, exempt: 0, blank: 0, findings: [] };
+  }
+  const first = headContents(root, scope);
+  const rows = [];
+  const scan = new Map();
+  for (const rel of scope) {
+    const t = first.get(rel);
+    if (t === null || t === undefined) continue;
+    const got = commentScan(rel, t);
+    scan.set(rel, got);
+    for (const r of got.rows) rows.push(r);
+  }
+  const wanted = new Set();
+  for (const r of rows) {
+    const t = resolveTarget(r.file, r.target, pathSet);
+    if (t !== null) wanted.add(t);
+  }
+  const second = headContents(root, [...wanted].filter((t) => !first.has(t)));
+  const contents = new Map();
+  for (const [k, v] of first) contents.set(k, v);
+  for (const [k, v] of second) contents.set(k, v);
+  const findings = [];
+  let citations = 0;
+  let unresolved = 0;
+  let exempt = 0;
+  for (const row of rows) {
+    citations += 1;
+    const resolved = resolveTarget(row.file, row.target, pathSet);
+    if (resolved === null) { unresolved += 1; continue; }
+    const targetText = contents.get(resolved);
+    if (targetText === null || targetText === undefined) continue;
+    const src = scan.get(row.file);
+    if (isHistorical(src.lines, src.flags, row.line - 1)) { exempt += 1; continue; }
+    const n = lineCount(targetText);
+    if (n === 0) continue;
+    const targetLines = targetText.split(NL);
+    if (row.from > n) {
+      findings.push(Object.assign({}, row, { resolved, lines: n, kind: 'past-EOF' }));
+      continue;
+    }
+    if (row.to !== null && row.to > n) {
+      findings.push(Object.assign({}, row, { resolved, lines: n, kind: 'range-overrun' }));
+      continue;
+    }
+    const end = Math.min(row.to === null ? row.from : row.to, n);
+    let allBlank = true;
+    for (let k = row.from - 1; k < end; k += 1) {
+      if (!BLANK.test(targetLines[k] || '')) { allBlank = false; break; }
+    }
+    if (allBlank) findings.push(Object.assign({}, row, { resolved, lines: n, kind: 'blank-target' }));
+  }
+  return { error, scanned: scope.length, citations, unresolved, exempt, blank: findings.length, findings };
+}
+
+/** One finding, one line, one obvious repair. */
+function report(res) {
+  const out = [];
+  if (res.error) {
+    out.push('error: ' + res.error);
+    out.push('utility: reads HEAD, never the working tree -- a dirty file is not graded yet');
+    return out.join(NL);
+  }
+  out.push('comment-citations: ' + res.citations + ' comment citation(s) in ' + res.scanned + ' file(s) at HEAD; ' + res.findings.length + ' cannot reach what they name (' + res.exempt + ' historical, ' + res.unresolved + ' unresolvable)');
+  if (res.findings.length === 0) out.push('comment citations: no findings');
+  for (const f of res.findings) {
+    const span = f.to === null ? String(f.from) : String(f.from) + '-' + String(f.to);
+    const tag = f.kind === 'range-overrun' ? 'range overruns' : (f.kind === 'blank-target' ? 'target line is blank or punctuation-only' : 'past EOF');
+    out.push('  ' + f.file + ':' + f.line + ' -> ' + f.target + ':' + span + ' (' + tag + ') target has ' + f.lines + ' line(s) at HEAD');
+  }
+  return out.join(NL);
+}
+function lines() {
+  const a = Array.prototype.slice.call(arguments);
+  return a.join(NL);
+}
+
+/**
+ * A THROWAWAY git repo per case, so the ladder never touches the real tree. The
+ * round trip that matters most is the last one: a target edited on disk but not yet
+ * committed must not be graded, because this gate reads HEAD only.
+ */
+function makeFixture(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'comment-cit-'));
+  for (const rel of Object.keys(files)) {
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, files[rel]);
+  }
+  git(root, ['init', '--quiet']);
+  git(root, ['add', '-A']);
+  const c = git(root, ['commit', '-m', 'fixture']);
+  if (c.status !== 0) throw new Error('fixture commit failed: ' + c.stderr.toString('utf8'));
+  return root;
+}
+
+function want(label, got, expect) {
+  if (got === expect) return { label, ok: true, got: String(got), expect: String(expect) };
+  return { label, ok: false, got: JSON.stringify(got), expect: JSON.stringify(expect) };
+}
+
+function selfTest() {
+  const rows = [];
+  const cleanup = [];
+  // 1. a citation whose target line is blank is graded
+  let r = makeFixture({
+    't/one.rs': lines('pub fn keeper() -> i32 {', '', '    7', '}'),
+    't/cite.rs': lines('// one.rs:2 holds the body', 'pub fn keeper() -> i32 { 7 }'),
+  });
+  cleanup.push(r);
+  let got = analyse(r);
+  rows.push(want('a blank target line is graded', got.findings.length, 1));
+  rows.push(want('as the blank-target class', got.findings.length > 0 ? got.findings[0].kind : '-', 'blank-target'));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 2. past EOF
+  r = makeFixture({
+    't/two.rs': lines('pub fn x() {}', 'pub fn y() {}'),
+    't/cite2.rs': lines('// two.rs:9 holds the tail', 'pub fn a() {}'),
+  });
+  cleanup.push(r);
+  got = analyse(r);
+  rows.push(want('a coordinate past EOF is graded', got.findings.length, 1));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 3. range overrun
+  r = makeFixture({
+    't/three.rs': lines('pub fn x() {}', 'pub fn y() {}'),
+    't/cite3.rs': lines('// three.rs:1-40 spans the module', 'pub fn a() {}'),
+  });
+  rows.push(want('a range that overruns EOF is graded', analyse(r).findings.length, 1));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 4. HIST verb on the cite line
+  r = makeFixture({
+    't/four.rs': lines('pub fn x() {}', '', 'pub fn y() {}'),
+    't/cite4.rs': lines('// the blank line moved to four.rs:2 in the refactor', 'pub fn a() {}'),
+  });
+  rows.push(want('a moved-to claim is exempt', analyse(r).findings.length, 0));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 5. AS OF stamp within two lines
+  r = makeFixture({
+    't/five.rs': lines('pub fn x() {}', ''),
+    't/cite5.rs': lines('// five.rs:2 AS OF a1b2c3d4', 'pub fn a() {}'),
+  });
+  rows.push(want('an AS OF stamp is exempt', analyse(r).findings.length, 0));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 6. AS OF stamp two lines below the cite line (the block-wide discovery)
+  r = makeFixture({
+    't/six.rs': lines('pub fn x() {}', ''),
+    't/cite6.rs': lines('// six.rs:2 is gone', 'pub fn a() {}', '// AS OF 38d64900e^ the shape above was split out'),
+  });
+  rows.push(want('a stamp below the cite line, same block, is exempt', analyse(r).findings.length, 0));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 7. pragma on the line above
+  r = makeFixture({
+    't/seven.rs': lines('pub fn x() {}', ''),
+    't/cite7.rs': lines('// comment-citation: allow: deliberate blank target for the shape', '// seven.rs:2', 'pub fn a() {}'),
+  });
+  rows.push(want('the own pragma is exempt', analyse(r).findings.length, 0));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 8. a citation to a NON-blank line is not graded, even if the coordinate is wrong
+  r = makeFixture({
+    't/eight.rs': lines('// the header', 'pub fn x() {}', 'pub fn y() {}'),
+    't/cite8.rs': lines('// eight.rs:1 is the header, eight.rs:3 the tail', 'pub fn a() {}'),
+  });
+  rows.push(want('a non-blank target is not graded', analyse(r).findings.length, 0));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 9. the round trip: an uncommitted edit is invisible to this gate
+  r = makeFixture({
+    't/nine.rs': lines('pub fn x() {}', 'pub fn y() {}'),
+    't/cite9.rs': lines('// nine.rs:2 is the tail', 'pub fn a() {}'),
+  });
+  cleanup.push(r);
+  fs.writeFileSync(path.join(r, 't/nine.rs'), lines('pub fn x() {}', ''));
+  rows.push(want('an uncommitted target edit is invisible', analyse(r).findings.length, 0));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 10. an unresolvable target is prose, not a finding
+  r = makeFixture({
+    't/cite10.rs': lines('// see nowhere.rs:12 for the shape', 'pub fn a() {}'),
+  });
+  rows.push(want('an unresolvable target is not a finding', analyse(r).findings.length, 0));
+  fs.rmSync(r, { recursive: true, force: true });
+  for (const c of cleanup) fs.rmSync(c, { recursive: true, force: true });
+  const pass = rows.filter((x) => x.ok).length;
+  for (const row of rows) {
+    if (row.ok) {
+      console.log('PASS ' + row.label + ' = ' + row.expect);
+    } else {
+      console.log('FAIL ' + row.label + ' got ' + row.got + ' want ' + row.expect);
+    }
+  }
+  return pass === rows.length ? 0 : 1;
+}
+
+/**
+ * Flags: --self-test runs the ladder; --json emits the machine shape; --root <dir>
+ * grades another checkout. No flag grades this repo. Exit 0 clean, 1 findings,
+ * 2 the census could not run (a git failure or an empty population) -- an empty scan
+ * must never read as a pass.
+ */
+function main() {
+  const argv = process.argv.slice(2);
+  const asJson = argv.indexOf('--json') >= 0;
+  const selfFlag = argv.indexOf('--self-test') >= 0;
+  const rootFlag = argv.indexOf('--root');
+  const root = rootFlag >= 0 && argv[rootFlag + 1] ? argv[rootFlag + 1] : process.cwd();
+  if (selfFlag) {
+    const code = selfTest();
+    if (code === 0) console.log('SELF-TEST OK (10 cases: graded classes, exemption vocabulary, the HEAD round trip)');
+    return code;
+  }
+  let res;
+  try {
+    res = analyse(root);
+  } catch (e) {
+    console.log('error: ' + e.message);
+    console.log('utility: reads HEAD, never the working tree -- a dirty file is not graded yet');
+    return 2;
+  }
+  if (asJson) {
+    console.log(JSON.stringify({ scanned: res.scanned, citations: res.citations, unresolved: res.unresolved, exempt: res.exempt, findings: res.findings }, null, 2));
+  } else {
+    console.log(report(res));
+  }
+  if (res.error) return 2;
+  return res.findings.length === 0 ? 0 : 1;
+}
+
+/**
+ * The one sanctioned footer shape. Compare the CALLER path against THIS module by
+ * realpath on both sides -- never a raw compare of the two spellings as text, which
+ * is the seventh copy of the idiom `scripts/lib/entry-point.mjs` exists to end and
+ * the reason `scripts/check-entry-point-guard.mjs` exists after it.
+ */
+if (invokedAsMain(process.argv[1], import.meta.url)) process.exit(main(process.argv));

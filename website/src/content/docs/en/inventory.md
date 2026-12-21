@@ -3,7 +3,7 @@ title: Inventory & Warehouses
 description: Track stock across warehouses with movement history.
 category: guides
 order: 3
-updated: "2026-10-01"
+updated: "2026-12-08"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · STAMP MERGED: the 2026-09-09 DSH body is preserved verbatim at the bottom. · MINOR, FIXED (the 09-09 finding's own consequence): that pass recorded that the Inventory Transaction Log is "registered NOWHERE" and cannot be opened from any screen — but the page STILL ended by telling a reader it "lists every movement", with only a parenthetical the writer could miss. The reachability fact is now stated where the claim is made, so a reader does not go looking for a screen that no nav item opens. · RE-VERIFIED AT HEAD (2026-10-11), all still true: per-product-per-location stock with the register's deduction location; sales decrement stock automatically; the location picker switches the view; the SEVEN adjustment reasons verbatim (shared-ui/locales/inventory.ftl:40-46 — restock, stock-take, return, damaged, write-off, transfer, other — matching the page's list one-for-one); every adjustment writes a movement ledger entry (58 refs under crates/kasirmu-core/src/db/products_stock_adjust/); stock counts run against an inventory shift with status filters and a detail/history view; thresholds are per-location with a "Global (All Locations)" fallback and independent enable/disable (ui/src/features/inventory/ThresholdConfigScreen.tsx:124,161-164,212,313); transit audit carries the OVERDUE flag (TransitAuditScreen.tsx, 3 refs). · NOT re-measured: the Inventory Report print/CSV output and the transfer-reversal path on a live database. · CONVENTION: this is a user-facing Astro page; the footer below is an internal marker that rehype-strip-audit-footer.mjs removes from the built site. -->
@@ -86,7 +86,30 @@ The **Inventory Report** shows stock, threshold, unit price and cost, margin,
 and stock value per product, and can be printed or exported as CSV. The
 **Inventory Transaction Log** is the ledger behind all of it, covering sales,
 voids, refunds, transfers, received purchase orders, stock counts, and manual
-adjustments — where stock came from and went. (The log screen is part of the
-app, though it is not currently reachable from any navigation menu.)
+adjustments — where stock came from and went. The log is its own screen: **Transaction
+Log**, in the Inventory section of the menu, behind the same `inventory:view`
+permission as the rest of this page.
 
-> last audited 11-10-26 by docs-auditor
+### Re-verified 2026-12-08 — the log became reachable, and the page still hid it
+
+Nearly every claim on this page re-derived and held: the six adjustment reasons plus the custom
+one are `inv-reason-restock` … `inv-reason-other` at `shared-ui/locales/inventory.ftl:40-46`; the
+threshold fallback is the `Global (All Locations)` option at `inventory.ftl:152`; purchase-order
+receipt runs through `receive_purchase_order` (`crates/kasirmu-bridge/src/purchasing.rs:483`) and
+`receive_purchase_order_with_lines` (`:498`); and the report's print/CSV affordances are the ones
+this page names.
+
+**The correction.** The page ended by telling readers the Transaction Log "is not currently
+reachable from any navigation menu". That was true when it was written and stopped being true when
+round 161 registered the route *and* a menu entry for it: `registerInventoryFeature` registers the
+`inventory-log` page and then a `registerNavItem` for the same route, `label: 'Transaction Log'`,
+`i18nKey: 'nav-inventory-log'`, `section: 'inventory'`
+(`ui/src/features/inventory/register.tsx:38` and `:40-48`). The menu key itself is
+`nav-inventory-log` (`shared-ui/locales/shared.ftl:336`), and its Indonesian twin
+`nav-inventory-log` is at `shared-ui/locales/shared.id.ftl:301`. The code comment above the registration says as much:
+"this was a missing route, not a shell asymmetry". The parenthetical is gone and the sentence now
+says where the screen is. Worth recording that the 2026-10-11 pass is what propagated the stale
+claim — it *added* the parenthetical to this twin for parity, on the reasoning that it was "the
+one sentence a reader would act on".
+
+> last audited 08-12-26 by docs-auditor

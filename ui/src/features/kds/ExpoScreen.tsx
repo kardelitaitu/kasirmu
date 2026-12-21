@@ -29,13 +29,14 @@
 //     ticket whose served_at the backend never records shows no recall row.
 //     A true bump-by-bump audit trail would need a new read command that
 //     only the backend (Agent 2's event work) can add.
-//   • LIMITATION (stamped): the recall Restore action calls
-//     `update_kds_status_scoped(id, 'ready')`, a backward transition. The
-//     frontend ladder (`kdsStatus.ts`) is forward-only, so this deliberately
-//     bypasses it; whether the Rust side accepts served → ready could not be
-//     verified from the UI (no existing screen performs a reverse move — the
-//     Completed tab's Reopen only switches tabs). If the backend rejects it,
-//     the operator sees `kds-expo-recall-failed` and nothing else changes.
+//   • The recall Restore action calls `update_kds_status_scoped(id, 'ready')`,
+//     a backward transition the frontend ladder (`kdsStatus.ts`) is right to
+//     refuse, so this deliberately bypasses it. The Rust side accepts it:
+//     `Store::recall_kds_order` (KDS-02) is the operator-only writer that moves
+//     a served ticket back to preparing/ready and walks its line items back
+//     with it, while `Store::update_kds_status` stays forward-only so a stale
+//     replay cannot resurrect a cleared ticket. A refused recall still
+//     surfaces as `kds-expo-recall-failed`.
 //
 // Line items (course groups + modifier badges) come for free: each ticket is
 // a KdsTicketCard, the same component the kitchen board renders (which in
@@ -324,7 +325,7 @@ export default function ExpoScreen() {
 
   // Recall: put a wrongly-served ticket back on the pass. This is a BACKWARD
   // transition (served → ready) that the forward-only UI ladder never emits;
-  // see the file header's stamped limitation.
+  // see the file header note on the recall writer.
   const restoreOrder = useCallback(async (order: KdsOrder) => {
     if (recallBusy.has(order.id)) return;
     setRecallBusy((prev) => {

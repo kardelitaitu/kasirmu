@@ -43,6 +43,9 @@ pub async fn link_device_google(
         &api_key,
         &machine_id,
         LINK_WAIT,
+        // Android registers the scheme in the manifest (intent-filter VIEW + BROWSABLE, data
+        // scheme "kasirmu"), so the tab can offer a button straight back into the app.
+        kasirmu_bridge::desktop_link::BrowserHandoff::DeepLink("kasirmu://return"),
         move |url: String| {
             let app_handle = app_handle.clone();
             async move {
@@ -68,7 +71,7 @@ pub async fn link_device_google(
     };
     // The link earned a sync credential whenever the server could issue one; store it now so
     // the device is ready to sync (ADR #54 §2.5 step 7).
-    store_earned_credential(&state, account.terminal.as_ref()).await?;
+    store_earned_credential(&state, account.terminal.as_ref()).await;
     Ok(account)
 }
 
@@ -110,7 +113,7 @@ pub async fn link_device_email_consume(
         &code,
     )
     .await?;
-    store_earned_credential(&state, account.terminal.as_ref()).await?;
+    store_earned_credential(&state, account.terminal.as_ref()).await;
     Ok(account)
 }
 
@@ -153,13 +156,22 @@ pub async fn login_with_email_password(
 ///
 /// A link that earned nothing is not an error: the account is linked either way, and the reply's
 /// `issued` flag is what tells the two apart.
+///
+/// A storage failure is also not a link failure — the device is linked either way, and reporting
+/// this as "Could not sign in with Google" would deny an outcome that did happen. Logged, not
+/// propagated; a missing credential shows on the sync settings surface instead.
 async fn store_earned_credential(
     state: &State<'_, AppState>,
     terminal: Option<&kasirmu_core::desktop_link::TerminalCredential>,
-) -> Result<(), AppError> {
+) {
     let ctx = state.bridge_ctx();
-    kasirmu_bridge::sync::store_linked_terminal(&ctx, terminal).await?;
-    Ok(())
+    if let Err(error) = kasirmu_bridge::sync::store_linked_terminal(&ctx, terminal).await {
+        tracing::warn!(
+            %error,
+            "device link succeeded but the sync credential could not be stored; \
+             the account is linked and sync can be re-enabled in Settings"
+        );
+    }
 }
 
 /// Starts a tablet device-code pairing session (ADR #56 §2.5 / §5 Q1).
@@ -190,7 +202,7 @@ pub async fn poll_device_pairing(
     if resp.status == "claimed"
         && let Some(ref terminal) = resp.terminal
     {
-        store_earned_credential(&state, Some(terminal)).await?;
+        store_earned_credential(&state, Some(terminal)).await;
     }
     Ok(resp)
 }

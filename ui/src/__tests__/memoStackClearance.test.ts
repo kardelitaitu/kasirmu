@@ -84,6 +84,7 @@ const SHEETS = {
     __dirname,
     '../features/restaurant/components/RestaurantCartSheet.css',
   ),
+  retail: resolve(__dirname, '../features/retail/RetailPosScreen.css'),
 } as const;
 
 function readSheet(path: string): string {
@@ -315,7 +316,142 @@ describe('Memo stack clearance — the token chain', () => {
     ).toBe(true);
   });
 
-  it('no other sheet declares the token — exactly one default, five scoped overrides, one consumer', () => {
+  it('the retail POS function bar and SKU bar clear the stack (its own chain link)', () => {
+    // The retail POS is a fullscreen branch (no .app-layout ancestor), so the
+    // fixed stack kept the :root --space-6 gutter and painted over the bottom
+    // function bar. Measured at 1440x900: fn bar y 860.5-900, stack y 742-879
+    // — the F1-F7 shortcut chips sat 18.5px under the lowest memo bubble.
+    // The SKU bar sits directly above the fn bar and is bottom chrome too:
+    // with only the fn bar cleared, two live memos landed on y 704-841 and
+    // covered the SKU input (y 814-849). Its height is the 44px control
+    // (--touch-target-min) + 2 * --space-2 padding + the 1px top border.
+    const css = readSheet(SHEETS.retail);
+    const bodyRule = blocksOf(css, 'body:has\\(\\.retail-fn-bar\\)');
+    expect(
+      bodyRule.length,
+      'RetailPosScreen.css must declare --memo-bottom-inset on body:has(.retail-fn-bar) — the fullscreen retail POS has no shell ancestor, so the fixed stack falls back to the :root gutter and covers the function bar',
+    ).toBeGreaterThan(0);
+    expect(
+      bodyRule.some((b) => /--memo-bottom-inset:\s*calc\(\s*var\(--space-11\)\s*\+\s*var\(--touch-target-min\)\s*\+\s*2\s*\*\s*var\(--space-2\)\s*\+\s*1px\s*\+\s*var\(--space-6\)\s*\)/.test(b)),
+      'RetailPosScreen.css body:has(.retail-fn-bar) --memo-bottom-inset must be calc(var(--space-11) + var(--touch-target-min) + 2 * var(--space-2) + 1px + var(--space-6)) — the function bar (--space-11) plus the SKU bar above it (44px control + vertical padding + 1px border) plus the shared gutter',
+    ).toBe(true);
+  });
+
+  it('the retail product grid and sub-view scroller reserve the memo band (their own chain link)', () => {
+    // ADDED after measuring 1440x900 with three live memos (?memos=3): the
+    // stack x 21-499 y 572.5-781.5 sat over the last product rows (y 566-802),
+    // and elementFromPoint(200, 590/660/730/750) returned .memo-banner-title /
+    // .memo-banner-text — a click meant for a product opened the memo instead.
+    // The grid scroller ends above the SKU + function bars, so its padding
+    // subtracts that chrome from the inset band; the sub-view scroller runs to
+    // the viewport bottom and uses the band directly (same formula as
+    // SettingsNavTree.css / WorkspaceHome.css).
+    const css = readSheet(SHEETS.retail);
+    const grid = blocksOf(css, 'body:has\\(\\.memo-stack\\) \\.retail-grid');
+    expect(
+      grid.length,
+      'RetailPosScreen.css must declare body:has(.memo-stack) .retail-grid — the fixed stack intercepts clicks on the last product rows at scroll end',
+    ).toBeGreaterThan(0);
+    expect(
+      grid.some((b) =>
+        /padding-bottom:\s*calc\([^;]*var\(--memo-bottom-inset,\s*var\(--space-6\)\)[^;]*\+\s*215px[^;]*\+\s*var\(--space-2\)[^;]*-\s*var\(--space-11\)[^;]*-\s*var\(--touch-target-min\)[^;]*-\s*2\s*\*\s*var\(--space-2\)[^;]*-\s*2px/.test(
+          b.replace(/\s+/g, ' '),
+        ),
+      ),
+      'body:has(.memo-stack) .retail-grid padding-bottom must reserve the memo band (inset + 215px + space-2) minus the SKU + function bar chrome',
+    ).toBe(true);
+    // Tile view: react-window's Grid is its own scrollport (role="grid") inside
+    // .retail-grid, so the band must live on that inner element and the outer
+    // box must drop its padding or the inner viewport shrinks (measured
+    // 1440x900: 401px instead of 643px).
+    const tileOuter = blocksOf(css, 'body:has\\(\\.memo-stack\\) \\.retail-grid:has\\(> \\[role="grid"\\]\\)');
+    expect(
+      tileOuter.some((b) => /padding-bottom:\s*0/.test(b)),
+      'body:has(.memo-stack) .retail-grid:has(> [role="grid"]) must drop padding-bottom: 0 — tile view scrolls its inner react-window Grid',
+    ).toBe(true);
+    const tileInner = blocksOf(css, 'body:has\\(\\.memo-stack\\) \\.retail-grid > \\[role="grid"\\]');
+    expect(
+      tileInner.length,
+      'RetailPosScreen.css must reserve the memo band on the tile-view scrollport .retail-grid > [role="grid"]',
+    ).toBeGreaterThan(0);
+    expect(
+      tileInner.some((b) =>
+        /padding-bottom:\s*calc\([^;]*var\(--memo-bottom-inset,\s*var\(--space-6\)\)[^;]*\+\s*215px[^;]*\+\s*var\(--space-2\)[^;]*-\s*var\(--space-11\)[^;]*-\s*var\(--touch-target-min\)[^;]*-\s*2\s*\*\s*var\(--space-2\)[^;]*-\s*2px/.test(
+          b.replace(/\s+/g, ' '),
+        ),
+      ),
+      'body:has(.memo-stack) .retail-grid > [role="grid"] padding-bottom must reserve the memo band minus the SKU + function bar chrome',
+    ).toBe(true);
+    const subview = blocksOf(css, 'body:has\\(\\.memo-stack\\) #retail-subview-main');
+    expect(
+      subview.length,
+      'RetailPosScreen.css must declare body:has(.memo-stack) #retail-subview-main — the History/Table sub-view scroller runs to the viewport bottom under the fixed stack',
+    ).toBeGreaterThan(0);
+    expect(
+      subview.some((b) =>
+        /padding-bottom:\s*calc\(\s*var\(--memo-bottom-inset,\s*var\(--space-6\)\)\s*\+\s*215px\s*\+\s*var\(--space-2\)\s*\)/.test(b),
+      ),
+      'body:has(.memo-stack) #retail-subview-main padding-bottom must be calc(var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2))',
+    ).toBe(true);
+    // Stock Inquiry's ProductLookupScreen root carries height: 100%; unless it
+    // grows with its content, .product-grid overflows it and buries the host
+    // scroller's padding-bottom under that overflow (measured 1024x800 with
+    // three live memos: the lowest card still ended at y 777 under the stack).
+    const plCss = readFileSync(resolve(__dirname, '../features/products/ProductLookupScreen.css'), 'utf-8').replace(/\r\n/g, '\n');
+    const plLookup = blocksOf(plCss, 'body:has\\(\\.memo-stack\\) #retail-subview-main \\.product-lookup');
+    expect(
+      plLookup.length,
+      'ProductLookupScreen.css must let .product-lookup grow (height: auto) while hosted in #retail-subview-main with a memo stack — otherwise the host scroller padding is buried',
+    ).toBeGreaterThan(0);
+    expect(
+      plLookup.some((b) => /height:\s*auto/.test(b)),
+      'body:has(.memo-stack) #retail-subview-main .product-lookup must declare height: auto',
+    ).toBe(true);
+  });
+
+  it('the retail sidebar hides the memo stack while it is open (no paint over the panel)', () => {
+    // ADDED after measuring the sidebar-open layout at 1440x720 with two live
+    // memos: the fixed stack (z --z-overlay 300) painted over the sidebar
+    // (z --z-dropdown 100) — Lock Terminal y 458-504 returned .memo-banner-title
+    // from elementFromPoint at its centre, and the close chips sat on top of
+    // the panel. The sidebar is the active surface while open, so the stack
+    // yields to it rather than being raised above it.
+    const css = readSheet(SHEETS.memo);
+    const rule = blocksOf(css, 'body:has\\(#retail-sidebar-panel\\) \\.memo-stack');
+    expect(
+      rule.length,
+      'MemoBanner.css must hide .memo-stack while the retail sidebar panel (#retail-sidebar-panel) is open — the stack paints above the sidebar panel and intercepts its rows',
+    ).toBeGreaterThan(0);
+    expect(
+      rule.some((b) => /display:\s*none/.test(b)),
+      'body:has(#retail-sidebar-panel) .memo-stack must declare display: none',
+    ).toBe(true);
+  });
+
+  it('a modal dialog hides the memo stack while it is open (the dialog owns the screen)', () => {
+    // ADDED after measuring 960x720 with ?memos=3 in the Store POS: the
+    // fixed stack (z --z-overlay 300) is a sibling of .workspace-fullscreen
+    // under #root, while the retail dialogs are position:fixed z-index 1000
+    // INSIDE .retail-pos — and .retail-pos's container-type: inline-size
+    // (plus the workspace enter animation) traps those dialogs in a lower
+    // stacking context. The shortcut modal's Close button (x 348-612
+    // y 535-579) hit-tested to .memo-banner-title at x 361/388/414, so the
+    // bubbles sat above the dialog. A mounted aria-modal dialog is the active
+    // surface, so the stack yields to it — keyed on the ARIA attribute every
+    // dialog already carries, not on any screen class.
+    const css = readSheet(SHEETS.memo);
+    const rule = blocksOf(css, 'body:has\\(\\[aria-modal="true"\\]\\) \\.memo-stack');
+    expect(
+      rule.length,
+      'MemoBanner.css must hide .memo-stack while an aria-modal dialog is open — the stack otherwise paints above modal dialogs',
+    ).toBeGreaterThan(0);
+    expect(
+      rule.some((b) => /display:\s*none/.test(b)),
+      'body:has([aria-modal="true"]) .memo-stack must declare display: none',
+    ).toBe(true);
+  });
+
+  it('no other sheet declares the token — exactly one default, six scoped overrides, one consumer', () => {
     // Scopes: :root default (tokens), .tablet-shell (tablet),
     // .app-layout (desktop), body:has(.settings-footer) (settings),
     // body:has(.restaurant-floating-cart-bar) (restaurant portrait bar),
@@ -343,8 +479,59 @@ describe('Memo stack clearance — the token chain', () => {
     }
     expect(
       foreign,
-      'only tokens.css, tablet.css, AppLayout.css, SettingsPage.css, RestaurantFloatingCartBar.css, RestaurantCartSheet.css and MemoBanner.css may touch --memo-bottom-inset; these files declare it outside the chain',
+      'only tokens.css, tablet.css, AppLayout.css, SettingsPage.css, RestaurantFloatingCartBar.css, RestaurantCartSheet.css, RetailPosScreen.css and MemoBanner.css may touch --memo-bottom-inset; these files declare it outside the chain',
     ).toEqual([]);
+  });
+});
+
+describe('Retail reminder popup clearance', () => {
+  // The reminder popup is fixed (z 900) with clickable rows, so without a band
+  // on the product scroller it paints over the right-hand end of the product
+  // rows and intercepts their add/edit buttons. Measured 1440x900 with one
+  // low-stock reminder: popup x 873-1083 y 762-806 over rows ending y 802;
+  // scroll end (scrollTop 1113) still left the last visible row under it.
+  // 1024x768: popup x 457-667 y 630-674 over the row at y 612-671.
+  const POPUP_PADDING =
+    /padding-bottom:\s*calc\(\s*var\(--space-10\)\s*\+\s*var\(--space-6\)\s*\+\s*3\s*\*\s*var\(--space-8\)\s*\+\s*2\s*\*\s*var\(--space-1\)\s*-\s*var\(--touch-target-min\)\s*\+\s*var\(--space-2\)\s*\)/;
+
+  it('reserves the popup band on the retail grid only when the memo stack is absent', () => {
+    const css = readSheet(SHEETS.retail);
+    const grid = blocksOf(
+      css,
+      'body:has\\(\\.retail-reminder-popup\\):not\\(:has\\(\\.memo-stack\\)\\) \\.retail-grid',
+    );
+    expect(
+      grid.length,
+      'RetailPosScreen.css must declare body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid — the fixed popup intercepts clicks on the last product rows at scroll end',
+    ).toBeGreaterThan(0);
+    expect(
+      grid.some((b) => POPUP_PADDING.test(b.replace(/\s+/g, ' '))),
+      'the popup grid band must be calc(space-10 + space-6 + 3 * space-8 + 2 * space-1 - touch-target-min + space-2): popup bottom offset + worst-case 3-row height, minus fn bar and SKU bar chrome, plus a gutter',
+    ).toBe(true);
+  });
+
+  it('moves the popup band onto the tile scrollport so the inner viewport keeps its height', () => {
+    const css = readSheet(SHEETS.retail);
+    const outer = blocksOf(
+      css,
+      'body:has\\(\\.retail-reminder-popup\\):not\\(:has\\(\\.memo-stack\\)\\) \\.retail-grid:has\\(> \\[role="grid"\\]\\)',
+    );
+    expect(
+      outer.some((b) => /padding-bottom:\s*0/.test(b)),
+      'body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid:has(> [role="grid"]) must drop padding-bottom: 0',
+    ).toBe(true);
+    const inner = blocksOf(
+      css,
+      'body:has\\(\\.retail-reminder-popup\\):not\\(:has\\(\\.memo-stack\\)\\) \\.retail-grid > \\[role="grid"\\]',
+    );
+    expect(
+      inner.length,
+      'RetailPosScreen.css must reserve the popup band on the tile-view scrollport .retail-grid > [role="grid"]',
+    ).toBeGreaterThan(0);
+    expect(
+      inner.some((b) => POPUP_PADDING.test(b.replace(/\s+/g, ' '))),
+      'the tile inner scrollport must carry the same popup band calc as the table scroller',
+    ).toBe(true);
   });
 });
 

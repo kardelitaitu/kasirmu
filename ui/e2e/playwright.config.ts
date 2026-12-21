@@ -44,8 +44,15 @@ export default defineConfig({
   // Retry twice on CI to reduce flaky-test noise.
   retries: process.env['CI'] ? 2 : 0,
 
-  // Run all tests in parallel (up to 4 workers).
-  workers: process.env['CI'] ? 2 : 4,
+  // Run all tests in parallel, with a LOCAL pool cap the caller can widen.
+  // MEASURED 2026-12-09 on a 12-core host: the full suite ran 4 workers against a
+  // still-compiling cold Vite dev server and 38 specs died on the plain 90s test
+  // timeout; re-run ALONE the identical specs pass in 1.7-3.0s each
+  // (restaurant-qris-mode.spec.ts 4/4 in 5.5s; payments-credential-boundary +
+  // settings-cards 10/10 in 8.8s), i.e. the timeout is browser-queueing on a cold
+  // dev server, not a defect. 2 workers is the local ceiling that keeps the
+  // loginAs() budget (60s) inside the 90s timeout; E2E_WORKERS overrides it.
+  workers: process.env['CI'] ? 2 : (Number(process.env['E2E_WORKERS']) || 2),
 
   // Per-test timeout. loginAs() (helpers.ts) is a SEQUENTIAL chain of
   // condition-based waits that can consume up to 60s on a cold Vite dev

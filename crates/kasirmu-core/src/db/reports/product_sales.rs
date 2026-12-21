@@ -204,7 +204,8 @@ pub struct CategoryBreakdownRow {
 pub struct InventoryTurnoverRow {
     /// Units sold across completed sales in the range.
     pub units_sold: i64,
-    /// Units on hand at the location (from `stock_summary`).
+    /// Units on hand at the queried location, or at every location when the
+    /// query named none (from `stock_summary`).
     pub stock_on_hand: i64,
     /// Number of catalog products.
     pub sku_count: i64,
@@ -479,8 +480,14 @@ impl Store<'_> {
         Ok(rows)
     }
 
-    /// Stock-turnover snapshot for a date range at one location: units sold
-    /// over the period vs stock on hand, plus the catalog size.
+    /// Stock-turnover snapshot for a date range: units sold over the period vs
+    /// stock on hand, plus the catalog size.
+    ///
+    /// `location_id` narrows the stock half to one inventory location. An EMPTY
+    /// id means every location, which is what the analytics Inventory card asks
+    /// for: its units-sold numerator counts every sale line in the store, so a
+    /// single-location denominator would divide store-wide sales by one shelf
+    /// (TURNOVER-01).
     pub fn inventory_turnover(
         &self,
         start_date: &str,
@@ -498,7 +505,7 @@ impl Store<'_> {
                  WHERE s.status = 'completed' AND DATE(s.created_at, ?4) BETWEEN ?1 AND ?2)
                     AS units_sold,
                 (SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) FROM stock_summary
-                 WHERE location_id = ?3) AS stock_on_hand,
+                 WHERE ?3 = '' OR location_id = ?3) AS stock_on_hand,
                 (SELECT COUNT(*) FROM products) AS sku_count",
             params![start_date, end_date, location_id, tz],
             |row| {

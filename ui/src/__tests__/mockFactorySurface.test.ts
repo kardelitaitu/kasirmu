@@ -333,7 +333,7 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // `printEdcSettlementSlipScoped` joined 2026-10-07 and is recorded rather than
   // mocked, deliberately. It is fully wired on the Rust side — registered in BOTH
   // shells (desktop-tauri/lib.rs:1505, mobile-tauri/lib.rs:1221) and implemented in
-  // kasirmu-bridge/src/hardware.rs:631 — but it has ZERO callers under ui/src: the
+  // kasirmu-bridge/src/hardware.rs:736 — but it has ZERO callers under ui/src: the
   // only occurrence is its own definition at api/hardware.ts:103. So no suite can
   // route through it, and a mock would configure nothing. This is the case the
   // gap list exists for: the guard cannot tell "unmocked and unreachable" from

@@ -37,7 +37,7 @@ Two pieces of that separation are already enforced:
 
 The open question this ADR exists to answer: **should a rule also forbid UI vocabulary in the
 natural-language layer (comments and doc comments) of `crates/`, `modules/`, `platform/` and
-`foundation/`?** That was item 1C of `todo-review-type.md`, deferred to last because a `--strict`
+`foundation/`?** That was item 1C of `docs/plans/_active/todo-review-type.md`, deferred to last because a `--strict`
 gate in `dev-ci.yml#static-gates` is shared blast radius.
 
 ## Measurements (all re-taken on this tree, 902 `.rs` files)

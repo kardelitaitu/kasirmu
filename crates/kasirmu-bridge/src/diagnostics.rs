@@ -224,8 +224,18 @@ pub async fn export_diagnostics(
         .map_err(|e| BridgeError::Internal(format!("writing system_info bytes: {e}")))?;
     files_included.push("system_info.json".to_string());
 
-    // 2. sync_diagnostics.json
-    {
+    // 2. sync_diagnostics.json and 3. audit_summary.json.
+    //
+    // BR-C4: the guard's scope is the database reads and nothing else. Both
+    // reports are BUILT inside it, so each is read from one connection, and
+    // the serialization plus the two archive entries follow the drop. The
+    // guard is one mutex around the database connection that every other
+    // command waits on, and an archive write goes to an operator-chosen path
+    // that can block on a slow or network volume, so serializing the reports
+    // and handing the whole archive to the filesystem while holding it stalls
+    // every other command for a question about the filesystem. This is the
+    // shape `create_backup_direct` records for the desktop backup twin.
+    let (sync_rep, audit_rep) = {
         let db = ctx.lock_global().await;
         let mut pending_count: u64 = 0;
         let mut synced_count: u64 = 0;
@@ -268,15 +278,7 @@ pub async fn export_diagnostics(
             failed_count,
             recent_failures,
         };
-        let sync_bytes = serde_json::to_vec_pretty(&sync_rep)
-            .map_err(|e| BridgeError::Internal(format!("serializing sync diagnostics: {e}")))?;
-        zip.start_file::<&str, ()>("sync_diagnostics.json", options)
-            .map_err(|e| BridgeError::Internal(format!("writing sync_diagnostics.json: {e}")))?;
-        zip.write_all(&sync_bytes)
-            .map_err(|e| BridgeError::Internal(format!("writing sync diagnostics bytes: {e}")))?;
-        files_included.push("sync_diagnostics.json".to_string());
 
-        // 3. audit_summary.json
         let total_events: u64 = db
             .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
             .unwrap_or(0);
@@ -291,14 +293,23 @@ pub async fn export_diagnostics(
             total_events,
             last_event_at,
         };
-        let audit_bytes = serde_json::to_vec_pretty(&audit_rep)
-            .map_err(|e| BridgeError::Internal(format!("serializing audit summary: {e}")))?;
-        zip.start_file::<&str, ()>("audit_summary.json", options)
-            .map_err(|e| BridgeError::Internal(format!("writing audit_summary.json: {e}")))?;
-        zip.write_all(&audit_bytes)
-            .map_err(|e| BridgeError::Internal(format!("writing audit summary bytes: {e}")))?;
-        files_included.push("audit_summary.json".to_string());
-    }
+        (sync_rep, audit_rep)
+    };
+    let sync_bytes = serde_json::to_vec_pretty(&sync_rep)
+        .map_err(|e| BridgeError::Internal(format!("serializing sync diagnostics: {e}")))?;
+    zip.start_file::<&str, ()>("sync_diagnostics.json", options)
+        .map_err(|e| BridgeError::Internal(format!("writing sync_diagnostics.json: {e}")))?;
+    zip.write_all(&sync_bytes)
+        .map_err(|e| BridgeError::Internal(format!("writing sync diagnostics bytes: {e}")))?;
+    files_included.push("sync_diagnostics.json".to_string());
+
+    let audit_bytes = serde_json::to_vec_pretty(&audit_rep)
+        .map_err(|e| BridgeError::Internal(format!("serializing audit summary: {e}")))?;
+    zip.start_file::<&str, ()>("audit_summary.json", options)
+        .map_err(|e| BridgeError::Internal(format!("writing audit_summary.json: {e}")))?;
+    zip.write_all(&audit_bytes)
+        .map_err(|e| BridgeError::Internal(format!("writing audit summary bytes: {e}")))?;
+    files_included.push("audit_summary.json".to_string());
 
     // 4. app_logs
     if let Some(dir) = log_dir {

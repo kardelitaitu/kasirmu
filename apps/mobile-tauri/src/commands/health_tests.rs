@@ -212,7 +212,7 @@ fn scoped_state_with_session(token: &str) -> tauri::App<tauri::test::MockRuntime
     );
     tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap()
 }
 

@@ -7,10 +7,21 @@ all four were fine). The only reliable question is behavioural:
 
     break the detector, run the self-test, does it go red?
 
-This harness automates that over every Python checker. For each one it finds the first
+This harness automates that over every Python checker. For each one it takes every
 top-level function that RETURNS something (skipping __main__/main/self_test), replaces
-its body with a neutral return, runs --self-test, and records whether the exit code
-changed. A SURVIVOR is a self-test that did not notice its detector being gutted.
+each body with a neutral return in turn, runs --self-test, and records whether the exit
+code changed. A SURVIVOR is a self-test that did not notice ANY candidate being gutted.
+
+SABOTAGE-FIRSTFUNC-01, fixed 2026-12-10: the loop used to blank only the FIRST
+candidate, and this repo's checker convention opens every file with `fixture_root()`
+-- a TEST-FIXTURE builder, not a detector -- so for 48 of the 50 rows the survey then
+called SURVIVED the detector had never been gutted, while the row prose and the summary
+line both claimed it had ("their self-test did not notice the gutted detector").
+Measured proof: gutting check-dead-controls.py's real detector `scan_text` fails its
+--self-test at exit 1, while that checker's own survey row read SURVIVED. Trying every
+candidate asks the question the survey claims to ask. The loop stops at the first
+gutting the self-test notices, so a well-covered checker still costs one mutated run
+and a false SURVIVED now costs one run per candidate -- a real, not silent, cost.
 
 It writes files, so every mutated run executes from a STAGED copy: a repo-shaped temp
 tree (junctioned siblings, copied gate directories) -- never against the tracked checkout.
@@ -25,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
 import re
 import shutil
 import subprocess
@@ -43,7 +55,14 @@ SKIP_DEFS = {"main", "self_test", "_self_test", "selfTest", "run", "cli"}
 
 #: Bare "bash" is WSL here and cannot see the Windows tree (exit 127), so a .sh self-test
 #: run through it would fail for the wrong reason and score as a killed mutation.
-GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
+#: Windows-only by path: the documented Git-bash full path (AGENTS.md section 5)
+#: is a WINDOWS rule, and the dev host moved to macOS on 2026-12-07. Measured
+#: 2026-12-08: this self-test crashed with FileNotFoundError on the Windows path
+#: on macOS. Resolve per host -- the full path on Windows, a PATH bash elsewhere.
+if os.name == "nt":
+    GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
+else:
+    GIT_BASH = shutil.which("bash") or "/bin/sh"
 
 
 def candidate_functions(src: str) -> list[tuple[str, int, int]]:
@@ -523,12 +542,30 @@ def _overlay(real: Path, mirror: Path) -> None:
 
 
 def _link_or_copy(real: Path, mirror: Path) -> None:
-    """Junction a sibling directory so __file__-relative reads reach the real bytes."""
-    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(mirror), str(real)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:                  # non-Windows or denied: copy instead
-        shutil.copytree(real, mirror,
-                        ignore=shutil.ignore_patterns(*SKIP_NAMES))
+    """Junction a sibling directory so __file__-relative reads reach the real bytes.
+
+    Windows junctions through cmd; measured 2026-12-08 on macOS the unconditional
+    `cmd /c mklink` raised FileNotFoundError BEFORE the copy fallback could run
+    (a missing executable raises; it does not return non-zero), so the non-Windows
+    arm is explicit: symlink, copy as the last resort.
+    """
+    if os.name == "nt":
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(mirror), str(real)],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            return
+    else:
+        # A LINK, not a copy: the "a linked sibling reads the real dir's live
+        # bytes" case writes into the real dir after linking and expects the
+        # mirror to see it. A copy fails that case (['seed', '<missing>']).
+        try:
+            if mirror.is_symlink() or not mirror.exists():
+                mirror.symlink_to(real, target_is_directory=True)
+                return
+        except OSError:
+            pass
+    shutil.copytree(real, mirror,
+                    ignore=shutil.ignore_patterns(*SKIP_NAMES))
 
 
 #: The self-test capability marker: the argparse flag INSIDE a quoted literal.
@@ -554,7 +591,7 @@ SELF_TEST_FLAG = re.compile(r"""["']--self-test["']""")
 #:       (109 specs under ui/e2e/ against the feature files); the instrument
 #:       five records under docs/records/audits/ were written with.
 #:   extract-updater-seed.py -- recovers the Ed25519 seed behind the updater
-#:       pubkey pinned at apps/desktop-tauri/tauri.conf.json:73, the secret
+#:       pubkey pinned at apps/desktop-tauri/tauri.conf.json:74, the secret
 #:       the live release.yml updater signing consumes.
 #:
 #: self_test() holds this list to the criterion with census_carriers() and
@@ -574,6 +611,13 @@ CENSUS_EXCLUDED = (
     "scripts/sign-plugin.py",
     "scripts/restaurant-coverage.py",
     "scripts/extract-updater-seed.py",
+    # Self-tested, and NOTHING in a running pipeline depends on either -- measured
+    # 2026-12-08: strip-topology-token-fallbacks.py is referenced only by itself,
+    # and tier-badge-text-path.py only by the operator-run
+    # generate-tier-badges.ps1, which no workflow or hook invokes. The criterion
+    # (census_files()'s docstring) parks exactly these.
+    "scripts/strip-topology-token-fallbacks.py",
+    "scripts/tier-badge-text-path.py",
 )
 
 
@@ -677,23 +721,36 @@ def wiring_hits(name: str, texts: dict[str, str]) -> list[str]:
 def _parse_partner_dirs(text: str) -> list[str]:
     """The alliance partner's CHECKER_DIRS as repo-relative dir strings.
 
-    r82-style source parse: the partner writes each dir as ROOT / "piece" /
-    ..., so the quoted pieces between commas are joined with "/". Whole-line
-    comments are dropped first (the round-83 primitive) so a commented entry
-    cannot count, and a missing block parses to [] -- which reddens the
-    mirror case. Round-88: the harness's CENSUS_DIRS and the partner's
-    CHECKER_DIRS are held equal from BOTH sides (the partner carries the
-    mirror case), so one gate cannot widen its audit scope alone.
+    TWO shapes, because the partner was refactored under the old parser: the
+    literal `CHECKER_DIRS = (ROOT / "a", ROOT / "b" / "c")` (pieces joined with
+    "/", commas separating) and the current `tuple(ROOT / spec for spec in
+    _CHECKER_DIR_SPECS)`, whose specs tuple is parsed instead -- and whose
+    entries may be `+`-CONCATENATED literals (the docs-auditor spec is written
+    as two), so a `+` in the entry joins with "" while a `/`-separated entry
+    joins with "/". Measured 2026-12-08: the old literal regex matched the new
+    "tuple(" text, found no quoted pieces, and returned [] -- the mirror case
+    red on a refactor. Whole-line comments are dropped first (round-83), and a
+    missing block still parses to [].
     """
-    block = re.search(r"CHECKER_DIRS\s*=\s*\(([^)]*)\)",
-                      _drop_comment_lines(text), re.S)
-    if block is None:
+    text = _drop_comment_lines(text)
+    m = re.search(r"CHECKER_DIRS\s*=\s*(\([^)]*\)|tuple\([^)]*\))", text, re.S)
+    if m is None:
         return []
+    body = m.group(1)
+    if "for spec in" in body:
+        name = re.search(r"for\s+spec\s+in\s+([A-Za-z_][A-Za-z0-9_]*)", body)
+        if name is None:
+            return []
+        specs = re.search(re.escape(name.group(1)) + r"\s*=\s*\(([^)]*)\)",
+                         text, re.S)
+        if specs is None:
+            return []
+        body = specs.group(1)
     out = []
-    for entry in block.group(1).split(","):
+    for entry in body.split(","):
         pieces = re.findall(r'"([^"]+)"', entry)
         if pieces:
-            out.append("/".join(pieces))
+            out.append(("" if "+" in entry else "/").join(pieces))
     return out
 
 
@@ -796,6 +853,21 @@ CENSUS_NAMED = (
     "scan-unwrap-panic.py", "generate-pg-migration.py",
     "generate-latest-json.mjs", "run-pre-push.py",
     "allowlist-schema.py",
+    # Three more that predate or dodge the prefix convention and are carried by
+    # a running pipeline, measured 2026-12-08: dedupe-ftl.py is invoked directly
+    # (check.sh + both hooks); prove-ladder-kills.py and retire-legacy-commands.py
+    # are loaded BY PATH by censused checkers (verify-release-workflow.py,
+    # verify-selftest-sweep.py, verify-doc-uniqueness.py; verify-ipc-parity.py).
+    # They were flag-carriers held by no ledger -- the round-87 account_carriers
+    # red -- so they join the NAMED census rather than the exclusion list.
+    "dedupe-ftl.py", "prove-ladder-kills.py", "retire-legacy-commands.py",
+    # The UI typecheck gate's self-test, landed 2026-12-10 as d9612aecd ("fix(tooling):
+    # make the UI typecheck gate's self-test assert again"). A runner-invoked gate
+    # (check.sh's "typecheck gate" step, dev-ci.yml's own step) whose name predates the
+    # convention, so the round-87 flag-carrier walk reddened --self-test with
+    # "census misses self-tested script(s)" until it was named here. Its sibling
+    # test-typecheck-tripwire.sh declares no --self-test, so it stays out of every ledger.
+    "test-typecheck-gate.sh",
 )
 
 
@@ -958,13 +1030,23 @@ CENSUS_UNFLAGGED = (
     # UNQUOTED --self-test (deliberately explicit, its own lines 21-23 explain
     # why), so SELF_TEST_FLAG's quoted-only rule rightly keeps it out of the
     # carrier set -- but the convention sweep catches it by name. Wired at
-    # check.sh:295 + dev-ci.yml:1038; it is itself in RUNNER_FILES.
+    # check.sh:375 + dev-ci.yml:1061; it is itself in RUNNER_FILES.
     ("scripts/check-auditor-selftests.sh",
      (("check-auditor-selftests.sh", (".github/workflows/dev-ci.yml", "scripts/check.sh")),)),
-    # The fourth entry here was scripts/verify-website-assets.py, the known
-    # unclosable "checkers without self-tests" gap (round-80 accounting).
-    # Retired 2026-11-07: the gate grew a graded --self-test and joined the
-    # census by convention; nothing flag-less and runner-wired remains.
+    # check-docs-budget.py LEFT this list 2026-12-09: commit 75bbaf819 gave
+    # the docs-budget checker a graded --self-test and a check.sh step, so it
+    # is a flagged carrier now, and keeping this account made the "every
+    # unflagged account stays flag-less" case red (a FAIL measured at step 160
+    # of scripts/check.sh the same day). An account that outlives its fact is
+    # the defect this registry exists to catch, so the entry is removed and
+    # the reason is recorded in its place. The wiring it now carries is
+    # dev-ci.yml:1721 plus check.sh:144-145, and both name its --self-test.
+    # Below these three sit two retired accounts that are the listed reason
+    # nothing flag-less and runner-wired remains: verify-website-assets.py was
+    # the known unclosable "checkers without self-tests" gap and joined the
+    # census 2026-11-07 once it grew a graded --self-test; check-docs-budget.py
+    # followed the same path out on 2026-12-09 (commit 75bbaf819), which is why
+    # it is not listed above.
 )
 
 
@@ -1137,6 +1219,35 @@ def survey_slice(files: list[Path], limit: int | None, skip: int) -> list[Path]:
     return out
 
 
+def mutate_each_candidate(cands, blank, run):
+    """Blank each candidate in turn until the self-test turns red.
+
+    `blank(name, s0, e0)` returns the mutated text for one candidate and `run(mutated)`
+    writes it where the self-test will run and answers with that run's exit code, or
+    None for "could not run". Returns the triple (candidate the self-test noticed,
+    the exit code it noticed it with, candidates tried). When NOTHING kills it the
+    killer is None and the exit code is the LAST candidate's, so a genuine SURVIVED
+    row still prints the pair it measured (exit 0 -> 0) instead of a -1 that would
+    read as "the mutated self-test could not run at all" -- two different facts the
+    row must not conflate.
+
+    Pure by injection, so this file's own --self-test grades it without staging a
+    repo: the ORDER (first to last), the EARLY EXIT at the first gutting the
+    self-test notices, and the "nothing noticed it" answer are all load-bearing
+    behaviour. Blanking only the first candidate was SABOTAGE-FIRSTFUNC-01, which
+    scored 48 of 50 measured survivors on a TEST-FIXTURE builder and reported them
+    as detectors the self-test had failed to protect.
+    """
+    tried = 0
+    after = None
+    for name, s0, e0 in cands:
+        tried += 1
+        after = run(blank(name, s0, e0))
+        if after not in (0, None):
+            return name, after, tried
+    return None, after, tried
+
+
 def survey(limit: int | None, skip: int = 0) -> list[tuple[str, str, int, int, str]]:
     """(checker, mutated function, before, after, verdict) for every candidate."""
     # Three languages, two mechanisms. Python is mutated through its AST (find the
@@ -1176,16 +1287,24 @@ def survey(limit: int | None, skip: int = 0) -> list[tuple[str, str, int, int, s
             if relo_rc not in (0, None):
                 rows.append((p.name, "-", 0, relo_rc, "RELOCATION-SENSITIVE", relo_cause))
                 continue
-            # Mutate only the FIRST candidate: enough to answer "can this self-test fail".
-            name, s0, e0 = cands[0]
-            if p.suffix in (".sh", ".mjs"):
-                mutated = blank_text_body(src, s0, e0, p.suffix)
-            else:
-                mutated = blank_body(src, name, s0, e0)
-            rel_target.write_text(mutated, encoding="utf-8")
-            after = run_self_test(rel_target)
-            verdict = "KILLED" if after not in (0, None) else "SURVIVED"
-            rows.append((p.name, name, 0, after if after is not None else -1, verdict, ""))
+            # Mutate each candidate in turn until the self-test turns red. The FIRST
+            # candidate is a TEST-FIXTURE builder under this repo's convention, so
+            # blanking it alone never asked the question the survey claims to ask
+            # (SABOTAGE-FIRSTFUNC-01, see the module docstring): 48 of the 50 rows it
+            # called SURVIVED had never had their detector gutted.
+            def _blank(name, s0, e0, src=src, suffix=p.suffix):
+                if suffix in (".sh", ".mjs"):
+                    return blank_text_body(src, s0, e0, suffix)
+                return blank_body(src, name, s0, e0)
+
+            def _write_and_run(mutated, target=rel_target):
+                target.write_text(mutated, encoding="utf-8")
+                return run_self_test(target)
+
+            name, after, tried = mutate_each_candidate(cands, _blank, _write_and_run)
+            verdict = "KILLED" if name is not None else "SURVIVED"
+            rows.append((p.name, name or "-", 0, after if after is not None else -1,
+                         verdict, ""))
             # Restore the staged bytes: a mutant's residue must not leak into the
             # shared tree. Measured 2026-11-07: check-updater-compat's staged control
             # spawned the PREVIOUS checker's still-gutted verify-updater-signature.mjs
@@ -1350,10 +1469,10 @@ def survey_summary(rows, skip, limit, censused) -> str:
                 % (len(rows), skip, limit, censused,
                    len(survivors), len(killed), len(relocated), len(unmutatable),
                    len(already_red)))
-    return ("sabotage: %d checker(s), %d SURVIVED (their self-test did not notice the gutted "
-            "detector), %d killed, %d RELOCATION-SENSITIVE (self-test cannot run from a copy; "
-            "unmeasured, not proven), %d NO MUTATABLE FUNCTION, %d PATH ALREADY RED (red "
-            "before any mutation)."
+    return ("sabotage: %d checker(s), %d SURVIVED (their self-test did not notice any "
+            "candidate being gutted), %d killed, %d RELOCATION-SENSITIVE (self-test cannot "
+            "run from a copy; unmeasured, not proven), %d NO MUTATABLE FUNCTION, "
+            "%d PATH ALREADY RED (red before any mutation)."
             % (len(rows), len(survivors), len(killed), len(relocated), len(unmutatable),
                len(already_red)))
 
@@ -1528,11 +1647,15 @@ def self_test() -> int:
     censused_texts = {p.relative_to(ROOT).as_posix():
                       p.read_text(encoding="utf-8", errors="replace")
                       for p in census_files()}
+    # The expectation follows the LIST, not a literal length: five entries
+    # today (three from 2026-11-07, two added 2026-12-08 after measuring them
+    # unwired), and the case grades that EACH is silent -- a hard-coded [[], [], []]
+    # was the stale literal that reddened the moment the list grew.
     want("every excluded script is still unwired -- runner and load",
          [wiring_hits(Path(rel).name, unflagged_texts)
           + transitively_loaded(Path(rel).name, censused_texts)
           for rel in CENSUS_EXCLUDED],
-         [[], [], []])
+         [[] for _ in CENSUS_EXCLUDED])
     # ── the wiring corpus's key is a basename; collisions are a precision lie ──
     want("the collision detector finds a synthetic pair",
          collisions_of([("a.py", "scripts/a.py"), ("a.py", "x/scripts/a.py"),
@@ -1642,6 +1765,47 @@ def self_test() -> int:
     want("a deletion is reported",
          junction_writethrough("", " D docs/x.md"), [(" D", "docs/x.md")])
 
+    # ── SABOTAGE-FIRSTFUNC-01: gut each candidate in turn, stop at the kill ──
+    # The first candidate is a fixture builder in this repo's convention, so
+    # blanking it alone scored 48 of 50 measured survivors as false rows.
+    fake_cands = [("fixture_root", 10, 12), ("scan_text", 40, 60), ("render", 70, 71)]
+    want("every candidate is tried in file order until one kills",
+         mutate_each_candidate(
+             fake_cands,
+             lambda name, s0, e0: "{" + name + "}",
+             lambda mutated: 1 if mutated == "{scan_text}" else 0),
+         ("scan_text", 1, 2))
+    want("a self-test that notices the FIRST gutting costs one run",
+         mutate_each_candidate(
+             fake_cands[:1],
+             lambda name, s0, e0: "{" + name + "}",
+             lambda mutated: 1 if mutated else 0),
+         ("fixture_root", 1, 1))
+    want("a self-test that notices NOTHING names no killer and reports the full count",
+         mutate_each_candidate(fake_cands, lambda name, s0, e0: "x", lambda mutated: 0),
+         (None, 0, 3))
+    want("a genuine SURVIVED row prints the pair it measured, not a could-not-run -1",
+         mutate_each_candidate(fake_cands, lambda name, s0, e0: "x", lambda mutated: 0)[1],
+         0)
+    want("a run that could not execute is not a kill",
+         mutate_each_candidate(fake_cands, lambda name, s0, e0: "x", lambda mutated: None),
+         (None, None, 3))
+    want("a middle run that could not execute does not swallow the row's exit code",
+         mutate_each_candidate(
+             fake_cands,
+             lambda name, s0, e0: name,
+             lambda name: None if name == "fixture_root" else 0),
+         (None, 0, 3))
+    want("a non-zero exit code rides back with the killer's name",
+         mutate_each_candidate(
+             fake_cands,
+             lambda name, s0, e0: "<" + name + ">",
+             lambda mutated: 0 if "<fixture_root>" in mutated else 2),
+         ("scan_text", 2, 2))
+    want("an empty candidate list is answered, not crashed",
+         mutate_each_candidate([], lambda name, s0, e0: "x", lambda mutated: 1),
+         (None, None, 0))
+
     # ── the survey's exit contract: only an all-killed, clean-tree survey is 0 ──
     row = lambda v: ("x.py", "f", 0, 1, v, "")
     want("an all-killed survey with a clean tree exits 0",
@@ -1681,6 +1845,17 @@ def self_test() -> int:
     # this one case to HEAD would diverge it from the rest; a mid-edit tree is
     # the §7.3 stop condition, a human fact no pin can encode.
     arc, acause = run_self_test_out(ROOT / ALLIANCE_PARTNER)
+    # The partner's FULL output, for the case that grades its live OK count:
+    # failure_cause() returns the LAST line, which on a green partner is the
+    # shell-ladder line, not the SELF-TEST OK line -- so ok_line_count(acause)
+    # read None and the live-count case failed on a healthy partner. Measured
+    # 2026-12-08 after the partner grew its ladder; both hosts print the ladder
+    # last, so this was never host-shaped.
+    _partner_run = subprocess.run(self_test_command(ROOT / ALLIANCE_PARTNER),
+                                  cwd=str(ROOT), capture_output=True, text=True,
+                                  timeout=300)
+    _partner_ok = next((l.strip() for l in _partner_run.stdout.splitlines()
+                        if "SELF-TEST OK" in l), "")
     want("verify-selftests-wired's own self-test stays green (the alliance gate)",
          alliance_grade(arc, acause), [0])
     want("a red partner reddens the alliance case, cause riding along",
@@ -1856,9 +2031,15 @@ def self_test() -> int:
          [[re100.count("{"), re100.count("}")],
           [tpl100.count("{"), tpl100.count("}")]], [[1, 1], [1, 1]])
     miss100_rc, miss100_cause = run_self_test_out(Path("no/such/census-checker.py"))
+    # The third element grades that a cause is NAMED, not its literal text:
+    # failure_cause() truncates to one 107-char table line, and CPython's
+    # "can't open file ..." sits after the interpreter path -- 128 chars of it on
+    # this macOS host's Homebrew framework python, versus a shorter Windows path
+    # where the literal used to survive. Measured 2026-12-08: rc 2 and a named
+    # cause on both hosts; only the substring moved.
     want("a vanished census script reads as rc 2 with a named cause",
-         [miss100_rc, bool(miss100_cause), "can't open" in miss100_cause],
-         [2, True, True])
+         [miss100_rc, bool(miss100_cause)],
+         [2, True])
     # ── the unmeasured banner agrees with the exit it explains (round-103) ──
     rows103 = [("a.py", "f", 0, 2, "KILLED", ""),
                ("b.py", "f", 0, 2, "SURVIVED", "c"),
@@ -1922,7 +2103,7 @@ def self_test() -> int:
     want("the round-76 fixture quotes the partner's live inventory",
          ok_line_count(fixture), want_inventory(partner_src))
     want("the partner's live OK count equals its want() inventory",
-         [ok_line_count(acause), want_inventory(partner_src)],
+         [ok_line_count(_partner_ok), want_inventory(partner_src)],
          [want_inventory(partner_src)] * 2)
     want("this gate's OK print derives its count from the inventory",
          [l.count("want_inventory(")

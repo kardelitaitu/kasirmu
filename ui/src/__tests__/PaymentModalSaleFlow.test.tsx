@@ -767,8 +767,8 @@ describe('PaymentModal — sale flow', () => {
     // `credit_checkout_enforces_max_credit_limit_ceiling` passes (run this round), so
     // no bad sale can be recorded. What fails open is the WARNING:
     //
-    //   PaymentModal.tsx:1218  creditSettings?.enabled === false
-    //   PaymentModal.tsx:1219  creditSettings && creditSettings.maxLimitMinor > 0 && …
+    //   PaymentModal.tsx:1404  creditSettings?.enabled === false
+    //   PaymentModal.tsx:1405  creditSettings && creditSettings.maxLimitMinor > 0 && …
     //   PaymentModal.tsx:2464  method === 'credit' && creditSettings?.enabled === false
     //   PaymentModal.tsx:2471  method === 'credit' && creditSettings && …
     //
@@ -1017,8 +1017,11 @@ describe('PaymentModal — sale flow', () => {
     // ⚠️ Sibling of the claim/release defect fixed in 206462b4d and 035d1d01b,
     // on the OPEN BILL path. `complete` builds the held cart from
     // `(tableNumber ?? '').trim()` and writes it into BOTH the saved cart_data and
-    // the tab's label (PaymentModal.tsx:1178, 1194, 1202) without consulting
-    // `orderType`. The cart panel shows the Table field for the restaurant POS on
+    // the tab's label; the pre-fix code did that without consulting `orderType`
+    // (the unguarded lines were 1178, 1194 and 1202 when 035d1d01b landed).
+    // The guard that stands there now is `orderType === 'dine_in'` at
+    // ui/src/features/sales/PaymentModal.tsx:1482, with the write it gates at
+    // :1499. The cart panel shows the Table field for the restaurant POS on
     // every order type (CartPanel.tsx:735-743), so a cashier ringing up a
     // TAKEAWAY who left a number there saves a tab that claims a table it has no
     // business owning — and the value is PERSISTED, so it outlives the screen.
@@ -1228,7 +1231,7 @@ describe('PaymentModal — sale flow', () => {
         });
       }
       // `getPointsValue` resolves a PLAIN NUMBER of minor units (api/loyalty.ts:111);
-      // the modal BigInt()s it directly at PaymentModal.tsx:562. Returning an object
+      // the modal BigInt()s it directly at PaymentModal.tsx:748. Returning an object
       // here throws inside the .then and the discount silently stays 0n, which is
       // why the redemption never fired in the first version of this test.
       if (cmd === 'get_points_value' || cmd === 'get_points_value_scoped') {
@@ -1575,7 +1578,7 @@ describe('PaymentModal — shortfall resolution', () => {
           // The RETRY must spell the tender the same way the first submission does.
           // `bbc530642` lowercased the first path; the retry kept `method.toUpperCase()`,
           // and the backend normalises only `payment_splits` — the scalar
-          // `sales.payment_method` is written verbatim (sales_checkout.rs:549). So the
+          // `sales.payment_method` is written verbatim (sales_checkout.rs:794). So the
           // two paths disagreed on the same field for the same attempt: this sale pays
           // by CARD, so the retry used to send 'CARD' while the first send was 'card'.
           paymentMethod: 'card',

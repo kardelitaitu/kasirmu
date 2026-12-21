@@ -41,6 +41,7 @@ import { invoke } from '@/dev-mock/tauri-api';
 import type { LicenseStatusDto, ServerLicenseStatus, LinkedAccountDto, VerifiedAccountDto } from '@/api/license';
 import type { HasUsersResult } from '@/api/staff';
 import type { ProvisionDeviceResult, EnabledFeaturesResult } from '@/api/settings';
+import type { UpdateCheckResult, PrepareUpdateResult } from '@/api/updater';
 
 const LICENSE: LicenseStatusDto = { isActive: false, status: 'missing', tier: null, payload: null, message: null };
 const SERVER_LICENSE: ServerLicenseStatus = {
@@ -54,6 +55,31 @@ const PROVISION: ProvisionDeviceResult = {
 const LINKED: LinkedAccountDto = { tenantId: '', provider: '', email: '' };
 const FEATURES: EnabledFeaturesResult = { features: [] };
 const VERIFIED: VerifiedAccountDto = { tenantId: '', email: '', verified: true };
+// Typed as the DTO on purpose: the shell serialises this struct with
+// `#[serde(rename_all = "camelCase")]`, so these keys ARE the wire. The mock
+// answered snake_case for a year and this file did not cover it — the tablet
+// card then read `undefined` for every field and reported "up to date" while an
+// update was published. Adding a field to the interface now stops this file
+// compiling, which is the point.
+const UPDATE_CHECK: UpdateCheckResult = {
+  updateAvailable: false,
+  currentVersion: '',
+  latestVersion: '',
+  releaseNotes: null,
+  downloadUrl: null,
+  sha256: null,
+  fileSizeBytes: null,
+  abiMatched: null,
+  minSupportedVersion: null,
+  belowMinSupported: false,
+  releaseWithoutAsset: false,
+};
+const PREPARE: PrepareUpdateResult = {
+  ready: true,
+  backupPath: null,
+  apkPath: '',
+  previousVersion: '',
+};
 
 /** Commands this objective's flows read fields from, paired with their declared DTO. */
 const CASES: { command: string; shape: object; dto: string; args?: unknown }[] = [
@@ -65,6 +91,15 @@ const CASES: { command: string; shape: object; dto: string; args?: unknown }[] =
   { command: 'link_device_google', shape: LINKED, dto: 'LinkedAccountDto', args: {} },
   { command: 'link_device_email_consume', shape: VERIFIED, dto: 'VerifiedAccountDto', args: { code: '123456' } },
   { command: 'get_preset_features', shape: FEATURES, dto: 'EnabledFeaturesResult', args: { preset: 'simple-retail' } },
+  // Android in-app updater. Both live only on the tablet shell, whose dev-mock
+  // is what a browser sees.
+  { command: 'check_app_update', shape: UPDATE_CHECK, dto: 'UpdateCheckResult', args: {} },
+  {
+    command: 'prepare_and_launch_update',
+    shape: PREPARE,
+    dto: 'PrepareUpdateResult',
+    args: { sessionToken: 'token', apkPath: '/cache/app.apk' },
+  },
 ];
 
 describe('dev-mock DTO conformance (setup + auth)', () => {

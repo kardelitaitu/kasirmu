@@ -4,9 +4,11 @@ description: "Complete guide on accepting QRIS payments at your store register. 
 target: "accept qris payments at pos"
 commercialParent: "kasir-qris"
 pair: "cara-pakai-qris-di-kasir"
-updated: "2026-10-25"
+updated: "2026-12-08"
 order: 6
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (1 finding) · FINDING: the bullet list under "Flexible QR Acceptance with kasir.mu" claimed \"dedicated reference tracking and dual-entry reconciliation tools\"", and the Indonesian twin claimed a \"kolom pencatatan nomor referensi bank\" — no such field exists. The tender is `qris_manual` (`ui/src/features/sales/PaymentModal.tsx:83`, label `payment-method-qris-manual = Manual QRIS` at `shared-ui/locales/sales.ftl:76`), which displays the location's own static payload (`staticQrisPayload`, `ui/src/features/sales/useLocalPaymentRails.ts:261-267`, payload stored in the local payment rail's `parameters`) and books the sale as a QRIS tender; the only per-payment reconciliation the product offers is the end-of-day totals-by-method breakdown (`ui/src/features/sales/EodReportScreen.tsx:367` \"totals by method\", :541 CSV payment rows). The bullets now say exactly that. Also tightened: \"native integration with leading payment gateways\" (plural, unnamed) now names the one that ships — Midtrans, `apps/cloud-server/src/config.rs:100-113` and the `POST /api/payment/midtrans/qris` route; the dynamic path is a two-phase charge (`qr_issued`) settled by the cloud webhook, `ui/src/api/qris-auto.ts:1-12`, which is what the page's own step 4 already described. VERIFIED AND KEPT: static-vs-dynamic explanation, the offline caveat (dynamic QRIS needs a bank round trip), and \"including the Free tier\", which matches the owner ruling recorded at `website/src/content/pricing/en.ts:155-185` and must not be reported as drift. · Convention note: user-facing Astro page; the footer below is stripped from the built site. -->
 
 Across Southeast Asian retail environments and international tourist hubs, customer payment preferences have shifted decisively away from physical cash. From coffee shops and boutique stores to neighbourhood bodegas and fast-casual eateries, shoppers expect to complete purchases effortlessly using digital wallets and national QR payment rails.
 
@@ -69,8 +71,8 @@ Merchants should select software that passes through official clearing fees with
 
 Through the [kasir.mu QRIS POS system](/en/kasir-qris/), merchants are never forced into restrictive hardware or single-provider contracts:
 
-- **Integrated Dynamic QR Generation:** Native integration with leading payment gateways allows immediate dynamic QR generation, automatic status polling, and instant receipt printing without requiring leased EDC terminals.
-- **Smart Static QR Support:** For retailers who prefer using existing counter stickers, kasir.mu provides dedicated reference tracking and dual-entry reconciliation tools to streamline shift-close auditing.
+- **Integrated Dynamic QR:** A native Midtrans integration mints a fresh, transaction-specific QR for each basket, polls its status, and finalises the sale when the settlement webhook lands — no leased EDC terminal required.
+- **Manual (Static) QR Support:** If the store already has a counter sticker, the location's static QR payload is shown at the tender screen and the sale is booked as a **Manual QRIS** tender, so end-of-day totals still separate QRIS from cash and card.
 - **Cross-Platform Accessibility:** Works seamlessly on existing Android tablets, Windows registers, laptops, and touchscreen terminals across all pricing plans, including the Free tier.
 
 ## Network Reliability and Offline Contingencies
@@ -82,3 +84,5 @@ Because electronic payment verification requires inter-bank network communicatio
 If connectivity drops, cash transactions and offline queues continue processing without interruption. Pending electronic records are safely preserved until the network reconnects. For an in-depth breakdown of offline data guarantees, review our technical guide on [offline POS apps](/en/guides/offline-pos-app/).
 
 Integrating automated QR acceptance into your store's point-of-sale workflow eliminates payment discrepancies, shields your cash drawer from fraudulent screenshots, and delivers the frictionless digital experience modern shoppers demand.
+
+> last audited 08-12-26 by docs-auditor

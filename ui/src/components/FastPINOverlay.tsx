@@ -7,6 +7,9 @@ import { useLocalization } from "@fluent/react";
 import "./FastPINOverlay.css";
 import { plainErrorMessage } from "@/utils/app-error";
 import { animDuration } from "@/utils/animation";
+import { PIN_MAX_LENGTH, PIN_MIN_LENGTH, pinDotCount, shouldAutoSubmit } from "@/utils/pin-length";
+import { rememberPinLength, rememberedPinLength } from "@/utils/pin-length-memo";
+import PinConfirmButton from "@/components/PinConfirmButton";
 
 // ── SVG icons ───────────────────────────────────────────────────────
 
@@ -84,7 +87,6 @@ function UserIcon() {
 
 // ── Constants ───────────────────────────────────────────────────────
 
-const MAX_PIN_LENGTH = 4;
 const MAX_PIN_ATTEMPTS = 3;
 const RATE_LIMIT_WARN_AFTER = 2;
 
@@ -172,6 +174,13 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinSubmitted = useRef(false);
   const lastAttemptRef = useRef(0);
+  /**
+   * The PIN length this device last saw succeed for `username`, or null.
+   *
+   * Read when the overlay advances to the PIN step rather than during a render:
+   * it is a localStorage read, and the answer only changes when the username does.
+   */
+  const [expectedPinLength, setExpectedPinLength] = useState<number | null>(null);
 
   // ── Computed rate-limit values ────────────────────────────────
 
@@ -193,6 +202,7 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
       setPinAttempts(0);
       setLockedUntil(null);
       pinSubmitted.current = false;
+      setExpectedPinLength(null);
     }
   }, [open]);
 
@@ -268,7 +278,9 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
 
   const attemptVerify = useCallback(async () => {
     // S1: Enforce minimum 4-digit PIN — prevents wasted server round-trips.
-    if (pin.length < MAX_PIN_LENGTH || isLocked) return;
+    // The server's minimum is the only client-side length rule; the pad switches on
+    // the remembered length, not on four.
+    if (pin.length < PIN_MIN_LENGTH || isLocked) return;
 
     // Enforce minimum interval between staffLogin calls to prevent
     // rapid automated attacks (e.g. a script entering digits at 100ms).
@@ -301,6 +313,10 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
       });
       const newSession = result.session;
 
+      // Remember what a success for this account looked like, so the next switch to
+      // them auto-submits at the right length. Written only after verification.
+      rememberPinLength(username.trim(), pin.join("").length);
+
       // Step 2: Swap the AuthContext session (no workspace reset). Pass the
       // fresh picker ticket so the pre-session picker stays bound to the new
       // user (audit-open-findings).
@@ -318,6 +334,11 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
       const message = plainErrorMessage(err, "PIN verification failed");
       setError(message);
       setPin([]);
+      pinSubmitted.current = false;
+      // Drop the remembered length: a PIN that grew would otherwise be unreachable,
+      // because the pad auto-submits at the old length before the new one is typed.
+      // The retry is typed whole and sent by Confirm.
+      setExpectedPinLength(null);
       // Increment local attempt counter — even if the backend error is
       // identical to a previous one, the counter advances so the client
       // can eventually lock the pad and force a cooldown.
@@ -334,24 +355,24 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
     }
   }, [pin, username, swapSession, swapSessionToken, onClose, onVerified, isLocked]); /* l10n intentionally excluded via l10nRef — prevents infinite re-render loops from unstable l10n references */
 
-  // ── Auto-submit when PIN reaches max length ─────────────────
+  // ── Auto-submit at a KNOWN length, never at a guess ─────────
 
   useEffect(() => {
-    if (pin.length === MAX_PIN_LENGTH && !loading && !pinSubmitted.current) {
+    if (shouldAutoSubmit(pin.length, expectedPinLength) && !loading && !pinSubmitted.current) {
       pinSubmitted.current = true;
       attemptVerify();
     }
-    if (pin.length < MAX_PIN_LENGTH) {
+    if (!shouldAutoSubmit(pin.length, expectedPinLength)) {
       pinSubmitted.current = false;
     }
-  }, [pin, loading, attemptVerify]);
+  }, [pin, loading, attemptVerify, expectedPinLength]);
 
   // ── PIN pad handlers ────────────────────────────────────────
 
   const handlePinDigit = useCallback((digit: string) => {
     if (isLocked) return;
     setPin((prev) => {
-      if (prev.length >= MAX_PIN_LENGTH) return prev;
+      if (prev.length >= PIN_MAX_LENGTH) return prev;
       return [...prev, digit];
     });
   }, [isLocked]);
@@ -389,7 +410,7 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
         handlePinBackspace();
       } else if (e.key === "Enter") {
         e.preventDefault();
-        if (pin.length >= MAX_PIN_LENGTH && !pinSubmitted.current) attemptVerify();
+        if (pin.length >= PIN_MIN_LENGTH && !pinSubmitted.current) attemptVerify();
       }
     },
     [
@@ -407,7 +428,11 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
   const handleUsernameSubmit = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault();
-      if (username.trim()) {
+      const trimmed = username.trim();
+      if (trimmed) {
+        // Bind the PIN step to this account's remembered length before it opens, so
+        // the auto-submit has an honest number to compare against (or none at all).
+        setExpectedPinLength(rememberedPinLength(trimmed));
         setStep("pin");
       }
     },
@@ -421,10 +446,10 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
       className="fastpin-pin-dots"
       aria-label={l10n.getString("staff-login-pin-aria", {
         length: pin.length,
-        max: MAX_PIN_LENGTH,
+        max: pinDotCount(pin.length, expectedPinLength),
       })}
     >
-      {Array.from({ length: MAX_PIN_LENGTH }, (_, i) => (
+      {Array.from({ length: pinDotCount(pin.length, expectedPinLength) }, (_, i) => (
         <span
           key={i}
           className={`fastpin-pin-dot ${i < pin.length ? "fastpin-pin-dot--filled" : ""}`}
@@ -633,24 +658,26 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
             {renderPinDots()}
             {renderPinPad()}
 
-            {/* Submit button for PINs shorter than max */}
-            <button
-              type="button"
-              className="fastpin-submit-btn fastpin-pin-submit"
-              onClick={attemptVerify}
-              disabled={pin.length === 0 || loading || isLocked}
-            >
-              {loading ? (
-                <>
-                  <span className="fastpin-btn-spinner" />
-                  <Localized id="staff-login-submitting">
-                    <span>Verifying…</span>
-                  </Localized>
-                </>
-              ) : (
-                l10n.getString("staff-login-submit")
-              )}
-            </button>
+            {/* Explicit submit. Used whenever this device does not yet know how long
+             * this operator's PIN is, which is exactly the case the auto-submit must
+             * not guess at. */}
+            {loading ? (
+              <button type="button" className="fastpin-submit-btn fastpin-pin-submit" disabled>
+                <span className="fastpin-btn-spinner" />
+                <Localized id="staff-login-submitting">
+                  <span>Verifying…</span>
+                </Localized>
+              </button>
+            ) : (
+              <PinConfirmButton
+                entered={pin.length}
+                expected={expectedPinLength}
+                onSubmit={() => void attemptVerify()}
+                className="fastpin-submit-btn fastpin-pin-submit"
+                testId="fastpin-confirm"
+                disabled={isLocked}
+              />
+            )}
 
             {/* Back button */}
             <Localized id="staff-login-back">

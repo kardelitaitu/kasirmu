@@ -100,7 +100,7 @@ function Wrapper({ children }: { children: ReactNode }) {
 
 // Absorb locale side-effect: GeneralSection calls setSettingScoped when locale changes.
 // The component uses useContext(LocaleContext) internally.
-vi.mock('@/i18n/LocaleContext', () => ({
+vi.mock('@/i18n/locale-context', () => ({
   __esModule: true,
   LocaleContext: {
     $$typeof: Symbol.for('react.context'),

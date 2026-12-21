@@ -190,6 +190,10 @@ const KNOWN_NOISE_SELECTORS = [
   // requires; the list is not a mute, it records that the selector was given the
   // overlay rather than an exemption.
   '.diagnostic-export-card',
+  // Desktop updater card (settings). A --shadow-sm pane like the diagnostic
+  // export card above; registered with its ::after rule in three places in
+  // theme/components.css, not exempted.
+  '.desktop-update-card',
   // Restaurant menu size control — a 48px square button with --shadow-xs. It became
   // visible to this check on 2026-10-07 because RestaurantMenu.css had an unclosed
   // @media at :740: every rule after it was nested inside a
@@ -214,7 +218,6 @@ const KNOWN_NOISE_SELECTORS = [
   '.kds-device-status-dropdown',
   '.kds-enrollment-modal',
   '.exit-survey-modal',
-  '.retail-cart-course-dropdown',
   '.pos-hold-modal',
   '.pos-held-list-modal',
   '.pos-close-shift-modal',
@@ -314,6 +317,17 @@ const KNOWN_NOISE_SELECTORS = [
   // list + both @media parity blocks).
   '.page-rotate-prompt > *',
   '.tablet-shell .page-rotate-prompt > *',
+  // Store POS + sales-history elevated surfaces that gained --shadow-* in the
+  // 0.0.42 header/cart restyle, plus follow-up commits on 2026-12-15. Named
+  // here and wired to ::after in components.css (main list + both @media
+  // parity blocks).
+  '.retail-cat-btn',
+  '.retail-cart',
+  '.retail-cart-line',
+  '.retail-tile',
+  '.retail-sidebar',
+  '.sales-history-chip--active',
+  '.sales-history-table-wrap',
 ];
 
 /** CSS selectors that are exempt from noise-dither even though they use --shadow-* */
@@ -596,7 +610,7 @@ function walkShadowPopulation(): void {
 /*
  * BOUNDARY CONVENTION -- AND A DOCUMENTED FORK WITH THE SISTER FILE, dated 2026-09-15.
  * This file and ui/src/__tests__/focusVisibleCompliance.test.ts (cc7111fa8) both cite
- * scripts/verify-ftl-orphans.py:237 -- n == p or n.startswith(p + a hyphen) -- and
+ * scripts/verify-ftl-orphans.py:410 -- n == p or n.startswith(p + a hyphen) -- and
  * reach OPPOSITE answers, because that rule was written for Fluent KEY names, where a
  * hyphen is not a modifier boundary: the prefix topology-shortcuts legitimately
  * continues into topology-shortcuts-help. In CSS the same character means the opposite
@@ -946,7 +960,13 @@ describe('Noise-dither overlay coverage (P11-5)', () => {
     // did not find five under-covered surfaces, it found five surfaces whose coverage
     // had been invisible. Population 157 -> 162 with the five; ceiling rises by exactly
     // 5 and the headroom below the floor is unchanged in absolute terms.
-    expect(waiverCoveredByList, 'the known-list door waived ' + waiverCoveredByList + ' of 162 selectors; measured 124 with 31 of headroom below the floor and 0 below the ceiling -- a breach means a waiver got wider, not that the tree got quieter').toBeLessThanOrEqual(124);
+    // Ceiling 124 -> 131, 2026-12-16. The +7 is the SAME sanctioned shape: the Store
+    // POS header/cart restyle (0.0.42) and its follow-up commits gave --shadow-* to
+    // .retail-cat-btn, .retail-cart, .retail-cart-line, .retail-tile, .retail-sidebar,
+    // .sales-history-chip--active and .sales-history-table-wrap. Each was given ::after
+    // entries in all THREE components.css lists in the SAME change that names them
+    // here, so all seven ARE dithered and this door's own rule is satisfied.
+    expect(waiverCoveredByList, 'the known-list door waived ' + waiverCoveredByList + ' of 162 selectors; measured 131 with 31 of headroom below the floor and 0 below the ceiling -- a breach means a waiver got wider, not that the tree got quieter').toBeLessThanOrEqual(131);
     // State pseudo-class door: 21 of 118, floor 15 (6 below) and ceiling 28 (7 above).
     // A RISE is the :520 door crediting a state that belongs to a different element.
     // A FALL THROUGH THE FLOOR IS PRE-NAMED ON PURPOSE, because the sister lane is

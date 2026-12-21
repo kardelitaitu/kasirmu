@@ -4,7 +4,6 @@ use kasirmu_test_support::tempdir;
 use kasirmu_core::db::Store;
 use kasirmu_core::migrations;
 use platform_core::StoreDatabaseManager;
-use tauri::Manager as _;
 
 /// Global identity DB with an owner (role-owner carries the `["*"]` grant), a
 /// temp-dir store manager, and a session for `store-a` seeded into the store.
@@ -50,21 +49,46 @@ async fn scoped_brand_logo_round_trips_through_the_store_db() {
     let (state, _dir) = branding_state();
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
-    set_brand_logo_path_scoped("tok".into(), "/logo.png".into(), app.state())
+    // BR-S2 changed this test's subject, not its target: the tablet used to persist the
+    // caller's string verbatim, so a bare "/logo.png" was accepted. The scoped setter now
+    // routes through the shared validator, and AppState::for_test_with_conn (above) leaves
+    // `state.app` = None -- the headless context -- so the accepted-write path lives with the
+    // bridge tests that own the validator. THIS test now pins the refusal at that seam; the
+    // clear-write contract has its own test below.
+    let err = set_brand_logo_path_scoped("tok".into(), "/etc/logo.png".into(), app.state())
         .await
-        .unwrap();
+        .expect_err("a non-empty path with no app data dir must be refused");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("cannot be validated"),
+        "the refusal must name the missing validation context: {msg}"
+    );
 
     let settings = get_brand_settings_scoped("tok".into(), app.state())
         .await
         .unwrap();
-    assert_eq!(
-        settings.logo_path.as_deref(),
-        Some("/logo.png"),
-        "a logo written through the scoped setter must be read back by the scoped reader"
+    assert!(
+        settings.logo_path.is_none(),
+        "a refused write must leave the stored logo path unset"
     );
+}
+
+/// Clearing the logo needs no app data directory, so the empty write stays allowed in the
+/// same headless context the refusal above demands it be refused in.
+#[tokio::test]
+async fn set_brand_logo_path_scoped_still_allows_the_empty_clear_without_an_app_handle() {
+    let (state, _dir) = branding_state();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    set_brand_logo_path_scoped("tok".into(), String::new(), app.state())
+        .await
+        .expect("clearing the logo needs no app data dir");
 }
 
 #[test]

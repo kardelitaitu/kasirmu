@@ -4,9 +4,11 @@ description: "When the power cuts or a POS terminal abruptly shuts down, your sa
 target: "offline pos data sync power outage"
 commercialParent: "features"
 pair: "kasir-offline-sinkronisasi-data"
-updated: "2026-10-24"
+updated: "2026-12-08"
 order: 3
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (2 findings) · FINDING 1 — WRONG TABLE NAME, and the named table cannot hold the state the page describes: the sale-sync queue is `offline_queue` (status `pending | synced | failed`, `crates/kasirmu-core/migrations/20260813_init.sql:353-357`), while the product's actual `outbox` table is the ASYNC EMAIL/WEBHOOK outbox (ADR #43 D7, `crates/kasirmu-core/migrations/20260902_outbox.sql:3,18`) whose CHECK constraint admits only `pending | delivering | delivered | failed | dead_letter` — an `outbox` row can never become `synced`, so :39/:43/:49 pointed a schema-literate reader at a table that would reject the transition. The Transactional Outbox PATTERN prose is correct and was kept; the product-specific sentences now name `offline_queue`. The in-transaction enqueue claim itself is true: `crates/kasirmu-core/src/db/offline/enqueue.rs`'s `*_in_tx` variants take the caller's transaction and never commit. FINDING 2: :48 claimed \"strict monotonic order\"", but the transmit key is `(priority, created_at, id)` (`crates/kasirmu-core/src/offline.rs:240-241`, `compare_for_push`, exercised by `order_for_push` at :219 and by every push path), so a later Critical item overtakes an earlier Normal/Low one — monotonic only WITHIN a tier. `crates/kasirmu-core/src/offline_tests.rs:151` is literally named `order_for_push_puts_critical_ahead_of_an_earlier_low_item`. VERIFIED AND KEPT: WAL + `synchronous=NORMAL` (`crates/kasirmu-core/src/migrations.rs:573-575`), UUIDv7 idempotency keys, and duplicate-replay-marked-synced (`platform/sync/src/daemon.rs:433-444`). · Convention note: user-facing Astro page; the footer below is stripped from the built site. -->
 
 For operators of busy retail shops, cafes, and quick-service food stalls, an unexpected blackout is an operational emergency. Overhead lighting shuts off, cooling fans stop, and the cash register terminal abruptly turns dark as backup battery power drains. In the middle of that disruption, the most critical question on a merchant's mind is immediate: *Did the transaction we just completed disappear? Will today's shift reconciliation show an unexplained cash shortage?*
 
@@ -36,17 +38,17 @@ Robust local-first point-of-sale systems rely on battle-tested embedded database
 
 Once a transaction is permanently recorded onto local hardware storage, how does that data reach the cloud server without risking duplicates or synchronization conflicts?
 
-Modern point-of-sale systems utilize the **Transactional Outbox** architectural pattern. Inside the very same database transaction that finalizes the customer receipt, the system inserts a record into a dedicated local `outbox` queue table.
+Modern point-of-sale systems utilize the **Transactional Outbox** architectural pattern. Inside the very same database transaction that finalizes the customer receipt, kasir.mu inserts a row into its local pending-sync queue (`offline_queue`), so the queue entry is written in the SAME transaction as the sale it describes and can never commit on its own.
 
 When the internet link drops or power is cut:
 - Cashiers continue ringing up sales and printing physical receipts to local thermal printers.
-- New transactions append locally to the outbox queue with a `pending` synchronization status.
+- New transactions append locally to the pending-sync queue with a `pending` status (the queue's statuses are `pending`, `synced` and `failed`).
 - Frontline staff can process hundreds of customer transactions with zero latency.
 
 When internet connectivity is restored:
 - A background synchronization daemon detects the active network connection.
-- Outbox entries transmit sequentially in strict monotonic order to the cloud server.
-- Upon receiving a signed confirmation acknowledgment from the server, the local outbox marks the row as `synced`.
+- Queue entries transmit in priority order, not arrival order: every sale, void, refund and payment split is `Critical` and goes first, and items of equal priority transmit oldest-first.
+- Upon receiving the server's confirmation acknowledgment, the queue row is marked `synced`.
 
 ## Eliminating Duplicate Transactions via Idempotency
 
@@ -68,3 +70,5 @@ If your business experiences a sudden power blackout during operational hours, f
 ## Safeguard Your Store's Daily Ledger
 
 Lost transaction records mean lost revenue and compromised inventory control. Choosing an architecture built with [offline POS features](/en/features/) ensures your business records stay complete, accurate, and completely operational through blackouts, storm outages, and severe telecommunications downtime.
+
+> last audited 08-12-26 by docs-auditor

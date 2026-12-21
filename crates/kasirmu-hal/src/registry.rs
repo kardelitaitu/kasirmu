@@ -372,7 +372,7 @@ impl DriverRegistry {
         // --- Bluetooth (SPP) receipt printers (and companion cash drawers) ---
         // `.unwrap_or_default()` collapses a FAILED port enumeration into "no BT
         // printers are paired". That is latent rather than live: this whole function
-        // is deliberately UNCALLED in production -- `apps/desktop-tauri/src/lib.rs:314`
+        // is deliberately UNCALLED in production -- `apps/desktop-tauri/src/app_setup.rs:194`
         // keeps it out of startup because it "binds whatever is attached under
         // hardware-derived ids and opens serial and Bluetooth ports nobody named",
         // and `discover_scanners_excluding` (the path actually used) filters by the

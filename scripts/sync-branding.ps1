@@ -431,8 +431,11 @@ $fence = [string]([char]0x60) * 3
 $readmeContent = @"
 # Hardware Assets - $appName ($brandId)
 
-This directory holds the brand's print assets. The receipts and invoices are
-produced by the app; these files are the artwork that goes on them.
+This directory holds the brand's print artwork. It is prepared ahead of the
+feature, not wired into it: nothing in the app loads these PNGs today, and the
+USB printer driver records logo upload as an ESC/POS command it does not yet
+implement. Treat the specs below as the contract a receipt logo must meet,
+not as assets the app is already printing.
 
 ## Expected files
 

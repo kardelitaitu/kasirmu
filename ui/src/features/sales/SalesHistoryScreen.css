@@ -57,6 +57,13 @@
   gap: var(--space-3);
 }
 
+.sales-history-header--toolbar {
+  /* Hosted in a sub-view whose header bar already carries the page title:
+     the row becomes a compact right-aligned toolbar (count + Export) instead
+     of a title row with an orphaned count pill on the left. */
+  justify-content: flex-end;
+}
+
 .sales-history-header-left {
   display: flex;
   align-items: center;
@@ -96,13 +103,22 @@
 
 .sales-history-title {
   margin: 0;
-  font-size: var(--text-2xl);
-  font-weight: var(--font-weight-bold);
+  font-size: var(--text-xl);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.01em;
 }
 
 .sales-history-count {
-  font-size: var(--text-sm);
-  color: var(--color-fg-tertiary);
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-0_5) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-surface);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-fg-secondary);
+  white-space: nowrap;
 }
 
 .sales-history-header-actions {
@@ -115,18 +131,19 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
+  min-height: var(--touch-target-min);
 }
 
 /* ── Filter bar ──────────────────────────────────────────── */
 .sales-history-filters {
   display: flex;
   align-items: center;
-  gap: var(--space-2_5);
-  margin-bottom: var(--space-4);
-  padding: var(--space-2) var(--space-3);
-  background: var(--color-bg-surface);
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  padding: var(--space-1_5) var(--space-2);
+  background: var(--color-bg-elevated);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   flex-wrap: nowrap;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
@@ -186,13 +203,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 2.5rem;
+  min-height: var(--touch-target-min);
   padding: 0 var(--space-3);
   font-size: var(--text-xs);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-fg-secondary);
-  background: var(--color-bg-primary);
-  border: 1px solid var(--color-border);
+  background: var(--color-bg-surface);
+  border: 1px solid transparent;
   border-radius: var(--radius-full);
   cursor: pointer;
   transition: all var(--duration-150) var(--ease-out);
@@ -215,6 +232,7 @@
   background: var(--color-accent);
   color: var(--color-accent-fg);
   border-color: var(--color-accent);
+  box-shadow: var(--shadow-sm);
 }
 
 .sales-history-chip--active:hover {
@@ -227,9 +245,9 @@
 .sales-history-date-range {
   display: inline-flex;
   align-items: center;
-  height: 2.5rem;
+  min-height: var(--touch-target-min);
   padding: 0 var(--space-2_5);
-  background: var(--color-bg-primary);
+  background: var(--color-bg-input);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   gap: var(--space-1_5);
@@ -259,7 +277,7 @@
 
 .sales-history-filter-date {
   box-sizing: border-box;
-  height: 100%;
+  min-height: var(--touch-target-min);
   padding: 0 var(--space-1);
   border: none;
   border-radius: var(--radius-sm);
@@ -285,11 +303,11 @@
 
 .sales-history-filter-select {
   box-sizing: border-box;
-  height: 2.5rem;
+  min-height: var(--touch-target-min);
   padding: 0 var(--space-7) 0 var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-bg-primary);
+  background: var(--color-bg-input);
   color: var(--color-fg-primary);
   font-size: var(--text-sm);
   min-width: 9.5rem;
@@ -312,7 +330,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
-  height: 2.5rem;
+  min-height: var(--touch-target-min);
   padding: 0 var(--space-3);
   border: 1px dashed var(--color-border);
   border-radius: var(--radius-md);
@@ -360,26 +378,28 @@
 
 .sales-history-filter-input {
   box-sizing: border-box;
-  height: 2.5rem;
-  padding: 0 var(--space-8) 0 var(--space-8);
+  min-height: var(--touch-target-min);
+  padding: 0 calc(var(--touch-target-min) + var(--space-1_5)) 0 var(--space-8);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-bg-primary);
+  background: var(--color-bg-input);
   color: var(--color-fg-primary);
   font-size: var(--text-sm);
-  width: 14rem;
+  width: 18rem;
   min-width: 11rem;
   transition: border-color var(--duration-150), box-shadow var(--duration-150);
 }
 
 .sales-history-search-clear-btn {
   position: absolute;
-  right: var(--space-2);
+  top: 50%;
+  right: var(--space-1);
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.75rem;
-  height: 1.75rem;
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
   padding: 0;
   border: none;
   border-radius: var(--radius-full);
@@ -471,6 +491,10 @@
 
 .sales-history-table-wrap {
   overflow-x: auto;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
 }
 
 .sales-history-table {
@@ -481,17 +505,24 @@
 
 .sales-history-table th,
 .sales-history-table td {
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-2_5) var(--space-3);
   text-align: left;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .sales-history-table th {
-  font-weight: 600;
-  color: var(--color-fg-secondary);
-  font-size: var(--text-xs);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-bg-surface);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-fg-tertiary);
+  font-size: var(--text-2xs);
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.sales-history-row-wrap:last-child td {
+  border-bottom: none;
 }
 
 
@@ -516,8 +547,10 @@
 
 .sales-history-cell-total {
   font-family: var(--font-mono);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .sales-history-cell-cashier {
@@ -538,6 +571,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  min-height: var(--touch-target-min);
   padding: var(--space-2) var(--space-3);
   background: none;
   border: none;
@@ -555,11 +589,12 @@
 }
 
 .sales-history-sort-btn:hover {
-  color: var(--color-accent);
+  color: var(--color-fg);
 }
 
 .sales-history-sort-btn:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--color-border-focus);
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
   border-radius: var(--radius-sm);
 }
 
@@ -570,23 +605,30 @@
 }
 
 .sales-history-action-btn {
-  background: none;
+  background: var(--color-bg-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  padding: var(--space-1_5) var(--space-3);
+  padding: var(--space-1) var(--space-3);
   min-height: var(--touch-target-min);
   cursor: pointer;
-  font-size: var(--text-sm);
-  color: var(--color-link);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-fg-secondary);
+  transition:
+    background var(--duration-150) var(--ease-out),
+    border-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
 }
 
 .sales-history-action-btn:hover {
-  background: var(--color-accent-dim);
+  background: var(--color-bg-hover);
   border-color: var(--color-accent);
   color: var(--color-accent);
 }
 .sales-history-action-btn:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--color-border-focus);
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .sales-history-overlay {
@@ -862,10 +904,35 @@
 }
 
 .sales-history-lines-table th {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   font-size: var(--text-xs);
-  color: var(--color-fg-secondary);
+  color: var(--color-fg-tertiary);
 }
+
+/* The detail modal's Line Items heading was an unstyled default h3: it touched
+   the table and read as body copy. Give it the same weight as its peers
+   ("Previous Refunds") and a gap before the table. */
+.sales-history-modal-body > h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-fg);
+}
+
+/* In the detail table the first two lanes are text (SKU, Name) and every lane
+   from Qty onward is a number. Right-aligning them lines up the digit columns
+   the way the totalling columns already read in the meta block; the refund
+   sub-table is a nested table (not a direct child of the body) and keeps its
+   left alignment. */
+.sales-history-modal-body > .sales-history-lines-table th:nth-child(n+3),
+.sales-history-modal-body > .sales-history-lines-table td:nth-child(n+3) {
+  text-align: right;
+}
+
+.sales-history-modal-body > .sales-history-lines-table td:nth-child(n+3) {
+  font-variant-numeric: tabular-nums;
+}
+
 
 .sales-history-page-info {
   font-size: var(--text-sm);
@@ -887,6 +954,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  min-height: var(--touch-target-min);
   padding: var(--space-1_5) var(--space-3);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
@@ -927,6 +995,7 @@
 }
 
 .sales-history-page-size-select {
+  min-height: var(--touch-target-min);
   padding: var(--space-1) var(--space-2);
   font-size: var(--text-sm);
   font-family: var(--font-sans);

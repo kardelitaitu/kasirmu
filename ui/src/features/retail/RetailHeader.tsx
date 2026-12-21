@@ -14,11 +14,15 @@ interface RetailHeaderProps {
   /** The active-shift read THREW — distinct from "read fine, no shift open". */
   shiftLoadFailed?: boolean;
   activeShift?: ShiftDto | null;
-  displayName?: string;
   dateStr?: string;
   timeStr?: string;
   shiftDuration?: string | null;
-  onWorkspacePicker?: () => void;
+  /** Whether the left sidebar panel is open (drives the toggle's aria-expanded state). */
+  sidebarOpen?: boolean;
+  /** Toggles the left sidebar. When absent, no sidebar toggle button is rendered. */
+  onToggleSidebar?: () => void;
+  /** Ref to the toggle button so the sidebar can restore focus on close. */
+  sidebarToggleRef?: React.RefObject<HTMLButtonElement>;
 
   // ── Minimal-variant props ────────────
   /** Title displayed in place of the store name when variant is 'minimal'. */
@@ -36,11 +40,12 @@ export default function RetailHeader({
   shiftLoading,
   shiftLoadFailed,
   activeShift,
-  displayName,
   dateStr,
   timeStr,
   shiftDuration,
-  onWorkspacePicker,
+  sidebarOpen = false,
+  onToggleSidebar,
+  sidebarToggleRef,
   title,
   onBack,
   skipTarget,
@@ -55,23 +60,38 @@ export default function RetailHeader({
             {requiredLocalized(l10n, 'retail-skip-to-main')}
           </a>
         )}
-        <header className="retail-header">
-          <div className="retail-header-store">
-            {/* The page title. This sub-view IS the whole screen, and the title was
-                a <span> -- so a screen reader arriving here had no heading root at
-                all. Same element and class, now a heading. */}
-            <h1 className="retail-header-name">{title}</h1>
+        <header className="retail-header retail-header--minimal">
+          <div className="retail-header-left">
+            {onBack && (
+              <button
+                type="button"
+                className="retail-header-back"
+                onClick={onBack}
+                aria-label={requiredLocalized(l10n, 'back')}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  width="18"
+                  height="18"
+                  aria-hidden="true"
+                >
+                  <path d="m12 19-7-7 7-7" />
+                  <path d="M19 12H5" />
+                </svg>
+              </button>
+            )}
+            <div className="retail-header-store">
+              {/* The page title. This sub-view IS the whole screen, and the title was
+                  a <span> -- so a screen reader arriving here had no heading root at
+                  all. Same element and class, now a heading. */}
+              <h1 className="retail-header-name">{title}</h1>
+            </div>
           </div>
-          {onBack && (
-            <button
-              type="button"
-              className="retail-options-tab retail-options-tab--danger"
-              onClick={onBack}
-              aria-label={requiredLocalized(l10n, 'back')}
-            >
-              &larr; {l10n.getString('back')}
-            </button>
-          )}
         </header>
       </>
     );
@@ -79,7 +99,25 @@ export default function RetailHeader({
 
   return (
     <header className="retail-header">
-      <div className="retail-header-store">
+      <div className="retail-header-left">
+        {onToggleSidebar && (
+          <button
+            type="button"
+            className={`retail-sidebar-toggle${sidebarOpen ? ' retail-sidebar-toggle--active' : ''}`}
+            ref={sidebarToggleRef}
+            onClick={onToggleSidebar}
+            aria-label={l10n.getString('restaurant-sidebar-toggle-aria')}
+            title={l10n.getString('restaurant-sidebar-toggle-aria')}
+            aria-expanded={sidebarOpen}
+            aria-controls="retail-sidebar-panel"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="20" height="20" aria-hidden="true">
+              <rect width="18" height="18" x="3" y="3" rx="4" />
+              <line x1="9" y1="3" x2="9" y2="21" />
+            </svg>
+          </button>
+        )}
+        <div className="retail-header-store">
         {storeSettings?.logo && (
           <img
             src={`data:image/png;base64,${storeSettings.logo}`}
@@ -87,57 +125,53 @@ export default function RetailHeader({
             className="retail-header-logo"
           />
         )}
-        <div>
+        <div className="retail-header-store-text">
           {/* The page title, for the same reason as the minimal variant above. The
               retail POS is a full-screen workspace with no other heading, and the
               store name is what names the page. */}
           <h1 className="retail-header-name">{storeSettings?.name || l10n.getString('retail-store-name-fallback')}</h1>
-          {storeSettings?.branch && <span className="retail-header-branch"> &middot; {storeSettings.branch}</span>}
-          <span className="retail-header-address">{storeSettings?.address || ''}</span>
+          {(storeSettings?.branch || storeSettings?.address) && (
+            <div className="retail-header-meta">
+              {storeSettings.branch && (
+                <span className="retail-header-branch">{storeSettings.branch}</span>
+              )}
+              {storeSettings.branch && storeSettings.address && (
+                <span className="retail-header-meta-sep" aria-hidden="true">&middot;</span>
+              )}
+              {storeSettings.address && (
+                <span className="retail-header-address">{storeSettings.address}</span>
+              )}
+            </div>
+          )}
         </div>
+      </div>
       </div>
       <div className="retail-header-right">
         {shiftLoading ? (
-          <span className="retail-shift-badge">{l10n.getString('loading')}</span>
+          <span className="retail-shift-badge retail-shift-badge--idle">{l10n.getString('loading')}</span>
         ) : shiftLoadFailed ? (
           <span className="retail-shift-badge retail-shift-badge--idle">
+            <span className="retail-shift-dot" aria-hidden="true" />
             {l10n.getString('retail-shift-unknown')}
           </span>
         ) : activeShift ? (
-          <span className="retail-shift-badge">
+          <span className="retail-shift-badge retail-shift-badge--active">
+            <span className="retail-shift-dot" aria-hidden="true" />
             {l10n.getString('retail-shift-label')} &middot; {formatMoney({ minor_units: activeShift.totalSalesMinor, currency: storeSettings?.currency ?? 'IDR' })}
           </span>
         ) : (
-          <span className="retail-shift-badge retail-shift-badge--idle">{l10n.getString('retail-no-shift')}</span>
+          <span className="retail-shift-badge retail-shift-badge--idle">
+            <span className="retail-shift-dot" aria-hidden="true" />
+            {l10n.getString('retail-no-shift')}
+          </span>
         )}
-        {onWorkspacePicker && (
-          <button
-            type="button"
-            className="retail-header-nav-btn"
-            onClick={onWorkspacePicker}
-            title={requiredLocalized(l10n, 'retail-header-workspaces-title')}
-            aria-label={requiredLocalized(l10n, 'retail-header-workspaces-aria')}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-              <rect x="2" y="3" width="22" height="14" rx="2" ry="2" />
-              <line x1="8" y1="21" x2="16" y2="21" />
-              <line x1="12" y1="17" x2="12" y2="21" />
-            </svg>
-          </button>
-        )}
-        {displayName && (
-          <div className="retail-header-cashier">
-            <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14" aria-hidden="true">
-              <path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-7 8a7 7 0 1114 0H3z" />
-            </svg>
-            <span>{displayName}</span>
-          </div>
-        )}
-        {dateStr && (
+        {(dateStr || timeStr) && (
           <span className="retail-header-clock">
-            <span className="retail-header-date">{dateStr}</span>
-            {timeStr && <span>{timeStr}</span>}
-            {shiftDuration && <span className="retail-header-duration">{shiftDuration}</span>}
+            {timeStr && <span className="retail-header-time">{timeStr}</span>}
+            <span className="retail-header-clock-meta">
+              {dateStr && <span className="retail-header-date">{dateStr}</span>}
+              {shiftDuration && <span className="retail-header-duration">{shiftDuration}</span>}
+            </span>
           </span>
         )}
       </div>

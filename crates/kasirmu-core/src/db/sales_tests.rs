@@ -2279,6 +2279,36 @@ fn complete_sale_deduction_unknown_sku_shortfall() {
     }
 }
 
+/// RED: an unreadable stock ledger must fail the sale loudly, not report the
+/// product as out of stock. `stock_at_locations` reads one row per location and
+/// `.unwrap_or(0)` used to turn any database failure into qty 0 -- a missing
+/// row IS legitimate (the product was never stocked there), so the read must
+/// distinguish "no row" (zero) from "cannot read" (error).
+#[test]
+fn complete_sale_deduction_fails_closed_when_stock_cannot_be_read() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "COFFEE", 10);
+    let sale = make_single_line_sale("COFFEE", 1, 350);
+
+    conn.execute_batch("ALTER TABLE stock_summary RENAME TO stock_summary_hidden;")
+        .unwrap();
+
+    let err = s
+        .complete_sale_deduction(&sale, None, &[], "cashier-1", None)
+        .unwrap_err();
+    match &err {
+        CoreError::Validation { field, .. } if *field == "stock" => {
+            panic!("a broken stock ledger must not read as empty stock: {err:?}")
+        }
+        _ => {}
+    }
+    assert!(
+        err.to_string().contains("stock_summary"),
+        "the error must name the unreadable table, got: {err}"
+    );
+}
+
 #[test]
 fn complete_sale_deduction_multi_line_partial_shortfall() {
     let conn = fresh();
@@ -5726,4 +5756,224 @@ fn a_free_tier_store_with_no_rail_surface_still_sells_cash() {
         )
         .expect("a Free store with no rails configured must still take cash");
     assert_eq!(result.status, SaleStatus::Pending);
+}
+
+/// RED: when the BOM ingredient-cost read fails, the sale line must not be
+/// written with a NULL cost snapshot. `SUM` over an aggregate always returns
+/// one row, so the `.unwrap_or(0)` that used to sit here turned any failure
+/// into "this dish costs nothing": the line is then inserted with
+/// `cost_minor = NULL`, COGS reads zero, and the reported profit for that
+/// sale is permanently inflated.
+#[test]
+fn insert_sale_line_fails_closed_when_the_bom_cost_read_is_unreadable() {
+    let conn = fresh();
+    // The parent cost is unset (0 normalizes to NULL), so the BOM branch is
+    // the one that runs; the ingredient carries the real cost in production.
+    seed_bom_composite(&conn, "BOM-COST-FAIL", "BOM-ING-FAIL", 10, 2);
+    let sale = make_single_line_sale("BOM-COST-FAIL", 1, 1000);
+    let line = sale.lines.into_iter().next().expect("one line");
+    // The parent sale row exists, so the only thing that can fail below is
+    // the BOM cost read itself -- not a foreign key on the line insert.
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status) \
+         VALUES (?1, 1000, 'USD', 1, 'pending')",
+        rusqlite::params![line.sale_id],
+    )
+    .unwrap();
+
+    conn.execute_batch("ALTER TABLE product_recipes RENAME TO product_recipes_hidden;")
+        .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = insert_sale_line(&tx, &line, "default")
+        .expect_err("unreadable recipe must fail the line, not snapshot a zero cost");
+    assert!(
+        err.to_string().contains("product_recipes"),
+        "the error must name the unreadable table, got: {err}"
+    );
+}
+
+// ── COR-26R: the shortfall retry must allocate like the first pass ─────
+//
+// A cart whose stock is split across the topology route opens the Stock
+// Shortfall dialog for one line; every OTHER line has to be deducted from the
+// SAME route the first pass used. Before the fix every unresolved line was
+// written to the primary location alone, so the retry refused with
+// InsufficientStockAtLocation a cart the first pass had accepted.
+
+#[test]
+fn complete_sale_with_resolved_shortfalls_and_locations_spreads_unresolved_lines_across_the_route()
+{
+    use crate::inventory::{CANONICAL_DEFAULT_LOCATION_UUID, LocationId};
+    let conn = fresh();
+    let s = store(&conn);
+    setup_locations_with_stock(
+        &conn,
+        "BAGEL",
+        CANONICAL_DEFAULT_LOCATION_UUID,
+        3,
+        "loc-wh",
+        5,
+    );
+
+    let sale = make_single_line_sale("BAGEL", 6, 450);
+    let route = vec![
+        LocationId::from(CANONICAL_DEFAULT_LOCATION_UUID),
+        LocationId::from("loc-wh"),
+    ];
+    let result = s
+        .complete_sale_with_resolved_shortfalls_in_locations(
+            &sale,
+            None,
+            &tender(2700),
+            "cashier-1",
+            None,
+            &[],
+            &[],
+            &route,
+        )
+        .expect("the route covers the line, so the retry must settle");
+    assert_eq!(result.status, SaleStatus::Completed);
+
+    let stock_at = |loc: &str| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(qty, 0) FROM stock_summary WHERE item_id = (SELECT id FROM products WHERE sku = ?2) AND location_id = ?1",
+            rusqlite::params![loc, "BAGEL"],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        stock_at(CANONICAL_DEFAULT_LOCATION_UUID),
+        0,
+        "3 of 6 came from the route head"
+    );
+    assert_eq!(
+        stock_at("loc-wh"),
+        2,
+        "the other 3 came from the second route location"
+    );
+
+    let deduction_locations: String = conn
+        .query_row(
+            "SELECT deduction_locations FROM sales WHERE id = ?1",
+            rusqlite::params![sale.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&deduction_locations).unwrap();
+    let entries = parsed["lines"][0]["deductions"].as_array().unwrap();
+    assert_eq!(
+        entries.len(),
+        2,
+        "provenance must name both locations: {deduction_locations}"
+    );
+}
+
+#[test]
+fn complete_sale_with_resolved_shortfalls_and_locations_spreads_a_kitchen_shortfall() {
+    use crate::inventory::{CANONICAL_DEFAULT_LOCATION_UUID, LocationId};
+    let conn = fresh();
+    let s = store(&conn);
+    let (_, bun_id) = seed_bom_composite(&conn, "BURGER-RT", "BUN-RT", 2, 3);
+    conn.execute(
+        "INSERT OR IGNORE INTO inventory_locations (id, name, type) VALUES (?1, ?1, ?2)",
+        rusqlite::params!["loc-wh", "warehouse"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 10)",
+        rusqlite::params![bun_id, "loc-wh"],
+    )
+    .unwrap();
+
+    // 3 burgers x 3 buns = 9 required; the route head holds 2 and the
+    // warehouse 10, so the first pass split it 2 + 7. The retry must match.
+    let sale = make_single_line_sale("BURGER-RT", 3, 1000);
+    let route = vec![
+        LocationId::from(CANONICAL_DEFAULT_LOCATION_UUID),
+        LocationId::from("loc-wh"),
+    ];
+    let result = s
+        .complete_sale_with_resolved_shortfalls_in_locations(
+            &sale,
+            None,
+            &tender(3000),
+            "cashier-1",
+            None,
+            &[],
+            &[],
+            &route,
+        )
+        .expect("the ingredients are coverable across the route");
+    assert_eq!(result.status, SaleStatus::Completed);
+    assert!(
+        result.stock_warnings.is_empty(),
+        "the route covered the requirement: {:?}",
+        result.stock_warnings
+    );
+
+    let stock_at = |loc: &str| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(qty, 0) FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+            rusqlite::params![bun_id, loc],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        stock_at(CANONICAL_DEFAULT_LOCATION_UUID),
+        0,
+        "2 of 9 came from the route head"
+    );
+    assert_eq!(
+        stock_at("loc-wh"),
+        3,
+        "the other 7 came from the second route location"
+    );
+}
+
+#[test]
+fn complete_sale_with_resolved_shortfalls_in_locations_still_refuses_when_the_route_cannot_cover() {
+    use crate::inventory::{CANONICAL_DEFAULT_LOCATION_UUID, LocationId};
+    let conn = fresh();
+    let s = store(&conn);
+    setup_locations_with_stock(
+        &conn,
+        "BAGEL",
+        CANONICAL_DEFAULT_LOCATION_UUID,
+        2,
+        "loc-other",
+        0,
+    );
+    let sale = make_single_line_sale("BAGEL", 6, 450);
+    let route = vec![LocationId::from(CANONICAL_DEFAULT_LOCATION_UUID)];
+    let err = s
+        .complete_sale_with_resolved_shortfalls_in_locations(
+            &sale,
+            None,
+            &tender(2700),
+            "cashier-1",
+            None,
+            &[],
+            &[],
+            &route,
+        )
+        .expect_err("a route that cannot cover the line must refuse, not overdraw");
+    match err {
+        CoreError::InsufficientStockAtLocation {
+            sku, available_qty, ..
+        } => {
+            assert_eq!(sku, "BAGEL");
+            assert_eq!(available_qty, 2);
+        }
+        other => panic!("expected InsufficientStockAtLocation, got {other:?}"),
+    }
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        sales, 0,
+        "the refused retry must roll the whole transaction back"
+    );
 }

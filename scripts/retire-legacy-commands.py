@@ -191,7 +191,11 @@ def verify_on_disk(mod: pathlib.Path, planned: str, spans, attrs_after: int) -> 
     a bogus expectation must return problems, and that is the control run in the commit
     message's body, not a claim made here.
     """
-    back = mod.read_text(encoding="utf-8", newline=None)
+    # `newline=` on Path.read_text() is Python 3.13+; the floor this repo runs is
+    # 3.12 (AGENTS.md §5 names `python3.12`), where the kwarg is a TypeError and the
+    # default is already universal-newline translation -- exactly newline=None. Do not
+    # add it back: this one call took the whole self-test down on the supported host.
+    back = mod.read_text(encoding="utf-8")
     expected = len(planned.splitlines())
     got = len(back.splitlines())
     problems: list[str] = []

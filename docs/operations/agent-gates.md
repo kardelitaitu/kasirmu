@@ -3,7 +3,7 @@
 Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file, with no prior stamp, footer or marker. It is the operational companion to the root agent guide, and its subtitle is the design statement: TEETH, NOT HISTORY. That distinction is the whole reason the file exists, and it is the sharpest framing this campaign has read on documentation in this repository. · THE ROOT GUIDE STATES THE RULES; THIS FILE STATES WHAT ENFORCES THEM. A reader who has internalised the rule that seven gates run before a commit learns nothing new here, but a reader who wants to know whether the seventh gate can be bypassed learns everything. That is a different question, and answering it is the difference between a policy and a control. The seven steps it enumerates match the list in the root guide exactly — duplication that is a liability when the two drift and an asset when they are checked against each other, which this campaign has done every round. · THE CSS BLIND SPOT IS THE PART MOST WORTH A READER'S ATTENTION, because it is a gate everyone assumes covers something it does not. A stylesheet change passes the lint step, because the lint step runs a tool that does not read stylesheets. The handbook says so plainly, and the companion page audited two rounds ago exists to give the replacement: named walker suites that grade what the linter cannot see, each with its own caveats. A handbook that documents a hole in its own enforcement is worth more than one implying completeness, because the hole is what a reader would otherwise get wrong. · IT REFERS THE READER OUTWARD for the rules themselves rather than restating them, which is the correct division of labour between a root document and an operational one and is one more reason the two stay in sync. · NOT re-measured: whether each gate currently passes, or the CI backstops it names. Running the gates is the original work, and the stamp claims only that the file describes enforcement that exists — the pre-commit hook and the CI workflows are both present, and the hook's own comments corroborate at least one step's history. · No stamp existed; this is the first. -->
 # Agent Ops Handbook
 
-> Teeth, not history: the 7 pre-commit steps, their CI backstops, and the CSS blind spot.
+> Teeth, not history: the 9 pre-commit steps, their CI backstops, and the CSS blind spot.
 > For the statement of the rules themselves, read root `AGENTS.md`.
 
 ## Which section to read when a gate surprises you
@@ -77,7 +77,7 @@ population. Measured 2026-10-27: **826 collected, 826 on disk, 0 missing, 0 extr
 A wrong comparison here is worse than no comparison: it either invents a gap nobody has or
 hides a real one. Both failure modes were live in the same ten minutes.
 
-## The 7 pre-commit steps (source: `.githooks/pre-commit`)
+## The 9 pre-commit steps (source: `.githooks/pre-commit`)
 
 1. **Line-ending normalization** — strips CR from staged text files (working tree + index). Skips `*.bat`/`*.cmd` (working tree stays CRLF for cmd.exe) and real binaries. CI stand-in only: `dev-ci.yml` runs `scripts/test-eol-guard.sh` (a fixture self-test, not a live CRLF check).
 2. **Bundle parity** — `scripts/verify-bundle-parity.py --staged-only` with all `--include-*` flags, over staged files in `features`, `components`, `app`, `theme`, `registries`, `contexts`, `hooks` (the hook's `--scan-dirs` list, which also matches the checker's own docstring). Eight surfaces checked against `.ftl`/`.id.ftl`. CI: `dev-ci.yml#i18n` via `scripts/lint-i18n.sh`.
@@ -85,19 +85,20 @@ hides a real one. Both failure modes were live in the same ten minutes.
 4. **Migration column-type lint** — `scripts/verify-migration-column-types.py --staged-only` when `crates/kasirmu-core/migrations/*.sql` is staged; exact-decimal columns must be `*_minor`/`*_millionths` integers. CI: `dev-ci.yml#static-gates`, full-tree scan.
 5. **PG schema drift guard** — `scripts/generate-pg-migration.py --check`; `20260813_init.pg.sql` is generated, never hand-edited. CI: `dev-ci.yml#static-gates`.
 6. **Go gate** — `apps/license-server/*.go` staged: `gofmt -w` then `go vet ./...`; aborts if `go`/`gofmt` are missing. CI: its OWN job, `dev-ci.yml#go-gate` (split out of `static-gates` on 2026-09-24), runs `gofmt -l`, `go vet` and `go test -short` (note: `-l` reports, `-w` fixes).
-7. **FTL orphan lint** — `scripts/verify-ftl-orphans.py --staged-only` when a `.ftl` file is staged: a key you add must be referenced, a reference you delete must not strand a key. CI stand-in only: `--self-test` blocking plus `--census` informational in `dev-ci.yml#i18n`.
+7. **FTL orphan lint** — `scripts/verify-ftl-orphans.py --staged-only` when a `.ftl` file is staged: a key you add must be referenced, a reference you delete must not strand a key. The diff AND the reference side are read from the INDEX, so a half-staged change is graded against the commit and not against the working copy. CI: `dev-ci.yml#i18n` runs `--range` over a pull request's base..head (blocking, and it re-points the reference side at the range's head so both halves describe one tree), `--self-test` blocking, and `--census` informational.
 
 Setup (opt-in per clone, not versioned): `git config core.hooksPath .githooks`.
-Removed 2026-09-13: the `cargo fmt --all` pre-commit step (reformatted other agents' in-flight files). Format is check-only now: `cargo fmt --all -- --check` in pre-push, `dev-ci.yml#cargo-check`, `scripts/check.sh`, `scripts/release.sh`.
-Amended 2026-10-09: the eighth pre-commit step is **Rust format (staged)** —
-`rustfmt --check --edition 2024` over `git diff --cached --name-only
---diff-filter=ACM -- '*.rs'`. Check-only (never `-w`), so it cannot rewrite
-another agent's in-flight file, and scoped to the files the committer owns, so
-drift stops landing instead of being discovered at push time. Missing rustfmt
-aborts the commit with the install hint; CI keeps the workspace-wide check as
-the backstop. Per-step: seconds on a commit that stages one crate.
+Removed 2026-09-13: the `cargo fmt --all` pre-commit step (reformatted other agents' in-flight files). Format is check-only now: `cargo fmt --all -- --check` in pre-push, `dev-ci.yml#rust-fmt`, `scripts/check.sh`, `scripts/release.sh`.
+8. **Rust format (staged)** — `rustfmt --check --edition 2024` over `git diff --cached
+--name-only --diff-filter=ACM -- '*.rs'`. Check-only (never `-w`), so it cannot rewrite
+another agent's in-flight file, and scoped to the files the committer owns, so drift stops
+landing instead of being discovered at push time. Missing rustfmt aborts the commit with
+the install hint; CI keeps the workspace-wide check as the backstop. Per-step: seconds on
+a commit that stages one crate. (Added 2026-10-09 — the eighth step; it never auto-formats,
+which is why the workspace-wide `cargo fmt` check became advisory at the same time.)
+9. **Rust compile (affected crates)** — `cargo check --all-targets` over the crates this commit stages, mapped to their owning crate by the nearest ancestor `Cargo.toml`. Skipped when no `.rs` file is staged. `--all-targets` because the failure this step was written for (a signature grows, one call site is missed) lands in `*_tests.rs` and `benches/` just as readily as in production code. (Added 2026-12-14 — the ninth step. Commit `43c81ba43` added a parameter to `insert_sale_line` and missed two call sites; `HEAD` did not compile for **207 commits**, because all eight steps above are content gates and none of them ran `cargo`. The repository's one `cargo check --workspace` lived in pre-push, and a branch with no upstream never pushes.) CI: `dev-ci.yml#cargo-check` (`cargo check --workspace`) is the workspace-wide backstop.
 
-Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --all -- --check` is now ADVISORY — it reports drift but no longer fails the push. The pre-push verdict is diff-scoped: `rustfmt --check --edition 2024 <the push's own .rs files>` (chunked, 25 per task), with the file list handed over by the hook as `--rust-files`. Rationale: the workspace check was red at HEAD almost every day from other lanes' hunks (8 hunks / 6 files on 2026-10-08), which failed every Rust-touching push for drift it did not introduce. `dev-ci.yml#cargo-check`, `scripts/check.sh` and `scripts/release.sh` keep the workspace-wide check as-is.
+Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --all -- --check` is now ADVISORY — it reports drift but no longer fails the push. The pre-push verdict is diff-scoped: `rustfmt --check --edition 2024 <the push's own .rs files>` (chunked, 25 per task), with the file list handed over by the hook as `--rust-files`. Rationale: the workspace check was red at HEAD almost every day from other lanes' hunks (8 hunks / 6 files on 2026-10-08), which failed every Rust-touching push for drift it did not introduce. `dev-ci.yml#rust-fmt`, `scripts/check.sh` and `scripts/release.sh` keep the workspace-wide check as-is.
 
 ## What CI actually runs
 
@@ -114,7 +115,7 @@ Five live workflows — re-derive with `ls .github/workflows/*.yml`, never quote
 Everything else lives in `.github/workflows/attic/` as inert `.bak`. A push to `main` runs CI, deploys the backend (`northflank-deploy`) and deploys the site; a push to a non-`main` branch runs nothing.
 `dev-ci.yml` jobs (18): `changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `rust-doc`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `release-bridge-test` (push-only, desktop bridge tests in release profile), `ui-test`, `i18n`, `ci-docs-drift`, `static-gates`, `go-gate`, `ipc-parity`, `release-readiness`, `northflank-deploy`.
 `northflank-deploy` needs 13 of them (`changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `ui-test`, `i18n`, `static-gates`, `go-gate`, `ipc-parity`), so it excludes `ci-docs-drift`, `release-readiness` and the push-only `release-bridge-test`. `release.yml` defines three of them, `android.yml` and `website.yml` one each — the four files together are the live set that `scripts/verify-agents-mirrors.py` polices, so re-derive any total there rather than restating one here.
-`rust-fmt` is `cargo fmt --all -- --check` on its own (~20s, no apt layer and no cargo cache); `cargo-check` is `cargo check --workspace --all-targets --all-features`. **Clippy runs in CI** as `cargo-clippy`, path-gated on Rust changes and running `cargo clippy --workspace --all-targets -- -D warnings`; `scripts/check.sh` and `scripts/release.sh` still cover the `--all-features` lane CI does not. This section said two workflows were live and that clippy was local-only until 2026-09-29 — both were true when written, and stopped being true on 2026-09-22, 2026-09-24 and 2026-09-25.
+`rust-fmt` is `cargo fmt --all -- --check` on its own (~20s, no apt layer and no cargo cache); `cargo-check` is `cargo check --workspace --all-targets --all-features`. **Clippy runs in CI** as `cargo-clippy`, path-gated on Rust changes and running `cargo clippy --workspace --all-targets -- -D warnings`; `scripts/release.sh` still covers the `--all-features` lane CI does not — `scripts/check.sh` runs the CI-identical `--workspace --all-targets` command with no `--all-features`. This section said two workflows were live and that clippy was local-only until 2026-09-29 — both were true when written, and stopped being true on 2026-09-22, 2026-09-24 and 2026-09-25.
 `scripts/verify-agents-mirrors.py` polices mirror claims about gate counts, step names, commit types, version, per-workflow triggers, stated job totals, and the live workflow a "mirrors <workflow>" claim names — but never opens a job's `run:` lines. **Stated job totals are graded only in the four carriers listed in the script's `JOB_PROSE_FILES`** (`docs/operations/agent-lanes.md`, `.agents/skills/pr-repair/SKILL.md`, `.agents/skills/tdd/SKILL.md`, `docs/operations/ci-pipeline.md`) — a job total written anywhere else, **including this page**, is ungraded prose that can go stale silently. This sentence claimed the checker polices job totals without that qualifier until 2026-10-11, which told a reader a machine enforces what nothing does. Canonical CI reference: `docs/operations/ci-pipeline.md`.
 
 ## CSS has no linter — verify stylesheets with the walker suites
@@ -235,8 +236,8 @@ Skipped steps print `NN. skipping <name> (CHECK_FROM=90)... SKIPPED` and are **n
 counted as passes, which is what makes a resumed run honest. Measured that way, steps
 86-131 give **41 PASS, 1 FAIL**, and the one failure was a transient.
 
-**Step numbers in the run are NOT the numbers a text scan gives.** The file holds 197
-`step "..."` lines, of which **32 are indented inside `if` blocks** and only run when
+**Step numbers in the run are NOT the numbers a text scan gives.** The file holds 230
+`step "..."` lines, of which **38 are indented inside `if` blocks** and only run when
 their condition holds; the rest is whatever the run reached before it exited. So the
 runtime numbering is LOWER than a line count, by an amount that depends on the
 environment. Measured the same day: `ui test` is runtime step **89** and static position
@@ -1547,7 +1548,7 @@ symbol the checker can grade, so naming it converted both to OK.
 
 *Six name prose and can never be graded* — a doc-comment span in `auth.rs`, a `//!` module
 invariant in `recovery.rs`, a bullet in a dated audit record, a range in
-`manager-codebase-review-decisions.md`. Each got the `dead-ref: ok:` pragma **with the reason
+`docs/plans/_active/manager-codebase-review-decisions.md`. Each got the `dead-ref: ok:` pragma **with the reason
 inline**, so a future reader learns why it is ungradeable rather than assuming it was overlooked.
 
 **And the pragma's scope had to be learned the hard way.** The first attempt put a four-line HTML
@@ -1904,8 +1905,8 @@ is not:
 `verify-scoped-reads.py --shell tablet` prints `clean for tablet` at **exit 0** with **0 finding(s)**,
 and the visibility line on a bare `--shell desktop` run reports `tablet: 0 unguarded call site(s)
 across 0 file(s) and 0 command(s), 64 cleared` — the tablet half was repaired between `e6d211b98`
-(2026-09-16) and now. The wiring moved too: `scripts/check.sh:251` and
-`.github/workflows/dev-ci.yml:1718` run `--shell desktop,tablet`, so neither section is left
+(2026-09-16) and now. The wiring moved too: `scripts/check.sh:300` and the `Unguarded ambient IPC call sites` step
+(the `Unguarded ambient IPC call sites` step of `dev-ci.yml#static-gates`) run `--shell desktop,tablet`, so neither section is left
 ungraded by the required gate, and the "defaults to desktop, and that is what CI runs" bullet
 describes an older invocation rather than today's. The reasoning above is unchanged and still the
 reason the fourth line stays: a gate must announce an ungraded section rather than hide it, which is
@@ -2030,9 +2031,12 @@ were always the likeliest thing to have disturbed:
 - `check-audit-stamps.py` — the footer of a `done-` plan read `11-10-26` while its newest stamp said
   `2026-10-23`. Under-reports, the dangerous class: the field people read to decide whether a doc
   needs work said the doc was audited three weeks AFTER the stamp it under-reports.
-- `check-cite-lines.py` — `module-boot-sequence.md:8` cited `scripts/check.sh:708` for the namespace
-  `--strict` step and `:731` for capability parity. Both are now `:745` and `:768`; check.sh grew by
-  29 and 37 lines. The citation names no symbol, so it graded DRIFTED on the file alone.
+- `check-cite-lines.py` — `module-boot-sequence.md:8` cited the namespace `--strict` step by
+  coordinate rather than by symbol, and that coordinate had already moved when this was
+  re-derived. <!-- dead-ref: ok: historical "before" value of that 2026 repair, not a claim about
+  today's tree --> `scripts/check.sh:708` is what that repair corrected; the step a reader should
+  open today is the `namespace governance` line of `scripts/check.sh`. The citation names no
+  symbol, so it graded DRIFTED on the file alone.
 
 Two one-line edits, both gates green, both committed (`c6e99ade1`). The lesson is the same one this
 file has recorded since round 84: a coordinate is a claim about the tree at a moment, and the tree
@@ -2281,8 +2285,8 @@ nothing and report clean, and it does: breaking BOTH discovery paths yields `rc 
 `could not run sh`.
 ## Writing a checker: two self-test forms, and say which you chose
 
-Of the 17 `scripts/check-*.py` checkers, 16 expose `--self-test`; `check-replay-fork.py` keeps
-its cases in `scripts/test-replay-fork.py` instead. (Re-measured 2026-10-24: 17 files, 16 declaring
+Of the 26 `scripts/check-*.py` checkers, 25 expose `--self-test`; `check-replay-fork.py` keeps
+its cases in `scripts/test-replay-fork.py` instead. (Re-measured 2026-12-08: 26 files, 25 declaring
 the flag, 1 not — and the earlier "16 files / 13 declaring" had drifted in both halves.)
 `python3 scripts/check-replay-fork.py --self-test` still exits 2 with `unrecognized arguments`. Both of the first two are correct — `check-replay-fork.py` explains why at its
 docstring (`:44-49`): it is the gate that would have caught the fork losing the colon rejection, so
@@ -2698,8 +2702,8 @@ brace-balanced `} else {`. With it: 24 findings -> 22, cleared 35 -> 37, desktop
 clean, self-test PASS.
 
 **The class the walk cannot see: a desktop-only SUBTREE.** `create_backup` is called from
-`createBackup()` at `ui/src/app/UpdateBanner.tsx:166`, graded an unguarded tablet call. It is not. The mount
-chain is:
+`createBackup()` at `ui/src/hooks/useUpdaterInstall.ts:153` (the historical location was `ui/src/app/UpdateBanner.tsx:166` dead-ref: ok: before the install flow moved into the hook), graded an
+unguarded tablet call. It is not. The mount chain is:
 
 ```
 main.mobile.tsx -> TabletAppShell -> TabletAppLayout      (no UpdateBanner anywhere)
@@ -2956,9 +2960,10 @@ info[tablet-unrequested]: 10 of 440 ... (same shape)
 ```
 
 `verify-ipc-parity.py` prints both lines on **every run**. It is not a gap in coverage; it is an
-inventory nobody has acted on. Worse, `docs/records/findings/audit-open-findings.md:475-491`
-already discusses two of the names in detail -- including two CORRECTIONS to its own earlier
-claims about them. The territory is charted.
+inventory nobody has acted on. Worse, the ledger already discusses two of the names in detail --
+and corrects itself twice on them. `get_active_cart_scoped` and
+`list_active_carts_scoped` are the two, and their territory is charted in BR-D4's closure note and
+the 2026-09-13 addendum (`docs/records/findings/audit-open-findings.md:487-531`).
 
 **My own second pass was wrong in the instructive way.** I filtered the 23 down to five with
 "no Rust caller either", searching `crates/` and `platform/`. All five have real implementations
@@ -3285,7 +3290,7 @@ $ TEMP=<repo>/target/.tmp-check  python scripts/verify-agents-mirrors.py --self-
   count line: 39 green = 31 CAUGHT + 8 CLEAN; 1 red; exit 1
 ```
 
-`scripts/check.sh:417-418` sets `TMP` and `TEMP` to `$PWD/target/.tmp-check`. The mirrors
+`scripts/check.sh:446-448` sets `TMP` and `TEMP` to `$PWD/target/.tmp-check`. The mirrors
 self-test builds its fixtures with `tempfile.TemporaryDirectory()`, so under the matrix those live
 **inside the checkout**, and `committed_hook_text` runs `git show HEAD:.githooks/pre-commit` with
 `cwd=<fixture>`. Git walks UP from its cwd, so instead of failing it answered with the REAL
@@ -3547,4 +3552,4 @@ line; its self-test grades the diagnosis on synthetic output for both.
 shell and 79/79 under `vcvars64.bat`, from identical sources. Quote the number with the
 shell it was measured in.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor

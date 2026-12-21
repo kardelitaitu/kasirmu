@@ -10,7 +10,7 @@
 -- binding opts in, `db/sales_lifecycle.rs:279-303` and
 -- `products_stock_adjust/batch.rs:78-88` read the same flag to let the sale
 -- through, `ui/features/inventory/LocationPicker.tsx:429` renders the badge,
--- and ADR 2026-07-18-multi-location-inventory.md:476 specifies it
+-- and ADR 2026-07-18-multi-location-inventory.md:482 specifies it
 -- ("lets this location go below zero when stock is insufficient"). An
 -- unconditional CHECK does not merely add a backstop - it silently re-enables
 -- the very Layer-1 guard the flag exists to opt out of, because the upsert at

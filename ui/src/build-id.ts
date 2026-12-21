@@ -20,6 +20,8 @@
  * the vite configs, which compile under `tsconfig.node.json` -- a separate
  * project that does not include the app's ambient declarations.
  */
+import { knownVersion } from '@/utils/updater-manifest';
+
 declare const __BUILD_ID__: string;
 
 /** Value stamped when git cannot answer. Never a SHA-shaped guess. */
@@ -46,13 +48,20 @@ export function buildId(): string {
  *
  * `preferredVersion` lets a caller with a BETTER source win (the updater card's
  * own probe) while still sharing the build-id suffix and unknown handling.
+ *
+ * ⚠️ The probe's `'0.0.0'` fallback means `getVersion()` never answered — it is
+ * state, not a version. `knownVersion` rejects it (and any non-numeric string),
+ * so a surface renders the build stamp instead of a bogus `v0.0.0 · <sha>`.
+ * The sentinel is checked per argument, so a caller passing its fallback as the
+ * second choice still falls through to a real version when its preferred one
+ * could not be read.
  */
 export function formatDisplayVersion(
   preferredVersion?: string | null,
   fallbackVersion?: string | null,
   build?: string | null,
 ): string {
-  const version = preferredVersion || fallbackVersion || '';
+  const version = knownVersion(preferredVersion) ?? knownVersion(fallbackVersion) ?? '';
   const stamp = build && build !== UNKNOWN_BUILD_ID ? build : '';
   // The separator belongs to the JOIN, not the stamp: with no version, a
   // stamped-only result would otherwise render as a leading '· abc'.

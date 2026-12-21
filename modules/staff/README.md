@@ -1,3 +1,4 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE (re-verified, no repair) · Re-derived every load-bearing claim against HEAD; see the dated section at the end. -->
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Supersedes the 2026-10-08 stamp (kept verbatim below with the 2026-07-22 and 2026-07-31 markers). · REPAIRED: two lines sat BELOW the machine-read audit footer (`> audit: Phase 3 Module-Level Documentation Audit` and `> status: ACCURATE (verified against actual codebase)`). A duplicate status line under the footer is exactly the stacked-stamp class the footer convention forbids, and it made the file's freshness signal ambiguous — removed, leaving one footer. · VERIFIED AND LEFT ALONE: every owned path resolves; the manifest block matches `modules/staff/manifest.json` (perms `staff:view`/`staff:edit`/`staff:auth`); the three hooks are stubs and their log strings match `modules/staff/src/lib.rs`; the transitional-boundary paragraph (staff CRUD IPC disabled/unregistered, physical migration still a separate phase) re-reads correctly. · NOT re-measured: the STAFF-01..07 security behaviours, which belong to the auth lane and are already pinned by the audit-open-findings record. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
@@ -71,4 +72,21 @@ kernel.start_all()?;
 }
 ```
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+Nothing on this page had drifted, including its most consequential claim.
+
+- The types are still re-exported rather than defined here: `crates/kasirmu-core/src/user.rs`
+  is a stub carrying `pub use platform_core::staff::{Role, User, UserId, seed_users};`.
+- The security boundary claim still holds: of the 510 commands registered in
+  `apps/desktop-tauri/src/lib.rs`, every staff CRUD command is the session-scoped spelling
+  (`list_staff_scoped`, `create_staff_scoped`, `delete_staff_scoped`, `restore_staff_scoped`),
+  and no legacy unscoped variant is registered.
+- `modules/staff/manifest.json` still declares `dependencies: []` and the three permissions
+  listed, and `StaffModule` is registered in `platform/startup/src/lib.rs`.
+- The lifecycle hooks are still stubs with the quoted log strings.
+
+NOT re-measured: role-authoring permissions end to end — that is `docs/guides/user/` territory
+and was re-derived separately.
+
+> last audited 09-12-26 by docs-auditor

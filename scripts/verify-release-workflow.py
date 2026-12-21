@@ -88,6 +88,34 @@ def fixture_root():
 WF = ROOT / ".github" / "workflows" / "release.yml"
 
 
+#: The macOS updater payload is a `<app>.tar.gz`, and saying so in the workflow
+#: is correct, not docker residue. The `.tar` rule exists to catch leftovers from
+#: the docker matrix targets that were cut when this workflow went desktop-only;
+#: an updater archive is the one live `.tar`-shaped path this file legitimately
+#: names, because the client downloads exactly that file.
+#:
+#: A blanket exemption would be a hole (`foo.tar.gz` is not necessarily an updater
+#: payload), so the exemption is narrow: only an archive whose name ends in
+#: `/bundle/macos/` -- the macOS bundler's own output directory, which no docker
+#: target ever wrote to.
+# The same archive is named again in the attestation step as the STAGED copy
+# under release-assets/ (`release-assets/*.app.tar.gz`). That is not a docker
+# residue either, so the exemption covers the two exact spellings.
+_UPDATER_ARCHIVE_RE = re.compile(
+    r"[^\s'\"]*/bundle/macos/[^\s'\"]*\.app\.tar\.gz"
+    r"|release-assets/\*\.app\.tar\.gz")
+
+
+def strip_updater_archive(line: str) -> str:
+    """Drop macOS updater-archive paths so the `.tar` residue rule can still bite.
+
+    Returns the line with every `.../bundle/macos/*.app.tar.gz` path removed.
+    Everything else -- including any other `.tar` spelling, and including a
+    `.tar.gz` this workflow has no business naming -- survives and is graded.
+    """
+    return _UPDATER_ARCHIVE_RE.sub("", line)
+
+
 def validate(text: str, root=None) -> list[str]:
     """Return a list of human-readable problems. Empty means the workflow is sound.
 
@@ -178,7 +206,8 @@ def validate(text: str, root=None) -> list[str]:
             problems.append(
                 f"stale docker-era reference '{tok}' on live line(s) {hits[:5]}")
     tar_hits = [i + 1 for i, l in enumerate(text.splitlines())
-                if re.search(r"\.tar\b", l) and not l.lstrip().startswith("#")]
+                if re.search(r"\.tar\b", strip_updater_archive(l))
+                and not l.lstrip().startswith("#")]
     if tar_hits:
         problems.append(
             f"stale docker-era reference '.tar' on live line(s) {tar_hits[:5]}")
@@ -204,21 +233,281 @@ def validate(text: str, root=None) -> list[str]:
                 f"them (matrix produces {sorted(matrix_ext)}) -- every release "
                 f"would fail")
 
-    # ── Signing must stay fatal ───────────────────────────────────────
+    # ── Every bundle a client can be INSTALLED FROM needs its own key ──
+    #
+    # The updater picks its manifest key from the bundle the RUNNING binary was
+    # built into -- tauri-bundler patches __TAURI_BUNDLE_TYPE into the
+    # executable, and BundleType::Deb/Deb/Rpm map to Installer::Deb/Rpm whose
+    # `name()` is "deb"/"rpm". get_urls then tries `{os}-{arch}-{installer}`
+    # FIRST and only falls back to `{os}-{arch}`. So a matrix that builds a
+    # .deb produces clients that ask for `linux-x86_64-deb`, and a manifest that
+    # only carries the AppImage key hands them the AppImage payload, which
+    # install_deb rejects on its is_deb format check. That is a permanent
+    # no-self-update state for every .deb install, reported to the operator as a
+    # generic install failure -- so the key's presence is graded here rather
+    # than left to whoever next edits the emit block.
+    #
+    # Only the instalments that DIFFER from the default key are required: the
+    # plugin's second attempt is `{os}-{arch}`, which the base entries cover.
+    # bundle -> (platform prefix, why the fallback payload cannot be installed)
+    # The three kinds whose fallback entry is a payload of the WRONG FORMAT.
+    # AppImage and NSIS are deliberately absent: their fallback IS their own
+    # payload (`linux-x86_64` / `windows-x86_64`), so the fallback installs
+    # correctly and no extra key is owed.
+    INSTALLER_SUFFIX_BUNDLES = {
+        "deb": ("linux", "install_deb rejects it on infer::archive::is_deb and "
+                         "the .deb install never updates"),
+        "rpm": ("linux", "install_rpm rejects it on infer::archive::is_rpm and "
+                         "the .rpm install never updates"),
+        "msi": ("windows", "extract_exe accepts it, so msiexec never runs and an "
+                           "NSIS installer is launched over an MSI-owned install"),
+    }
+    for entry in (jobs.get("release-build", {})
+                  .get("strategy", {}).get("matrix", {}).get("include", []) or []):
+        built = {b.strip().lower() for b in str(entry.get("bundles", "")).split(",")}
+        for bundle, (prefix, consequence) in INSTALLER_SUFFIX_BUNDLES.items():
+            if bundle not in built:
+                continue
+            key_pat = re.compile(
+                r"\bemit\s+[\"']?" + prefix + r"-[a-z0-9_]+-" + bundle + r"\b")
+            if not key_pat.search(text):
+                problems.append(
+                    f"the {entry.get('target', '?')} matrix target builds a "
+                    f".{bundle}, so its clients ask the updater for the "
+                    f"{prefix}-<arch>-{bundle} manifest key first -- but "
+                    f"release.yml never emits that key, so such an install falls "
+                    f"back to the other payload and {consequence}")
+
+    # ── An emitted key must prove it FIRED, not just that the line exists ──
+    #
+    # Every installer-suffix emit is wrapped in `[ -n "$..._SIG" ]`, so a build
+    # whose bundler stopped signing one package type publishes a manifest that
+    # simply omits that client's key -- silently. The rule above grades the
+    # STATEMENT and is satisfied by a line that can never run. What catches the
+    # real failure is the run-time comparison of the artifacts that were built
+    # against the keys that were emitted; require that comparison to exist and
+    # to fail hard, since a warning leaves the manifest short of the key anyway.
+    builds_suffix_bundle = any(
+        bundle in {b.strip().lower()
+                   for b in str(entry.get("bundles", "")).split(",")}
+        for entry in (jobs.get("release-build", {})
+                      .get("strategy", {}).get("matrix", {}).get("include", []) or [])
+        for bundle in INSTALLER_SUFFIX_BUNDLES)
+    guard_start = text.find('for pair in "deb:linux-x86_64-deb"')
+    guard_end = text.find("done", guard_start) if guard_start >= 0 else -1
+    runtime_guard = (text[guard_start:guard_end + 4]
+                     if guard_start >= 0 and guard_end >= 0 else None)
+    if runtime_guard is None and builds_suffix_bundle:
+        problems.append(
+            "release.yml emits the installer-suffix manifest keys behind "
+            "non-empty checks, so a signature that never arrived is skipped "
+            "instead of failing the release -- and latest.json then has no key "
+            "for those clients, which is the whole bug the keys exist to "
+            "prevent. Nothing compares the built artifacts against the emitted "
+            "keys")
+    elif runtime_guard is not None and "exit 1" not in runtime_guard:
+        problems.append(
+            "the artifacts-versus-emitted-keys check in release.yml does not "
+            "exit 1, so a missing signature only warns and the manifest "
+            "publishes without that client's key")
+    elif runtime_guard is not None and not re.search(
+            r'\n\s*if \[ -n "\$\(find artifacts -type f -name "\*\.\$bundle"',
+            runtime_guard):
+        problems.append(
+            "the artifacts-versus-emitted-keys check in release.yml no longer "
+            "gates on a .$bundle actually being in artifacts/, so every "
+            "iteration is skipped and the emits stay unverified")
+
+    # ── Signing must stay fatal, and must happen where the build happens ──
+    #
+    # Two separate facts, graded separately, because they now live in two places:
+    #
+    #   (a) SOMETHING hard-fails when the key is absent. An unsigned updater
+    #       artifact is worse than no release: every client rejects it and the
+    #       failure surfaces on a customer's machine. Merely *mentioning* the
+    #       secret passed a mutation that rewrote the guard to `exit 0`, so the
+    #       guard's own branch is required to contain `exit 1`.
+    #
+    #   (b) The key reaches the BUILD. With `createUpdaterArtifacts: true` the
+    #       bundler signs during the build and hard-fails without the key, so a
+    #       guard that only lives in a later publish job would let the build die
+    #       with a confusing error -- or, worse, a future edit could move signing
+    #       back into publish and silently reintroduce the bug this whole change
+    #       fixes (signing the DMG instead of the .app archive).
+    guards = list(re.finditer(
+        r'if \[ -z "\$UPDATER_PRIVATE_KEY" \]; then(.*?)fi', text, re.S))
     if "UPDATER_PRIVATE_KEY" not in text:
         problems.append(
-            "UPDATER_PRIVATE_KEY no longer referenced -- manifest is unsigned")
+            "UPDATER_PRIVATE_KEY no longer referenced -- nothing proves the "
+            "updater artifacts are signed")
+    elif not guards:
+        problems.append(
+            "the UPDATER_PRIVATE_KEY absence guard was restructured or "
+            "removed, so nothing proves a missing key still fails the release")
     else:
-        guard = re.search(
-            r'if \[ -z "\$UPDATER_PRIVATE_KEY" \]; then(.*?)fi', text, re.S)
-        if not guard:
+        for guard in guards:
+            if "exit 1" not in guard.group(1):
+                problems.append(
+                    "a missing-UPDATER_PRIVATE_KEY branch does not `exit 1` -- an "
+                    "UNSIGNED updater artifact would be produced silently")
+        # (b) The build job must be one of the guard's owners.
+        build_start = text.find("  release-build:")
+        publish_start = text.find("  release-publish:")
+        if build_start != -1 and publish_start > build_start:
+            build_block = text[build_start:publish_start]
+            if not any(
+                build_start <= guard.start() < publish_start for guard in guards
+            ):
+                problems.append(
+                    "the UPDATER_PRIVATE_KEY guard is not in release-build -- the "
+                    "build signs the updater payload, so the key must be present "
+                    "there, not only in a later job")
+
+    # ── Every manifest URL must name an ATTACHED asset ────────────────
+    #
+    # The inventory gate above proves an .exe / .AppImage / .app archive
+    # exists; it says nothing about whether the exact FILENAME latest.json
+    # points at exists. One mismatch is a silent 404 for every client on that
+    # platform, and the client's only report is a failed update nobody sees --
+    # the macOS defect this release path was reworked to remove (the manifest
+    # named a DMG the plugin cannot install). Grading only the staging
+    # directory would miss it, so the check is required to read the ATTACHED
+    # list the publish job already fetched.
+    # Structural, not a substring test: the first draft only looked for the temp
+    # file's NAME, and a fixture that deleted the whole read loop still carried
+    # it in the line that writes the file -- so the rule passed a workflow with
+    # no cross-check at all. Grading the loop's BODY is what actually holds.
+    cross = re.search(
+        r"while IFS= read -r name; do(.*?)done < /tmp/manifest-payloads\.txt",
+        text, re.S)
+    if not cross:
+        problems.append(
+            "release.yml no longer cross-checks latest.json's payload URLs "
+            "against the attached release assets -- a manifest naming an "
+            "unattached file 404s every client on that platform, silently")
+    elif "exit 1" not in cross.group(1):
+        problems.append(
+            "the latest.json/asset cross-check no longer fails on a missing "
+            "asset -- it must exit non-zero, not warn")
+
+    # ── Attestation must cover every published asset class ─────────────
+    #
+    # The publish job creates a provenance attestation for the release
+    # artifacts. But `subject-path` is a hand-maintained glob list, so a newly
+    # added artifact (the macOS updater payload `*.app.tar.gz`) is easy to
+    # leave out while the comment claims every asset is covered. A missing
+    # subject ships an unattested file, so the attestation step is graded
+    # whenever it exists: the macOS payload and SHA256SUMS.txt must both be in
+    # subject-path.
+    attest_paths = []
+    for step in (jobs.get("release-publish", {}).get("steps") or []):
+        uses = str(step.get("uses", ""))
+        if "attest-build-provenance" not in uses:
+            continue
+        blob = (step.get("with") or {}).get("subject-path") or ""
+        attest_paths.append(str(blob))
+    if attest_paths:
+        for label, needed in (("macOS updater payload", "release-assets/*.app.tar.gz"),
+                              ("SHA256SUMS.txt", "release-assets/SHA256SUMS.txt")):
+            if not any(needed in paths for paths in attest_paths):
+                problems.append(
+                    f"the attestation step omits the {label} ({needed}) from "
+                    "subject-path -- provenance would not cover every "
+                    "published asset class")
+
+    # ── The release test net must be runnable on a bare runner ────────
+    #
+    # v0.0.42's tag run failed every desktop leg here. Two independent mistakes
+    # had shipped: (a) "Run tests (desktop targets)" passed --all-features, which
+    # enables every crate's pg-tests feature, and those arms PANIC when
+    # OZ_TEST_PG_URL is unreachable -- release runners declare no Postgres
+    # service (the PG suite is dev-ci.yml's cargo-nextest job, which does);
+    # (b) the Linux system-deps step sat BELOW the test step, so the first
+    # compile of libudev-sys died on a missing libudev.pc. Both are graded here
+    # because neither is visible until a tag is cut.
+    build_steps = list((jobs.get("release-build", {}).get("steps") or []))
+    step_names = [str(s.get("name", "")) for s in build_steps]
+    if "Run tests (desktop targets)" not in step_names:
+        problems.append(
+            "release-build no longer carries the 'Run tests (desktop targets)' "
+            "safety net -- the release commit would ship untested")
+    else:
+        test_step = build_steps[step_names.index("Run tests (desktop targets)")]
+        run_text = str(test_step.get("run", ""))
+        if "--all-features" in run_text:
             problems.append(
-                "the UPDATER_PRIVATE_KEY absence guard was restructured or "
-                "removed, so nothing proves a missing key still fails the release")
-        elif "exit 1" not in guard.group(1):
+                "the release test step passes --all-features: that enables "
+                "pg-tests on runners with no Postgres service, where the PG "
+                "arms panic instead of skipping (the dev-ci cargo-nextest job "
+                "owns that suite)")
+        for must_exclude in ("--exclude kasirmu-app", "--exclude kasirmu-mobile"):
+            if must_exclude not in run_text:
+                problems.append(
+                    f"the release test step lost '{must_exclude}' -- the shell "
+                    "crates are not part of the release test net")
+        linux_dep = [i for i, n in enumerate(step_names)
+                     if n == "Install system deps (Linux)"]
+        if not linux_dep:
             problems.append(
-                "the missing-UPDATER_PRIVATE_KEY branch does not `exit 1` -- an "
-                "UNSIGNED updater manifest would be published silently")
+                "release-build no longer installs the Linux system deps -- the "
+                "release test step would fail on libudev.pc")
+        elif linux_dep[0] > step_names.index("Run tests (desktop targets)"):
+            problems.append(
+                "the Linux system-deps step sits AFTER the release test step -- "
+                "the test compile would fail on a missing libudev.pc before the "
+                "deps are installed")
+        elif "Linux" not in str(build_steps[linux_dep[0]].get("if", "")):
+            problems.append(
+                "the Linux system-deps step is no longer gated on Linux -- other "
+                "runners would try apt-get")
+
+    # ── macOS signing: optional, fail-closed, secrets out of step env ──
+    #
+    # Tauri's keychain() checks var_os("APPLE_CERTIFICATE"), which is Some("")
+    # for an empty Actions secret -- an empty secret in the build step's env
+    # would make the bundler try to import an empty certificate and fail. The
+    # secrets therefore live in a configure step that no-ops (exit 0) when none
+    # are set, fails closed when signing is configured without notarization
+    # credentials, and exports through GITHUB_ENV.
+    signing_steps = [s for s in build_steps
+                     if str(s.get("name", "")) == "Configure macOS code signing"]
+    if not signing_steps:
+        problems.append(
+            "release-build lost the 'Configure macOS code signing' step -- the "
+            "Apple secrets would either be unused or reach the build raw")
+    else:
+        sign_step = signing_steps[0]
+        if "desktop-macos" not in str(sign_step.get("if", "")):
+            problems.append(
+                "the macOS signing step is no longer gated on the desktop-macos "
+                "target")
+        sign_run = str(sign_step.get("run", ""))
+        if "GITHUB_ENV" not in sign_run:
+            problems.append(
+                "the macOS signing step does not export through GITHUB_ENV")
+        if 'if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then' not in sign_run:
+            problems.append(
+                "the macOS signing step lost its 'no Apple secrets' branch")
+        no_secret_guard = re.search(
+            r'if \[ -z "\$\{APPLE_CERTIFICATE:-\}" \] && \[ -z "\$\{APPLE_SIGNING_IDENTITY:-\}" \]; then(.*?)exit 0',
+            sign_run, re.S)
+        if not no_secret_guard:
+            problems.append(
+                "the unconfigured macOS path must exit 0 -- otherwise every "
+                "release without Apple secrets fails at the signing step")
+        if sign_run.count("exit 1") < 2:
+            problems.append(
+                "the macOS signing step must fail closed (exit 1) on partial "
+                "signing or notarization credentials")
+        build_lm = [s for s in build_steps
+                    if str(s.get("name", "")) == "Build desktop installers (Linux/macOS)"]
+        if build_lm:
+            env = build_lm[0].get("env") or {}
+            if any(str(k).startswith("APPLE_") for k in env):
+                problems.append(
+                    "the macOS build step carries APPLE_* in its step env -- an "
+                    "empty secret is Some(\"\") to tauri's var_os and would "
+                    "import an empty certificate; export via GITHUB_ENV instead")
 
     # ── Ordering and privilege ────────────────────────────────────────
     if jobs.get("release-publish", {}).get("needs") != "release-build":
@@ -243,21 +532,46 @@ def validate(text: str, root=None) -> list[str]:
 # Without this, a regression in `validate` would silently turn the gate into a
 # no-op -- the exact failure mode that let 16 fictional gates sit marked
 # `required` in gates.json for a release cycle.
+# Shared release-build steps the fixtures must carry since the v0.0.42 tag run:
+# the Linux deps precede the test net, the test net runs without --all-features,
+# and the optional macOS signing configure step is present and gated.
+_FIXTURE_RELEASE_FLOW = (
+    "      - name: Install system deps (Linux)\n"
+    "        if: runner.os == 'Linux'\n"
+    "        run: echo apt-get\n"
+    "      - name: Run tests (desktop targets)\n"
+    "        run: cargo nextest run --workspace --exclude kasirmu-app --exclude kasirmu-mobile --profile ci\n"
+    "      - name: Configure macOS code signing\n"
+    "        if: matrix.target == 'desktop-macos'\n"
+    "        run: |\n"
+    "          if [ -z \"${APPLE_CERTIFICATE:-}\" ] && [ -z \"${APPLE_SIGNING_IDENTITY:-}\" ]; then\n"
+    "            exit 0\n"
+    "          fi\n"
+    "          echo X >> \"$GITHUB_ENV\"\n"
+    "          exit 1\n"
+    "          exit 1\n"
+)
+
+
 MUTATIONS: list[tuple[str, str, str]] = [
     ("demand an artifact nothing builds",
      "          for ext in AppImage exe dmg; do",
      "          for ext in AppImage exe dmg apk; do"),
     ("unpinned action",
-     "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable",
-     "      - uses: actions/checkout@v7\n      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable"),
+     "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0",
+     "      - uses: actions/checkout@v7\n      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0"),
     ("fabricated action SHA",
      "      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0",
      "      - uses: actions/setup-node@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v7.0.0"),
     ("reference a script that does not exist",
      "          node scripts/generate-latest-json.mjs --self-test",
      "          node scripts/generate-latest-manifest.mjs --self-test"),
-    ("make unsigned manifests survivable",
-     '            echo "::error::UPDATER_PRIVATE_KEY secret is not set \u2014 cannot sign updater manifest"\n            exit 1',
+    # Anchored on the GUARD now living in release-build: that is where signing
+    # happens, so that is the branch whose softening must be caught. A mutation
+    # keyed on a publish-job copy would grade a guard that no longer protects
+    # anything (the anchor-missing SKIP below is exactly that failure mode).
+    ("make unsigned updater artifacts survivable",
+     '            echo "::error::UPDATER_PRIVATE_KEY secret is not set \u2014 cannot sign the updater payload"\n            exit 1',
      '            echo "UPDATER_PRIVATE_KEY secret is not set -- skipping signing"\n            exit 0'),
     ("leave a docker guard behind",
      "      - name: Install cargo-nextest",
@@ -265,9 +579,62 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("publish stops waiting for build",
      "    needs: release-build\n    runs-on: ubuntu-latest\n    timeout-minutes: 30",
      "    runs-on: ubuntu-latest\n    timeout-minutes: 30"),
+    # The manifest/asset cross-check is the one gate that catches a URL naming a
+    # file nobody attached. Softening it back to a warning is the exact shape of
+    # the bug it prevents (a silent 404 on every client of one platform).
+    ("stop failing on an unattached manifest payload",
+     '            grep -qx "$name" /tmp/attached.txt || { echo "::error::latest.json points at $name but no such asset is attached \u2014 every client on that platform would get a 404"; exit 1; }',
+     '            grep -qx "$name" /tmp/attached.txt || echo "::warning::latest.json names $name which is not attached"'),
+    # The .deb/.rpm clients select their manifest key from the bundle they were
+    # installed from, so dropping this emit is invisible to every other gate --
+    # the release still succeeds, the AppImage still updates, and only .deb
+    # users are silently stranded.
+    ("strand the .deb clients",
+     '          if [ -n "$LINUX_DEB_SIG" ]; then emit linux-x86_64-deb "$LINUX_DEB_SIG"; fi',
+     '          # .deb clients fall back to the AppImage entry'),
+    # The .msi case is the one where a MISSING key is worse than a failed
+    # install: the fallback .exe passes extract_exe and launches an NSIS
+    # installer over an MSI-owned installation, and its signature is genuine.
+    ("hand .msi installs the NSIS installer",
+     '          if [ -n "$WIN_MSI_SIG" ]; then emit windows-x86_64-msi "$WIN_MSI_SIG"; fi',
+     '          # .msi clients fall back to the NSIS entry'),
+    # The static rule above proves the EMIT STATEMENT exists; it cannot see
+    # whether the emit FIRED, because each one is guarded by a non-empty check.
+    # This mutation removes the runtime guard that compares the built artifacts
+    # against the emitted keys, which is the only thing that catches a bundler
+    # that silently stopped signing a package type.
+    ("trust an emit that never fired",
+     '            if [ -n "$(find artifacts -type f -name "*.$bundle" | head -1)" ]; then',
+     '            if false; then'),
+    # The attestation step lists subjects by hand. Dropping a class (the macOS
+    # updater payload or the checksum file) still produces a valid attestation
+    # -- for the files it did include -- so nothing else notices the omission.
+    ("attest without the macOS updater payload",
+     "            release-assets/*.app.tar.gz\n            release-assets/latest.json",
+     "            release-assets/latest.json"),
+    ("attest without the checksum file",
+     "            release-assets/SHA256SUMS.txt\n            release-assets/install.ps1",
+     "            release-assets/install.ps1"),
     ("grant write token repo-wide",
      "permissions:\n  contents: read\n\ndefaults:",
      "permissions:\n  contents: write\n  id-token: write\n\ndefaults:"),
+    # The v0.0.42 tag run failed every desktop leg at the release test net.
+    # These mutations prove the rules added for that failure bite.
+    ("re-enable --all-features in the release test net",
+     "run: cargo nextest run --workspace --exclude kasirmu-app --exclude kasirmu-mobile --profile ci",
+     "run: cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --profile ci"),
+    ("let the release test net stop excluding a shell crate",
+     "run: cargo nextest run --workspace --exclude kasirmu-app --exclude kasirmu-mobile --profile ci",
+     "run: cargo nextest run --workspace --exclude kasirmu-app --profile ci"),
+    ("ungate the Linux system deps from Linux",
+     "        if: runner.os == 'Linux' && matrix.tauri\n        run: |\n          sudo apt-get update\n",
+     "        run: |\n          sudo apt-get update\n"),
+    ("ungate the macOS signing step from the macOS target",
+     "      - name: Configure macOS code signing\n        if: matrix.target == 'desktop-macos'\n",
+     "      - name: Configure macOS code signing\n"),
+    ("hand the Apple secrets to the build step raw",
+     "        env:\n          # macOS builds a universal binary",
+     "        env:\n          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}\n          # macOS builds a universal binary"),
 ]
 
 
@@ -388,6 +755,7 @@ def self_test(*, _ladder_owner=None) -> int:
         "            exit 1\n"
         "          fi\n"
         "          node scripts/fixture-only-tool.mjs\n"
+        + _FIXTURE_RELEASE_FLOW +
         "  release-publish:\n"
         "    needs: release-build\n"
         "    runs-on: ubuntu-latest\n"
@@ -399,7 +767,18 @@ def self_test(*, _ladder_owner=None) -> int:
         "      - run: |\n"
         "          for ext in AppImage exe; do\n"
         "            echo \"$ext\"\n"
-        "          done\n")
+        "          done\n"
+        # The publish job must also carry the latest.json/asset cross-check,
+        # because the gate requires it to EXIST and to FAIL: the clean fixture
+        # is the control that proves those two rules are satisfied rather than
+        # merely absent.
+        "      - run: |\n"
+        "          cat > /tmp/manifest-payloads.txt <<'FX'\n"
+        "          fx-asset.bin\n"
+        "          FX\n"
+        "          while IFS= read -r name; do\n"
+        "            grep -qx \"$name\" /tmp/attached.txt || { echo \"no such asset is attached: $name\"; exit 1; }\n"
+        "          done < /tmp/manifest-payloads.txt\n")
     src, stext = _shell(CLEAN)
     if src != 0 or "release.yml validates" not in stext:
         shell_bad.append("a clean fixture must exit 0 (src=%d text=%r)" % (src, stext[:200]))
@@ -424,12 +803,24 @@ def self_test(*, _ladder_owner=None) -> int:
     if src != 1 or "UNSIGNED" not in stext:
         shell_bad.append("a signing guard that does not exit 1 must fail "
                          "(src=%d text=%r)" % (src, stext[:100]))
+    # The manifest/asset cross-check: its ABSENCE and its SOFTENING are separate
+    # failures, and a fixture that merely drops the step must not read as clean.
+    src, stext = _shell(CLEAN.replace("done < /tmp/manifest-payloads.txt", "done"))
+    if src != 1 or "cross-check" not in stext:
+        shell_bad.append("a fixture without the latest.json/asset cross-check must "
+                         "fail (src=%d text=%r)" % (src, stext[:100]))
+    src, stext = _shell(CLEAN.replace(
+        '{ echo "no such asset is attached: $name"; exit 1; }',
+        '{ echo "no such asset is attached: $name"; }'))
+    if src != 1 or "exit non-zero" not in stext:
+        shell_bad.append("a cross-check softened to a warning must fail "
+                         "(src=%d text=%r)" % (src, stext[:100]))
     if shell_bad:
         rc = 2
         print("  SHELL    " + "; ".join(shell_bad))
     if rc == 0:
         print(f"\n  self-test: all {len(MUTATIONS)} mutations caught; "
-              "6 shell cases green")
+              "8 shell cases green")
     else:
         print("\n  self-test: a mutation slipped through -- the gate is weaker than claimed")
     # The ladder is DEFINED below and RUN here, as the last thing this function
@@ -553,6 +944,7 @@ def _shell_ladder_body() -> int:
         "          if [ -z \"$UPDATER_PRIVATE_KEY\" ]; then\n"
         "            exit 1\n"
         "          fi\n"
+        + _FIXTURE_RELEASE_FLOW +
         "  release-publish:\n"
         "    needs: release-build\n"
         "    runs-on: ubuntu-latest\n"
@@ -564,7 +956,20 @@ def _shell_ladder_body() -> int:
         "      - run: |\n"
         "          for ext in AppImage exe; do\n"
         "            echo \"$ext\"\n"
-        "          done\n")
+        "          done\n"
+        # GOOD must be sound on EVERY other family, not just the inventory one.
+        # It was missing the latest.json/asset cross-check, so rung 1's fixture
+        # earned two findings -- its own 'zst' demand AND this absent gate -- and
+        # the rung's "exactly ONE finding" assertion then failed on a CORRECT
+        # run. That is what left the self-test red at HEAD after 579adfd98 added
+        # the rule: a fixture that is unsound elsewhere cannot isolate one fact.
+        "      - run: |\n"
+        "          cat > /tmp/manifest-payloads.txt <<'FX'\n"
+        "          fx-asset.bin\n"
+        "          FX\n"
+        "          while IFS= read -r name; do\n"
+        "            grep -qx \"$name\" /tmp/attached.txt || { echo \"no such asset is attached: $name\"; exit 1; }\n"
+        "          done < /tmp/manifest-payloads.txt\n")
 
     with tempfile.TemporaryDirectory(dir=fixture_root(),
                                      ignore_cleanup_errors=True) as td:
@@ -675,8 +1080,13 @@ def _shell_ladder_body() -> int:
         # must do is exit 0 with every inline case passing and no traceback.
         # Requiring the ladder line here would fail a correct run.
         rc, said = grade(one, ("--self-test",))
+        # The count is DERIVED from MUTATIONS, so a literal here goes stale the
+        # moment one is added -- which is exactly what made this rung fail after
+        # 579adfd98 added the ninth. Grade the property (every mutation caught),
+        # not a number that has to be edited in two places.
+        _caught = "self-test: all %d mutations caught" % len(MUTATIONS)
         if (rc != 0
-                or "self-test: all 8 mutations caught" not in said
+                or _caught not in said
                 or "FAIL" in said
                 or "Traceback" in said
                 or "LADDER OK" in said):

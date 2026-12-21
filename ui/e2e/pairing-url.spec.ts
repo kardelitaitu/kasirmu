@@ -5,7 +5,7 @@ import { test, expect } from '@playwright/test';
  *
  * THE DEFECT THIS PINS (measured 2026-09-23). The dev-mock answered
  * `base_url` + `qr_payload` for `start_device_pairing`; the real Rust
- * `PairingSessionStart` (kasirmu-core/src/desktop_link.rs:38) declares
+ * `PairingSessionStart` (kasirmu-core/src/desktop_link.rs:41) declares
  * `code`, `poll_token`, `expires_at`, `qr_url` and nothing else. So `qr_url`
  * was UNDEFINED on every pairing screen, and Fluent — which reports an unknown
  * variable by echoing the message pattern back — rendered the literal

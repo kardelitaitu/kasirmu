@@ -18,7 +18,7 @@ import time
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 # Windows consoles default to legacy codepages (e.g. cp1252) that cannot encode
 # gate output containing Unicode symbols (U+276F, checkmarks, box drawing), which
@@ -42,12 +42,22 @@ def get_python():
     return sys.executable or "python3"
 
 def bash_candidates():
-    """Where Git's bash lives on Windows, most-likely first. Pure: no disk."""
-    return [
+    """Where Git's bash lives on Windows, most-likely first. Pure: no disk.
+
+    The LOCALAPPDATA candidate is built only when the variable is set and
+    non-empty. With it unset the old unconditional form contributed
+    ``Path("") / "Programs" / "Git" / "bin" / "bash.exe"`` -- a RELATIVE path that
+    reads as a candidate on every host and is a dead end everywhere, on Windows
+    included (where the variable is always defined, so nothing exposed it).
+    """
+    candidates = [
         Path("C:/Program Files/Git/bin/bash.exe"),
         Path("C:/Program Files/Git/usr/bin/bash.exe"),
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Git" / "bin" / "bash.exe",
     ]
+    local_appdata = os.environ.get("LOCALAPPDATA", "")
+    if local_appdata:
+        candidates.append(Path(local_appdata) / "Programs" / "Git" / "bin" / "bash.exe")
+    return candidates
 
 def get_bash():
     if os.name == "nt":
@@ -351,10 +361,22 @@ def self_test():
 
     print("  run-pre-push self-test / the bash resolver resolves or names its list")
     cands = bash_candidates()
-    expect(len(cands) >= 1, f"at least one bash candidate exists (got {len(cands)})")
+    expect(len(cands) >= 2, f"at least the two fixed candidates exist (got {len(cands)})")
     expect(all(Path(c).name == "bash.exe" for c in cands), "every candidate names bash.exe")
-    expect(all(Path(c).is_absolute() for c in cands[:2]),
-           "the two Program Files candidates are always absolute; only the LOCALAPPDATA one may be relative (unset env)")
+    # The invariant is about WINDOWS paths, so judge it with Windows semantics.
+    # PurePosixPath("C:/Program Files/...").is_absolute() is False on EVERY
+    # non-Windows host, which is how this assertion used to fail on the team's
+    # own macOS dev box: the candidates were fine, the check was reading them as
+    # host paths. TG-4.
+    expect(all(PureWindowsPath(c).is_absolute() for c in cands),
+           "every candidate is an absolute Windows path (judged with Windows semantics, any host)")
+    local_appdata = os.environ.get("LOCALAPPDATA", "")
+    if local_appdata:
+        expect(any(str(c).startswith(local_appdata) for c in cands),
+               "when LOCALAPPDATA is set, one candidate is rooted at it")
+    else:
+        expect(all("LOCALAPPDATA" not in str(c) and "Programs" not in str(c) for c in cands[:2]),
+               "an unset LOCALAPPDATA contributes no candidate at all")
     found = get_bash()
     expect(isinstance(found, str) and found != "", f"get_bash resolves to a non-empty string (got {found!r})")
     if os.name == "nt":

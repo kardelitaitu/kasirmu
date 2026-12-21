@@ -181,22 +181,22 @@ npm run e2e:ui
 bash scripts/lint-i18n.sh
 
 # Check duplicate FTL keys
-python scripts/dedupe-ftl.py --dry-run
+python3.12 scripts/dedupe-ftl.py --dry-run
 
 # Check bundle parity against UI references
-python scripts/verify-bundle-parity.py
+python3.12 scripts/verify-bundle-parity.py
 ```
 
 #### 8. Documentation & Script Boundary Gates
 ```powershell
 # Check CI docs drift
-python scripts/verify-ci-docs-drift.py
+python3.12 scripts/verify-ci-docs-drift.py
 
 # Check architectural boundary rules
-python scripts/verify-architecture-boundaries.py
+python3.12 scripts/verify-architecture-boundaries.py
 
 # Check hardcoded money format violations
-python scripts/verify-no-hardcoded-money-format.py
+python3.12 scripts/verify-no-hardcoded-money-format.py
 ```
 
 ---
@@ -262,7 +262,7 @@ git push origin $(git branch --show-current)
 gh pr checks <PR_NUMBER> --watch --fail-fast
 
 # 3. If it auto-stops on failure, run the one-shot diagnoser immediately:
-python scripts/diagnose-pr.py <PR_NUMBER>
+python3.12 scripts/diagnose-pr.py <PR_NUMBER>
 ```
 
 ---
@@ -279,8 +279,8 @@ python scripts/diagnose-pr.py <PR_NUMBER>
 | `UI Lint / tsc` | TypeScript type error | `cd ui && npm run typecheck` |
 | `UI Lint / eslint` | Lint or a11y violation | `cd ui && npm run lint` |
 | `E2E Playwright` | Browser flow timeout or diff | `cd ui && npm run e2e:ui` |
-| `i18n Lint / bundle-parity` | Missing key in `.ftl` | `bash scripts/lint-i18n.sh && python scripts/verify-bundle-parity.py` |
-| `CI Docs Drift` | Undocumented script or workflow | `python scripts/verify-ci-docs-drift.py` |
+| `i18n Lint / bundle-parity` | Missing key in `.ftl` | `bash scripts/lint-i18n.sh && python3.12 scripts/verify-bundle-parity.py` |
+| `CI Docs Drift` | Undocumented script or workflow | `python3.12 scripts/verify-ci-docs-drift.py` |
 | `Skill Drift Tests` | Stale audit date or broken ref | `bash .agents/skills/skill-drift-guard/scripts/detect.sh` |
 
-> last audited 12-11-26 by skill-drift-guard
+> last audited 16-12-26 by skill-drift-guard

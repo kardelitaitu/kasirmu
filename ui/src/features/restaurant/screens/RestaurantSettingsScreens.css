@@ -1910,4 +1910,17 @@ body:has(.memo-stack) .restaurant-settings-main {
   /* The --space-6 gutter plus a full stack: MAX_STACK = 3 bubbles in MemoBanner.tsx, measured at
      215px at the 1024x1366 tablet profile. */
   padding-bottom: calc(var(--space-6) + 215px);
+  /* AT-REST clearance, measured 2026-12-08. The padding above is a SCROLL-END
+     fix (its own comment at :1900-1902 says so): at the initial scroll the
+     scroller's viewport still spans the stack's band, and on the 1024x1366
+     tablet profile the menu editor's item cards are tall enough that their
+     FOOTER controls land in it -- `restaurant-menu-editor-recipe-AYAM-BAKAR`
+     hit-tested to a memo banner with the page at scrollTop 0. The category rail
+     already solves this by capping its own box above the band
+     (RestaurantMenuEditorScreen.css:77-79); this is the same rule for the
+     scroller, whose box the rail and the items column both live in. A settings
+     screen with memos pending trades 215px of bottom dead band for the
+     memo-clearance contract (no control's centre may hit-test to a memo node
+     AT REST -- restaurant-memo-clearance.spec.ts, both profiles). */
+  max-height: calc(100dvh - var(--memo-bottom-inset, var(--space-6)) - 215px);
 }

@@ -414,11 +414,40 @@ pub async fn list_sync_conflicts_scoped(
     Ok(body.conflicts)
 }
 
+/// Map the sync server's answer to a conflict resolution to the command's
+/// answer.
+///
+/// Three outcomes are genuinely different and the review screen shows a
+/// different message for each, so they must not collapse into one:
+///
+/// * `2xx` — the decision was recorded; `Ok(true)`.
+/// * `404` — the row is unknown, belongs to another tenant, or was already
+///   closed. That is "someone else got there first", so `Ok(false)` and the
+///   screen says exactly that.
+/// * anything else — a plan gate (`403 plan_required` from the sync server's
+///   plan middleware), a rejected sync key, or a server fault. Returning
+///   `Ok(false)` here made the screen report "already resolved elsewhere"
+///   for a conflict nothing had resolved, so the operator walked away from a
+///   still-open divergence. `CONFLICT-RESOLVE-STATUS`.
+fn conflict_resolve_outcome(status: reqwest::StatusCode) -> Result<bool, AppError> {
+    if status.is_success() {
+        return Ok(true);
+    }
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    Err(AppError::Internal(format!(
+        "the sync server refused the conflict resolution (HTTP {status})"
+    )))
+}
 /// Record a manager's decision on a conflict (scoped).
 ///
 /// Returns `false` when the row was not open — it may already have been
 /// resolved on another terminal. The UI must treat that as "someone else got
 /// there first", not as a failure to retry blindly.
+///
+/// Every other refusal is an `Err`: a plan gate, a rejected sync key, or a
+/// server fault never means the conflict was handled.
 #[tauri::command]
 pub async fn resolve_sync_conflict_scoped(
     session_token: String,
@@ -447,11 +476,9 @@ pub async fn resolve_sync_conflict_scoped(
         .map_err(|e| AppError::Internal(format!("conflict resolve request failed: {e}")))?;
 
     // 404 means the row is unknown, belongs to another tenant, or was already
-    // closed — all of which are "nothing to resolve", not errors.
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(false);
-    }
-    Ok(response.status().is_success())
+    // closed — all of which are "nothing to resolve", not errors. Every other
+    // non-2xx is a real failure and must surface as one.
+    conflict_resolve_outcome(response.status())
 }
 
 /// Settings changed sink (scoped — no-op for session-validated callers).

@@ -19,7 +19,7 @@ use kasirmu_core::{Currency, Money, Product, ProductWithDetails, Sku};
 use super::PgError;
 use super::helpers::{
     CANONICAL_DEFAULT_LOCATION_UUID, PG_IN_CHUNK, PG_LEAD_PARAMS, bump_snapshot_version,
-    currency_str, is_unique_violation, now_rfc3339, pg_bool, pg_placeholders,
+    currency_str, is_fk_violation, is_unique_violation, now_rfc3339, pg_bool, pg_placeholders,
 };
 
 /// Maximum number of products one page of [`list_products_page`] returns when
@@ -490,6 +490,12 @@ pub async fn list_products(
 /// mid-walk) simply starts from the beginning; that is unreachable through a
 /// token this function issued, and failing closed there would break a walk
 /// for no benefit.
+///
+/// That restart is ENFORCED by the SQL, not merely intended: a keyset
+/// comparison against a sub-select that yields no row is NULL, never TRUE, so
+/// a bare `(name, sku) > (...)` returned an empty page for a vanished cursor
+/// and a client read a truncated catalogue as a complete one (PAGES-01). The
+/// `COALESCE(..., TRUE)` is what makes the sentence above true.
 pub async fn list_products_page(
     pool: &Pool,
     tenant_id: &str,
@@ -522,8 +528,8 @@ pub async fn list_products_page(
                 .prepare(&format!(
                     "{PRODUCT_SELECT} \
                      WHERE p.tenant_id = $1 \
-                       AND (p.name, p.sku) > (SELECT p2.name, p2.sku FROM products p2 \
-                                               WHERE p2.tenant_id = $1 AND p2.sku = $2) \
+                       AND COALESCE((p.name, p.sku) > (SELECT p2.name, p2.sku FROM products p2 \
+                                               WHERE p2.tenant_id = $1 AND p2.sku = $2), TRUE) \
                      ORDER BY p.name, p.sku \
                      LIMIT $3"
                 ))
@@ -682,6 +688,17 @@ pub async fn create_product(
     {
         if is_unique_violation(&e) {
             return Err(PgError::Conflict);
+        }
+        // CATFK-01: `products.category_id` is `REFERENCES categories(id)`
+        // (`20260813_init.pg.sql:2551`), so a category deleted in another
+        // session fails this INSERT with a FK violation. It reached the caller
+        // as `PgError::Db` -> HTTP 500, i.e. a storage fault for a stale form
+        // value. `pg/users.rs:96` and `pg/tax_rates.rs:354` already map it to
+        // `Validation`; this arm did not.
+        if is_fk_violation(&e) {
+            return Err(PgError::Validation(
+                "no category exists with that id".into(),
+            ));
         }
         return Err(PgError::Db(e.to_string()));
     }

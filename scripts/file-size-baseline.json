@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "description": "Per-file production line budget (AGENTS.md \u00a76.2: production .rs files under 1,000 lines, preferably < 600). scripts/verify-core-size.py fails when a production file exceeds its limit, or the limit recorded for it under 'files'. An exception must name its reason.",
+  "measure": "non-blank lines per production .rs file, masked and test-stripped (same classifier as the whole-crate ratchet)",
+  "limit": 1000,
+  "files": {}
+}

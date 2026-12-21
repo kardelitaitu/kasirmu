@@ -723,6 +723,41 @@ fn close_shift_includes_receivable_collections_cash_in_expected_cash() {
     assert_eq!(closed.cash_difference_minor, Some(0));
 }
 
+/// RED: a failure while summing kasbon cash must fail the close, not read as
+/// zero. `SUM` over an aggregate always returns exactly one row, so
+/// `QueryReturnedNoRows` cannot be a legitimate answer here -- but the
+/// `.unwrap_or(0)` that used to sit on this read turned every other failure
+/// into "no kasbon cash was collected". The close then persisted an
+/// `expected_cash_minor` short by exactly the amount the cashier took in,
+/// permanently, because the same statement closes the shift.
+#[test]
+fn close_shift_fails_closed_when_receivable_cash_is_unreadable() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+
+    let shift = s.open_shift("user-1", None, 10000).unwrap();
+    conn.execute_batch("ALTER TABLE receivable_payments RENAME TO receivable_payments_unreadable;")
+        .unwrap();
+
+    let err = s
+        .close_shift(&shift.id, 10000, None)
+        .expect_err("unreadable kasbon ledger must not close the shift at zero");
+    assert!(
+        err.to_string().contains("receivable_payments"),
+        "the error must name the unreadable table, got: {err}"
+    );
+
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM shifts WHERE id = ?1",
+            [&shift.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "open", "a failed close must leave the shift open");
+}
+
 /// RED: a refund belongs to the shift of the person who PROCESSED it, not to
 /// the shift of whoever sold the original sale. `close_shift` joins refunds to
 /// sales on the SALE's `user_id` and ignores `refunds.processed_by`, so a refund

@@ -4,9 +4,30 @@ description: "Perbandingan jujur Moka vs Majoo vs Olsera vs kasir.mu di 2026. An
 target: "moka vs majoo"
 commercialParent: "perbandingan"
 pair: "pos-software-comparison-2026"
-updated: "2026-10-26"
+updated: "2026-12-08"
 order: 12
 ---
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: CORRECTED (2 findings), the same two as the
+     English twin, fixed in the same pass so the pair does not drift apart again.
+     FINDING 1 — "paket Gratis tanpa batasan jumlah transaksi atau produk". The transaction half
+     is true; the product half is not: `max_products`
+     (`crates/kasirmu-core/src/subscription/tier.rs:147`) caps Free at 200, and the published
+     matrix prints the same ladder at `featureRows` (`website/src/content/pricing/id.ts:157`).
+     The sentence now claims only the transaction half.
+     FINDING 2 — "Berjalan di ponsel Android, tablet murah, maupun laptop Windows", and the table
+     row "Bebas (Android / Windows)". Android is not shipping yet: the installation page lists it
+     as coming soon and `README.md` names the Windows 10/11 desktop build as the only
+     production-ready one. The bullet and the table row now say Windows 10/11 today, Android in
+     progress, and link the installation page as the live source of truth.
+     VERIFIED AND KEPT: paket Gratis Rp0 selamanya dan paket berbayar mulai Rp49.000/bulan
+     against `pricing` (`website/src/content/pricing/id.ts:36`); "tanpa biaya tersembunyi per
+     transaksi", a genuine negative; checkout, cetak struk bluetooth dan pemotongan stok lokal
+     saat internet mati, all shipped; and "belum ada konektor marketplace", also a genuine
+     negative.
+     NOT MEASURED, left as written: the Moka, Majoo and Olsera figures and the three-branch
+     arithmetic built on them.
+     · Convention note: user-facing Astro page; the footer below is stripped from the built site. -->
 
 Memilih aplikasi kasir (Point of Sale / POS) untuk bisnis kuliner, toko kelontong, atau ritel di Indonesia sering kali membingungkan. Setiap vendor mengklaim aplikasinya paling lengkap, termurah, dan paling modern. Tiga nama besar yang paling sering diperbandingkan oleh para pemilik usaha adalah **Moka POS**, **Majoo**, dan **Olsera**, berdampingan dengan opsi lokal alternatif seperti **kasir.mu**.
 
@@ -44,8 +65,8 @@ Berbeda dari aplikasi yang mengandalkan server awan terpusat, kasir.mu dirancang
 
 - **Kelebihan Utama:**
   1. **100% Beroperasi Penuh Saat Internet Mati:** Transaksi checkout, cetak struk bluetooth, pemotongan stok lokal, hingga komunikasi Kitchen Display System (KDS) tetap berjalan lancar tanpa internet. Pelajari arsitekturnya di panduan [aplikasi kasir offline](/id/panduan/aplikasi-kasir-offline/).
-  2. **Biaya Transparan & Ramah UMKM:** Tersedia paket Gratis tanpa batasan jumlah transaksi atau produk. Untuk paket berbayar, harga dipatok tetap mulai dari Rp0 hingga Rp49.000/bulan, tanpa biaya tersembunyi per transaksi.
-  3. **Bebas Kunci Perangkat (Hardware-Agnostic):** Berjalan di ponsel Android, tablet murah, maupun laptop Windows apa pun tanpa mewajibkan mesin kasir khusus.
+  2. **Biaya Transparan & Ramah UMKM:** Tersedia paket Gratis tanpa batasan jumlah transaksi. Paket Gratis Rp0 selamanya, dan paket berbayar mulai dari Rp49.000/bulan, tanpa biaya tersembunyi per transaksi.
+  3. **Bebas Kunci Perangkat (Hardware-Agnostic):** Berjalan di laptop atau PC Windows 10/11 yang sudah Anda miliki, tanpa mewajibkan mesin kasir khusus. Versi tablet Android masih dalam pengembangan; halaman [instalasi](/id/docs/installation/) adalah rujukan resmi platform yang didukung saat ini.
 - **Kelemahan & Pertimbangan:** Belum menyediakan konektor otomatis langsung ke marketplace e-commerce seperti Olsera.
 - **Cocok Untuk:** Warung, toko kelontong, minimarket mandiri, kafe cepat saji, dan UMKM yang mengutamakan kecepatan kasir tanpa risiko koneksi internet padam.
 
@@ -55,10 +76,10 @@ Untuk melihat perbandingan teknis fitur dan rincian harga secara menyeluruh, And
 
 | Parameter | Moka POS | Majoo | Olsera | kasir.mu |
 |---|---|---|---|---|
-| **Biaya Bulanan** | ~Rp249rb–Rp299rb / outlet | Mulai ~Rp199rb / bulan | Mulai ~Rp199rb / bulan | **Rp0 (Gratis) s/d Rp49rb** |
+| **Biaya Bulanan** | ~Rp249rb–Rp299rb / outlet | Mulai ~Rp199rb / bulan | Mulai ~Rp199rb / bulan | **Rp0 (Gratis); berbayar mulai Rp49rb** |
 | **Batas Transaksi Paket Gratis** | Tidak ada paket gratis | Tidak ada paket gratis | Uji coba terbatas (trial) | **Tanpa batas selamanya** |
 | **Keandalan Saat Internet Padam** | Terbatas (antrean offline) | Terbatas | Terbatas | **Penuh (Local SQLite DB)** |
-| **Keterikatan Hardware** | Tertentu (rekomendasi tablet) | Tertentu | Bebas | **Bebas (Android / Windows)** |
+| **Keterikatan Hardware** | Tertentu (rekomendasi tablet) | Tertentu | Bebas | **Bebas (Windows 10/11; Android dalam pengembangan)** |
 | **Fokus Industri Terbaik** | Restoran & Kafe Menengah | Ritel Serba Ada & Jasa | Omnichannel & Toko Online | **Warung, Ritel, & Kafe UMKM** |
 
 ## Rekomendasi Akhir: Mana yang Harus Anda Pilih?
@@ -69,3 +90,5 @@ Untuk melihat perbandingan teknis fitur dan rincian harga secara menyeluruh, And
 4. **Pilih kasir.mu** jika prioritas utama Anda adalah keandalan mutlak saat internet mati, kecepatan transaksi tanpa jeda loading, dan perlindungan arus kas toko dari biaya langganan bulanan yang mahal.
 
 Untuk rincian estimasi pengeluaran total mulai dari perangkat tablet hingga kertas struk, Anda dapat membaca kalkulasi kami dalam panduan [biaya aplikasi kasir toko](/id/panduan/biaya-aplikasi-kasir-toko/). Memilih sistem kasir yang tepat adalah investasi strategis yang melindungi margin keuntungan toko Anda untuk jangka panjang.
+
+> last audited 08-12-26 by docs-auditor

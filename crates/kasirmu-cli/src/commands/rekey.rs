@@ -31,23 +31,35 @@
 //! so any boot reads every row whether it is still under the old key or already
 //! re-encrypted. Re-running `oz rekey --confirm` resumes rather than restarting.
 //!
-//! # The sweep is TOTAL, over three row SHAPES
+//! # The sweep is TOTAL, over five row SHAPES
 //!
 //! A row left under the old key is unreadable the moment the parked key is
 //! retired, and a partial sweep does not fail loudly — it strands rows. So the
 //! sweep covers every family that derives from the install key, read off the
 //! `portable_key` / `candidate_keys` call sites, and those eight families live in
-//! three different shapes:
+//! five different shapes:
 //!
 //! 1. **six plain `settings` rows**, whose whole `value` is the ciphertext —
 //!    `sync_api_key`, `sync_terminal_secret`, `pg_sync.password`,
 //!    `rate_sync.api_key`, `lan_server.psk`, `local_api.secret`;
 //! 2. **one FIELD inside a JSON blob** — the `password` member of
 //!    `settings.smtp_config`, whose sibling members are in the clear;
-//! 3. **two `users` COLUMNS** — `national_id` and `monthly_take_home_minor`.
+//! 3. **two `users` COLUMNS** — `national_id` and `monthly_take_home_minor`;
+//! 4. **one FIELD inside a second JSON blob** — the BigQuery
+//!    `service_account_key_b64` or the Snowflake `password` member of
+//!    `settings.cloud_export_config`, whose identifiers stay legible;
+//! 5. **one whole COLUMN of a third table** — `payment_gateways.config_json`.
 //!
-//! (2) and (3) are why a "settings table only" sweep is not sufficient, and why
+//! (2) to (5) are why a "settings table only" sweep is not sufficient, and why
 //! this module walks one table after the other instead of one statement.
+//!
+//! Shapes (4) and (5) were MISSED until REKEY-SCOPE-01: the sweep walked three
+//! shapes while `AtRestFamily` had held ten variants since the at-rest families
+//! were added, so a rotation re-encrypted neither the cloud-export credentials
+//! nor the gateway configs, retired the outgoing key anyway, and left both
+//! unreadable. The list of shapes is therefore checked against the enum rather
+//! than against memory: see `every_at_rest_family_is_either_walked_or_named_out_of_scope`
+//! in this module's tests.
 //!
 //! Two further families are **machine-bound** — their key material is the
 //! installation fingerprint, not the install key — so a rotation must NOT touch
@@ -68,6 +80,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, params};
 
 use kasirmu_core::crypto::{AtRestFamily, opens_under_current_key_only, rewrap};
+use kasirmu_core::export::cloud_destination::CLOUD_EXPORT_SETTINGS_KEY;
 use kasirmu_core::settings::keys;
 use kasirmu_security::install_key::{
     INSTALL_KEY_PREV_ENTRY, begin_install_key_rotation, resume_install_key_rotation,
@@ -81,6 +94,12 @@ pub(crate) const SETTINGS_TABLE: &str = "settings";
 
 /// The table holding the two profile columns.
 pub(crate) const USERS_TABLE: &str = "users";
+
+/// The table holding one sealed credential column per gateway row.
+pub(crate) const PAYMENT_GATEWAYS_TABLE: &str = "payment_gateways";
+
+/// The `payment_gateways` column that is sealed as a whole.
+pub(crate) const PAYMENT_GATEWAY_CONFIG_COLUMN: &str = "config_json";
 
 /// The two `users` columns sealed by the profile at-rest family.
 ///
@@ -99,11 +118,12 @@ pub(crate) const HELP_HEAD: &str = concat!(
     "only after the sweep has been verified inside its own transaction. Re-running with --confirm\n",
     "after an interruption RESUMES the rotation rather than starting a new one.\n",
     "\n",
-    "The sweep is TOTAL over the three shapes the install-key-derived families live in: the six\n",
-    "whole-row settings keys, the password FIELD inside settings.smtp_config's JSON blob, and the\n",
-    "users.national_id / users.monthly_take_home_minor columns. A settings-table-only sweep would\n",
-    "strand rows, and a stranded row does not fail loudly — it becomes unreadable the moment the\n",
-    "outgoing key is retired."
+    "The sweep is TOTAL over the five shapes the install-key-derived families live in: the six\n",
+    "whole-row settings keys, the password FIELD inside settings.smtp_config's JSON blob, the\n",
+    "users.national_id / users.monthly_take_home_minor columns, the credential FIELD inside\n",
+    "settings.cloud_export_config's JSON blob, and the whole payment_gateways.config_json column. A\n",
+    "settings-table-only sweep would strand rows, and a stranded row does not fail loudly — it\n",
+    "becomes unreadable the moment the outgoing key is retired."
 );
 
 /// What the command deliberately does not touch.
@@ -167,6 +187,102 @@ pub(crate) fn is_smtp_config_key(key: &str) -> bool {
     keys::credential_base(key) == Some(keys::SMTP_CONFIG)
 }
 
+/// Whether a `settings` key names the cloud-export blob whose credential field
+/// is sealed.
+///
+/// `credential_base` cannot answer this: `cloud_export_config` is not on
+/// `SECRET_KEY_DENY_LIST`, so the identity function returns `None` for it. The
+/// fold is reused anyway, for the same reason `settings_family` folds — the
+/// settings table is BINARY-collated, so `CLOUD_EXPORT_CONFIG` and
+/// `" cloud_export_config "` are distinct rows, and walking past one strands it.
+pub(crate) fn is_cloud_export_config_key(key: &str) -> bool {
+    keys::normalised_candidate(key) == CLOUD_EXPORT_SETTINGS_KEY
+}
+
+/// The BigQuery member holding the sealed service-account key.
+const BIGQUERY_CREDENTIAL_FIELD: &str = "service_account_key_b64";
+
+/// The Snowflake member holding the sealed password.
+const SNOWFLAKE_CREDENTIAL_FIELD: &str = "password";
+
+/// The one destination variant of a `cloud_export_config` blob and the member
+/// inside it that carries the sealed credential.
+///
+/// `ExportDestination` is a serde enum, so the blob holds exactly one member
+/// under `destination`, tagged with the variant name. Anything else — no member,
+/// two members, an unknown variant — names no sealed field this module can
+/// safely rewrite, and `None` says so rather than guessing.
+fn cloud_export_destination_field(
+    destination: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(&'static str, &'static str)> {
+    if destination.len() != 1 {
+        return None;
+    }
+    let variant = destination.keys().next()?;
+    match variant.as_str() {
+        "BigQuery" => Some(("BigQuery", BIGQUERY_CREDENTIAL_FIELD)),
+        "Snowflake" => Some(("Snowflake", SNOWFLAKE_CREDENTIAL_FIELD)),
+        _ => None,
+    }
+}
+
+/// The sealed credential inside a `cloud_export_config` blob, if it carries a
+/// non-empty one.
+///
+/// `None` covers every case in which there is nothing to rotate: not JSON, not
+/// an object, no `destination`, no single known variant, no credential member, a
+/// non-string member, or an empty string (which is how a cleared credential is
+/// stored). The same gate the SMTP shape uses, so the report and the sweep
+/// cannot disagree about what is in scope.
+pub(crate) fn cloud_export_credential_field(blob: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(blob).ok()?;
+    let destination = parsed.get("destination")?.as_object()?;
+    let (variant, field) = cloud_export_destination_field(destination)?;
+    let value = destination.get(variant)?.get(field)?.as_str()?;
+    if value.is_empty() {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+/// Replace the credential member of a `cloud_export_config` blob, leaving every
+/// other member — including the destination identifiers — byte-identical.
+///
+/// Re-serialised by `serde_json`, so whitespace and member order may differ from
+/// the input while the parsed value does not. That is safe for the same reason it
+/// is safe for the SMTP blob: the only reader parses it
+/// (`Store::get_cloud_export_config`), and it is stated rather than left to be
+/// discovered.
+pub(crate) fn rebuild_cloud_export_blob(blob: &str, new_credential: &str) -> Result<String> {
+    let mut parsed: serde_json::Value = serde_json::from_str(blob)
+        .context("re-reading the cloud export config that was just parsed")?;
+    let (variant, field) = {
+        let Some(destination) = parsed
+            .get("destination")
+            .and_then(|value| value.as_object())
+        else {
+            bail!("the cloud export config has no destination object");
+        };
+        let Some((variant, field)) = cloud_export_destination_field(destination) else {
+            bail!("the cloud export config names no single known destination");
+        };
+        (variant, field)
+    };
+    let Some(inner) = parsed
+        .get_mut("destination")
+        .and_then(|value| value.as_object_mut())
+        .and_then(|destination| destination.get_mut(variant))
+        .and_then(|inner| inner.as_object_mut())
+    else {
+        bail!("the cloud export destination is not a JSON object");
+    };
+    inner.insert(
+        field.to_owned(),
+        serde_json::Value::String(new_credential.to_owned()),
+    );
+    serde_json::to_string(&parsed).context("re-serialising the cloud export config")
+}
+
 /// One in-scope row, addressed by enough to rewrite it and nothing more.
 ///
 /// Every variant carries a key name or a user id — never a value. That is what
@@ -193,6 +309,16 @@ pub(crate) enum SweepTarget {
         /// The column name, from [`PROFILE_COLUMNS`].
         column: &'static str,
     },
+    /// The credential FIELD inside `settings.cloud_export_config`'s JSON blob.
+    CloudExportCredentialField {
+        /// The STORED key, used verbatim in the `WHERE` clause.
+        key: String,
+    },
+    /// The whole `payment_gateways.config_json` column of one gateway row.
+    PaymentGatewayConfig {
+        /// The `payment_gateways.id` of the row.
+        id: String,
+    },
 }
 
 impl SweepTarget {
@@ -202,6 +328,8 @@ impl SweepTarget {
             Self::SettingsValue { family, .. } => *family,
             Self::SmtpPasswordField { .. } => AtRestFamily::SmtpAtRest,
             Self::ProfileColumn { .. } => AtRestFamily::ProfileAtRest,
+            Self::CloudExportCredentialField { .. } => AtRestFamily::CloudExportAtRest,
+            Self::PaymentGatewayConfig { .. } => AtRestFamily::PaymentGatewayAtRest,
         }
     }
 
@@ -218,6 +346,13 @@ impl SweepTarget {
         match self {
             Self::SettingsValue { .. } | Self::ProfileColumn { .. } => Some(Cow::Borrowed(stored)),
             Self::SmtpPasswordField { .. } => smtp_password_field(stored).map(Cow::Owned),
+            Self::CloudExportCredentialField { .. } => {
+                cloud_export_credential_field(stored).map(Cow::Owned)
+            }
+            // The whole column is the ciphertext, so there is nothing to extract —
+            // and no "nothing sealed" state either: the column is NOT NULL and the
+            // writer seals whatever it holds.
+            Self::PaymentGatewayConfig { .. } => Some(Cow::Borrowed(stored)),
         }
     }
 }
@@ -280,6 +415,10 @@ pub(crate) struct SweepTally {
     pub smtp_rows: usize,
     /// `users` columns carrying a sealed value.
     pub profile_rows: usize,
+    /// `settings.cloud_export_config` rows carrying a sealed credential field.
+    pub cloud_export_rows: usize,
+    /// `payment_gateways` rows whose whole `config_json` is sealed.
+    pub gateway_rows: usize,
     /// Rows actually rewritten (always 0 in a report walk).
     pub rewritten: usize,
     /// Rows the rewrite could not read under any candidate key.
@@ -289,9 +428,13 @@ pub(crate) struct SweepTally {
 }
 
 impl SweepTally {
-    /// Every in-scope row, across all three shapes.
+    /// Every in-scope row, across all five shapes.
     pub(crate) fn total_rows(&self) -> usize {
-        self.settings_rows + self.smtp_rows + self.profile_rows
+        self.settings_rows
+            + self.smtp_rows
+            + self.profile_rows
+            + self.cloud_export_rows
+            + self.gateway_rows
     }
 
     /// Count one in-scope row, hand it to `visit`, and record the outcome.
@@ -316,6 +459,8 @@ impl SweepTally {
             SweepTarget::SettingsValue { .. } => self.settings_rows += 1,
             SweepTarget::SmtpPasswordField { .. } => self.smtp_rows += 1,
             SweepTarget::ProfileColumn { .. } => self.profile_rows += 1,
+            SweepTarget::CloudExportCredentialField { .. } => self.cloud_export_rows += 1,
+            SweepTarget::PaymentGatewayConfig { .. } => self.gateway_rows += 1,
         }
         apply_outcome(conn, target, visit(target, stored)?, self)
     }
@@ -359,6 +504,8 @@ pub(crate) fn walk_at_rest_rows(
             }
         } else if is_smtp_config_key(key) {
             SweepTarget::SmtpPasswordField { key: key.clone() }
+        } else if is_cloud_export_config_key(key) {
+            SweepTarget::CloudExportCredentialField { key: key.clone() }
         } else {
             continue;
         };
@@ -399,6 +546,26 @@ pub(crate) fn walk_at_rest_rows(
         }
     }
 
+    // Shape (v): the whole sealed column of every payment gateway row.
+    let gateways: Vec<(String, String)> = {
+        let sql =
+            format!("SELECT id, {PAYMENT_GATEWAY_CONFIG_COLUMN} FROM {PAYMENT_GATEWAYS_TABLE}");
+        let mut stmt = conn
+            .prepare(&sql)
+            .with_context(|| format!("reading the {PAYMENT_GATEWAYS_TABLE} table"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .with_context(|| format!("reading the {PAYMENT_GATEWAYS_TABLE} table"))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .with_context(|| format!("reading the {PAYMENT_GATEWAYS_TABLE} table"))?
+    };
+    for (id, config_json) in &gateways {
+        let target = SweepTarget::PaymentGatewayConfig { id: id.clone() };
+        tally.record(conn, &target, config_json, &mut visit)?;
+    }
+
     Ok(tally)
 }
 
@@ -425,12 +592,22 @@ fn apply_outcome(
 /// Write `new_value` over the row `target` names. Returns whether a row matched.
 fn write_target(conn: &Connection, target: &SweepTarget, new_value: &str) -> Result<bool> {
     let changed = match target {
-        SweepTarget::SettingsValue { key, .. } | SweepTarget::SmtpPasswordField { key } => conn
+        SweepTarget::SettingsValue { key, .. }
+        | SweepTarget::SmtpPasswordField { key }
+        | SweepTarget::CloudExportCredentialField { key } => conn
             .execute(
                 &format!("UPDATE {SETTINGS_TABLE} SET value = ?1 WHERE key = ?2"),
                 params![new_value, key],
             )
             .with_context(|| format!("rewriting the {SETTINGS_TABLE} row for {key}"))?,
+        SweepTarget::PaymentGatewayConfig { id } => conn
+            .execute(
+                &format!(
+                    "UPDATE {PAYMENT_GATEWAYS_TABLE} SET {PAYMENT_GATEWAY_CONFIG_COLUMN} = ?1                      WHERE id = ?2"
+                ),
+                params![new_value, id],
+            )
+            .with_context(|| format!("rewriting the {PAYMENT_GATEWAYS_TABLE} row for {id}"))?,
         SweepTarget::ProfileColumn { user_id, column } => conn
             .execute(
                 // `column` comes from PROFILE_COLUMNS, a fixed `&'static str`
@@ -452,6 +629,9 @@ pub(crate) fn rewrap_visitor(target: &SweepTarget, stored: &str) -> Result<Visit
         Ok(Some(new_sealed)) => {
             let row_value = match target {
                 SweepTarget::SmtpPasswordField { .. } => rebuild_smtp_blob(stored, &new_sealed)?,
+                SweepTarget::CloudExportCredentialField { .. } => {
+                    rebuild_cloud_export_blob(stored, &new_sealed)?
+                }
                 _ => new_sealed,
             };
             Ok(VisitOutcome::Write(row_value))
@@ -543,7 +723,7 @@ pub(crate) fn require_rekey_database(conn: &Connection) -> Result<()> {
         .path()
         .map(|p| p.to_string())
         .unwrap_or_else(|| "<unknown path>".to_string());
-    for table in [SETTINGS_TABLE, USERS_TABLE] {
+    for table in [SETTINGS_TABLE, USERS_TABLE, PAYMENT_GATEWAYS_TABLE] {
         let present: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -617,6 +797,14 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
         scope.profile_rows,
         PROFILE_COLUMNS.join(", ")
     );
+    println!(
+        "{:>6}  settings.cloud_export_config row(s) carrying a sealed credential field",
+        scope.cloud_export_rows
+    );
+    println!(
+        "{:>6}  {PAYMENT_GATEWAYS_TABLE} row(s) whose whole {PAYMENT_GATEWAY_CONFIG_COLUMN} is          sealed",
+        scope.gateway_rows
+    );
     println!("{:>6}  TOTAL", scope.total_rows());
     println!();
     println!("{OUT_OF_SCOPE_NOTE}");
@@ -675,12 +863,14 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
     println!("ROTATED. The per-install at-rest key has been replaced.");
     println!(
         "  re-encrypted {} of {} in-scope row(s) ({} settings whole-value, {} smtp password \
-         field, {} profile column).",
+         field, {} profile column, {} cloud export credential field, {} gateway config).",
         outcome.swept.rewritten,
         outcome.swept.total_rows(),
         outcome.swept.settings_rows,
         outcome.swept.smtp_rows,
-        outcome.swept.profile_rows
+        outcome.swept.profile_rows,
+        outcome.swept.cloud_export_rows,
+        outcome.swept.gateway_rows
     );
     if outcome.swept.unreadable > 0 {
         println!(

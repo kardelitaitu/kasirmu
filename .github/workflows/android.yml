@@ -15,12 +15,12 @@
 #
 # VALIDATION, STATED SO NOBODY OVER-TRUSTS THIS FILE. It passes `actionlint` with
 # zero findings (2026-09-22), which covers the YAML structure, every `[object Object]`
-# expression, the action inputs, and the job graph. It has NEVER BEEN RUN — it
-# cannot be, locally. Two things that were therefore NOT checked: the `run:` shell
-# blocks (actionlint only lints those when `shellcheck` is on PATH, and it is not on
-# this machine), and whether the Android SDK/NDK install actually resolves on a
-# GitHub runner. Expect the first `workflow_dispatch` to be the real test; that is
-# also why the triggers are narrow, so a first-run failure cannot block a merge.
+# expression, the action inputs, and the job graph. Its first CI run, on tag v0.0.42
+# (run 49419946752), failed in Setup Android SDK on the legacy `tools` package;
+# `packages` is now `platform-tools` (see the Setup Android SDK step below). The
+# NDK install and the build itself have still never been observed green, and the
+# `run:` shell blocks are not linted (no shellcheck here), so expect the next tag
+# run to be the real test; the triggers stay narrow, so a failure cannot block a merge.
 #
 # TRIGGERS ARE DELIBERATELY NARROW. No pull_request/push trigger, so a workflow
 # that cannot be exercised locally cannot block anyone's normal flow. Promote it
@@ -30,8 +30,27 @@
 # the build compiles, which is this job's actual assertion):
 #   ANDROID_KEYSTORE_BASE64  — base64-encoded .keystore file
 #   KEYSTORE_PASSWORD        — keystore master password
-#   KEY_PASSWORD             — key password (defaults to KEYSTORE_PASSWORD)
+#   (KEY_PASSWORD is NOT read by this workflow; the single password covers both)
 #   KEY_ALIAS                — key alias in the keystore
+#
+# ── ON A TAG, THIS JOB ALSO FEEDS THE ANDROID AUTO-UPDATER ──────────────
+#
+# apps/mobile-tauri/src/commands/updater.rs polls
+#   https://github.com/<repo>/releases/latest/download/latest-android.json
+# and that URL returned 404 until this job started producing the file: the
+# client's resumable download, SHA-256 verification and pre-update VACUUM INTO
+# backup were all complete and all unreachable, because nothing in the tree ever
+# emitted this manifest. scripts/generate-android-manifest.mjs is that producer.
+#
+# The APK and its manifest are attached to the SAME GitHub Release that
+# release.yml creates for the tag, because the manifest's URLs point at
+# /releases/download/<tag>/<file> and the client's DEFAULT_MANIFEST_URL points at
+# /releases/latest/download/latest-android.json — one release, both files.
+#
+# It polls for that release because release.yml builds three desktop matrix legs
+# first and only then creates it as a draft. The retired android.yml.bak did the
+# same at :166-205; what is added here is the manifest, which the retired file
+# never had.
 
 name: Android Build
 
@@ -61,10 +80,20 @@ jobs:
   android-build:
     name: Android APK (aarch64)
     runs-on: ubuntu-latest
+    # contents: write lets the tag path attach the APK + latest-android.json to
+    # the release release.yml creates. The workflow default stays contents: read
+    # (CICD-01), so this is the one job that widens, and only for that upload.
+    permissions:
+      contents: write
     # A cold Android release build is slow; the local measurement in
     # apps/mobile-tauri/AGENTS.md is ~2m on a warm tree, but a CI runner starts
     # cold and also builds the Rust dependency graph for a new target.
-    timeout-minutes: 90
+    #
+    # 120 not 90: on a tag this job also waits for release.yml to create the
+    # release (up to 30 min of polling on top of the build), and release.yml's own
+    # matrix legs are capped at 60 min each. A 90-minute budget could expire while
+    # legitimately waiting for the release rather than while building.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
@@ -81,6 +110,16 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          # The action's default is `tools platform-tools`, and `sdkmanager tools`
+          # now exits 1 with "Failed to find package 'tools'" (measured on the
+          # v0.0.42 tag run 49419946752 with cmdline-tools 16.0; the legacy
+          # `tools` package is no longer published). platform-tools (adb) is the
+          # only one this build needs, so install that alone.
+          packages: 'platform-tools'
+          # Licenses are agreed to (default true) without dumping their full
+          # text into the log; accepting them is what succeeded in that run.
+          log-accepted-android-sdk-licenses: false
 
       # ── NDK, installed explicitly ───────────────────────────────
       # ADDED. The retired file never installed the NDK, and its own header blamed
@@ -150,7 +189,7 @@ jobs:
       # ── Build ───────────────────────────────────────────────────
       # `--target aarch64` matches the single-ABI path the guides measure
       # (apps/mobile-tauri/AGENTS.md) and skips three ABIs nobody ships.
-      # No `tauri android init`: the scaffold is COMMITTED (44 tracked files
+      # No `tauri android init`: the scaffold is COMMITTED (50 tracked files
       # under apps/mobile-tauri/gen/android), so init is unnecessary here and
       # the retired file's call to it was redundant at best.
       - name: Build Android APK
@@ -198,13 +237,109 @@ jobs:
           path: apps/mobile-tauri/gen/android/app/build/outputs/apk/**/*.apk
           retention-days: 90
 
+      # ── ANDROID AUTO-UPDATE MANIFEST ────────────────────────────
+      # The APK being uploaded is only half of an update: the client will not
+      # install anything it did not find through latest-android.json, and that
+      # file has never existed. Its digest is what the client verifies after the
+      # download (updater.rs:240-436), so it must be computed from the exact bytes
+      # attached to the release — hence one APK, one manifest run.
+      #
+      # The generator reads the ABI out of the APK's own lib/<abi>/ entries rather
+      # than trusting a flag, so a build that quietly stopped shipping arm64
+      # cannot be published as an arm64 update. See its --self-test.
+      # Tag-only: on workflow_dispatch the ref is a branch, which is neither a
+      # semver the client can compare nor a tag the manifest URLs could point at.
+      # A dispatch run still proves the build compiles, which is its purpose.
+      - name: Generate the Android update manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          # Optional downgrade floor, the same repo variable release.yml reads.
+          MIN_VERSION: ${{ vars.MIN_VERSION }}
+        run: |
+          set -euo pipefail
+          # Exactly one APK: a manifest entry describes ONE file and ONE digest, so
+          # a head -1 over several candidates would publish whichever the filesystem
+          # happened to list first while the attach step uploaded a different one.
+          mapfile -t APKS < <(find apps/mobile-tauri/gen/android/app/build/outputs/apk -name '*.apk')
+          if [ "${#APKS[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one APK, found ${#APKS[@]} -- the manifest cannot describe an ambiguous artifact"
+            printf '  %s\n' "${APKS[@]}"
+            exit 1
+          fi
+          APK="${APKS[0]}"
+          echo "Describing $APK"
+          # Exported so the attach step uploads the very file this digest describes.
+          # Two independent find calls could otherwise resolve to different files and
+          # ship a release whose manifest checksum matches nothing it offers.
+          echo "ANDROID_UPDATE_APK=$APK" >> "$GITHUB_ENV"
+          # The downgrade floor, same repo variable release.yml reads for the
+          # desktop manifest (vars.MIN_VERSION). Left unset by default: it is an
+          # operator decision, not something a release should invent.
+          #
+          # This is what makes the client's floor check reachable at all. The
+          # generator has always supported --min-version and the Rust side has
+          # always PARSED min_supported_version, but nothing passed the flag, so
+          # the field was absent from every published manifest and the branch that
+          # reads it could never fire. --min-version is omitted entirely rather
+          # than passed empty, so "unset" stays distinguishable from "0.0.0".
+          extra=()
+          if [ -n "${MIN_VERSION:-}" ]; then extra=(--min-version "$MIN_VERSION"); fi
+          node scripts/generate-android-manifest.mjs "${GITHUB_REF_NAME#v}" "$APK" \
+            --tauri-properties apps/mobile-tauri/gen/android/app/tauri.properties \
+            --notes "Release ${GITHUB_REF_NAME}" \
+            "${extra[@]+"${extra[@]}"}" \
+            --out latest-android.json
+          echo "--- latest-android.json"
+          cat latest-android.json
+
+      # The manifest's URLs name the release this tag creates, so both files must
+      # land there. release.yml creates the release as a DRAFT after all three
+      # desktop matrix legs finish, hence the poll: a fixed sleep would either be
+      # needlessly long or intermittently too short. --clobber makes a re-run
+      # idempotent instead of a duplicate-asset failure.
+      #
+      # Deliberately NOT publishing the release here. release.yml owns draft ->
+      # published, and it flips that switch only after its own inventory gate.
+      - name: Attach the APK and manifest to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          found=0
+          for attempt in $(seq 1 90); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Release $TAG exists (attempt $attempt)"
+              found=1
+              break
+            fi
+            [ $((attempt % 10)) -eq 0 ] && echo "Waiting for release $TAG (attempt $attempt/90)..."
+            sleep 20
+          done
+          [ "$found" -eq 1 ] || { echo "::error::release $TAG never appeared after 30 min — release.yml likely failed"; exit 1; }
+
+          APK="${ANDROID_UPDATE_APK:?the manifest step did not record which APK it described}"
+          [ -f "$APK" ] || { echo "::error::the APK the manifest describes is gone: $APK"; exit 1; }
+          echo "Attaching: $APK latest-android.json"
+          gh release upload "$TAG" "$APK" latest-android.json --clobber
+          echo "Release assets now:"
+          gh release view "$TAG" --json assets --jq '.assets[].name'
+
       - name: sccache stats
+        # Advisory only, and it must not turn an earlier real failure into a
+        # second one: when an early step fails, the sccache-action step below is
+        # skipped, so `sccache` is not on PATH and this step dies with
+        # "command not found" (exit 127) on top of the actual failure.
         if: always()
+        continue-on-error: true
         run: sccache --show-stats
 
-# NOT RESTORED, deliberately: the retired file's final step attached the APK to
-# the GitHub Release created by release.yml, polling up to 60 minutes for it.
-# That is a RELEASE feature, not the build-regression coverage this job exists
-# for, and an untested 60-minute poll is a poor first impression for a workflow
-# nobody has run yet. Add it once this job has gone green at least once; the
-# original logic is preserved at .github/workflows/attic/android.yml.bak:166-205.
+# The release attach above IS the retired file's final step, restored with one
+# correction and one addition. Its poll ran up to 60 minutes; this one stops at
+# 30, because release.yml's three matrix legs are each capped at 60 minutes but
+# normally finish well inside one, and a tag whose release never appears is a
+# failed release.yml rather than something more waiting can fix. The addition is
+# latest-android.json: the retired file attached the APK alone, which is why the
+# in-app updater had nothing to poll. Original logic preserved at
+# .github/workflows/attic/android.yml.bak:166-205.

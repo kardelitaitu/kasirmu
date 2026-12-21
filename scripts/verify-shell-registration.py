@@ -29,6 +29,12 @@ Only the argument list of `tauri::generate_handler![...]` is parsed. A grep for
 and a direct function CALL -- both measured as false positives on 2026-10-25
 (`TOPOLOGY_REVISION_RESTORABLE_KEEP` and `start_and_store`) before this parser existed.
 
+WHICH FILE HOLDS IT is resolved by CONTENT: the shell's `lib.rs` when it carries the
+list, else a non-test `.rs` beside it that does. The shell split of 2026-12-10 moved
+`generate_handler![...]` into `apps/<shell>-tauri/src/app_builder.rs` while `lib.rs` kept
+only the module doc, and this gate then read no list at all and refused with
+"no generate_handler![...] list found" on a tree that has one. See registry_source().
+
 USAGE
 
     python scripts/verify-shell-registration.py            # grade the tree
@@ -96,6 +102,44 @@ def handler_names(source: str) -> set:
     return set(HANDLER_ENTRY_RE.findall(body))
 
 
+def registry_source(path: str) -> str:
+    """The text of whichever file under the shell's src/ holds the handler list.
+
+    The list has lived in the shell's lib.rs since the crate was created, but the shell
+    split of 2026-12-10 moved `generate_handler![...]` into a sibling `app_builder.rs`
+    while lib.rs kept only the module doc; this gate then read no list and refused a tree
+    that has one. The holder is resolved by CONTENT: the entry point's own text when it
+    parses to at least one name, else the first non-test `.rs` beside it that does. The
+    entry point's text is returned unchanged when nothing holds a list, so the caller's
+    "no generate_handler![...] list found" refusal still fires.
+    """
+    with io.open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    try:
+        if handler_names(text):
+            return text
+    except ValueError:
+        pass
+    directory = os.path.dirname(path)
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith(".rs") or name.endswith("_tests.rs"):
+            continue
+        candidate = os.path.join(directory, name)
+        if candidate == path:
+            continue
+        try:
+            with io.open(candidate, encoding="utf-8") as fh:
+                other = fh.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        try:
+            if handler_names(other):
+                return other
+        except ValueError:
+            continue
+    return text
+
+
 def load_divergence_table(path: str) -> dict:
     """The JSON table, or a refusal. A missing table is not an empty one."""
     if not os.path.isfile(path):
@@ -113,8 +157,7 @@ def audit(repo: str, table: dict) -> list:
     registered = {}
     for shell, rel in SHELLS.items():
         path = os.path.join(repo, rel)
-        with io.open(path, encoding="utf-8") as fh:
-            registered[shell] = handler_names(fh.read())
+        registered[shell] = handler_names(registry_source(path))
     problems = []
     for shell, other in (("desktop", "tablet"), ("tablet", "desktop")):
         only = registered[shell] - registered[other]
@@ -214,14 +257,24 @@ def self_test() -> int:
     # 3. The three verdicts, over a fabricated tree.
     import tempfile
 
-    def build(desktop, tablet, table):
+    def build(desktop, tablet, table, split_desktop=False):
         root = tempfile.mkdtemp(prefix="oz-shell-reg-", dir=fixture_root())
         for shell, body in (("desktop", desktop), ("tablet", tablet)):
             rel = SHELLS[shell]
             dst = os.path.join(root, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with io.open(dst, "w", encoding="utf-8") as fh:
-                fh.write("tauri::generate_handler![\n" + body + "]\n")
+            held = "tauri::generate_handler![\n" + body + "]\n"
+            if shell == "desktop" and split_desktop:
+                # The split shape measured 2026-12-10: lib.rs keeps only its module doc
+                # and the registry lives in a sibling file.
+                with io.open(dst, "w", encoding="utf-8") as fh:
+                    fh.write("//! entry point only\n")
+                with io.open(os.path.join(os.path.dirname(dst), "app_builder.rs"),
+                             "w", encoding="utf-8") as fh:
+                    fh.write(held)
+            else:
+                with io.open(dst, "w", encoding="utf-8") as fh:
+                    fh.write(held)
         return audit(root, table)
 
     both = "commands::a::shared,\n"
@@ -236,6 +289,17 @@ def self_test() -> int:
          len(build(d_only, both, {"desktop_only": {"reason": "  "}})), 1)
     case("an entry that both shells now register is STALE",
          len(build(both, both, {"shared": {"reason": "was divergent"}})), 1)
+
+    # The registry held by a sibling file -- the split shape measured 2026-12-10. Without
+    # registry_source this reads no list and refuses the fixture (ValueError -> rc 2), so
+    # all three cases below are red before the fix.
+    prob_split = build(d_only, both, {}, split_desktop=True)
+    case("a registry held by a sibling file is read the same", len(prob_split), 1)
+    case("...and the message names the command",
+         "desktop_only" in (prob_split[0] if prob_split else ""), True)
+    case("...and an explained divergence is still clean",
+         build(d_only, both, {"desktop_only": {"reason": "desktop-only surface"}},
+               split_desktop=True), [])
 
     # r176: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166..r175 pattern. The table refusal and both verdicts go through

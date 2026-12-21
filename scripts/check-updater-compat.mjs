@@ -226,6 +226,30 @@ try {
     console.log("  (skip)  needs the Rust harness — the bare run grades this phase");
   }
 
+  // 1b. The NODE verifier must also accept real signer output. This is the check
+  // that was missing: the Node path derived the keyid from the raw key bytes,
+  // which happens to be self-consistent for synthetic fixtures but wrong for
+  // every real key, so it rejected genuine tauri-cli signatures while its own
+  // self-test passed. Real fixture in, real verdict out — no harness needed.
+  {
+    const realPub = readFileSync(join(FIXTURES, "real-tauri-cli-2.11.1.pub"), "utf8").trim();
+    const realSig = readFileSync(join(FIXTURES, "real-tauri-cli-2.11.1.sig"), "utf8").trim();
+    const realInst = readFileSync(join(FIXTURES, "real-tauri-cli-2.11.1.installer.bin"));
+    const realKey = parsePublicKey(realPub);
+    check(
+      "Node verifier accepts real tauri-cli signature (keyid from the pubkey blob, not the raw key)",
+      verifyMinisignSignature(realKey, realInst, realSig) === true
+    );
+    // Guard the specific regression: for this real key the box keyid differs from
+    // the raw prefix, so passing raw bytes must NOT verify. If a future fix starts
+    // ignoring the keyid to "make things pass", the fixture above still passes but
+    // this one flips to true — a keyid-blind verifier cannot tell keys apart.
+    check(
+      "Node verifier rejects the same signature when handed raw bytes (keyid is load-bearing)",
+      verifyMinisignSignature(realKey.raw, realInst, realSig) === false
+    );
+  }
+
   // 3. GENERATE SCRIPTS: fresh keypair + generate-latest-json.mjs → harness accepts.
   console.log("\n[2/4] scripts/generate-latest-json.mjs output → real client verifier");
   const { seed, raw, keyid } = testKeypair();
@@ -238,18 +262,31 @@ try {
   const version = "9.9.9";
   const notes = "updater-compat integration check";
   const platform = "linux-x86_64";
+  // The generator no longer signs: it consumes the .sig a Tauri build wrote.
+  // Stand in for tauri-cli's signer with the same minisign builder, writing the
+  // signature beside the payload exactly as `cargo tauri build` does, and with
+  // the SAME trusted-comment fields (`file:` and `version:`) the real signer
+  // emits — a signature without the version binding would be refused by the
+  // version check the generator now enforces.
+  const testSigPath = `${dummyInstaller}.sig`;
+  writeFileSync(
+    testSigPath,
+    buildMinisignSignature(
+      seed,
+      readFileSync(dummyInstaller),
+      "dummy-installer.bin",
+      keyid,
+      { version }
+    )
+  );
   const gen = spawnSync(
     process.execPath,
     [
       join(ROOT, "scripts", "generate-latest-json.mjs"),
-      version, notes, platform, dummyInstaller,
+      version, notes, platform, testSigPath, dummyInstaller,
       "--verify-pubkey", testPubkeyB64,
     ],
-    {
-      encoding: "utf8",
-      env: { ...process.env, UPDATER_PRIVATE_KEY: seed.toString("hex") },
-      timeout: 60_000,
-    }
+    { encoding: "utf8", timeout: 60_000 }
   );
   if (gen.status !== 0) {
     check("generate-latest-json.mjs ran successfully", false, (gen.stderr || gen.stdout || "").slice(0, 300));
@@ -270,7 +307,7 @@ try {
       }
       // The Node verifier must agree with the harness when the harness ran; without
       // it the check degrades honestly to Node-side acceptance and says so.
-      const okNode = verifyMinisignSignature(raw, readFileSync(dummyInstaller), entry.signature);
+      const okNode = verifyMinisignSignature({ raw, keyid }, readFileSync(dummyInstaller), entry.signature);
       check(
         harnessReady
           ? "Node verifier agrees with the Rust harness"

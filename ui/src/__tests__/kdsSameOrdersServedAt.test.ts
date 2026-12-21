@@ -4,7 +4,7 @@
 // anywhere in the order pipeline, so a refetch that returns the same board must not
 // replace state, or every ticket card re-renders (each with a 1 Hz SLA timer and a
 // line-item fetch). Both boards apply it as `sameOrders(prev, next) ? prev : next`
-// (KdsScreen.tsx:181, ExpoScreen.tsx:195).
+// (KdsScreen.tsx:187, ExpoScreen.tsx:196).
 //
 // The guard is a SHALLOW, field-by-field comparison, so its correctness is exactly its
 // field list: any field the boards RENDER but the comparator does not compare becomes an

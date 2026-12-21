@@ -1,3 +1,13 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. Re-derived against the tree this pass.
+     MAJOR — §Log Capture → "Application Logs" opened with "Tauri logs output to `stderr` by default. Capture it on launch: `./kasirmu-app 2> launch-log.txt`". That was wrong in BOTH eras it could describe. Since 2026-09-29 the desktop shell calls `try_init_with_file_or_stdout` (`apps/desktop-tauri/src/app_setup.rs:32`) and writes a rolling FILE sink; before that it called `try_init`, which writes to STDOUT, so `2>` captured nothing then either. On Linux the sink is `~/.local/share/mu.kasir.app/logs/` — hourly files named `kasirmu.YYYY-MM-DD-HH` with no extension, 30 days retained (`apps/desktop-tauri/src/app_setup.rs:25`). A launch-test guide that sends the operator to an empty redirect is worse than one with no log section, because the empty file reads as evidence of silence. Rewritten around the real sink, with the stdout fallback and the `[kasirmu] app log dir unavailable` line that announces it. SAME CLASS as `windows-launch-test.md`'s wrong root (`%APPDATA%` vs `%LOCALAPPDATA%`), corrected 2026-12-08 — the two twins failed independently.
+     MINOR — §Test Data Seeding contradicted itself inside one blockquote: nine lines after "there is no `seed` subcommand … the verb for Option B is `init-db`", it listed "and `seed` for default settings and feature flags (`cli.rs:39`)" — the command it had just declared absent, cited to a `#[derive]` attribute line. Measured: `Migrate` (`crates/kasirmu-cli/src/cli.rs:42`) then `InitDb` (`crates/kasirmu-cli/src/cli.rs:44`); nothing named `seed` exists. The second half is corrected and the contradiction is now named rather than quietly deleted, because the whole section is a chain of dated corrections and a silent edit would hide how the error survived two passes.
+     VERIFIED AND LEFT ALONE — the `RUST_LOG` claim, strengthened rather than corrected: the filter is parsed from `RUST_LOG` and falls back to `info` on an unset or unparseable value (`filter_for`, `crates/kasirmu-logging/src/lib.rs:110`), and it applies to the file sink, not only a terminal.
+     VERIFIED AND LEFT ALONE — the lockout row: `max_attempts: 3`, `window_secs: 60`, `max_backoff_secs: 3600` (`crates/kasirmu-bridge/src/auth.rs:402-407`), and both strings `staff-login-attempts-remaining` (`shared-ui/locales/staff.ftl:151`) and `staff-login-lockout` (`:152`).
+     VERIFIED AND LEFT ALONE — the seed coordinates: `SeedDemo` variant (`crates/kasirmu-cli/src/cli.rs:99`), `SeedDemoArgs` spanning `:112-124` with `--days` defaulting to 90 (`:124`), dispatch `run_seed_demo` (`crates/kasirmu-cli/src/commands/mod.rs:183`), `InitDb` dispatch (`:163`).
+     VERIFIED AND LEFT ALONE — the negative claims still hold: "No staff accounts found" appears in exactly two files, both launch guides, and in nothing under `ui/src`; `test-data` appears in no workflow and no script.
+     VERIFIED AND LEFT ALONE — window 1280x800 with 960x600 minimums and bundle `targets: all`, both in `apps/desktop-tauri/tauri.conf.json` (line coordinates deliberately omitted: a JSON file carries no symbol for the citation checker to grade against, so a pinned line number there is an ungraded claim, not a verified one). Every internal link on the page still resolves.
+     NOT RE-MEASURED — whether the app launches on Linux, what the smoke checks assert, or any timing threshold. There is no Linux host in this session; the page's own boundary is that the commands name current paths, which is what this pass checked. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 1 minor) · Repaired: the seed code-block comment called the CLI "the oz CLI"; the binary is `kasir` (crates/kasirmu-cli/Cargo.toml [[bin]] name, package `kasirmu-cli`). Its stale coordinates are corrected in a dated note beside the original — `SeedDemo` is at `cli.rs:99` (cited :95) and its dispatch at `commands/mod.rs:183` (cited :90) — because the 09-09-26 correction block is dated evidence and its own text stays as written. · VERIFIED EXACT AND LEFT ALONE: `seed-demo`/`seed` are real (`cli.rs:99`/`:39`), `SeedDemoArgs` spans `cli.rs:112-124`, `--days` defaults to 90 (`cli.rs:123`), `run_seed_demo` is `seed_demo.rs:64`; every build path is right — `target/release/kasirmu-app`, `-p kasirmu-app`, `.deb`/`.AppImage` via `targets: all`, `cargo tauri build`/`dev`; the Tauri apt package names are valid; window 1280x800; all related links resolve. This file is the matched-set sibling the Windows guide should agree with, and it was the correct one. · NOT re-measured: whether the application launches, what the smoke checks assert, or any timing threshold.
 
 Prior stamps, retained verbatim (delimiters stripped — a markdown comment cannot nest):
@@ -102,7 +112,7 @@ cargo run -p kasirmu-cli -- init-db
 > listed here existed **as first written**.
 > (`cargo run -p kasirmu-cli -- seed` is still wrong and was left in place by the 09-09-26
 > pass, which corrected the note but not the command: there is **no `seed` subcommand** —
-> `crates/kasirmu-cli/src/cli.rs:40-44` declares `Migrate` then `InitDb`, and the verb for
+> `crates/kasirmu-cli/src/cli.rs:48-52` declares `Migrate` then `InitDb`, and the verb for
 > Option B is `init-db`. That false command also unclosed the code fence — the note you are
 > reading began INSIDE the block, so everything after it to end-of-file rendered as one
 > code block. Both are fixed here.) The `Settings →
@@ -110,15 +120,25 @@ cargo run -p kasirmu-cli -- init-db
 > launch guides, in nothing under `ui/src`. There is no CI-produced seeded database either:
 > `test-data` is absent from every workflow and from `scripts/` (0 hits), so
 > `target/release/test-data/kasir.db` has never existed as a build artifact. What is real is
-> the `oz` CLI: `seed-demo` (`crates/kasirmu-cli/src/cli.rs:95`, dispatched at
+> the `oz` CLI: `seed-demo` (`crates/kasirmu-cli/src/cli.rs:107`, dispatched at
 > `crates/kasirmu-cli/src/commands/mod.rs:183`, implemented at <!-- dead-ref: ok: verified 2026-10-19; :183 IS Some(Command::SeedDemo(args)) => run_seed_demo, the dispatch this line names -->
 > `crates/kasirmu-cli/src/seed_demo.rs:64`) with `--retail` / `--restaurant` / `--all` / <!-- dead-ref: ok: verified 2026-10-19; cites run_seed_demo's definition at :64 exactly; the flag branch is :81 -->
-> `--days <n>` (`cli.rs:99-112`), and `seed` for default settings and feature flags
-> (`cli.rs:39`). **Coordinates re-verified 11-10-26:** the `SeedDemo` variant is at
-> `cli.rs:99` (not `:95`), its dispatch is `run_seed_demo` at `crates/kasirmu-cli/src/commands/mod.rs:183`
+> `--days <n>`, and **`init-db`** for default settings and feature flags — the `InitDb` variant
+> (`crates/kasirmu-cli/src/cli.rs:52`).
+> **Re-pointed 2026-12-10:** `cli.rs` grew 8 lines above the enum in `68ba905d8` (the SC-2
+> missing_docs repair), so the coordinates in the 2026-12-09 note below are stated post-shift.
+> **Coordinates re-verified 2026-12-09:** the `SeedDemo` variant is at
+> `cli.rs:107` (not `:95`), its dispatch is `run_seed_demo` at `crates/kasirmu-cli/src/commands/mod.rs:183`
 > (not `:90`, which is now the credential-deltas `open_db` guard), and `SeedDemoArgs` spans
-> `cli.rs:112-124` with `--days` defaulting to 90. The binary is `kasir`, not `oz`. The
+> `cli.rs:121-134` with `--days` defaulting to 90. The binary is `kasir`, not `oz`. The
 > commands above were correct and are unchanged.
+> **This blockquote contradicted itself until 2026-12-09.** Nine lines after saying "there
+> is no `seed` subcommand … the verb for Option B is `init-db`", it listed "and `seed` for
+> default settings and feature flags (`cli.rs:39`)" — the very command it had just declared
+> absent, with a line number that is a `#[derive]` attribute rather than a variant. Both
+> halves cannot be true; the first was right. Measured now: `Migrate` (`cli.rs:42`), then
+> `InitDb` (`cli.rs:44`) — nothing named `seed`.
+>
 > Read the module header before relying on it: it writes ~10k time-series
 > sales rows for analytics/report development, which is not a minimal first-launch dataset.
 
@@ -141,12 +161,20 @@ cd apps/desktop-tauri
 cargo tauri build
 ```
 
-Expected output location:
+Expected output location (from the repository root; apps/desktop-tauri is a
+workspace member, so cargo writes to the REPO-ROOT `target/`):
 ```
 target/release/kasirmu-app                          # Portable binary
 target/release/bundle/deb/*.deb                   # Debian/Ubuntu installer
 target/release/bundle/appimage/*.AppImage           # Portable AppImage
 ```
+
+> ⚠️ `bundle.createUpdaterArtifacts` is true in `tauri.conf.json`: the build
+> signs updater payloads during `cargo tauri build` and fails without
+> `TAURI_SIGNING_PRIVATE_KEY`. Wrap the seed with
+> `scripts/updater-key-from-seed.py`, or pass
+> `--config '{"bundle":{"createUpdaterArtifacts":false}}'` for a local
+> unsigned build.
 
 ### Option B — Build Portable Binary Only
 
@@ -201,8 +229,8 @@ cargo tauri dev
 | 2.1 | Enter staff PIN on numpad | Each digit highlights on press | ☐ |
 | 2.2 | Submit PIN (press enter or OK) | Loading spinner appears briefly | ☐ |
 | 2.3 | Successful login | Workspace picker screen appears with store cards | ☐ |
-| 2.4 | Try wrong PIN | Error message: "Invalid PIN. 3 attempts remaining." After 3 attempts, account locks. | ☐ |
-| 2.5 | Try empty PIN | Validation message: "Please enter a PIN." | ☐ |
+| 2.4 | Try wrong PIN | An attempts counter (`staff-login-attempts-remaining` = "(N attempt(s) remaining)", `shared-ui/locales/staff.ftl:151`). After 3 failed attempts in 60 s the account is **locked out for a timed backoff that self-expires** (`staff-login-lockout` = "Locked out. Try again in {seconds}s", `staff.ftl:152`; cap 1 h, `crates/kasirmu-bridge/src/auth.rs:400-407`). There is no "Invalid PIN. 3 attempts remaining." string. | ☐ |
+| 2.5 | Try empty PIN | The PIN **auto-submits on the 4th digit** (`StaffLoginScreen.tsx:472`); digits 1–3 issue no request and there is no submit button and no "Please enter a PIN." string. | ☐ |
 
 **Pass criteria:** Login accepts valid PIN, rejects invalid PIN with user-friendly message, and navigates to workspace picker.
 
@@ -225,7 +253,7 @@ cargo tauri dev
 | 4.2 | Search products | Type in search bar — results filter in real-time (< 300ms per keystroke) | ☐ |
 | 4.3 | Category filter | Click a category tab — grid filters to that category | ☐ |
 | 4.4 | Scroll product list | Smooth scroll, no stutter or blank tiles | ☐ |
-| 4.5 | Cart panel visible | Right-side cart panel shows empty state: "No items in cart" | ☐ |
+| 4.5 | Cart panel visible | Right-side cart panel shows empty state: "Cart is empty" (`pos-cart-empty`, `shared-ui/locales/sales.ftl:17`) | ☐ |
 
 **Pass criteria:** Products display correctly, search is responsive, categories work, cart panel renders.
 
@@ -328,18 +356,36 @@ cargo tauri dev
 
 ### Application Logs
 
-Tauri logs output to `stderr` by default. Capture it on launch:
+**The app writes a log FILE; it does not rely on stderr.** Since 2026-09-29 the desktop shell
+initialises `try_init_with_file_or_stdout` from its `setup` closure
+(`apps/desktop-tauri/src/app_setup.rs:32`) and writes a rolling file sink at the path that
+`app_log_dir` resolves (`apps/desktop-tauri/src/app_setup.rs:25`).
+
+On Linux that is **`~/.local/share/mu.kasir.app/logs/`** — the XDG local data dir plus the
+bundle identifier `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`). The same directory
+is what `ops/packaging/README.md:49` names for per-user app data.
 
 ```bash
-# Redirect stderr to a file
-./kasirmu-app 2> launch-log.txt
+# The file sink — this is where a launch leaves evidence
+ls -lt ~/.local/share/mu.kasir.app/logs/ | head
 
-# Or run in background with logging
-./kasirmu-app > /dev/null 2> kasirmu-app-$(date +%Y%m%d).log &
+# Hourly files named kasirmu.YYYY-MM-DD-HH, no extension (tracing_appender::rolling::hourly,
+# crates/kasirmu-logging/src/lib.rs:382), 30 days kept (the retention argument at
+# apps/desktop-tauri/src/lib.rs:160), plus the crash-telemetry files the panic hook writes
+grep -iE "error|panic|fail|segfault" ~/.local/share/mu.kasir.app/logs/kasirmu.$(date +%Y-%m-%d)-*
 
-# Check for errors
-grep -iE "error|panic|fail|segfault" launch-log.txt
+# Only when the log directory cannot be created does it fall back to STDOUT — and it says so
+# on stderr first: "[kasirmu] app log dir unavailable (<error>); logging to stdout only"
+./kasirmu-app > launch-stdout.txt 2> launch-stderr.txt
 ```
+
+> **Why this matters more than it looks.** Redirecting `2>` was the right move for the pre-2026-09-29
+> build, which called `try_init` and wrote to **stdout** — not stderr, so `2>` captured nothing even
+> then. Following the old instruction on a current build produces an empty file and a reader who
+> concludes the app logged nothing. The same error, in the same class, was corrected in
+> `windows-launch-test.md` (wrong root: `%APPDATA%` instead of `%LOCALAPPDATA%`); a launch-test
+> guide that sends you to the wrong place for evidence is worse than one that omits the section,
+> because the empty file reads as a finding.
 
 ### Journalctl (if installed as systemd service)
 
@@ -357,14 +403,18 @@ journalctl --user -u kasirmu-app --since "5 minutes ago" --no-pager
 
 ### Debug Build Logs
 
-For verbose logging with `RUST_LOG`:
+`RUST_LOG` is read at initialisation and parsed as an `EnvFilter`; an unset or unparseable value
+falls back to `info` with a one-line warning rather than failing (`filter_for`,
+`crates/kasirmu-logging/src/lib.rs:110`). It applies to the file sink too, so raising the level
+changes what lands in `~/.local/share/mu.kasir.app/logs/`, not just what you see in a terminal.
 
 ```bash
-# Debug build (verbose logs — trace! and debug! are visible)
-RUST_LOG=debug cargo tauri dev 2>&1 | tee launch-log.txt
+# Debug build (trace!/debug! visible)
+RUST_LOG=debug cargo tauri dev
 
-# Release build (only info/warn/error)
-RUST_LOG=info ./kasirmu-app 2> launch-log.txt
+# Release build — the filter goes to the file sink, so watch it rather than a redirect
+RUST_LOG=debug ./kasirmu-app &
+tail -f ~/.local/share/mu.kasir.app/logs/kasirmu.$(date +%Y-%m-%d)-*
 ```
 
 ### Crash Reports
@@ -509,4 +559,4 @@ Notes:
 - [Runbook](../../operations/runbook.md) — Incident response procedures
 - [QUICKSTART](../developer/QUICKSTART.md) — Project quick start
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

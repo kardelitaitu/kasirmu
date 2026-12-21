@@ -443,8 +443,11 @@ describe('RestaurantPosSidebar', () => {
     const footer = document.querySelector('.restaurant-sidebar-footer') as HTMLElement;
     expect(footer).toBeInTheDocument();
     // `getVersion()` throws outside Tauri, so the shared probe settles on its
-    // '0.0.0' placeholder here — this asserts the line renders, not its value.
-    expect(within(footer).getByText(/^v\d/)).toBeInTheDocument();
+    // '0.0.0' placeholder here. The footer now renders the shared formatter,
+    // which treats that sentinel as 'no answer' and prints only the build
+    // stamp — never a bogus v0.0.0.
+    expect(within(footer).getByText(/^(v\d+\.\d+\.\d+ · )?[0-9a-f]{7}(\+dirty)?$/)).toBeInTheDocument();
+    expect(footer.querySelector('.restaurant-sidebar-version')?.textContent).not.toContain('v0.0.0');
     expect(within(footer).getByText(/All rights reserved/)).toBeInTheDocument();
   });
 

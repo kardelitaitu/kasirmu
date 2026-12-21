@@ -137,7 +137,7 @@ impl Store<'_> {
     ///    `compute_tax_adds_tip_and_service_to_the_sale_total` in sales_tests.rs
     ///    (850 = 700 cart + 100 tip + 50 service). So a tipped cash sale is 10500
     ///    on BOTH sides and the "two-total sale" split that
-    ///    manager-codebase-review.md raised is already CLOSED.
+    ///    docs/plans/_active/manager-codebase-review.md raised is already CLOSED.
     ///
     /// An earlier version of this doc claimed the opposite -- that
     ///    `sales.total_minor` carried no tip term and that the two aggregates
@@ -309,17 +309,22 @@ impl Store<'_> {
         // Include cash collected from customer receivables (piutang / kasbon)
         // during this shift. Cash paid by customers toward their debts physically enters
         // the cash drawer and must feed expected cash to prevent false shortage/overage.
-        let receivable_cash: i64 = tx
-            .query_row(
-                "SELECT COALESCE(SUM(amount_minor), 0)
-                 FROM receivable_payments
-                 WHERE method = 'cash'
-                   AND (recorded_by = ?1 OR recorded_by IS NULL)
-                   AND paid_at >= ?2 AND paid_at <= ?3",
-                params![shift.user_id, shift.opened_at, now],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
+        //
+        // COR-25 residue: this is an aggregate, so the query always returns
+        // exactly one row and `QueryReturnedNoRows` cannot be a legitimate
+        // answer. The earlier `.unwrap_or(0)` therefore did not absorb an empty
+        // result -- it turned every read failure into "no kasbon cash was
+        // collected", understating expected cash and persisting the wrong
+        // difference in the same statement that closes the shift. Propagate.
+        let receivable_cash: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(amount_minor), 0)
+             FROM receivable_payments
+             WHERE method = 'cash'
+               AND (recorded_by = ?1 OR recorded_by IS NULL)
+               AND paid_at >= ?2 AND paid_at <= ?3",
+            params![shift.user_id, shift.opened_at, now],
+            |row| row.get(0),
+        )?;
 
         let expected_cash = shift.opening_balance_minor + total_cash + receivable_cash
             - cash_refunds

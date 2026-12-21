@@ -66,6 +66,84 @@ fn dedup_blocks_same_day() {
 }
 
 #[test]
+fn dedup_blocks_a_resend_when_the_utc_date_differs_from_the_store_date() {
+    // SCHED-01: Asia/Jakarta is UTC+7, so a 06:00 store-time send on the
+    // 10th is 23:00 UTC on the 9th. record_sent_timestamp stores the UTC
+    // instant, so the old date-prefix dedup compared the 9th with the
+    // store-local 10th, read the send as "not yet today", and re-sent the
+    // report on every poll inside the two-minute window.
+    let schedule = ReportScheduleConfig {
+        enabled: true,
+        cadence: "daily".to_string(),
+        send_at_time: "06:00".to_string(),
+        timezone: "Asia/Jakarta".to_string(),
+        ..Default::default()
+    };
+    let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 9, 23, 0, 0).unwrap();
+    let last_sent = Some("2026-12-09T23:00:00Z".to_string());
+
+    let result = should_send_scheduled_at(&schedule, last_sent, now).unwrap();
+    assert!(
+        !result,
+        "the same store-local day must not resend a daily report"
+    );
+}
+
+#[test]
+fn dedup_blocks_a_resend_when_the_store_date_is_behind_utc() {
+    // America/New_York is UTC-05:00: 20:00 store time on the 10th is 01:00
+    // UTC on the 11th, so the stored stamp is a day AHEAD of the local day.
+    let schedule = ReportScheduleConfig {
+        enabled: true,
+        cadence: "daily".to_string(),
+        send_at_time: "20:00".to_string(),
+        timezone: "America/New_York".to_string(),
+        ..Default::default()
+    };
+    let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 11, 1, 0, 0).unwrap();
+    let last_sent = Some("2026-12-11T01:00:00Z".to_string());
+
+    let result = should_send_scheduled_at(&schedule, last_sent, now).unwrap();
+    assert!(
+        !result,
+        "a stamp one UTC day ahead must still cover the store-local day"
+    );
+}
+
+#[test]
+fn dedup_still_sends_for_a_previous_store_local_day() {
+    let schedule = ReportScheduleConfig {
+        enabled: true,
+        cadence: "daily".to_string(),
+        send_at_time: "06:00".to_string(),
+        timezone: "Asia/Jakarta".to_string(),
+        ..Default::default()
+    };
+    let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 9, 23, 0, 0).unwrap();
+    // 2026-12-08T23:00Z is 09:00 on the 9th in Jakarta - a previous day.
+    let last_sent = Some("2026-12-08T23:00:00Z".to_string());
+
+    let result = should_send_scheduled_at(&schedule, last_sent, now).unwrap();
+    assert!(result, "a new store-local day must send");
+}
+
+#[test]
+fn dedup_treats_an_unparseable_stamp_as_unsent() {
+    let schedule = ReportScheduleConfig {
+        enabled: true,
+        cadence: "daily".to_string(),
+        send_at_time: "06:00".to_string(),
+        timezone: "Asia/Jakarta".to_string(),
+        ..Default::default()
+    };
+    let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 9, 23, 0, 0).unwrap();
+
+    let result =
+        should_send_scheduled_at(&schedule, Some("not-a-timestamp".to_string()), now).unwrap();
+    assert!(result, "an unreadable stamp must not silence the report");
+}
+
+#[test]
 fn weekly_blocks_non_monday() {
     let conn = migrations::fresh_db();
     let store = Store::new(&conn);

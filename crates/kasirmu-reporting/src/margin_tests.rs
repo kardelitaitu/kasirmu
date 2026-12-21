@@ -183,6 +183,34 @@ fn margin_query_zero_cost_falls_back() {
 // ── Serde ─────────────────────────────────────────────────────
 
 #[test]
+fn margin_name_keeps_snapshot_after_rename() {
+    // Same REP-05 contract the other reports already honour: the display
+    // name is the one the product carried at sale time, not the current
+    // products row. Before the fix the query joined products only.
+    let conn = fresh();
+    seed_product(&conn, "RN-M", 500, 200);
+    conn.execute(
+        "UPDATE products SET name = 'Caffe Latte' WHERE sku = 'RN-M'",
+        [],
+    )
+    .unwrap();
+    let sale_id = complete_sale(&conn, &[("RN-M", 1, 500)]);
+    conn.execute(
+        "UPDATE products SET name = 'Caffe Mocha' WHERE sku = 'RN-M'",
+        [],
+    )
+    .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(
+        rows[0].name, "Caffe Latte",
+        "the margin report must keep the name the product had at sale time"
+    );
+    // The money half is already snapshot-based and must stay that way.
+    assert_eq!(rows[0].unit_cost_minor, 200);
+    assert_eq!(rows[0].margin_minor, 300);
+}
+#[test]
 fn sale_line_margin_serde_roundtrip() {
     let row = SaleLineMargin {
         sale_line_id: "sl-1".into(),

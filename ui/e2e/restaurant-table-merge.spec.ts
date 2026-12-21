@@ -3,16 +3,16 @@ import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
 
 // WHY THIS FILE EXISTS
 // Merge is the last of the table screen's tab actions, and the most demanding: it
-// needs TWO tables with bills (TableManagementScreen.tsx:589 — `if (!srcBill ||
-// !destBill) return`), and its candidate list is bills-only too (:572). Round 193's
+// needs TWO tables with bills (TableManagementScreen.tsx:859 — `if (!srcBill ||
+// !destBill) return`), and its candidate list is bills-only too (:841). Round 193's
 // single-bill seed made Move reachable but left Merge unreachable; this file seeds a
 // second bill and drives it.
 //
 // Why it is worth driving rather than reading:
-//   * the destination list is BILLED tables only (:572) — merging onto a free table
+//   * the destination list is BILLED tables only (:841) — merging onto a free table
 //     would lose the bill, and merging onto an occupied-but-unbilled table would
 //     silently drop the source party
-//   * the handler is a three-step transaction (:616-632): delete BOTH bills, hold ONE
+//   * the handler is a three-step transaction (:912-930): delete BOTH bills, hold ONE
 //     combined bill, then release the source table. A failure between the steps is
 //     exactly the class the release-confirmation once was.
 

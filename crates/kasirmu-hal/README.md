@@ -1,3 +1,24 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) ·
+     Re-audit of the driver table against the tracked tree. The 2026-10-11 pass reported 0 findings
+     and verified 26 paths — every one of which still resolves. What it could not see is a file
+     that was not in the list: `drivers/bt_android_printer.rs` exists, is `Real` (ESC/POS over an
+     Android `BluetoothSocket`), is registered in production from `bootstrap.rs:354` through
+     `register_bt_android_printer` (`registry.rs:497`), and appeared in NO row, module description
+     or prose. Added to the driver table with its `cfg` scope named (it compiles only for Android —
+     the OS gives apps no `/dev/rfcomm*`, which is why the SPP path needs JNI). The `transport`
+     row now names `bt_android` and `apk_signature` instead of stopping at "USB/serial/BT/TCP".
+     The id paragraph gained the third case it was missing: a port name cannot key an Android
+     printer, so it keys off the saved MAC address.
+     · A missing row is harder to find than a wrong one — a path verifier only grades what the
+     page names, so the way this was found was diffing `ls drivers/*.rs` against the table, not
+     checking the table's own citations.
+     · CODE DEFECT FLAGGED, NOT PATCHED (also recorded in `docs/records/findings/audit-open-findings.md`):
+     `crates/kasirmu-hal/src/transport/bt_android.rs` carries double-encoded UTF-8 in its module
+     doc — the bytes are `\xc3\xa2\xe2\x82\xac\xe2\x80\x9d` where an em dash belongs, i.e. the file was
+     saved as UTF-8 twice. Cosmetic, but it is the kind of corruption that spreads through copy-paste.
+     · NOT re-measured: any real device round-trip, and the JNI transport itself, which cannot run
+     off an Android host. -->
+
 # kasirmu-hal
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit; the very detailed 2026-08-31 stamp (F1-F10) is merged at the bottom as original evidence. NOTHING HAD ROTTEN, which is worth stating given how much this page claims: every one of the 26 paths it names resolves (6 trait files, 13 driver files including the edc/ subdirectory, escpos.rs, receipt.rs, bootstrap.rs, registry.rs, error.rs, types.rs), and every symbol its example uses is real — `apply_config` as a FREE function at bootstrap.rs:287 (not a method, which F7 fixed), `DriverRegistry::default()` (the derive is at registry.rs:32), `register_tcp_printer(id, addr, info)` at registry.rs:406, `discover_scanners()` at :272, `probe_ports`/`probe_bluetooth` at transport/serial.rs:64/:135, and `HardwareConfig.autodetect_scanners` at bootstrap.rs:204. The crate-root re-export set (lib.rs:55-71) covers every type the page tells a reader to import. The status column is still honest in both directions: the two EDC terminals and HidWeightScale are Stub, and the six drivers F8 relabelled real genuinely do device I/O. · The registry's own header records one OPEN gap the page does not contradict: `discover()` never registers a WeightScale either (no discovery path exists), and register_scale() lost its last caller on 2026-09-27 so the scales map is read-only — the page describes `scale("default")` lookup but does not claim discovery registers one, so it stays accurate. · NOT re-measured: any real device round-trip; the EDC codecs' protocol correctness; and whether `apps/*` still map TerminalProfile to HardwareConfig at the one call site the page names. · Superseded 2026-08-31 body follows as plain quoted text:
@@ -24,7 +45,7 @@ Business code never imports a specific driver — only traits via `DriverRegistr
 | Module | Contents |
 |--------|----------|
 | `error` | `HalError`, `HalErrorKind` — `thiserror`-based error types |
-| `transport` | USB/serial/BT/TCP transport abstractions |
+| `transport` | USB/serial/BT/TCP transport abstractions, plus the Android-only `bt_android` RFCOMM bridge (JNI) and `apk_signature` |
 | `types` | `Barcode`, `BarcodeSymbology`, `DeviceInfo` |
 | `registry` | `DriverRegistry` — auto-discovery, manual registration, and config bootstrap (`apply_config`) |
 | `bootstrap` | `HardwareConfig` (printer/display/drawer/terminal) + `apply_config()` → `BootstrapReport` — turns saved operator config into registered drivers (the production registration path) |
@@ -39,6 +60,7 @@ Business code never imports a specific driver — only traits via `DriverRegistr
 | `UsbReceiptPrinter` | `drivers/usb_printer.rs` | Real — `rusb` `write_bulk` to the OUT endpoint |
 | `SerialReceiptPrinter` | `drivers/serial_printer.rs` | Real — `serialport` write; covers RS-232, USB-serial and Bluetooth SPP alike |
 | `BtReceiptPrinter` | `drivers/bt_printer.rs` | **Alias** of `SerialReceiptPrinter`, not a second driver — SPP presents as a serial port |
+| `BtAndroidPrinter` | `drivers/bt_android_printer.rs` | Real — ESC/POS over an Android `BluetoothSocket`; **Android only**, `cfg`-excluded elsewhere because the OS hands apps no `/dev/rfcomm*` |
 | `TcpReceiptPrinter` | `drivers/tcp_printer.rs` | Real — `tokio::net::TcpStream` to port 9100 |
 | `CashDrawer` | `drivers/drawer.rs` | Real — serial pulse, plus `PrinterKickCashDrawer` which kicks through a printer |
 | `SerialCustomerDisplay` | `drivers/serial_display.rs` | Real — serial ESC/POS display commands |
@@ -83,7 +105,7 @@ if let Some(printer) = registry.printer("default").await {
 }
 ```
 
-**The id is the contract, and who picks it decides how a device is registered.** Receipt printing asks for `printer("default")`, KDS for `printer("kitchen")`, the scale commands for `scale("default")`. `discover()` mints hardware-derived ids like `printer:vendor:model`, so registering those through it leaves every lookup empty — which is exactly how the registry ended up unreadable at runtime. Barcode scanners are the opposite case: no caller names one, the UI lists the registered ids and hands one back, so a discovery id is the right key.
+**The id is the contract, and who picks it decides how a device is registered.** Receipt printing asks for `printer("default")`, KDS for `printer("kitchen")`, the scale commands for `scale("default")`. `discover()` mints hardware-derived ids like `printer:vendor:model`, so registering those through it leaves every lookup empty — which is exactly how the registry ended up unreadable at runtime. Barcode scanners are the opposite case: no caller names one, the UI lists the registered ids and hands one back, so a discovery id is the right key. The Android Bluetooth printer is a third case — the two above both assume a port name, and Android has none, so it keys off the saved **MAC address**: `register_bt_android_printer` takes the address the wizard stored, and `apply_config()` calls it for a printer whose profile is a Bluetooth one.
 
 `discover_scanners()` runs at startup through `HardwareConfig::autodetect_scanners` and is the only registration path barcode input has. The rest of `discover()` — printers, drawers, displays — is still uncalled, for the id reason above. Enumeration opens no port either way: `probe_ports()` and `probe_bluetooth()` call `available_ports()`, and each driver's `new()` leaves the handle `None` until `connect()`. Addressed transports from `apply_config()` are likewise constructed without touching the device, so a stale profile cannot stall startup — `Connection::Usb` is the exception, since it names no address and has to enumerate the bus.
 
@@ -103,4 +125,4 @@ scanner.push(Barcode::new("ABC123"));
 - No `unwrap()` in driver code — map errors to `HalError` at the trait boundary.
 - Wrap blocking I/O in `tokio::task::spawn_blocking`.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor

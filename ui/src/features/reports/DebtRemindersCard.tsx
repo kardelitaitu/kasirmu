@@ -353,7 +353,7 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
             {/* The dashboard is a tablet-reachable route (requiredPermission
                 reports:view, and TabletAppShell resolves it through the same page
                 registry), but get_ap_aging_report_scoped is registered by the
-                DESKTOP shell alone (apps/desktop-tauri/src/lib.rs:1832; there is no
+                DESKTOP shell alone (apps/desktop-tauri/src/lib.rs:1832 AS OF 749a9fa19; there is no
                 tablet twin). Unconditional, this button fired a command that does
                 not exist on the tablet and surfaced only as an "export failed"
                 badge -- a broken affordance rather than an absent one. The AR half

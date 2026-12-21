@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useEffect, useState } from 'react';
+import { useCallback, useMemo, useRef, useEffect, useState, useContext } from 'react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useFullscreen } from '@/hooks/useFullscreen';
@@ -15,6 +15,8 @@ import { TOOLS, TOOL_GROUP_ORDER, resolveToolLock, type ToolItem, type ToolGroup
 import { ToolsCategoryGrid } from './components/ToolsCategoryGrid';
 import type { ToolLockReason } from './components/ToolCard';
 import { animDuration } from '@/utils/animation';
+import { LocaleContext } from '@/i18n/locale-context';
+import { openDashboardActivation } from '@/api/browser';
 import { isTabletShell } from '@/utils/shellKind';
 import './WorkspaceHome.css';
 
@@ -347,6 +349,9 @@ function LayerFloatingButtons({
 /** Workspace home screen — two areas: active workspaces (top) + role-gated tools (bottom). */
 export default function WorkspaceHome() {
   const { l10n } = useLocalization();
+  // The context default is the product default (Indonesian); the
+  // undefined-safe fallback belongs in dashboardActivationUrl.
+  const locale = useContext(LocaleContext).locale;
   const { availableWorkspaces, loading, error, retry, setActiveWorkspace, lastWorkspace } = useWorkspace();
   const { session, logout } = useAuth();
   const gridRef = useRef<HTMLDivElement>(null);
@@ -856,6 +861,24 @@ export default function WorkspaceHome() {
                   This terminal has no active licence. Tools below stay locked until it is activated.
                 </span>
               </Localized>
+              {/* The notice states a cause but used to stop there, so the only
+                  way forward was to guess that activation happens on the web. It
+                  is a button rather than a link: this screen runs inside the
+                  WebView, where an <a href> would navigate the APP away from its
+                  own shell, and `openExternalUrl` is the sanctioned route out.
+                  Rendered for every state the notice covers, because each one is
+                  resolved the same way — from the merchant's account. */}
+              <button
+                type="button"
+                className="workspace-licence-notice-action"
+                data-testid="workspace-licence-activate"
+                onClick={() => openDashboardActivation(locale)}
+                aria-label={requiredLocalized(l10n, 'workspace-home-licence-activate-aria')}
+              >
+                <Localized id="workspace-home-licence-activate">
+                  <span>Activate in the web dashboard</span>
+                </Localized>
+              </button>
             </div>
           )}
 

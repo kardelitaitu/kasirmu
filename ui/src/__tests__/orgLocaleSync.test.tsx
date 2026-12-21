@@ -1,7 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
 import { useContext } from 'react';
-import { LocaleProvider, LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleProvider } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { OrgLocaleSync } from '@/i18n/OrgLocaleSync';
 
 // OrgLocaleSync (regional slice 4): the bridge rendered BELOW

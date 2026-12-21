@@ -36,7 +36,7 @@ function findRoot(): string {
   for (let up = 0; up < 6; up += 1) {
     if (
       (fs.existsSync(path.join(dir, 'todo-restaurant-pos-reliability.md')) ||
-       fs.existsSync(path.join(dir, 'done-todo-restaurant-pos-reliability.md'))) &&
+       fs.existsSync(path.join(dir, 'docs/plans/_done/done-todo-restaurant-pos-reliability.md'))) &&
       fs.existsSync(path.join(dir, 'ui/src/__tests__/deadSettingsKey.test.ts'))
     ) return dir;
     const parent = path.dirname(dir);
@@ -49,10 +49,28 @@ function findRoot(): string {
 const ROOT = findRoot();
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf-8');
 
-const PLAN = fs.existsSync(path.join(ROOT, 'done-todo-restaurant-pos-reliability.md'))
-  ? 'done-todo-restaurant-pos-reliability.md'
+const PLAN = fs.existsSync(path.join(ROOT, 'docs/plans/_done/done-todo-restaurant-pos-reliability.md'))
+  ? 'docs/plans/_done/done-todo-restaurant-pos-reliability.md'
   : 'todo-restaurant-pos-reliability.md';
 const DEAD_GUARD = 'ui/src/__tests__/deadSettingsKey.test.ts';
+
+/**
+ * The plan is an INDEX plus ordered body parts — the 2026-12-07 split
+ * (plan-docs-system-and-budget.md, P1/I7) left the status header and the line map in
+ * the index and moved every body section into the parts. The status header above is
+ * extracted from the index alone (its first contiguous block lives there); every BODY
+ * extraction below reads the logical document — index first, then the parts in name
+ * order — so a guard grades the claim, not the fragment it happened to land in.
+ */
+const readPlan = (): string => {
+  const dir = path.dirname(PLAN);
+  const base = path.basename(PLAN).replace(/\.md$/, '');
+  const parts = fs
+    .readdirSync(path.join(ROOT, dir))
+    .filter((f) => f.startsWith(base + '-part-') && f.endsWith('.md'))
+    .sort();
+  return [PLAN, ...parts.map((p) => dir + '/' + p)].map(read).join('\n');
+};
 
 /**
  * Production `.ts`/`.tsx` under `ui/src`, minus tests and dev mocks.
@@ -192,7 +210,7 @@ describe('the plan status header matches the tree (F32)', () => {
     // The row read "repo-wide grep returns no reader for 7 keys" — true when
     // written, false after P1 wired eight of them. It is the FOURTH place this
     // plan's summary outlived its body (rounds 74, 75, and twice here).
-    const body = read(PLAN);
+    const body = readPlan();
     const row = (body.match(/^\| F1 \|[^\n]*/m) ?? [''])[0];
     expect(row, 'the F1 evidence row was not found — the index table has been restructured')
       .not.toBe('');
@@ -225,7 +243,7 @@ describe('the plan status header matches the tree (F32)', () => {
     // against its own documentation of the bug. Quoted history is not a live claim --
     // the header extractor above makes the same allowance, and this is the second
     // place in this file it has come up.
-    const body = read(PLAN).replace(/```[\s\S]*?```/g, '');
+    const body = readPlan().replace(/```[\s\S]*?```/g, '');
     const heading = (body.match(/^### P6 — i18n sweep[^\n]*/m) ?? [''])[0];
     expect(heading, 'the P6 section heading moved or changed shape — extraction has drifted')
       .not.toBe('');
@@ -257,7 +275,7 @@ describe('the plan status header matches the tree (F32)', () => {
     // QUOTES the stale sentence in a `>` block, and a quote is not a claim -- the same
     // allowance the header extractor and the P6 case both make. My first version stripped
     // fences only and failed against my own correction.
-    const body = read(PLAN)
+    const body = readPlan()
       .replace(/```[\s\S]*?```/g, '')
       .split('\n')
       .filter((l) => !l.startsWith('>'))
@@ -318,7 +336,7 @@ describe('the plan status header matches the tree (F32)', () => {
   // that has landed. Same file, opposite failure, and the second is the one this file's
   // history is made of.
   it('does not claim the D6 receipt-grouping fix is still left to the owner', () => {
-    const header = read(PLAN);
+    const header = readPlan();
     // The dated reasoning is KEPT — that is this corpus's convention, and the CLOSED block
     // says so explicitly ("everything from here down is kept as the dated reasoning that
     // produced the fix"). So the pin is not "the old sentence is absent"; it is that the

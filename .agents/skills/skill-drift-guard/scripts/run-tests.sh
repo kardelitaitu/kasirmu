@@ -3,7 +3,8 @@
 # Smoke-test runner for .agents/skills/skill-drift-guard/tests/*.bats.
 #
 # Usage:
-#   bash scripts/run-tests.sh
+#   bash .agents/skills/skill-drift-guard/scripts/run-tests.sh   (from the repo root;
+#   from inside its own directory, scripts/run-tests.sh)
 #
 # Exit codes: 0 = all tests passed, 1 = one or more tests failed,
 # 2 = bats not installed (after printing install options).
@@ -16,7 +17,8 @@
 #   Cross-platform:    npm install -g bats
 #
 # CI integration: add a `skill-drift-tests` job that installs bats via
-# the host's package manager and runs `bash scripts/run-tests.sh`.
+# the host's package manager and runs
+# `bash .agents/skills/skill-drift-guard/scripts/run-tests.sh`.
 #
 # Local dev: install bats once, then run this script on every change.
 

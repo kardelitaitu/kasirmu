@@ -266,6 +266,84 @@ fn complete_stock_count_creates_adjustments() {
     assert_eq!(updated_count.status, StockCountStatus::Completed);
 }
 
+/// A count line whose snapshot matched its count can still disagree with the
+/// stock that moved while the count was open. Completion must reconcile to the
+/// LIVE baseline the adjust path already uses, not skip on `expected_qty`: the
+/// early skip completed the count with stock that never equalled its counted
+/// quantity, and reported "0 adjustments applied".
+#[test]
+fn complete_stock_count_reconciles_a_line_that_matches_its_snapshot() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let count_id = uuid::Uuid::now_v7().to_string();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    seed_user(&conn, "user-1");
+    seed_product(&conn, "SKU-DRIFT", "Product Drift");
+    let pid: String = conn
+        .query_row("SELECT id FROM products WHERE sku='SKU-DRIFT'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    seed_inventory(&conn, &pid, 10);
+
+    let count = StockCount {
+        id: count_id.clone(),
+        count_number: "CNT-DRIFT".into(),
+        status: StockCountStatus::InProgress,
+        count_type: CountType::Cyclic,
+        notes: String::new(),
+        counted_by: None,
+        created_at: now.clone(),
+        completed_at: None,
+        updated_at: now.clone(),
+    };
+    store.create_stock_count(&count).unwrap();
+    store
+        .add_count_line(&StockCountLine {
+            id: uuid::Uuid::now_v7().to_string(),
+            count_id: count_id.clone(),
+            sku: "SKU-DRIFT".into(),
+            product_name: "Product Drift".into(),
+            expected_qty: 10,
+            counted_qty: Some(10),
+            difference: 0,
+            notes: String::new(),
+        })
+        .unwrap();
+
+    // The shelf count was 10 when the line was recorded; two units left the
+    // shelf before the operator pressed Complete.
+    conn.execute(
+        "UPDATE inventory SET qty = 8 WHERE product_id = ?1",
+        params![pid],
+    )
+    .unwrap();
+
+    let adjustments = store
+        .complete_stock_count(&count_id, Some("user-1"))
+        .unwrap();
+    assert_eq!(
+        adjustments.len(),
+        1,
+        "stock drifted away from the snapshot, so the line is a real difference"
+    );
+    assert_eq!(adjustments[0].previous_qty, 8);
+    assert_eq!(adjustments[0].adjusted_qty, 10);
+
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id=?1",
+            params![pid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        qty, 10,
+        "completion must leave stock equal to the counted quantity"
+    );
+}
+
 #[test]
 fn next_count_number_generates_sequential() {
     let conn = fresh_conn();

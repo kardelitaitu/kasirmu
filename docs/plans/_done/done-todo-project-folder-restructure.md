@@ -224,7 +224,7 @@ files, so this plan neither moves nor renames nor deletes them. The phase number
 reused so P6–P13 do not shift.
 
 What this drops: an earlier draft relocated `done-todo-rebrand.md`, `todo-rebrand-2.md`,
-`todo-open-debt-program.md` and `todo-review-type.md` into `docs/plans/`, on the reasoning that root
+`todo-open-debt-program.md` and `docs/plans/_active/todo-review-type.md` into `docs/plans/`, on the reasoning that root
 should hold only tool contracts. **The reasoning was wrong about the objective** — these are live
 working documents that the owner opens constantly, and a plan doc's value is that it is at hand, not
 that the root is tidy. `todo-rebrand-2.md` (a live Tier-3 checklist) and
@@ -806,7 +806,7 @@ all do a *root lookup by filename*: `Cargo.toml`, `Cargo.lock`, `rust-toolchain.
 The root **`.md` files are the owner's working files and stay at the root** — not moved, not renamed,
 not deleted. That covers `README.md`, `ARCHITECTURE.md`, `AGENTS.md`, `CHANGELOG.md`,
 `CONTRIBUTING.md`, `DSH.md`, `done-todo-rebrand.md`, `todo-rebrand-2.md`,
-`todo-open-debt-program.md`, `todo-review-type.md` and this file. P5 is withdrawn accordingly.
+`todo-open-debt-program.md`, `docs/plans/_active/todo-review-type.md` and this file. P5 is withdrawn accordingly.
 
 > ⚠ **`DSH.md` was in this pile until 2026-09-17 and must not move.** Its content is
 > "# TOOL CALL & RUN_CODE (Code Mode)" — agent-harness instructions, the same class as `.mcp.json` and

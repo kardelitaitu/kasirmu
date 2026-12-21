@@ -559,7 +559,7 @@ async fn sync_run_scoped_plan_required_keeps_store_items_pending() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Settings and the queued item go through the STORE db, which is the queue the scoped
@@ -682,7 +682,7 @@ async fn sync_run_scoped_marks_store_queue_and_leaves_global_untouched() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Configure sync + enqueue the pending item through the STORE db —
@@ -824,7 +824,7 @@ async fn sync_pull_applies_the_snapshot_to_the_store_not_the_global_db() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // Configure sync through the STORE db — the same db Phase 1 reads.
@@ -931,4 +931,40 @@ fn sync_conflict_commands_use_a_bounded_client() {
             && !src.contains("reqwest::Client::new()\n        .post("),
         "a bare Client::new() request builder has no timeout; the conflict commands must not reintroduce it",
     );
+}
+
+// ── CONFLICT-RESOLVE-STATUS: only a 404 is "someone else got there first" ──
+
+/// The review screen turns `Ok(false)` into "This conflict was already
+/// resolved elsewhere. Refreshing." Every non-2xx used to collapse into that
+/// answer, so a plan gate or a server fault told the operator a still-open
+/// conflict had been handled and they moved on. Only a 404 may say it.
+#[test]
+fn only_a_missing_row_reports_a_conflict_as_already_resolved() {
+    // bool_assert_comparison: assert_eq! against a literal bool hides the
+    // value in a failure diff; assert! states it directly.
+    assert!(
+        conflict_resolve_outcome(reqwest::StatusCode::NO_CONTENT).unwrap(),
+        "a recorded resolution is a success",
+    );
+    assert!(conflict_resolve_outcome(reqwest::StatusCode::OK).unwrap(),);
+    assert!(
+        !conflict_resolve_outcome(reqwest::StatusCode::NOT_FOUND).unwrap(),
+        "an unknown or already-closed row is the only false",
+    );
+    for status in [
+        reqwest::StatusCode::FORBIDDEN,
+        reqwest::StatusCode::UNAUTHORIZED,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        reqwest::StatusCode::BAD_GATEWAY,
+        reqwest::StatusCode::CONFLICT,
+    ] {
+        let err = conflict_resolve_outcome(status)
+            .expect_err("a refused resolution must not look like an already-resolved one");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(status.as_str()),
+            "the error must name the HTTP status, got: {rendered}",
+        );
+    }
 }

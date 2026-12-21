@@ -1151,3 +1151,16 @@ Six commits: `d3ae1e201` (the CI steps + the row's `ci` block), `9ce1a79b3` (the
 - **And the shared-checkout hazard, met and handled.** My first commit attempt died on `index.lock: File exists` -- another lane committing at the same instant -- and the `rev-parse --short HEAD` I printed in the same breath showed `58f03fc91`, **their** commit, which a careless read would have reported as my success. Verified by comparing the commit *subject* instead, then retried with a wait. Also on the record against me: that failed attempt began with `git add --` on a tracked file, the same rule I broke an hour earlier and said I would not repeat. A pathspec commit never needed it.
 
 **Boxes: open 0, ticked 13 -- unchanged.** Nothing in this plan reopened; the round's output is two notes.md items, one probe flag, one withdrawn repair, and three corrections.
+
+> **ARCHIVED, NOT EARNED — recorded 2026-12-08 so the prefix is not read as a passed acceptance.**
+> This file's own text refuses the `done-` token: the correction at :139 rules *"A plan whose
+> acceptance cannot execute is not renameable"*, and the acceptance-runs block at :146-:152 records
+> NO RENAME on two independent grounds — one of them that the plan's own written acceptance at :44
+> names a file that does not exist and that :38 forbids creating. That reading was correct when
+> written and is not withdrawn here. **The `done-` prefix nonetheless sits on the filename, and its
+> origin is not this plan's acceptance at all** — `68cecff21` (2026-09-17, *"docs(plans): archive
+> completed pre-rebrand todo files to .agents/ with done- prefix"*) renamed **ten files in one
+> commit** with an explicit `R100` each and a one-line message: a blanket **archival**
+> classification, which could not have run ten acceptance commands. (The corrected command's green
+> run at `6a32cc9dd`, recorded at :148, is left exactly where it is — :150 already rules that it does
+> not repair :44.)

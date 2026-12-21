@@ -383,9 +383,21 @@ fn format_money(m: &Money, config: &ReceiptConfig) -> String {
 }
 
 /// Best-effort currency symbol for the given ISO-4217 code.
-/// Falls back to the code itself if no common symbol is known.
-fn currency_symbol(currency: &kasirmu_core::Currency) -> &'static str {
-    let code = std::str::from_utf8(&currency.0).unwrap_or("  ");
+///
+/// Falls back to the code itself if no common symbol is known — which is why
+/// the return borrows from `currency` instead of being `&'static str`.
+///
+/// RCP-01: the fallback arm used to return `"$"` while this very doc comment
+/// promised the code, so a store selling in CHF, INR, CNY, SAR, SEK or any
+/// other code outside the table below printed a dollar sign in front of its
+/// amounts. The receipt is the document the customer keeps, and it named the
+/// wrong currency on every line. Only the arm disagreed with the promise; the
+/// table itself was right.
+fn currency_symbol(currency: &kasirmu_core::Currency) -> &str {
+    // Invalid UTF-8 cannot happen for a `Currency` built through `FromStr`,
+    // which admits only ASCII letters; the empty fallback keeps this total
+    // without inventing a symbol.
+    let code = std::str::from_utf8(&currency.0).unwrap_or("");
     match code {
         "USD" | "SGD" | "HKD" => "$",
         "EUR" => "€",
@@ -397,7 +409,7 @@ fn currency_symbol(currency: &kasirmu_core::Currency) -> &'static str {
         "THB" => "฿",
         "KRW" => "₩",
         "BRL" => "R$",
-        _ => "$",
+        _ => code,
     }
 }
 

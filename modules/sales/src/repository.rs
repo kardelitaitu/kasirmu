@@ -272,15 +272,81 @@ impl<'a> SalesRepository<'a> {
     }
 
     /// Update sale status.
+    ///
+    /// The write is a compare-and-set: the stored status is read, the `UPDATE`
+    /// carries `AND status = ?observed`, and a zero-row match is a conflict
+    /// instead of a blind overwrite. The unconditional `UPDATE … WHERE id = ?`
+    /// this replaces threw away `Namespace::execute`'s rows-affected count
+    /// entirely, so a write that landed on no row answered `Ok(())` — the residue
+    /// the core twin repairs at `crates/kasirmu-core/src/db/sales_crud.rs:649-668`,
+    /// where it made the conflict branch unreachable for the one race it existed
+    /// to catch. The explicit transaction is the file's own invariant (AGENTS.md:
+    /// "SQLite writes only inside a rusqlite transaction"), which the autocommit
+    /// `execute` violated.
+    ///
+    /// `SaleStatus::can_transition_to` is deliberately NOT enforced here: the
+    /// state machine belongs to `service.rs`, and `repository_tests.rs` drives
+    /// this door to statuses the matrix forbids in order to pin the stored
+    /// spelling of every variant.
+    ///
+    /// # Errors
+    /// Returns [`SalesError::NotFound`] when no row carries `id`,
+    /// [`SalesError::Validation`] when the stored status cannot be parsed (the
+    /// write path applying MSL-1's fail-closed standard, which a blind `UPDATE`
+    /// used to skip straight past), [`SalesError::Conflict`] when the row moved
+    /// between the read and the write, and [`SalesError::Db`] /
+    /// [`SalesError::Namespace`] for database and ownership-check failures.
     pub fn update_sale_status(&self, id: &str, status: SaleStatus) -> Result<(), SalesError> {
+        // The observed status is both the CAS predicate and the fail-closed read:
+        // a status the reader cannot parse is refused rather than silently
+        // overwritten.
+        let observed = {
+            let rows: Vec<String> = self.ns.own().query(
+                "SELECT status FROM sales WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, String>(0),
+            )?;
+            rows.into_iter()
+                .next()
+                .ok_or_else(|| SalesError::NotFound {
+                    entity: "sale",
+                    id: id.to_string(),
+                })?
+        };
+        SaleStatus::from_stored_str(&observed).ok_or_else(|| {
+            SalesError::validation(
+                "status",
+                format!("unrecognized stored sale status: {observed}"),
+            )
+        })?;
+
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // O-L22: same canonical spelling as the insert path (was a serde_json
         // round trip and a quote strip).
         let status_str = status.as_stored_str();
-        self.ns.own().execute(
-            "UPDATE sales SET status = ?1, updated_at = ?2, version = version + 1 WHERE id = ?3",
-            params![status_str, now, id],
+
+        let tx = self.ns.conn().unchecked_transaction()?;
+        // A fresh store over the transaction — the idiom `create_sale_tx` uses, so
+        // the write still goes through `check_statement` instead of a raw
+        // `tx.execute` that would skip the P3.2 ownership guard.
+        let ns = NamespacedStore::new(
+            Store::new(&tx),
+            OWNER,
+            Grants::from_manifest_json(OWNER, MANIFEST),
+        );
+        let rows = ns.own().execute(
+            "UPDATE sales SET status = ?1, updated_at = ?2, version = version + 1
+             WHERE id = ?3 AND status = ?4",
+            params![status_str, now, id, observed],
         )?;
+        if rows == 0 {
+            tx.rollback()?;
+            return Err(SalesError::Conflict {
+                entity: "sale",
+                field: "status",
+            });
+        }
+        tx.commit()?;
         Ok(())
     }
 }

@@ -5,7 +5,7 @@ findings: D7 — transactional outbox for async email/webhook delivery
 next: none
 DONE 2026-10-04: the email report sender enqueues into the outbox
 (email.rs:168, ADR #43 D7) and a PG variant exists (enqueue_pg at
-outbox.rs:98, start_drainer_pg at outbox.rs:373).
+outbox.rs:101, start_drainer_pg at outbox.rs:376).
 */
 
 //! Transactional outbox for async delivery (ADR #43 D7).
@@ -26,6 +26,11 @@ outbox.rs:98, start_drainer_pg at outbox.rs:373).
 //! pending → delivering → delivered
 //!                    → failed → (retry: backoff + pending)
 //!                    → dead_letter (after max_attempts)
+//!
+//! A `delivering` row carries a lease (`next_attempt_at` = claim deadline).
+//! A claim whose lease expires without an outcome — the process died between
+//! the claim and the status update, which every redeploy can do — is
+//! reclaimed by the next drain cycle as one more attempt (OUTBOX-01).
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
@@ -49,6 +54,41 @@ const BACKOFF_BASE_SECS: u64 = 120; // 2 minutes
 
 /// Absolute cap on backoff (1 hour).
 const BACKOFF_CAP_SECS: u64 = 3600;
+
+/// How long a `delivering` claim stays authoritative before another drain
+/// cycle may reclaim it.
+///
+/// A claim is written as `status = 'delivering'` with `next_attempt_at` set to
+/// this deadline. If the process dies between the claim and the outcome
+/// UPDATE (a redeploy kills the task at its await point, a panic unwinds it),
+/// nothing else would ever look at the row again: the claim predicate selects
+/// `pending` only, and no admin route lists outbox rows. The lease is what
+/// makes a claim recoverable, so it must be longer than any delivery can
+/// plausibly take (both the SMTP transport and the webhook client time out
+/// well under it).
+const DELIVERY_LEASE_SECS: i64 = 600;
+
+/// Requeue rows whose delivery lease expired without an outcome (OUTBOX-01).
+///
+/// `delivering` is a CLAIM, not a terminal state. A row that reached
+/// `delivering` and then lost its process is still owed a delivery, so the
+/// attempt is counted and the row returns to `pending` — or to `dead_letter`
+/// when that attempt was its last, so a handler that kills the process cannot
+/// loop forever. The two backends differ only in their placeholder syntax.
+const RECLAIM_STALE_CLAIMS_SQL: &str = "UPDATE outbox SET \
+     status = CASE WHEN attempts + 1 >= max_attempts THEN 'dead_letter' ELSE 'pending' END, \
+     attempts = attempts + 1, \
+     next_attempt_at = ?1, \
+     last_error = 'delivery lease expired before an outcome was recorded' \
+     WHERE status = 'delivering' AND next_attempt_at <= ?1";
+
+/// [`RECLAIM_STALE_CLAIMS_SQL`] for the Postgres arm.
+const RECLAIM_STALE_CLAIMS_PG_SQL: &str = "UPDATE outbox SET \
+     status = CASE WHEN attempts + 1 >= max_attempts THEN 'dead_letter' ELSE 'pending' END, \
+     attempts = attempts + 1, \
+     next_attempt_at = $1, \
+     last_error = 'delivery lease expired before an outcome was recorded' \
+     WHERE status = 'delivering' AND next_attempt_at <= $1";
 
 /// How often the drainer polls for due entries.
 const DRAIN_INTERVAL: Duration = Duration::from_secs(30);
@@ -150,6 +190,18 @@ pub async fn drain_sqlite(
         let tx = db
             .transaction()
             .map_err(|e| format!("outbox drain claim tx failed: {e}"))?;
+        // OUTBOX-01: give back any claim whose lease expired. This runs
+        // inside the same transaction as the claim below, so a row reclaimed
+        // here is immediately eligible in this very cycle.
+        let reclaimed = tx
+            .execute(RECLAIM_STALE_CLAIMS_SQL, params![now])
+            .map_err(|e| format!("outbox drain reclaim failed: {e}"))?;
+        if reclaimed > 0 {
+            tracing::warn!(
+                reclaimed,
+                "reclaimed outbox rows whose delivery lease expired without an outcome"
+            );
+        }
         let ids: Vec<String> = {
             let mut stmt = tx
                 .prepare(
@@ -171,14 +223,17 @@ pub async fn drain_sqlite(
         };
 
         // Claim each id by a compare-and-set on `pending`, so only the drainer
-        // that actually flipped the row proceeds to deliver it.
+        // that actually flipped the row proceeds to deliver it. The claim also
+        // stamps the lease deadline, which is what makes it reclaimable after a
+        // crash (OUTBOX-01).
+        let lease = lease_deadline(DELIVERY_LEASE_SECS);
         let mut entries = Vec::new();
         for id in &ids {
             let claimed = tx
                 .execute(
-                    "UPDATE outbox SET status = 'delivering' \
+                    "UPDATE outbox SET status = 'delivering', next_attempt_at = ?2 \
                      WHERE id = ?1 AND status = 'pending'",
-                    params![id],
+                    params![id, lease],
                 )
                 .map_err(|e| format!("outbox drain claim failed: {e}"))?;
             if claimed == 0 {
@@ -293,8 +348,22 @@ pub async fn drain_pg(
         .map_err(|e| format!("outbox drain tx: {e}"))?;
     let now = now_rfc3339();
 
-    // Claim due entries, locking them for this transaction. SKIP LOCKED
-    // makes the claim safe across instances.
+    // OUTBOX-01: reclaim claims whose lease expired without an outcome, so a
+    // row stranded by a killed process is retried (or dead-lettered) instead
+    // of sitting in `delivering` forever.
+    let reclaimed = tx
+        .execute(RECLAIM_STALE_CLAIMS_PG_SQL, &[&now])
+        .await
+        .map_err(|e| format!("outbox drain reclaim failed: {e}"))?;
+    if reclaimed > 0 {
+        tracing::warn!(
+            reclaimed,
+            "reclaimed outbox rows whose delivery lease expired without an outcome"
+        );
+    }
+
+    // Select due entries, locking them for this transaction. SKIP LOCKED
+    // makes the selection safe across instances.
     let rows = tx
         .query(
             "SELECT id, topic, payload, status, max_attempts, attempts, next_attempt_at, \
@@ -323,8 +392,25 @@ pub async fn drain_pg(
         .collect();
     let count = entries.len();
 
-    // Commit the claim transaction before delivering, so the row is
-    // protected but the SMTP/HTTP work does not hold a DB transaction.
+    // OUTBOX-01: the claim has to OUTLIVE this transaction. `FOR UPDATE SKIP
+    // LOCKED` holds these rows only until the commit below, so committing
+    // without flipping the status left them `pending` and a second instance
+    // could select and deliver the same row while this one was still sending.
+    // Mark every selected row `delivering` with a lease before the locks are
+    // released: the state the SQLite arm writes and the one the module doc
+    // promises (`pending -> delivering -> delivered`).
+    let lease = lease_deadline(DELIVERY_LEASE_SECS);
+    for entry in &entries {
+        tx.execute(
+            "UPDATE outbox SET status = 'delivering', next_attempt_at = $1 WHERE id = $2",
+            &[&lease, &entry.id],
+        )
+        .await
+        .map_err(|e| format!("outbox drain claim mark failed: {e}"))?;
+    }
+
+    // Commit the claim transaction before delivering, so the claim is durable
+    // but the SMTP/HTTP work does not hold a DB transaction.
     tx.commit()
         .await
         .map_err(|e| format!("outbox drain commit: {e}"))?;
@@ -392,6 +478,13 @@ pub fn start_drainer_pg(
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
+
+/// Timestamp `secs` in the future, RFC 3339 UTC — the lease deadline a claim
+/// writes onto its row.
+fn lease_deadline(secs: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::seconds(secs))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
 
 /// Current UTC timestamp in RFC 3339 millisecond format.
 fn now_rfc3339() -> String {

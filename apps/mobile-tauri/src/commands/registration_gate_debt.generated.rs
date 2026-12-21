@@ -129,10 +129,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
-        "branding::set_brand_logo_path_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "branding::set_brand_primary_colour_scoped",
         "resolves_session_names_no_permission",
     ),

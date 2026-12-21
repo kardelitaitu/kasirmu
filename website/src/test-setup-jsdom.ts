@@ -45,3 +45,58 @@ if (typeof window !== 'undefined' && typeof window.location !== 'undefined') {
     // src/components/__tests__/auth-form.test.tsx still cover that case.
   }
 }
+
+// Web Storage in the jsdom environment: SHIMMED, because it is genuinely absent.
+//
+// Node (>= 22.6 -- the floor website/package.json declares) defines its own
+// `localStorage` global backed by `--localstorage-file`; without the flag the
+// accessor warns ("localStorage is not available because --localstorage-file was
+// not provided") and reads as undefined. vitest 4's jsdom environment populates
+// globalThis from the jsdom window, and that copy cannot shadow Node's accessor,
+// so `localStorage` AND `window.localStorage` are both undefined in every jsdom
+// test. Measured 2026-12-08: 150 tests across 10 files failed with "Cannot read
+// properties of undefined (reading 'getItem')" -- identically on node 24 and
+// node 26, from the same lockfile CI installs (vitest 4.1.10 + jsdom 24.1.3), so
+// it is not a version drift. jsdom itself is fine (a direct `new JSDOM('', {url})`
+// exposes window.localStorage); the loss is in the environment's global
+// population. `sessionStorage` survives the copy untouched -- hence this file.
+//
+// The TWO stores, and why this file bridges them: vitest's jsdom environment
+// hands the test file a populated MIRROR of the jsdom window, while a script
+// injected as a <script> element (apply-theme.test.ts) executes against the REAL
+// window -- document.defaultView. Writing on the mirror and reading on the real
+// one are two different stores, so a shim must install ONE instance on both, and
+// prefer the real window's own Storage when jsdom provided it.
+if (typeof window !== 'undefined') {
+  const makeStorage = (): Storage => {
+    const map = new Map<string, string>();
+    return {
+      get length() { return map.size; },
+      clear() { map.clear(); },
+      getItem(k: string) { return map.has(k) ? map.get(k)! : null; },
+      key(i: number) { return [...map.keys()][i] ?? null; },
+      removeItem(k: string) { map.delete(k); },
+      setItem(k: string, v: string) { map.set(k, String(v)); },
+    } as Storage;
+  };
+  const realWindow =
+    typeof document !== 'undefined' && document.defaultView
+      ? (document.defaultView as unknown as Storage & Window)
+      : undefined;
+  const storage: Storage =
+    realWindow && typeof realWindow.localStorage !== 'undefined' && realWindow.localStorage
+      ? realWindow.localStorage
+      : makeStorage();
+  const install = (target: object, name: string) => {
+    try {
+      Object.defineProperty(target, name, { configurable: true, value: storage });
+    } catch {
+      // non-configurable on some builds -- skip rather than throw in setup
+    }
+  };
+  if (typeof window.localStorage === 'undefined') install(window, 'localStorage');
+  if (realWindow && realWindow !== (window as unknown as object)) {
+    if (typeof realWindow.localStorage === 'undefined') install(realWindow, 'localStorage');
+  }
+  install(globalThis, 'localStorage');
+}

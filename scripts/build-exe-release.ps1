@@ -8,6 +8,7 @@ param(
     [switch]$SkipFrontendBuild = $false,
     [switch]$SkipTauriBuild = $false,
     [switch]$SkipSign = $false,
+    [switch]$SkipUpdaterSigning = $false,
     [switch]$NoInstaller = $false,
     [switch]$SkipNpmInstall = $false,
 
@@ -123,21 +124,38 @@ if (-not $SkipTauriBuild) {
     Write-Host "`n[3/4] Building Tauri Application & Installer..." -ForegroundColor Yellow
     Push-Location $DesktopClientDir
     try {
-        $tauriCmd = if ($BuildConfig -eq 'Release') {
-            "cargo tauri build"
-        } else {
-            "cargo tauri build --debug"
+        $tauriArgs = @("build")
+        if ($BuildConfig -eq 'Debug') {
+            $tauriArgs += "--debug"
+        }
+        if ($NoInstaller) {
+            # --no-bundle compiles the app and stops before packaging, which is
+            # what this switch always claimed to do (it used to be declared and
+            # never read, so -NoInstaller still produced an installer).
+            $tauriArgs += "--no-bundle"
         }
 
+        # bundle.createUpdaterArtifacts is committed true, so any installer
+        # build (either profile) signs updater payloads during `cargo tauri
+        # build` and hard-fails when TAURI_SIGNING_PRIVATE_KEY is absent.
+        # That is the release contract; a local build may opt out explicitly
+        # instead of guessing which profile needs a key.
+        if (-not $NoInstaller) {
+            if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+                if ($SkipUpdaterSigning) {
+                    $tauriArgs += @("--config", '{"bundle":{"createUpdaterArtifacts":false}}')
+                    Write-Host "  Updater artifacts disabled (--SkipUpdaterSigning)" -ForegroundColor Yellow
+                } else {
+                    Write-Error "TAURI_SIGNING_PRIVATE_KEY is not set. The bundler signs updater payloads during a build with installers. Set it (wrap the seed with scripts/updater-key-from-seed.py) or pass -SkipUpdaterSigning."
+                    exit 1
+                }
+            }
+        }
+
+        $tauriCmd = "cargo tauri $($tauriArgs -join ' ')"
         Write-Host "  Running: $tauriCmd" -ForegroundColor Cyan
 
-        # Set environment for release build
-        if ($BuildConfig -eq 'Release') {
-            $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY
-            $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-        }
-
-        Invoke-Expression $tauriCmd
+        & cargo tauri @tauriArgs
 
         if ($LASTEXITCODE -ne 0) {
             Write-Error "Tauri build failed"
@@ -196,26 +214,41 @@ Write-Host "==========================================" -ForegroundColor Cyan
 # Find output artifacts
 Write-Host "`n[OUTPUT ARTIFACTS]" -ForegroundColor Cyan
 
-$DistPath = Join-Path $DesktopClientDir "target" "tauri"
-if (Test-Path $DistPath) {
-    $Installers = Get-ChildItem -Path $DistPath -Filter "*.exe" -Recurse | Where-Object { $_.Name -match "(setup|installer|bundle)" }
-
-    if ($Installers.Count -gt 0) {
-        Write-Host "`n  Installers:" -ForegroundColor White
-        foreach ($installer in $Installers) {
-            Write-Host "    $("$($installer.Name)") - $([math]::Round($installer.Length / 1MB, 2)) MB" -ForegroundColor Yellow
-            Write-Host "      Path: $($installer.FullName)" -ForegroundColor Gray
-        }
+# apps/desktop-tauri is a workspace member, so cargo writes to the
+# WORKSPACE target/ at the repo root, not apps/desktop-tauri/target/.
+# With --target the profile sits under target/<triple>/; without it, under
+# target/<profile>/. Look in both.
+$ProfileDir = $BuildConfig.ToLower()
+$TargetRoot = Join-Path $WorkspaceRoot "target"
+$BundleRoots = @(
+    (Join-Path $TargetRoot "$TauriTarget\$ProfileDir\bundle"),
+    (Join-Path $TargetRoot "$ProfileDir\bundle")
+) | Where-Object { Test-Path $_ }
+$Installers = @()
+foreach ($root in $BundleRoots) {
+    $Installers += Get-ChildItem -Path $root -Recurse -File -Include "*.exe", "*.msi" |
+        Where-Object { $_.Name -match "(setup|installer|bundle|_x64)" }
+}
+if ($Installers.Count -gt 0) {
+    Write-Host "`n  Installers:" -ForegroundColor White
+    foreach ($installer in ($Installers | Sort-Object FullName -Unique)) {
+        Write-Host "    $("$($installer.Name)") - $([math]::Round($installer.Length / 1MB, 2)) MB" -ForegroundColor Yellow
+        Write-Host "      Path: $($installer.FullName)" -ForegroundColor Gray
     }
+} else {
+    Write-Host "`n  No installer found under target\$ProfileDir\bundle." -ForegroundColor Yellow
+}
 
-    # Also show raw binary
-    $BinaryPath = Join-Path $DesktopClientDir "target\release\kasirmu-app.exe"
-    if (Test-Path $BinaryPath) {
-        $binary = Get-Item $BinaryPath
-        Write-Host "`n  Standalone Binary:" -ForegroundColor White
-        Write-Host "    $("$($binary.Name)") - $([math]::Round($binary.Length / 1KB, 2)) KB" -ForegroundColor Yellow
-        Write-Host "      Path: $BinaryPath" -ForegroundColor Gray
-    }
+$BinaryCandidates = @(
+    (Join-Path $TargetRoot "$TauriTarget\$ProfileDir\kasirmu-app.exe"),
+    (Join-Path $TargetRoot "$ProfileDir\kasirmu-app.exe")
+)
+$BinaryPath = $BinaryCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($BinaryPath) {
+    $binary = Get-Item $BinaryPath
+    Write-Host "`n  Standalone Binary:" -ForegroundColor White
+    Write-Host "    $("$($binary.Name)") - $([math]::Round($binary.Length / 1KB, 2)) KB" -ForegroundColor Yellow
+    Write-Host "      Path: $BinaryPath" -ForegroundColor Gray
 }
 
 Write-Host "`n[NEXT STEPS]" -ForegroundColor Cyan
@@ -226,9 +259,7 @@ Write-Host "  3. Update version and publish to Microsoft Store if needed" -Foreg
 Write-Host "`n[VERIFICATION]" -ForegroundColor Cyan
 Write-Host "  To test standalone binary: $BinaryPath" -ForegroundColor White
 
-# Show standalone binary location
-$BinaryPath = Join-Path $DesktopClientDir "target\$($BuildConfig.ToLower())\kasirmu-app.exe"
-if (Test-Path $BinaryPath) {
+if ($BinaryPath) {
     Write-Host "`n[STANDALONE BINARY]" -ForegroundColor Cyan
     Write-Host "  Location: $BinaryPath" -ForegroundColor White
     $binaryInfo = Get-Item $BinaryPath

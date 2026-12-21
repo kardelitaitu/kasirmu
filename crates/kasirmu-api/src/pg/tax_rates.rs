@@ -15,7 +15,7 @@
 
 use deadpool_postgres::Pool;
 
-use kasirmu_core::db::tax::{TaxRateScope, TaxRateWindow};
+use kasirmu_core::db::tax::{MAX_TAX_RATE_BPS, TaxRateScope, TaxRateWindow};
 use kasirmu_core::tax_rate::TaxRate;
 
 use super::PgError;
@@ -230,15 +230,29 @@ pub fn validate_tax_rate_write(
 }
 
 /// Bounds every tax-rate write shares, so the global and scoped entry points
-/// cannot drift apart.
+/// cannot drift apart -- and so they cannot drift from the DEVICE bound either.
+///
+/// TAX-RATE-CEILING: `rate_bps` is bounded by
+/// [`kasirmu_core::db::tax::MAX_TAX_RATE_BPS`], the same constant
+/// `Store::validate_tax_rate_input` enforces on every device write. The hub is
+/// the other authoring door for a tax rate and a row it accepts travels to
+/// every branch in the sync snapshot, so an unbounded hub write would price
+/// branch sales with a rate the device layer refuses to create. Before this
+/// bound existed only a negative rate was refused here:
+/// `POST /api/v1/tax-rates` with `rate_bps: 5_000_000` (50,000%) answered 201
+/// on a Postgres-backed hub and 400 on the SQLite arm of the same endpoint.
 fn validate_tax_rate_identity(name: &str, rate_bps: i64) -> Result<(), PgError> {
     if name.trim().is_empty() {
         return Err(PgError::Validation(
             "tax rate name must not be empty".into(),
         ));
     }
-    if rate_bps < 0 {
-        return Err(PgError::Validation("rate_bps must be non-negative".into()));
+    if !(0..=MAX_TAX_RATE_BPS).contains(&rate_bps) {
+        // Same wording core uses, so an operator sees one rule whichever
+        // backend answered the request.
+        return Err(PgError::Validation(format!(
+            "rate must be between 0 and {MAX_TAX_RATE_BPS} bps"
+        )));
     }
     Ok(())
 }
@@ -456,3 +470,7 @@ pub async fn update_tax_rate_scoped(
         updated_at: now,
     })
 }
+
+#[cfg(test)]
+#[path = "tax_rates_tests.rs"]
+mod tests;

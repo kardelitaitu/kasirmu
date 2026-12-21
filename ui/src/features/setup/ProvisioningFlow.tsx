@@ -17,6 +17,7 @@ import { useVersionStatus } from '@/hooks/useVersionStatus';
 import { formatDisplayVersion } from '@/build-id';
 import { Button } from '@/components/Button';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { linkFailedMessageKey } from '@/utils/link-error';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { QRCodeSVG } from 'qrcode.react';
 
@@ -58,7 +59,7 @@ type LinkState =
   | { kind: 'idle' }
   | { kind: 'linking' }
   | { kind: 'linked'; account: LinkedAccountDto }
-  | { kind: 'failed' };
+  | { kind: 'failed'; messageKey: string };
 
 /**
  * The emailed-code path's state for tablet.
@@ -378,7 +379,7 @@ export default function ProvisioningFlow({ onProvisioned }: ProvisioningFlowProp
       // control that caused it, by the `link.kind === 'failed'` branch below.
       // Setting both drew the same sentence twice on one screen — once in the
       // form-wide banner at the top, once next to the button.
-      setLink({ kind: 'failed' });
+      setLink({ kind: 'failed', messageKey: linkFailedMessageKey(err) });
     }
   };
 
@@ -965,8 +966,8 @@ export default function ProvisioningFlow({ onProvisioned }: ProvisioningFlowProp
                       </p>
                     )}
                     {link.kind === 'failed' && (
-                      <p className="provisioning-field-error" role="alert">
-                        <Localized id="auth-setup-google-failed">
+                      <p className="provisioning-field-error" role="alert" data-testid="provision-google-error">
+                        <Localized id={link.messageKey}>
                           <span>Could not sign in with Google. Please try again.</span>
                         </Localized>
                       </p>
@@ -1102,9 +1103,10 @@ export default function ProvisioningFlow({ onProvisioned }: ProvisioningFlowProp
                     the pairing branch above: say what happened, next to the control
                     that did it, and offer the retry. */}
                 {link.kind === 'failed' && (
-                  <div className="provisioning-error" role="alert">
+                  <div className="provisioning-error" role="alert" data-testid="provision-google-error">
                     <p style={{ margin: 0 }}>
-                      <Localized id="setup-account-failed">
+                      {/* Same reason sentence as the tab above: one failure, one explanation. */}
+                      <Localized id={link.messageKey}>
                         Could not link this device. You can try again, or continue without linking.
                       </Localized>
                     </p>

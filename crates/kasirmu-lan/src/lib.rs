@@ -11,10 +11,10 @@ next: deprecate legacy-psk-v1 once all KDS clients speak noise-psk-v1 | perf: N/
 //! transports; it has no dependency on Tauri, windowing or any GUI
 //! crate, so a headless binary can drive it directly.
 //!
-//! # Wiring status: implemented, and reached by a test harness rather than a product client
+//! # Wiring status: implemented and wired — the desktop serves it, the tablet dials it
 //!
 //! **Who starts it.** The desktop shell starts it on **every launch**,
-//! unconditionally: `apps/desktop-tauri/src/lib.rs:948-979` constructs
+//! unconditionally from its LAN setup phase: that phase constructs
 //! [`LanEventForwarder`], calls
 //! `platform_startup::spawn_daemon("LAN event forwarder", forwarder.run())`, and
 //! subscribes three event-bus handlers (`sale.completed`, `order.course_fired`,
@@ -23,18 +23,29 @@ next: deprecate legacy-psk-v1 once all KDS clients speak noise-psk-v1 | perf: N/
 //! set. So the listener is live on every install, confined to `127.0.0.1`
 //! unless an operator configures otherwise.
 //!
-//! **Who consumes it.** Nothing shipped. No client in either shell dials this
-//! server: `apps/mobile-tauri` carries no `kasirmu-lan` dependency, and the
-//! desktop's own in-app KDS board is fed over ordinary IPC from the local
-//! database, not over LAN. The only peer that ever connects is the test harness
-//! in `apps/desktop-tauri/src/commands/kds_lan_live_tests.rs`.
+//! **Who consumes it.** The tablet does, since `7fe413920` ("add LanClient and
+//! realtime table status sync across terminals"): `apps/mobile-tauri/Cargo.toml`
+//! depends on this crate, and its LAN setup phase builds a
+//! [`LanClientConfig`] from the resolved server address and calls
+//! [`start_lan_client`], parking the returned [`LanClientHandle`] in
+//! `LAN_CLIENT_HANDLE`. The desktop's own in-app KDS board is still fed
+//! over ordinary IPC from the local database, not over LAN, and
+//! `apps/desktop-tauri/src/commands/kds_lan_live_tests.rs` remains the harness
+//! peer. **Correction 2026-12-08 (docs-auditor):** this paragraph previously
+//! read "Nothing shipped. No client in either shell dials this server:
+//! `apps/mobile-tauri` carries no `kasirmu-lan` dependency" — true when written
+//! (the reading `docs/plans/_active/manager-codebase-review-checklist.md:477`
+//! reconciled with decision D6), false since `7fe413920` landed. A retire
+//! review read off the old text would have concluded the transport had no
+//! consumer.
 //!
 //! **Why it is kept anyway.** Ruled 2026-09-30 (decision **D6**, reversing its
-//! original "retire" recommendation): this crate is *unwired-but-implemented*,
-//! not redundant-and-inert, so it falls on the KEEP side of the project's own
-//! class rule. Retiring it would destroy a hardened, audited transport
-//! (Noise_XXpsk3, constant-time PSK compare, bounded device-keyed replay) to
-//! remove a loopback socket. **Retiring it remains legitimate as a product
+//! original "retire" recommendation): this crate was then
+//! *unwired-but-implemented*, not redundant-and-inert, so it fell on the KEEP
+//! side of the project's own class rule. The ruling stands, and its premise has
+//! since strengthened: the tablet now dials it in production. Retiring it would
+//! destroy a hardened, audited transport (Noise_XXpsk3, constant-time PSK
+//! compare, bounded device-keyed replay) to remove a loopback socket.
 //! decision** if LAN KDS is dropped as a direction — but that is a product
 //! call, not a cleanup one, and it is a multi-site removal rather than the
 //! one-line workspace `exclude` D6 originally proposed (this manifest inherits
@@ -134,8 +145,10 @@ use tokio::sync::broadcast;
 
 pub mod client;
 pub mod crdt_sync;
+mod handlers;
 mod kds_sync;
 mod noise;
+mod peer;
 mod replay;
 pub mod table_sync;
 
@@ -149,11 +162,16 @@ pub(crate) use noise::{
 #[cfg(test)]
 pub(crate) use noise::{NOISE_MAX_FRAME, NOISE_PATTERN, noise_psk_bytes, noise_static_secret};
 
+// Re-exported for the accept loop in `run()` and for the reference peer
+// sequences in `lib_tests.rs`, which reach it through `use super::*`.
+pub(crate) use peer::handle_peer;
+
 pub use client::{LanClientConfig, LanClientHandle, LanEvent, start_lan_client};
 pub use crdt_sync::{
     CRDT_EVENT_TAG_PREFIX, CrdtDeltaBroadcast, CrdtSyncEvent, CrdtSyncHandler,
     EVENT_CRDT_DELTA_BROADCAST,
 };
+pub use handlers::{CourseFiredHandler, SaleCompletedHandler};
 pub use kds_sync::{
     EVENT_LINE_ITEM_BUMPED, EVENT_ORDER_PLACED, EVENT_ORDER_READY, EVENT_ORDER_RECALLED,
     KDS_EVENT_TAG_PREFIX, KdsLineItemBumped, KdsOrderPlaced, KdsOrderReady, KdsOrderRecalled,
@@ -217,74 +235,6 @@ const HEARTBEAT_INTERVAL_SECS: u64 = 5;
 
 /// Timeout for the PSK handshake (seconds).
 const PSK_HANDSHAKE_TIMEOUT_SECS: u64 = 5;
-
-/// Constant-time equality for PSK comparison (DC-1 fix).
-///
-/// Both inputs are hashed with HMAC-SHA256 under a fixed local key and the
-/// digests are compared with `verify_slice` (constant-time). String `==`
-/// short-circuits on the first differing byte, leaking the matching-prefix
-/// length of the secret through response timing. Length differences are
-/// also absorbed because both sides collapse to equal-length digests.
-///
-/// # Threat-model note (DC-1)
-///
-/// The PSK still travels **in cleartext** inside the hello JSON, so a LAN
-/// observer who sees the first connect learns the key — this handshake is
-/// LAN discovery-filtering, not transport security. Upgrading to TLS (or a
-/// noise-PSK handshake where the key never crosses the wire) is the real
-/// fix and is tracked as future work.
-fn psk_matches(provided: &str, expected: &str) -> bool {
-    use hmac::{Hmac, Mac};
-    type HmacSha256 = Hmac<sha2::Sha256>;
-    let mut mac_provided = HmacSha256::new_from_slice(b"kasirmu-lan-psk-compare")
-        // INVARIANT: HMAC accepts keys of any length (RFC 2104), so a fixed
-        // literal domain-separation key cannot fail.
-        .expect("fixed key length is valid");
-    mac_provided.update(provided.as_bytes());
-    let mut mac_expected = HmacSha256::new_from_slice(b"kasirmu-lan-psk-compare")
-        // INVARIANT: HMAC accepts keys of any length (RFC 2104), so a fixed
-        // literal domain-separation key cannot fail.
-        .expect("fixed key length is valid");
-    mac_expected.update(expected.as_bytes());
-    mac_provided
-        .verify_slice(&mac_expected.finalize().into_bytes())
-        .is_ok()
-}
-
-/// First message a peer must send when PSK is configured.
-///
-/// `station_ids`/`device_id` are the kds-sync subscription fields; both
-/// are `#[serde(default)]` so a pre-kds-sync hello line parses unchanged
-/// and yields no subscription (see [`kds_sync`] for the wire-compat story).
-#[derive(Debug, Deserialize)]
-struct HelloMsg {
-    op: String,
-    psk: String,
-    #[serde(default)]
-    station_ids: Vec<String>,
-    #[serde(default)]
-    device_id: Option<String>,
-}
-
-/// A peer request for KDS discovery information.
-///
-/// `want_queue` opts the response into a live `active_queue` snapshot
-/// injection (see `kds_sync::build_discovery_response`); `station_ids`
-/// and `device_id` carry the same subscription semantics as on
-/// [`HelloMsg`] for loopback binds without a PSK. All are
-/// `#[serde(default)]` — legacy `{"op":"discover"}` bytes parse as before.
-#[derive(Debug, Deserialize)]
-struct DiscoverMsg {
-    op: String,
-    #[serde(default)]
-    want_queue: bool,
-    #[serde(default)]
-    want_tables: bool,
-    #[serde(default)]
-    station_ids: Vec<String>,
-    #[serde(default)]
-    device_id: Option<String>,
-}
 
 // ── LanEventForwarder ────────────────────────────────────────────────
 
@@ -581,596 +531,6 @@ pub struct KdsDiscoverResponse {
     /// is configured via [`LanEventForwarder::with_table_leases`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_leases: Option<Vec<table_sync::TableLease>>,
-}
-
-// ── Peer handler ─────────────────────────────────────────────────────
-
-/// Read events from the broadcast channel and forward them to one peer.
-///
-/// Phase 0 selects and authenticates the transport (noise-psk-v1 or
-/// legacy-psk-v1 hello) when a PSK is configured; loopback binds without
-/// a PSK keep the original passive-connect behavior. A legacy hello may
-/// additionally carry the kds-sync subscription fields (`station_ids`,
-/// `device_id`) — absent on pre-kds-sync clients, which then receive
-/// every event as before. Phase 1 answers an optional discovery request,
-/// injecting a live `active_queue` snapshot when the peer opts in with
-/// `want_queue` and a [`KdsQueueProvider`] is configured, and may refine
-/// the subscription on loopback binds. Phase 2 flushes offline-buffered
-/// events, phase 3 streams broadcast events with a 5-second heartbeat —
-/// both gated by [`should_deliver`], so a station-scoped peer only ever
-/// sees tickets routed to its stations (and all unscoped/legacy traffic;
-/// Expo peers and unregistered peers see everything). All writes go
-/// through [`PeerTx`], so a noise peer receives the same JSON events
-/// inside encrypted frames. When a write fails, the undelivered message
-/// is pushed to the offline replay buffer under the peer's replay
-/// identity — its `device_id` when the hello/discover carried one, so
-/// the queue survives a reconnect on a new ephemeral port, else
-/// `peer_addr` (the pre-kds-sync contract). Phase 2 drains that
-/// identity's queues — the device queue plus any queue parked at the
-/// exact address — and replays them through the same station filter;
-/// if a replay write itself fails, every still-undelivered line is
-/// re-buffered under the queue it came from.
-///
-/// All reads share one connection-level [`BufReader`] created before
-/// the first byte is read and moved into [`PeerTx`] at the end of the
-/// handshake, so bytes a buffered read pulls past a newline — e.g. a
-/// `discover` line pipelined into the same TCP segment as the legacy
-/// `hello` — survive into phase 1 instead of dying with a transient
-/// reader (the Phase-0 over-read defect this replaced).
-///
-/// The handshake runs inside the spawned task so a slow/malicious peer
-/// cannot block the accept loop (DoS protection).
-#[allow(clippy::too_many_arguments)] // the accept loop's wiring point: each provider is an
-// independently-optional collaborator, and grouping them would add a struct whose
-// only purpose is to satisfy this lint
-async fn handle_peer(
-    stream: TcpStream,
-    peer_addr: String,
-    mut rx: broadcast::Receiver<String>,
-    offline_buffer: OfflineReplayBuffer,
-    psk: Option<Arc<String>>,
-    discovery_payload: Option<Arc<String>>,
-    kds_queue: Option<KdsQueueProvider>,
-    table_provider: Option<TableStateProvider>,
-    lease_provider: Option<TableLeaseProvider>,
-    uplink_handler: Option<UplinkHandler>,
-) {
-    let timeout_dur = std::time::Duration::from_secs(PSK_HANDSHAKE_TIMEOUT_SECS);
-    // Per-peer kds-sync subscription; None = receive everything
-    // (pre-kds-sync peers and Expo devices keep the legacy behavior).
-    let mut subscription: Option<PeerSubscription> = None;
-
-    // One connection-level BufReader for the entire connection: created
-    // before the first byte is read, used by the phase-0 selector read,
-    // the legacy hello, the noise handshake frames, and the phase-1
-    // discovery read, then moved into `PeerTx` so nothing ever reads the
-    // raw socket underneath it. A BufReader fills its 8 KB buffer past
-    // the current newline; if that reader were transient (as the
-    // phase-0 hello reader used to be) the over-read bytes die with it,
-    // and a client that pipelines `hello\n{"op":"discover",...}\n` in
-    // one TCP segment loses the discover line forever. Two readers must
-    // never cover one stream at once.
-    let mut reader = BufReader::new(stream);
-
-    // Phase 0: authentication + transport selection (only when a PSK is
-    // configured — the external-bind mode). The first stream byte picks
-    // the protocol: 0x01 = noise-psk-v1 (encrypted, key never crosses
-    // the wire), '{' = legacy-psk-v1 cleartext JSON hello.
-    let mut conn: PeerTx = if let Some(expected_psk) = &psk {
-        let mut sel = [0u8; 1];
-        match tokio::time::timeout(timeout_dur, reader.read_exact(&mut sel)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                tracing::warn!(peer = %peer_addr, error = %e, "LAN handshake failed — read error");
-                return;
-            }
-            Err(_elapsed) => {
-                tracing::warn!(peer = %peer_addr, "LAN handshake timed out");
-                return;
-            }
-        }
-        match sel[0] {
-            NOISE_MAGIC_BYTE => {
-                // The reader already owns this borrow of the stream: the
-                // selector read may have buffered message 1 (or more)
-                // into it, so the handshake must consume through the
-                // same reader to keep the frame sequence in wire order.
-                match tokio::time::timeout(
-                    timeout_dur,
-                    noise_handshake_responder(&mut reader, expected_psk),
-                )
-                .await
-                {
-                    Ok(Ok(state)) => {
-                        tracing::debug!(peer = %peer_addr, "LAN noise-psk-v1 handshake accepted");
-                        PeerTx::new_noise(reader, state)
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(peer = %peer_addr, error = %e, "LAN noise-psk-v1 handshake rejected");
-                        return;
-                    }
-                    Err(_elapsed) => {
-                        tracing::warn!(peer = %peer_addr, "LAN noise-psk-v1 handshake timed out");
-                        return;
-                    }
-                }
-            }
-            b'{' => {
-                // Legacy-psk-v1: the selector byte was the opening brace,
-                // so rebuild the line and parse the rest of the hello.
-                // The shared reader keeps any bytes that arrived after
-                // the hello newline alive for phase 1.
-                let mut line = String::from("{");
-                let read_result =
-                    tokio::time::timeout(timeout_dur, reader.read_line(&mut line)).await;
-                match read_result {
-                    Ok(Ok(_)) => match serde_json::from_str::<HelloMsg>(line.trim()) {
-                        // DC-1 fix: constant-time comparison (see
-                        // `psk_matches`) instead of plain string equality.
-                        Ok(msg) if msg.op == "hello" && psk_matches(&msg.psk, expected_psk) => {
-                            // kds-sync: honor optional subscription
-                            // fields; a legacy hello yields None and the
-                            // peer keeps receiving everything.
-                            subscription =
-                                kds_sync::subscription_from_wire(msg.station_ids, msg.device_id);
-                            tracing::debug!(peer = %peer_addr, "LAN legacy-psk-v1 handshake accepted");
-                            PeerTx::Plain(reader)
-                        }
-                        _ => {
-                            tracing::warn!(peer = %peer_addr, "LAN PSK handshake rejected — bad credentials");
-                            return;
-                        }
-                    },
-                    Ok(Err(e)) => {
-                        tracing::warn!(peer = %peer_addr, error = %e, "LAN PSK handshake failed — read error");
-                        return;
-                    }
-                    Err(_elapsed) => {
-                        tracing::warn!(peer = %peer_addr, "LAN PSK handshake timed out");
-                        return;
-                    }
-                }
-            }
-            other => {
-                tracing::warn!(
-                    peer = %peer_addr,
-                    selector = other,
-                    "LAN handshake rejected — unknown protocol selector"
-                );
-                return;
-            }
-        }
-    } else {
-        PeerTx::Plain(reader)
-    };
-
-    // Phase 1: Handle discovery request (if enabled). KDS devices send
-    // `{"op":"discover"}` after connecting to learn the Restaurant POS
-    // identity and available devices. The wire shape follows the
-    // negotiated transport: plain peers read/write JSON lines, noise
-    // peers read/write encrypted frames.
-    if let Some(ref payload) = discovery_payload {
-        match &mut conn {
-            PeerTx::Noise(stream, state, _) => {
-                // Frames are read through the same connection-level
-                // reader that consumed the selector byte and the
-                // handshake frames, so a discover frame the client
-                // wrote back-to-back with message 3 (buffered during
-                // the handshake) is read in exact order.
-                match tokio::time::timeout(timeout_dur, read_frame(stream)).await {
-                    Ok(Ok(ct)) => {
-                        let mut pt = vec![0u8; ct.len()];
-                        let mut answered = false;
-                        if let Ok(n) = state.read_message(&ct, &mut pt) {
-                            let text = std::str::from_utf8(&pt[..n]).unwrap_or("");
-                            if let Ok(d) = serde_json::from_str::<DiscoverMsg>(text)
-                                && d.op == "discover"
-                            {
-                                // kds-sync: the discover line can carry
-                                // the subscription on noise binds (there
-                                // is no hello frame to attach it to), and
-                                // `want_queue` opts the response into a
-                                // live active-queue snapshot.
-                                if let Some(sub) =
-                                    kds_sync::subscription_from_wire(d.station_ids, d.device_id)
-                                {
-                                    subscription = Some(sub);
-                                }
-                                let response = kds_sync::build_discovery_response(
-                                    payload,
-                                    d.want_queue,
-                                    kds_queue.as_ref(),
-                                    d.want_tables,
-                                    table_provider.as_ref(),
-                                    lease_provider.as_ref(),
-                                );
-                                let mut out = vec![0u8; response.len() + 32];
-                                if let Ok(en) = state.write_message(response.as_bytes(), &mut out) {
-                                    let sent = tokio::time::timeout(
-                                        timeout_dur,
-                                        write_frame(stream.get_mut(), &out[..en]),
-                                    )
-                                    .await;
-                                    if matches!(sent, Ok(Ok(()))) {
-                                        tracing::debug!(
-                                            peer = %peer_addr,
-                                            "KDS discovery response sent (noise-psk-v1)"
-                                        );
-                                        answered = true;
-                                    }
-                                }
-                            }
-                        }
-                        if !answered {
-                            tracing::debug!(
-                                peer = %peer_addr,
-                                "noise discovery request invalid — proceeding to event stream"
-                            );
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        tracing::debug!(
-                            peer = %peer_addr,
-                            error = %e,
-                            "discovery read failed"
-                        );
-                    }
-                    Err(_elapsed) => {
-                        // No discovery request — proceed to normal event streaming.
-                    }
-                }
-            }
-            PeerTx::Plain(stream) => {
-                // Reads go through the phase-0 reader: a discover line
-                // that arrived in the same TCP segment as the hello is
-                // already sitting in its buffer. Writes bypass the
-                // reader via `get_mut()` — it never buffers writes, so
-                // the socket sees the response byte-identically.
-                let mut line = String::new();
-                let read_result =
-                    tokio::time::timeout(timeout_dur, stream.read_line(&mut line)).await;
-                match read_result {
-                    Ok(Ok(_)) => {
-                        if let Ok(d) = serde_json::from_str::<DiscoverMsg>(line.trim())
-                            && d.op == "discover"
-                        {
-                            // kds-sync: subscription refinement + opt-in
-                            // snapshot injection (see the noise branch
-                            // above for the same rules on PSK binds).
-                            if let Some(sub) =
-                                kds_sync::subscription_from_wire(d.station_ids, d.device_id)
-                            {
-                                subscription = Some(sub);
-                            }
-                            let response = kds_sync::build_discovery_response(
-                                payload,
-                                d.want_queue,
-                                kds_queue.as_ref(),
-                                d.want_tables,
-                                table_provider.as_ref(),
-                                lease_provider.as_ref(),
-                            );
-                            let response = format!("{response}\n");
-                            if let Err(e) = stream.get_mut().write_all(response.as_bytes()).await {
-                                tracing::debug!(
-                                    peer = %peer_addr,
-                                    error = %e,
-                                    "failed to send discovery response"
-                                );
-                                return;
-                            }
-                            tracing::debug!(peer = %peer_addr, "KDS discovery response sent");
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        tracing::debug!(
-                            peer = %peer_addr,
-                            error = %e,
-                            "discovery read failed"
-                        );
-                    }
-                    Err(_elapsed) => {
-                        // No discovery request — proceed to normal event streaming.
-                    }
-                }
-            }
-        }
-    }
-
-    // Phase 2: Replay buffered events, applying the peer's station
-    // scope so replayed lines obey the same filter as live traffic (a
-    // line outside this peer's scope is dropped here). The replay
-    // identity is the peer's `device_id` when the handshake presented
-    // one — the queue then survives a reconnect on a new ephemeral
-    // port, which is the production case (a tablet's source port
-    // changes every dial, so an address-keyed buffer was never found
-    // again). The queue parked at this exact address is also always
-    // claimed first: that is the legacy contract for device-less
-    // peers, and it keeps the pre-device behavior byte-for-byte when
-    // an address genuinely recurs (the old accept-loop drain keyed
-    // solely on `peer_addr` and ran before any handshake).
-    let replay_key = ReplayKey::from_subscription(subscription.as_ref(), &peer_addr);
-    let addr_key = ReplayKey::Addr(peer_addr.clone());
-    let mut pending: VecDeque<(ReplayKey, String)> = VecDeque::new();
-    pending.extend(
-        offline_buffer
-            .drain(&addr_key)
-            .await
-            .events
-            .into_iter()
-            .map(|event| (addr_key.clone(), event)),
-    );
-    if let ReplayKey::Device(device_id) = &replay_key {
-        let device_drain = offline_buffer.drain(&replay_key).await;
-        if !device_drain.events.is_empty() {
-            if let Some(source) = device_drain.source_addr.as_deref()
-                && source != peer_addr
-            {
-                tracing::info!(
-                    device = %device_id,
-                    buffered_at = %source,
-                    reconnected_at = %peer_addr,
-                    count = device_drain.events.len(),
-                    "offline replay buffer handed off to a new peer address"
-                );
-            }
-            pending.extend(
-                device_drain
-                    .events
-                    .into_iter()
-                    .map(|event| (replay_key.clone(), event)),
-            );
-        }
-    }
-    if !pending.is_empty() {
-        tracing::info!(
-            peer = %peer_addr,
-            count = pending.len(),
-            "flushing buffered LAN events on reconnection"
-        );
-    }
-    while let Some((key, event)) = pending.pop_front() {
-        if !should_deliver(subscription.as_ref(), &event) {
-            continue;
-        }
-        if let Err(e) = conn.send_line(&event).await {
-            tracing::debug!(
-                peer = %peer_addr,
-                error = %e,
-                "failed to flush buffered events to reconnecting peer"
-            );
-            // Re-buffer the failed line plus every still-queued one,
-            // each under the key it was drained from (caps enforced by
-            // `push`).
-            let mut undelivered: VecDeque<(ReplayKey, String)> =
-                std::iter::once((key, event)).collect();
-            undelivered.append(&mut pending);
-            for (rk, ev) in undelivered {
-                offline_buffer.push(&rk, &peer_addr, ev).await;
-            }
-            return;
-        }
-    }
-
-    // Phase 3: Normal broadcast loop with heartbeat.
-    let mut heartbeat =
-        tokio::time::interval(std::time::Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
-    // Skip the immediate first tick so the heartbeat doesn't fire
-    // before initial events are flushed.
-    heartbeat.tick().await;
-
-    if let Some(handler) = uplink_handler {
-        loop {
-            tokio::select! {
-                biased;
-
-                msg = rx.recv() => {
-                    match msg {
-                        Ok(msg) => {
-                            if !should_deliver(subscription.as_ref(), &msg) {
-                                continue;
-                            }
-                            if let Err(e) = conn.send_line(&msg).await {
-                                tracing::debug!(
-                                    peer = %peer_addr,
-                                    error = %e,
-                                    "LAN peer disconnected, event buffered"
-                                );
-                                offline_buffer.push(&replay_key, &peer_addr, msg).await;
-                                return;
-                            }
-                        }
-                        Err(broadcast::error::RecvError::Lagged(count)) => {
-                            tracing::warn!(peer = %peer_addr, skipped = count, "LAN peer lagged");
-                        }
-                        Err(broadcast::error::RecvError::Closed) => {
-                            tracing::debug!(peer = %peer_addr, "LAN forwarder shutting down");
-                            return;
-                        }
-                    }
-                }
-
-                incoming_res = conn.read_line() => {
-                    match incoming_res {
-                        Ok(Some(line)) => {
-                            let trimmed = line.trim();
-                            if trimmed.starts_with(crate::kds_sync::KDS_EVENT_TAG_PREFIX)
-                                || trimmed.starts_with(crate::table_sync::TABLE_EVENT_TAG_PREFIX)
-                                || trimmed.starts_with(crate::crdt_sync::CRDT_EVENT_TAG_PREFIX)
-                            {
-                                handler(trimmed.to_string());
-                            }
-                        }
-                        Ok(None) => {
-                            tracing::debug!(peer = %peer_addr, "LAN peer disconnected (EOF)");
-                            return;
-                        }
-                        Err(e) => {
-                            tracing::debug!(peer = %peer_addr, error = %e, "LAN peer read error");
-                            return;
-                        }
-                    }
-                }
-
-                _ = heartbeat.tick() => {
-                    if let Err(e) = conn.send_line("{\"type\":\"ping\"}").await {
-                        tracing::debug!(
-                            peer = %peer_addr,
-                            error = %e,
-                            "LAN peer disconnected (heartbeat)"
-                        );
-                        return;
-                    }
-                }
-            }
-        }
-    } else {
-        loop {
-            tokio::select! {
-                biased;
-
-                msg = rx.recv() => {
-                    match msg {
-                        Ok(msg) => {
-                            if !should_deliver(subscription.as_ref(), &msg) {
-                                continue;
-                            }
-                            if let Err(e) = conn.send_line(&msg).await {
-                                tracing::debug!(
-                                    peer = %peer_addr,
-                                    error = %e,
-                                    "LAN peer disconnected, event buffered"
-                                );
-                                offline_buffer.push(&replay_key, &peer_addr, msg).await;
-                                return;
-                            }
-                        }
-                        Err(broadcast::error::RecvError::Lagged(count)) => {
-                            tracing::warn!(peer = %peer_addr, skipped = count, "LAN peer lagged");
-                        }
-                        Err(broadcast::error::RecvError::Closed) => {
-                            tracing::debug!(peer = %peer_addr, "LAN forwarder shutting down");
-                            return;
-                        }
-                    }
-                }
-
-                _ = heartbeat.tick() => {
-                    if let Err(e) = conn.send_line("{\"type\":\"ping\"}").await {
-                        tracing::debug!(
-                            peer = %peer_addr,
-                            error = %e,
-                            "LAN peer disconnected (heartbeat)"
-                        );
-                        return;
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ── Event bus handlers ───────────────────────────────────────────────
-
-/// Handlers that bridge domain events to the LAN broadcast channel.
-impl LanForwarderHandle {
-    /// Create an `EventHandler<SaleCompleted>` that serialises the
-    /// event to JSON and broadcasts it to all connected LAN peers.
-    pub fn sale_completed_handler(&self) -> SaleCompletedHandler {
-        SaleCompletedHandler {
-            tx: self.tx.clone(),
-        }
-    }
-
-    /// Create an `EventHandler<CourseFired>` that serialises the
-    /// event to JSON and broadcasts it to all connected LAN peers.
-    pub fn course_fired_handler(&self) -> CourseFiredHandler {
-        CourseFiredHandler {
-            tx: self.tx.clone(),
-        }
-    }
-
-    /// Create an `EventHandler<KdsSyncEvent>` that serialises the
-    /// tagged multi-terminal KDS sync event to JSON and broadcasts it
-    /// to connected LAN peers, subject to per-peer station filtering
-    /// (see [`should_deliver`] and the `kds_sync` module docs).
-    //
-    // INTEGRATION(kasirmu-lan kds-sync): desktop-client registers this next
-    // to the existing two in apps/desktop-tauri/src/lib.rs `setup`:
-    //     bus.subscribe("kds.sync", Box::new(handle.kds_sync_handler()));
-    // Commands in apps/desktop-tauri/src/commands/kds.rs then publish
-    // the four `kds.*` transitions as `KdsSyncEvent` values (placed /
-    // bumped / ready / recalled) on the kernel event bus. Not edited
-    // here: apps/desktop-tauri/** is owned by the live
-    // registration-gate session.
-    pub fn kds_sync_handler(&self) -> KdsSyncHandler {
-        KdsSyncHandler {
-            tx: self.tx.clone(),
-        }
-    }
-
-    /// Create an `EventHandler<TableSyncEvent>` that serialises the
-    /// table state transition event to JSON and broadcasts it to connected
-    /// LAN peers.
-    pub fn table_sync_handler(&self) -> TableSyncHandler {
-        TableSyncHandler {
-            tx: self.tx.clone(),
-        }
-    }
-
-    /// Create an `EventHandler<CrdtSyncEvent>` that serialises the
-    /// CRDT mutation delta event to JSON and broadcasts it to connected
-    /// LAN peers.
-    pub fn crdt_sync_handler(&self) -> CrdtSyncHandler {
-        CrdtSyncHandler {
-            tx: self.tx.clone(),
-        }
-    }
-
-    /// Broadcast a JSON line to all connected LAN peers.
-    pub fn broadcast(&self, event_json: String) {
-        let _ = self.tx.send(event_json);
-    }
-}
-
-// ── SaleCompletedHandler ─────────────────────────────────────────────
-
-/// Forwards `sale.completed` events to LAN peers as JSON.
-pub struct SaleCompletedHandler {
-    tx: broadcast::Sender<String>,
-}
-
-impl EventHandler<SaleCompleted> for SaleCompletedHandler {
-    fn handler_type(&self) -> HandlerType {
-        HandlerType::PluginBridge
-    }
-
-    fn handle(&self, event: &SaleCompleted) -> ModuleResult {
-        let json = serde_json::to_string(event)
-            .map_err(|e| anyhow::anyhow!("serialising SaleCompleted: {e}"))?;
-        let _ = self.tx.send(json);
-        Ok(())
-    }
-}
-
-// ── CourseFiredHandler ───────────────────────────────────────────────
-
-/// Forwards `order.course_fired` events to LAN peers as JSON.
-pub struct CourseFiredHandler {
-    tx: broadcast::Sender<String>,
-}
-
-impl EventHandler<CourseFired> for CourseFiredHandler {
-    fn handler_type(&self) -> HandlerType {
-        HandlerType::PluginBridge
-    }
-
-    fn handle(&self, event: &CourseFired) -> ModuleResult {
-        let json = serde_json::to_string(event)
-            .map_err(|e| anyhow::anyhow!("serialising CourseFired: {e}"))?;
-        let _ = self.tx.send(json);
-        Ok(())
-    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────

@@ -1,0 +1,407 @@
+//! LAN phases for the desktop shell: multi-terminal event forwarding and the
+//! kds-sync queue provider that drains over the store LAN.
+//!
+//! Extracted from `run()`'s setup closure (2026-12-10, SC-3). Terminal identity
+//! comes from the device_id lookup performed by `lan_server`; this module only
+//! starts the forwarders once state exists.
+
+use crate::state::AppState;
+use tauri::{Emitter, Manager};
+
+pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // ── LAN event forwarder ────────────────────────────────────
+    // Read LAN server config from the settings table (C-4).
+    // Default: loopback-only, no PSK. External bind requires
+    // both lan_server.bind="0.0.0.0" AND a non-empty lan_server.psk.
+    let (lan_bind_addr, lan_psk) = {
+        let state = app.state::<AppState>();
+        let db = state.db.blocking_lock();
+        let bind = kasirmu_core::Settings::get(&db, "lan_server.bind")
+            .unwrap_or(None)
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        // Read through the TYPED getter, not a raw Settings::get.
+        // `set_lan_server_psk` (platform/core/src/settings/typed.rs)
+        // encrypts at rest, so a raw read would hand the forwarder
+        // base64 ciphertext where it expects the PSK bytes.
+        //
+        // `get_lan_server_psk` is deliberately the *tolerant* form:
+        // decrypt-or-passthrough. That tolerance exists so an install
+        // that saved a plaintext PSK before this line changed keeps
+        // working — it is NOT evidence that the stored value is
+        // encrypted. A plaintext credential stays readable as
+        // plaintext here, indefinitely and silently; do not read this
+        // call as an at-rest guarantee for this key.
+        // A decrypt failure is NOT the same as "no PSK set": the first
+        // means the stored value is corrupt or written by another
+        // install, and `decrypt_or_fail_closed` refuses to hand it back
+        // as a credential. Swallowing that Err into `None` would degrade
+        // an integrity failure into "unconfigured", which is the silent
+        // path the fail-closed getter exists to prevent. Treated the same
+        // way as an absent PSK -- external bind refused -- but LOUDLY,
+        // because the operator must know the value is unreadable rather
+        // than simply unset.
+        let psk = match platform_core::settings::Settings::get_lan_server_psk(&db) {
+            Ok(v) => v.filter(|s| !s.is_empty()),
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    "lan_server.psk could not be decrypted; treating it as unset and refusing any external bind"
+                );
+                None
+            }
+        };
+        // Reject external bind without a PSK.
+        let bind = if bind == "0.0.0.0" && psk.is_none() {
+            tracing::warn!(
+                "lan_server.bind is 0.0.0.0 but lan_server.psk is empty — falling back to 127.0.0.1"
+            );
+            "127.0.0.1".to_string()
+        } else {
+            bind
+        };
+        (format!("{bind}:9180"), psk)
+    };
+    // ── kds-sync: discovery payload + live queue provider ──────
+    // The discovery response identifies this POS terminal to
+    // connecting KDS peers. `devices` stays empty for now —
+    // enrolment propagation over LAN is a known residual (see
+    // done-todo-kds-agents-2.md, "App wiring — 13-09-26").
+    // The queue provider answers a reconnecting peer's
+    // `{"op":"discover","want_queue":true}` from the in-memory
+    // snapshot that `commands/kds.rs` keeps fresh after every
+    // transition: it runs synchronously inside the per-peer
+    // accept task, so it only ever takes the cheap `std` read
+    // lock and never touches the async DB mutex.
+    let (kds_discovery_json, kds_queue_provider, table_provider, table_lease_provider) = {
+        let state = app.state::<AppState>();
+        let restaurant_pos_id = state
+            .terminal_id
+            .try_lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .unwrap_or_default();
+        let discover = crate::lan_server::KdsDiscoverResponse {
+            restaurant_pos_id,
+            devices: Vec::new(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            transports: vec!["noise-psk-v1".into(), "legacy-psk-v1".into()],
+            active_queue: None,
+            table_states: None,
+            active_leases: None,
+        };
+        let json = serde_json::to_string(&discover).unwrap_or_else(|e| {
+            tracing::warn!(
+                error = %e,
+                "kds-sync discovery payload failed to serialise"
+            );
+            "{}".to_string()
+        });
+        let cache = state.kds_queue_cache.clone();
+        let provider: crate::lan_server::KdsQueueProvider = std::sync::Arc::new(move || {
+            cache
+                .read()
+                .map(|snapshot| snapshot.clone())
+                .unwrap_or_default()
+        });
+        let table_db_manager = state.db_manager.clone();
+        let table_provider: crate::lan_server::TableStateProvider =
+            std::sync::Arc::new(move || {
+                let mut all_tables = Vec::new();
+                for store_id in table_db_manager.open_store_ids() {
+                    if let Ok(conn) = table_db_manager.open_store(&store_id)
+                        && let Ok(db) = conn.lock()
+                    {
+                        let store = kasirmu_core::db::Store::new(&db);
+                        if let Ok(tables) = store.list_tables(None) {
+                            all_tables.extend(tables);
+                        }
+                    }
+                }
+                all_tables
+            });
+        let lease_tracker = state.table_lease_tracker.clone();
+        let table_lease_provider: crate::lan_server::TableLeaseProvider =
+            std::sync::Arc::new(move || {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                lease_tracker
+                    .read()
+                    .map(|t| t.active_leases(now_ms))
+                    .unwrap_or_default()
+            });
+        (json, provider, table_provider, table_lease_provider)
+    };
+    let forwarder = crate::lan_server::LanEventForwarder::new(lan_bind_addr, lan_psk)
+        .with_discovery(kds_discovery_json)
+        .with_kds_queue(kds_queue_provider)
+        .with_table_provider(table_provider)
+        .with_table_leases(table_lease_provider);
+    let handle = forwarder.handle();
+
+    let uplink_db_manager = app.state::<AppState>().db_manager.clone();
+    let uplink_app_handle = app.handle().clone();
+    let uplink_kds_cache = app.state::<AppState>().kds_queue_cache.clone();
+    let uplink_table_leases = app.state::<AppState>().table_lease_tracker.clone();
+    let uplink_forwarder_handle = handle.clone();
+
+    let uplink_handler: crate::lan_server::UplinkHandler = std::sync::Arc::new(
+        move |raw_msg: String| {
+            // Re-broadcast uplink event to all other connected peers
+            uplink_forwarder_handle.broadcast(raw_msg.clone());
+
+            let trimmed = raw_msg.trim();
+            if trimmed.starts_with(crate::lan_server::KDS_EVENT_TAG_PREFIX) {
+                if let Ok(event) = serde_json::from_str::<crate::lan_server::KdsSyncEvent>(trimmed)
+                {
+                    match &event {
+                        crate::lan_server::KdsSyncEvent::LineItemBumped(bump) => {
+                            for store_id in uplink_db_manager.open_store_ids() {
+                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
+                                    && let Ok(db) = conn.lock()
+                                {
+                                    let store = kasirmu_core::db::Store::new(&db);
+                                    let _ = store.update_kds_line_item_status(
+                                        &bump.line_item_id,
+                                        &bump.to_status,
+                                    );
+                                }
+                            }
+                        }
+                        crate::lan_server::KdsSyncEvent::OrderReady(ready) => {
+                            for store_id in uplink_db_manager.open_store_ids() {
+                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
+                                    && let Ok(db) = conn.lock()
+                                {
+                                    let store = kasirmu_core::db::Store::new(&db);
+                                    let _ = store.update_kds_status(&ready.kds_order_id, "ready");
+                                }
+                            }
+                        }
+                        crate::lan_server::KdsSyncEvent::Recalled(recalled) => {
+                            for store_id in uplink_db_manager.open_store_ids() {
+                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
+                                    && let Ok(db) = conn.lock()
+                                {
+                                    let store = kasirmu_core::db::Store::new(&db);
+                                    let _ = store.update_kds_status(
+                                        &recalled.kds_order_id,
+                                        &recalled.recall_to,
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+
+                    // Refresh KDS queue snapshot cache from open store databases
+                    let mut tickets = Vec::new();
+                    for store_id in uplink_db_manager.open_store_ids() {
+                        if let Ok(conn) = uplink_db_manager.open_store(&store_id)
+                            && let Ok(db) = conn.lock()
+                        {
+                            let store = kasirmu_core::db::Store::new(&db);
+                            if let Ok(orders) = store.get_kds_queue(None) {
+                                for order in orders {
+                                    let line_items =
+                                        store.get_kds_order_lines(&order.id).unwrap_or_default();
+                                    let stations: Vec<String> = if let Ok(mut stmt) = db
+                                                    .prepare(
+                                                        "SELECT target_instance_id FROM kds_order_targets WHERE kds_order_id = ?1",
+                                                    ) {
+                                                    stmt.query_map(
+                                                        rusqlite::params![&order.id],
+                                                        |r| r.get(0),
+                                                    )
+                                                    .ok()
+                                                    .map(|rows| {
+                                                        rows.filter_map(Result::ok).collect()
+                                                    })
+                                                    .unwrap_or_default()
+                                                } else {
+                                                    Vec::new()
+                                                };
+                                    tickets.push(crate::lan_server::KdsQueueTicket {
+                                        order,
+                                        line_items,
+                                        stations,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if let Ok(mut guard) = uplink_kds_cache.write() {
+                        *guard = crate::lan_server::KdsQueueSnapshot {
+                            generated_at: chrono::Utc::now().to_rfc3339(),
+                            tickets,
+                        };
+                    }
+
+                    let _ = uplink_app_handle.emit("kds:orders-changed", serde_json::Value::Null);
+                }
+            } else if trimmed.starts_with(crate::lan_server::CRDT_EVENT_TAG_PREFIX) {
+                if let Ok(event) = serde_json::from_str::<crate::lan_server::CrdtSyncEvent>(trimmed)
+                {
+                    match event {
+                        crate::lan_server::CrdtSyncEvent::DeltaBroadcast(delta) => {
+                            for store_id in uplink_db_manager.open_store_ids() {
+                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
+                                    && let Ok(mut db) = conn.lock()
+                                    && let Ok(tx) = db.transaction()
+                                {
+                                    for item in &delta.batch {
+                                        let _ = tx.execute(
+                                                            "INSERT OR IGNORE INTO offline_queue
+                                                             (id, action, payload, status, retry_count, tenant_id, created_at, priority, origin_terminal_id)
+                                                             VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?5, ?6, ?7)",
+                                                            rusqlite::params![
+                                                                item.id,
+                                                                item.action,
+                                                                item.payload,
+                                                                item.tenant_id,
+                                                                item.created_at,
+                                                                item.priority.as_str(),
+                                                                item.origin_terminal_id,
+                                                            ],
+                                                        );
+                                    }
+                                    let _ = tx.commit();
+                                }
+                            }
+                            let _ = uplink_app_handle.emit(
+                                "sync:crdt-delta-received",
+                                serde_json::to_value(&delta).unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+            } else if trimmed.starts_with(crate::lan_server::TABLE_EVENT_TAG_PREFIX) {
+                if let Ok(event) =
+                    serde_json::from_str::<crate::lan_server::TableSyncEvent>(trimmed)
+                {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    match &event {
+                        crate::lan_server::TableSyncEvent::LockAcquired(lock) => {
+                            if let Ok(mut trk) = uplink_table_leases.write() {
+                                let _ = trk.try_acquire(lock.clone(), now_ms);
+                            }
+                            let _ = uplink_app_handle.emit("tables:lock-acquired", lock);
+                        }
+                        crate::lan_server::TableSyncEvent::LockReleased(rel) => {
+                            if let Ok(mut trk) = uplink_table_leases.write() {
+                                let _ = trk.release(rel);
+                            }
+                            let _ = uplink_app_handle.emit("tables:lock-released", rel);
+                        }
+                        crate::lan_server::TableSyncEvent::ClaimRequested(claim) => {
+                            let _ = uplink_app_handle.emit("tables:claim-requested", claim);
+                        }
+                        crate::lan_server::TableSyncEvent::StatusChanged(change) => {
+                            // The floor plan is replicated over the LAN, so a status
+                            // line from another terminal is the only way this terminal
+                            // learns about it: tables never travel through the cloud.
+                            // The event used to be dropped here and announced as a bare
+                            // `null`, so the desktop DB kept the old status — its own
+                            // floor plan stayed stale until reload, and the discovery
+                            // provider served that stale row back to a reconnecting
+                            // tablet, which re-applied it (LAN-01).
+                            //
+                            // Only a table this terminal already has is updated: the
+                            // event carries no store key, so creating an unknown row
+                            // here would guess which store DB it belongs to. Creation
+                            // travels with the discovery handshake instead.
+                            let mut applied = None;
+                            for store_id in uplink_db_manager.open_store_ids() {
+                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
+                                    && let Ok(db) = conn.lock()
+                                {
+                                    let store = kasirmu_core::db::Store::new(&db);
+                                    match store.apply_remote_table_status(
+                                        &change.table,
+                                        &change.occurred_at,
+                                    ) {
+                                        Ok(Some(table)) => applied = Some(table),
+                                        Ok(None) => {}
+                                        Err(e) => tracing::warn!(
+                                            error = %e,
+                                            table_id = %change.table.id,
+                                            "failed to apply a remote table status transition"
+                                        ),
+                                    }
+                                }
+                            }
+                            match applied {
+                                Some(table) => {
+                                    let payload = serde_json::to_value(&table)
+                                        .unwrap_or(serde_json::Value::Null);
+                                    let _ =
+                                        uplink_app_handle.emit("tables:status-changed", payload);
+                                }
+                                None => {
+                                    let _ = uplink_app_handle
+                                        .emit("tables:status-changed", serde_json::Value::Null);
+                                }
+                            }
+                            let _ = uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
+                        }
+                    }
+                } else {
+                    let _ =
+                        uplink_app_handle.emit("tables:status-changed", serde_json::Value::Null);
+                    let _ = uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
+                }
+            }
+        },
+    );
+
+    let forwarder = forwarder.with_uplink_handler(uplink_handler);
+    platform_startup::spawn_daemon("LAN event forwarder", forwarder.run());
+
+    // Subscribe event bus handlers for LAN forwarding.
+    // .setup() is synchronous, so we can't use .await.
+    // A single try_lock() could silently skip LAN handler
+    // registration if the kernel lock is momentarily held
+    // during startup. Use a bounded retry loop to give the
+    // lock holder time to finish without risking a deadlock.
+    const LAN_LOCK_RETRIES: usize = 10;
+    {
+        let state = app.state::<AppState>();
+        let mut registered = false;
+        for _ in 0..LAN_LOCK_RETRIES {
+            if let Ok(kernel) = state.kernel.try_lock() {
+                let bus = kernel.event_bus();
+                bus.subscribe("sale.completed", Box::new(handle.sale_completed_handler()));
+                bus.subscribe(
+                    "order.course_fired",
+                    Box::new(handle.course_fired_handler()),
+                );
+                // kds-sync: forwards the four `kds.*` transitions
+                // published by commands/kds.rs to LAN KDS peers,
+                // station-filtered per peer subscription.
+                bus.subscribe("kds.sync", Box::new(handle.kds_sync_handler()));
+                // table-sync: forwards table status changes across LAN peers.
+                bus.subscribe("table.sync", Box::new(handle.table_sync_handler()));
+                // crdt-sync: forwards offline mutation deltas across LAN peers.
+                bus.subscribe("crdt.sync", Box::new(handle.crdt_sync_handler()));
+                tracing::info!(
+                    "LAN event forwarder handlers registered for sale.completed, order.course_fired, kds.sync, table.sync, and crdt.sync"
+                );
+                registered = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !registered {
+            tracing::warn!(
+                "kernel lock contended after 100ms, LAN handlers not registered — \
+                         LAN event forwarding disabled for this session"
+            );
+        }
+    }
+
+    Ok(())
+}

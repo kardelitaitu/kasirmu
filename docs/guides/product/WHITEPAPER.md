@@ -1,3 +1,10 @@
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE (0 findings, re-verified) · Re-derived rather than inherited; the 2026-10-11 stamp below is kept verbatim. No edit was needed and none was made beyond this stamp and the footer.
+     The technical half was re-checked against the tree: the crate enumeration still names 18 crates under `crates/` plus the workspace's own `foundation`, `qris-core` (`crates/qris-core`), five `platform-*` (core, instance-guard, kernel, startup, sync) and fourteen `modules-*` — the "prefix is a majority, not a rule" sentence is exactly right and was the 2026-10-11 repair's whole point; `kasirmu-media` still exists and is still wired to nothing outside its own crate; the HAL sentence still matches six `#[async_trait]` device traits plus `DriverRegistry`; minSdk 26 still holds in both places.
+     The Redis sentence is the one most likely to rot, because it was written to be falsifiable down to a line number, and it still is: `redis` 0.27 with `tokio-comp` + `connection-manager` at `apps/cloud-server/Cargo.toml:50`, the optional `redis` at `crates/kasirmu-core/Cargo.toml:35`, and a real client — `ConnectionManager`, `SETEX`, `PING` — in `apps/cloud-server/src/redis_backend.rs`. Lockfile resolves 0.27.6.
+     The iOS sentence still holds on both halves: no `apps/*/gen/apple` directory exists and no iOS workflow exists under `.github/workflows/`.
+     NEAR-MISS RECORDED, NOT REPAIRED — `foundation` reads like a crate that only an ADR proposes (ADR-67 D3 names `foundation/src/topology.rs` as a future home that does not exist yet), and the temptation was to strike it as a phantom. It is real: `foundation/Cargo.toml:2` declares `name = "foundation"` and the root `Cargo.toml` lists it as a workspace member. Checking took one `grep`; "repairing" it would have deleted a true sentence.
+     NOT RE-MEASURED, and this is the boundary the 2026-10-11 pass drew first: every performance, reliability, latency and competitive claim — "sub-millisecond latency", "thousands of concurrent transactions", the comparison to alternatives — is a statement about the world, not about this tree. A documentation audit can say the architecture it describes exists; it cannot say it is fast. · Also not re-measured: whether the optional managed-cloud-database offering is sold, and whether the "every feature is off by default" sentence holds for every flag rather than the registry default it was written from. -->
+
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 0 minor) · A whitepaper is a marketing-and-technical hybrid, and this pass separates the two halves explicitly rather than pretending to audit the whole. THE MAJOR IS IN THE TECHNICAL HALF: the crate-naming section was self-contradictory and wrong about the present — its prose said 'Every crate in the workspace follows the `oz-*` prefix' and listed `oz-pos → root workspace / meta-crate`, while the table immediately beneath already carried the correct `kasirmu-*` names and no `oz-pos` exists anywhere (the workspace is `crates/kasirmu-*`, and the desktop app crate is `apps/desktop-tauri` package `kasirmu-app`). Repaired in all three places, and two closing prose mentions of `oz-*`. Three further over-claims corrected to their real status, each re-derived: Redis is described as the Cache/Pub-Sub choice but is not a dependency in any `Cargo.toml`; CockroachDB is named alongside PostgreSQL as a chosen backend but is not a dependency; and the C-FFI inter-op layer is described as provided while no `extern "C"` export exists anywhere under `crates/`. Each is now stated as planned/not-today, matching the standard this page already sets for RocksDB/LMDB ('evaluated but are not dependencies'). VERIFIED CORRECT AND LEFT ALONE: the HAL claim (six async_trait device traits plus `ProtocolCodec`, `DriverRegistry` present, 61 references); minSdk 26 in both `gen/android/app/build.gradle.kts:35` and `tauri.conf.json`; the five-layer stack; `mlua` as the Lua runtime. NOT re-measured: any performance, reliability, latency or competitive claim — those are statements about the world, not about this tree.
 
 · Prior marker retained below, verbatim ·
@@ -41,7 +48,7 @@ In the story, the Wizard of Oz is a small, ordinary man who — from behind a cu
 
 ### Crate Naming Convention
 
-Every crate in the workspace follows the `kasirmu-*` prefix (the older `oz-*` naming was retired in the rebrand), making the ecosystem immediately recognisable as a unified family:
+Most crates in the workspace carry the `kasirmu-*` prefix (the older `oz-*` naming was retired in the rebrand). The prefix is a majority, not a rule: `qris-core`, `foundation`, the five `platform-*` crates and the fourteen `modules-*` crates do not carry it:
 
 ```
 kasirmu-app     →  the desktop application crate (apps/desktop-tauri)
@@ -57,7 +64,7 @@ kasirmu-notification →  email & push notification dispatching
 kasirmu-plugin       →  plugin sandbox & lifecycle (Lua scripting bridge)
 kasirmu-cli          →  command-line tools (migrations, backup, export)
 kasirmu-crypto       →  AES-256-GCM encryption helpers (data at rest)
-kasirmu-media        →  image processing (thumbnails, compression, auto-crop) — stubs
+kasirmu-media        →  image processing (thumbnails, compression, auto-crop) — implemented, wired to nothing
 ```
 
 The `kasirmu-` prefix signals: *this is part of the wizard's toolkit.*
@@ -117,7 +124,7 @@ The `kasirmu-` prefix signals: *this is part of the wizard's toolkit.*
 - **Local Store:** SQLite via `rusqlite` – ACID, zero‑config, works offline on all target platforms.
 - **Cloud Sync / Multi‑store:** PostgreSQL (or CockroachDB) for centralized relational data, replication, and analytics.
 - **Event Log:** the outbox pattern lives in the local SQLite `offline_queue` table (RocksDB/LMDB were evaluated but are not dependencies).
-- **Cache / Pub‑Sub:** Redis is a *planned* addition for fast product look‑ups, pricing rules, and real‑time inventory updates — it is not a workspace dependency today (re-derived 2026-10-11: no `redis` entry in any `Cargo.toml`).
+- **Cache / Pub‑Sub:** Redis is a *workspace* dependency (`redis` 0.27 with `tokio-comp` + `connection-manager`, `apps/cloud-server/Cargo.toml:50`, and an optional `redis` in `crates/kasirmu-core/Cargo.toml:35`), used today for the shared snapshot cache and rate limiter. The broader use — fast product look‑ups, pricing rules and real‑time inventory pushes to terminals — is the part still planned.
 - **Sync Flow:** Edge SQLite writes are appended to an outbox; a background daemon streams changes to PostgreSQL; Redis notifies terminals of updates.
 
 These choices balance performance, reliability, and scalability across small boutiques to large chain deployments.
@@ -134,7 +141,7 @@ These choices balance performance, reliability, and scalability across small bou
 - **Deterministic Performance:** Sub-millisecond latency for barcode scans and payment authorisations.
 - **Security:** Memory safety and minimal attack surface; optional secure enclave support for cryptographic operations.
 - **Extensibility:** Plug-and-play drivers and Lua scripts enable rapid feature addition.
-- **Cross-Platform Reach:** Same core binary runs on Windows, Linux, Android tablets, and iPads.
+- **Cross-Platform Reach:** Same core binary runs on Windows, Linux, and Android tablets. iPad/iOS is **not** built today: there is no `apps/*/gen/apple/` scaffold and no live iOS workflow.
 - **Feature-Toggle Architecture:** Every feature is off by default. Merchants activate only what they need via the Setup Wizard — keeping the UI clean and the system lean.
 - **Composable Modules:** The `kasirmu-*` crate ecosystem lets developers include only the capabilities their deployment requires.
 
@@ -146,5 +153,5 @@ kasir.mu is more than a POS system — it is a **platform**. Like the wizard beh
 
 > *Small codebase. Limitless possibilities.*
 
-> last audited 11-10-26 by docs-auditor
+> last audited 09-12-26 by docs-auditor
 

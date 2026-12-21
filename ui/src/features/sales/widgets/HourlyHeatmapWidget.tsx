@@ -42,7 +42,7 @@ const { sessionToken: rawToken } = useWorkspace();
       // REP-03: the window is the STORE's last 8 days. The backend shifts
       // each cell's day-of-week AND hour by the store offset
       // (hourly_heatmap_shifts_hours_with_store_timezone in
-      // crates/kasirmu-core/src/db/reports_tests.rs:2494), so the range asked
+      // crates/kasirmu-core/src/db/reports_tests.rs:2824), so the range asked
       // for here has to be the store's or the busiest cells fall outside it.
       const rows = await getHourlyHeatmap(
         isoDaysAgo(7, storeTz),

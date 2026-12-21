@@ -27,29 +27,44 @@
 
 /* ── Header ────────────────────────────────────────────────── */
 
+/* Flat, dark toolbar shared with the Restaurant POS chrome: page background,
+   hairline bottom border, muted controls. No navy gradient, no white-on-primary. */
 .retail-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-3);
   padding: var(--space-1_5) var(--space-4);
-  background: var(--color-primary-pos); /* P1-5 fallback: WKWebView <Safari 16.4 ignores colour-mix */
-  background: linear-gradient(180deg, var(--color-primary-pos) 0%, color-mix(in srgb, var(--color-primary-pos) 92%, var(--color-primary-pos-dark)) 100%);
-  color: var(--color-pos-on-primary);
+  background: var(--color-bg);
+  color: var(--color-fg);
   font-size: var(--text-sm);
-  min-height: var(--space-9);
-  border-bottom: 1px solid var(--color-primary-pos-dark); /* P1-5 fallback: WKWebView <Safari 16.4 ignores colour-mix */
-  border-bottom: 1px solid color-mix(in srgb, var(--color-primary-pos-dark) 50%, transparent);
+  min-height: var(--space-12);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
 }
 
 .retail-header-store {
   display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.retail-header-store-text {
+  display: flex;
   flex-direction: column;
+  gap: var(--space-0_5);
+  min-width: 0;
 }
 
 .retail-header-name {
-  font-weight: var(--font-weight-bold);
-  font-size: var(--text-base);
-  letter-spacing: 0.5px;
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--text-sm);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   /* It is an <h1> (a page needs one); the UA's heading margin would push the
      branch and address lines down, so the box is reset to the inline metrics the
      <span> had. Not a new value -- 0, and the two declarations above already
@@ -57,91 +72,122 @@
   margin: 0;
 }
 
-/* The branch suffix (RetailHeader.tsx:86) is the quietest of the three header
-   lines and it carries its own · separator, so it takes a tertiary
-   foreground rather than the .retail-header-address opacity trick (:55-58, this
-   sheet), which would fade the separator with it. Both declarations copied from
-   .retail-cart-line-sku in THIS sheet (:790-793) - the same secondary-text pair,
-   no new value, no new token. */
-.retail-header-branch {
+/* Branch + address sit on one quiet secondary line, separated by a middot.
+   Both inherit this row's size and opacity so the separator is not faded
+   twice; the row itself is white-on-primary at 78%, which keeps it legible
+   on the navy POS header. */
+.retail-header-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   font-size: var(--text-xs);
+  line-height: var(--leading-tight);
   color: var(--color-fg-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.retail-header-address {
-  font-size: var(--text-xs);
-  opacity: 0.8;
+.retail-header-meta-sep {
+  opacity: 0.55;
+}
+
+/* Minimal header for full-screen sub-views (history, tables, stock lookup):
+   same flat toolbar, a real page-sized title and a neutral back chip. */
+.retail-header--minimal {
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-bg-surface);
+}
+
+.retail-header--minimal .retail-header-name {
+  font-size: var(--text-lg);
+}
+
+/* Leading icon-only back control — the Restaurant POS sub-view header pattern
+   (RestaurantSettingsScreens.css .restaurant-settings-back-btn). */
+.retail-header .retail-header-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-fg-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
+}
+
+.retail-header .retail-header-back:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+}
+
+.retail-header .retail-header-back:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-header-right {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
-}
-
-.retail-header-nav-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--space-7);
-  height: var(--space-7);
-  padding: 0;
-  /* POS accent overlay — no token equivalent for white-on-primary at 12% */
-  background: var(--color-bg-elevated); /* P1-5 fallback: WKWebView <Safari 16.4 ignores colour-mix */
-  background: color-mix(in srgb, var(--color-bg-elevated) 12%, transparent);
-  border: none;
-  border-radius: var(--radius-sm);
-  color: var(--color-pos-on-primary);
-  cursor: pointer;
-  transition: background var(--duration-150) var(--ease-out);
-}
-
-.retail-header-nav-btn:hover {
-  /* POS accent overlay hover — no token equivalent for white-on-primary at 22% */
-  background: var(--color-bg-elevated); /* P1-5 fallback: WKWebView <Safari 16.4 ignores colour-mix */
-  background: color-mix(in srgb, var(--color-bg-elevated) 22%, transparent);
-}
-
-.retail-header-nav-btn:focus-visible {
-  outline: 2px solid var(--color-pos-on-primary);
-  outline-offset: 2px;
-}
-
-.retail-header-cashier {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 .retail-header-clock {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 0.0625rem;
+  gap: var(--space-0_5);
   font-variant-numeric: tabular-nums;
-  min-width: 3.125rem;
   text-align: right;
-  line-height: 1.2;
+  line-height: var(--leading-tight);
+  white-space: nowrap;
 }
-.retail-header-date {
-  font-size: var(--text-xs);
-  opacity: 0.85;
+
+.retail-header-time {
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-fg);
 }
-.retail-header-duration {
+
+.retail-header-clock-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   font-size: var(--text-xs);
-  opacity: 0.9;
+  color: var(--color-fg-tertiary);
 }
 
 .retail-shift-badge {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-0_5) var(--space-2);
-  /* POS accent overlay */
-  background: var(--color-bg-elevated); /* P1-5 fallback: WKWebView <Safari 16.4 ignores colour-mix */
-  background: color-mix(in srgb, var(--color-bg-elevated) 12%, transparent);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-full);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-fg-secondary);
+  line-height: var(--leading-tight);
+  white-space: nowrap;
+}
+
+.retail-shift-dot {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--color-fg-tertiary);
+  flex-shrink: 0;
+}
+
+.retail-shift-badge--active .retail-shift-dot {
+  background: var(--color-success);
 }
 
 /* ── Resize handle (drags the cart width) ──────────────────── */
@@ -198,6 +244,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  flex-shrink: 0;
   padding: var(--space-1_5) var(--space-4);
   background: var(--color-primary-pos-light);
   border-bottom: 1px solid var(--color-border);
@@ -229,46 +276,73 @@
 .retail-search-bar {
   display: flex;
   align-items: center;
-  gap: var(--space-1_5);
-  padding: var(--space-1) var(--space-1_5);
-  background: var(--color-bg-surface);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-bg);
   border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
 }
 
-.retail-search-bar svg {
+/* Rounded input field — the Restaurant POS .restaurant-search recipe
+   (bg-input, 1px border, radius-lg, ring on :focus-within). */
+.retail-search-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--space-11);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-input);
+  transition: border-color var(--duration-150) var(--ease-out);
+}
+
+.retail-search-field:focus-within {
+  border-color: var(--color-border-focus);
+  box-shadow: 0 0 0 1px var(--color-border-focus);
+}
+
+.retail-search-field svg {
   flex-shrink: 0;
-  color: var(--color-fg-secondary);
+  color: var(--color-fg-tertiary);
 }
 
 .retail-search-input {
   flex: 1;
+  min-width: 0;
   border: none;
   background: transparent;
   font-size: var(--text-sm);
-  font-family: inherit;
+  font-family: var(--font-sans);
   color: var(--color-fg);
-  padding: var(--space-1) 0;
+  padding: var(--space-2_5) 0;
 }
 
 .retail-search-input::placeholder {
-  color: var(--color-fg-secondary);
+  color: var(--color-fg-tertiary);
 }
 
 .retail-search-input:focus-visible {
   outline: none;
-  box-shadow: inset 0 0 0 2px var(--color-primary-pos);
+  box-shadow: none;
 }
 
 .retail-search-clear {
-  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-8);
+  height: var(--space-8);
+  padding: 0;
   border: none;
-  color: var(--color-fg-secondary);
+  background: none;
+  color: var(--color-fg-tertiary);
   cursor: pointer;
   font-size: var(--text-base);
   line-height: 1;
-  padding: 0 var(--space-1);
-  min-width: 1.5rem;
-  min-height: 1.5rem;
+  flex-shrink: 0;
 }
 
 .retail-search-clear:hover {
@@ -276,16 +350,36 @@
 }
 
 .retail-search-clear:focus-visible {
-  outline: 2px solid var(--color-primary-pos);
+  outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
 }
 
 /* ── Main area: product grid (left) + cart (right) ────────── */
 
 .retail-main {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
+}
+
+/* The sidebar docks over the product panel and pushes the grid right while
+   the cart stays put — the same contract as .restaurant-menu--sidebar-open. */
+.retail-main--sidebar-open .retail-products {
+  padding-left: calc(18rem + var(--space-2) + var(--space-4));
+  transition: padding-left var(--duration-300) var(--ease-out);
+  /* While the sidebar is open the pane's content box is narrower than the
+     page by the sidebar gutter (18rem + space-2 + space-4). At a 1024px
+     window that left 397px for the grid, but the narrow tiers below query
+     .retail-pos (1024px, above 880) so the table kept its SKU + stock +
+     price + action lanes and overflowed to 624px — price and action sat
+     hidden behind the cart, reachable only by horizontal scroll. Making the
+     pushed pane its own query container lets the same 880/640 tiers measure
+     the box the table actually has to fit: the leading SKU lane folds, the
+     table goes table-layout: fixed and the name lane ellipsizes. Scoped to
+     the open state so the closed layout keeps measuring .retail-pos exactly
+     as before. */
+  container-type: inline-size;
 }
 
 /* The page's own query container (ADR-0001 T2 / Slice 5), measured on the box
@@ -301,21 +395,58 @@
 
 /* ── Left panel: product grid ──────────────────────────────── */
 
+/* Left column: the status strips (low-stock filter indicator, load-error
+   banner) stack above the product pane. Without this wrapper they were direct
+   children of the flex-row .retail-main, so a strip rendered as a tall column
+   ~171px wide and squeezed the product pane beside it. */
+.retail-products-column {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
 .retail-products {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   background: var(--color-bg-surface);
   border-right: 1px solid var(--color-border);
 }
 
+/* Wrapper that carries the right-edge scroll affordance — the Restaurant POS
+   .restaurant-categories-area recipe. The strip can scroll horizontally but
+   its overflow is invisible until you try; the gradient hints that more
+   categories sit off-screen. */
+.retail-categories-area {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+  position: relative;
+}
+
+.retail-categories-area::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 1px;
+  width: var(--space-8);
+  background: linear-gradient(to right, transparent, var(--color-bg));
+  pointer-events: none;
+  z-index: 2;
+}
+
 .retail-categories {
   display: flex;
-  gap: 0.0625rem;
-  padding: var(--space-1) var(--space-1) 0;
-  background: var(--color-border-hover);
-  border-bottom: 1px solid var(--color-border-strong);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
   overflow-x: auto;
   overflow-y: hidden;
   flex-wrap: nowrap;
@@ -325,77 +456,112 @@
   scrollbar-width: thin;
 }
 
+/* The tab strip inside the scroller: ARIA tablist wrapping the category pills
+   while the "+ Category" action stays outside the tablist (a plain button is
+   not a tab and must not take a tab stop inside the roving tabindex). */
+.retail-categories-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
 .retail-categories::-webkit-scrollbar {
-  height: 6px;
+  height: 4px;
+}
+
+.retail-categories::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .retail-categories::-webkit-scrollbar-thumb {
   background: var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-full);
 }
 
+/* Category chips — the Restaurant POS .restaurant-category-pill recipe:
+   bg-elevated, 1px border, radius-full, touch-target-min, accent fill active. */
 .retail-cat-btn {
-  padding: var(--space-1_5) var(--space-4);
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-semibold);
-  border: 1px solid var(--color-border-strong);
-  border-bottom: none;
-  background: var(--color-border-hover);
-  color: var(--color-fg-secondary);
-  cursor: pointer;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
   flex-shrink: 0;
+  padding: var(--space-1_5) var(--space-3_5);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-fg-secondary);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  min-height: var(--touch-target-min);
   transition:
-    background-color var(--duration-150) var(--ease-out),
     color var(--duration-150) var(--ease-out),
-    border-color var(--duration-150) var(--ease-out);
+    background-color var(--duration-150) var(--ease-out),
+    border-color var(--duration-150) var(--ease-out),
+    box-shadow var(--duration-150) var(--ease-out),
+    transform var(--duration-150) var(--ease-out);
 }
 
 .retail-cat-btn:hover {
-  background: var(--color-border-hover);
-  color: var(--color-fg-primary);
+  color: var(--color-fg);
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-hover);
+  transform: translateY(-1px);
+}
+
+.retail-cat-btn:active {
+  transform: scale(0.96);
 }
 
 .retail-cat-btn:focus-visible {
-  outline: 2px solid var(--color-primary-pos);
+  outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
   z-index: 1;
 }
 
 .retail-cat-btn--active {
-  background: var(--color-bg-surface);
-  color: var(--color-fg-primary);
-  border-bottom: 2px solid var(--color-accent);
-  margin-bottom: calc(-1 * var(--space-0_5));
-  font-weight: var(--font-weight-bold);
+  color: var(--color-accent-fg);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--color-accent) 35%, transparent);
+}
+
+.retail-cat-btn--active:hover {
+  color: var(--color-accent-fg);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  filter: brightness(1.05);
 }
 
 .retail-cat-btn--add {
-  border: 1px dashed var(--color-accent);
-  background: var(--color-accent-subtle);
+  border: 1px dashed var(--color-border-strong);
+  background: transparent;
   color: var(--color-accent);
-  font-weight: var(--font-weight-bold);
+  box-shadow: none;
 }
 
 .retail-cat-btn--add:hover {
-  background: var(--color-accent);
-  color: var(--color-accent-fg);
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
 }
 
 .retail-add-product-btn {
-  margin-left: var(--space-2);
-  padding: 0 var(--space-3);
-  height: 2rem;
-  font-size: var(--text-xs);
-  font-weight: var(--font-weight-bold);
-  font-family: inherit;
+  margin-left: 0;
+  padding: 0 var(--space-4);
+  height: var(--space-11);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
   background: var(--color-accent);
   color: var(--color-accent-fg);
   border: 1px solid var(--color-accent);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
   cursor: pointer;
   white-space: nowrap;
   transition: filter var(--duration-150) var(--ease-out);
@@ -416,6 +582,18 @@
 .retail-product-table {
   width: 100%;
   border-collapse: collapse;
+  /* Fixed lanes at EVERY width, not only inside the 880px tier. With auto
+     layout the name lane's nowrap content sets the table's min-content width,
+     so a long product name pushed the table past the pane and the trailing
+     action buttons were clipped: measured at 960x800 (pane 605px because the
+     cart takes 340) the table was 624px wide and the edit button sat at
+     x585-613, 8px under the cart edge; at 1024 the pane is 669px and the
+     table already fits, so only that narrow band broke. The declared lanes
+     (sku 140, stock 100, price 140, action 90) keep their widths and the name
+     lane takes the remainder -- measured at 1440 it is 615px either way, so
+     wide layouts are unchanged. The name lane then clips with the ellipsis on
+     .retail-product-btn > span instead of stretching the table. */
+  table-layout: fixed;
   font-size: var(--text-sm);
   line-height: 1;
 }
@@ -424,18 +602,16 @@
   position: sticky;
   top: 0;
   z-index: 10;
-  background: var(--color-dark-bg-pos);
-  padding: 6px var(--space-2);
+  background: var(--color-bg);
+  padding: var(--space-2) var(--space-3);
   text-align: left;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   text-transform: uppercase;
-  color: var(--color-fg-secondary);
-  border-bottom: 2px solid var(--color-border-strong);
-  font-weight: var(--font-weight-bold);
-  letter-spacing: 0.5px;
+  color: var(--color-fg-tertiary);
+  border-bottom: 1px solid var(--color-border);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
   line-height: 1;
-  box-shadow: 0 2px 4px var(--color-dark-bg-pos); /* P1-5 fallback: WKWebView <Safari 16.4 ignores colour-mix */
-  box-shadow: 0 2px 4px color-mix(in srgb, var(--color-dark-bg-pos) 45%, transparent);
 }
 
 .retail-col-sortable {
@@ -444,24 +620,50 @@
   transition: background-color var(--duration-150) var(--ease-out);
 }
 
+/* A sortable header's hit area is the whole cell, not just the text line.
+   Measured before: the button was 119x9px inside a 39px-tall <th> (its own
+   padding was 0), so a click on the header outside the label did nothing and
+   the row had no touch target on desktop. Move the cell padding into the
+   button and give it the 44px touch floor. */
+.retail-product-table th.retail-col-sortable {
+  padding: 0;
+}
+
+/* The sortable header is sticky and paints over scrolled product rows, so its
+   hover tint must stay opaque: --color-bg-hover is a translucent rgba wash,
+   and using it alone let the Price cell underneath bleed through the header
+   (measured: "Rp 1.350.000" collided with the "Price" label on hover). Layer
+   the translucent token over the opaque page background instead. */
 .retail-col-sortable:hover {
-  background: var(--color-border-strong);
-  color: var(--color-fg-primary);
+  background-color: var(--color-bg);
+  background-image: linear-gradient(var(--color-bg-hover), var(--color-bg-hover));
+  color: var(--color-fg);
 }
 
 .retail-th-content {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   gap: var(--space-1);
   width: 100%;
-  /* Sortable headers are now real <button>s — reset the UA button chrome. */
-  padding: 0;
+  min-height: var(--touch-target-min);
+  box-sizing: border-box;
+  /* Sortable headers are now real <button>s — reset the UA button chrome.
+     reset.css centres every button (justify-content: center), which put the
+     "Product Name" label in the middle of a 600px lane while the values
+     under it are left-aligned. Headers follow their column. */
+  padding: var(--space-2) var(--space-3);
   border: none;
   background: none;
   font: inherit;
   color: inherit;
   text-align: inherit;
   cursor: pointer;
+}
+
+.retail-th-content:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
 }
 
 .retail-sort-icon {
@@ -478,31 +680,27 @@
 }
 
 .retail-product-table td {
-  padding: var(--space-1_5) var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--color-border-subtle);
   vertical-align: middle;
-  height: 2.25rem;
+  height: var(--space-12);
   line-height: var(--leading-tight);
 }
 
 .retail-product-row {
   cursor: pointer;
-  height: 2.25rem;
+  height: var(--space-12);
   transition: background-color var(--duration-150) var(--ease-out);
 }
 
-.retail-product-row:nth-child(even) {
-  background: color-mix(in srgb, var(--color-bg-surface), var(--color-border-hover) 25%);
-}
-
 .retail-product-row:hover {
-  background: var(--color-border-hover);
+  background: var(--color-bg-hover);
 }
 
 .retail-product-row:focus-visible {
-  outline: 2px solid var(--color-primary-pos);
+  outline: 2px solid var(--color-border-focus);
   outline-offset: -2px;
-  background: var(--color-border-hover);
+  background: var(--color-bg-hover);
 }
 
 .retail-product-row--out-of-stock {
@@ -529,6 +727,10 @@
   color: var(--color-fg-primary);
   line-height: var(--leading-tight);
   text-align: left !important;
+  /* Required by the table's fixed layout: a fixed-layout cell does not clip
+     its content by default, so without this the nowrap name would paint over
+     the stock lane instead of ellipsizing at its own edge. */
+  overflow: hidden;
 }
 
 .retail-col-name .retail-product-btn {
@@ -545,9 +747,21 @@
   justify-content: flex-start !important;
   gap: var(--space-2);
   width: 100%;
-  height: 2.25rem;
-  min-height: 0;
+  min-width: 0;
+  height: auto;
+  min-height: var(--touch-target-min);
+  overflow: hidden;
   line-height: var(--leading-tight);
+}
+
+/* A long product name ellipsizes on one line instead of wrapping past the
+   fixed row height and painting over the rows below it (the 768px pane
+   squeezed the name lane to ~90px and the wrapped text overlapped). */
+.retail-col-name .retail-product-btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .retail-col-name .retail-product-btn:hover:not(:disabled) {
@@ -586,41 +800,44 @@
 
 .retail-table-add-btn {
   padding: 0;
-  width: 1.75rem;
-  height: 1.5rem;
+  width: var(--space-8);
+  height: var(--space-8);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: var(--color-accent-subtle);
-  color: var(--color-fg-primary);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  color: var(--color-accent-subtle-fg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
   cursor: pointer;
   transition:
     background-color var(--duration-150) var(--ease-out),
-    color var(--duration-150) var(--ease-out);
+    color var(--duration-150) var(--ease-out),
+    border-color var(--duration-150) var(--ease-out);
 }
 
 .retail-table-edit-btn {
   padding: 0;
-  width: 1.75rem;
-  height: 1.5rem;
+  width: var(--space-8);
+  height: var(--space-8);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--color-border-hover);
-  color: var(--color-fg-primary);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  background: var(--color-bg-elevated);
+  color: var(--color-fg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
   cursor: pointer;
   transition:
     background-color var(--duration-150) var(--ease-out),
-    color var(--duration-150) var(--ease-out);
+    color var(--duration-150) var(--ease-out),
+    border-color var(--duration-150) var(--ease-out);
 }
 
 .retail-table-edit-btn:hover {
-  background: var(--color-border-strong);
-  color: var(--color-accent);
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+  border-color: var(--color-border-hover);
 }
 
 /* The weigh action is the THIRD button in the same tile-overlay row -
@@ -636,30 +853,33 @@
    --duration-150/--ease-out timing pair are :root-only tokens, one value for every
    theme by design. */
 .retail-product-weigh-btn {
-  padding: 0;                                   /* from :589 */
-  width: 1.75rem;                               /* from :590 */
-  height: 1.5rem;                               /* from :591 */
-  display: inline-flex;                         /* from :592 */
-  align-items: center;                          /* from :593 */
-  justify-content: center;                      /* from :594 */
-  background: var(--color-border-hover);        /* from :595 */
-  color: var(--color-fg-primary);               /* from :596 */
-  border: 1px solid var(--color-border-strong); /* from :597 */
-  border-radius: var(--radius-sm);              /* from :598 */
-  cursor: pointer;                              /* from :599 */
-  transition:                                   /* from :600-602 */
+  padding: 0;
+  width: var(--space-8);
+  height: var(--space-8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-bg-elevated);
+  color: var(--color-fg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition:
     background-color var(--duration-150) var(--ease-out),
-    color var(--duration-150) var(--ease-out);
+    color var(--duration-150) var(--ease-out),
+    border-color var(--duration-150) var(--ease-out);
 }
 
 .retail-product-weigh-btn:hover {
-  background: var(--color-border-strong);       /* from :606 */
-  color: var(--color-accent);                   /* from :607 */
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+  border-color: var(--color-border-hover);
 }
 
 .retail-table-add-btn:hover:not(:disabled) {
   background: var(--color-accent);
   color: var(--color-accent-fg);
+  border-color: var(--color-accent);
 }
 
 .retail-table-add-btn:disabled {
@@ -678,18 +898,17 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 1.375rem;
-  height: 1.375rem;
-  padding: 0 var(--space-1_5);
-  color: var(--color-pos-on-primary);
+  min-width: var(--space-6);
+  height: var(--space-6);
+  padding: 0 var(--space-2);
   font-size: var(--text-xs);
-  font-weight: var(--font-weight-bold);
-  border-radius: var(--radius-sm);
+  font-weight: var(--font-weight-semibold);
+  border-radius: var(--radius-full);
   line-height: 1;
 }
-.retail-stock-low { background: var(--color-danger); }
-.retail-stock-medium { background: var(--color-warning-pos); }
-.retail-stock-high { background: var(--color-success-pos-darker); }
+.retail-stock-low { background: var(--color-danger-bg); color: var(--color-danger); }
+.retail-stock-medium { background: var(--color-warning-bg); color: var(--color-warning); }
+.retail-stock-high { background: var(--color-success-bg); color: var(--color-success); }
 
 
 /* SKU input bar */
@@ -697,29 +916,30 @@
 .retail-sku-bar {
   display: flex;
   align-items: center;
-  gap: var(--space-1_5);
-  padding: var(--space-1) var(--space-1_5);
-  background: var(--color-bg-surface);
-  border-top: 1px solid var(--color-border-strong);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-bg);
+  border-top: 1px solid var(--color-border);
 }
 
 .retail-sku-label {
   font-size: var(--text-xs);
-  font-weight: var(--font-weight-bold);
-  color: var(--color-fg-secondary);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-fg-tertiary);
   text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .retail-sku-input {
   flex: 1;
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3);
   font-size: var(--text-sm);
   font-family: var(--font-mono);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-input);
   color: var(--color-fg);
-  min-height: 26px;
-  border-radius: var(--radius-sm);
+  min-height: var(--touch-target-min);
+  border-radius: var(--radius-lg);
   transition:
     border-color var(--duration-150) var(--ease-out),
     background-color var(--duration-150) var(--ease-out),
@@ -727,122 +947,194 @@
 }
 
 .retail-sku-input:focus-visible {
-  border-color: var(--color-primary-pos);
-  background: var(--color-primary-pos-light);
-  box-shadow: 0 0 0 3px var(--color-primary-pos); /* P1-5 fallback */
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary-pos) 20%, transparent);
+  border-color: var(--color-border-focus);
+  background: var(--color-bg-input);
+  box-shadow: 0 0 0 1px var(--color-border-focus);
 }
 
 .retail-sku-go-btn {
-  padding: var(--space-1) var(--space-3);
-  background: var(--color-primary-pos);
-  color: var(--color-pos-on-primary);
-  border: none;
+  padding: 0 var(--space-4);
+  min-height: var(--touch-target-min);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  border: 1px solid var(--color-accent);
   cursor: pointer;
-  font-weight: 700;
+  font-weight: var(--font-weight-semibold);
   font-size: var(--text-sm);
-  font-family: inherit;
-  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  border-radius: var(--radius-lg);
   transition: filter var(--duration-150) var(--ease-out);
 }
 
 .retail-sku-go-btn:hover {
-  filter: brightness(1.15);
+  filter: brightness(1.1);
 }
 
 .retail-sku-go-btn:focus-visible {
-  outline: 2px solid var(--color-primary-pos);
+  outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
 }
 
 /* ── Right panel: cart ─────────────────────────────────────── */
 
+/* Elevated rounded card — the same shell the Restaurant POS cart uses. */
 .retail-cart {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   background: var(--color-bg-elevated);
-  border-left: 1px solid var(--color-border);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-md);
+  margin: var(--space-2) var(--space-2) var(--space-2) 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  min-height: 0;
 }
 
 .retail-cart-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--space-1_5) var(--space-2_5);
-  background: var(--color-primary-pos);
-  color: var(--color-pos-on-primary);
-  font-size: var(--text-sm);
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+
+.retail-cart-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-lg);
   font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  line-height: var(--leading-tight);
+  color: var(--color-fg-primary);
 }
 
-.retail-cart-header span:last-child {
-  font-weight: var(--font-weight-normal);
-  opacity: 0.8;
+.retail-cart-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-5);
+  height: var(--space-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-tight);
 }
 
-.retail-cart-table {
+.retail-cart-lines {
   flex: 1;
   overflow-y: auto;
-  padding: 0;
+  padding: var(--space-1) 0;
+  min-height: 0;
 }
 
-.retail-cart-table-inner {
-  width: 100%;
-  border-collapse: collapse;
+/* ── Cart line card ─────────────────────────────────── */
+
+.retail-cart-line {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-xs);
+  transition:
+    box-shadow var(--duration-150) var(--ease-out),
+    transform var(--duration-150) var(--ease-out),
+    border-color var(--duration-150) var(--ease-out);
+}
+
+.retail-cart-line:hover {
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+  border-color: var(--color-border);
+}
+
+.retail-cart-line:focus-within {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+.retail-cart-line-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.retail-cart-line-name-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.retail-cart-line-name {
+  flex: 1;
+  min-width: 0;
   font-size: var(--text-sm);
-}
-
-.retail-cart-table-inner th {
-  position: sticky;
-  top: 0;
-  /* Opaque so rows scrolling under the header don't bleed through (THM-08);
-     matches the product-table header (--color-dark-bg-pos). */
-  background: var(--color-dark-bg-pos);
-  padding: var(--space-1) var(--space-1_5);
-  text-align: left;
-  font-size: var(--text-xs);
-  text-transform: uppercase;
-  color: var(--color-fg-secondary);
-  border-bottom: 1px solid var(--color-border);
   font-weight: var(--font-weight-semibold);
+  color: var(--color-fg);
+  line-height: var(--leading-tight);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
-.retail-cart-table-inner th:nth-child(3),
-.retail-cart-table-inner th:nth-child(4),
-.retail-cart-table-inner th:nth-child(5) {
-  text-align: right;
+/* Second row under the name: price + Override link, then the course chip and
+   the modifier count badge. Keeps the name row free of chips so long product
+   names wrap cleanly instead of pushing a chip onto its own line. */
+.retail-cart-line-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-1_5);
+  min-width: 0;
 }
 
-.retail-cart-table-inner td {
-  /* 3px (0.1875rem) is sub-token exempt — no --space-* token at this size */
-  padding: 0.1875rem var(--space-1);
-  border-bottom: 1px solid var(--color-border-subtle);
-  vertical-align: middle;
-}
-
-.retail-cart-table-inner td:nth-child(3),
-.retail-cart-table-inner td:nth-child(4),
-.retail-cart-table-inner td:nth-child(5) {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.retail-cart-line-sku {
-  color: var(--color-fg-tertiary);
-  font-size: var(--text-xs);
+.retail-cart-line-price {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1_5);
 }
 
 .retail-cart-line-unit {
   color: var(--color-fg-secondary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .retail-cart-line-subtotal {
-  font-weight: var(--font-weight-semibold);
+  color: var(--color-fg);
   font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.retail-cart-line-side {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+}
+
+.retail-cart-line-side-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 /* Manager-only "Override" affordance on a cart line's unit price. It sits inside
@@ -850,10 +1142,8 @@
    only the link treatment and a touch-sized hit area. Was the one member of the
    retail-cart-line-* family with no rule. */
 .retail-cart-line-override {
-  display: block;
-  margin-top: var(--space-0_5);
   padding: 0;
-  min-height: var(--touch-target-min);
+  min-height: var(--space-6);
   border: none;
   background: none;
   color: var(--color-accent);
@@ -872,81 +1162,100 @@
   outline-offset: 2px;
 }
 
+/* Segmented pill stepper [−] [n] [+] — same control as the restaurant cart. */
 .retail-cart-line-qty {
   display: inline-flex;
   align-items: center;
-  /* 0.1875rem (3px) is sub-token exempt */
-  gap: 0.1875rem;
+  height: var(--space-8);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.retail-cart-line-qty:focus-within {
+  border-color: var(--color-accent);
 }
 
 .retail-cart-qty-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--space-7);
-  height: var(--space-7);
+  width: var(--space-8);
+  height: 100%;
   padding: 0;
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-bg-pos);
-  color: var(--color-fg-primary);
+  border: none;
+  background: transparent;
+  color: var(--color-fg-secondary);
   font-size: var(--text-base);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
   line-height: 1;
-  border-radius: var(--radius-sm);
   transition:
-    background-color var(--duration-150) var(--ease-out),
-    color var(--duration-150) var(--ease-out),
-    border-color var(--duration-150) var(--ease-out);
+    background-color var(--duration-100) var(--ease-out),
+    color var(--duration-100) var(--ease-out);
 }
 
 .retail-cart-qty-btn:hover {
-  background: var(--color-border-hover);
-  border-color: var(--color-primary-pos);
+  background: var(--color-bg-elevated);
+  color: var(--color-fg);
 }
 
 .retail-cart-qty-btn:focus-visible {
-  outline: 2px solid var(--color-primary-pos);
-  outline-offset: 1px;
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
 }
 
 .retail-cart-qty-value {
   min-width: var(--space-5);
   text-align: center;
+  font-size: var(--text-xs);
   font-weight: var(--font-weight-semibold);
+  color: var(--color-fg);
   font-variant-numeric: tabular-nums;
 }
 
 .retail-cart-remove-btn {
-  background: none;
-  border: none;
-  color: var(--color-danger);
-  cursor: pointer;
-  font-size: var(--text-md);
-  padding: var(--space-1) var(--space-1_5);
-  line-height: 1;
-  min-width: var(--space-11);
-  min-height: var(--space-11);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: var(--space-8);
+  height: var(--space-8);
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-surface);
+  color: var(--color-fg-tertiary);
+  cursor: pointer;
+  font-size: var(--text-md);
+  line-height: 1;
+  transition:
+    background-color var(--duration-100) var(--ease-out),
+    border-color var(--duration-100) var(--ease-out),
+    color var(--duration-100) var(--ease-out);
 }
 
 .retail-cart-remove-btn:hover {
-  color: var(--color-danger-hover);
+  color: var(--color-danger);
+  border-color: var(--color-danger);
+  background: var(--color-danger-bg);
 }
 
 .retail-cart-remove-btn:focus-visible {
-  outline: 2px solid var(--color-primary-pos);
-  outline-offset: 2px;
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 1px;
 }
 
 /* Totals section */
 
+.retail-cart-footer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg-elevated);
+}
+
 .retail-cart-totals {
-  border-top: 2px solid var(--color-border-strong);
-  padding: var(--space-1_5) var(--space-2_5);
-  background: var(--color-bg-pos);
+  padding: var(--space-2) var(--space-4) var(--space-1);
 }
 
 .retail-total-row {
@@ -954,9 +1263,10 @@
   justify-content: space-between;
   font-size: var(--text-sm);
   padding: var(--space-0_5) 0;
+  color: var(--color-fg-secondary);
 }
 
-/* Caution strip on the tax-estimate row (RetailCartPanel.tsx:386). It is ALSO a
+/* Caution strip on the tax-estimate row (RetailCartPanel.tsx:360). It is ALSO a
    .retail-total-row (:881-886, this sheet), which already supplies display,
    justify-content, font-size and padding - so only the colour pair is added
    here, background + foreground from one family, the pattern copied from
@@ -982,64 +1292,105 @@
 
 .retail-cart-actions {
   display: flex;
-  gap: var(--space-1);
-  padding: var(--space-1_5) var(--space-2_5);
-  background: var(--color-border-hover);
-  border-top: 1px solid var(--color-border);
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-4);
+  background: transparent;
 }
 
-/* The attached-customer chip under the cart totals (RetailCartPanel.tsx:398):
-   icon + name. Named retail-customer-* but it belongs to the CART, so it is
-   styled with the cart's type scale rather than the customer modal's. Was
-   undefined while the rest of the family (retail-customer-overlay, -modal…,
-   :1207+) was complete. */
+.retail-cart-actions-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* The attached-customer strip between the totals and the cart actions
+   (RetailCartPanel.tsx:417): icon + name + remove. Full-width row aligned with
+   the totals/actions padding (--space-4) so it no longer hugs the card edge,
+   and tall enough to read at a glance instead of the old 8.75px pill. */
 .retail-customer-badge {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: var(--space-1);
-  max-width: 100%;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-full, 9999px);
-  background: var(--color-bg-subtle);
+  gap: var(--space-2);
+  margin: 0 var(--space-4);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  min-height: var(--space-8);
+  min-width: 0;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-surface);
   color: var(--color-fg-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
+}
+
+.retail-customer-badge-icon {
+  flex-shrink: 0;
+  color: var(--color-fg-tertiary);
+}
+
+.retail-customer-badge-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-fg);
+}
+
+.retail-customer-badge-remove {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-6);
+  height: var(--space-6);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-fg-tertiary);
+  font-size: var(--text-md);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-100) var(--ease-out),
+    color var(--duration-100) var(--ease-out);
+}
+
+.retail-customer-badge-remove:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+}
+
+.retail-customer-badge-remove:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 1px;
 }
 
 .retail-cart-action-btn {
   flex: 1;
-  padding: var(--space-2_5) 0;
+  padding: var(--space-2) 0;
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
+  font-weight: var(--font-weight-semibold);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-surface);
+  color: var(--color-fg-secondary);
   cursor: pointer;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
   font-family: inherit;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   transition:
     background-color var(--duration-150) var(--ease-out),
     border-color var(--duration-150) var(--ease-out),
-    box-shadow var(--duration-150) var(--ease-out),
-    transform var(--duration-150) var(--ease-out),
     color var(--duration-150) var(--ease-out);
 }
 
 .retail-cart-action-btn:focus-visible {
-  outline: 2px solid var(--color-primary-pos);
+  outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
 }
 
 .retail-cart-action-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-sm);
-}
-
-.retail-cart-action-btn:active:not(:disabled) {
-  transform: translateY(0) scale(0.98);
-  box-shadow: none;
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
 }
 
 .retail-cart-action-btn:disabled {
@@ -1047,108 +1398,157 @@
   cursor: default;
 }
 
+/* Primary checkout action — full-width accent button, matching the restaurant Pay bar. */
 .retail-cart-action-btn--pay {
-  background: var(--color-success-pos);
-  color: var(--color-pos-on-primary);
-  border-color: var(--color-success-pos);
-  box-shadow: 0 2px 4px var(--color-success-pos); /* P1-5 fallback */
-  box-shadow: 0 2px 4px color-mix(in srgb, var(--color-success-pos) 36%, transparent);
+  flex: none;
+  width: 100%;
+  padding: var(--space-3) 0;
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-semibold);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-fg);
 }
 
 .retail-cart-action-btn--pay:hover:not(:disabled) {
-  background: var(--color-success-pos);
-  box-shadow: 0 6px 16px var(--color-success-pos); /* P1-5 fallback */
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-success-pos) 50%, transparent);
-}
-
-.retail-cart-action-btn--hold {
-  background: var(--color-bg-pos);
-  color: var(--color-fg-primary);
-}
-
-.retail-cart-action-btn--hold:hover:not(:disabled) {
-  background: var(--color-border-hover);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+  color: var(--color-accent-fg);
 }
 
 .retail-cart-action-btn--void {
-  background: var(--color-danger-hover);
-  color: var(--color-pos-on-primary);
-  border-color: var(--color-danger-700);
+  color: var(--color-danger);
+  border-color: var(--color-danger);
 }
 
 .retail-cart-action-btn--void:hover:not(:disabled) {
-  background: var(--color-danger-700);
-  box-shadow: 0 4px 12px var(--color-danger-hover); /* P1-5 fallback */
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--color-danger-hover) 40%, transparent);
-}
-
-.retail-cart-action-btn--discount {
-  background: var(--color-bg-pos);
-  color: var(--color-fg-primary);
-}
-
-.retail-cart-action-btn--discount:hover:not(:disabled) {
-  background: var(--color-border-hover);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
 }
 
 /* ── Function bar (bottom) ─────────────────────────────────── */
+/* Flat bar of rounded shortcut chips, matching the header/search/toolbar
+   family. The keycap is a small outlined mono chip instead of the old
+   glow-on-navy treatment. */
 
 .retail-fn-bar {
   display: flex;
-  background: var(--color-dark-bg-pos);
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  background: var(--color-bg);
+  border-top: 1px solid var(--color-border);
   color: var(--color-fg-secondary);
   font-size: var(--text-xs);
-  min-height: 28px;
+  min-height: var(--space-11);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+/* Vertical rule between action clusters (sale ops / lookups / shift & admin),
+   the same grouping the shortcut manifest and help overlay use. */
+.retail-fn-sep {
+  flex-shrink: 0;
+  align-self: center;
+  width: 1px;
+  height: var(--space-5);
+  margin: 0 var(--space-1);
+  background: var(--color-border);
 }
 
 .retail-fn-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-3);
-  background: transparent;
-  border: none;
-  border-right: 1px solid var(--color-dark-border-pos);
+  gap: var(--space-1_5);
+  height: var(--space-9);
+  padding: 0 var(--space-2_5);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
   color: var(--color-fg-secondary);
-  font-size: var(--text-xs);
-  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  font-family: var(--font-sans);
+  line-height: var(--leading-tight);
+  white-space: nowrap;
   cursor: pointer;
   position: relative;
+  flex-shrink: 0;
   transition:
     background-color var(--duration-150) var(--ease-out),
-    color var(--duration-150) var(--ease-out);
+    color var(--duration-150) var(--ease-out),
+    border-color var(--duration-150) var(--ease-out);
+}
+
+/* The bar must stay one row at the narrowest window (960px): labels step down
+   to the compact size and the cluster rules give up their margins, which is
+   what keeps all 13 buttons on-screen without horizontal scrolling. */
+@container (max-width: 1180px) {
+  .retail-fn-btn {
+    height: var(--space-8);
+    padding: 0 var(--space-2);
+    gap: var(--space-1);
+    font-size: var(--text-xs);
+  }
+
+  .retail-fn-sep {
+    margin: 0 var(--space-0_5);
+  }
+}
+
+/* The SKU lane folds above the 880px tier as well: the container is the page,
+   but the cart takes 340px of it, so the table pane is page - 355px. Measured
+   at 960x800 the pane is 605px; with the SKU lane kept the name lane is only
+   135px (the longest product name truncates at "AMD Ryzen 7 7…"), while the
+   narrower 880px page already gets 195px after SKU folds -- widening the window
+   from 880 to 960 SHRANK the name lane. Hiding SKU up to the page width where
+   the name lane would match 880's 195px (page - 825 >= 195 -> 1020px) keeps the
+   name lane monotonic across the ladder. 1024px, the next common width, keeps
+   the SKU lane and gets a 199px name lane. */
+@container (max-width: 1020px) {
+  .retail-col-sku {
+    display: none;
+  }
 }
 
 .retail-fn-btn:hover {
-  background: var(--color-dark-border-pos);
-  color: var(--color-fg-primary);
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-hover);
+  color: var(--color-fg);
 }
 
 .retail-fn-btn:hover .retail-fn-key {
-  transform: translateY(-1px);
-  color: var(--color-pos-on-primary);
-  text-shadow: 0 0 6px var(--color-fn-key-pos); /* P1-5 fallback */
-  text-shadow: 0 0 6px color-mix(in srgb, var(--color-fn-key-pos) 60%, transparent);
+  color: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .retail-fn-btn:active {
-  background: var(--color-dark-border-pos);
+  background: var(--color-bg-hover);
 }
 
 .retail-fn-btn:focus-visible {
-  outline: 2px solid var(--color-fn-key-pos);
-  outline-offset: -2px;
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-fn-key {
-  font-weight: var(--font-weight-bold);
-  color: var(--color-fn-key-pos);
-  font-size: var(--text-xs);
-  min-width: 1.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-6);
+  height: var(--space-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-subtle);
+  color: var(--color-fg-tertiary);
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
   transition:
-    transform var(--duration-150) var(--ease-out),
     color var(--duration-150) var(--ease-out),
-    text-shadow var(--duration-150) var(--ease-out);
+    border-color var(--duration-150) var(--ease-out);
 }
 
 .retail-fn-btn:disabled {
@@ -1157,8 +1557,101 @@
 }
 
 .retail-fn-btn:disabled:hover {
-  background: transparent;
+  background: var(--color-bg-elevated);
+  border-color: var(--color-border);
   color: var(--color-fg-secondary);
+}
+
+/* The retail POS is a fullscreen branch with no shell ancestor, so the fixed
+   .memo-stack falls back to its :root --space-6 gutter and painted over the
+   function bar (measured 1440x900: fn bar y 860.5-900, stack y 742-879 — the
+   left F1-F7 chips were covered 18.5px deep). Clear the bar's own height
+   (--space-11) plus the same gutter, mirroring the settings-footer override.
+   The SKU bar sits directly above the function bar and is also bottom chrome:
+   with only the fn bar cleared, two live memos landed on y 704-841 and painted
+   over the SKU input (y 814-849), hiding the typed barcode. Its height is the
+   touch-min control (44px) + the bar's vertical padding (2 * --space-2) + the
+   1px top border, so the inset adds that whole bar too. */
+body:has(.retail-fn-bar) {
+  --memo-bottom-inset: calc(
+    var(--space-11) + var(--touch-target-min) + 2 * var(--space-2) + 1px + var(--space-6)
+  );
+}
+
+/* The memo stack is fixed (z --z-overlay) and its bubbles re-enable
+   pointer-events on .memo-banner-open, so it physically intercepts clicks on
+   whatever scrolls underneath. Measured 1440x900 with three live memos
+   (?memos=3): stack x 21-499 y 572.5-781.5, last product rows y 566-802 —
+   elementFromPoint(200, 590/660/730/750) returned .memo-banner-title /
+   .memo-banner-text, so a click meant for a product opened the memo instead.
+   Reserve the stack's own band at the end of the scrollers, the same
+   contract SettingsNavTree and WorkspaceHome use (inset + 215px for MAX_STACK
+   bubbles + space-2 gap). The main grid ends above the SKU + function bars,
+   which the inset already accounts for, so subtract that chrome (SKU bar =
+   touch-min control + 2 * space-2 padding + 1px border; fn bar = space-11 +
+   1px border). The sub-view scroller runs to the viewport bottom and needs
+   no subtraction. */
+body:has(.memo-stack) .retail-grid {
+  padding-bottom: calc(
+    var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2)
+    - var(--space-11) - var(--touch-target-min) - 2 * var(--space-2) - 2px
+  );
+}
+
+/* Tile view: react-window's Grid renders its own scrollport (role="grid",
+   height: 100%, overflow: auto) INSIDE .retail-grid. Padding on the outer box
+   shrinks that scrollport instead of extending its scroll range (measured
+   1440x900: inner viewport 401px instead of 643px), so in tile view the band
+   moves onto the inner scroller and the outer box keeps no bottom padding. */
+body:has(.memo-stack) .retail-grid:has(> [role="grid"]) {
+  padding-bottom: 0;
+}
+
+body:has(.memo-stack) .retail-grid > [role="grid"] {
+  padding-bottom: calc(
+    var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2)
+    - var(--space-11) - var(--touch-target-min) - 2 * var(--space-2) - 2px
+  );
+}
+
+body:has(.memo-stack) #retail-subview-main {
+  padding-bottom: calc(var(--memo-bottom-inset, var(--space-6)) + 215px + var(--space-2));
+}
+
+/* The reminder popup is fixed (z 900) and its rows are buttons, so it sits on
+   top of the right-hand end of the product rows and eats their clicks: measured
+   1440x900 with one low-stock reminder, popup x 873-1083 y 762-806 over rows
+   ending y 802; at 1024x768 x 457-667 y 630-674 over row 612-671. With the
+   memo stack absent the grid had no bottom padding, so at scroll end the last
+   row stayed under the popup. Reserve the popup's own band on the scroller, the
+   same contract as the memo band above. Popup bottom = space-11 + space-10 +
+   space-6; worst case three rows (low stock, credit, held carts) = 3 * space-8
+   + 2 * space-1 gaps + 2 * space-2 padding + 2px border. Subtracting the fn bar
+   (space-11 + 1px border) and the SKU bar (touch-min + 2 * space-2 + 1px
+   border) leaves space-10 + space-6 + 3 * space-8 + 2 * space-1 - touch-min.
+   The final + space-2 is the same gutter the memo band keeps: without it the
+   last row and a 3-row popup land 0px apart (measured 1440x900).
+   Scoped to when the memo stack is absent: the memo band (242px) is larger, and
+   an equal-specificity override after it would shrink the clearance while a
+   memo is also live. */
+body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid {
+  padding-bottom: calc(
+    var(--space-10) + var(--space-6) + 3 * var(--space-8) + 2 * var(--space-1)
+    - var(--touch-target-min) + var(--space-2)
+  );
+}
+
+/* Tile view: the inner react-window Grid is the scrollport, so the band moves
+   onto it and the outer box drops its padding (see the memo tile rules above). */
+body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid:has(> [role="grid"]) {
+  padding-bottom: 0;
+}
+
+body:has(.retail-reminder-popup):not(:has(.memo-stack)) .retail-grid > [role="grid"] {
+  padding-bottom: calc(
+    var(--space-10) + var(--space-6) + 3 * var(--space-8) + 2 * var(--space-1)
+    - var(--touch-target-min) + var(--space-2)
+  );
 }
 
 /* ── Empty states ──────────────────────────────────────────── */
@@ -1187,11 +1680,31 @@
   animation: retail-breathe var(--duration-3000) var(--ease-in-out) infinite;
 }
 
-.retail-cart-empty span {
+/* Cart empty state mirrors the restaurant cart: a muted bag icon,
+   a title and a one-line hint, no italic or breathing accent. */
+.retail-cart-empty {
+  gap: var(--space-2);
+  padding: var(--space-12) var(--space-6);
   font-style: normal;
+  text-align: center;
+}
+
+.retail-cart-empty svg {
+  margin-bottom: var(--space-2);
+  color: var(--color-fg-tertiary);
+  animation: none;
+}
+
+.retail-cart-empty-title {
   font-weight: var(--font-weight-semibold);
   color: var(--color-fg-secondary);
-  font-size: var(--text-lg);
+  font-size: var(--text-base);
+}
+
+.retail-cart-empty-subtitle {
+  max-width: 24ch;
+  font-size: var(--text-sm);
+  line-height: var(--leading-tight);
 }
 
 @keyframes retail-breathe {
@@ -1240,6 +1753,7 @@
   border-radius: var(--radius-xl);
   padding: var(--space-5);
   min-width: 20rem;
+  max-width: calc(100vw - var(--space-8));
   box-shadow: var(--color-pos-modal-shadow);
   color: var(--color-pos-modal-fg);
   animation: retail-modal-slide-up var(--duration-200) var(--ease-out);
@@ -1339,17 +1853,27 @@
   }
 }
 
+.retail-shift-modal,
+.retail-clear-modal {
+  width: 22rem;
+  padding: var(--space-6);
+}
+
+.retail-shortcuts-modal {
+  width: 22rem;
+  padding: var(--space-6);
+}
+
 .retail-shift-modal h3,
 .retail-discount-modal h3,
 .retail-qty-modal h3,
 .retail-customer-modal h3,
 .retail-held-carts-modal h3,
 .retail-shortcuts-modal h3 {
-  margin: 0 0 var(--space-3);
-  font-size: var(--text-md);
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
   color: var(--color-pos-modal-heading);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
 }
 
 .retail-shift-modal label,
@@ -1367,34 +1891,75 @@
 .retail-discount-modal input,
 .retail-qty-modal input {
   width: 100%;
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--text-sm);
+  min-height: var(--touch-target-min);
+  padding: var(--space-2_5) var(--space-3);
+  font-size: var(--text-base);
   border: 1px solid var(--color-pos-modal-input-border);
   background: var(--color-pos-modal-input-bg);
   color: var(--color-pos-modal-input-fg);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   font-family: inherit;
   box-sizing: border-box;
+  transition:
+    border-color var(--duration-150) var(--ease-out),
+    box-shadow var(--duration-150) var(--ease-out);
+}
+
+.retail-shift-modal textarea {
+  min-height: 4.5rem;
+  resize: vertical;
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+.retail-shift-modal input:focus-visible,
+.retail-shift-modal textarea:focus-visible,
+.retail-discount-modal input:focus-visible,
+.retail-qty-modal input:focus-visible {
+  outline: none;
+  border-color: var(--color-border-focus);
+  box-shadow: inset 0 0 0 1px var(--color-accent-subtle);
+}
+
+.retail-shift-modal input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.retail-shift-modal input[type='number']::-webkit-inner-spin-button,
+.retail-shift-modal input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 .retail-shift-modal-actions {
   display: flex;
-  gap: var(--space-3);
-  margin-top: var(--space-4);
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-pos-modal-input-border);
 }
 
 .retail-shift-modal-actions button {
   flex: 1;
-  padding: var(--space-2_5) var(--space-4);
+  min-height: var(--touch-target-min);
+  padding: var(--space-2) var(--space-4);
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
   border: 1px solid var(--color-pos-modal-btn-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  text-transform: uppercase;
   background: var(--color-pos-modal-btn-bg);
   color: var(--color-pos-modal-btn-fg);
-  transition: background-color var(--duration-150) var(--ease-out);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
+}
+
+.retail-shift-modal-actions button:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-shift-modal-actions button:hover:not(:disabled) {
@@ -1408,14 +1973,15 @@
 }
 
 .retail-shift-confirm-btn {
-  background: var(--color-success-pos);
-  color: var(--color-pos-on-primary);
-  border: 1px solid var(--color-success-pos);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  border: 1px solid var(--color-accent);
 }
 
 .retail-shift-confirm-btn:hover:not(:disabled) {
-  background: var(--color-success-pos-darker);
-  border-color: var(--color-success-pos-darker);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+  color: var(--color-accent-fg);
 }
 
 .retail-shift-confirm-btn--danger {
@@ -1435,43 +2001,8 @@
   font-size: var(--text-sm);
   background: var(--color-danger-bg);
   border: 1px solid var(--color-danger);
+  border-radius: var(--radius-md);
   color: var(--color-danger);
-}
-
-/* ── Sub-view back button ────────────────────────────────── */
-
-.retail-options-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-3);
-  font-size: var(--text-xs);
-  font-weight: var(--font-weight-bold);
-  font-family: inherit;
-  border: 1px solid var(--color-pos-modal-btn-border);
-  background: var(--color-pos-modal-btn-bg);
-  color: var(--color-pos-modal-btn-fg);
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-  transition: background-color var(--duration-150) var(--ease-out);
-}
-
-.retail-options-tab:hover {
-  background: var(--color-pos-modal-btn-hover-bg);
-  color: var(--color-pos-modal-btn-hover-fg);
-}
-
-.retail-options-tab--danger {
-  border-color: var(--color-danger);
-  color: var(--color-danger);
-  background: var(--color-danger-bg);
-}
-
-.retail-options-tab--danger:hover {
-  background: var(--color-danger);
-  color: var(--color-danger-fg);
 }
 
 /* ── Page navigation ──────────────────────────────────────── */
@@ -1485,20 +2016,33 @@
   flex-shrink: 0;
 }
 .retail-page-btn {
-  padding: var(--space-1) var(--space-3);
+  height: var(--space-8);
+  padding: 0 var(--space-3);
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-border-hover);
+  font-weight: var(--font-weight-medium);
+  font-family: var(--font-sans);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-elevated);
   cursor: pointer;
-  color: var(--color-fg-primary);
+  color: var(--color-fg-secondary);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out),
+    border-color var(--duration-150) var(--ease-out);
 }
 .retail-page-btn:disabled {
   opacity: 0.4;
   cursor: default;
 }
 .retail-page-btn:hover:not(:disabled) {
-  background: var(--color-border-hover);
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+  border-color: var(--color-border-hover);
+}
+.retail-page-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 .retail-page-info {
   font-size: var(--text-sm);
@@ -1517,6 +2061,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  flex-shrink: 0;
   padding: var(--space-1_5) var(--space-3);
   background: var(--color-danger-bg);
   border-bottom: 1px solid var(--color-danger);
@@ -1534,7 +2079,7 @@
   flex: 1;
 }
 
-/* Retry inside the caution banner (RetailCartPanel.tsx:388) does the same job as
+/* Retry inside the caution banner (RetailCartPanel.tsx:362) does the same job as
    .retail-load-error-retry - re-run a failed computation from a status strip - so it
    takes that rule whole: 11 declarations from :1491-1503, both :hover declarations
    from :1505-1507, both :focus-visible declarations from :1509-1512. Ten of the
@@ -1693,17 +2238,21 @@
 
 .retail-reminder-popup {
   position: fixed;
-  bottom: var(--space-6);
-  right: var(--space-6);
+  /* Sits above the SKU bar and function bar, and to the left of the cart:
+     anchored to the viewport corner it covered the cart's Pay button and the
+     F-key strip, which is where the cashier needs to tap. The cart width is
+     published by RetailPosScreen as --retail-cart-width (340px fallback). */
+  bottom: calc(var(--space-11) + var(--space-10) + var(--space-6));
+  right: calc(var(--retail-cart-width, 340px) + var(--space-5));
   z-index: 900;
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  min-width: 16rem;
+  min-width: 15rem;
   max-width: 20rem;
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  padding: var(--space-2);
   background: var(--color-bg-popover);
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   animation: retail-reminder-slide-in var(--duration-300) var(--ease-out);
@@ -1715,7 +2264,7 @@
   gap: var(--space-2);
   font-size: var(--text-sm);
   color: var(--color-fg);
-  line-height: 1.4;
+  line-height: var(--leading-tight);
 }
 
 .retail-reminder-row svg {
@@ -1743,9 +2292,16 @@
   font-family: inherit;
   text-align: left;
   width: 100%;
-  border-radius: var(--radius-sm);
-  padding: var(--space-1) var(--space-2);
+  min-height: var(--space-8);
+  border-radius: var(--radius-md);
+  padding: var(--space-1_5) var(--space-2);
   transition: background var(--duration-150) var(--ease-out);
+}
+
+/* The dismiss control floats in the top-right corner; reserve its column on
+   the first row only so the other rows keep the full width. */
+.retail-reminder-popup > .retail-reminder-row:first-of-type {
+  padding-right: var(--space-8);
 }
 
 .retail-reminder-row:hover {
@@ -1768,24 +2324,24 @@
 
 .retail-reminder-dismiss {
   position: absolute;
-  top: var(--space-1);
-  right: var(--space-1);
+  top: var(--space-1_5);
+  right: var(--space-1_5);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: var(--space-11);
-  min-height: var(--space-11);
+  width: var(--space-8);
+  height: var(--space-8);
   padding: 0;
   background: none;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   color: var(--color-fg-tertiary);
   cursor: pointer;
   transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out);
 }
 
 .retail-reminder-dismiss:hover {
-  background: var(--color-bg-surface);
+  background: var(--color-bg-hover);
   color: var(--color-fg);
 }
 
@@ -1806,22 +2362,22 @@
 /* ── Scrollbar ─────────────────────────────────────────────── */
 
 .retail-grid::-webkit-scrollbar,
-.retail-cart-table::-webkit-scrollbar {
+.retail-cart-lines::-webkit-scrollbar {
   width: 6px;
 }
 
 .retail-grid::-webkit-scrollbar-track,
-.retail-cart-table::-webkit-scrollbar-track {
+.retail-cart-lines::-webkit-scrollbar-track {
   background: var(--color-border-hover);
 }
 
 .retail-grid::-webkit-scrollbar-thumb,
-.retail-cart-table::-webkit-scrollbar-thumb {
+.retail-cart-lines::-webkit-scrollbar-thumb {
   background: var(--color-border-strong);
 }
 
 .retail-grid::-webkit-scrollbar-thumb:hover,
-.retail-cart-table::-webkit-scrollbar-thumb:hover {
+.retail-cart-lines::-webkit-scrollbar-thumb:hover {
   background: var(--color-border-strong);
 }
 
@@ -1836,157 +2392,221 @@
   display: flex;
   flex-direction: column;
 }
-.retail-held-carts-modal h3 {
-  font-size: var(--text-base);
-  color: var(--color-pos-modal-heading);
-}
 .retail-held-carts-empty {
   text-align: center;
-  color: var(--color-fg-tertiary);
+  color: var(--color-pos-modal-label);
   font-size: var(--text-sm);
-  padding: var(--space-5) 0;
+  padding: var(--space-6) 0;
 }
 .retail-held-carts-list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-1_5);
 }
 .retail-held-cart-row {
   display: flex;
   align-items: center;
-  background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-hover);
+  background: var(--color-pos-modal-input-bg);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-lg);
+  transition:
+    border-color var(--duration-150) var(--ease-out),
+    background-color var(--duration-150) var(--ease-out);
+}
+.retail-held-cart-row:hover {
+  border-color: var(--color-border-hover);
 }
 .retail-held-cart-info {
   flex: 1;
-  padding: var(--space-2) var(--space-2_5);
+  min-width: 0;
+  padding: var(--space-2_5) var(--space-3);
   cursor: pointer;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: var(--space-0_5);
+  text-align: left;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
 }
 .retail-held-cart-info:hover {
-  background: var(--color-primary-pos-light);
+  background: var(--color-pos-modal-btn-hover-bg);
+}
+.retail-held-cart-info:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
 }
 .retail-held-cart-label {
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
-  color: var(--color-fg);
+  color: var(--color-pos-modal-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .retail-held-cart-meta {
   font-size: var(--text-xs);
-  color: var(--color-fg-secondary);
+  color: var(--color-pos-modal-label);
 }
 .retail-held-cart-delete {
-  padding: var(--space-2) var(--space-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  min-width: var(--space-10);
+  padding: 0 var(--space-3);
   font-size: var(--text-md);
   font-weight: var(--font-weight-bold);
   border: none;
+  border-left: 1px solid var(--color-pos-modal-input-border);
   background: transparent;
   color: var(--color-danger);
   cursor: pointer;
   line-height: 1;
+  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+  transition: background-color var(--duration-150) var(--ease-out);
 }
 .retail-held-cart-delete:hover {
   background: var(--color-danger-bg);
 }
+.retail-held-cart-delete:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
 .retail-held-carts-actions {
   display: flex;
   justify-content: flex-end;
-  margin-top: var(--space-3);
+  margin-top: var(--space-4);
 }
 .retail-held-carts-actions button {
-  padding: var(--space-2) var(--space-6);
+  min-height: var(--touch-target-min);
+  padding: var(--space-2) var(--space-5);
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
+  border: 1px solid var(--color-pos-modal-btn-border);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  text-transform: uppercase;
-  background: var(--color-border-hover);
-  color: var(--color-fg-primary);
+  background: var(--color-pos-modal-btn-bg);
+  color: var(--color-pos-modal-btn-fg);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
+}
+.retail-held-carts-actions button:hover {
+  background: var(--color-pos-modal-btn-hover-bg);
+  color: var(--color-pos-modal-btn-hover-fg);
+}
+.retail-held-carts-actions button:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* ── Discount modal ────────────────────────────────────────── */
 
 /* Base overlay/modal styles inherited from combined block. */
 .retail-discount-modal {
-  min-width: 17.5rem;
+  min-width: 20rem;
 }
-.retail-discount-modal h3 {
-  font-size: var(--text-base);
-  color: var(--color-pos-modal-heading);
+
+/* Segmented pill (% / RP) in the shared modal family's control language. */
+.retail-discount-tabs {
+  display: inline-flex;
+  gap: var(--space-0_5);
+  padding: var(--space-0_5);
+  margin-bottom: var(--space-4);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-pos-modal-input-bg);
+}
+
+.retail-discount-tab {
+  flex: 1;
+  min-width: 5rem;
+  min-height: var(--touch-target-min);
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  font-family: var(--font-sans);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-pos-modal-label);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
+}
+
+.retail-discount-tab:hover {
+  color: var(--color-pos-modal-fg);
+}
+
+.retail-discount-tab:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+.retail-discount-tab--active {
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-weight: var(--font-weight-semibold);
 }
 
 .retail-discount-modal label {
   display: block;
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-semibold);
-  margin-bottom: var(--space-1);
-  color: var(--color-fg-secondary);
-}
-
-.retail-discount-modal input {
-  width: 100%;
-  padding: var(--space-1_5) var(--space-2);
-  font-size: var(--text-sm);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-bg-elevated);
-  box-sizing: border-box;
-  border-radius: var(--radius-md);
-  transition:
-    border-color var(--duration-150) var(--ease-out),
-    box-shadow var(--duration-150) var(--ease-out);
-}
-
-.retail-discount-modal input:focus-visible {
-  border-color: var(--color-primary-pos);
-  box-shadow: 0 0 0 3px var(--color-primary-pos); /* P1-5 fallback */
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary-pos) 20%, transparent);
-}
-
-.retail-discount-tabs {
-  display: flex;
-  margin-bottom: var(--space-3);
-  border: 1px solid var(--color-border-strong);
-}
-.retail-discount-tab {
-  flex: 1;
-  padding: var(--space-1_5) 0;
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: none;
-  cursor: pointer;
-  text-transform: uppercase;
-  background: var(--color-border-hover);
-  color: var(--color-fg-secondary);
-}
-.retail-discount-tab--active {
-  background: var(--color-primary-pos);
-  color: var(--color-pos-on-primary);
+  font-weight: var(--font-weight-medium);
+  margin-bottom: var(--space-1_5);
+  color: var(--color-pos-modal-label);
 }
 
 .retail-discount-actions {
   display: flex;
   gap: var(--space-2);
-  margin-top: var(--space-3);
+  margin-top: var(--space-5);
 }
 
 .retail-discount-actions button {
   flex: 1;
-  padding: var(--space-2) 0;
+  min-height: var(--touch-target-min);
+  padding: var(--space-2) var(--space-4);
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
+  border: 1px solid var(--color-pos-modal-btn-border);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  text-transform: uppercase;
-  background: var(--color-border-hover);
-  color: var(--color-fg-primary);
+  background: var(--color-pos-modal-btn-bg);
+  color: var(--color-pos-modal-btn-fg);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
 }
 
 .retail-discount-actions button:hover {
-  background: var(--color-border-hover);
+  background: var(--color-pos-modal-btn-hover-bg);
+  color: var(--color-pos-modal-btn-hover-fg);
+}
+
+.retail-discount-actions button:last-child {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-fg);
+}
+
+.retail-discount-actions button:last-child:hover {
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+  color: var(--color-accent-fg);
+}
+
+.retail-discount-actions button:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 
@@ -1998,10 +2618,13 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-1_5) var(--space-2_5);
-  background: var(--color-info-bg);
-  border-top: 1px solid var(--color-info);
+  margin: var(--space-2) var(--space-3) 0;
+  padding: var(--space-1_5) var(--space-2);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
   font-size: var(--text-xs);
+  line-height: var(--leading-tight);
   animation: retail-slide-up 200ms var(--ease-out);
 }
 
@@ -2014,125 +2637,61 @@
 
 .retail-undo-bar-label {
   flex: 1;
-  color: var(--color-info);
-  font-weight: var(--font-weight-semibold);
+  min-width: 0;
+  color: var(--color-fg-secondary);
+  font-weight: var(--font-weight-medium);
 }
 
 .retail-undo-bar-btn {
-  /* 3px (0.1875rem) is sub-token exempt */
-  padding: 0.1875rem var(--space-2_5);
+  padding: var(--space-1) var(--space-2_5);
+  min-height: var(--touch-target-min);
   font-size: var(--text-xs);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
   font-family: inherit;
-  background: var(--color-info);
-  color: var(--color-pos-on-primary);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
   border: none;
   cursor: pointer;
-  text-transform: uppercase;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
 }
 
 .retail-undo-bar-btn:hover {
-  opacity: 0.85;
+  background: var(--color-accent-hover);
+}
+
+.retail-undo-bar-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-undo-bar-dismiss {
-  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-7);
+  height: var(--space-7);
+  flex-shrink: 0;
+  background: transparent;
   border: none;
-  color: var(--color-info);
+  color: var(--color-fg-tertiary);
   cursor: pointer;
   font-size: var(--text-base);
-  padding: 0 var(--space-0_5);
-  line-height: 1;
-  opacity: 0.6;
+  padding: 0;
+  line-height: var(--leading-tight);
+  border-radius: var(--radius-md);
 }
 
 .retail-undo-bar-dismiss:hover {
-  opacity: 1;
-}
-
-/* ── Course chip & modifier UI ───────────────────────────────── */
-
-.retail-cart-course-chip-group {
-  position: relative;
-  display: inline-flex;
-}
-
-.retail-cart-course-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 1px 6px;
-  font-size: 10px;
-  font-weight: var(--font-weight-semibold);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-surface);
-  color: var(--color-fg-secondary);
-  cursor: pointer;
-  line-height: 1.4;
-  white-space: nowrap;
-  transition: background var(--duration-150) var(--ease-out), border-color var(--duration-150) var(--ease-out);
-}
-
-.retail-cart-course-chip:hover {
   background: var(--color-bg-hover);
-  border-color: var(--color-accent);
-}
-
-.retail-cart-course-chip--set {
-  background: var(--color-accent-subtle);
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-
-.retail-cart-course-dropdown {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  z-index: 50;
-  min-width: 140px;
-  background: var(--color-bg-popover);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
-  padding: 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  animation: retail-dropdown-in 120ms var(--ease-out);
-}
-
-@keyframes retail-dropdown-in {
-  from { opacity: 0; transform: translateY(-4px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
-.retail-cart-course-option {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  font-size: var(--text-xs);
-  font-weight: var(--font-weight-medium);
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
   color: var(--color-fg);
-  cursor: pointer;
-  text-align: left;
-  transition: background var(--duration-100) var(--ease-out);
 }
 
-.retail-cart-course-option:hover {
-  background: var(--color-bg-hover);
+.retail-undo-bar-dismiss:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
-.retail-cart-course-option--active {
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
-  font-weight: var(--font-weight-semibold);
-}
+/* ── Modifier UI ─────────────────────────────────────────────── */
 
 .retail-cart-modifier-badge {
   display: inline-flex;
@@ -2150,18 +2709,19 @@
 }
 
 .retail-cart-modifier-btn {
-  display: block;
-  margin-top: 2px;
-  width: 100%;
-  padding: 1px 4px;
-  font-size: 9px;
-  font-weight: var(--font-weight-medium);
-  border: 1px solid var(--color-border-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--space-6);
+  height: var(--space-6);
+  padding: 0;
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--color-bg-surface);
   color: var(--color-fg-tertiary);
   cursor: pointer;
-  transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out);
+  transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out), border-color var(--duration-150) var(--ease-out);
 }
 
 .retail-cart-modifier-btn:hover {
@@ -2170,21 +2730,15 @@
   border-color: var(--color-accent);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .retail-cart-course-dropdown { animation: none; }
+.retail-cart-modifier-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 1px;
 }
 
 /* ── Cart line animation ────────────────────────────────────── */
 
-.retail-cart-table-inner tbody tr {
+.retail-cart-line {
   animation: retail-fade-in 180ms var(--ease-out), retail-line-flash 700ms var(--ease-out);
-}
-
-.retail-cart-table-inner tbody tr:focus-within {
-  outline: 2px solid var(--color-primary-pos);
-  outline-offset: -2px;
-  background: var(--color-primary-pos-light); /* P1-5 fallback: WKWebView <Safari 16.4 ignores colour-mix */
-  background: color-mix(in srgb, var(--color-primary-pos-light) 40%, transparent);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -2202,29 +2756,36 @@
 
 /* Base overlay/modal styles inherited from combined block. */
 .retail-qty-modal {
-  min-width: 17.5rem;
+  min-width: 18rem;
+  padding: var(--space-6);
   text-align: center;
 }
 
 .retail-qty-heading {
   margin: 0 0 var(--space-1);
   font-size: var(--text-md);
-  color: var(--color-fg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pos-modal-heading);
 }
 
 .retail-qty-price {
   font-size: var(--text-base);
-  font-weight: var(--font-weight-bold);
-  color: var(--color-success-pos);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-accent);
+  font-variant-numeric: tabular-nums;
   margin-bottom: var(--space-4);
 }
 
 .retail-qty-controls {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   margin-bottom: var(--space-3);
+  padding: var(--space-1);
+  background: var(--color-pos-modal-input-bg);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-full);
 }
 
 .retail-qty-btn {
@@ -2234,30 +2795,44 @@
   align-items: center;
   justify-content: center;
   font-size: var(--text-lg);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-bg-pos);
-  color: var(--color-fg-primary);
+  font-weight: var(--font-weight-semibold);
+  border: none;
+  background: transparent;
+  color: var(--color-fg-secondary);
   cursor: pointer;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-full);
   font-family: inherit;
+  transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out);
 }
 
 .retail-qty-btn:hover {
-  background: var(--color-border-hover);
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+}
+
+.retail-qty-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-qty-input {
   width: 4rem;
   text-align: center;
   font-size: var(--text-xl);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
   padding: var(--space-1);
-  border: 2px solid var(--color-primary-pos);
-  background: var(--color-bg-elevated);
+  border: none;
+  background: transparent;
   color: var(--color-fg);
   font-family: inherit;
+  font-variant-numeric: tabular-nums;
   -moz-appearance: textfield;
+}
+
+.retail-qty-input:focus-visible {
+  outline: none;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--color-border-focus);
 }
 
 .retail-qty-input::-webkit-inner-spin-button,
@@ -2270,6 +2845,7 @@
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
   color: var(--color-fg-secondary);
+  font-variant-numeric: tabular-nums;
   margin-bottom: var(--space-3);
 }
 
@@ -2278,9 +2854,9 @@
 .retail-qty-numpad {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: var(--space-1);
-  margin-bottom: var(--space-3);
-  max-width: 12.5rem;
+  gap: var(--space-1_5);
+  margin-bottom: var(--space-4);
+  max-width: 13.5rem;
   margin-left: auto;
   margin-right: auto;
 }
@@ -2290,21 +2866,28 @@
   min-width: var(--touch-target-comfortable);
   padding: var(--space-2) 0;
   font-size: var(--text-md);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-bg-elevated);
+  font-weight: var(--font-weight-semibold);
+  border: 1px solid var(--color-pos-modal-input-border);
+  background: var(--color-pos-modal-input-bg);
   color: var(--color-fg);
   cursor: pointer;
   font-family: inherit;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
+  transition: background var(--duration-150) var(--ease-out), border-color var(--duration-150) var(--ease-out);
 }
 
 .retail-qty-num-btn:hover {
-  background: var(--color-bg-surface);
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-hover);
 }
 
 .retail-qty-num-btn:active {
-  background: var(--color-border-hover);
+  transform: scale(0.97);
+}
+
+.retail-qty-num-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-qty-actions {
@@ -2314,32 +2897,40 @@
 
 .retail-qty-actions button {
   flex: 1;
-  padding: var(--space-2_5) 0;
-  font-size: var(--text-base);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-fg-tertiary);
+  min-height: var(--touch-target-min);
+  padding: var(--space-2) 0;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  border: 1px solid var(--color-pos-modal-btn-border);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  text-transform: uppercase;
   font-family: inherit;
+  transition: background var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out);
 }
 
 .retail-qty-cancel {
-  background: var(--color-border-hover);
-  color: var(--color-fg-primary);
+  background: var(--color-pos-modal-btn-bg);
+  color: var(--color-pos-modal-btn-fg);
 }
 
 .retail-qty-cancel:hover {
-  background: var(--color-border-hover);
+  background: var(--color-bg-hover);
 }
 
 .retail-qty-confirm {
-  background: var(--color-primary-pos);
-  color: var(--color-pos-on-primary);
-  border-color: var(--color-primary-pos-dark);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  border-color: var(--color-accent);
 }
 
 .retail-qty-confirm:hover {
-  background: var(--color-primary-pos-dark);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.retail-qty-actions button:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* ── Skip-to-content link ──────────────────────────────────── */
@@ -2374,48 +2965,58 @@
 
 .retail-shortcuts-heading {
   margin: 0 0 var(--space-4);
-  font-size: var(--text-md);
-  color: var(--color-fg-primary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pos-modal-heading);
 }
 
 .retail-shortcuts-grid {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: var(--space-1_5) var(--space-4);
+  align-items: center;
   font-size: var(--text-sm);
-  margin-bottom: var(--space-4);
+  line-height: var(--leading-snug);
+  color: var(--color-fg-secondary);
+  margin-bottom: var(--space-5);
 }
 
 .retail-shortcuts-key {
   font-family: var(--font-mono);
-  font-weight: var(--font-weight-bold);
-  background: var(--color-bg-pos);
-  padding: var(--space-0_5) var(--space-1_5);
+  font-weight: var(--font-weight-semibold);
+  background: var(--color-bg-surface);
+  padding: var(--space-0_5) var(--space-2);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-subtle);
   text-align: center;
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   white-space: nowrap;
-  color: var(--color-fg-primary);
+  color: var(--color-fg);
 }
 
 .retail-shortcuts-close {
   width: 100%;
+  min-height: var(--touch-target-min);
   padding: var(--space-2) 0;
   font-size: var(--text-sm);
-  font-weight: var(--font-weight-bold);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-primary-pos);
-  color: var(--color-pos-on-primary);
+  font-weight: var(--font-weight-semibold);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
   cursor: pointer;
-  text-transform: uppercase;
   font-family: inherit;
+  transition: background var(--duration-150) var(--ease-out);
 }
 
 .retail-shortcuts-close:hover {
-  background: var(--color-primary-pos-dark);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.retail-shortcuts-close:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* ── Scan flash overlay ─────────────────────────────────────── */
@@ -2441,29 +3042,21 @@
 
 /* ── Touch-friendly: larger tap targets ─────────────────────── */
 
-.retail-cat-btn {
-  padding: var(--space-2) 1.125rem;
-  font-size: var(--text-sm);
-}
-
-.retail-cart-action-btn {
-  padding: var(--space-3) 0;
-  font-size: var(--text-base);
-}
-
 /* On touch devices, bump interactive targets to meet WCAG 2.5.5 (44×44px). */
 @media (pointer: coarse) {
-  .retail-cart-qty-btn {
-    width: var(--space-11);
+  .retail-cart-line-qty {
     height: var(--space-11);
+  }
+
+  .retail-cart-qty-btn {
+    width: var(--space-10);
     font-size: var(--text-md);
   }
 
   .retail-cart-remove-btn {
     font-size: var(--text-xl);
-    padding: var(--space-1_5) var(--space-2);
-    min-width: var(--space-11);
-    min-height: var(--space-11);
+    width: var(--space-11);
+    height: var(--space-11);
   }
 
   .retail-search-clear {
@@ -2496,98 +3089,117 @@
 
 .retail-edit-modal-dialog {
   width: 100%;
-  max-width: 500px;
+  max-width: 32rem;
+  max-height: calc(100vh - var(--space-8));
   background: var(--color-pos-modal-bg);
   border: 1px solid var(--color-pos-modal-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-xl);
   box-shadow: var(--color-pos-modal-shadow);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  animation: retail-modal-slide-up var(--duration-200) var(--ease-out);
 }
 
 .retail-edit-modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--space-3_5) var(--space-5);
-  background: var(--color-pos-modal-input-bg);
-  border-bottom: 1px solid var(--color-pos-modal-border);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--color-pos-modal-input-border);
 }
 
 .retail-edit-modal-title {
   margin: 0;
-  font-size: var(--text-md);
-  font-weight: 700;
-  color: var(--color-pos-modal-fg);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pos-modal-heading);
 }
 
 .retail-edit-modal-close {
-  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
+  background: transparent;
   border: none;
-  font-size: var(--text-2xl);
+  font-size: var(--text-xl);
   line-height: 1;
   color: var(--color-pos-modal-label);
   cursor: pointer;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  transition: color var(--duration-150) var(--ease-out);
+  border-radius: var(--radius-md);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
 }
 
 .retail-edit-modal-close:hover {
+  background: var(--color-bg-hover);
   color: var(--color-pos-modal-fg);
 }
 
+.retail-edit-modal-close:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
 .retail-edit-modal-form {
-  padding: var(--space-5);
+  padding: var(--space-4) var(--space-5) var(--space-5);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
   background: var(--color-pos-modal-bg);
+  overflow-y: auto;
 }
 
 .retail-edit-form-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   flex: 1;
+  min-width: 0;
 }
 
 .retail-edit-form-row {
   display: flex;
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
 
 .retail-edit-label {
-  font-size: var(--text-xs);
-  font-weight: 600;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
   color: var(--color-pos-modal-label);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
 }
 
 .retail-edit-input {
-  padding: var(--space-2_5) var(--space-3_5);
+  width: 100%;
+  min-height: var(--touch-target-min);
+  padding: var(--space-2_5) var(--space-3);
   font-size: var(--text-base);
   font-family: inherit;
   background: var(--color-pos-modal-input-bg);
-  color: var(--color-pos-modal-fg);
-  border: 1px solid var(--color-pos-modal-border);
-  border-radius: var(--radius-sm);
+  color: var(--color-pos-modal-input-fg);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-md);
   text-align: left !important;
-  transition: border-color var(--duration-150) var(--ease-out);
+  box-sizing: border-box;
+  transition:
+    border-color var(--duration-150) var(--ease-out),
+    box-shadow var(--duration-150) var(--ease-out);
 }
 
-.retail-edit-input:focus {
-  outline: 2px solid var(--color-success-pos);
-  outline-offset: -1px;
-  border-color: var(--color-success-pos);
+.retail-edit-input:focus,
+.retail-edit-input:focus-visible {
+  outline: none;
+  border-color: var(--color-border-focus);
+  box-shadow: inset 0 0 0 1px var(--color-accent-subtle);
 }
 
 .retail-edit-input--readonly {
   background: var(--color-pos-modal-bg);
   color: var(--color-pos-modal-label);
-  border-color: var(--color-pos-modal-border);
+  border-color: var(--color-pos-modal-input-border);
   font-family: var(--font-mono);
   cursor: not-allowed;
   opacity: 0.8;
@@ -2597,20 +3209,28 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--space-3);
-  margin-top: 8px;
+  gap: var(--space-2);
+  margin-top: 0;
   padding-top: var(--space-4);
-  border-top: 1px solid var(--color-pos-modal-border);
+  border-top: 1px solid var(--color-pos-modal-input-border);
 }
 
 .retail-edit-modal-btn {
-  padding: var(--space-2_5) var(--space-5);
-  font-size: var(--text-base);
-  font-weight: 700;
-  font-family: inherit;
-  border-radius: var(--radius-sm);
+  min-height: var(--touch-target-min);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  transition: background-color var(--duration-150) var(--ease-out);
+  transition:
+    background-color var(--duration-150) var(--ease-out),
+    color var(--duration-150) var(--ease-out);
+}
+
+.retail-edit-modal-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 .retail-edit-modal-btn--secondary {
@@ -2625,28 +3245,20 @@
 }
 
 .retail-edit-modal-btn--primary {
-  background: var(--color-success-pos);
-  color: var(--color-pos-modal-btn-hover-fg);
-  border: 1px solid var(--color-success-pos);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  border: 1px solid var(--color-accent);
 }
 
 .retail-edit-modal-btn--primary:hover {
-  background: var(--color-success-pos-darker);
-  border-color: var(--color-success-pos-darker);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+  color: var(--color-accent-fg);
 }
 
 /* ── Inline-style extraction (P2-P4) ────────────────────────────── */
 /* Static inline styles moved out of JSX into semantic classes.
    Kept inline: runtime values (cart width, category hue). */
-
-/* Cart table header column widths — fixed px on purpose: the cart table
-   is layout-critical and must not shrink at minimum supported resolution
-   (11.4px root scales rem down ~29%). width is not token-checked. */
-.retail-cart-th-num { width: 40px; }
-.retail-cart-th-qty { width: 56px; }
-.retail-cart-th-price { width: 72px; }
-.retail-cart-th-subtotal { width: 80px; }
-.retail-cart-th-actions { width: 24px; }
 
 /* ── Narrow-container tier (ADR-0001 T2 / Slice 5) ────────────────
    Replaces the viewport-width assumption this page's layout used to carry
@@ -2669,15 +3281,13 @@
    is the same measurement inside the shell and stays correct outside it.
    Desktop landscape (a content slot >= 880px) renders exactly as before. */
 @container (max-width: 880px) {
-  .retail-cart-table-inner th:nth-child(2),
-  .retail-cart-table-inner td:nth-child(2),
-  .retail-cart-table-inner th:nth-child(5),
-  .retail-cart-table-inner td:nth-child(5) {
-    display: none;
-  }
-
-  .retail-col-sku {
-    display: none;
+  /* The fixed table layout and the name-lane clip now live on the base rules
+     (the 960px window needed the same treatment: its pane is 605px while the
+     page container is 960px, above this tier). This tier keeps only what is
+     NEW at 880px: the grid becomes a horizontal scroller for column sets the
+     lane widths cannot fit. */
+  .retail-grid {
+    overflow-x: auto;
   }
 }
 
@@ -2715,25 +3325,8 @@
 
    Desktop landscape (a content slot >= 880px) renders exactly as before. */
 @container (max-width: 640px) {
-  .retail-product-table {
-    table-layout: fixed;
-  }
-
-  /* Fixed layout sizes the name lane to whatever is left; without a clip
-     a long name would paint over the price lane rather than end. */
-  .retail-col-name {
-    overflow: hidden;
-  }
-
   .retail-col-stock {
     display: none;
-  }
-
-  /* Any custom column set wider than the pane scrolls instead of losing its
-     right edge: .retail-grid carries overflow-y only, so an over-wide table
-     is clipped today. */
-  .retail-grid {
-    overflow-x: auto;
   }
 
   .retail-search-bar,
@@ -2741,16 +3334,6 @@
   .retail-fn-bar {
     flex-wrap: wrap;
   }
-}
-
-/* Cart line name row (product name + course chip + modifier badge) */
-.retail-cart-line-name {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex-wrap: wrap;
-  font-weight: 600;
-  font-size: var(--text-xs);
 }
 
 /* Modifier names sub-line under the product name */
@@ -2777,40 +3360,74 @@
 
 /* Header store logo */
 .retail-header-logo {
-  height: 2rem;
-  margin-right: var(--space-2);
+  height: var(--space-8);
+  width: auto;
+  max-width: var(--space-12);
+  object-fit: contain;
+  flex-shrink: 0;
 }
-
-/* Shift badge in idle (no active shift) state */
-.retail-shift-badge--idle { opacity: 0.6; }
 
 /* Close-shift modal: opened-at info line */
 .retail-shift-opened-info {
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-4);
   font-size: var(--text-sm);
-  color: var(--color-fg-secondary);
-  margin-bottom: var(--space-2_5);
+  color: var(--color-pos-modal-label);
+  background: var(--color-pos-modal-input-bg);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-md);
 }
 
 /* Close-shift modal: notes label */
-.retail-shift-notes-label { margin-top: var(--space-2); }
+.retail-shift-notes-label { margin-top: var(--space-3); }
 
 /* Closed shift summary body */
 .retail-shift-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
   font-size: var(--text-sm);
-  line-height: 1.8;
+  line-height: var(--leading-snug);
+  color: var(--color-pos-modal-fg);
+}
+
+.retail-shift-summary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-pos-modal-input-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.retail-shift-summary > div:last-child {
+  border-bottom: none;
+}
+
+.retail-shift-summary-label {
+  color: var(--color-pos-modal-label);
+}
+
+.retail-shift-summary-value {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pos-modal-fg);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Credit list modal: scrollable body (overrides shared modal base) */
 .retail-credit-modal {
   max-height: 70vh;
   overflow-y: auto;
-  width: 30rem;
+  width: 32rem;
+  padding: var(--space-6);
 }
 
 /* Credit list: empty state */
 .retail-credit-empty {
-  padding: var(--space-4);
+  padding: var(--space-6) var(--space-4);
   text-align: center;
+  font-size: var(--text-sm);
   color: var(--color-fg-tertiary);
 }
 
@@ -2821,36 +3438,68 @@
   border-collapse: collapse;
 }
 
-.retail-credit-table th,
-.retail-credit-table td {
-  padding: var(--space-1);
+.retail-credit-table th {
+  padding: var(--space-2) var(--space-2_5);
+  font-size: var(--text-2xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-fg-tertiary);
+  border-bottom: 1px solid var(--color-border);
 }
 
-.retail-credit-table thead tr { border-bottom: 1px solid var(--color-border); }
-.retail-credit-table tbody tr { border-bottom: 1px solid var(--color-border-hover); }
+.retail-credit-table td {
+  padding: var(--space-2_5) var(--space-2_5);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.retail-credit-table tbody tr:last-child td { border-bottom: none; }
+.retail-credit-table tbody tr:hover { background: var(--color-bg-hover); }
 
 .retail-credit-th--left { text-align: left; }
 .retail-credit-th--right { text-align: right; }
 .retail-credit-th--center { text-align: center; }
-.retail-credit-td--right { text-align: right; }
+.retail-credit-td--right { text-align: right; font-variant-numeric: tabular-nums; }
 .retail-credit-td--center {
   text-align: center;
   font-size: var(--text-xs);
+  color: var(--color-fg-secondary);
 }
 
 /* Credit list: settle button */
 .retail-credit-settle-btn {
-  padding: var(--space-1) var(--space-2);
+  min-height: var(--touch-target-min);
+  padding: var(--space-1_5) var(--space-3);
   font-size: var(--text-xs);
-  background: var(--color-success-pos);
+  font-weight: var(--font-weight-semibold);
+  font-family: inherit;
+  border-radius: var(--radius-md);
+  background: var(--color-accent);
   color: var(--color-accent-fg);
-  border: none;
+  border: 1px solid var(--color-accent);
   cursor: pointer;
+  transition: background var(--duration-150) var(--ease-out);
+}
+
+.retail-credit-settle-btn:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.retail-credit-settle-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.retail-credit-settle-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* Confirm-dialog body message (clear cart / delete held cart) */
 .retail-modal-message {
   font-size: var(--text-sm);
+  line-height: var(--leading-snug);
   margin: 0 0 var(--space-4);
   color: var(--color-fg-tertiary);
 }
@@ -2934,14 +3583,15 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
-  padding: var(--space-1_5) var(--space-3);
+  height: var(--space-11);
+  padding: 0 var(--space-3);
   font-size: var(--text-sm);
-  font-weight: 600;
-  font-family: inherit;
+  font-weight: var(--font-weight-medium);
+  font-family: var(--font-sans);
   color: var(--color-fg-secondary);
   background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -2951,12 +3601,13 @@
 }
 
 .retail-sort-popularity-btn:hover {
-  color: var(--color-accent);
-  border-color: var(--color-border-strong);
+  color: var(--color-fg);
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-hover);
 }
 
 .retail-sort-popularity-btn--active {
-  color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
   border-color: var(--color-accent);
   background: var(--color-accent-subtle);
 }
@@ -2968,14 +3619,18 @@
 }
 
 .retail-col-toggle-btn {
-  padding: var(--space-1_5) var(--space-3);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  height: var(--space-11);
+  padding: 0 var(--space-3);
   font-size: var(--text-sm);
-  font-weight: 600;
-  font-family: inherit;
+  font-weight: var(--font-weight-medium);
+  font-family: var(--font-sans);
   color: var(--color-fg-secondary);
   background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -2985,43 +3640,62 @@
 }
 
 .retail-col-toggle-btn:hover {
-  color: var(--color-accent);
-  border-color: var(--color-border-strong);
+  color: var(--color-fg);
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-hover);
 }
 
 .retail-col-toggle-menu {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + var(--space-1_5));
   right: 0;
   z-index: 500;
-  min-width: 220px;
-  padding: var(--space-2);
+  min-width: 13.5rem;
+  max-height: min(70vh, 32rem);
+  overflow-y: auto;
+  padding: var(--space-1_5);
   background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0_5);
 }
 
+/* reset.css centres every button's content; a checklist row must start at the
+   left edge so the checkboxes line up in one column (measured: all ten rows
+   were justify-content:center, so each label floated to its own middle). */
 .retail-col-toggle-item {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1_5) var(--space-2);
+  justify-content: flex-start;
+  gap: var(--space-2_5);
+  width: 100%;
+  min-height: var(--touch-target-min);
+  padding: var(--space-1_5) var(--space-2_5);
   font-size: var(--text-sm);
   font-family: inherit;
-  color: var(--color-fg-primary);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-fg-secondary);
   background: none;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   cursor: pointer;
   text-align: left;
+  transition:
+    background-color var(--duration-100) var(--ease-out),
+    color var(--duration-100) var(--ease-out);
 }
 
 .retail-col-toggle-item:hover {
   background: var(--color-bg-hover);
+  color: var(--color-fg);
+}
+
+.retail-col-toggle-item:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
 }
 
 .retail-col-toggle-check {
@@ -3030,10 +3704,11 @@
   justify-content: center;
   width: 1rem;
   height: 1rem;
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-tight);
   color: transparent;
   border: 1px solid var(--color-border-strong);
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   flex-shrink: 0;
 }
 
@@ -3045,35 +3720,41 @@
 
 .retail-col-toggle-divider {
   height: 1px;
-  margin: var(--space-1_5) 0;
+  margin: var(--space-1_5) var(--space-1);
   background: var(--color-border-subtle);
 }
 
 /* ── ADR #38: row context menu ─────────────────────────────────── */
 .retail-row-context-menu {
   position: fixed;
-  min-width: 200px;
+  min-width: 12.5rem;
   padding: var(--space-1_5);
   background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
 }
 
 .retail-row-menu-item {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  justify-content: flex-start;
+  gap: var(--space-2_5);
   width: 100%;
-  padding: var(--space-2) var(--space-2_5);
+  min-height: var(--space-8);
+  padding: var(--space-1_5) var(--space-2_5);
   font-size: var(--text-sm);
   font-family: inherit;
-  color: var(--color-fg-primary);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-fg-secondary);
   background: none;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   cursor: pointer;
   text-align: left;
+  transition:
+    background-color var(--duration-100) var(--ease-out),
+    color var(--duration-100) var(--ease-out);
 }
 
 .retail-row-menu-item:hover,
@@ -3081,6 +3762,10 @@
   background: var(--color-bg-hover);
   color: var(--color-accent);
   outline: none;
+}
+
+.retail-row-menu-item:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--color-border-focus);
 }
 
 /* ── ADR #36: modal attribute fields ───────────────────────────── */
@@ -3114,14 +3799,18 @@
 }
 
 .retail-view-toggle-btn {
-  padding: var(--space-1_5) var(--space-3);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  height: var(--space-11);
+  padding: 0 var(--space-3);
   font-size: var(--text-sm);
-  font-weight: 600;
-  font-family: inherit;
+  font-weight: var(--font-weight-medium);
+  font-family: var(--font-sans);
   color: var(--color-fg-secondary);
   background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -3131,32 +3820,224 @@
 }
 
 .retail-view-toggle-btn:hover {
-  color: var(--color-accent);
-  border-color: var(--color-border-strong);
+  color: var(--color-fg);
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-hover);
 }
 
 .retail-view-toggle-btn--active {
-  color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
   border-color: var(--color-accent);
-  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-bg-elevated));
+  background: var(--color-accent-subtle);
 }
 
 /* ── Product tile grid (image mode) ──────────────────────────────── */
+/* The Restaurant POS .restaurant-card recipe: elevated card, radius-lg,
+   border + shadow-sm, hover lift with accent border, active press. The
+   tile's sizing lives here now (it used to be an inline style block on
+   the button in RetailProductGrid.tsx) so the stylesheet owns the look. */
 .retail-tile {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-2);
   font-family: inherit;
+  text-align: center;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-150) var(--ease-out),
+    transform var(--duration-200) var(--ease-out),
+    box-shadow var(--duration-200) var(--ease-out);
+}
+
+.retail-tile:hover:not(.retail-tile--disabled) {
+  border-color: var(--color-accent);
+  transform: translateY(-0.125rem);
+  box-shadow: var(--shadow-md);
+}
+
+.retail-tile:active:not(.retail-tile--disabled) {
+  transform: translateY(0) scale(0.985);
+  box-shadow: var(--shadow-sm);
 }
 
 .retail-tile:focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
 }
 
 .retail-tile--disabled {
+  cursor: not-allowed;
+}
+
+/* The dim belongs to the contents, not the button: opacity on the button
+   would also fade the out-of-stock badge that explains the dim. It also
+   must not fade the add badge (now inside the footer), which stays a
+   legible muted "minus" instead of a ghost of a control. */
+.retail-tile--disabled .retail-tile-thumb,
+.retail-tile--disabled .retail-tile-name,
+.retail-tile--disabled .retail-tile-price {
   opacity: 0.55;
 }
 
+/* Add badge — mirrors the Restaurant POS card's pinned circular action
+   badge. Always visible on an in-stock tile (not hover-only): a tablet has
+   no hover, and the badge is what tells a cashier the whole tile is a tap
+   target. The badge is decorative (aria-hidden) because the tile button
+   already carries the product name + price as its accessible name. */
+/* The badge sits in the tile footer beside the price, not absolutely over
+   it: an absolute badge overlapped the second line of long product names
+   (measured 2026-12-15). In flow it never covers the name, and the price
+   centres in the space left of it. */
+.retail-tile-footer {
+  margin-top: auto;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+}
+
+.retail-tile-add-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.retail-tile-add-badge {
+  display: block;
+  flex-shrink: 0;
+  width: var(--space-7);
+  height: var(--space-7);
+  transition:
+    transform var(--duration-150) var(--ease-out),
+    width var(--duration-200) cubic-bezier(0.16, 1, 0.3, 1),
+    height var(--duration-200) cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.retail-tile-add-badge circle {
+  fill: var(--color-bg-hover);
+  transition: fill var(--duration-150) var(--ease-out);
+}
+
+.retail-tile-add-badge path {
+  fill: none;
+  stroke: var(--color-fg-secondary);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke var(--duration-150) var(--ease-out);
+}
+
+.retail-tile:hover:not(.retail-tile--disabled) .retail-tile-add-badge,
+.retail-tile:focus-visible:not(.retail-tile--disabled) .retail-tile-add-badge {
+  transform: scale(1.12);
+}
+
+.retail-tile:hover:not(.retail-tile--disabled) .retail-tile-add-badge circle,
+.retail-tile:focus-visible:not(.retail-tile--disabled) .retail-tile-add-badge circle {
+  fill: var(--color-accent);
+}
+
+.retail-tile:hover:not(.retail-tile--disabled) .retail-tile-add-badge path,
+.retail-tile:focus-visible:not(.retail-tile--disabled) .retail-tile-add-badge path {
+  stroke: var(--color-accent-fg);
+}
+
+.retail-tile:active:not(.retail-tile--disabled) .retail-tile-add-badge {
+  transform: scale(0.92);
+}
+
+.retail-tile:active:not(.retail-tile--disabled) .retail-tile-add-badge circle {
+  fill: var(--color-accent);
+}
+
+.retail-tile:active:not(.retail-tile--disabled) .retail-tile-add-badge path {
+  stroke: var(--color-accent-fg);
+}
+
+/* Added confirmation (400ms) — the tapped tile's badge turns green.
+   The :hover/:active partners below repeat the state at equal-or-higher
+   specificity because the pointer is usually STILL over the tile right
+   after a click: the plain `--added` selectors would lose to the hover
+   rules above and a mouse user would never see the check. */
+.retail-tile--added,
+.retail-tile--added:hover:not(.retail-tile--disabled),
+.retail-tile--added:active:not(.retail-tile--disabled) {
+  border-color: var(--color-success);
+}
+
+.retail-tile--added .retail-tile-add-badge circle,
+.retail-tile--added:hover:not(.retail-tile--disabled) .retail-tile-add-badge circle,
+.retail-tile--added:active:not(.retail-tile--disabled) .retail-tile-add-badge circle {
+  fill: var(--color-success);
+}
+
+.retail-tile--added .retail-tile-add-badge path,
+.retail-tile--added:hover:not(.retail-tile--disabled) .retail-tile-add-badge path,
+.retail-tile--added:active:not(.retail-tile--disabled) .retail-tile-add-badge path {
+  stroke: var(--color-accent-fg);
+}
+
+.retail-tile-add-icon--disabled .retail-tile-add-badge circle {
+  fill: var(--color-bg-hover);
+}
+
+.retail-tile-add-icon--disabled .retail-tile-add-badge path {
+  stroke: var(--color-fg-tertiary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .retail-tile--added .retail-tile-add-badge {
+    animation: retail-add-badge-pop 300ms var(--ease-out);
+  }
+
+  @keyframes retail-add-badge-pop {
+    0%   { transform: scale(0.6); }
+    60%  { transform: scale(1.15); }
+    100% { transform: scale(1); }
+  }
+}
+
 .retail-tile-thumb {
-  /* ProductThumb renders a fixed-size tile; nothing extra needed here. */
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+}
+
+/* Out-of-stock is not only a dimmed card: the dim alone reads as "hovering
+   off" (opacity 0.55) and a cashier on a bright till can miss why the tile
+   does not respond. The badge names the state, like the restaurant card's
+   86 badge. aria-hidden because the button's aria-label already ends with
+   "(Out of stock)" — the visible text is the same fact, not a second one. */
+.retail-tile-out-badge {
+  position: absolute;
+  top: var(--space-1_5);
+  right: var(--space-1_5);
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  height: var(--space-6);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-tight);
+  white-space: nowrap;
 }
 
 /* Both rules are a MOVE, not a design: every declaration below was the inline style
@@ -3181,15 +4062,21 @@
    surface in the app. That is a render change, and this commit is not allowed to make
    one. The literal is also not unprecedented: 11 declarations of exactly
    'line-height: 1.2' already sit in feature sheets. No hex, no rgba, no new step. */
+/* Name is the primary label on a tile, so it takes the step the price used
+   to own (--text-sm, 0.75rem). At --text-xs (0.625rem) the name was smaller
+   than the amount under it, which inverted the hierarchy: the eye landed on
+   the rupiah figure before the product. */
 .retail-tile-name {
-  font-size: var(--text-xs);                                /* RetailProductGrid.tsx:398 */
-  font-weight: var(--font-weight-semibold);                 /* RetailProductGrid.tsx:398 (600) */
-  line-height: 1.2;                                         /* RetailProductGrid.tsx:398 */
-  overflow: hidden;                                         /* RetailProductGrid.tsx:398 */
-  text-overflow: ellipsis;                                  /* RetailProductGrid.tsx:398 */
-  display: -webkit-box;                                     /* RetailProductGrid.tsx:398 */
-  -webkit-line-clamp: 2;                                    /* RetailProductGrid.tsx:398 */
-  -webkit-box-orient: vertical;                             /* RetailProductGrid.tsx:398 */
+  width: 100%;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-tight);
+  color: var(--color-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
 /* Two declarations, both from RetailProductGrid.tsx:399. This is the one judgement in
@@ -3200,8 +4087,10 @@
    So it moves unchanged rather than being removed or re-sized. If the owner decides a
    price must not carry its own size, the declaration to delete is the next line. */
 .retail-tile-price {
-  font-size: var(--text-xs);                                /* RetailProductGrid.tsx:399 */
-  color: var(--color-fg-secondary);                         /* RetailProductGrid.tsx:399 */
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-accent);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── Product image editor (spec 0046b §3.2–3.3) ─────────────────── */
@@ -3320,23 +4209,38 @@
  * and nothing here changes font-size or alignment on any total. */
 .retail-customer-search-input {
   width: 100%;
-  padding: var(--space-2);
-  border: 1px solid var(--color-pos-modal-border);
+  min-height: var(--touch-target-min);
+  padding: var(--space-2_5) var(--space-3);
+  border: 1px solid var(--color-pos-modal-input-border);
   border-radius: var(--radius-md);
-  background: var(--color-pos-modal-bg);
-  color: var(--color-pos-modal-fg);
+  background: var(--color-pos-modal-input-bg);
+  color: var(--color-pos-modal-input-fg);
   font-family: inherit;
   font-size: var(--text-sm);
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-3);
+  transition:
+    border-color var(--duration-150) var(--ease-out),
+    box-shadow var(--duration-150) var(--ease-out);
+}
+
+.retail-customer-search-input:focus-visible {
+  outline: none;
+  border-color: var(--color-border-focus);
+  box-shadow: inset 0 0 0 1px var(--color-accent-subtle);
 }
 
 .retail-customer-search-input::placeholder {
-  color: var(--color-fg-secondary);
+  color: var(--color-pos-modal-label);
 }
 
 .retail-customer-search-list {
   max-height: 18rem;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 calc(var(--space-1) * -1);
+  padding: 0 var(--space-1);
 }
 
 .retail-customer-search-loading,
@@ -3351,19 +4255,42 @@
   display: block;
   width: 100%;
   text-align: left;
-  padding: var(--space-2);
-  border: none;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-pos-modal-fg);
   font-family: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
+  transition:
+    background-color var(--duration-100) var(--ease-out),
+    border-color var(--duration-100) var(--ease-out);
+}
+
+.retail-customer-search-item:hover {
+  background: var(--color-pos-modal-btn-hover-bg);
+}
+
+.retail-customer-search-item:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* Written after its base so the modifier wins on equal specificity. */
 .retail-customer-search-item--selected {
-  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-pos-modal-bg));
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent);
+  color: var(--color-accent-subtle-fg);
+}
+
+/* The name and detail rows carry their own colour on the base item; restate
+   them on the selected fill so the text stays paired with --color-accent-subtle
+   instead of the modal foreground (light-on-light once the brand palette makes
+   the subtle fill opaque). */
+.retail-customer-search-item--selected .retail-customer-search-item-name,
+.retail-customer-search-item--selected .retail-customer-search-item-detail {
+  color: var(--color-accent-subtle-fg);
 }
 
 .retail-customer-search-item-name {
@@ -3375,33 +4302,43 @@
 
 .retail-customer-search-item-detail {
   display: block;
+  margin-top: var(--space-0_5);
   font-size: var(--text-xs);
-  color: var(--color-fg-secondary);
+  color: var(--color-pos-modal-label);
 }
 
 .retail-customer-modal-actions {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
-  margin-top: var(--space-3);
+  margin-top: var(--space-4);
 }
 
 .retail-customer-clear-btn,
 .retail-customer-close-btn {
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--color-pos-modal-border);
+  min-height: var(--touch-target-min);
+  padding: var(--space-1_5) var(--space-4);
+  border: 1px solid var(--color-pos-modal-btn-border);
   border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-pos-modal-fg);
+  background: var(--color-pos-modal-btn-bg);
+  color: var(--color-pos-modal-btn-fg);
   font-family: inherit;
   font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
+  transition: background-color var(--duration-150) var(--ease-out);
+}
+
+.retail-customer-clear-btn:hover,
+.retail-customer-close-btn:hover {
+  background: var(--color-pos-modal-btn-hover-bg);
+  color: var(--color-pos-modal-btn-hover-fg);
 }
 
 /* Focus ring copied from .retail-tile:focus-visible (:3271-3274). */
 .retail-customer-clear-btn:focus-visible,
 .retail-customer-close-btn:focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
 }
 
@@ -3432,4 +4369,248 @@
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
   cursor: pointer;
+}
+
+
+/* ── Left sidebar (mirrors the Restaurant POS sidebar) ──────────── */
+
+.retail-header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.retail-sidebar-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-11);
+  height: var(--space-11);
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  color: var(--color-fg-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--duration-150) var(--ease-out), color var(--duration-150) var(--ease-out), border-color var(--duration-150) var(--ease-out);
+}
+
+.retail-sidebar-toggle:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+}
+
+.retail-sidebar-toggle:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+.retail-sidebar-toggle--active {
+  background: var(--color-bg-hover);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.retail-sidebar {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  bottom: var(--space-2);
+  width: 18rem;
+  height: calc(100% - var(--space-4));
+  max-height: calc(100% - var(--space-4));
+  box-sizing: border-box;
+  opacity: 1;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-lg);
+  z-index: var(--z-dropdown);
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-3);
+  overflow-y: auto;
+  gap: var(--space-1);
+  background: var(--color-bg-elevated);
+}
+
+.retail-sidebar-profile {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2_5) var(--space-3);
+  background: var(--color-bg-hover);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xl);
+  min-width: 0;
+}
+
+.retail-sidebar-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--space-12);
+  height: var(--space-12);
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.retail-sidebar-identity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.retail-sidebar-name {
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.retail-sidebar-role {
+  font-size: var(--text-sm);
+  color: var(--color-fg-tertiary);
+  text-transform: capitalize;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.retail-sidebar-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--touch-target-min);
+  padding: var(--space-2_5) var(--space-3);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-fg-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-100) var(--ease-out), color var(--duration-100) var(--ease-out);
+}
+
+.retail-sidebar-item:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-fg);
+}
+
+.retail-sidebar-item:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
+
+.retail-sidebar-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--space-8);
+  height: var(--space-8);
+  background: transparent;
+  border: none;
+  color: var(--color-fg-secondary);
+  transition: color var(--duration-100) var(--ease-out);
+}
+
+.retail-sidebar-item:hover .retail-sidebar-tile {
+  color: var(--color-fg);
+}
+
+.retail-sidebar-divider {
+  height: 1px;
+  background: var(--color-border-subtle);
+  margin: var(--space-1_5) var(--space-1);
+}
+
+.retail-sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  margin-top: auto;
+  padding: var(--space-2) var(--space-3) 0;
+}
+
+.retail-sidebar-version {
+  font-size: var(--text-xs);
+  color: var(--color-fg-tertiary);
+  letter-spacing: var(--tracking-wide);
+}
+
+.retail-sidebar-copyright {
+  font-size: var(--text-xs);
+  color: var(--color-fg-tertiary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .retail-sidebar {
+    animation: retail-sidebar-slide-in var(--duration-300) cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .retail-sidebar--exiting {
+    animation: retail-sidebar-slide-out var(--duration-300) cubic-bezier(0.16, 1, 0.3, 1) both;
+    pointer-events: none;
+  }
+
+  @keyframes retail-sidebar-slide-in {
+    from { opacity: 0; transform: translateX(calc(-100% - 16px)); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  @keyframes retail-sidebar-slide-out {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(calc(-100% - 16px)); }
+  }
+
+  .retail-sidebar-toggle--active svg {
+    animation: retail-sidebar-icon-rotate var(--duration-300) cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes retail-sidebar-icon-rotate {
+    from { transform: scale(0.9) rotate(-15deg); }
+    to { transform: scale(1) rotate(0); }
+  }
+}
+
+
+/* ── Header / cart helpers kept as explicit hooks ─────────────────
+   The header and cart were restyled to the Restaurant POS UX; these
+   modifiers are still emitted by RetailHeader.tsx and RetailCartPanel.tsx
+   and must resolve to a rule (screenExtraction). They carry no extra
+   decoration — the surrounding rules do the work — but the classes stay
+   real so a future style can target them. */
+.retail-header-branch,
+.retail-header-address {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.retail-header-date,
+.retail-header-duration {
+  white-space: nowrap;
+}
+
+.retail-shift-badge--idle {
+  color: var(--color-fg-tertiary);
+}
+
+.retail-cart-action-btn--discount,
+.retail-cart-action-btn--hold {
+  color: var(--color-fg-secondary);
 }

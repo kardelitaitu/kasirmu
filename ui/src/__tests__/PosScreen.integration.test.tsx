@@ -14,11 +14,11 @@
 //   · undo stack cap of 5 ......... useAnimatedUndoStack.test.ts:63
 //     ("drops the oldest entry when exceeding maxSize"); the 5 comes from
 //     usePosCartActions.ts:219.
-//   · deduction badge + FastPIN ... PosScreenDeductionLocation.test.tsx:135
-//     (badge renders), :359 (badge click opens the FastPIN overlay);
+//   · deduction badge + FastPIN ... PosScreenDeductionLocation.test.tsx:189
+//     (badge renders), :420 (badge click opens the FastPIN overlay);
 //     FastPINOverlay.test.tsx / FastPINOverlayKeyboard.test.tsx.
-//   · course bar + fire buttons .. CourseSelectorBar.test.tsx:109,139
-//     (fire-course-* testids), :151-162 (fireCourse('dessert') /
+//   · course bar + fire buttons .. CourseSelectorBar.test.tsx:112,140
+//     (fire-course-* testids), :177-184 (fireCourse('dessert') /
 //     fireAllCourses actually called); courseFiring.test.tsx:75.
 //   · price override modal ........ PriceOverrideModal.test.tsx plus
 //     PriceOverrideModalSync / -KeyboardEdgeCases / -PriceStep.
@@ -382,7 +382,7 @@ tables-management-label = Table management
 tables-floorplan-label = Floor plan
 tables-load-error = Could not load the floor plan.
 retail-fn-history = Sales History
-retail-fn-stok = Stock Inquiry
+retail-fn-stok = Stock
 kds-title = Kitchen Display
 settings-page-title = Settings
 workspace-modal-title = Workspace Settings
@@ -713,9 +713,11 @@ describe('PosScreen — Payment button (Charge)', () => {
 
   // Was skipped on a WRONG diagnosis, recorded here so it is not repeated:
   // the modal was never broken and the `role="dialog"` name=/payment/i
-  // assertion is correct — PaymentModal.tsx:1157 renders
-  // role="dialog" aria-modal="true" with .aria-label = "Payment"
-  // (sales.ftl:36-37), and `if (!open && !leaving) return null` at :1150 is
+  // assertion is correct — ui/src/features/sales/PaymentModal.tsx:2323 renders
+  // `role="dialog" aria-modal="true"`, with its accessible name coming from the
+  // Fluent ATTRIBUTE `payment-dialog-aria` at shared-ui/locales/sales.ftl:42
+  // (.aria-label = Payment), and `if (!open && !leaving) return null` at
+  // ui/src/features/sales/PaymentModal.tsx:2086 is
   // the only thing suppressing it. The failure was the SELECTOR:
   // getAllByRole('button', { name: /charge/i })[0] matched
   // "Toggle service charge" (pos-cart-service-toggle), which precedes the
@@ -1450,7 +1452,7 @@ describe('PosScreen — Open bills (hold/resume)', () => {
   // — the badge is the only opener and it is hidden at zero — so the premise
   // no longer holds. Replaced by the case below, which proves the list shows
   // what it is given. **The empty state itself was deleted on 2026-09-25 under
-  // R21** (`done-todo-owner-rulings.md:382`): the string, its two locale rows and
+  // R21** (`done-todo-owner-rulings.md:371`): the string, its two locale rows and
   // its `.pos-held-list-empty` rule are gone, so there is no longer a dead
   // branch for a future test to be written against.
   it('lists the held bill in the open bills list', async () => {

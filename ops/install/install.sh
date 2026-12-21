@@ -200,10 +200,17 @@ else
     echo "    warning: running from a pipe — self-verification skipped. Download the script and run ./install.sh to verify it too."
 fi
 
-verify_asset() { # <url> <name> -> prints the verified file path
+verify_asset() { # <url> <name> -> prints ONLY the verified file path on stdout
+    # Progress goes to STDERR on purpose: every caller captures this function
+    # with `X="$(verify_asset ...)"`, so anything printed to stdout becomes
+    # part of the path. The old `echo` lines did exactly that, and the
+    # installer then ran `install ... "$APPIMAGE"` with a multi-line value
+    # ("==> Downloading ...\n    Checksum verified: ...\n/tmp/...") and
+    # died with "No such file or directory" after the download had already
+    # been verified. stderr is not captured, so it still shows on screen.
     local url="$1" name="$2"
     local path="$TMPDIR/$name"
-    echo "==> Downloading $name"
+    echo "==> Downloading $name" >&2
     if ! fetch "$url" "$path"; then
         die "Download failed: $url" 4
     fi
@@ -213,15 +220,26 @@ verify_asset() { # <url> <name> -> prints the verified file path
     if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
         die "Checksum mismatch for $name (expected $expected, got $actual) — aborting. Do not run the installer." 3
     fi
-    echo "    Checksum verified: $name"
+    echo "    Checksum verified: $name" >&2
     echo "$path"
 }
 
 # ── Delegate to the native installer ─────────────────────────────────────
 if [ "$OS" = "Darwin" ]; then
-    DMG="$(verify_asset "$ASSET_URL" "$ASSET_NAME")"
+    # The manifest's darwin-* entry names the in-app UPDATE payload
+    # (*.app.tar.gz), not a DMG — hdiutil cannot mount a tarball. The real
+    # installer is the *.dmg asset release.yml attaches alongside it and
+    # lists in SHA256SUMS.txt (prefer the universal build when present).
+    DMG_NAME="$(awk '$2 ~ /_universal\.dmg$/ {print $2; exit}' "$TMPDIR/SHA256SUMS.txt")"
+    if [ -z "$DMG_NAME" ]; then
+        DMG_NAME="$(awk '$2 ~ /\.dmg$/ {print $2; exit}' "$TMPDIR/SHA256SUMS.txt")"
+    fi
+    if [ -z "$DMG_NAME" ]; then
+        die "Release $MANIFEST_VERSION has no macOS DMG in SHA256SUMS.txt — cannot install." 2
+    fi
+    DMG="$(verify_asset "$RELEASE_BASE/$DMG_NAME" "$DMG_NAME")"
     if [ "$DRY_RUN" = 1 ]; then
-        echo "    Dry run: would mount $ASSET_NAME and copy kasir.mu.app to /Applications."
+        echo "    Dry run: would mount $DMG_NAME and copy kasir.mu.app to /Applications."
         exit 0
     fi
     echo "==> Installing kasir.mu $MANIFEST_VERSION (DMG -> /Applications)"

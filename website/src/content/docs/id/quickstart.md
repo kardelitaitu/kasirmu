@@ -3,7 +3,7 @@ title: Mulai Cepat
 description: Dari unduh hingga kasir siap hitung dalam sekitar 15 menit.
 category: gettingStarted
 order: 2
-updated: "2026-09-30"
+updated: "2026-12-08"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Indonesian counterpart, audited at HEAD in the same pass as the en page. · MINOR: the install line read "paket gratis dimulai saat peluncuran pertama, tanpa perlu akun" (the free plan starts on first launch, no account needed), which overstated the same way its en sibling did — the wizard's default mode is `'linked'` (ProvisioningFlow.tsx:218). Reworded to name both routes. · VERIFIED AND LEFT ALONE: front matter parity with en/quickstart.md is exact (category/order/updated); all nine relative links resolve; the IDR and Asia/Jakarta defaults match ProvisioningFlow.tsx:147-148. · NOT reviewed: the Indonesian prose as copywriting — only the overstated claim was touched. -->
@@ -18,8 +18,10 @@ bila Anda ingin penjelasan lengkapnya.
 
 Unduh dan pasang kasir.mu untuk Windows. Paket gratis dimulai saat
 peluncuran pertama; Anda bisa menjalankannya offline tanpa akun, atau
-menautkan akun untuk memakai sinkron cloud dan perangkat keras. Rincian dan
-kebutuhan sistem ada di [Instalasi](../installation/).
+menautkan akun untuk memakai sinkron cloud. **Perangkat keras juga tidak butuh
+akun** — printer, laci uang, dan pemindai berbicara ke kasir lewat USB, serial,
+Bluetooth, atau LAN, jadi semuanya berfungsi pada kasir yang offline saja.
+Rincian dan kebutuhan sistem ada di [Instalasi](../installation/).
 
 ## 2. Provisi (5 menit)
 
@@ -55,4 +57,26 @@ yang akan diulang staf Anda sepanjang hari. Lihat
 
 Lanjut membaca · **Sebelumnya:** [Selamat Datang](../welcome/) · **Berikutnya:** [Instalasi](../installation/)
 
-> last audited 11-10-26 by docs-auditor
+### Diverifikasi ulang 2026-12-08 — satu kependekan yang membuat pedagang mendaftar akun tanpa perlu
+
+Semua jumlah langkah dan kontrol yang disebut halaman ini masih berlaku. Wizard memang satu formulir
+dengan rel kemajuan tiga tik — `STEPS` (`ui/src/features/setup/ProvisioningFlow.tsx:199`) berisi Akun,
+Toko, Pemilik, dalam urutan yang sama — dan mata uang serta zona waktu yang diprovisikan adalah IDR dan
+Asia/Jakarta, ditampilkan di layar, bukan dikirim diam-diam: `PROVISION_CURRENCY`
+(`ui/src/features/setup/ProvisioningFlow.tsx:147`) dan `PROVISION_TIMEZONE`
+(`ui/src/features/setup/ProvisioningFlow.tsx:148`). Tombol di langkah terakhir memang "Pay":
+`sale-pay-button` (`shared-ui/locales/sales.ftl:10`).
+
+**Yang salah.** "menautkan akun untuk memakai sinkron cloud dan perangkat keras" menyarangkan perangkat
+keras ke dalam akun. Tidak ada yang menggantungkan perangkat keras pada akun tertaut: kasir berbicara
+dengan printer, laci uang, dan pemindai lewat transport lokal, dan perintah perangkat keras ber-scope
+`discover_hardware_scoped` (`apps/desktop-tauri/src/commands/hardware.rs:188`) memeriksa sesi staf,
+tidak pernah tenant. Pembaca kalimat lama akan membuat akun hanya untuk mencolok printer — gesekan yang
+tidak diminta produk. Kalimatnya kini memisahkan sinkron cloud (akun) dari perangkat keras (lokal, dua
+duanya bisa).
+
+**Dipertahankan setelah diperiksa:** paket gratis mulai saat peluncuran pertama; mode provisi yang
+bawaannya menautkan akun (dikoreksi pada 2026-10-11); "offline saja" sebagai pilihan penyiapan yang
+nyata; sakelar ritel/restoran; penunjuk katalog dan transaksi pertama.
+
+> last audited 08-12-26 by docs-auditor

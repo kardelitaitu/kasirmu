@@ -26,9 +26,9 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 11 | release | [ADR #11: Zero-Downtime VPS Migration Strategy](../decisions/2026-07-13-zero-downtime-vps-migration.md) | Implemented (2026-07-15) |
 | 12 | theming | [ADR #12: Whitelabel Branding System — Manifest-Driven Asset Pipeline & Multi-Tenant Theming](../decisions/2026-07-15-whitelabel-branding-system.md) | Implemented (2026-07-15) |
 | 13 | release | [ADR #13: Desktop App Updater — Tauri Plugin + Settings Page Integration](../decisions/2026-07-16-desktop-app-updater.md) | Partially Implemented (2026-07-16) — Settings About page UI is live; see ADR #14 for release automation |
-| 14 | release | [ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline](../decisions/2026-07-16-release-automation.md) | Proposed (2026-07-16) |
+| 14 | release | [ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline](../decisions/2026-07-16-release-automation.md) | Implemented (amended 2026-12-08) |
 | 15 | theming | [ADR #15: Shadow Banding Mitigation — Single-Layer Uniform Blur & CSS Noise Dithering](../decisions/2026-07-18-shadow-banding-css-dither.md) | Implemented (2026-07-26) — partially superseded 2026-08-27 (shadow tokens + gradient reverted; noise dither kept) |
-| 17 | kds | [ADR #17: KDS Multi-Layout System — Switchable Kitchen Display Layouts with Per-User Preferences](../decisions/2026-07-18-kds-multi-layout-system.md) | Implemented (2026-07-26) |
+| 17 | kds | [ADR #17: KDS Multi-Layout System — Switchable Kitchen Display Layouts with Per-User Preferences](../decisions/2026-07-18-kds-multi-layout-system.md) | Implemented (2026-07-26) — layout half retired 2026-07, successor kds-redesign-ux.md |
 | 18 | inventory | [ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail](../decisions/2026-07-18-multi-location-inventory.md) | Implemented (2026-07-19) |
 | 19 | inventory | [ADR #19: Sale-Deduction Flow for Multi-Location Inventory](../decisions/2026-07-19-sale-deduction-multi-location.md) | Implemented (2026-07-19) (see [status](../decisions/2026-07-19-sale-deduction-multi-location.status.md)) |
 | 20 | payments | [ADR #20: Payment-Capture Ordering — Stock Reservation Before Payment Capture](../decisions/2026-07-19-payment-capture-ordering.md) | Implemented (2026-07-19) (see [status](../decisions/2026-07-19-payment-capture-ordering.status.md)) |
@@ -37,7 +37,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 23 | subscription | [ADR #23: Free Trial Lifecycle & License Activation Workflow](../decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md) | Archived — Re-scoped — superseded by subscription-tiers.md §4 (FINAL, approved 2026-08-17) |
 | 30 | module-system | [ADR #30: Domain Module Extraction & oz-core Decomposition](../decisions/2026-07-24-domain-module-extraction.md) | Accepted — Phase 4 (Currency) Complete (2026-07-25) |
 | 31 | module-system | [ADR #31: Decentralized UI Feature Module Registration](../decisions/2026-07-24-decentralized-ui-module-registration.md) | Accepted (2026-07-24) |
-| 32 | database | [ADR #32: DB Layer Extraction (R2) & Platform File Split (R5)](../decisions/2026-07-25-db-extraction-and-platform-split.md) | Proposed |
+| 32 | database | [ADR #32: DB Layer Extraction (R2) & Platform File Split (R5)](../decisions/2026-07-25-db-extraction-and-platform-split.md) | Implemented (amended 2026-12-08) |
 | 33 | architecture | [ADR #33: Panic Policy & Production unwrap/expect Enforcement](../decisions/2026-08-03-panic-policy.md) | Implemented (2026-08-03) |
 | 34 | topology | [ADR #34: Topology Editor as the Business Logic Builder](../decisions/2026-08-07-adr34-business-logic-topology-builder.md) | Proposed |
 | 35 | staff | [ADR #35: RBAC — Role Assignments with Branch/Workspace Scopes and User Profile Data](../decisions/2026-08-11-adr35-rbac-role-assignments-user-profile.md) | Accepted (ratified 2026-08-11; implementation sequence in D9) |
@@ -60,7 +60,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 51 | settings | [ADR #51: Sealed Settings Ingest Policy — One Funnel for Every Untrusted Settings Lane](../decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md) | Accepted (2026-09-11) |
 | 52 | settings | [ADR #52: Tracked Settings Funnel Refuses Cleartext Credentials](../decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md) | Accepted (2026-09-12) |
 | 53 | architecture | [ADR #53: The UI Vocabulary Boundary — what the application layer may say about a renderer](../decisions/2026-09-15-adr53-ui-vocabulary-boundary.md) | Adopted (2026-09-15) — Option A implemented as rule ui-framework-vocabulary at 0ca2c0f27, landing at zero findings with no baseline; the Option A premise was corrected ~22:55, see Correction |
-| 54 | security | [ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking](../decisions/2026-09-19-adr54-google-sign-in.md) | Proposed (2026-09-19) — PARTLY LANDED. Amended 2026-10-07: §2.5 (desktop loopback + PKCE) is implemented — crates/kasirmu-core/src/desktop_link.rs (523 lines, generate_pkce/pkce_challenge), the Go side apps/license-server/.../desktop_link_google.go with /start, /callback and /consume, and the Tauri link_device_google command. §2.4 (the web server-side redirect) is NOT implemented: the website Worker has no Google path. So "nothing implemented" is false for desktop and true for web. |
+| 54 | security | [ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking](../decisions/2026-09-19-adr54-google-sign-in.md) | Proposed (2026-09-19) — PARTLY LANDED. Amended 2026-10-07: §2.5 (desktop loopback + PKCE) is implemented — crates/kasirmu-core/src/desktop_link.rs (523 lines, generate_pkce/pkce_challenge), the Go side apps/license-server/.../desktop_link_google.go with /start, /callback and /consume, and the Tauri link_device_google command. §2.4 (the web server-side redirect) is NOT implemented: the website Worker has no Google path. So "nothing implemented" is false for desktop and true for web. Amended 2026-12-14: the served loopback page no longer navigates to an unregistered URL scheme — the return route is declared per shell (BrowserHandoff), which is what made Safari report "the address is invalid" on macOS after a link that had succeeded; see §2.5. |
 | 55 | security | [ADR #55: One Server Origin — the compiled list, the fallback pair and the allowlists that must agree with it](../decisions/2026-09-19-adr55-server-origin-model.md) | Implemented (2026-09-19) — resolver, literal collapse, drift gate, attestation (endpoint and client) and the boot-time cascade are all shipped |
 | 56 | topology | [ADR #56: First-Run Provisioning — identity-first onboarding, one provisioning transaction, and the retirement of the mu…](../decisions/2026-09-21-adr56-first-run-provisioning.md) | Partially implemented (2026-09-21; status re-audited 2026-09-22; §2.3 amended 2026-09-23) — §2.1, §2.2, §2.5, §2.6, §5 Q2 tablet licence gate, and the local tier of §2.3/§2.4 are IMPLEMENTED; only §2.3's identify leg for the linked tier is NOT |
 | 57 | security | [ADR #57: Client Tamper Resistance Without Play Integrity — signature pinning, a bounded grace ceiling, and server-side…](../decisions/2026-09-21-adr57-client-tamper-resistance.md) | Proposed (2026-09-21) — §2.1 (client reporting + server classification, verified on a real device), §2.2's verdict rule, §2.3's grace ceiling, §2.5's per-device renewal refusal, §2.6's sentinel guard, §Q4's escalation fold, §Q-B's pin store and §2.4's notification AND dashboard rows for the fingerprint + device-quota signals are implemented; §2.4's product/staff/location quota signals are implemented in apps/cloud-server/src/quota_detector.rs |
@@ -72,9 +72,13 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 63 | architecture | [ADR-63: The EventSink Seam — grading R10 #3 with a rule that arrived at zero](../decisions/2026-10-01-adr63-event-sink-seam.md) | Implemented (2026-10-04) — rule event-sink-seam landed in scripts/verify-architecture-boundaries.py at zero findings with no baseline; the four remaining raw-handle broadcasts were routed through BridgeCtx::emitter; R10's other three invariants are disposed of by measurement (D6 — #1 a written convention, #2/#4 struck) |
 | 64 | payments | [ADR-64: The Tender Vocabulary and the Offline Tender State — one classification per payment, and no electronic tender s…](../decisions/2026-10-02-adr64-tender-vocabulary-and-offline-tender-state.md) | Proposed (2026-10-02) — MOSTLY LANDED. D1's method vocabulary, D2's union unification, D3's two-phase PaymentResult and D4's gateway_status vocabulary have SHIPPED (migrations 20261017_payments_method_check.sql and 20261018_gateway_status_adr64_vocabulary.sql; the UI side landed in 4de069c47, the payment types in e2a323dfa). STILL TO BUILD: D1's method_kind/method_mode classification columns do NOT exist anywhere (0 hits tree-wide), and D4's RULES 1–4 (who may write settled, what sets settled_at/settled_by) are not enforced by anything. Read this record as: the vocabulary and the presentation types shipped; the classification axis and the state machine did not. Amended 2026-10-07 and re-measured 2026-10-11 — see §2.2. |
 | 65 | compliance | [ADR-65: The Compliance Chain — where fiscal integrity attaches, and the three seams a second market will exercise](../decisions/2026-10-02-adr65-compliance-chain.md) | Proposed (2026-10-02) — the anchor point is decided; no chain, no certification module and no second locale is built |
-| 66 | topology | [ADR-66: Centralized Topology Authoring — Desired-State Authority Model, Signed-Revision Contract, and Multi-Store Eligi…](../decisions/2026-10-22-adr66-centralized-topology-authoring-authority-model.md) | Ratified (2026-10-22) — ratifies D1–D5 and establishes the architectural contract for done-plan-topology-web-authoring.md |
+| 66 | topology | [ADR-66: Centralized Topology Authoring — Desired-State Authority Model, Signed-Revision Contract, and Multi-Store Eligi…](../decisions/2026-10-22-adr66-centralized-topology-authoring-authority-model.md) | Ratified (2026-10-22) — ratifies D1–D5 and establishes the architectural contract for docs/plans/_done/done-plan-topology-web-authoring.md |
 | 67 | architecture | [ADR-67: The core-size ratchet — what it can and cannot measure, and the ruling it needs](../decisions/2026-10-24-adr67-core-size-ratchet-measurement.md) | D2 Implemented (2026-10-24, 4054871f9) — the two-budget split is live and graded on both halves; D1 and D3 await an owner ruling |
 | 68 | pos | [ADR-68: Course Firing Architecture — Cart Pre-Checkout Persistence vs KDS Event Pipeline](../decisions/2026-11-10-adr68-course-firing-architecture.md) | ACCEPTED — Option 1 (Cart-Level State Persistence) |
+| 69 | cloud | [ADR-69: The cloud owns the drain — queued terminal sales materialize at push, not in a later sweep](../decisions/2026-12-08-adr69-cloud-owns-the-drain.md) | ACCEPTED — Option A (materialize inside the push transaction) |
+| 70 | auth | [ADR-70: PIN length is remembered per device, never asked of the server](../decisions/2026-12-14-adr70-pin-length-remembered-per-device.md) | ACCEPTED — Option D (remember the last verified length per username on this device) |
+| 71 | core | [ADR-71: The merchant's location is the install's primary, and the shell's placeholder defers to it](../decisions/2026-12-14-adr71-merchant-location-is-primary.md) | ACCEPTED — provisioning demotes the untouched install placeholder and promotes the location it creates |
+| 72 | ui | [ADR-72: A licence verdict names where to act, and the shell opens it in the browser](../decisions/2026-12-15-adr72-licence-verdict-opens-the-dashboard.md) | ACCEPTED — the inactive-licence badge, the workspace notice and the Settings empty state all hand off to the merchant web dashboard |
 
 ### Research Notes
 
@@ -122,6 +126,8 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | ui | [Retail POS UX Audit — 2026-07-29](audits/2026-07-29-retail-pos-ux-audit.md) | — |
 | sync | [Unify Auth & Sync to Northflank](audits/2026-08-15-unify-auth-and-sync.md) | Archived (2026-08-31) — implemented; live procedure is docs/operations/runbook.md |
 | architecture | [GLM-5.3 Tauri App Review — Journal](audits/2026-08-30-glm-5.3-tauri-app-review.md) | Archived (2026-08-31) — all 11 sectors reviewed; 53 findings remediated |
+| general | [kasir.mu Full Crate Audit — GLM 5.3-Flash (RSA)](audits/2026-08-31-glm-5.3f-crates-audit-part-1.md) | — |
+| general | [2026-08-31-glm-5.3f-crates-audit-part-2](audits/2026-08-31-glm-5.3f-crates-audit-part-2.md) | — |
 | architecture | [kasir.mu Full Crate Audit — GLM 5.3-Flash (RSA)](audits/2026-08-31-glm-5.3f-crates-audit.md) | Archived (2026-08-31) — campaign fully closed (sections 1–46), no open findings |
 | general | [api-reference.md — Full Audit (anchor-by-anchor, full audit mode)](audits/2026-09-28-api-reference-audit.md) | — |
 | general | [docs/ Folder Audit — 2026-09-28](audits/2026-09-28-docs-audit.md) | — |
@@ -278,6 +284,8 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Four real defects found by reading, three fixed — 2026-10-19](audits/2026-10-19-ui-behavioural-defect-hunt.md) | — |
 | release | [UI comment citations: 223 → 4, and the four that remain are correct — 2026-10-19](audits/2026-10-19-ui-comment-citation-sweep.md) | — |
 | release | [A green citation gate that could not see two dead citations — 2026-10-19](audits/2026-10-19-ungraded-citations-and-a-guard-that-measured-the-wrong-process.md) | — |
+| general | [Documentation Full Audit — 2026-12-08](audits/2026-12-08-documentation-full-audit.md) | — |
+| release | [A stale line cite inside a Rust comment has no checker — 2026-12-10](audits/2026-12-10-rust-comment-line-cites-unpoliced.md) | — |
 | general | [49 of the 50 "modified" paths are phantoms, and one is real (round 289)](audits/49-of-50-modified-paths-are-phantoms.md) | — |
 | theming | [Shadow Banding Audit — Task List](audits/TODO-shadow-audit.md) | — |
 | general | [The acceptance spec's clip rule, validated against a probe that lacked it (round 271)](audits/acceptance-clip-rule-validated.md) | — |
@@ -540,6 +548,8 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [The third F4 latch, and the strongest of the three (round 230)](audits/settings-f4-latch.md) | — |
 | general | [createSettingsApiMock was missing setSettingScoped (round 94)](audits/settings-mock-missing-setter.md) | — |
 | general | [settleRead had two consumers with a PRIMARY read left bare](audits/settle-read-primary-read-left-bare.md) | — |
+| general | [setup-state-of-the-art-part-1](audits/setup/setup-state-of-the-art-part-1.md) | — |
+| general | [setup-state-of-the-art-part-2](audits/setup/setup-state-of-the-art-part-2.md) | — |
 | general | [Setup wizard + login/signup — state-of-the-art working notes](audits/setup/setup-state-of-the-art.md) | — |
 | general | [Setup Wizard — Audit & Review](audits/setup/setup-wizard-audit.md) | — |
 | general | [Setup wizard — decision record and plans](audits/setup/setup-wizard-option-b-plan.md) | — |
@@ -617,6 +627,12 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Six shipped plans still sit in docs/plans/_active/, and nothing grades it](findings/2026-10-24-shipped-plans-still-active.md) | — |
 | ui | [The tablet shell registers 27 fewer IPC commands than the shared UI calls](findings/2026-10-24-tablet-shell-registers-27-fewer-commands.md) | — |
 | general | [Audit Closed Findings — Archive](findings/audit-closed-findings.md) | — |
+| general | [audit-open-findings-rounds-part-1](findings/audit-open-findings-rounds-part-1.md) | — |
+| general | [audit-open-findings-rounds-part-2](findings/audit-open-findings-rounds-part-2.md) | — |
+| general | [audit-open-findings-rounds-part-3](findings/audit-open-findings-rounds-part-3.md) | — |
+| general | [audit-open-findings-rounds-part-4](findings/audit-open-findings-rounds-part-4.md) | — |
+| general | [audit-open-findings-rounds-part-5](findings/audit-open-findings-rounds-part-5.md) | — |
+| general | [audit-open-findings-rounds-part-6](findings/audit-open-findings-rounds-part-6.md) | — |
 | general | [Audit Open Findings — Consolidated](findings/audit-open-findings.md) | — |
 | general | [Engineering Journal - part 1 of 8](journal/JOURNAL-part-1.md) | — |
 | general | [Engineering Journal - part 2 of 8](journal/JOURNAL-part-2.md) | — |
@@ -626,6 +642,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Engineering Journal - part 6 of 8](journal/JOURNAL-part-6.md) | — |
 | general | [Engineering Journal - part 7 of 8](journal/JOURNAL-part-7.md) | — |
 | general | [Engineering Journal - part 8 of 8](journal/JOURNAL-part-8.md) | — |
+| general | [Engineering Journal - part 9](journal/JOURNAL-part-9.md) | — |
 | general | [Engineering Journal - index](journal/JOURNAL.md) | — |
 | general | [Note on b0e7d28a6](notes-2026-10-23-commit-message-discrepancy.md) | — |
 | general | [kasir.mu 0.0.25](releases/CHANGELOG-0.0.25.md) | — |
@@ -640,7 +657,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [SignPath Onboarding — Free Windows Code Signing](releases/signpath-onboarding.md) | — |
 | sync | [Sync settings ingest admits and the redirect that carries them](snapshots/2026-09-12-sync-settings-ingest-and-redirect-census.md) | — |
 | general | [ADR #51 From the Other Side — the Admitted Set and the Redirect's Second Writer](snapshots/2026-09-13-adr51-admitted-set-and-blind-sides.md) | — |
-| ui | [Appraisal: todo-review-type.md (Local-First & Frontend Architecture)](snapshots/2026-09-15-frontend-architecture-todo-appraisal.md) | — |
+| ui | [Appraisal: docs/plans/_active/todo-review-type.md (Local-First & Frontend Architecture)](snapshots/2026-09-15-frontend-architecture-todo-appraisal.md) | — |
 | general | [Android shell audit — 2026-09-20](snapshots/2026-09-20-audit-android-shell.md) | — |
 | subscription | [Licence rate-limit collapse — 2026-09-21](snapshots/2026-09-21-license-ratelimit-collapse.md) | — |
 | release | [Migration init-script drift bricked startup — 2026-09-21](snapshots/2026-09-21-migration-init-drift-bricked-startup.md) | — |

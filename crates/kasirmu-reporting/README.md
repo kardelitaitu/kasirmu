@@ -1,11 +1,10 @@
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit; the 2026-08-29 body and the 2026-09-30 NOTE below it are merged as original evidence. RE-DERIVED at HEAD: src/ holds exactly `error.rs`, `lib.rs`, `margin.rs`, `menu_engineering.rs` (plus their `*_tests.rs` siblings), so the two surviving engines the Status section names are the two that exist; `daily_summary.rs` and `metrics.rs` are CONFIRMED GONE in both directions — the files are absent from the tree and no `pub mod` line declares them — so the 2026-09-30 retirement record is accurate rather than aspirational; the crate declares three `pub mod`s (error, margin, menu_engineering, lib.rs:46-48) and `ReportingError` is still defined in error.rs. NOT re-measured: the output of either engine against real data, and whether any consumer reads the margin report today. · Superseded bodies follow as plain quoted text:
-
-Audit stamp: 2026-08-29 · docs-auditor · status: ACCURATE (stale description repaired) · F1: "Scaffold only" -> IMPLEMENTED: src/ contains daily_summary.rs, menu_engineering.rs, metrics.rs, margin.rs (real report engines) plus error.rs/lib.rs; ReportingError still present · verified: error.rs + ReportingError exist, lib.rs declares pub mod daily_summary/margin/menu_engineering/metrics/error -->
+<!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major) · The crate does not export CSV; the subtitle said it did. See the dated section at the end. -->
 <!-- NOTE 2026-09-30 (Budak-Korporat): the module list inside the stamp above is HISTORICAL. `daily_summary.rs` and `metrics.rs` were retired on 2026-09-30 under checklist C29 — `metrics` was gated on a feature no dependent enabled (so it compiled in no production build), and `daily_summary` had zero external callers while duplicating the live `kasirmu_core::db::reports`. The Status list below is current. -->
 
 # kasirmu-reporting
 
-Analytics and CSV export engine for kasir.mu.
+Two analysis engines for kasir.mu — menu engineering and margin. It does **not** write CSV; see
+*Where the CSV export lives* below.
 
 ## Status
 
@@ -21,4 +20,52 @@ Implemented — two report engines live in `src/`:
 feature that no dependent enabled, so it compiled in no production build — `platform/startup` retired an
 identical feature-gated module on 2026-09-12 for the same reason, and that is the precedent followed here).
 
-> last audited 11-10-26 by docs-auditor
+## Re-verified 2026-12-09
+
+**Repaired (1 major).** The subtitle read "Analytics and CSV export engine for kasir.mu", and no
+CSV code exists in this crate: `csv` appears in exactly three places, all of them prose —
+`crates/kasirmu-reporting/src/lib.rs:13` and `:16` (the `Analytics` module doc, which repeats the claim), and
+`crates/kasirmu-reporting/src/error.rs:23` (a doc comment on the `Io` variant, wrapping `std::io::Error`, saying "A CSV export
+could not be written to disk"). Nothing in `src/` opens a file, and the `Io` variant is constructed
+only by tests (`ReportingError::Io` at `crates/kasirmu-reporting/src/error_tests.rs:24`, `:99`, and
+`crates/kasirmu-reporting/src/lib_tests.rs:19`, all constructing `ReportingError::Io`). A reader who came here for the export engine
+found two analysis engines and no export path.
+
+**Where the CSV export lives.** `write_analytics_bundle_csv` at
+`crates/kasirmu-core/src/export/mod.rs:327`, and the report screens' own writer in
+`ui/src/features/reports/csv.ts` (`buildCsv` / `downloadCsv`, called from
+`ui/src/features/reports/CustomReportScreen.tsx:249`). The crate that owns the analysis is not the
+crate that owns the file.
+
+**Also settled: the two engines are live, and this page could not say so before.** The 2026-10-11
+stamp recorded "NOT re-measured: … whether any consumer reads the margin report today". They are
+both consumed by both shells: `get_menu_engineering_scoped` at
+`apps/desktop-tauri/src/commands/reports.rs:63` returns
+`kasirmu_reporting::menu_engineering::MenuEngineeringResult`, and `get_sale_line_margins_scoped`
+at `apps/desktop-tauri/src/commands/reports.rs:85` returns
+`kasirmu_reporting::margin::SaleLineMargin`. Both are registered in the desktop handler list
+(`get_menu_engineering_scoped` at `apps/desktop-tauri/src/app_builder.rs:339` and
+`get_sale_line_margins_scoped` at `apps/desktop-tauri/src/app_builder.rs:340`), and mirrored in the
+tablet shell (`get_menu_engineering_scoped` at `apps/mobile-tauri/src/app_builder.rs:273` and
+`get_sale_line_margins_scoped` at `apps/mobile-tauri/src/app_builder.rs:274`).
+
+**Re-verified, unchanged:** `src/` holds `error.rs`, `lib.rs`, `margin.rs`, `menu_engineering.rs`
+plus their `*_tests.rs` siblings and `lib_tests.rs`; `lib.rs` declares exactly three `pub mod`s at
+`crates/kasirmu-reporting/src/lib.rs:46`, `:47`, `:48`; `ReportingError` is still defined in
+`crates/kasirmu-reporting/src/error.rs`. The two retirements the Status section records are still
+real in both directions — `daily_summary.rs` and `metrics.rs` are absent from the tree and no
+`pub mod` line declares them.
+
+**FLAGGED, not patched (code):** the `Analytics` module doc at `crates/kasirmu-reporting/src/lib.rs:13` and
+`:16` repeats the `Analytics` CSV claim, and `crates/kasirmu-reporting/src/error.rs:23` documents the `Io` (`std::io::Error`)
+variant as a CSV-export failure. Either the doc comments are wrong or an export path is missing;
+that is a code question, not a documentation one.
+
+### Superseded stamps (evidence, not current)
+
+```
+Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re-audit; the 2026-08-29 body and the 2026-09-30 NOTE below it are merged as original evidence. RE-DERIVED at HEAD: src/ holds exactly `error.rs`, `lib.rs`, `margin.rs`, `menu_engineering.rs` (plus their `*_tests.rs` siblings), so the two surviving engines the Status section names are the two that exist; `daily_summary.rs` and `metrics.rs` are CONFIRMED GONE in both directions — the files are absent from the tree and no `pub mod` line declares them — so the 2026-09-30 retirement record is accurate rather than aspirational; the crate declares three `pub mod`s (error, margin, menu_engineering, lib.rs:46-48) and `ReportingError` is still defined in error.rs. NOT re-measured: the output of either engine against real data, and whether any consumer reads the margin report today. · Superseded bodies follow as plain quoted text:
+
+Audit stamp: 2026-08-29 · docs-auditor · status: ACCURATE (stale description repaired) · F1: "Scaffold only" -> IMPLEMENTED: src/ contains daily_summary.rs, menu_engineering.rs, metrics.rs, margin.rs (real report engines) plus error.rs/lib.rs; ReportingError still present · verified: error.rs + ReportingError exist, lib.rs declares pub mod daily_summary/margin/menu_engineering/metrics/error
+```
+> last audited 09-12-26 by docs-auditor

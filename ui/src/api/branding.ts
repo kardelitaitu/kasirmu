@@ -56,7 +56,7 @@ export const pickLogoFile = (): Promise<string | null> =>
  * SETTINGS_EDIT before delegating; the unscoped
  * command takes only an AppHandle, so it opens a native file dialog and checks no permission at
  * all. This was the only function in this file with no token-taking twin -- its four siblings all
- * route through _scoped, and the caller (AppearanceSettings.tsx:134) already holds a
+ * route through _scoped, and the caller (AppearanceSettings.tsx:179) already holds a
  * sessionToken for the very next statement.
  */
 export const pickLogoFileScoped = (sessionToken: string): Promise<string | null> =>

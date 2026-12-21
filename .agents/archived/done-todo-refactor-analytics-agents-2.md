@@ -174,3 +174,13 @@ Cards are in `features/`, so gate 4 scans them for `<Localized id>` / `getString
 - **Phase 2.1 and 2.2: start immediately.** They touch nothing Agent 3 owns.
 - **Phase 2.3: blocked on Agent 3's Phase 3.1** (the `charts/**` commit). Agent 3 is the upstream of the only real dependency edge in this refactor.
 - Agent 1 never blocks you. Agent 1 now owns `AnalyticsScreen.tsx` outright, and your file is not in its fence.
+
+> **Prefix provenance, recorded 2026-12-08 (docs-auditor).** The `done-` on this filename came from
+> `94b5da2cc` (2026-09-14, *"docs(todos): eight finished work orders renamed to the done-todo
+> convention"*), an eight-file batch rename (`R097`); `0a322168e` (2026-09-14, *"chore(agents):
+> archive 4 finished analytics refactor plans into .agents/archived"*) then moved the four analytics
+> orders here. A batch rename is a classification, not an acceptance run. **No ARCHIVED-NOT-EARNED
+> note is written here, because this file carries its own acceptance record**: the per-phase commit
+> milestones (`a9c0fdf3b7`, `8703694583`, `90399c28cb`, `d3f551ff44`), the *Verify. → typecheck +
+> 16/16 + 106/106* lines, and the CLOSED measurement at :168. The provenance is recorded so the
+> filename's origin is explicit either way; nothing above is restated or retracted.

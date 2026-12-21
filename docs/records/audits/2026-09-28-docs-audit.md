@@ -26,7 +26,7 @@ The `docs/` folder is in good shape: no dead references, no orphans, no ADR-stat
 
 ### Phase 1 — footer drift (commit `54e197ffa`)
 Two stale footers at the repo root were bumped to their newest stamp date:
-- `done-todo-review-type.md` — footer `15-09-26` → `24-09-26` (real footer at line 30).
+- `docs/plans/_active/todo-review-type.md` — footer `15-09-26` → `24-09-26` (real footer at line 30).
 - `done-todo-owner-rulings.md` — had **no** real footer; the checker's `08-09-26` flag was a false positive on prose quoting AGENTS.md. Appended a genuine footer `> last audited 24-09-26 by docs-auditor` at the file end.
 
 Verified after: `check-audit-stamps.py` reports `footer OLDER than newest stamp: 0`.

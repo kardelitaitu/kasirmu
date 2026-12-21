@@ -73,7 +73,7 @@ async fn tauri_save_topology_persists_and_load_returns_it() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     save_topology(
@@ -108,7 +108,7 @@ async fn tauri_save_topology_overwrites_previous() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     save_topology(
@@ -150,7 +150,7 @@ async fn tauri_topology_commands_are_branch_scoped() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     save_topology(
@@ -206,7 +206,7 @@ async fn tauri_load_topology_serves_stored_node_without_display_name_raw() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let loaded = load_topology(
@@ -233,7 +233,7 @@ async fn tauri_load_topology_returns_none_for_fresh_app() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let loaded = load_topology(
@@ -262,7 +262,7 @@ async fn tauri_save_topology_with_wires_roundtrips_fully() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // The fixture must satisfy the semantic contract (674e41bb): the
@@ -338,7 +338,7 @@ async fn tauri_load_topology_serves_corrupt_stored_direction_raw() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let loaded = load_topology(
@@ -380,7 +380,7 @@ async fn tauri_load_topology_serves_semantic_contract_violation_raw() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let loaded = load_topology(
@@ -411,7 +411,7 @@ async fn load_topology_requires_a_session() {
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     save_topology(
         vec![serde_json::to_value(make_node_cmd("secret-plan")).unwrap()],
@@ -1275,7 +1275,7 @@ async fn stale_revision_apply_is_rejected_without_residue_end_to_end() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let nodes = vec![serde_json::json!({
@@ -1535,7 +1535,7 @@ async fn can_save_topology_probe_gates_on_topology_write_permission() {
     drop(sessions);
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     assert!(
@@ -1626,7 +1626,7 @@ async fn authorize_topology_write_enforces_location_scope() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // authorize_topology_write for store-allowed succeeds
@@ -1713,7 +1713,7 @@ async fn probe_and_enforcement_agree_for_a_branch_scoped_writer() {
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     // The assigned branch: probe and enforcement must both answer yes.
@@ -2131,7 +2131,7 @@ async fn apply_naming_a_foreign_store_records_which_database_receives_the_writes
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let legacy = char_apply(&app, "token-legacy", store_b, "request-char-legacy").await;
     let scoped = char_apply(&app, "token-scoped", store_b, "request-char-scoped").await;
@@ -2288,7 +2288,7 @@ async fn self_describing_store_passes_the_ownership_gate() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let nodes = vec![serde_json::json!({
         "id": "branch-g",
@@ -2388,7 +2388,7 @@ async fn session_registry_row_still_authorizes_the_fresh_branch() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let nodes = vec![serde_json::json!({
         "id": "branch-f",
@@ -2490,7 +2490,7 @@ async fn session_only_row_authorizing_a_foreign_target_is_the_accepted_residual(
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let nodes = vec![serde_json::json!({
         "id": "branch-r",
@@ -2616,7 +2616,7 @@ fn replay_app(
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     (dir, app, token)
 }
@@ -2750,9 +2750,9 @@ async fn a_different_request_id_carrying_the_same_content_is_not_treated_as_a_re
 // The other two arms of the same idempotency block, one test each:
 //   * a reused request_id carrying a DIFFERENT payload is refused by name --
 //     "topology request id was already used for a different Apply"
-//     (crates/kasirmu-bridge/src/topology/commands.rs:502-507), and
+//     (crates/kasirmu-bridge/src/topology/commands.rs:573), and
 //   * a ledger entry with no fingerprint field is REMOVED, not answered from
-//     and not treated as an idempotent success (commands.rs:516-519).
+//     and not treated as an idempotent success (crates/kasirmu-bridge/src/topology/commands.rs:586).
 // Both were first written to assert the WRONG promise and shown to fail: the
 // first printed  got Err(Invalid("topology request id was already used for a
 // different Apply"))  where a plain replay was claimed, and the second read

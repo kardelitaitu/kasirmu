@@ -715,7 +715,8 @@ async fn pg_integration_webhooks_read_write_postgres() {
         "stripe",
         Some("payment_intent.succeeded"),
     )
-    .await;
+    .await
+    .expect("record_event_processed");
     assert!(event_already_processed(&state, &event_id).await);
     assert!(square_event_already_processed(&state, &event_id).await);
 
@@ -1443,4 +1444,111 @@ fn midtrans_gross_parse_edges() {
     // A plain zero is a legal parse; the webhook's own `amount_minor` guard is what
     // keeps a zero-value charge from existing in the first place.
     assert_eq!(midtrans_gross_to_minor("0"), Some(0));
+}
+
+// ── Dedup-row durability (CC2) ────────────────────────────────────
+
+/// Deliver a Stripe event with a caller-chosen id, so the same event can be
+/// "redelivered" byte for byte.
+async fn post_stripe_event(
+    state: &CloudServerState,
+    event_id: &str,
+    payment_id: &str,
+) -> (StatusCode, String) {
+    let app = webhooks_router(state.clone());
+    let secret = state.stripe_webhook_secret.clone().unwrap();
+    let payload = serde_json::json!({
+        "id": event_id,
+        "type": "payment_intent.succeeded",
+        "data": { "object": { "id": payment_id, "amount": 1000, "status": "succeeded" } },
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    let signature = stripe_signature(&bytes, &secret);
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/webhooks/stripe")
+        .header("Content-Type", "application/json")
+        .header("Stripe-Signature", &signature)
+        .body(Body::from(bytes))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let status = resp.status();
+    let body = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// The dedup row is written AFTER the side effect has landed, so its write is
+/// the only thing that can still fail while everything else looks fine — and
+/// when it does, the handler keeps answering "accepted", which tells the
+/// provider to stop retrying.
+///
+/// This test arms exactly that: the INSERT into `processed_webhooks` is
+/// refused (the shape of a full/read-only/locked table) while every read of
+/// the table still succeeds, so the event id stays unknown and the next
+/// delivery re-runs the side effect. A read that still works is what makes
+/// this different from "the event was never seen": the difference is the
+/// write, and the write is the part the code was discarding.
+#[tokio::test]
+async fn a_dedup_row_that_fails_to_write_is_never_answered_as_accepted() {
+    let secret = "whsec_cc2_dedup_row";
+    let state = test_state_with_stripe(secret);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_cc2_dedup_row", "sale_cc2_dedup_row");
+        conn.execute_batch(
+            "CREATE TRIGGER cc2_refuse_dedup_row BEFORE INSERT ON processed_webhooks \
+             BEGIN SELECT RAISE(ABORT, 'dedup row refused'); END;",
+        )
+        .expect("arm the dedup write failure");
+    }
+
+    let (first_status, first_body) =
+        post_stripe_event(&state, "evt_cc2_dedup_row", "pi_cc2_dedup_row").await;
+    assert_eq!(
+        first_status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the side effect landed but its dedup row did not, so the handler must not \
+         answer accepted: a 200 tells Stripe to stop retrying, and the next delivery \
+         then re-applies the side effect with no record that it already ran"
+    );
+    assert!(
+        first_body.contains("record the webhook event"),
+        "the message must name the WRITE that failed, so an operator reading the webhook \
+         log knows to look at the database: got {first_body:?}"
+    );
+
+    // Redelivered: the row never landed, so this is not `already_processed`
+    // either — the provider must again hear a retryable failure rather than a
+    // 200 that closes the event out.
+    let (second_status, second_body) =
+        post_stripe_event(&state, "evt_cc2_dedup_row", "pi_cc2_dedup_row").await;
+    assert_eq!(
+        second_status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a redelivery with a still-unwritten dedup row is not `already_processed`: got {second_body:?}"
+    );
+
+    let depth = {
+        let conn = state.db.lock().await;
+        conn.query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE action = 'finalize_sale'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        depth, 2,
+        "recorded exposure, not this round's target: the duplicate the lost dedup row \
+         permits still runs, because the side effect and its dedup row are not atomic \
+         (register CC2 follow-up). This round proves it is no longer SILENT — no \
+         delivery is answered accepted — so a retrying provider and the log both see it"
+    );
 }

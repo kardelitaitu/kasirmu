@@ -630,7 +630,9 @@ fn report_email_top_products_show_gross_profit_and_margin() {
         .export_analytics_bundle(ExportConfig::default(), "t1", "Store")
         .unwrap();
     let email = ReportEmailBuilder::build(&bundle, "Store", "today");
-    assert!(email.html_body.contains(">300.00</td>"));
+    // EML-CUR-01: the amount carries the row currency, so the cell reads
+    // `300.00 USD` and not an unlabelled `300.00`.
+    assert!(email.html_body.contains(">300.00 USD</td>"));
     assert!(email.html_body.contains("42.9%"));
     assert!(email.text_body.contains("300.00"));
     assert!(email.text_body.contains("42.9%"));
@@ -737,6 +739,96 @@ fn render_text_short_name_not_truncated() {
     let email = ReportEmailBuilder::build(&bundle, "Store", "today");
     assert!(email.text_body.contains("Latte"));
     assert!(!email.text_body.contains("Latte…"));
+}
+
+// ── EML-CUR-01: every table must format in the row's own currency ───────────
+
+/// A store selling in IDR has no minor unit, so 1_500_000 minor units is
+/// 1_500_000 rupiah. The old renderer passed an empty currency code and
+/// divided by 100, printing 15000.00 next to a Daily Revenue table that
+/// printed the same money correctly.
+#[test]
+fn top_products_revenue_uses_the_row_currency_exponent() {
+    let mut bundle = minimal_bundle();
+    bundle.top_products = vec![TopProductRow {
+        currency: "IDR".into(),
+        product_id: "p1".into(),
+        sku: "KOPI".into(),
+        name: "Kopi Susu".into(),
+        total_qty: 150,
+        total_minor: 1_500_000,
+        cogs_minor: 1_000_000,
+        gross_profit_minor: 500_000,
+        gross_margin_percent: 33.3,
+    }];
+    let email = ReportEmailBuilder::build(&bundle, "Toko", "hari ini");
+    assert!(
+        email.text_body.contains("1500000 IDR"),
+        "plain text lost the rupiah amount: {}",
+        email.text_body
+    );
+    assert!(
+        email.html_body.contains("1500000 IDR"),
+        "html lost the rupiah amount: {}",
+        email.html_body
+    );
+    assert!(
+        email.text_body.contains("500000 IDR"),
+        "gross profit must use the same exponent: {}",
+        email.text_body
+    );
+    assert!(
+        !email.text_body.contains("15000.00"),
+        "a zero-exponent currency must not be divided by 100: {}",
+        email.text_body
+    );
+}
+
+#[test]
+fn category_breakdown_revenue_uses_the_row_currency_exponent() {
+    let mut bundle = minimal_bundle();
+    bundle.category_breakdown = vec![CategoryBreakdownRow {
+        currency: "IDR".into(),
+        category_id: Some("cat-1".into()),
+        category_name: "Minuman".into(),
+        total_minor: 2_000_000,
+        sale_count: 40,
+        percentage: 75.0,
+    }];
+    let email = ReportEmailBuilder::build(&bundle, "Toko", "hari ini");
+    assert!(
+        email.text_body.contains("2000000 IDR"),
+        "category revenue lost its exponent: {}",
+        email.text_body
+    );
+    assert!(
+        email.html_body.contains("2000000 IDR"),
+        "category revenue lost its exponent in html: {}",
+        email.html_body
+    );
+}
+
+/// The other direction: a three-decimal currency must not be divided by 100.
+#[test]
+fn top_products_revenue_uses_a_three_decimal_currency_exponent() {
+    let mut bundle = minimal_bundle();
+    bundle.top_products = vec![TopProductRow {
+        currency: "KWD".into(),
+        product_id: "p1".into(),
+        sku: "DATES".into(),
+        name: "Dates".into(),
+        total_qty: 3,
+        total_minor: 1_500,
+        cogs_minor: 900,
+        gross_profit_minor: 600,
+        gross_margin_percent: 40.0,
+    }];
+    let email = ReportEmailBuilder::build(&bundle, "Store", "today");
+    assert!(
+        email.text_body.contains("1.500 KWD"),
+        "a three-decimal currency must render three decimals: {}",
+        email.text_body
+    );
 }
 
 // ── format_amount ────────────────────────────────────────────────────────────

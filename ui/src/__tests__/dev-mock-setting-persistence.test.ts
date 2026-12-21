@@ -19,14 +19,14 @@
 //   get_setting          -> () => null
 //   set_setting_scoped   -> () => null
 // and applyScopedAliases mirrors get_setting onto get_setting_scoped, so the
-// scoped read the api layer actually issues (api/settings.ts:347) resolved to
+// scoped read the api layer actually issues (api/settings.ts:355) resolved to
 // the same null stub. Every single-key setting therefore read as null AND every
 // write was dropped.
 //
 // This is not a cosmetic gap. The key/value setting store backs, among others:
-//   - 'restaurant.auto_print_kitchen'  (PosScreen.tsx:918)
-//   - 'restaurant.course_firing'       (PosScreen.tsx:824)
-//   - 'restaurant.order_type_prompt'   (PosScreen.tsx:884)
+//   - 'restaurant.auto_print_kitchen'  (PosScreen.tsx:1806)
+//   - 'restaurant.course_firing'       (PosScreen.tsx:1673)
+//   - 'restaurant.order_type_prompt'   (PosScreen.tsx:1763)
 //   - the unavailable-items list       (RestaurantMenu.tsx:489/323)
 //   - RATE_SYNC_ENABLED_KEY            (ExchangeRateScreen.tsx:191/210)
 // so a switch the cashier flips refused to stay flipped, and the menu's
@@ -46,7 +46,7 @@ beforeEach(() => {
 //
 // They used to be local arrows calling invoke('set_setting_scoped'/'get_setting_scoped')
 // directly, which verify-test-shadow-copies.py flagged at similarity 1.0 against
-// api/settings.ts:296 — correctly: a one-line `const getSetting = (key) => invoke(...)`
+// api/settings.ts:311 — correctly: a one-line `const getSetting = (key) => invoke(...)` (api/settings.ts:311)
 // has the same shape as the production `const getSetting = (key) => loggedInvoke(...)`,
 // and the suite was therefore exercising its own wrapper.
 //

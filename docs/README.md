@@ -11,6 +11,40 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 > organized by function, not author. The [records index](./records/README.md)
 > is the single entry point for ADRs, audits, and system analyses.
 
+> **The documentation system — added 2026-12-07** ([plan and rationale](./plans/_active/plan-docs-system-and-budget.md)).
+> Every tracked `.md` in this repository is exactly one of four classes, and the class decides who
+> may edit it and how:
+>
+> | Class | Home | Contract |
+> |---|---|---|
+> | **CLAIMS** — must be true | `architecture/` `guides/` `operations/` `security/` `legal/` `decisions/` | every count derived by command, never hand-restated |
+>
+> `decisions/` is the one hybrid home, by its own README's taxonomy: 35 `adrNN` decisions that are
+> eternal claims, beside 4 research notes and 14 phased-implementation docs that are dated
+> investigations — their strength is their date, so read them as records wearing a claim's address.
+> Verified coherent 2026-12-08: the research → ADR → implementation chain holds (`crdt-sync-research`
+> → `adr for CRDT delta sync` → `platform/sync/src/{conflict.rs,crdt/,daemon.rs}`), and an exploration
+> that never shipped (`voice-controlled-checkout`) is correctly still a research note, not a claim.
+> | **IN FLIGHT** — owned work | `plans/{_active,_backlog,_done}/`, `specs/` | carries a lifecycle token; `done-` only when its acceptance ran and passed |
+> | **RECORDS** — dated evidence | `records/{audits,findings,snapshots,benchmarks,releases,journal,campaigns,superseded}/` | append-mostly; never edited for accuracy |
+> | **GENERATED** — never hand-edited | `records/README.md`, `src/`, [`architecture/codebase-map.md`](./architecture/codebase-map.md) | regenerate, don't edit; freshness is a check, not a promise (see the row below) |
+>
+> **Budgets — enforced by `scripts/check-docs-budget.py` and `scripts/verify-root-policy.py`** (steps
+> `docs budget` and `root policy` in `scripts/check.sh`, and the `static-gates` job in CI). No
+> tracked `.md` over 2,000 lines without a dated allowlist entry (AGENTS.md E4) — three are
+> allowlisted as of 2026-12-08, each with its reason and its promise: the open-findings
+> register, `operations/agent-gates.md` (line-pinned by five documents) and the Manager-2
+> campaign ledger. The repo root holds only allowlisted tool contracts, the human entry
+> points and the owner's `todo.md`; every other root-plan name was **removed** from the
+> root-policy allowlist on purpose, so a plan file dropped back at the root fails the gate
+> — which is exactly how `todo-pricing-model.md` was caught on 2026-12-08 and moved to
+> `plans/_active/`. A closed, stamped record older than 90 days moves to
+> `records/superseded/` with a date-prefixed 100% rename.
+>
+> **Where new docs go:** a claim → its subject directory · a plan → `plans/` with a token · dated
+> evidence → the matching `records/` subfolder — then run
+> `node scripts/generate-records-index.mjs` and keep `--check` green.
+
 ## Directory overview
 
 | Directory | Purpose | Key files |
@@ -22,11 +56,11 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 | [`security/`](./security/) | **Policy only** since 2026-10-02 — incident response, PCI-DSS, data residency. The 9 dated audits moved to [`records/audits/security/`](./records/audits/security/) | [`INCIDENT_RESPONSE.md`](./security/INCIDENT_RESPONSE.md), [`PCI-DSS_CHECKLIST.md`](./security/PCI-DSS_CHECKLIST.md), [`data-residency-and-retention.md`](./security/data-residency-and-retention.md) — all three named, because a runbook nothing links to is a runbook nobody finds |
 | [`legal/`](./legal/) | Corporate and compliance documents, scoped by jurisdiction | [`README.md`](./legal/README.md) — jurisdiction index; [`id/`](./legal/id/) — PT Perorangan (Indonesia) |
 | [`guides/`](./guides/) | Reference documentation — architecture, user/admin guides, whitepapers, roadmaps | [`developer/`](./guides/developer/) · [`platform/`](./guides/platform/) · [`product/`](./guides/product/) · [`user/`](./guides/user/) — 21 guides in four groups, the four subdirectories linked rather than the files individually; [`ARCHITECTURE.md`](../ARCHITECTURE.md) — at repo root, canonical since 2026-09-23 |
-| [`architecture/`](./architecture/) | **Live design truth only** since 2026-10-02 — the canonical architecture document, the critical-path invariants and their enforcing tests, UX guidelines, module boot order and the namespace firewall/governance rules. The 11 dated plans, phase tickets, drafts and inventories moved to [`records/superseded/`](./records/superseded/) | [`ARCHITECTURE.md`](./architecture/ARCHITECTURE.md), [`CRITICAL_PATH_INVARIANTS.md`](./architecture/CRITICAL_PATH_INVARIANTS.md) — stock ≥ 0, sale total, refund ≤ settled, sync convergence, [`UX_GUIDELINES.md`](./architecture/UX_GUIDELINES.md), [`module-boot-sequence.md`](./architecture/module-boot-sequence.md), [`module-namespace-firewall.md`](./architecture/module-namespace-firewall.md), [`module-namespace-governance.md`](./architecture/module-namespace-governance.md) — all six named so each is reachable from here |
+| [`architecture/`](./architecture/) | **Live design truth only** since 2026-10-02 — the canonical architecture document, the derived component map, the critical-path invariants and their enforcing tests, UX guidelines, module boot order and the namespace firewall/governance rules. The 11 dated plans, phase tickets, drafts and inventories moved to [`records/superseded/`](./records/superseded/) | [`ARCHITECTURE.md`](./architecture/ARCHITECTURE.md), [`codebase-map.md`](./architecture/codebase-map.md) — **GENERATED**, every workspace member with its purpose and dependency edges; regenerate with `python3 scripts/verify-component-docs.py --write`, and `--check` fails when the file on disk stops matching the generator (run by `check.sh` and CI), [`CRITICAL_PATH_INVARIANTS.md`](./architecture/CRITICAL_PATH_INVARIANTS.md) — stock ≥ 0, sale total, refund ≤ settled, sync convergence, [`UX_GUIDELINES.md`](./architecture/UX_GUIDELINES.md), [`module-boot-sequence.md`](./architecture/module-boot-sequence.md), [`module-namespace-firewall.md`](./architecture/module-namespace-firewall.md), [`module-namespace-governance.md`](./architecture/module-namespace-governance.md) — all seven named so each is reachable from here |
 | [`archived/`](./archived/) | A one-file **tombstone** — retired 2026-10-02. Its documents moved into `records/` (see the note below); the stub remains so older references still resolve | [`README.md`](./archived/README.md) |
 | [`plans/`](./plans/) | Task lists with an acceptance command — how to build it and how to know it is done | [`README.md`](./plans/README.md) — the `_active` → `_done` lifecycle, and why the `done-`/`todo-` token is a tool contract checked by `check-dead-refs.py` |
 
-> **Restructured 2026-10-02** (`todo-docs-restructure.md` §5). This table is a **navigation
+> **Restructured 2026-10-02** (`docs/plans/_active/todo-docs-restructure.md` §5). This table is a **navigation
 > surface**, so it now lists **only directories that exist**. Five struck-through `Removed
 > 2026-10-02` rows had accumulated in it — `releases/`, `observability/`, `benchmarks/`,
 > `audits/`, `archived/` — and were taken out: an index that grows a dead row per move stops
@@ -75,7 +109,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
   highest `adr63`. Fixing the number would have been the third restatement of a value that goes
   stale on every ADR; the derivation commands above are the fix.)
 - **Spec phases:** `workspace-settings-phase-<N>-<slug>.md` in `specs/`
-- **Audit findings:** tracked in [`records/audit-open-findings.md`](./records/findings/audit-open-findings.md)
+- **Audit findings:** tracked in [`records/findings/audit-open-findings.md`](./records/findings/audit-open-findings.md)
 
 ### The records index is generated, and nothing enforces its freshness
 
@@ -172,7 +206,7 @@ branch, kept on purpose and recorded as such in the script rather than quietly r
 > drafts, not documentation of shipped behaviour. Content carries its own status markers
 > (`[UNVERIFIED]`/`[PENDING]`/`[DECIDED]`) — see [`legal/README.md`](./legal/README.md).
 >
-> **Correction (02-10-26, todo-docs-restructure.md §4 A5.1–A5.2):** the note above lists `coverage/`
+> **Correction (02-10-26, docs/plans/_active/todo-docs-restructure.md §4 A5.1–A5.2):** the note above lists `coverage/`
 > among "3 unlisted dirs" still excluded from this index. **`docs/coverage/` no longer exists** —
 > its single generated report moved to [`records/benchmarks/coverage-report-2026-07-20.md`](./records/benchmarks/coverage-report-2026-07-20.md)
 > and the folder was removed. The two genuinely-excluded dirs are now `src/` + `theme/` (the mdBook
@@ -181,7 +215,7 @@ branch, kept on purpose and recorded as such in the script rather than quietly r
 > audit report sitting at the `docs/` root with **zero** inbound references — moved to
 > [`records/audits/audit-receipt-settings.md`](./records/audits/audit-receipt-settings.md).
 >
-> **Correction (02-10-26, todo-docs-restructure.md §4 A5):** the `archived/` row claimed **26 files**
+> **Correction (02-10-26, docs/plans/_active/todo-docs-restructure.md §4 A5):** the `archived/` row claimed **26 files**
 > against an actual **28**, and the ADR-naming bullet claimed **"13 of the 66 files … highest adr47"**
 > against an actual **30 of 81, highest `adr63`**. This is the *third* time a hand-quoted count in
 > this file was found stale — the 08-09-26 note below records the second. Both were therefore

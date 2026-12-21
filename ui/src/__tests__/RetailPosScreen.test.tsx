@@ -140,8 +140,10 @@ function ToggleThemeWrapper({ children }: { children: ReactNode }) {
 // ── Helper to click "All Categories" button ──────────────────────
 
 async function showAllProducts() {
-  const allBtn = await screen.findByRole('button', { name: /^all categories$/i });
-  if (allBtn) await userEvent.click(allBtn);
+  // The category strip is the ARIA tab pattern (restaurant POS parity), so
+  // "All Categories" is a tab, not a button.
+  const allTab = await screen.findByRole('tab', { name: /^all categories$/i });
+  if (allTab) await userEvent.click(allTab);
 }
 
 // ── Tests ─────────────────────────────────────────────────────────
@@ -180,7 +182,9 @@ describe('RetailPosScreen — rendering', () => {
     await waitFor(() => expect(screen.getByText('TOKO TEST')).toBeInTheDocument());
     expect(screen.getByText(/Cabang A/)).toBeInTheDocument();
     expect(screen.getByText('Jl. Contoh No. 123')).toBeInTheDocument();
-    expect(screen.getByText('Kasir Test')).toBeInTheDocument();
+    // The cashier identity was removed from the Store POS header in 945fbb505
+    // (the header now carries store name, branch, clock and shift only).
+    expect(document.querySelector('.retail-header-cashier')).toBeNull();
   });
 
   it('shows empty cart state initially', async () => {
@@ -607,6 +611,29 @@ describe('RetailPosScreen — rendering', () => {
     await waitFor(() => expect(screen.queryByText(/filtered/i)).not.toBeInTheDocument());
   });
 
+  it('stacks the low-stock filter strip above the product pane in the left column', async () => {
+    // Regression: the strip used to be a direct child of the flex-row .retail-main,
+    // where it rendered as a tall ~171px column that squeezed the product pane
+    // (measured at 1440x900: indicator w171 h811, products pushed to x171 w915).
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await showAllProducts();
+    await userEvent.keyboard('{Control>}l{/Control}');
+    await waitFor(() => expect(screen.getByText(/filtered/i)).toBeInTheDocument());
+
+    const indicator = document.querySelector('.retail-filter-indicator')!;
+    const column = document.querySelector('.retail-products-column')!;
+    const products = document.querySelector('.retail-products')!;
+    const main = document.getElementById('retail-main')!;
+
+    expect(column).not.toBeNull();
+    expect(column.parentElement).toBe(main);
+    expect(column.contains(indicator)).toBe(true);
+    expect(column.contains(products)).toBe(true);
+    // The strip and the product pane are siblings inside the column, not siblings of the cart.
+    expect(indicator.parentElement).toBe(column);
+    expect(main.children).not.toContain(indicator);
+  });
+
   it('Ctrl+K opens the credit reminders list', async () => {
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
     await waitFor(() => expect(screen.getByText('F1')).toBeInTheDocument());
@@ -729,7 +756,7 @@ describe('RetailPosScreen — rendering', () => {
     vi.mocked(productsApi.listProductsScoped).mockResolvedValue(retailProducts);
   });
 
-  it('syncs the retail-pos root data-theme with the global theme provider', async () => {
+  it('inherits the theme from the global provider instead of re-declaring it on the retail root', async () => {
     await renderWithProviders(
       <ToggleThemeWrapper><RetailPosScreen /></ToggleThemeWrapper>,
       salesFtl, productsFtl, tablesFtl, catFtl,
@@ -738,19 +765,17 @@ describe('RetailPosScreen — rendering', () => {
     const retailRoot = document.querySelector('.retail-pos') as HTMLElement;
     expect(retailRoot).toBeInTheDocument();
 
-    const globalTheme = () => document.documentElement.getAttribute('data-theme') ?? 'default';
-
-    // Default theme: global <html> has no data-theme, component carries 'default'.
-    expect(retailRoot.getAttribute('data-theme')).toBe(globalTheme());
+    // The theme lives on <html>; a data-theme on the retail root would
+    // re-declare the static token block and outrank the inline contrast
+    // and brand-colour overrides that ThemeProvider writes on <html>.
+    expect(retailRoot).not.toHaveAttribute('data-theme');
 
     await userEvent.click(screen.getByRole('button', { name: 'Dark' }));
     await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('dark'));
-    expect(retailRoot.getAttribute('data-theme')).toBe('dark');
-    expect(retailRoot.getAttribute('data-theme')).toBe(globalTheme());
+    expect(retailRoot).not.toHaveAttribute('data-theme');
 
     await userEvent.click(screen.getByRole('button', { name: 'Light' }));
     await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('light'));
-    expect(retailRoot.getAttribute('data-theme')).toBe('light');
-    expect(retailRoot.getAttribute('data-theme')).toBe(globalTheme());
+    expect(retailRoot).not.toHaveAttribute('data-theme');
   });
 });

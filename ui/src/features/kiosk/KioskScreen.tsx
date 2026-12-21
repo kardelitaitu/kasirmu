@@ -62,12 +62,27 @@ export default function KioskScreen() {
   const [countdown, setCountdown] = useState(10);
   const [processingOrder, setProcessingOrder] = useState(false);
   const idleTimer = useRef<ReturnType<typeof setTimeout>>();
+  //
+  // KIOSK-IDLE-01: the idle timeout is the only thing that discards an order, and
+  // an IPC chain already in flight cannot be recalled. A generation counter is the
+  // cancellation token this screen never had: `endSession` bumps it, and
+  // `processOrder` captures it on the Pay tap and re-checks it after every await,
+  // so an abandoned order stops before it starts the next call. Same idiom as
+  // PaymentModal.tsx (`let cancelled = false;` / `return () => { cancelled = true; }`).
+  const sessionGeneration = useRef(0);
 
   /**
    * Return the kiosk to the attract screen, DISCARDING any abandoned order.
    * Unconditionally resets cart, checkout, success, table, and modifier modals.
+   *
+   * Bumping `sessionGeneration` is what makes "discarding" true for a checkout
+   * that is mid-flight: `processOrder` refuses to start its next step once the
+   * generation has moved, so an idle timeout can no longer complete a sale the
+   * customer abandoned (KIOSK-IDLE-01).
    */
   const endSession = useCallback(() => {
+    sessionGeneration.current += 1;
+    setProcessingOrder(false);
     setCart([]);
     setCheckout(false);
     setOrderSuccess(null);
@@ -200,9 +215,15 @@ export default function KioskScreen() {
 
   const processOrder = async (method: 'counter' | 'qris') => {
     if (processingOrder || cart.length === 0) return;
+    // Capture the session this order belongs to. Every step below re-checks it,
+    // so the idle timeout can discard an abandoned order instead of watching it
+    // complete (KIOSK-IDLE-01).
+    const generation = sessionGeneration.current;
+    const sessionIsCurrent = () => sessionGeneration.current === generation;
     setProcessingOrder(true);
     try {
       const { cartId } = await startSaleScoped(sessionToken, { currency });
+      if (!sessionIsCurrent()) return;
       for (const item of cart) {
         const lineArgs: AddLineArgs = {
           cartId,
@@ -223,15 +244,21 @@ export default function KioskScreen() {
               }
             : {}),
         };
+        if (!sessionIsCurrent()) return;
         await addLineScoped(sessionToken, lineArgs);
       }
 
+      if (!sessionIsCurrent()) return;
       const saleResult = await completeSaleScoped(sessionToken, {
         cartId,
         paymentMethod: method === 'qris' ? 'qris' : 'counter',
         tenderedMinor: null,
       });
 
+      // Past `completeSaleScoped` the sale is durable in the database; the table
+      // and KDS writes are finished even for an abandoned session, because a
+      // recorded sale must never be left half-wired. Only the customer-facing
+      // success screen is skipped.
       if (orderType === 'dine_in' && tableNumber.trim()) {
         try {
           const tbls = await listTablesScoped(sessionToken);
@@ -270,14 +297,16 @@ export default function KioskScreen() {
         console.warn('createKdsOrderFromSale failed', kdsErr);
       }
 
-      setOrderSuccess({
-        saleId: saleResult.saleId,
-        receiptNumber: saleResult.receiptNumber,
-        totalMinor,
-        orderType,
-        tableNumber: tableNumber.trim() || undefined,
-        method,
-      });
+      if (sessionIsCurrent()) {
+        setOrderSuccess({
+          saleId: saleResult.saleId,
+          receiptNumber: saleResult.receiptNumber,
+          totalMinor,
+          orderType,
+          tableNumber: tableNumber.trim() || undefined,
+          method,
+        });
+      }
       setCart([]);
     } catch (err) {
       console.error('Kiosk checkout failed', err);
@@ -286,7 +315,9 @@ export default function KioskScreen() {
         type: 'warning',
       });
     } finally {
-      setProcessingOrder(false);
+      // A stale chain must not clear the flag for the session that replaced it:
+      // `endSession` already reset its own.
+      if (sessionIsCurrent()) setProcessingOrder(false);
     }
   };
 

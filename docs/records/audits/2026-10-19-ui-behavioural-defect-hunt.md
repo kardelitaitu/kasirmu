@@ -863,7 +863,7 @@ This round did not hunt a defect class. It started from the last 50 commits and 
 journal and the gates say about the tree's current state — and found both of them wrong in the
 same direction: **work that was finished was still being handed out as work to do.**
 
-**Finding 1 — six entries in `todo-optimize-crates.md` were paid and still ranked as open.**
+**Finding 1 — six entries in `docs/plans/_active/todo-optimize-crates.md` were paid and still ranked as open.**
 `§11E` had already recorded this exact failure once (*"This is the fourth time today that work
 recommended from a dated plan doc turned out already paid"*), and it recurred. Three entries —
 **O-H23, O-H24, O-H26** — were fixed on 2026-09-27 by other lanes. Three more — **O-H03, O-H04,

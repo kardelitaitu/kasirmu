@@ -187,9 +187,27 @@ grade_shell() {
             fi
 
             # Extract function name: look backwards through file for "pub async fn <name>".
-            func_name=$(head -n "$line_num" "$file" | tac 2>/dev/null \
-                | grep -oE 'pub async fn [a-z_]+' \
-                | head -1 | awk '{print $NF}' || true)
+            #
+            # This was `head -n N | tac | grep | head -1` until 2026-12-08, when the
+            # gate failed on macOS with 22 phantom violations: `tac` is GNU coreutils
+            # and does not exist on BSD/macOS, so the pipeline ran empty, func_name
+            # was ALWAYS "", and every parameter classified as "unknown caller" --
+            # including ones the classifier explicitly exempts (a `_scoped` fn taking
+            # user_id as a domain parameter) and the two allowlisted picker commands.
+            # CI (ubuntu) has `tac`, so the bug was invisible there; the dev host is
+            # macOS, per AGENTS.md §5, and this script was not written to that floor.
+            # awk keeps the exact semantics -- the LAST declaration before the param
+            # line -- with one process instead of four, and no GNU dependency.
+            func_name=$(awk -v n="$line_num" '
+                NR > n { exit }
+                /pub async fn [a-z_]+/ {
+                    s = $0
+                    sub(/.*pub async fn /, "", s)
+                    sub(/[^a-z_].*$/, "", s)
+                    if (s != "") name = s
+                }
+                END { if (name != "") print name }
+            ' "$file")
 
             # The per-shell allowlist, checked before the classifier so a listed name is
             # reported as ALLOWED rather than counted as covered by a twin it does not own.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-check todo-optimize-crates.md against commits that claim to close entries.
+"""Cross-check docs/plans/_active/todo-optimize-crates.md against commits that claim to close entries.
 
 WHY THIS EXISTS
 ---------------
@@ -52,7 +52,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-LEDGER = REPO / "todo-optimize-crates.md"
+LEDGER = REPO / "docs/plans/_active/todo-optimize-crates.md"
 
 ID_RE = re.compile(r"\bO-[HMLT]\d+\b")
 CLOSING_VERBS = ("resolve", "fix", "close", "finish")
@@ -496,7 +496,7 @@ def _shell_ladder_body() -> int:
     """r228: the root contract, graded on fixture repositories through main.
 
     Each rung's fixture is a throwaway git repo holding a miniature
-    todo-optimize-crates.md and (where the rung needs one) a closing commit
+    docs/plans/_active/todo-optimize-crates.md and (where the rung needs one) a closing commit
     written with inline -c identity, so no global git config is trusted. The
     five report arms (table, dead refs, missing sections, unknown sections,
     gutted bodies) each get a rung that fires exactly that arm; rung 7 is the
@@ -520,7 +520,13 @@ def _shell_ladder_body() -> int:
     def mkrepo(tmp, journal=None, commits=()):
         base = Path(tempfile.mkdtemp(dir=tmp, prefix="mini%d_" % next(rung_n)))
         if journal is not None:
-            (base / "todo-optimize-crates.md").write_text(
+            # The parent must exist before the write. This fixture never made it, and the
+            # bug was invisible for as long as the checker ran under a Python whose
+            # Path.write_text had no `newline=` kwarg: the TypeError fired at call time,
+            # before open(), so the FileNotFoundError behind it never surfaced. First
+            # visible 2026-12-08 when the suite ran under python3.12.
+            (base / "docs/plans/_active").mkdir(parents=True, exist_ok=True)
+            (base / "docs/plans/_active/todo-optimize-crates.md").write_text(
                 journal, encoding="utf-8", newline="\n")
         for msg in commits:
             _sp.run(["git", "init", "-q"], cwd=base, capture_output=True)
@@ -608,7 +614,7 @@ def _shell_ladder_body() -> int:
         # rung 7: no journal in the fixture tree at all
         root = mkrepo(tmp)
         rc, said = run(root)
-        if rc != 1 or "todo-optimize-crates.md not found" not in said:
+        if rc != 1 or "docs/plans/_active/todo-optimize-crates.md not found" not in said:
             print("  x rung 7: a root without the journal must refuse rc 1 "
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
@@ -647,12 +653,28 @@ def main(argv=None, root=None) -> int:
         root = Path(root).resolve()
     else:
         root = REPO
-    ledger = root / "todo-optimize-crates.md"
+    ledger = root / "docs/plans/_active/todo-optimize-crates.md"
+
+    # The plan was split into an index plus ordered parts on 2026-12-07
+    # (plan-docs-system-and-budget.md, P1/I7). A checker that reads only the index
+    # grades a fragment — it would see zero of the 165 entries and report a clean
+    # ledger over a dead scan, the exact failure this file's own header warns about.
+    # Read the LOGICAL document: the index, then every <stem>-part-N.md sibling in
+    # numeric order. An un-split ledger (the self-test's fixture, any other plan)
+    # takes the same path with no parts found.
+    def _part_key(p: Path) -> int:
+        m = re.search(r"part-(\d+)\b", p.name)
+        return int(m.group(1)) if m else 0
+
+    parts = sorted(ledger.parent.glob(ledger.stem + "-part-*.md"), key=_part_key)
 
     try:
-        text = ledger.read_text(encoding="utf-8")
+        text = "\n".join(
+            [ledger.read_text(encoding="utf-8")]
+            + [p.read_text(encoding="utf-8") for p in parts]
+        )
     except FileNotFoundError:
-        print("check-debt-ledger: todo-optimize-crates.md not found")
+        print("check-debt-ledger: docs/plans/_active/todo-optimize-crates.md not found")
         return 1
 
     defined = defined_entries(text)

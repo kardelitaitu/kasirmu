@@ -128,13 +128,21 @@ pub struct PiutangCollectionRow {
 /// `Store::voided_items`: the most-voided product lines in a date range.
 ///
 /// `#[rustfmt::skip]` for the same reason as [`HOURLY_HEATMAP_SQL`].
+///
+/// REP-05 residue: the label is the sale-line snapshot
+/// (`sale_lines.product_name`), exactly as `top_products` and
+/// `category_breakdown` read it, with the mutable `products` row only as the
+/// legacy fallback. Reading `p.name` alone relabelled every past void when a
+/// product was renamed and collapsed a reused sku into one mislabelled row,
+/// so the snapshot is also part of the GROUP BY key: each sale era keeps its
+/// own row rather than being fused under whichever name the join returned.
 #[rustfmt::skip]
-pub const VOIDED_ITEMS_SQL: &str = "SELECT COALESCE(p.name, sl.sku) AS name, SUM(sl.qty) AS qty
+pub const VOIDED_ITEMS_SQL: &str = "SELECT COALESCE(sl.product_name, p.name, sl.sku) AS name, SUM(sl.qty) AS qty
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
              LEFT JOIN products p ON sl.sku = p.sku
              WHERE s.status = 'voided' AND DATE(s.created_at, ?4) BETWEEN ?1 AND ?2
-             GROUP BY sl.sku
+             GROUP BY sl.sku, COALESCE(sl.product_name, p.name, sl.sku)
              ORDER BY qty DESC
              LIMIT ?3";
 

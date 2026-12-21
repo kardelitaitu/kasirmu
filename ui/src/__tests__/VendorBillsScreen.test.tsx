@@ -1,9 +1,13 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { renderWithFluent } from '@/__tests__/test-utils/render';
+import { renderInAct } from '@/test-utils/renderInAct';
+import { withFluentLocale } from '@/i18n/test-utils';
 import { ToastProvider } from '@/components/Toast';
 import purchasingFtl from '@/locales/purchasing.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
+import purchasingIdFtl from '@/locales/purchasing.id.ftl?raw';
+import sharedIdFtl from '@/locales/shared.id.ftl?raw';
 import * as payablesApi from '@/api/payables';
 import * as purchasingApi from '@/api/purchasing';
 import VendorBillsScreen from '@/features/purchasing/VendorBillsScreen';
@@ -189,5 +193,38 @@ describe('VendorBillsScreen', () => {
         }),
       );
     });
+  });
+
+  // The vendor-bill form lives beside PurchaseOrderForm and labels the same
+  // select with the same `po-form-supplier-label`. PurchaseOrderForm renders
+  // its empty option with `l10n.getString('po-form-supplier-select')`
+  // (PurchaseOrderForm.tsx:222) — a key both bundles ship
+  // (purchasing.ftl:26 "-- Select --", purchasing.id.ftl:26 "-- Pilih --").
+  // This form hardcoded "-- Select Supplier --" instead, so the key was dead
+  // here and an Indonesian user saw English under a label that had already
+  // been translated for them.
+  it('renders the supplier placeholder from the bundle, not a hardcoded string', async () => {
+    await renderInAct(
+      withFluentLocale(
+        'id',
+        <ToastProvider>
+          <VendorBillsScreen />
+        </ToastProvider>,
+        purchasingIdFtl,
+        sharedIdFtl,
+      ),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Catat Hutang Pemasok' }));
+
+    const supplierSelect = screen.getByLabelText(/Pemasok \*/i);
+    expect(supplierSelect).toBeInTheDocument();
+    // The shipped translation, not the English literal.
+    expect(
+      Array.from(supplierSelect.querySelectorAll('option')).map((o) => o.textContent),
+    ).toContain('-- Pilih --');
+    expect(
+      Array.from(supplierSelect.querySelectorAll('option')).map((o) => o.textContent),
+    ).not.toContain('-- Select Supplier --');
   });
 });

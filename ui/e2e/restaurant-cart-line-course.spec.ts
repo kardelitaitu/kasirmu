@@ -47,7 +47,7 @@ const TIMEOUT = 20_000;
  * ⚠️ COURSE FIRING MUST BE ENABLED FIRST, and it is off by default:
  * `DEFAULT_RESTAURANT_SETTINGS.courseFiring` is `false`
  * (`restaurantSettingsModel.ts:60`), and `CourseSelectorBar` plus the per-line chip are
- * gated on `courseFiringEnabled !== false` (`CartPanel.tsx:961`, `:1003`).
+ * gated on `courseFiringEnabled !== false` (`CartPanel.tsx:1054`, `:1105`).
  *
  * The first version of this spec did NOT enable it and all six cases failed with an
  * empty cart-line subtree — `CHIPS=0`, `FIRING_BAR=0`. Measured rather than assumed.

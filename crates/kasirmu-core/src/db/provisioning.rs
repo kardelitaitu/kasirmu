@@ -438,6 +438,22 @@ pub fn provision_device(
 /// `-D warnings`, and the name says which `i64` is price and which is quantity.
 type SampleItem<'a> = (&'a str, &'a str, i64, i64, &'a str, Option<&'a str>);
 
+/// Is this primary location the untouched install placeholder rather than a
+/// merchant's own location?
+///
+/// Two writers create such a row, both before any merchant data exists:
+/// `apps/desktop-tauri/src/state.rs` `seed_primary_store` (id `'default'`,
+/// name `'Main Store'`, so a pre-wizard boot has a store to open) and
+/// `migrations::seed_provisioned_baseline` (id `'default'`, name
+/// `'Default Store'`, reached only from the bridge test harness).
+///
+/// The name is checked as well as the id on purpose: a merchant who renamed the
+/// placeholder to their real shop has claimed the row, and demoting it would then
+/// discard a location they meant to keep. Only the two shipped names qualify.
+fn is_install_placeholder_location(id: &str, name: &str) -> bool {
+    id == "default" && matches!(name, "Main Store" | "Default Store")
+}
+
 /// The transactional body, split out so the commit/rollback pairing above
 /// stays in one place and every early return here rolls back.
 fn provision_device_inner(
@@ -469,11 +485,45 @@ fn provision_device_inner(
     // constraint violation. A second terminal shares its Location-owning
     // merchant's primary rather than promoting itself.
     let location_id = new_id();
-    let has_primary: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM locations WHERE is_primary = 1)",
-        [],
-        |r| r.get(0),
-    )?;
+    // Does an existing primary DISPLACE this insert, or is it only the install
+    // placeholder? The distinction is not cosmetic: asking "does any primary row
+    // exist?" conflated the two and cost a real install its workspaces on
+    // 2026-12-14.
+    //
+    // The desktop shell seeds a placeholder primary (`'default'` / `'Main Store'`,
+    // `apps/desktop-tauri/src/state.rs` `seed_primary_store`) before the wizard runs,
+    // so `has_primary` was ALWAYS true and the merchant's location was written
+    // `is_primary = 0`. `resolve_boot_store` then falls back to
+    // `get_primary_location()` whenever the device has no terminal binding — the
+    // normal state just after provisioning — and got the placeholder id, which owns
+    // no `workspace_instances`. `list_workspaces` returned zero rows, the UI never
+    // minted a session token, and every session-scoped screen degraded silently:
+    // Staff Management → Roles sat on its loading skeleton forever and Save became
+    // a no-op. The operator's report was "add role is not working".
+    //
+    // A placeholder is demoted first and this location takes primary, so exactly one
+    // primary survives (`idx_locations_primary` forbids two). Any OTHER primary — a
+    // real second terminal's location — is left alone and this insert stays
+    // secondary, which is the pre-existing multi-terminal behaviour.
+    let existing_primary: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id, name FROM locations WHERE is_primary = 1 LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let mut becomes_primary = existing_primary.is_none();
+    if let Some((primary_id, primary_name)) = &existing_primary
+        && is_install_placeholder_location(primary_id, primary_name)
+    {
+        // Demote BEFORE the insert: the two writes cannot be swapped, or the
+        // partial UNIQUE on `is_primary = 1` rejects the second primary.
+        tx.execute(
+            "UPDATE locations SET is_primary = 0 WHERE id = ?1",
+            params![primary_id],
+        )?;
+        becomes_primary = true;
+    }
     // TENANT (RLS): `locations` is RLS-covered
     // (scripts/generate-pg-migration.py RLS_TABLES) and this column was
     // previously left to its DEFAULT, so every provisioned location read
@@ -500,7 +550,7 @@ fn provision_device_inner(
                 args.location_name.trim(),
                 args.currency,
                 args.timezone,
-                i32::from(!has_primary),
+                i32::from(becomes_primary),
                 tenant_id,
             ],
         )?,
@@ -511,7 +561,7 @@ fn provision_device_inner(
                 args.location_name.trim(),
                 args.currency,
                 args.timezone,
-                i32::from(!has_primary),
+                i32::from(becomes_primary),
             ],
         )?,
     };

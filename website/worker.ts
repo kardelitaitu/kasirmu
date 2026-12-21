@@ -86,6 +86,28 @@ const UPTIME_PATH = '/__oz/uptime';
 const WORKER_LOGS_PATH = '/__oz/worker-logs';
 /** Health: request/error counts per minute (Cloudflare GraphQL analytics). */
 const TRAFFIC_PATH = '/__oz/traffic';
+
+/**
+ * The /__oz routes that relay a Worker secret (NF_API_KEY / CF_API_KEY) or
+ * act as an edge probe. Every one of them needs a REAL session, not merely a
+ * cookie whose value exists — see `sessionIsAccepted`.
+ *
+ * WEB-COOKIEAUTH-01 (measured live 2026-12-10 on the deployed Worker): each
+ * of these used to guard only on `if (!sessionCookie)`, so
+ * `curl -H 'Cookie: kasirmu_session=probe-not-a-real-token'` reached the
+ * secret-bearing upstream. `/__oz/nf-status` answered 502 'Northflank
+ * responded 401' — the relay DID run with the Worker's key and the upstream
+ * rejected it — and `/__oz/uptime` answered 200 with a real probe. Presence
+ * is attacker-controlled and is not authentication.
+ */
+const PRIVILEGED_OZ_PATHS = new Set([
+  NF_LOGS_PATH,
+  CF_DEPLOYS_PATH,
+  NF_STATUS_PATH,
+  UPTIME_PATH,
+  WORKER_LOGS_PATH,
+  TRAFFIC_PATH,
+]);
 const JSON_HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } as const;
 const COOKIE_NAME = 'kasirmu_session';
 const LEGACY_COOKIE_NAME = 'oz_session';
@@ -209,14 +231,58 @@ function getCookieWithLegacy(headers: Headers, name: string, legacyName: string)
   return getCookie(headers, name) ?? getCookie(headers, legacyName);
 }
 
+/** The 401 every /__oz route that needs a verified session answers. */
+function notSignedIn(): Response {
+  return new Response(JSON.stringify({ error: 'not signed in' }), { status: 401, headers: JSON_HEADERS });
+}
+
+/**
+ * True only when the license server still accepts `token` as a live web
+ * session (`GET /api/v1/web/me` answers 200). Any other status, a network
+ * error or a timeout is 'no'.
+ *
+ * The session token is opaque and its store lives in the license server, so
+ * the Worker cannot validate it on its own — it asks the server that issued
+ * it. This is the missing half of the gate WEB-COOKIEAUTH-01: an httpOnly
+ * cookie is not unforgeable, and the six paths in `PRIVILEGED_OZ_PATHS` spend
+ * a Worker secret on behalf of whoever sends one.
+ *
+ * Fail closed. The admin SPA already depends on this API for every panel it
+ * renders, so an unreachable license server does not strand a page that could
+ * otherwise have loaded; it only refuses to spend secrets on an unverifiable
+ * claim.
+ */
+async function sessionIsAccepted(token: string, env: Env): Promise<boolean> {
+  const url = (env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/me';
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    return res.status === 200;
+  } catch {
+    return false;
+  }
+}
 /** Build a Set-Cookie header string for the kasirmu_session token.
  *
- * H4 (hardening): the cookie is scoped to the specific dashboard subdomain
- * (admin.kasir.mu or dashboard.kasir.mu) instead of the parent
- * `.kasir.mu`, so it is never sent to the marketing site or other
- * subdomains — no cross-subdomain session exposure. */
-function setCookieHeader(token: string, maxAge: number, domain: string): string {
-  return `${COOKIE_NAME}=${token}; Domain=${domain}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+ * H4 (hardening): WITH a `domain` the cookie is scoped to that specific
+ * dashboard subdomain (admin.kasir.mu or dashboard.kasir.mu) instead of the
+ * parent `.kasir.mu`, so it is never sent to the marketing site or other
+ * subdomains — no cross-subdomain session exposure.
+ *
+ * WITHOUT a `domain` the cookie is HOST-ONLY (no Domain attribute at all):
+ * the browser sends it to the exact host that set it and to nothing else —
+ * no subdomain, no parent domain. That is the marketing host's scope
+ * (WEB-COOKIESCOPE-01): an apex `Domain=kasir.mu` cookie minted there would
+ * ALSO be sent to admin.kasir.mu, whose own gating looks only at a PRESENCE
+ * cookie before it serves the admin SPA shell, so a customer's token would
+ * cross into the admin host's jar and only the license server's 403 would
+ * refuse it. The admin mint keeps its subdomain scope; the marketing mint
+ * must be host-only. */
+function setCookieHeader(token: string, maxAge: number, domain?: string): string {
+  const scope = domain ? `Domain=${domain}; ` : '';
+  return `${COOKIE_NAME}=${token}; ${scope}Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 }
 
 /**
@@ -489,6 +555,18 @@ export default {
           headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
         });
       }
+      // Step 1b-2: the shared session gate for every route below that spends
+      // a Worker secret or probes the internet on the admin's behalf.
+      // WEB-COOKIEAUTH-01 (live-measured 2026-12-10): these handlers used to
+      // test only that the cookie EXISTED, so a fabricated value reached the
+      // upstream with NF_API_KEY / CF_API_KEY. The token is validated against
+      // the license server that minted it; a rejected, unreadable or
+      // unreachable one closes the door before any upstream call.
+      if (PRIVILEGED_OZ_PATHS.has(url.pathname)) {
+        if (!sessionCookie || !(await sessionIsAccepted(sessionCookie, env))) {
+          return notSignedIn();
+        }
+      }
 
       // Step 1b-2: NF_LOGS_PATH — platform logs for the Health tab. The
       // Northflank key lives in a Worker secret (NF_API_KEY); the browser
@@ -498,12 +576,7 @@ export default {
       // recent lines from the running pod(s); the worker sorts ascending
       // so the panel reads chronologically (oldest at top).
       if (url.pathname === NF_LOGS_PATH) {
-        if (!sessionCookie) {
-          return new Response(JSON.stringify({ error: 'not signed in' }), {
-            status: 401,
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          });
-        }
+        // Session gate: PRIVILEGED_OZ_PATHS check above.
         if (!env.NF_API_KEY) {
           return new Response(JSON.stringify({ error: 'log proxy not configured (missing NF_API_KEY)' }), {
             status: 503,
@@ -551,12 +624,7 @@ export default {
       // Returns the latest deployments (message, author, trigger, version)
       // newest-first; capped at 10 entries.
       if (url.pathname === CF_DEPLOYS_PATH) {
-        if (!sessionCookie) {
-          return new Response(JSON.stringify({ error: 'not signed in' }), {
-            status: 401,
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          });
-        }
+        // Session gate: PRIVILEGED_OZ_PATHS check above.
         if (!env.CF_API_KEY) {
           return new Response(JSON.stringify({ error: 'deployments proxy not configured (missing CF_API_KEY)' }), {
             status: 503,
@@ -615,7 +683,7 @@ export default {
       // running git sha, branch, region, instances) — the full service
       // payload is deliberately NOT relayed.
       if (url.pathname === NF_STATUS_PATH) {
-        if (!sessionCookie) return new Response(JSON.stringify({ error: 'not signed in' }), { status: 401, headers: JSON_HEADERS });
+        // Session gate: PRIVILEGED_OZ_PATHS check above.
         if (!env.NF_API_KEY) return new Response(JSON.stringify({ error: 'status proxy not configured (missing NF_API_KEY)' }), { status: 503, headers: JSON_HEADERS });
         try {
           const res = await fetch(`https://api.northflank.com/v1/projects/${NF_PROJECT}/services/${NF_SERVICE}`, {
@@ -665,7 +733,7 @@ export default {
       // probed from the BROWSER instead (admin.js no-cors fetch, allowed
       // by the CSP's first-party connect-src entries).
       if (url.pathname === UPTIME_PATH) {
-        if (!sessionCookie) return new Response(JSON.stringify({ error: 'not signed in' }), { status: 401, headers: JSON_HEADERS });
+        // Session gate: PRIVILEGED_OZ_PATHS check above.
         const checks = await Promise.all([['license api', 'https://license.kasir.mu/api/health']].map(async ([name, target]) => {
           const t0 = Date.now();
           try {
@@ -684,7 +752,7 @@ export default {
       // [observability.logs] enabled). Returns the last hour of events,
       // newest first, trimmed to the fields the panel renders.
       if (url.pathname === WORKER_LOGS_PATH) {
-        if (!sessionCookie) return new Response(JSON.stringify({ error: 'not signed in' }), { status: 401, headers: JSON_HEADERS });
+        // Session gate: PRIVILEGED_OZ_PATHS check above.
         if (!env.CF_API_KEY) return new Response(JSON.stringify({ error: 'worker logs proxy not configured (missing CF_API_KEY)' }), { status: 503, headers: JSON_HEADERS });
         try {
           const to = Date.now();
@@ -738,7 +806,7 @@ export default {
       // last 24h from the Workers GraphQL analytics dataset. The worker
       // aggregates into the buckets the sparkline needs.
       if (url.pathname === TRAFFIC_PATH) {
-        if (!sessionCookie) return new Response(JSON.stringify({ error: 'not signed in' }), { status: 401, headers: JSON_HEADERS });
+        // Session gate: PRIVILEGED_OZ_PATHS check above.
         if (!env.CF_API_KEY) return new Response(JSON.stringify({ error: 'traffic proxy not configured (missing CF_API_KEY)' }), { status: 503, headers: JSON_HEADERS });
         try {
           const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
@@ -910,7 +978,10 @@ export default {
               'Referrer-Policy': 'no-referrer',
               'Pragma': 'no-cache',
             });
-            headers.append('Set-Cookie', setCookieHeader(body.token, 30 * 24 * 3600, hostname));
+            // Host-only on purpose (WEB-COOKIESCOPE-01): no Domain
+            // attribute, so this customer's session token can never arrive
+            // as the admin host's own session cookie.
+            headers.append('Set-Cookie', setCookieHeader(body.token, 30 * 24 * 3600));
             // Same hint the /__oz/session route maintains, set here so the
             // very first view after logging in already paints "Account".
             headers.append('Set-Cookie', signedInHintHeader(hostname, true));
@@ -955,6 +1026,12 @@ export default {
         'Referrer-Policy': 'no-referrer',
         'Pragma': 'no-cache',
       });
+      // Two clears (WEB-COOKIESCOPE-01): the host-only scope this Worker
+      // now mints, plus the legacy apex `Domain=${hostname}` scope that
+      // deployments before the fix wrote. One logout must expire both, or a
+      // stale apex-scoped token would keep reaching admin.kasir.mu for up to
+      // 30 days after the visitor signed out.
+      headers.append('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
       headers.append('Set-Cookie', `${COOKIE_NAME}=; Domain=${hostname}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
       // The hint must go with it, or the next view would paint "Account"
       // for a visitor who just signed out.

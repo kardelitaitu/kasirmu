@@ -111,7 +111,7 @@ async fn method_fallback_chain_stops_on_terminal_error() {
 
 /// An UNIMPLEMENTED processor does not stop the chain: the next one is tried.
 ///
-/// **Pins `execute_with_fallback`'s carve-out** (`registry.rs:107`):
+/// **Pins `execute_with_fallback`'s carve-out** (`registry.rs:168`):
 ///
 /// ```text
 /// if class == ErrorClass::Terminal && !matches!(err, PaymentError::Unsupported(_))

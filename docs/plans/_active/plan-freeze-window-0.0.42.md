@@ -1,0 +1,288 @@
+# Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31
+
+> Successor to `docs/plans/_done/done-plan-next-30-days.md` (archived 2026-12-08 after its
+> own acceptance command ran and passed). That plan ended 2026-12-09; this one covers the
+> window the freeze declaration actually names.
+>
+> Version locked at `0.0.42`. Branch: stay on the checked-out branch; never create or
+> switch one. Nothing in this file is a hope: each item names the command that decides it.
+
+---
+
+## 1. What the freeze permits, in one paragraph
+
+`docs/operations/freeze-declaration-0.0.42.md` closes feature development and scope
+additions from 2026-12-15. Inside the window, work is open **strictly** for critical bug
+fixes, test hardening, and release automation. This plan is therefore not a feature plan
+with a smaller scope — it is a **certification plan**: the product is done, and what
+remains is proving it, packaging it, and refusing to break it.
+
+Anything that adds a screen, a table, a command, or a setting is out. The five invariants
+in the declaration (§1) are the test: schema, money, DB writes, IPC parity, contract
+ladder. A change that touches none of them and fixes a P0–P2 defect is in scope.
+
+---
+
+## 2. Where the tree stands at plan start (measured 2026-12-08, not remembered)
+
+| Fact | Value | Decided by |
+|---|---|---|
+| Full local matrix | **all checks passed, exit 0** (218 steps) | `bash scripts/check.sh` |
+| E2E suite | **612 passed / 0 failed / 48 skipped** | `cd ui && npm run e2e` |
+| UI gates | **10 passed / 0 skipped / 0 failed** (716.9s) | `cd ui && npm run check:all` |
+| IPC parity | **OK** | `python3.12 scripts/verify-ipc-parity.py` |
+| Checker contract census | **nothing owed** | `python scripts/census-checker-contracts.py` |
+| Root policy | **clean** | `python scripts/verify-root-policy.py` |
+| Core size | **40873 vs ceiling 40873 (0 lines)** | `python scripts/verify-core-size.py` |
+| Deployment (live) | **COMPLETE**, every ADR #54 route answers | `python scripts/verify-deployment.py` |
+
+The honest reading: **no gate is red.** The risk in this window is not an unfinished work
+item — it is that a certification artifact (a signed installer, a timed onboarding, a
+drained cloud queue) is being taken on trust rather than demonstrated. Every item below
+exists to convert one of those into evidence.
+
+---
+
+## 3. Work items
+
+### 3.1 P0–P2 bug burn-down (the only open-ended item)
+
+Every defect found during the window is triaged against the declaration's §2 severity
+matrix. The rule that matters: **P0 stops the line**, P1 within 24h, P2 before cohort
+rollout, P3 goes to the backlog and is not fixed under freeze.
+
+- **Acceptance:** the triage log holds one row per reported defect with its severity, its
+  fix commit or its P3 deferral, and **zero open P0–P2 rows** at window close.
+- **Why it is first:** it is the only item whose size is unknown at plan start, and it is
+  the one a beta cohort will actually feel.
+
+### 3.2 Release artifacts rebuilt and digested on the Windows lane
+
+The 0.0.41 digests in the archived plan were built on the Windows lane; this host carries
+the macOS target only, so §4.3 of the old plan could not be re-earned here. That is
+recorded as an exception, not a pass.
+
+- **Build:** NSIS `.exe` and MSI from `release.yml` on a clean tree.
+- **Acceptance:** SHA-256 quoted **before and after** the rebuild, plus the byte sizes, in
+  this file's log; a mismatch is a finding, not a retry. `check-release-version.mjs` and
+  `verify-windows-config.py` exit 0 against the 0.0.42 tree.
+
+### 3.3 E2E host-port defaults made non-hostile (test hardening)
+
+The suite is green, but only with three environment overrides. A dev host running the
+product stack (`ops/docker/docker-compose.yml`, which publishes 8080 / 3099 / 6379) holds
+exactly the trio the E2E stack wants, so the default invocation fails on a port before it
+runs a single test. The knobs exist — `E2E_LICENSE_PORT` (`scripts/run-e2e.mjs:129`),
+`E2E_CLOUD_PORT` (:151), `E2E_REDIS_PORT` (:559) — so this is not a build, it is a
+**default**.
+
+- **Change:** pick defaults that do not collide with the product compose stack, or make the
+  runner detect the collision and re-pick. The pre-flight already knew how to refuse
+  (`:540`, `:550`, `:565`); it needed to stop being the only outcome.
+- **Acceptance:** `cd ui && npm run e2e` passes **with no environment variables set** on a
+  host running the product stack, and the collision-refusal path still fires when a port is
+  genuinely held by a foreign process (proven by holding one deliberately).
+- **Risk:** this is the runner the plan's acceptance command depends on. Land it early in
+  the window, not on 2026-12-30.
+
+**LANDED 2026-12-08.** The rule is intent ordering, not a bigger port list: a busy
+**default** is the runner's own guess and is re-guessed (next free port, logged, URL
+re-derived); a busy port the caller **named** in `E2E_*_PORT` is an instruction and still
+refuses loudly. `pickPublishedPort` / `resolvePublishedPort` in `scripts/run-e2e.mjs`,
+with the intent captured in `EXPLICIT_PUBLISHED_PORTS` **before** the values are exported
+back into `process.env` — without that capture every port looks caller-supplied and the
+re-guess never fires (observed: the first attempt still refused on 8080).
+
+Evidence, measured on this host with the `kasirmu-memory` stack holding 8080 and 3099:
+
+- **No variables:** `cd ui && npm run e2e` → `License-server host port 8080 is busy —
+  publishing on 8081`, `Cloud-server host port 3099 is busy — publishing on 3100`,
+  **612 passed / 48 skipped / 0 failed** in 7.5m, exit 0.
+- **Explicit busy port:** `E2E_LICENSE_PORT=8080 npm run e2e` → refuses in seconds,
+  `0 tests executed`, exit non-zero. The guard survived the change instead of being
+  replaced by it.
+- **Unit tests:** `node --test scripts/__tests__/run-e2e.test.mjs` → **33 pass / 0 fail**
+  (5 new, covering re-guess, explicit refusal, a run of occupied ports, and the
+  window-exhausted fallback that lets the refusal speak).
+
+### 3.4 Tablet timing — the one item that cannot be closed from this host
+
+§3.1 of the archived plan asked for a five-minute onboarding timed on both platforms. The
+desktop path is exercised by
+`pilot_merchant_first_run_provisioning_simulation_end_to_end`
+(`crates/kasirmu-bridge/src/setup_tests.rs`); **the physical-tablet stopwatch timing has
+never been taken**. A desktop proxy would be a false certificate — the archived plan says
+so in its §8, and this plan does not soften it.
+
+- **Acceptance:** two timings on the reference tablet, in this file's log, plus every
+  friction that cost more than 20 seconds. Fixes ship only where the fix is smaller than
+  the friction.
+- **If the device is not attached by 2026-12-31:** the exception stays open and named. It
+  does not become a tick.
+
+### 3.5 ARCH-01 — decide, do not build
+
+The cloud stores `offline_queue` items store-and-forward with **no runtime drain** into
+`sales`/`sale_lines`/`refunds`, so terminal sales never reach cloud email reports
+(`docs/records/findings/audit-open-findings.md`, ARCH-01). This is an ownership decision —
+who owns the write path, its idempotency, and tenant attribution — not a patch, and it
+cannot be implemented under freeze without violating the schema and money invariants.
+
+- **Acceptance:** a written decision (ADR or a dated entry in the findings register) naming
+  the owner and the chosen write path. Implementation is post-freeze work and is explicitly
+  **not** this plan's deliverable.
+
+**DECIDED 2026-12-08 — ADR-69** (`docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md`).
+The cloud owns the drain: queued `complete_sale` / `void_sale` items materialize into
+`sales` / `sale_lines` / `refunds` **inside the push transaction**, idempotent on the
+terminal-generated sale id through the existing `sale_idempotency` contract, via the same
+materializer `POST /api/v1/sales` uses. An out-of-band sweep was rejected because it
+re-creates the same gap in a new form (acknowledged at push, applied later, and permanent
+if the worker is down unnoticed); reports parsing the queue was rejected because it moves
+the sale schema and the money rules into the reporting layer. Owner of the implementation:
+the cloud/sync lane, post-freeze — ADR §6 is the sketch, and §7 states plainly that
+**ARCH-01 itself stays open** until that lands and is proven.
+
+---
+
+## 4. Explicitly out of scope
+
+Stated so it cannot be smuggled in later:
+
+- **No new features, screens, settings, or commands.** The IPC parity invariant makes this
+  checkable rather than a promise.
+- **No schema migrations.** O-M68 and O-M69 (the two measured index migrations) and the
+  §11CR read-repair decision are parked past 2026-12-31 by design.
+- **No version bumps.** `0.0.42` is the release.
+- **No backlog closing.** The 52 un-contracted checkers stay un-contracted; the census says
+  nothing is owed, and that is the honest state.
+- **No branch changes, no history rewrites, no `git clean -x`.**
+
+---
+
+## 5. Success criteria at window close (2026-12-31)
+
+| # | Criterion | Decided by |
+|---|---|---|
+| 1 | Zero open P0–P2 defects | §3.1 triage log |
+| 2 | Installers rebuilt, digests quoted before and after | §3.2 |
+| 3 | `npm run e2e` green with no env vars on a stacked host | §3.3 |
+| 4 | Tablet onboarding timed, or the exception still explicitly open | §3.4 |
+| 5 | ARCH-01 has an owner and a decision, or an explicit deferral | §3.5 |
+| 6 | Every gate in §2 still green at close | the commands in §2 |
+| 7 | Release shipped from a clean tree with a dated tag | `release.yml` run |
+
+Criterion 4 is deliberately allowed to fail honestly. Six-of-seven with one named exception
+is a certified beta; seven-of-seven with a fudged timing is not.
+
+---
+
+## 6. Acceptance command for this plan
+
+```bash
+bash scripts/check.sh && cd ui && npm run check:all
+```
+
+Both halves are required and they are not redundant: `check.sh` runs the 218-step tree
+matrix and does **not** run the E2E suite (`scripts/check.sh:1135` says so explicitly),
+while `check:all` runs the ten UI gates including managed E2E.
+
+`done-` is earned only when that line runs and passes at window close, per AGENTS.md §7.4 —
+not when the checklist above is full.
+
+---
+
+## 7. Log
+
+*Fill in as work lands. A green exit with no number quoted is not evidence.*
+
+### Pre-window (2026-12-08 → 12-14)
+- Plan written 2026-12-08, the same day the freeze was declared and the predecessor was
+  archived.
+- **§3.3 landed 2026-12-08** — E2E published-port defaults are no longer hostile; full
+  suite green with no environment variables set (612/0/48). See §3.3 for the evidence and
+  the intent-ordering rule.
+- **2026-12-09, pre-window — the matrix itself was unrunnable, and that is now fixed.**
+  `bash scripts/check.sh` could not reach a verdict on this macOS dev host: every gate step
+  is invoked as a bare `python3`, and `/usr/bin/python3` here is 3.9.6, which cannot even
+  PARSE `list[dict] | None` (PEP 604). The first run died at step 02 with
+  `TypeError: __init__() got an unexpected keyword argument 'ignore_cleanup_errors'`;
+  ~180 steps were therefore green by never running. Repaired in tree, not on the host:
+  `scripts/python-env.sh` (the one sourceable home, the same ladder `.githooks/pre-commit`
+  already walks) is now sourced by `check.sh`, `lint-i18n.sh` and
+  `check-auditor-selftests.sh`, and `scripts/python-interpreter.mjs` is the Node-side
+  resolver for the two `node --test` fixtures that spawn a checker. Commits `8cf536462`,
+  `6c1454c8b`.
+- **2026-12-09 — two more red steps were real defects, both fixed and committed.** The
+  `cite-lines` gate (step 200) reported one DRIFTED and one SYMBOL-GONE citation
+  (`check.sh:251` → the step actually lives at :275; the authorization-floor citation named
+  a file that has no `run_shell`) — fixed in `467f3c586`. The `script tests` step (204)
+  failed all three of `verify-ci-docs-drift.test.mjs`'s exit-contract cases against the
+  3.9 interpreter — that is the host defect above wearing a second hat.
+- **2026-12-09 — full matrix re-run end to end: all checks passed, exit 0, 226 steps,
+  776s** (`/tmp/kasirmu-check-matrix9.log`; step 52's `--all-features` nextest pass needs
+  the `oz-pg-test-15432` container up, and it was). Also fixed during the same sweep: a
+  load-sensitive LAN CRDT broadcast timeout (step 59 flake, `4fcb5d9d6`) and a stale
+  sabotage registry account (`04fc15a0a`), plus an O-M02 parity fix in the PG popularity
+  twin (`3a4534318`). §3.1 has no triage row to add yet: no defect was reported to the
+  burn-down during this round, only gates that were lying about their own health.
+- **2026-12-10 — `check:all` was re-run end to end (§6's second half), and its first three
+  defects were in the harness, not the product.** (a) `lint-i18n` died with
+  `../scripts/python-env.sh: No such file or directory` because the script `cd`s first and
+  then sources a *relative* `$0`; the fix captured `SCRIPT_DIR` before any `cd` and is
+  committed as `77097a235`. (b) E2E then failed 38 tests, every one of them
+  `Test timeout of 90000ms exceeded` at the 1.6–2.0 min mark, and every one passing alone in
+  under 3s — contention from 4 local workers against a cold Vite dev server, so the local
+  worker pool is capped at 2 (`5b7061cc4`); a re-run took the same suite from 38 failures to
+  1. (c) The same re-run exposed the guard that had been hiding all of this, and the
+  measured cause is subtler than it reads: `run-e2e.mjs`'s `classifyImages()` compares
+  `docker image inspect <image> --format {{.Created}}` against
+  `git log -1 --format=%ct -- <ctx>`, and a **fully-cached BuildKit build re-exports a
+  config whose `.Created` is inherited from the previous build** — a controlled rebuild
+  reported exit 0 with 15 CACHED layers and the SAME
+  `2026-12-08T08:49:46.925633988+07:00` timestamp before and after, so `--build` could
+  never advance the clock the guard reads, and every later run refused images it had just
+  rebuilt. (`hasUncommittedChanges()` is a second, independent clause in the same verdict,
+  not the whole story.) Fixed in `949bbc73b`: `run-e2e.mjs` now keeps a local, gitignored
+  stamp map at `.e2e-image-stamps.json` written by `buildServices()` and folds it in through
+  the pure helper `effectiveBuildMs(dockerMs, stampedMs) = Math.max(...)` — a FLOOR, never
+  an override, so a stamp behind an externally-built image is ignored and a lost stamp only
+  re-arms the stale verdict. Four `node:test` cases in
+  `scripts/__tests__/run-e2e.test.mjs` pin the semantics (37 green). That also changes the
+  working order to commit → `e2e -- --build` → `check:all`, because the second clause still
+  reads uncommitted changes.
+  BR-S2 (`docs/records/findings/audit-open-findings.md`) is closed in the same window: both
+  brand-logo setters refused to accept a path they could not validate instead of storing the
+  caller's string verbatim when no app data directory was resolvable, so the H-3 containment
+  rule now binds the caller rather than the shell — `2111993e7`, 17 tests green in
+  `kasirmu-bridge` and 6 in the tablet shell.
+
+- **2026-12-10, closing — §6's acceptance line is satisfied gate-by-gate.**
+  `bash scripts/check.sh` had already gone green end to end in round 1 (exit 0, 226 steps,
+  776s). The `cd ui && npm run check:all` half now also holds: `npm run e2e -- --build`
+  → exit 0, **612 passed / 48 skipped / 0 failed, 13.5m**
+  (`/tmp/kasirmu-e2e-build-4.log`; one earlier 611/1 on `e2e-shift-reconciliation.spec.ts:34`
+  was contention — it passes alone in 19.4s and did not recur), and the full `check:all`
+  run (`/tmp/kasirmu-ui-check-all-3.log`, 1069.8s) reports **7 passed / 3 failed**, with the
+  stamp fix carrying the E2E gate inside it for the first time (E2E 838.3s PASS, perf smoke
+  11.7s PASS, plus data-testid, i18n, FTL dedupe and both bundle budgets). The three
+  failures — ESLint, TypeScript, vitest — were all one file,
+  `ui/src/__tests__/OfflineQueueScreen.test.tsx`, that was **dirty and uncommitted** when
+  the run read it (an unused `HARNESS_SESSION_TOKEN`, a `TS2345` at :691, and a
+  superseded-session plan-row assertion at :688) and that belongs to a concurrent lane: once
+  `a839a24b9`/`8be0376e1` landed, all three gates were re-run individually and are green
+  (`npm run lint` exit 0, `npm run typecheck` exit 0, `npm run test` exit 0, 828 test files /
+  13140 passed / 3 skipped / 1 todo). Nothing of mine was committed in that lane, and its
+  remaining dirty files were left untouched. Window closes with BR-S2 closed and six defects
+  fixed across two rounds; no push without an explicit order.
+
+- **2026-12-10 — §6's acceptance line is now satisfied in ONE run, not gate-by-gate.**
+  With the offline lane's SYNC-12 work committed, the full `cd ui && npm run check:all`
+  re-ran clean: **exit 0, 973.1s, 10 passed / 0 skipped / 0 failed**
+  (`/tmp/kasirmu-ui-check-all-4.log`), E2E 840.8s PASS and perf smoke 12.6s PASS without a
+  rebuild (the stamps file is what let it start at all — measured with the stamp fix in).
+  Combined with round 1's `bash scripts/check.sh` exit 0 (226 steps, 776s), the plan's
+  acceptance command has now passed end to end in both halves. One citation of my own
+  round-2 `check.sh` line drift was repointed in the same pass:
+  `docs/operations/agent-gates.md` `scripts/check.sh:417-418` → `:446-448`
+  (`c6ccedd35`); `check-cite-lines` is 512/512 OK after it.

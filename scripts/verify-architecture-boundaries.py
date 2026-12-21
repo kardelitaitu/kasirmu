@@ -88,7 +88,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1514,10 +1514,18 @@ def shell_ladder() -> int:
             print("  x rung 4: extractor found no call in its own demo code",
                   file=sys.stderr)
             return 1
+        # Both dates are RELATIVE to the run, and that is the fix: the fixture
+        # hard-coded 2026-11-01/2026-12-01 until 2026-12-08, when the expiry silently
+        # passed and the gate's own expiry rule ("baseline_status: expired" once
+        # today > expires) turned this rung's entry into an expired blocking finding.
+        # A dated fixture rots by construction -- every rung below it then runs against
+        # a gate that has already refused to trust its classifier.
+        today = date.today()
         entry = {"rule": "ui-direct-invoke", "path": "ui/src/features/demo.ts",
                  "target": calls[0][1], "reason": "ladder fixture",
-                 "owner": "ladder", "introduced": "2026-11-01",
-                 "expires": "2026-12-01"}
+                 "owner": "ladder",
+                 "introduced": (today - timedelta(days=30)).isoformat(),
+                 "expires": (today + timedelta(days=30)).isoformat()}
         root = build(tmp, ui_code=DEMO_CODE, baseline=[entry])
         rc, said = run(root, "--metadata-file", str(root / "meta.json"), "--json")
         if rc != 0 or '"tracked": 1' not in said or '"blocking": 0' not in said:

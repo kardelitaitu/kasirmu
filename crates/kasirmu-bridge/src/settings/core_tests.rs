@@ -59,7 +59,7 @@ fn store_settings_normalises_case_and_surrounding_whitespace() {
 #[test]
 fn store_settings_treats_an_empty_string_as_unset() {
     // The bridge's own grouping resolution filters an empty value before parsing
-    // (hardware.rs:431), so "" means "not configured" throughout this codebase.
+    // (hardware.rs:444), so "" means "not configured" throughout this codebase.
     let conn = temp_conn();
     set_sep(&conn, "");
     let dto = run_get_store_settings(&conn).expect("store settings");

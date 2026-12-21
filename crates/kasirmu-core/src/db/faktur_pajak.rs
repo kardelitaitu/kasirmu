@@ -25,6 +25,7 @@
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::SaleStatus;
 use crate::error::CoreError;
 
 /// Valid transaction codes fixed by DJP under PER-11/PJ/2025.
@@ -181,6 +182,19 @@ impl crate::db::Store<'_> {
     /// Validates NSFP format (13 digits) and transaction code (`01`..`10`, defaulting
     /// to `"01"` if omitted). Initializes `faktur_pajak_status` to `"00"` (normal).
     ///
+    /// **Only a settled sale may be stamped.** The NSFP is issued for a taxable supply,
+    /// which is why the module doc places stamping after checkout settlement: a pending
+    /// open bill has supplied nothing yet, and a voided sale never did. Either one taking
+    /// a legally numbered e-Faktur records a tax invoice for a transaction that does not
+    /// exist, and nothing in this repository can un-stamp it -- so the refusal lives in
+    /// the store, where every caller (bridge, IPC command, any future import) meets it.
+    /// A sale that is ALREADY stamped is deliberately not refused: replacing the number
+    /// is how an operator corrects a typo before the DJP upload, and
+    /// `create_faktur_pengganti` is the post-upload path.
+    ///
+    /// A read failure propagates as itself, never as `NotFound`: answering "sale not
+    /// found" from an unreadable sales table is the COR-25R mistake in a new place.
+    ///
     /// Runs atomically inside an unchecked transaction.
     pub fn stamp_faktur_pajak(
         &self,
@@ -196,29 +210,58 @@ impl crate::db::Store<'_> {
 
         let tx = self.conn.unchecked_transaction()?;
 
-        let exists: bool = tx
+        // Read the status itself instead of an EXISTS probe: the guard needs it, and
+        // .optional() keeps "no such sale" distinct from "could not read the sale".
+        let status: Option<String> = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sales WHERE id = ?1)",
+                "SELECT status FROM sales WHERE id = ?1",
                 params![sale_id],
                 |r| r.get(0),
             )
-            .unwrap_or(false);
+            .optional()?;
 
-        if !exists {
+        let Some(status) = status else {
             return Err(CoreError::NotFound {
                 entity: "sale",
                 id: sale_id.to_string(),
             });
+        };
+
+        if status != SaleStatus::Completed.as_stored_str() {
+            return Err(CoreError::Validation {
+                field: "faktur_pajak",
+                message: format!(
+                    "cannot stamp e-Faktur on sale '{sale_id}': sale status is '{status}', not 'completed'"
+                ),
+            });
         }
 
-        tx.execute(
+        // The status predicate rides the UPDATE as well as the read: under a deferred
+        // transaction another writer can void the sale between the SELECT and here, and a
+        // stamp that survived that window would be the very invoice this guard prevents.
+        // Zero rows changed therefore means "refused", not "retry".
+        let changed = tx.execute(
             "UPDATE sales
              SET faktur_pajak_nsfp = ?1,
                  faktur_pajak_kode_transaksi = ?2,
                  faktur_pajak_status = '00'
-             WHERE id = ?3",
-            params![nsfp_trimmed, kode, sale_id],
+             WHERE id = ?3 AND status = ?4",
+            params![
+                nsfp_trimmed,
+                kode,
+                sale_id,
+                SaleStatus::Completed.as_stored_str()
+            ],
         )?;
+
+        if changed != 1 {
+            return Err(CoreError::Validation {
+                field: "faktur_pajak",
+                message: format!(
+                    "cannot stamp e-Faktur on sale '{sale_id}': the sale is no longer completed"
+                ),
+            });
+        }
 
         tx.commit()?;
 

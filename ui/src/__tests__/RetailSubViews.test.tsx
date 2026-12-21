@@ -82,7 +82,7 @@ describe('RetailSubViews', () => {
 
   describe('SalesHistoryView', () => {
     it('renders SalesHistoryScreen with minimal RetailHeader', async () => {
-      await renderWithFluent(<SalesHistoryView theme="dark" onBack={vi.fn()} />);
+      await renderWithFluent(<SalesHistoryView onBack={vi.fn()} />);
 
       // Check RetailHeader props (component does NOT pass theme)
       // React StrictMode may cause double-invocation
@@ -99,12 +99,16 @@ describe('RetailSubViews', () => {
         })
       );
 
-      // Check that SalesHistoryScreen is rendered
+      // Check that SalesHistoryScreen is rendered — with hideTitle so the
+      // sub-view header is the only page heading (no "History" + "Sales History" stack)
       expect(screen.getByTestId('sales-history-screen')).toBeInTheDocument();
+      expect(vi.mocked(SalesHistoryScreen).mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ hideTitle: true }),
+      );
     });
 
     it('renders in Indonesian locale', async () => {
-      await renderWithFluentId(<SalesHistoryView theme="light" onBack={vi.fn()} />);
+      await renderWithFluentId(<SalesHistoryView onBack={vi.fn()} />);
 
       // Check that RetailHeader was called with Indonesian title
       expect(RetailHeader).toHaveBeenCalled();
@@ -122,7 +126,7 @@ describe('RetailSubViews', () => {
 
   describe('TableManagementView', () => {
     it('renders TableManagementScreen with minimal RetailHeader', async () => {
-      await renderWithFluent(<TableManagementView theme="dark" onBack={vi.fn()} />);
+      await renderWithFluent(<TableManagementView onBack={vi.fn()} />);
 
       // Check RetailHeader props (component does NOT pass theme)
       expect(RetailHeader).toHaveBeenCalled();
@@ -138,8 +142,12 @@ describe('RetailSubViews', () => {
         })
       );
 
-      // Check that TableManagementScreen is rendered
+      // Check that TableManagementScreen is rendered — hideTitle keeps the
+      // sub-view header the only "Table Management" heading
       expect(screen.getByTestId('table-management-screen')).toBeInTheDocument();
+      expect(vi.mocked(TableManagementScreen).mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ hideTitle: true }),
+      );
     });
   });
 
@@ -147,7 +155,7 @@ describe('RetailSubViews', () => {
     const mockOnAddProduct = vi.fn();
 
     it('renders ProductLookupScreen with minimal RetailHeader and passes onAddProduct', async () => {
-      await renderWithFluent(<StockInquiryView theme="dark" onBack={vi.fn()} onAddProduct={mockOnAddProduct} />);
+      await renderWithFluent(<StockInquiryView onBack={vi.fn()} onAddProduct={mockOnAddProduct} />);
 
       // Check RetailHeader props (component does NOT pass theme)
       expect(RetailHeader).toHaveBeenCalled();
@@ -179,7 +187,7 @@ describe('RetailSubViews', () => {
     });
 
     it('transforms product data correctly when onAddProduct is called', async () => {
-      await renderWithFluent(<StockInquiryView theme="light" onBack={vi.fn()} onAddProduct={mockOnAddProduct} />);
+      await renderWithFluent(<StockInquiryView onBack={vi.fn()} onAddProduct={mockOnAddProduct} />);
 
       // Get the onAddProduct prop that was passed to ProductLookupScreen
       const productLookupCalls = vi.mocked(ProductLookupScreen).mock.calls;

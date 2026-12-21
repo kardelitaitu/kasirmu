@@ -32,7 +32,7 @@ import { loginAs, selectWorkspace, WORKSPACES, navigateTo } from './helpers';
  *
  * The skip-to-content link is excluded BY CONSTRUCTION, not by name: its
  * clip: rect(0,0,0,0) clips painting only, so its 149x32 box still exists
- * geometrically under the topbar (AppLayout.css:518, tablet.css:280).
+ * geometrically under the topbar (AppLayout.css:552, tablet.css:397).
  *
  * READ THIS BEFORE TRUSTING IT - the premise moved (2026-10-01). This file was
  * built against the pre-wizard flow, where the tool grid reached the bottom of

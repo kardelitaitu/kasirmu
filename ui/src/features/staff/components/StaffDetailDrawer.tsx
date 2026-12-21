@@ -50,7 +50,7 @@ import { listLocationsScoped, type LocationProfile } from '@/api/locations';
 import { listLegalEntitiesScoped, type LegalEntity } from '@/api/legalEntities';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useToast } from '@/components/Toast';
-import { LocaleContext } from '@/i18n/LocaleContext';
+import { LocaleContext } from '@/i18n/locale-context';
 import { openUpgradePricing as openUpgradePricingPage } from '@/utils/upgrade';
 import { Button } from '@/components/Button';
 import { SettingsPopup, requiredLocalized } from '@/components';

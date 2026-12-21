@@ -933,6 +933,224 @@ fn audit_retention_bad_now_timestamp_fails_closed() {
     assert_eq!(marker_count(&conn), 0);
 }
 
+#[test]
+fn audit_chain_verification_survives_a_retention_sweep() {
+    // The retention sweep deletes a PREFIX of the hash chain by design, so
+    // the first surviving row names a predecessor that no longer exists.
+    // Verification must not read a sanctioned sweep as tampering: the sweep
+    // records the deleted tail as a re-anchor and verification starts there.
+    let conn = fresh();
+    let s = store(&conn);
+    reset_audit_rate_limit_for_test(&conn);
+
+    let mut ids = Vec::new();
+    for created_at in [
+        "2099-10-01T00:00:00.000Z", // 92 days before `now`: swept
+        "2099-10-02T00:00:00.000Z", // 91 days before `now`: swept
+        "2099-10-05T00:00:00.000Z", // 88 days before `now`: kept
+    ] {
+        let mut entry = AuditEntry::new(
+            "user-1",
+            "sale.create",
+            Some("sale"),
+            Some("sale-1"),
+            Some("{}"),
+            "success",
+        );
+        entry.created_at = created_at.to_string();
+        s.log_audit(&entry).unwrap();
+        ids.push(entry.id);
+    }
+
+    let deleted = s
+        .sweep_audit_retention(&SubscriptionTier::Plus, "2100-01-01T00:00:00.000Z")
+        .unwrap();
+    assert_eq!(deleted, 2, "the two rows past the Plus window are swept");
+
+    let res = s.verify_audit_chain().unwrap();
+    assert!(
+        res.is_valid,
+        "a sanctioned retention sweep must not be reported as tampering; broken at {:?}",
+        res.broken_at_id
+    );
+    assert_eq!(res.total_checked, 1);
+    assert_eq!(
+        s.list_audit_entries(10, 0).unwrap()[0].id,
+        ids[2],
+        "the in-window row survives"
+    );
+}
+
+#[test]
+fn audit_chain_verification_still_detects_a_prefix_deletion_after_a_sweep() {
+    // The re-anchor must not become a licence to delete: the anchor names the
+    // exact row the sweep removed, so deleting the NEXT oldest row out of band
+    // still breaks continuity.
+    let conn = fresh();
+    let s = store(&conn);
+    reset_audit_rate_limit_for_test(&conn);
+
+    let mut ids = Vec::new();
+    for created_at in [
+        "2099-10-01T00:00:00.000Z", // swept
+        "2099-10-05T00:00:00.000Z", // becomes the chain head
+        "2099-10-06T00:00:00.000Z",
+    ] {
+        let mut entry = AuditEntry::new(
+            "user-1",
+            "sale.create",
+            Some("sale"),
+            Some("sale-1"),
+            Some("{}"),
+            "success",
+        );
+        entry.created_at = created_at.to_string();
+        s.log_audit(&entry).unwrap();
+        ids.push(entry.id);
+    }
+
+    let deleted = s
+        .sweep_audit_retention(&SubscriptionTier::Plus, "2100-01-01T00:00:00.000Z")
+        .unwrap();
+    assert_eq!(deleted, 1, "only the row past the Plus window is swept");
+    assert!(
+        s.verify_audit_chain().unwrap().is_valid,
+        "the sweep itself re-anchors the surviving chain"
+    );
+
+    conn.execute_batch(&format!(
+        "DROP TRIGGER audit_log_immutable_delete;
+         DELETE FROM audit_log WHERE id = '{}';",
+        ids[1]
+    ))
+    .unwrap();
+
+    let res = s.verify_audit_chain().unwrap();
+    assert!(
+        !res.is_valid,
+        "an out-of-band prefix deletion stays detectable"
+    );
+    assert_eq!(res.broken_at_id.as_deref(), Some(ids[2].as_str()));
+}
+
+#[test]
+fn audit_chain_verification_is_clean_after_a_free_purge_then_a_new_entry() {
+    // Free purges the WHOLE log, which must clear the re-anchor as well: the
+    // first entry written afterwards has a NULL previous_hash (the table was
+    // empty), so a leftover anchor would fail continuity forever.
+    let conn = fresh();
+    let s = store(&conn);
+    reset_audit_rate_limit_for_test(&conn);
+
+    let mut old = AuditEntry::new(
+        "user-1",
+        "sale.create",
+        Some("sale"),
+        Some("sale-1"),
+        Some("{}"),
+        "success",
+    );
+    old.created_at = "2099-10-01T00:00:00.000Z".to_string();
+    s.log_audit(&old).unwrap();
+    let mut kept = AuditEntry::new(
+        "user-1",
+        "sale.create",
+        Some("sale"),
+        Some("sale-2"),
+        Some("{}"),
+        "success",
+    );
+    kept.created_at = "2099-12-30T00:00:00.000Z".to_string();
+    s.log_audit(&kept).unwrap();
+    assert_eq!(
+        s.sweep_audit_retention(&SubscriptionTier::Plus, "2100-01-01T00:00:00.000Z")
+            .unwrap(),
+        1,
+        "a partial sweep leaves a re-anchor behind"
+    );
+
+    assert_eq!(
+        s.sweep_audit_retention(&SubscriptionTier::Free, "2100-01-01T00:00:00.000Z")
+            .unwrap(),
+        1,
+        "Free purges the surviving row"
+    );
+    assert_eq!(audit_count(&conn), 0);
+
+    let mut restarted = AuditEntry::new(
+        "user-1",
+        "sale.create",
+        Some("sale"),
+        Some("sale-3"),
+        Some("{}"),
+        "success",
+    );
+    restarted.created_at = "2100-01-02T00:00:00.000Z".to_string();
+    s.log_audit(&restarted).unwrap();
+
+    let res = s.verify_audit_chain().unwrap();
+    assert!(
+        res.is_valid,
+        "a purged-then-restarted log must verify clean; broken at {:?}",
+        res.broken_at_id
+    );
+    assert_eq!(res.total_checked, 1);
+}
+
+#[test]
+fn audit_chain_verification_is_clean_after_a_partial_sweep_that_removes_every_chained_row() {
+    // A tier sweep can remove the WHOLE chain without being the purge: every
+    // row simply predates the window. The re-anchor must then be cleared like
+    // a purge does — otherwise the next entry, whose previous_hash is NULL
+    // because the table was empty, fails continuity forever.
+    let conn = fresh();
+    let s = store(&conn);
+    reset_audit_rate_limit_for_test(&conn);
+
+    for (created_at, target) in [
+        ("2099-10-01T00:00:00.000Z", "sale-1"),
+        ("2099-10-02T00:00:00.000Z", "sale-2"),
+    ] {
+        let mut entry = AuditEntry::new(
+            "user-1",
+            "sale.create",
+            Some("sale"),
+            Some(target),
+            Some("{}"),
+            "success",
+        );
+        entry.created_at = created_at.to_string();
+        s.log_audit(&entry).unwrap();
+    }
+
+    assert_eq!(
+        s.sweep_audit_retention(&SubscriptionTier::Plus, "2100-01-01T00:00:00.000Z")
+            .unwrap(),
+        2,
+        "every row predates the Plus window"
+    );
+    assert_eq!(audit_count(&conn), 0);
+
+    let mut restarted = AuditEntry::new(
+        "user-1",
+        "sale.create",
+        Some("sale"),
+        Some("sale-3"),
+        Some("{}"),
+        "success",
+    );
+    restarted.created_at = "2100-01-02T00:00:00.000Z".to_string();
+    s.log_audit(&restarted).unwrap();
+
+    let res = s.verify_audit_chain().unwrap();
+    assert!(
+        res.is_valid,
+        "a chain that was swept empty must restart clean; broken at {:?}",
+        res.broken_at_id
+    );
+    assert_eq!(res.total_checked, 1);
+}
+
 // ── Filtered export (security-event export, owner ruling D61-7) ──
 
 #[test]

@@ -29,13 +29,20 @@ const mocks = vi.hoisted(() => ({
   devices: vi.fn(),
   version: vi.fn(),
   retryNow: vi.fn(),
+  recheck: vi.fn(),
 }));
 
 vi.mock('@/hooks/useAuthConnection', () => ({ useAuthConnection: () => mocks.auth() }));
 vi.mock('@/hooks/useSyncConnection', () => ({ useSyncConnection: () => mocks.sync() }));
 vi.mock('@/hooks/usePaymentConnection', () => ({ usePaymentConnection: () => mocks.payment() }));
 vi.mock('@/hooks/useDevicesConnection', () => ({ useDevicesConnection: () => mocks.devices() }));
-vi.mock('@/hooks/useVersionStatus', () => ({ useVersionStatus: () => mocks.version() }));
+// The version pill now calls resetVersionStatus() on click, so the mock must
+// export it — a module mock that omits an export makes the import undefined and
+// the click throws, which no assertion about the toast would have explained.
+vi.mock('@/hooks/useVersionStatus', () => ({
+  useVersionStatus: () => mocks.version(),
+  resetVersionStatus: () => mocks.recheck(),
+}));
 
 // Render the tooltip content alongside the trigger so the message is
 // assertable; the real Tooltip only shows it on hover.
@@ -66,6 +73,7 @@ beforeEach(() => {
   mocks.payment.mockReturnValue({ state: 'connected', latencyMs: null, cause: null, gateways: 1, retryNow: mocks.retryNow });
   mocks.devices.mockReturnValue({ state: 'connected', latencyMs: null, cause: null, devices: 2, retryNow: mocks.retryNow });
   mocks.retryNow.mockClear();
+  mocks.recheck.mockClear();
   mockAddToast.mockClear();
 });
 
@@ -132,11 +140,19 @@ describe('user-triggered retry (click = re-probe now)', () => {
     expect(mockAddToast).toHaveBeenCalledTimes(1);
   });
 
-  it('the version pill keeps the informational toast (it is not a service)', () => {
+  it('the version pill re-runs the update check (not a service re-probe)', () => {
+    // It used to repeat its own tooltip — announcing that nothing happened. The
+    // shared probe caches its answer for the whole session, so a failed check
+    // also stuck with no way to ask again.
     renderBar();
     fireEvent.click(screen.getByLabelText('Version'));
+
     expect(mocks.retryNow).not.toHaveBeenCalled();
-    expect(mockAddToast).toHaveBeenCalledTimes(1);
+    expect(mocks.recheck).toHaveBeenCalledTimes(1);
+    // And it says so, rather than leaving the operator guessing.
+    expect(mockAddToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('Checking for updates') }),
+    );
   });
 
   it('clicking the sync pill re-probes immediately (wiring pinned)', () => {

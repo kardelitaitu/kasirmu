@@ -2,6 +2,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
+import { availableParallelism } from 'node:os';
 import { buildIdDefine } from './src/build-id.node';
 
 // Tauri expects a fixed port; fail if it isn't available.
@@ -199,7 +200,9 @@ export default defineConfig(({ command }) => ({
     // case above from this non-finding.
     // In CI (2 vCPUs on ubuntu-latest), 16 workers cause severe CPU starvation,
     // especially under v8 coverage where execution is 3-5x slower.
-    maxWorkers: process.env.CI ? 4 : 16,
+    maxWorkers: process.env.CI
+      ? 4
+      : Math.max(2, Math.min(16, Math.floor(availableParallelism() / 2))),
     minWorkers: 2,
     // maxConcurrency stays at its default: it bounds tests per worker, and
     // the files-with-many-tests case it was added for is already served by

@@ -1,0 +1,63 @@
+# foundation
+
+The bottom tier of the kasir.mu workspace. It holds the value types, contracts
+and error types that every other crate shares. It has no database, no network,
+no filesystem and no platform service.
+
+- **Package:** `foundation` · **Tier:** `foundation/` · **Depends on:** nothing in the workspace
+- **Source of truth for this page:** `src/lib.rs` module doc, `Cargo.toml`
+
+## Purpose
+
+Everything below `kasirmu-core` lives here, so a dependency taken here is taken
+on by every crate. The rule in `src/lib.rs` is: **pure computation, value types
+and thin facades are welcome; a database driver, an async runtime, network or
+filesystem IO, or a platform service is not.**
+
+Two exceptions are recorded rather than hidden: `tracing` (a facade that does
+nothing without a subscriber) and `chrono` (used by sales constructors that
+stamp `created_at`). Both arrived on 2026-09-28 with moved domain types, and the
+reasoning is in `docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md`.
+
+## Public surface
+
+| Module | Contents |
+|---|---|
+| `money` | `Money` (i64 minor units) and `Currency`. Never `f32`/`f64`. |
+| `sku` | `Sku`, `LineId`. |
+| `cart` | `Cart`, `CartLine`, `CartId`, `CartError`. |
+| `percentage` | Percentage arithmetic used by tax and discounts. |
+| `contracts` | `Module`, `Service`, `EventHandler` traits. |
+| `enums` | Shared enums such as `SaleStatus`, `PaymentMethod`. |
+| `errors` | Shared error types. |
+| `dto`, `contact`, `customer`, `inventory`, `loyalty`, `sales`, `tax`, `terminal` | DTOs and value types for those domains. |
+| `barcode`, `validation`, `constants`, `events` | Parsing, range checks, shared constants, event payloads. |
+
+Production tests live in sibling `*_tests.rs` files (`money.rs` → `money_tests.rs`),
+wired at the bottom of each production file. Property tests are the
+`*_proptests.rs` files.
+
+## Invariants
+
+- **Money is `i64` minor units.** The arithmetic in `money.rs` and `percentage.rs`
+  is overflow-checked (`checked_*`), currency mismatch returns `None`, and
+  `format_minor` is safe for `i64::MIN`.
+- **No IO in this tier.** A change that adds a driver, a runtime or a platform
+  call breaks the boundary the whole workspace depends on.
+- `#![deny(unsafe_code)]` at the crate root.
+- `clippy::pedantic` is enabled here at the crate root, not in `Cargo.toml`:
+  the workspace `[lints]` table and a local `[lints.clippy]` table cannot be
+  combined.
+
+## How to test
+
+```bash
+cargo test -p foundation
+cargo test -p foundation money::      # one module
+```
+
+## Related
+
+- [`ARCHITECTURE.md`](../ARCHITECTURE.md) — how the tiers fit together.
+- [`docs/architecture/codebase-map.md`](../docs/architecture/codebase-map.md) — every component and its edges.
+- [`crates/kasirmu-core/README.md`](../crates/kasirmu-core/README.md) — the next tier up.

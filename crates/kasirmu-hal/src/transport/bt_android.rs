@@ -1,21 +1,21 @@
-//! Android Bluetooth (SPP/RFCOMM) transport â€” the Android counterpart of
+//! Android Bluetooth (SPP/RFCOMM) transport — the Android counterpart of
 //! [`crate::transport::serial`].
 //!
 //! Android exposes no `/dev/rfcomm*` to applications (see the manifest note
 //! in apps/mobile-tauri), so the Serial Port Profile has to be driven through
-//! the Java stack: `BluetoothAdapter` â†’ `createRfcommSocketToServiceRecord`
-//! â†’ the socket's `InputStream`/`OutputStream`, reached over JNI.
+//! the Java stack: `BluetoothAdapter` → `createRfcommSocketToServiceRecord`
+//! → the socket's `InputStream`/`OutputStream`, reached over JNI.
 //!
 //! # How the JavaVM arrives here
 //!
-//! Nothing in the tauri/tao/wry stack (2.11.3 / 0.35.3 / 0.55.1 â€” measured in
+//! Nothing in the tauri/tao/wry stack (2.11.3 / 0.35.3 / 0.55.1 — measured in
 //! the vendored sources) hands application code a `JavaVM`, and none of them
 //! defines `JNI_OnLoad`. When Android's runtime loads the single app library
 //! (`libkasirmu_mobile_lib.so`, which statically contains this crate), ART
 //! therefore calls **our** `JNI_OnLoad` below, and we stash the VM. The
 //! desktop build never compiles any of this (`cfg(target_os = "android")`),
 //! so the host paths are untouched. If `JNI_OnLoad` somehow did not run, the
-//! transport fails with [`HalError::Bluetooth`](crate::error::HalError::Bluetooth) â€” it never panics.
+//! transport fails with [`HalError::Bluetooth`](crate::error::HalError::Bluetooth) — it never panics.
 //!
 //! # Threading
 //!
@@ -186,7 +186,7 @@ fn java_string(env: &mut JNIEnv, obj: JObject<'_>) -> jni::errors::Result<String
 /// A bonded (paired) Bluetooth device as Android reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BtPairedDevice {
-    /// MAC address â€” the identity the registry and the saved profile key on.
+    /// MAC address — the identity the registry and the saved profile key on.
     pub address: String,
     /// Human-readable name; may be empty when `BLUETOOTH_CONNECT` is
     /// ungranted (API 31+ gates `getName` behind the runtime permission).
@@ -257,7 +257,7 @@ pub fn paired_devices() -> Result<Vec<BtPairedDevice>, HalError> {
 ///
 /// Holds global references, so the stream may be moved between threads
 /// (`Send + Sync`) exactly like the `Box<dyn SerialPort>` it replaces.
-/// `Drop` closes the socket â€” dropping the printer drops the link.
+/// `Drop` closes the socket — dropping the printer drops the link.
 pub struct BtRfcommStream {
     socket: GlobalRef,
     input: GlobalRef,
@@ -327,7 +327,7 @@ impl BtRfcommStream {
         })
     }
 
-    /// Close the socket. Best effort â€” errors are returned, not panicked.
+    /// Close the socket. Best effort — errors are returned, not panicked.
     pub fn close(&self) -> Result<(), HalError> {
         with_env(|env| {
             env.call_method(self.socket.as_obj(), "close", "()V", &[])

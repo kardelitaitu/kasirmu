@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { useSyncExternalStore } from 'react';
 import StaffLoginScreen from '../StaffLoginScreen';
+import { seedFourDigitPin } from '@/__tests__/test-utils/pinSeeds';
 
 // ── controllable AuthContext mock (pub/sub via useSyncExternalStore) ──
 type AuthState = {
@@ -115,6 +116,10 @@ describe('StaffLoginScreen — PIN rate-limit counter (Axis 5/8)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     listeners.clear();
+    // This device already knows alice's PIN is 4 digits, which is what lets the
+    // pad submit at four. An unknown length would wait for the Confirm button and
+    // this suite would be testing nothing.
+    seedFourDigitPin('alice');
     authState = {
       session: null,
       loading: false,
@@ -150,8 +155,15 @@ describe('StaffLoginScreen — PIN rate-limit counter (Axis 5/8)', () => {
     );
 
     // Attempt 2: clear and re-enter 4 digits → identical 'Invalid PIN' again.
+    //
+    // The rejection above CLEARS the remembered length (a wrong PIN is the only
+    // evidence this device gets that its hint may be stale), so the retry no
+    // longer auto-submits and goes through the Confirm button. That is the
+    // deliberate trade: one tap on a retry, in exchange for a stale hint never
+    // being able to trap an operator whose PIN grew.
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     await act(async () => { enterPin('2222'); });
+    fireEvent.click(screen.getByTestId('staff-login-confirm'));
     await waitFor(() => expect(authState.login).toHaveBeenCalledTimes(2), FAST_WAIT);
 
     // Rate-limit counter still increments internally (for lockout logic)

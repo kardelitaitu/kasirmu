@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
 Process-Kill Simulation & SQLite WAL Recovery Verification
-Roadmap: todo-beta-testing-january-2027.md (Phase 2.1 Fault Tolerance)
+Roadmap: docs/plans/_active/todo-beta-testing-january-2027.md (Phase 2.1 Fault Tolerance)
 
 Status (2026-11-08): a ONE-TIME roadmap acceptance, deliberately runner-less.
-Phase 2.1 of todo-beta-testing-january-2027.md ticks this script as completed
+Phase 2.1 of docs/plans/_active/todo-beta-testing-january-2027.md ticks this script as completed
 work (commit b852a47fd, live Android SIGKILL verified) -- it is not a checker,
 declares no --self-test, and no runner invokes it BY DESIGN, the same standing
 scripts/census-sync-ingest-admits.py claims for itself in its own docstring.

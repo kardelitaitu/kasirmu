@@ -1453,7 +1453,7 @@ async fn staff_login_on_free_records_only_because_a_debug_build_promotes_it() {
     // `Store::record_security_event` skips on `ent.loaded &&
     // tier.audit_retention_days().is_none()` (db/audit_security.rs:389-391).
     // That is the documented rule that **Free keeps no tenant-facing audit
-    // records; paid tiers keep them** (db/audit_security.rs:344-345) — so the
+    // records; paid tiers keep them** (db/audit_security.rs:400) — so the
     // skip needs a CONFIRMED Free row, not merely an unverifiable one.
     //
     // Before the ruling release had no confirmed row at all: the
@@ -2185,5 +2185,452 @@ async fn l194_switch_organization_happy_path_returns_label_and_token() {
             .read()
             .unwrap()
             .contains_key(&switched.session_token)
+    );
+}
+
+/// MEASURED 2026-12-10: `provision_device` step 5c writes the wizard tax preset
+/// (`PPN 11%` and friends) into the GLOBAL identity DB, but the POS computes
+/// tax from the STORE DB. A fresh LOCAL install therefore held one tax rate in
+/// the global DB and zero in the store, so every completed sale carried
+/// `tax_total = 0` while the wizard had promised PPN 11%.
+///
+/// The invariant: a LOCAL session seeds the store from the provisioned preset,
+/// once, and a second login is a no-op.
+#[tokio::test]
+async fn create_session_seeds_the_provisioned_tax_preset_into_the_store_db() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    // What the setup wizard writes: the provisioning row plus the PPN preset in
+    // the global DB.
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: None,
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive)
+         VALUES ('rate-ppn11', 'PPN 11%', 1100, 1, 0)",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let (count, rate_bps): (i64, i64) = guard
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MAX(rate_bps), -1) FROM tax_rates",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("reading the store tax rates");
+    assert_eq!(
+        count, 1,
+        "a local session must carry the provisioned tax preset into the store DB"
+    );
+    assert_eq!(
+        rate_bps, 1100,
+        "the store must sell at the PPN 11% the wizard promised"
+    );
+}
+
+/// The other half of the mode gate: a LINKED terminal receives the licence
+/// snapshot, which upserts the tenant authoritative `tax_rates` by id and never
+/// deletes. Seeding the wizard preset beside those rows would leave two
+/// `is_default = 1` rows, and `get_default_tax_rate` has no ORDER BY.
+#[tokio::test]
+async fn create_session_leaves_a_linked_store_to_the_licence_snapshot() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: Some("tenant-1".into()),
+            location_id: None,
+            owner_user_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Linked,
+            device_id: Some("dev-1".into()),
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive)
+         VALUES ('rate-ppn11', 'PPN 11%', 1100, 1, 0)",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let count: i64 = guard
+        .query_row("SELECT COUNT(*) FROM tax_rates", [], |r| r.get(0))
+        .expect("counting the store tax rates");
+    assert_eq!(
+        count, 0,
+        "a linked store must keep the licence snapshot as its only tax authority"
+    );
+}
+/// MEASURED 2026-12-10 (the currency half of the F14a/TAX-01 seam): the setup
+/// wizard writes the default currency into the GLOBAL identity DB, but every
+/// store-scoped currency reader reads the STORE DB. A fresh install therefore
+/// lost the merchant answer: the store settings card fell back to a hardcoded
+/// IDR, the receipt renderer lost its IDR digit grouping, and the receivables
+/// and payables aging reports were labelled IDR. No producer ever wrote
+/// currency.default into a store DB.
+///
+/// The invariant: opening a session copies the provisioned currency into the
+/// store, once.
+#[tokio::test]
+async fn create_session_seeds_the_provisioned_currency_into_the_store_db() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: None,
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    // What the setup wizard writes right after the tax preset: the merchant
+    // currency answer, into the GLOBAL identity DB.
+    kasirmu_core::Settings::set_default_currency(&conn, "SGD").unwrap();
+    let app = test_app(conn);
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let currency =
+        kasirmu_core::Settings::get_default_currency(&guard).expect("reading store currency");
+    assert_eq!(
+        currency.as_deref(),
+        Some("SGD"),
+        "a fresh session must carry the provisioned currency into the store DB"
+    );
+}
+
+/// The empty-store guard: a store whose currency the operator already set is
+/// configured, and a second login must leave it exactly as it is.
+#[tokio::test]
+async fn create_session_leaves_a_configured_store_currency_alone() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: None,
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    kasirmu_core::Settings::set_default_currency(&conn, "USD").unwrap();
+    let app = test_app(conn);
+    {
+        let ctx = app.ctx();
+        let store_conn = ctx
+            .db_manager
+            .open_store("default")
+            .expect("store db opens");
+        let guard = store_conn.lock().expect("store db lock");
+        kasirmu_core::Settings::set_default_currency(&guard, "EUR").unwrap();
+    }
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let currency =
+        kasirmu_core::Settings::get_default_currency(&guard).expect("reading store currency");
+    assert_eq!(
+        currency.as_deref(),
+        Some("EUR"),
+        "a configured store currency must never be overwritten by the seed"
+    );
+}
+
+/// MEASURED 2026-12-10 (the LOCATION half of the F14a/TAX-01 seam, LOC-01):
+/// the setup wizard writes the merchant location into the GLOBAL identity DB,
+/// but every store-scoped reader reads the STORE DB, whose baseline row is
+/// `Default Store` / `USD` / `UTC` (the column defaults). `Store::tz_modifier`
+/// resolves the reporting day from that store row, so a Jakarta install
+/// bucketed every report at +00:00.
+///
+/// The invariant: opening a session copies the provisioned location name,
+/// currency and timezone into a store that is still the untouched baseline.
+#[tokio::test]
+async fn create_session_carries_the_provisioned_location_into_the_store_db() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    // What the setup wizard writes: the location row in the GLOBAL identity DB,
+    // and the provisioning row that binds this terminal to it.
+    conn.execute(
+        "INSERT INTO locations (id, name, currency, timezone, is_primary, tenant_id)
+         VALUES ('wizard-loc', 'Toko Utama', 'IDR', 'Asia/Jakarta', 0, 'default')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: Some("wizard-loc".into()),
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    let app = test_app(conn);
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let (name, currency, timezone): (String, String, String) = guard
+        .query_row(
+            "SELECT name, currency, timezone FROM locations WHERE is_primary = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("reading the store primary location");
+    assert_eq!(
+        name, "Toko Utama",
+        "a fresh session must carry the provisioned location name into the store DB"
+    );
+    assert_eq!(
+        timezone, "Asia/Jakarta",
+        "the store must report the business day the wizard promised, not UTC"
+    );
+    assert_eq!(
+        currency, "IDR",
+        "the location market fact must match the wizard"
+    );
+}
+
+/// The configured-store guard: a store location the operator has renamed is
+/// theirs, and a later login must not undo it.
+#[tokio::test]
+async fn create_session_leaves_a_configured_store_location_alone() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO locations (id, name, currency, timezone, is_primary, tenant_id)
+         VALUES ('wizard-loc', 'Toko Utama', 'IDR', 'Asia/Jakarta', 0, 'default')",
+        [],
+    )
+    .unwrap();
+    store
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: Some("wizard-loc".into()),
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    let app = test_app(conn);
+    {
+        let ctx = app.ctx();
+        let store_conn = ctx
+            .db_manager
+            .open_store("default")
+            .expect("store db opens");
+        let guard = store_conn.lock().expect("store db lock");
+        guard
+            .execute(
+                "UPDATE locations SET name = 'Cabang' WHERE id = 'default'",
+                [],
+            )
+            .expect("renaming the store location");
+    }
+
+    create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await
+    .expect("owner session must mint");
+
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    let name: String = guard
+        .query_row("SELECT name FROM locations WHERE id = 'default'", [], |r| {
+            r.get(0)
+        })
+        .expect("reading the store location name");
+    assert_eq!(
+        name, "Cabang",
+        "a renamed store location must never be overwritten by the seed"
     );
 }

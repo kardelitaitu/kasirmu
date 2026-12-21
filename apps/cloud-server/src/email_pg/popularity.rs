@@ -259,17 +259,17 @@ async fn category_popularity_trend_pg(
         }
     }
 
-    let (ms, mq, me) = category_means_pg(pool, "", tenant)
-        .await?
-        .unwrap_or((0.0, 0.0, 0.0));
+    // O-M02 parity: the means cache is read and parsed ONCE per pass,
+    // then each point resolves from the in-memory map. The per-point
+    // `category_means_pg` that used to sit here cost two settings round-trips
+    // per (period, category) — `kasirmu_core` hoisted the same loop in O-M02.
+    let cached_means = all_category_means_pg(pool, tenant).await?;
     let mut points: Vec<CategoryTrendPoint> = Vec::new();
     for ((period_start, cat), (units, txns, searches, edits)) in agg {
         if !rank.contains_key(&cat) {
             continue;
         }
-        let (ms, mq, me) = category_means_pg(pool, &cat, tenant)
-            .await?
-            .unwrap_or((ms, mq, me));
+        let (ms, mq, me) = resolve_point_means(&cached_means, &cat);
         let score = score_from_raw(
             units as f64,
             units as f64,
@@ -305,30 +305,55 @@ async fn category_popularity_trend_pg(
     Ok(points)
 }
 
-/// Read the cached smoothing means for a category from the settings table
-/// (falls back to `None` — the SQLite path defaults to `(0,0,0)`).
-async fn category_means_pg(
-    pool: &Pool,
+/// Parse the cached-means JSON blob into the per-category map (O-M02).
+///
+/// Pure, and the only place the blob's shape is interpreted — mirroring
+/// `kasirmu_core`'s `all_category_means`. An absent, unparseable, or
+/// non-object cache degrades to an empty map: it is a locally rebuilt cache,
+/// not a source of truth.
+fn parse_category_means(raw: &str) -> std::collections::HashMap<String, (f64, f64, f64)> {
+    let Ok(map) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return std::collections::HashMap::new();
+    };
+    let Some(obj) = map.as_object() else {
+        return std::collections::HashMap::new();
+    };
+    let mut out = std::collections::HashMap::with_capacity(obj.len());
+    for (cat, entry) in obj {
+        let ms = entry.get("sales").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let mq = entry.get("search").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let me = entry.get("edits").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        out.insert(cat.clone(), (ms, mq, me));
+    }
+    out
+}
+
+/// Resolve one trend point's means from the cached map: the category's own
+/// entry, else the `""` global entry, else `(0, 0, 0)`.
+///
+/// The three-tier fallback is the shape the per-point reader had before
+/// O-M02, kept so the scores this pass writes are byte-identical.
+fn resolve_point_means(
+    cached: &std::collections::HashMap<String, (f64, f64, f64)>,
     category: &str,
+) -> (f64, f64, f64) {
+    cached
+        .get(category)
+        .or_else(|| cached.get(""))
+        .copied()
+        .unwrap_or((0.0, 0.0, 0.0))
+}
+
+/// Every cached category smoothing mean, read and parsed from ONE settings
+/// row (O-M02) so a trend pass resolves its points in memory.
+async fn all_category_means_pg(
+    pool: &Pool,
     tenant: &str,
-) -> Result<Option<(f64, f64, f64)>, String> {
-    let raw = match get_setting_scoped_pg(pool, "popularity.category_means", tenant).await? {
-        Some(v) => v,
-        None => return Ok(None),
+) -> Result<std::collections::HashMap<String, (f64, f64, f64)>, String> {
+    let Some(raw) = get_setting_scoped_pg(pool, "popularity.category_means", tenant).await? else {
+        return Ok(std::collections::HashMap::new());
     };
-    let map: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(m) => m,
-        Err(_) => return Ok(None),
-    };
-    let entry = map.get(category).or_else(|| map.get(""));
-    let Some(entry) = entry else {
-        return Ok(None);
-    };
-    Ok(Some((
-        entry.get("sales").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        entry.get("search").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        entry.get("edits").and_then(|v| v.as_f64()).unwrap_or(0.0),
-    )))
+    Ok(parse_category_means(&raw))
 }
 
 /// Next-period demand forecast per category — the Postgres mirror of

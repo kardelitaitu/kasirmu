@@ -27,11 +27,11 @@ import { loginAs, selectWorkspace, navigateTo, WORKSPACES } from './helpers';
  *      ones must NOT), then at 480/360 (the 640px tiers fire). The wide/1024
  *      half of each pair is what makes these proofs of the TIER rather than
  *      assertions on a constant:
- *        - retail  @container (max-width: 640px)  (RetailPosScreen.css:3042)
+ *        - retail  @container (max-width: 640px)  (RetailPosScreen.css:3327)
  *            .retail-col-stock      display: table-cell -> none
  *            .retail-product-table  table-layout: auto  -> fixed
  *            .retail-fn-bar         flex-wrap: nowrap   -> wrap
- *        - history @container (max-width: 640px)  (SalesHistoryScreen.css:783)
+ *        - history @container (max-width: 640px)  (SalesHistoryScreen.css:1227)
  *            .sales-history-cell-receipt  display: table-cell -> none
  *            .sales-history-filter-input  min-width: 175px -> 0px, and the
  *              input then takes the whole row it wraps onto.

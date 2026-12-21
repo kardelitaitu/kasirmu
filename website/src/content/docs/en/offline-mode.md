@@ -3,7 +3,7 @@ title: Offline-First Mode
 description: How kasir.mu keeps working with zero connectivity.
 category: guides
 order: 7
-updated: "2026-08-16"
+updated: "2026-12-08"
 ---
 
 <!- - Audit stamp: 2026-10-19 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · Full audit at HEAD; the 2026-10-11 stamp below is kept verbatim as prior evidence. · FINDING 1 (major), "How it works": "once connected, the queue drains IN ORDER and the cloud confirms each item" — the drain order is by SyncPriority, not arrival: `crates/kasirmu-core/src/offline.rs` declares Critical=sales/voids, Normal=stock/inventory, Low=settings, and `order_for_push()` (:212) sorts on `(priority, created_at, id)`, so a later sale sends before an earlier settings change. `crates/kasirmu-bridge/src/offline.rs` reaches it through the shared rule (comment at :358). Corrected to name the tiers. · FINDING 2 (major), "The offline queue": the same "drains in order" sentence, same falsehood, plus the same page section — repaired to "by priority (SyncPriority …), oldest first within each tier". Two sites because the sentence appears twice; one edit each. · VERIFIED AND LEFT ALONE: the status screen really shows pending/synced/failed/conflicts plus last-synced and oldest-pending (shared-ui/locales/offline.ftl:12-25, rendered by ui/src/features/offline/OfflineQueueScreen.tsx:421-430); "Sync All" is a real button (offline-queue-sync-all, offline.ftl:8); the drain is genuinely AUTOMATIC and needs no user action — a 30-second sync daemon runs from `platform_startup::spawn_daemon("sync daemon", …)` (apps/desktop-tauri/src/lib.rs:468) on DEFAULT_SYNC_INTERVAL = 30s (platform/sync/src/daemon.rs:35); the manager gate on the queue screen (ui/src/features/offline/register.tsx `requiredRole: 'manager'`); the paid-plan framing (SubscriptionTier::supports_cloud_sync false for Free at crates/kasirmu-core/src/subscription/tier.rs:209-214, and offline-queue-plan-required "Cloud sync requires a paid plan" offline.ftl:20). · AMBIGUOUS, not changed: "the latest change wins for each record" stays as the page's user-level summary; platform/sync/src/conflict.rs is per-entity (version LWW, sale-status DAG rank, created-at LWW fallback), which this sentence does not contradict. · NOT re-measured: a live offline→online drain, and the conflict count surfacing on a running register. -->
@@ -69,8 +69,11 @@ to apply are quarantined and can be requeued once the cause is fixed.
 ## Conflicts
 
 Because each register works on its own local data and merges are
-order-based, conflicts are rare and resolve deterministically — the latest
-change wins for each record. Resolved conflicts surface as a count on the
+order-based, conflicts are rare and resolve deterministically, **per record type** rather
+than by one global rule: catalog, staff and tax records take the newer `version`; a sale's
+status follows a fixed precedence (a completed sale is not undone by a later edit); and
+stock movements *merge* instead of overwriting, so two registers that each sold the last
+unit end with minus one, not with one of the two counts winning. Resolved conflicts surface as a count on the
 queue screen, so you know it happened.
 
 ## Cloud sync and plans
@@ -80,4 +83,35 @@ plan without sync, the offline queue keeps working exactly the same — sales
 are safe locally and drain the moment you upgrade. See
 [Cloud Sync](../cloud-sync/) for what syncs and how to check its status.
 
-> last audited 19-10-26 by docs-auditor
+### Re-verified 2026-12-08 — priorities still right, one summary sentence was too simple
+
+Re-derived at HEAD. The priority tiers the page names are exactly the enum:
+`SyncPriority` in `crates/kasirmu-core/src/offline.rs:15` is `Critical` (sales, voids — "must
+propagate before anything else"), `Normal` (product creation, stock adjustments, inventory) and
+`Low` (settings, branding, low-urgency metadata), and `order_for_push` at `:219` sorts through
+`compare_for_push` at `:239`, whose key is `(priority, created_at, id)` — so the page's "sales and
+voids, then stock changes, then settings, oldest first within each tier" is exact, and the
+`offline_tests.rs:151` case pins it (`order_for_push_puts_critical_ahead_of_an_earlier_low_item`).
+
+Also still exact: `DEFAULT_SYNC_INTERVAL` is 30 seconds (`platform/sync/src/daemon.rs:35`) and the
+daemon really is spawned as `platform_startup::spawn_daemon("sync daemon", …)`
+(`apps/desktop-tauri/src/lib.rs:468`); the queue screen is manager-gated
+(`ui/src/features/offline/register.tsx:8`); `offline-queue-sync-all` is a real button
+(`shared-ui/locales/offline.ftl:7`); the four counters — pending, synced, failed, conflicts — plus
+last-synced and oldest-pending are declared at `offline.ftl:11-25`; deletes go through
+`deleteOfflineItemScoped` and quarantined pulls through `requeueRemoteFailureScoped`
+(`ui/src/features/offline/OfflineQueueScreen.tsx:9,13`, strings `offline-queue-delete`,
+`offline-queue-quarantine-requeue`); and `supports_cloud_sync()` is false on Free and OneTime
+(`crates/kasirmu-core/src/subscription/tier.rs:209-214`).
+
+**The one correction.** The *Conflicts* section summarised the whole merge as "the latest change wins
+for each record". The 2026-10-19 pass called that ambiguous and left it; measured against
+`platform/sync/src/conflict.rs` it is not ambiguous but **partly wrong**, in the direction that
+matters to a merchant: the module's own dispatch table (`:10-17`) sends `stock.*` to a **CRDT merge**,
+not to any last-writer rule, and `sale.*` to a status-precedence resolver (`resolve_sale_lww` at
+`:123`) rather than to a timestamp. Only catalog/staff/tax (`resolve_version_lww` at `:85`) and the
+unmatched fallback (`resolve_lww` at `:59`, created-at) are last-writer-wins. A reader who trusted the
+old sentence would expect one of two conflicting stock counts to survive; in fact they combine. The
+paragraph now names the three behaviours without naming code.
+
+> last audited 08-12-26 by docs-auditor

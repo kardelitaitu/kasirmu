@@ -18,7 +18,7 @@ disposition of R10's other three invariants (one convention, two struck).
 ## Context
 
 **1. R10 made the four Item-7 invariants a graded contract.** The ruling
-(`docs/plans/_active/notes.md:1558`) is: "The four Item-7 invariants become a graded contract, and their
+(`docs/plans/_active/todo-audit-and-analytics-deferred-index.md:1558`) is: "The four Item-7 invariants become a graded contract, and their
 home is `scripts/verify-architecture-boundaries.py`'s RULES dict." The four are: DTOs carry data never
 presentation; every business rule sits at a choke point; **events cross the seam through `EventSink`**; a new
 shell needs only a `BridgeCtx`, a command registration and a locale reader. R10 asks for the shape *"a rule
@@ -67,8 +67,9 @@ whole argument list. This is the only such hook; a second one would need its own
 `mask_comments_and_strings` reads a lifetime apostrophe (`'_`, `'a`, `'static`) as a character-literal
 opener and then swallows the following code as a "string" until the next apostrophe. Shell command
 signatures are full of `State<'_, AppState>`, so a naive pass hides real sites — this was found on
-`apps/mobile-tauri/src/commands/hardware.rs:181`, where two `app.emit` calls sat invisible behind a
-lifetime. `neutralize_lifetimes` blanks each lifetime to equal-width spaces (offset-preserving, so reported
+`apps/mobile-tauri/src/commands/hardware.rs`, where two `app.emit` calls sat invisible behind a
+lifetime (then `:181`; **D5 removed those calls**, so the file carries no `app.emit(` today and that
+coordinate is history, not a place to look). `neutralize_lifetimes` blanks each lifetime to equal-width spaces (offset-preserving, so reported
 line numbers still match), and only then is the text masked.
 
 **D5 — The rule arrived at zero and took no baseline row.** The four surviving raw-handle broadcasts — two
@@ -162,6 +163,52 @@ numbers stay offset-correct — both functions are present in the file D4 names.
 **NOT re-measured:** whether `cargo check`/`clippy`/`cargo test` pass on a real toolchain today (this
 checkout cannot link Rust), and the runtime behaviour of the seam.
 
+## Re-verified 2026-12-08 (docs-auditor)
+
+The decision is intact again, and every exemption it rests on is still load-bearing. What has
+moved since the 2026-10-11 pass is coordinates and counts, and one of the moved coordinates is
+in the body rather than in that pass's record — so it is recorded here with the current readings
+instead of being rewritten in place.
+
+**Still exact, and re-traced rather than trusted:**
+
+- `pub trait EventSink: Send + Sync` at `crates/kasirmu-bridge/src/ctx.rs:57` and
+  `BridgeCtx::emitter: Option<Arc<dyn EventSink>>` at `:96` — the seam's two doors, unchanged.
+- `struct TauriEventSink` at `apps/desktop-tauri/src/commands/authz.rs:31`.
+- `set_settings_emit_fn` at `platform/startup/src/event_handlers.rs:577` — D3's hook, still the
+  only one, still installed from the composition root.
+- The `--strict` gate: exit 0, **0 tracked / 0 blocking / 0 stale**, no baseline entry. D5's
+  "the rule arrived at zero" shape holds a second time.
+- The two D6 structural figures: **0** `.slint` files and **2** shells carrying a `src/lib.rs`.
+- D2/D3's exemptions are still doing the work: `apps/desktop-tauri/src/lib.rs:294` sits inside the
+  `set_settings_emit_fn` call opened at `:292`, and the remaining raw emits at `:1179`-`:1241` are
+  the `lan_server` forwarding arms, which re-broadcast an event the shell already received.
+
+**Moved — each recorded, none a defect in the decision:**
+
+- **D5's body coordinate is superseded, not merely drifted.** The body cites
+  `crates/kasirmu-bridge/src/kds.rs:385` as the matching `orders-changed` emit; `:385` is now a
+  `.lock()` line. The four emits are at `:393`, `:427`, `:484` and `:652` — the same four, the
+  same `Value::Null` payload, shifted by eight lines of growth above them. The 2026-10-11 pass
+  recorded `:385/:419/:476/:644`, which was right for its date; **this is the reading to use now.**
+  The *decision* does not depend on the number — it depends on the payload matching, and it does.
+- **The rule's own coordinates grew.** The `event-sink-seam` entry in `RULES` is at
+  `scripts/verify-architecture-boundaries.py:103` (2026-10-11 recorded `:102`), its implementation
+  is `event_sink_findings` at `:906` (recorded `:829`), and it is wired into the run at `:1595`
+  (recorded `:1180`). A ~750-line insertion above the wiring is what moved the last one.
+- **The population line reads 301.** "301 shell .rs file(s) scanned for the event seam" at HEAD,
+  against 297 on 2026-10-11 and the 286 quoted in Verification. The gate still reports zero, so
+  this is growth of the population under a rule that has stayed clean — the outcome D5 wanted.
+- **D6's #1 count moved favourably a third time: 96 distinct `pub struct *Dto` / 112 occurrences**
+  (101 → 94 → 96 distinct). The predicate — presentation only when the field's TYPE is a renderer
+  type, never when its value is a merchant-chosen string — is what keeps #1 a convention rather
+  than a gate, and the count moving has never touched that reasoning.
+- **The `lan_server` forwarding range ends at `:1241`, not `:1239`** (two emits were added at the
+  tail). Still forwarding, still exempt, still not a second broadcast path.
+
+**NOT re-measured:** whether `cargo check` / `clippy` / the two `--lib` test suites pass on a real
+toolchain today, and the runtime behaviour of the seam. The gate result above is a static reading.
+
 ## References
 
 - `scripts/verify-architecture-boundaries.py` — `RULES`, `event_sink_findings`,
@@ -169,7 +216,28 @@ checkout cannot link Rust), and the runtime behaviour of the seam.
 - `crates/kasirmu-bridge/src/ctx.rs` — `trait EventSink` (:57), `BridgeCtx::emitter` (:96)
 - `apps/desktop-tauri/src/commands/authz.rs` — `struct TauriEventSink` (:31)
 - `platform/startup/src/event_handlers.rs` — `set_settings_emit_fn` (:577)
-- `docs/plans/_active/notes.md:1558` — the R10 ruling; `:1560-1565` — the census addendum
-  (the disposition D6 re-measures), `:1573` — the ten-item disposal table
+- the R10 ruling — `R10 = YES` at `docs/plans/_active/todo-audit-and-analytics-deferred-index.md:1558`; the census addendum
+  at `:1560-1565` (the disposition D6 re-measures), `:1573` — the ten-item disposal table
 - ADR-61 — the tier/named-rule precedent; ADR-62 — the module seam taxonomy; ADR #49 / #53 — the headless
   bridge and the UI-vocabulary rule this one sits beside
+
+<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER RE-RECORD — 6 readings moved,
+     0 defects in the decision. This ADR had a footer dated today and a 2026-10-11 re-verification
+     section, and the section had itself drifted: four of its coordinates no longer resolve and two
+     of its counts have moved. That is the failure mode this corpus keeps producing — a stamp records
+     a pass, not a property — so the section is superseded here rather than edited, which is the
+     convention the 2026-10-11 pass itself used.
+     THE ONE THAT MATTERS: D5's body cites `crates/kasirmu-bridge/src/kds.rs:385` for the matching
+     `orders-changed` emit. `:385` is a `.lock()` today. The four emits are at `:393`, `:427`, `:484`,
+     `:652`; the 2026-10-11 pass said `:385/:419/:476/:644`. A reader following the body lands on
+     unrelated code and has no way to tell. The section above now carries the live reading.
+     THE REST: `RULES` entry `:103` (was `:102`), `event_sink_findings` `:906` (was `:829`), wiring
+     `:1595` (was `:1180`), population 301 (was 297), DTO 96 distinct / 112 occurrences (was 94/109),
+     forwarding range end `:1241` (was `:1239`).
+     RE-VERIFIED AND KEPT: `ctx.rs:57` and `:96`; `authz.rs:31`; `event_handlers.rs:577`; `--strict`
+     exit 0 with 0/0/0 and no baseline row; 0 `.slint` files; 2 shells with `src/lib.rs`; `:294`
+     inside the `set_settings_emit_fn` call at `:292`; the three References coordinates into
+     `docs/plans/_active/todo-audit-and-analytics-deferred-index.md` at `:1558`, `:1560-1565` and
+     `:1573`, all three landing on what the ADR says they do.
+     NOT MEASURED: toolchain results and runtime behaviour, as the section states. -->
+> last audited 08-12-26 by docs-auditor

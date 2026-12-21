@@ -152,7 +152,7 @@ fn a_linked_provision_payload_carries_its_tenant_and_credential() {
 /// **Why this test exists here rather than in the bridge.** The bridge body and its
 /// gate are shared with the desktop, but the *reachability* defect R3 named is
 /// per-shell: the desktop registered the command
-/// (`apps/desktop-tauri/src/lib.rs:1196`) and the tablet did not, so no tablet path
+/// and the tablet did not, so no tablet path
 /// could re-seed on demand. A bridge-side test would have passed the whole time the
 /// gap was open, which is exactly the shape of miss this file guards. The check is
 /// therefore on the shell surface, and it drives the shell's own command.
@@ -166,8 +166,12 @@ async fn seed_default_roles_scoped_is_reachable_and_gated_on_the_tablet() {
     use kasirmu_core::session::SessionContext;
     use tauri::Manager as _;
 
-    // The registration itself: the name must be in this shell's own handler list.
-    let lib = include_str!("../lib.rs");
+    // The registration itself: the name must be in this shell's own handler
+    // list. The list moved out of `lib.rs` with the SC-3 split of 2026-12-10,
+    // so this read goes through the registration sweep's own reader — which
+    // finds the list wherever it lives and refuses to pass when no list
+    // exists — rather than a hardcoded path that would measure nothing.
+    let lib = crate::commands::registration_gate_tests::handler_list_src();
     assert!(
         lib.contains("commands::setup::seed_default_roles_scoped"),
         "R3 (ii): the tablet must register seed_default_roles_scoped, or it has no re-seed path at all while the desktop has one"
@@ -199,7 +203,7 @@ async fn seed_default_roles_scoped_is_reachable_and_gated_on_the_tablet() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let denied = seed_default_roles_scoped("cashier-token".into(), app.state()).await;

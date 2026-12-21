@@ -614,6 +614,33 @@ fn currency_symbol_known_codes() {
     assert_eq!(currency_symbol(&idr), "Rp");
 }
 
+/// RCP-01: a currency the symbol table does not know must print its own ISO
+/// code. Before this test the fallback arm returned `"$"`, so a CHF/INR/CNY
+/// store printed `$13.20` on every receipt while the function doc promised
+/// "falls back to the code itself".
+#[test]
+fn currency_symbol_falls_back_to_the_iso_code() {
+    let chf: kasirmu_core::Currency = "CHF".parse().unwrap();
+    let inr: kasirmu_core::Currency = "INR".parse().unwrap();
+    assert_eq!(currency_symbol(&chf), "CHF");
+    assert_eq!(currency_symbol(&inr), "INR");
+}
+
+/// RCP-01 at the formatting layer: the receipt line must carry the code, not
+/// a dollar sign, when the store sells in a currency with no common symbol.
+#[test]
+fn receipt_prints_the_iso_code_for_a_currency_with_no_common_symbol() {
+    let chf = Money {
+        minor_units: 1320,
+        currency: "CHF".parse::<Currency>().unwrap(),
+    };
+    let cfg = ReceiptConfig {
+        show_currency: true,
+        ..default_config()
+    };
+    assert_eq!(format_money(&chf, &cfg), "CHF13.20");
+}
+
 #[test]
 fn receipt_prints_table_number_when_enabled_and_provided() {
     let cfg = ReceiptConfig {

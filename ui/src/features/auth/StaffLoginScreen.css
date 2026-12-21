@@ -556,6 +556,32 @@
   align-items: center;
 }
 
+/* Explicit PIN submit. The pad auto-submits only when this device already knows
+   the PIN length, so every other case needs a visible action -- including the
+   first sign-in for a 6-digit owner, which used to have none. */
+.staff-login-confirm-btn {
+  margin-top: clamp(var(--space-2), 1.5vw, var(--space-3));
+  min-height: var(--touch-target-comfortable);
+  padding: var(--space-2) clamp(var(--space-5), 4vw, var(--space-6));
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition: background var(--duration-100) var(--ease-out), opacity var(--duration-100) var(--ease-out);
+}
+
+.staff-login-confirm-btn:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+}
+
+.staff-login-confirm-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .staff-login-pin-wrap:focus-visible {
   /* The PIN pad wrapper is focused programmatically for keyboard capture.
      Visual feedback comes from the PIN dots and keypad interactions —

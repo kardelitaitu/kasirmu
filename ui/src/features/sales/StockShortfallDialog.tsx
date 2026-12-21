@@ -237,7 +237,7 @@ export default function StockShortfallDialog({
   // negative, with no manager credential involved.
   //
   // WHAT IS NOT IN QUESTION. The backend feature is deliberate and settled:
-  // `manager-codebase-review-decisions.md` D11 answers option A (keep it, enforce
+  // `docs/plans/_active/manager-codebase-review-decisions.md` D11 answers option A (keep it, enforce
   // conditionally) as IMPLEMENTED on both engines -- SQLite migration
   // 20261012_stock_summary_qty_nonnegative.sql and the plpgsql twin in
   // 20260813_init.pg.sql:3169-3193 -- and option B (retire the feature) was

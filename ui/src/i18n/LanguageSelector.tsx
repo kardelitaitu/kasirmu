@@ -1,6 +1,6 @@
 import { useContext } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
-import { LocaleContext } from './LocaleContext';
+import { LocaleContext } from './locale-context';
 import type { LocaleCode } from './index';
 
 /**

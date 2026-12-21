@@ -8,15 +8,24 @@
 # nothing.)
 set -e
 
-# Locate Python portably. Git Bash on Windows ships `python` (not
-# `python3`), while WSL/Linux have `python3` — hardcoding either breaks
+# Locate Python portably, preferring a MODERN one. The gates need >= 3.10
+# syntax (PEP 604 unions in annotations) and most of them >= 3.12 outright
+# (AGENTS.md section 5), but a bare `python3` is 3.9 on the current macOS dev
+# host -- measured 2026-12-08: verify-bundle-parity.py crashed at import with
+# "unsupported operand type(s) for |" and the commit aborted with a MISLEADING
+# "missing from .ftl bundles" message. Git Bash on Windows ships `python`
+# (not `python3`), while WSL/Linux have `python3` — hardcoding either breaks.
 # the bundle-parity / FTL-dedupe gates for the other environment.
 PYTHON=""
-if command -v python3 >/dev/null 2>&1; then
-    PYTHON="python3"
-elif command -v python >/dev/null 2>&1; then
-    PYTHON="python"
-fi
+# Newest first: the versioned spellings only exist where they were installed
+# (Homebrew on macOS, pyenv, CI images), and the unversioned names stay as the
+# portable fallback. First one on PATH wins.
+for candidate in python3.13 python3.12 python3.11 python3.10 python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        PYTHON="$candidate"
+        break
+    fi
+done
 
 if [ -z "$PYTHON" ]; then
     echo "error: python3/python not found — install Python or add it to PATH. Aborting commit." >&2
@@ -313,6 +322,12 @@ if [ -n "$STAGED_RS" ]; then
         RUSTFMT="$HOME/.cargo/bin/rustfmt"
     elif [ -x "$HOME/.cargo/bin/rustfmt.exe" ]; then
         RUSTFMT="$HOME/.cargo/bin/rustfmt.exe"
+    elif [ -x "/opt/homebrew/opt/rustup/bin/rustfmt" ]; then
+        # Homebrew's rustup ships shims here and does NOT populate ~/.cargo/bin on
+        # macOS, which is the setup recorded in AGENTS.md section 5. Without this
+        # arm the step aborted every Rust-touching commit on the current dev host
+        # with "rustfmt not found" (measured 2026-12-14).
+        RUSTFMT="/opt/homebrew/opt/rustup/bin/rustfmt"
     fi
     if [ -z "$RUSTFMT" ]; then
         echo "error: rustfmt not found — 'rustup component add rustfmt', or add ~/.cargo/bin to PATH. Aborting commit." >&2
@@ -327,5 +342,79 @@ if [ -n "$STAGED_RS" ]; then
         echo "  fix: rustfmt --edition 2024 <the files named above>" >&2
         echo "  (this step never reformats for you — see the comment above)" >&2
         exit 1
+    fi
+fi
+
+
+# ── Rust compile: affected crates ───────────────────────────────────────────
+# `cargo check --all-targets` over the crates this commit stages, never the
+# whole workspace.
+#
+# WHY THIS STEP EXISTS (added 2026-12-14). Commit 43c81ba43 added a parameter to
+# `insert_sale_line` and updated the callers it knew about; two call sites in
+# `crates/kasirmu-core/src/db/sales_checkout.rs` and `sales_lifecycle.rs` were
+# left on the two-argument form, and `HEAD` stopped compiling. Measured that
+# day: 207 commits landed on top of the break before anyone ran a build, because
+# NOTHING in the commit path compiled anything. The eight steps above are all
+# content gates (line endings, bundles, FTL, migrations, schema drift, Go,
+# rustfmt). The one `cargo check --workspace` in the repo lives in pre-push
+# (`scripts/run-pre-push.py`), and a branch with no upstream never pushes,
+# so that hook never fires either.
+#
+# SCOPE is the `.rs` files this commit stages, mapped to their owning crate by
+# the nearest ancestor `Cargo.toml`. That is the same ownership rule step 8
+# above already uses, and it is what keeps the step inside the pre-commit budget:
+# a `-p`/`--manifest-path` check against the existing target directory is
+# incremental (seconds), while `--workspace` would be the pre-push cost.
+#
+# `--all-targets` on purpose. The break this step was written for was in
+# production code, but the identical shape -- a signature grows, one call site
+# is missed -- lands in `*_tests.rs` and `benches/` just as easily, and a
+# test body that does not compile is still a broken commit.
+#
+# Skipped silently when no `.rs` file is staged; a commit that touches only
+# docs, SQL or `.ftl` should not pay for a compile.
+STAGED_RS_COMPILE=$(git diff --cached --name-only --diff-filter=ACM -- '*.rs' || true)
+if [ -n "$STAGED_RS_COMPILE" ]; then
+    CARGO=""
+    if command -v cargo >/dev/null 2>&1; then
+        CARGO="cargo"
+    elif [ -x "$HOME/.cargo/bin/cargo" ]; then
+        CARGO="$HOME/.cargo/bin/cargo"
+    elif [ -x "/opt/homebrew/opt/rustup/bin/cargo" ]; then
+        CARGO="/opt/homebrew/opt/rustup/bin/cargo"
+    fi
+    if [ -z "$CARGO" ]; then
+        echo "error: cargo not found — install the Rust toolchain or add cargo to PATH. Aborting commit." >&2
+        exit 1
+    fi
+    # One crate root per touched directory. `dirname` walks up to the nearest
+    # Cargo.toml; a .rs file with none above it has no crate to check and is
+    # reported rather than silently dropped.
+    CRATE_DIRS=""
+    for f in $STAGED_RS_COMPILE; do
+        d=$(dirname "$f")
+        while [ "$d" != "." ] && [ "$d" != "/" ] && [ ! -f "$d/Cargo.toml" ]; do
+            d=$(dirname "$d")
+        done
+        if [ -f "$d/Cargo.toml" ]; then
+            CRATE_DIRS="$CRATE_DIRS$d
+"
+        fi
+    done
+    CRATE_DIRS=$(printf '%s' "$CRATE_DIRS" | sort -u | sed '/^$/d')
+    if [ -z "$CRATE_DIRS" ]; then
+        echo "warning: staged .rs files have no owning Cargo.toml — compile step skipped." >&2
+    else
+        for d in $CRATE_DIRS; do
+            echo "  compile: $d"
+            if ! $CARGO check --manifest-path "$d/Cargo.toml" --all-targets --message-format short; then
+                echo "" >&2
+                echo "error: cargo check failed for a crate this commit touches ($d)." >&2
+                echo "  fix: cargo check --manifest-path $d/Cargo.toml --all-targets" >&2
+                echo "  (this step compiles only; it never rewrites your files)" >&2
+                exit 1
+            fi
+        done
     fi
 fi

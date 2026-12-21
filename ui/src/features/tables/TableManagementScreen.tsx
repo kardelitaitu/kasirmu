@@ -85,10 +85,12 @@ export interface TableManagementScreenProps {
   onSelectTable?: (tableName: string) => void;
   /** Optional callback to navigate back to POS */
   onBack?: () => void;
+  /** Hide the screen's own <h1> when the host (e.g. the Store POS sub-view) already renders the page title in its header bar. */
+  hideTitle?: boolean;
 }
 
 /** Table management screen — interactive floor-plan view for managing restaurant table status (available, occupied, reserved, cleaning). */
-export default function TableManagementScreen({ onSelectTable, onBack }: TableManagementScreenProps = {}) {
+export default function TableManagementScreen({ onSelectTable, onBack, hideTitle }: TableManagementScreenProps = {}) {
   const { l10n } = useLocalization();
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
@@ -1638,7 +1640,9 @@ export default function TableManagementScreen({ onSelectTable, onBack }: TableMa
               </svg>
             </button>
           )}
-          <h1 className="tables-title"><Localized id="tables-title">Table Management</Localized></h1>
+          {!hideTitle && (
+            <h1 className="tables-title"><Localized id="tables-title">Table Management</Localized></h1>
+          )}
         </div>
         <div className="tables-header-actions">
           <Button

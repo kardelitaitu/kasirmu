@@ -109,9 +109,18 @@ pub fn build_smtp_transport(
 /// # Deduplication
 ///
 /// After a successful send the caller should call
-/// [`record_sent_timestamp`] to persist the current time under
-/// `last_report_sent_at`. This function compares the current date
-/// against the last-sent date — same-date means already sent.
+/// [`record_sent_timestamp`] to persist the UTC instant under
+/// `last_report_sent_at`. The stamp is a UTC instant while a cadence sends
+/// in a store-local calendar period, so this function converts BOTH sides
+/// into the schedule timezone and compares PERIODS: the store-local day for
+/// `daily`, the ISO week for `weekly`, and the store-local year-month for
+/// `monthly`.
+///
+/// SCHED-01: comparing the raw UTC date prefix of the stamp against the
+/// store-local date re-sent every report whose store-local day differed
+/// from the UTC day at send time (Asia/Jakarta before 07:00,
+/// America/New_York after 19:00), once per scheduler poll inside the
+/// two-minute window.
 pub fn should_send_scheduled(
     store: &Store<'_>,
     schedule: &ReportScheduleConfig,
@@ -128,6 +137,19 @@ pub fn should_send_scheduled_with_last_sent(
     schedule: &ReportScheduleConfig,
     last_sent: Option<String>,
 ) -> Result<bool, CoreError> {
+    should_send_scheduled_at(schedule, last_sent, Utc::now())
+}
+
+/// Deterministic core of [`should_send_scheduled_with_last_sent`].
+///
+/// `now` is the UTC instant the schedule is evaluated at. Split out so a
+/// test can pin the send window and the day boundary instead of racing the
+/// wall clock.
+fn should_send_scheduled_at(
+    schedule: &ReportScheduleConfig,
+    last_sent: Option<String>,
+    now: chrono::DateTime<Utc>,
+) -> Result<bool, CoreError> {
     // Parse send time (HH:MM)
     let send_time =
         NaiveTime::parse_from_str(&schedule.send_at_time, "%H:%M").unwrap_or_else(|_| {
@@ -138,7 +160,7 @@ pub fn should_send_scheduled_with_last_sent(
 
     // Resolve current time in the configured timezone.
     // Fall back to UTC if the timezone name is unknown.
-    let now_tz = resolve_now_in_timezone(&schedule.timezone);
+    let now_tz = resolve_time_in_timezone(&schedule.timezone, now);
     // SAFETY: chrono guarantees hour() in 0..24 and minute() in 0..60, so
     // from_hms_opt cannot fail here.
     let current_time = NaiveTime::from_hms_opt(now_tz.hour(), now_tz.minute(), 0).unwrap();
@@ -163,18 +185,56 @@ pub fn should_send_scheduled_with_last_sent(
         _ => { /* daily — send every day */ }
     }
 
-    // Deduplication: check last_sent_at
-    let today = now_tz.format("%Y-%m-%d").to_string();
-    let last_sent = last_sent.unwrap_or_default();
-
-    // Extract date portion of last_sent ISO-8601 timestamp
-    let last_date = last_sent.chars().take(10).collect::<String>();
-    if last_date == today {
-        info!("Report already sent today ({today}), skipping");
-        return Ok(false);
+    // Deduplication: the last-sent stamp is stored as a UTC instant
+    // (`record_sent_timestamp`), while a cadence sends in a store-local
+    // calendar period. Compare the two AS PERIODS in the schedule timezone.
+    //
+    // SCHED-01: this used to compare the raw UTC date prefix of the stamp
+    // with the store-local date. For any store whose local day differs from
+    // the UTC day at send time (Asia/Jakarta before 07:00, America/New_York
+    // after 19:00, ...) the stamp never matched, so the same report was sent
+    // again on every poll inside the two-minute window - up to three copies.
+    let local_period = schedule_period(schedule, now_tz);
+    let Some(last_sent) = last_sent.filter(|value| !value.is_empty()) else {
+        return Ok(true);
+    };
+    match chrono::DateTime::parse_from_rfc3339(&last_sent) {
+        Ok(last) => {
+            let last_period = schedule_period(schedule, last.with_timezone(now_tz.offset()));
+            if last_period == local_period {
+                info!("Report already sent for period {local_period}, skipping");
+                return Ok(false);
+            }
+        }
+        Err(_) => {
+            // An unreadable stamp cannot prove the period was covered.
+            // Send rather than stay silent: a missing report is worse than
+            // one possible duplicate caused by a corrupt settings value.
+            warn!("Unparseable {LAST_SENT_KEY} value {last_sent:?}; treating the report as unsent");
+        }
     }
 
     Ok(true)
+}
+
+/// Calendar period a cadence sends in, evaluated in the schedule timezone.
+///
+/// Daily reports dedup by store-local day, weekly by ISO week (the schedule
+/// only fires on Mondays), monthly by store-local year-month.
+fn schedule_period(
+    schedule: &ReportScheduleConfig,
+    at: chrono::DateTime<chrono::FixedOffset>,
+) -> String {
+    match schedule.cadence.as_str() {
+        "weekly" => {
+            let week = at.iso_week();
+            format!("{}-W{:02}", week.year(), week.week())
+        }
+        "monthly" => at.format("%Y-%m").to_string(),
+        // "daily" and any unknown cadence, which the window check above
+        // already treats as daily.
+        _ => at.format("%Y-%m-%d").to_string(),
+    }
 }
 
 /// Record a successful send timestamp to prevent duplicate sends.
@@ -308,11 +368,22 @@ pub fn generate_filtered_report_email(
 /// Resolve the current instant in a named IANA timezone (falling back to
 /// UTC when the name is unknown).
 pub fn resolve_now_in_timezone(tz_name: &str) -> chrono::DateTime<chrono::FixedOffset> {
+    resolve_time_in_timezone(tz_name, Utc::now())
+}
+
+/// Resolve a supplied instant in a named IANA timezone.
+///
+/// The deterministic half of [`resolve_now_in_timezone`], so the scheduler
+/// tests can pin the instant they evaluate a schedule at.
+fn resolve_time_in_timezone(
+    tz_name: &str,
+    now: chrono::DateTime<Utc>,
+) -> chrono::DateTime<chrono::FixedOffset> {
     // Try well-known timezone abbreviations and IANA names.
     // For a full implementation, use the `chrono-tz` crate.
     // This function handles the most common cases.
     match tz_name.to_lowercase().as_str() {
-        "utc" | "gmt" | "" => Utc::now().into(),
+        "utc" | "gmt" | "" => now.into(),
         // Common fixed offsets
         s if s.starts_with("utc+")
             || s.starts_with("utc-")
@@ -323,74 +394,74 @@ pub fn resolve_now_in_timezone(tz_name: &str) -> chrono::DateTime<chrono::FixedO
             if let Ok(hours) = offset_str.parse::<i32>()
                 && let Some(offset) = chrono::FixedOffset::east_opt(hours * 3600)
             {
-                return Utc::now().with_timezone(&offset);
+                return now.with_timezone(&offset);
             }
-            Utc::now().into()
+            now.into()
         }
         // Common IANA timezones
         "asia/jakarta" | "asia/pontianak" => {
             // SAFETY: +07:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "asia/makassar" | "asia/singapore" | "asia/kuala_lumpur" | "asia/manila"
         | "asia/brunei" => {
             // SAFETY: +08:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "asia/tokyo" | "asia/seoul" => {
             // SAFETY: +09:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(9 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "asia/shanghai" | "asia/taipei" | "asia/hong_kong" => {
             // SAFETY: +08:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "australia/sydney" => {
             // SAFETY: +10:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(10 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "europe/london" | "europe/lisbon" => {
             // GMT/BST handled approximately as UTC (DST not tracked without chrono-tz)
-            Utc::now().into()
+            now.into()
         }
         "europe/berlin" | "europe/paris" | "europe/rome" | "europe/madrid" | "europe/amsterdam" => {
             // SAFETY: +01:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "europe/moscow" => {
             // SAFETY: +03:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "america/new_york" | "america/toronto" => {
             // SAFETY: -05:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(-5 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "america/chicago" => {
             // SAFETY: -06:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(-6 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "america/denver" => {
             // SAFETY: -07:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(-7 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         "america/los_angeles" | "america/vancouver" => {
             // SAFETY: -08:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
             let offset = chrono::FixedOffset::east_opt(-8 * 3600).unwrap();
-            Utc::now().with_timezone(&offset)
+            now.with_timezone(&offset)
         }
         _ => {
             warn!("Unrecognised timezone '{tz_name}', falling back to UTC");
-            Utc::now().into()
+            now.into()
         }
     }
 }

@@ -1050,3 +1050,68 @@ fn stop_all_does_not_stop_services_that_were_never_started() {
         "stop_all must NOT call stop() on svc-c, which was never started"
     );
 }
+
+/// A module that declares the SAME dependency twice must still load.
+///
+/// The dependency relationship is a SET: naming an edge twice does not
+/// create two obligations on the dependency. The topological sort must
+/// therefore count each dependency once.
+///
+/// BUG (before the fix): `resolve_dependencies` seeded `in_degree` from
+/// `deps.len()` — the raw declared count — but the Kahn inner loop
+/// decrements a module's in-degree at most ONCE per dependency id,
+/// because `deps.contains(&id)` is a single boolean per candidate. A
+/// duplicated edge left the dependent's in-degree at 1 forever, so it was
+/// never enqueued, `sorted.len() < module_ids.len()`, and the caller got
+/// `KernelError::CircularDependency` naming a module that is not in any
+/// cycle at all. A valid module graph was rejected with a diagnosis that
+/// pointed the reader at a bug that does not exist.
+///
+/// The manifest layer already states the intended reading of this shape:
+/// `ModuleManifest::validate` rejects a duplicate dependency outright, so
+/// the two layers must not disagree about what a duplicate means.
+#[test]
+fn load_all_tolerates_a_dependency_declared_twice() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(TestModule::new("inventory")))
+        .unwrap();
+
+    #[derive(Debug)]
+    struct DoubleEdgeModule;
+
+    impl Module for DoubleEdgeModule {
+        fn id(&self) -> &'static str {
+            "reporting"
+        }
+
+        fn dependencies(&self) -> &'static [&'static str] {
+            &["inventory", "inventory"]
+        }
+
+        fn on_load(&mut self) -> ModuleResult {
+            Ok(())
+        }
+
+        fn on_start(&mut self) -> ModuleResult {
+            Ok(())
+        }
+
+        fn on_stop(&mut self) -> ModuleResult {
+            Ok(())
+        }
+    }
+
+    kernel.register(Box::new(DoubleEdgeModule)).unwrap();
+
+    let result = kernel.load_all();
+    assert!(
+        result.is_ok(),
+        "a dependency declared twice must load like one dependency, got {result:?}"
+    );
+    assert_eq!(
+        kernel.module_status("reporting"),
+        Some(ModuleStatus::Loaded),
+        "the dependent must actually reach Loaded, not be silently dropped"
+    );
+}

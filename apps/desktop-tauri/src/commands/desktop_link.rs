@@ -42,11 +42,17 @@ pub async fn link_device_google(
         }
     };
     let base_url = kasirmu_core::attestation::resolved_origin().url;
-    let account = kasirmu_bridge::desktop_link::link_device(
+    // Raised in BOTH arms below: a refusal explains itself in the app window, so the merchant
+    // has to be looking at it, not at the browser tab that just finished.
+    let account = match kasirmu_bridge::desktop_link::link_device(
         &base_url,
         &api_key,
         &machine_id,
         LINK_WAIT,
+        // The macOS bundle registers no URL scheme (no CFBundleURLTypes, no deep-link plugin),
+        // so the tab must not navigate anywhere: aiming it at kasirmu://return is what made
+        // Safari answer "the address is invalid" after a link that had actually succeeded.
+        kasirmu_bridge::desktop_link::BrowserHandoff::CloseWindow,
         |url: String| async move {
             // The app's own opener: https-only and percent-encoded by ADR #38's rule, so the
             // consent URL — which carries our loopback redirect as a query value — is the only
@@ -56,10 +62,22 @@ pub async fn link_device_google(
                 .map_err(|e| kasirmu_bridge::error::BridgeError::Internal(e.to_string()))
         },
     )
-    .await?;
+    .await
+    {
+        Ok(account) => account,
+        Err(error) => {
+            if let Some(app) = state.app.as_ref() {
+                crate::app_setup::bring_main_window_to_front(app);
+            }
+            return Err(error.into());
+        }
+    };
+    if let Some(app) = state.app.as_ref() {
+        crate::app_setup::bring_main_window_to_front(app);
+    }
     // The link earned a sync credential whenever the server could issue one; store it now so
     // the device is ready to sync (ADR #54 §2.5 step 7).
-    store_earned_credential(&state, account.terminal.as_ref()).await?;
+    store_earned_credential(&state, account.terminal.as_ref()).await;
     Ok(account)
 }
 
@@ -140,7 +158,7 @@ pub async fn link_device_email_consume(
         &code,
     )
     .await?;
-    store_earned_credential(&state, account.terminal.as_ref()).await?;
+    store_earned_credential(&state, account.terminal.as_ref()).await;
     Ok(account)
 }
 
@@ -148,13 +166,25 @@ pub async fn link_device_email_consume(
 ///
 /// A link that earned nothing is not an error: the account is linked either way, and the reply's
 /// `issued` flag is what tells the two apart.
+///
+/// A storage failure is ALSO not a link failure. Propogating it made a successful sign-in report
+/// "Could not sign in with Google" — the merchant's second complaint on 2026-12-14, after a link
+/// whose credential had in fact been stored. The two facts are separate: the account is linked,
+/// and sync needs the credential. So the error is logged and swallowed here, and the sync
+/// settings surface (`has_api_key: false`, `enabled: false`) is where a missing credential is
+/// visible and fixable, rather than being reported as a failed sign-in.
 async fn store_earned_credential(
     state: &State<'_, AppState>,
     terminal: Option<&kasirmu_core::desktop_link::TerminalCredential>,
-) -> Result<(), AppError> {
+) {
     let ctx = state.bridge_ctx();
-    kasirmu_bridge::sync::store_linked_terminal(&ctx, terminal).await?;
-    Ok(())
+    if let Err(error) = kasirmu_bridge::sync::store_linked_terminal(&ctx, terminal).await {
+        tracing::warn!(
+            %error,
+            "device link succeeded but the sync credential could not be stored; \
+             the account is linked and sync can be re-enabled in Settings"
+        );
+    }
 }
 
 /// Starts a device-code pairing session (ADR #56 §2.5 / §5 Q1).
@@ -185,7 +215,7 @@ pub async fn poll_device_pairing(
     if resp.status == "claimed"
         && let Some(ref terminal) = resp.terminal
     {
-        store_earned_credential(&state, Some(terminal)).await?;
+        store_earned_credential(&state, Some(terminal)).await;
     }
     Ok(resp)
 }

@@ -3,7 +3,7 @@ title: Lisensi & Paket
 description: Paket, paket gratis selamanya, kedaluwarsa, dan masa tenggang.
 category: reference
 order: 1
-updated: "2026-10-01"
+updated: "2026-12-08"
 ---
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · MINOR, fixed: the plan-matrix table's `| Skrip (Lua) |` row had been torn out of the table — it sat BELOW the footnote block (¹ QR statis/dinamis) and separated from the header, so it rendered as a stray paragraph instead of a table row. Moved up into the table directly after `Sinkron cloud`, footnote untouched. The SAME defect existed in en/licensing.md at the identical position, so both twins were repaired together and parity holds. VERIFIED cell by cell against crates/kasirmu-core/src/subscription/tier.rs: Lokasi 1/1/2/5/unlimited = max_locations (:96-104); Register/lokasi 1/2/5/unlimited = max_pos_instances (:106-112); Gudang tidak/tidak/tidak/unlimited = max_warehouses (:124-130, Some(0) below Premium); Staf 1/5/20/50/unlimited = max_staff_users (:132-144); Riwayat 3 bulan/1 tahun/5 tahun/unlimited = sales_history_days (:173-179 → 90/365/1825/None); QRIS Statis-saja on Gratis = supports_qris() (:217-222) with the footnote correctly splitting static (all plans) from dynamic (Plus+); Sinkron tidak/ya×4 = supports_cloud_sync() (:209-214); Skrip (Lua) tidak/tidak/tidak/ya/ya = supports_lua_engine() (:233-238). Prose grace periods 7/14/14/30/60 = offline_grace_days() (:279-286). Nav pointer 'Pengaturan → Lisensi & Langganan' = shared-ui/locales/settings.id.ftl:56. The five-tier list correctly omits the deprecated OneTime variant. · NOT re-measured: the live checkout/purchase flow and the pricing page's own figures. · Superseded stamp preserved verbatim below as quoted text: -->
 
@@ -84,4 +84,26 @@ kerja yang diizinkan. Halaman akun di situs web menampilkan hal yang sama
 dari browser Anda, lengkap dengan manajemen perangkat. Lihat
 [Aktivasi Lisensi](../activation/).
 
-> last audited 11-10-26 by docs-auditor
+**Diverifikasi ulang 2026-12-08 — matriksnya masih tepat, koordinat pada stempel di atas tidak.** Setiap
+baris tabel dan kedua rentang masa tenggang diturunkan ulang terhadap
+`crates/kasirmu-core/src/subscription/tier.rs` pada 2026-12-08 dan semua nilainya masih berlaku:
+`max_locations` (:85-92) memberi 1/1/2/5/None; `max_pos_instances` (:104-111) memberi 1/2/5/None/None;
+`max_warehouses` (:124-129) memberi `Some(0)` di bawah Premium dan `None` di atasnya, sesuai
+"Tidak/Tidak/Tidak/Tanpa batas/Tanpa batas"; `max_staff_users` (:134-142) memberi 1/5/20/50/None;
+`sales_history_days` (:173-180) memberi 90/365/1825/None/None, yaitu 3 bulan / 1 tahun / 5 tahun /
+tanpa batas; `supports_qris` (:217-222) bernilai false pada Gratis dan OneTime; `supports_cloud_sync`
+(:209-214) bernilai false pada Gratis dan OneTime; `supports_lua_engine` (:233-238) bernilai true
+hanya dari Premium ke atas; dan `offline_grace_days` (:279-286) memberi 7/14/14/30/60 — persis prosa
+"Gratis dan One-Time 7 hari, Plus 14, Pro 14, Premium 30, Enterprise 60".
+
+**Mengapa catatan ini ada.** Stempel 2026-10-11 di atas menyebut `max_locations` di `:96-104`,
+`max_warehouses` di `:124-130`, `max_staff_users` di `:132-144`, `sales_history_days` di `:173-179`,
+dan `offline_grace_days` di `:279-286`. Pasangannya dalam bahasa Inggris — bertanggal hari yang sama,
+2026-10-11, atas berkas yang sama — mencatat kumpulan koordinat yang BERBEDA untuk fungsi-fungsi yang
+sama (`max_locations` `:85-93`, `max_pos_instances` `:102-110`, `sales_history_days` `:176-184`). Dua
+stempel tidak mungkin sama-sama menurunkan ulang berkas yang sama pada hari yang sama lalu berselisih
+soal letak fungsinya; paling sedikit satu di antaranya diwarisi, bukan diukur. Itulah temuan yang
+layak disimpan, dan itulah sebabnya daftar koordinat di atas ditulis satu kali, di sini, sebagai
+pembacaan terkini: ikuti yang ini.
+
+> last audited 08-12-26 by docs-auditor

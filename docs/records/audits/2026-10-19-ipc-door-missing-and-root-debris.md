@@ -73,7 +73,7 @@ and on a parallel-agent branch clean status is a coordination primitive. Categor
   double-clicked from the root, which is exactly the class `deploy-website.bat` was allowlisted for.
   Allowlisted with the reasoning in a comment; `--self-test` (6 cases) still passes.
 
-`todo-docs-restructure.md:926-931` records that this debris class **regenerates from lanes the plan
+`docs/plans/_active/todo-docs-restructure.md:926-931` records that this debris class **regenerates from lanes the plan
 does not own**. That is why the allowlist gained one entry rather than the gate gaining an exemption:
 the gate is right, the debris is real, and the sources are still running.
 

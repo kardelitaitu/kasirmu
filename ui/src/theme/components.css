@@ -400,6 +400,10 @@
    surface that already shipped. Its two feedback banners take --shadow-* only
    through colour tokens, not elevation, so they are not surfaces. */
 .diagnostic-export-card::after,
+/* Desktop updater card (Settings -> System Diagnostics). A --shadow-sm pane
+   like the diagnostic export card beside it, so it takes the same
+   overlay in all three lists rather than an exemption. */
+.desktop-update-card::after,
 /* Split-bill modal (the pre-bill / table-transfer feature). A --shadow-* dialog
    surface, so it takes the overlay like .modal-panel above rather than a
    small-control exemption. */
@@ -519,7 +523,6 @@
 .kds-layout-popover::after,
 .kds-ticket--green::after,
 .kds-ticket-rush-badge::after,
-.retail-cart-course-dropdown::after,
 .kds-ticket-urgent-badge::after,
 .kds-picker-modal::after,
 .kds-column::after,
@@ -608,6 +611,13 @@
   .vendor-bill-stat-card::after,
   .vendor-bills-table-container::after,
   .vendor-bills-modal::after,
+  .retail-cat-btn::after,
+  .retail-cart::after,
+  .retail-cart-line::after,
+  .retail-tile::after,
+  .retail-sidebar::after,
+  .sales-history-chip--active::after,
+  .sales-history-table-wrap::after,
   :global(.dark) .panel::after {
     content: '';
   position: absolute;
@@ -665,6 +675,7 @@
   /* Parity with the dither block: the diagnostic export card is an elevated
      --shadow-sm surface, so it opts out of the overlay in both modes too. */
   .diagnostic-export-card::after,
+  .desktop-update-card::after,
 /* Split-bill modal (the pre-bill / table-transfer feature). A --shadow-* dialog
    surface, so it takes the overlay like .modal-panel above rather than a
    small-control exemption. */
@@ -767,7 +778,6 @@
 .kds-layout-popover::after,
 .kds-ticket--green::after,
 .kds-ticket-rush-badge::after,
-.retail-cart-course-dropdown::after,
 .kds-ticket-urgent-badge::after,
 .kds-picker-modal::after,
 .kds-column::after,
@@ -822,6 +832,13 @@
   .pos-cart-course-dropdown::after,
   .page-rotate-prompt > *::after,
   .tablet-shell .page-rotate-prompt > *::after,
+  .retail-cat-btn::after,
+  .retail-cart::after,
+  .retail-cart-line::after,
+  .retail-tile::after,
+  .retail-sidebar::after,
+  .sales-history-chip--active::after,
+  .sales-history-table-wrap::after,
   :global(.dark) .panel::after { display: none; }
 }
 
@@ -865,6 +882,7 @@
   /* Parity with the dither block: the diagnostic export card is an elevated
      --shadow-sm surface, so it opts out of the overlay in both modes too. */
   .diagnostic-export-card::after,
+  .desktop-update-card::after,
 /* Split-bill modal (the pre-bill / table-transfer feature). A --shadow-* dialog
    surface, so it takes the overlay like .modal-panel above rather than a
    small-control exemption. */
@@ -967,7 +985,6 @@
 .kds-layout-popover::after,
 .kds-ticket--green::after,
 .kds-ticket-rush-badge::after,
-.retail-cart-course-dropdown::after,
 .kds-ticket-urgent-badge::after,
 .kds-picker-modal::after,
 .kds-column::after,
@@ -1023,6 +1040,13 @@
 .pos-cart-course-dropdown::after,
 .page-rotate-prompt > *::after,
 .tablet-shell .page-rotate-prompt > *::after,
+.retail-cat-btn::after,
+.retail-cart::after,
+.retail-cart-line::after,
+.retail-tile::after,
+.retail-sidebar::after,
+.sales-history-chip--active::after,
+.sales-history-table-wrap::after,
 :global(.dark) .panel::after { display: none; }
 }
 

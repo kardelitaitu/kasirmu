@@ -23,7 +23,8 @@ USAGE
   python check-api-surface.py --self-test
   exit 0  doc and registries agree exactly
   exit 1  at least one of the four drift classes is non-empty
-  exit 2  could not parse an input (never report drift on a parse failure)
+  exit 2  could not parse an input (never report drift on a parse failure), including a
+          tree where no file under src/ holds a generate_handler![...] invocation
 
 SELF-TEST
   The classification is a pure function of three parsed inputs, so its cases need no
@@ -55,18 +56,68 @@ FN_RE = re.compile(r'^\s*pub\s+(?:async\s+)?fn\s+(\w+)')
 SKIP_RE = re.compile(r'^\s*(?:#!?\[|///|//!|//|$)')
 # a documented entry line looks like: - **<bt>name<bt>** [marker] -- summary
 ENTRY_RE = re.compile(r'^- \*\*' + BT + r'([a-z0-9_]+)' + BT + r'\*\*\s*\[([^\]]*)\]')
+# The macro's own spelling, matched on a line of CODE. Since the 2026-12-10 shell split
+# the invocation lives in `app_builder.rs` (both apps) and `lib.rs` keeps only a
+# `mod app_builder;` line, so 'the holder' is a file, not a path.
+HANDLER_KEY = 'generate_handler!['
+TEST_SUFFIX = '_tests.rs'
+
+
+class Unparseable(Exception):
+    """An input is absent or in a shape this checker cannot read.
+
+    Raised instead of returning an empty set: an empty registry is indistinguishable
+    from 'nothing is registered', and every documented name would then be reported as
+    drift against a correct tree. main() turns this into exit 2, which is what the
+    module doc promises.
+    """
+
+
+def _holds_handler(text):
+    """True when a line of CODE (not a comment) spells the macro invocation."""
+    for line in text.splitlines():
+        if line.lstrip().startswith(('//', '///', '//!', '*', '/*')):
+            continue
+        if HANDLER_KEY in line:
+            return True
+    return False
 
 
 def registered(root, app_dir):
-    lib = root / app_dir / "src" / "lib.rs"
-    if not lib.is_file():
-        raise FileNotFoundError(str(lib))
-    text = lib.read_text(encoding="utf-8", errors="replace")
+    """Every command name in a generate_handler![...] block under src/.
+
+    The registry lived in src/lib.rs and nowhere else until the 2026-12-10 shell split
+    moved the invocation into app_builder.rs (both apps) and left lib.rs holding a
+    'mod app_builder;' line. Reading lib.rs alone then returned an EMPTY registry, which
+    is indistinguishable from 'nothing is registered' and would have reported every
+    documented name as drift against a tree that was correct. So the scan covers src/**,
+    and a tree where NO file holds the invocation is a refusal, not an empty set.
+
+    A *_tests.rs sibling is never a holder: the registration gate's own tests spell the
+    macro inside fixture strings, and harvesting those would invent names no builder
+    registers. The holder test is the one apps/*-tauri/src/commands/registration_gate_tests.rs
+    applies -- the invocation must sit on a line of code, not in a comment -- so a doc
+    comment that quotes the macro cannot masquerade as a holder.
+    """
+    src = root / app_dir / 'src'
+    if not src.is_dir():
+        raise FileNotFoundError(str(src))
     out = set()
-    for block in HANDLER_RE.findall(text):
-        block = COMMENT_RE.sub("", block)
-        for ident in IDENT_IN_BLOCK_RE.findall(block):
-            out.add(ident.split('::')[-1])
+    holders = 0
+    for path in sorted(src.rglob('*.rs')):
+        if path.name.endswith(TEST_SUFFIX):
+            continue
+        text = path.read_text(encoding='utf-8', errors='replace')
+        if not _holds_handler(text):
+            continue
+        holders += 1
+        for block in HANDLER_RE.findall(text):
+            block = COMMENT_RE.sub('', block)
+            for ident in IDENT_IN_BLOCK_RE.findall(block):
+                out.add(ident.split('::')[-1])
+    if holders == 0:
+        raise Unparseable('no generate_handler![...] on a code line under %s -- the '
+                          'registry moved and this checker cannot see it' % src)
     return out
 
 
@@ -168,6 +219,14 @@ SELF = [
 ]
 
 
+def _raises(fn, *args):
+    """True when fn(*args) refuses with Unparseable -- could not parse, not empty."""
+    try:
+        fn(*args)
+    except Unparseable:
+        return True
+    return False
+
 def self_test():
     bad = 0
     total = 0
@@ -195,6 +254,23 @@ def self_test():
             encoding="utf-8")
         fixtures = [("registered parses the handler list",
                      registered(troot, "app") == {"cmd_a", "cmd_b"})]
+        # The registry can move: the holder is a FILE, not lib.rs. The 2026-12-10 shell
+        # split put the invocation in app_builder.rs and left lib.rs with a mod line.
+        lib.write_text("mod app_builder;\n", encoding="utf-8")
+        builder = troot / "app" / "src" / "app_builder.rs"
+        builder.write_text(
+            ".invoke_handler(tauri::generate_handler![\n            cmd_a,\n            cmd_b,\n        ])",
+            encoding="utf-8")
+        fixtures.append(("registered follows the registry out of lib.rs",
+                         registered(troot, "app") == {"cmd_a", "cmd_b"}))
+        # A test fixture that SPELLS the macro is not a holder: a tree whose only
+        # mention is in a *_tests.rs file must be refused, not graded against names
+        # no builder registers.
+        builder.unlink()
+        (troot / "app" / "src" / "fixture_tests.rs").write_text(
+            'const KEY: &str = "generate_handler![";\n', encoding="utf-8")
+        fixtures.append(("registered refuses rather than inventing names from a test fixture",
+                         _raises(registered, troot, "app")))
         cmd = troot / "app" / "src" / "commands" / "x.rs"
         cmd.parent.mkdir(parents=True, exist_ok=True)
         cmd.write_text("#[tauri::command]\npub async fn cmd_c() -> String { String::new() }",
@@ -236,7 +312,7 @@ def main():
         reg = {k: registered(root, v) for k, v in CLIENTS.items()}
         dfn = {k: defined(root, v) for k, v in CLIENTS.items()}
         doc = documented(root)
-    except (FileNotFoundError, OSError) as exc:
+    except (FileNotFoundError, OSError, Unparseable) as exc:
         print("error: cannot parse inputs: %s" % exc, file=sys.stderr)
         return 2
     if not doc:

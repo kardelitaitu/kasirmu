@@ -4,7 +4,7 @@
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (6 added rows) · Full audit — the page and the registries agree again (`CLEAN`, all four drift buckets zero, exit 0). This page's correctness is a property of a script rather than of prose, so the audit was to RUN the script and act on what it said. `check-api-surface.py` reported six registered commands with no row, all six present in BOTH shells: the three recipe commands (`delete_recipe_scoped`, `get_recipe_scoped`, `set_recipe_scoped`) now appear under `commands::products` (12 -> 15) and the three QRIS listener commands (`get_qris_listener_status_scoped`, `open_qris_listener_settings_scoped`, `simulate_qris_notification_scoped`) get a new `commands::qris_listener` section. Summaries come from each command's own `///` line; markers were read from both `generate_handler!` lists. Live state: `registered desktop=500 tablet=428 distinct=519`, `documented 519 entries`, four buckets 0, exit 0. · NOT RE-MEASURED, and the boundary is the same one every stamp on this page has drawn: the tool establishes that the page and the registries AGREE. It does not establish that each command behaves as its one-line summary says, that the surface is the right one, or that parameter and return types are current — those need the command bodies, not the registries. Agreement between a document and its source is necessary for the document to be useful, not sufficient. · Prior stamps retained. -->
 
-<!-- Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (major drift repaired) — doc and registries agree again (all four drift buckets zero, `CLEAN`, exit 0) · Supersedes the 2026-09-29 stamp, which was true when written and went false as the tablet shell gained commands without doc rows. Drift found and repaired this pass: 54 rows carried the wrong availability marker (all said `[D]` for commands now registered in BOTH shells — `edc` 8, `inventory` 17, `kds` 4, `regional` 1, `shifts` 7, `locations` 9, `products_images` 1, `auth::verify_pin` 1; root commit `6fe57ba17` "register shifts, inventory, kds, edc, locations, and pin commands for tablet parity", plus `edc_inquiry`/`edc_settle` from `656f109a0`); 10 registered commands had no row (`edc_inquiry`, `edc_settle` → `commands::edc`; `export_diagnostics`, `get_storage_health`, `record_crash_report` → `commands::health`; `get_sale_statutory_number_scoped`, `issue_tax_invoice_scoped` → `commands::fiscal`; `check_app_update`, `start_apk_download`, `prepare_and_launch_update` → a new `commands::updater` section, all three `[T]` because the Android updater is tablet-only by design); and one row's PROSE was stale as well as its marker — `get_active_market_profile_scoped` claimed "Desktop-only … not in the tablet shell" while `apps/mobile-tauri/src/lib.rs:1331` registers it, so the sentence was corrected with the marker. Section counts regenerated (`edc` 9→11, `fiscal` 5→7, `health` 9→12, new `updater` 3); every `(N)` on every heading now agrees with its own row count (verified programmatically). Final measured state: `registered desktop=493 tablet=413 distinct=511`, `documented 511 entries`, all four buckets 0. The 64-name drift was re-derived by an independent parser over both `generate_handler!` lists (`493/413/511` exactly, zero difference). · Repaired against branch `0.0.41` at `134aaed1b`. -->
+<!-- Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (major drift repaired) — doc and registries agree again (all four drift buckets zero, `CLEAN`, exit 0) · Supersedes the 2026-09-29 stamp, which was true when written and went false as the tablet shell gained commands without doc rows. Drift found and repaired this pass: 54 rows carried the wrong availability marker (all said `[D]` for commands now registered in BOTH shells — `edc` 8, `inventory` 17, `kds` 4, `regional` 1, `shifts` 7, `locations` 9, `products_images` 1, `auth::verify_pin` 1; root commit `6fe57ba17` "register shifts, inventory, kds, edc, locations, and pin commands for tablet parity", plus `edc_inquiry`/`edc_settle` from `656f109a0`); 10 registered commands had no row (`edc_inquiry`, `edc_settle` → `commands::edc`; `export_diagnostics`, `get_storage_health`, `record_crash_report` → `commands::health`; `get_sale_statutory_number_scoped`, `issue_tax_invoice_scoped` → `commands::fiscal`; `check_app_update`, `start_apk_download`, `prepare_and_launch_update` → a new `commands::updater` section, all three `[T]` because the Android updater is tablet-only by design); and one row's PROSE was stale as well as its marker — `get_active_market_profile_scoped` claimed "Desktop-only … not in the tablet shell" while `apps/mobile-tauri/src/app_builder.rs:378` registers it, so the sentence was corrected with the marker. Section counts regenerated (`edc` 9→11, `fiscal` 5→7, `health` 9→12, new `updater` 3); every `(N)` on every heading now agrees with its own row count (verified programmatically). Final measured state: `registered desktop=493 tablet=413 distinct=511`, `documented 511 entries`, all four buckets 0. The 64-name drift was re-derived by an independent parser over both `generate_handler!` lists (`493/413/511` exactly, zero difference). · Repaired against branch `0.0.41` at `134aaed1b`. -->
 
 <!-- SUPERSEDED audit stamp: 2026-09-29 · docs-auditor · status: CLEAN — doc and registries agree (all four drift buckets zero) · First pass over this file by this campaign, and the one file it deliberately skipped in every previous round. The skip was correct at the time and is worth recording: the file carried a ` M` in the working tree for the whole campaign, and under the root guide's shared-index rule a pathspec commit would have swept another session's in-flight edits into this one. What turned out to be true at the end is that the file's BYTES EQUAL the committed blob exactly — the modification was a stat-cache artifact, the way a file looks under automatic line-ending handling when nothing about its content has changed. The same signature appeared once before in this campaign on a different file and was confirmed the same way, by comparing the working-tree hash with the committed one rather than trusting either the status line or a diff. So the file was never unsafe to touch; it only LOOKED unsafe, and the discipline that kept it untouched was right to be cautious and wrong to be permanent about it. · THE DOCUMENT IS CURRENT, AND THE CHECKER PROVES IT RATHER THAN INFERING IT. The page's own tooling reports the registered command surface, the defined surface, and the documented entry count, and then tests four ways the three could disagree. All four report zero: no entry carries the wrong shell marker, no entry is listed that is registered nowhere, no entry is listed that is defined nowhere, and — the one that matters most — NO REGISTERED COMMAND IS MISSING FROM THE PAGE. The documented count and the distinct registered count are the same number. A generated reference that is regenerated on a cadence will drift; the question is whether anyone notices, and this document ships the command that notices. · AND THE GAP A PRIOR AUDIT RECORDED HAS BEEN CLOSED, which is the strongest evidence this campaign has that documentation maintenance is actually happening rather than merely intended. The earlier stamp on this page recorded, in its own words, that twenty-five registered commands had no row and that the claim of completeness was therefore true only of an earlier set. The count has since moved and the buckets are empty. Somebody regenerated the page, and the page says in advance how to check that they did. · THE SCALE IS WORTH RECORDING because it is what the tooling has to keep honest: four hundred and ninety-six distinct commands across two shells, the desktop registering more than the tablet, with the intersection large enough that a parity checker exists as a gate in its own right. A document that claims to track that surface is making a strong claim, and the strength of the claim is the reason the page was the hardest file in the campaign to audit — its correctness is a property of a script, not of prose, and the right audit was to run the script. · NOT RE-MEASURED, and the boundary is worth stating: the tool establishes that the page and the registries agree. It does not establish that every command behaves correctly, that the summaries match what the code does, or that the surface is the right one. Agreement between a document and its source is a necessary condition for the document being useful, not a sufficient one, and this stamp claims only the former. The prior audit's per-command summaries were copied from the commands' own documentation comments, which is the right method and the one this campaign did not re-derive. · Prior marker retained; footer re-dated to match the new stamp. -->
 # API Reference — kasir.mu
@@ -21,9 +21,9 @@ and kds_orders.rs that are listed as if they were IPC commands - two of those ca
 and 70 references, so they are live code documented at the wrong layer, not dead names.
 -->
 
-> **Derived from the `generate_handler!` registries of both clients, and it lists
+> **Live 2026-12-08** — `check-api-surface.py` prints `registered   desktop=510 tablet=437 distinct=527`, `documented 527 entries`, and all four drift buckets 0. Derived from the `generate_handler!` registries of both clients, and it lists
 > exactly the callable surface — every name here can be invoked on the shells its
-> marker names, and no registered command is missing.** Regenerated 31-08-26, reconciled against reality 08-09-26. The live
+> marker names, and no registered command is missing.** Regenerated 31-08-26, reconciled against reality 08-09-26. The then-current
 > registered surface is **454 distinct commands** (re-measured 08-09-26; 429 in
 > `apps/desktop-tauri/src/lib.rs`, 301 in `apps/mobile-tauri/src/lib.rs`, 276 in
 > both) — a point-in-time record, kept as written. **Re-measured 2026-09-14: 478
@@ -37,29 +37,32 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > `grep -c '^### `commands::' docs/guides/developer/api-reference.md` = 54 sections,
 > `grep -cE '^- \*\*`' docs/guides/developer/api-reference.md` = 547 rows, and the `(N)` on every
 > section header sums to 547 with zero sections whose annotation disagrees with their own
-> row count. **What did move: 25 registered commands now have no row here** (the bucket
-> below was 0 on 08-09-26), so "every one of the registered commands has a row" is true
-> only of the 08-09-26 set; the 25 names and their modules are listed in the count note
+> row count. **What did move then: 25 registered commands had no row** (the bucket
+> was 0 on 08-09-26), so "every one of the registered commands has a row" was true only
+> of the 08-09-26 set — and it is true again (2026-12-08: four buckets 0, distinct=527).
 > below. The 41 that were missing were added 08-09-26 — five
 > new sections (`commands::legal_entities`, `local_api`, `memo`, `payables`,
 > `products_images`) plus 17 rows folded into existing ones. Each summary is that command
 > own `///` line copied from the source, and each [D]/[T]/[D+T] marker was read out of the
 > two `generate_handler!` lists rather than inferred.
 > dead-ref: ok: the two `lib.rs` line coordinates above are the 2026-09-14 snapshot and no
-> longer land on the `generate_handler!` registry. Re-derived 2026-10-19: the desktop registry
-> runs `apps/desktop-tauri/src/lib.rs:1362-1906` and the tablet one
-> `generate_handler!` at `apps/mobile-tauri/src/lib.rs:1014-1496`. The counts in the paragraph also moved:
+> longer land on the `generate_handler!` registry. Re-derived 2026-10-19, re-pointed 2026-12-10: the desktop registry
+> runs `apps/desktop-tauri/src/app_builder.rs:29-583` and the tablet one
+> `generate_handler!` at `apps/mobile-tauri/src/app_builder.rs:54-551`. The counts in the paragraph also moved:
 > `python .agents/skills/docs-auditor/scripts/check-api-surface.py` prints
 > `registered   desktop=500 tablet=428 distinct=519` (was 453/322/478). The paragraph is kept
 > as written because it is a dated record, but its coordinates are historical, not live.
 >
-> The two sets overlapped completely **as at 08-09-26** — all 454 registered commands were
-> listed then; they are not now (25 registered commands have no row, count note below) — and the
-> arithmetic still closes:
-> 547 documented minus 93 that are not wired (86 + 7 below) = 454, and 454 + 0
-> registered-but-undocumented = 454 registered. The identity held for the old numbers
-> too, and that is the point of writing it as an equation: after each repair it either
-> still closes, or it tells you the arithmetic was never checked.
+> The two sets overlap completely, and the arithmetic closes — but on **different numbers
+> than the ones this paragraph used to quote**, so it is restated as measured 2026-12-09:
+> **527 documented module rows = 527 distinct registered commands + 0 registered-but-undocumented**,
+> with the 93-entry "not wired" bucket now **empty** (86 listed-but-unregistered and 7
+> listed-but-not-commands both reached 0 by 2026-10-27, the seven having moved out to the
+> non-command table at the foot of the page). The old identity — `547 − 93 = 454` — was
+> written when both buckets were populated; it stopped closing when they emptied, which is
+> the equation doing the job it was written for. Re-derive both sides before quoting either:
+> `check-api-surface.py` prints the registered side, `grep -cE '^- \*\*\`'` on this page
+> prints the documented side, and they must be equal.
 > **A correction recorded:** an earlier header asserted a "55-entry gap" and then presented a four-class table summing to 154 underneath
 > it, which cannot both be true — 55 is a difference of set sizes while 154 is a count of
 > discrepancies in four directions, and the two were being read as one number. Stating the
@@ -71,13 +74,13 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > |---|---|---|
 > | Marker wrong | **0** (was 11) | Eleven rows said `[D]` or `[T]` for commands present in **both** `generate_handler!` lists: `version`, `get_brand_settings`, `test_sync_connection`, `list_workspaces`, `list_workspace_screens`, `discover_hardware_scoped`, `list_all_features_scoped`, `display_show_scoped`, `display_clear_scoped`, `list_displays_scoped`, `get_cart_deduction_location_scoped`. Verified independently against both `lib.rs` handler lists before changing any of them. The worst kind of error on this page, because an availability marker is exactly what a caller reads to decide whether a call exists on their shell. |
 > | Listed but **not registered anywhere** | **0 today** (86 on 08-09-26) | A real `#[command]` fn that no `generate_handler!` includes, so the front-end cannot invoke it. **RE-MEASURED 2026-10-27: this bucket is now EMPTY** — `check-api-surface.py` reports `listed, not registered anywhere : 0`, and the same for the other three. Read the 86 as the size of the problem when it was found, not as a present-tense claim; the paragraph below it was written against that 86 and its `get_primary_location` example no longer appears in the bucket. 85 of the 86 are the legacy unscoped twins of an existing `*_scoped` command — checked: for every one of the 85, `<name>_scoped` IS registered — which is the ADR #7 convention described at the foot of this header, not rot. The 86th is `get_primary_location`: defined at `apps/desktop-tauri/src/commands/locations.rs:100`, wired into no handler, listed as found and explained in full in the `commands::locations` note. Verified 08-09-26 by re-running the comparison name-by-name rather than trusting the bucket; the split stated 09-09-26 because "Count 86" above "All 85 are…" read as a self-contradiction inside one cell. |
-> | Listed and **not defined as a command** | **0 today** (7 on 08-09-26) | Not commands, and the page no longer presents them as ones. **RE-MEASURED 2026-10-27: these rows have MOVED OUT of the module sections entirely** — they now live in the "Documented as non-commands before, moved here (8 names)" table at the foot of the page, so `check-api-surface.py` no longer counts them in this bucket (it reports 0). The sentence below describes where they sat before that move. When they were in place, each of the 7 rows carried `[not an IPC command]`: five are `pub fn` service methods in `crates/kasirmu-core/src/db/kds_lines.rs` / `kds_orders.rs` (`get_kds_order`, `get_kds_queue`, `list_kds_orders`, `update_kds_status`, `create_kds_order_from_sale`), `settings_changed_sink` is a plain helper at `apps/desktop-tauri/src/commands/sync.rs:210` wired at `:366`, and `recover_pending_topology_apply_at_startup` is an internal startup routine. Six of the seven have a real `*_scoped` command twin, named on the row; the seventh has none. All seven are kept listed because callers exist for them — two of the kds six carry 80 and 70 references apiece — but a reader deciding what the front end may call must look at the marker, not the name. Earlier revisions of this row asserted 'these do not exist', which was false for 7 of 14 names: the checker's `defined` set means *annotated `#[command]`*, and the page had borrowed that vocabulary without restating it. The seven genuinely-gone `*_store_profile_scoped` rows are no longer here at all — the store→location rename (09-06→09-08) replaced them with `commands::locations`. |
+> | Listed and **not defined as a command** | **0 today** (7 on 08-09-26) | Not commands, and the page no longer presents them as ones. **RE-MEASURED 2026-10-27: these rows have MOVED OUT of the module sections entirely** — they now live in the "Documented as non-commands before, moved here (8 names)" table at the foot of the page, so `check-api-surface.py` no longer counts them in this bucket (it reports 0). The sentence below describes where they sat before that move. When they were in place, each of the 7 rows carried `[not an IPC command]`: five are `pub fn` service methods in `crates/kasirmu-core/src/db/kds_lines.rs` / `kds_orders.rs` (`get_kds_order`, `get_kds_queue`, `list_kds_orders`, `update_kds_status`, `create_kds_order_from_sale`), `settings_changed_sink` is a plain helper at `apps/desktop-tauri/src/commands/sync.rs:66` wired at `:139`, and `recover_pending_topology_apply_at_startup` is an internal startup routine. Six of the seven have a real `*_scoped` command twin, named on the row; the seventh has none. All seven are kept listed because callers exist for them — two of the kds six carry 80 and 70 references apiece — but a reader deciding what the front end may call must look at the marker, not the name. Earlier revisions of this row asserted 'these do not exist', which was false for 7 of 14 names: the checker's `defined` set means *annotated `#[command]`*, and the page had borrowed that vocabulary without restating it. The seven genuinely-gone `*_store_profile_scoped` rows are no longer here at all — the store→location rename (09-06→09-08) replaced them with `commands::locations`. |
 > | Registered but **not listed** | **0** (was 48) | **Closed on 08-09-26.** Every registered command now has a row: 17 folded into existing sections (`commands::topology` +7, `commands::staff` +5, one each into `audit`, `auth`, `settings`, and `commands::subscription` +2) and 24 as five new sections (`commands::legal_entities`, `commands::local_api`, `commands::memo`, `commands::payables`, `commands::products_images`). Each summary is that command's own `///` line copied from source and each marker read out of the two `generate_handler!` lists, so this bucket is the one that can be re-derived rather than re-believed. It was 44 on 31-08-26 and 48 by 08-09-26 — it grows by itself, because commands land faster than the regeneration does. |
 >
 > Reproduce every number above with
 >
 > ```bash
-> python .agents/skills/docs-auditor/scripts/check-api-surface.py   # exit 0 since 2026-09-29
+> python3.12 .agents/skills/docs-auditor/scripts/check-api-surface.py   # exit 0 since 2026-09-29
 > ```
 >
 > It parses `generate_handler![...]` in each `lib.rs` for the registered set, every
@@ -181,7 +184,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > line and each `[D+T]` marker read out of both `generate_handler!` blocks, not inferred.
 
 <!-- regenerate: parse generate_handler! in both lib.rs for the surface, and the /// doc comments in commands/*.rs for the summaries -->
-### `commands::analytics` (2)
+### `commands::analytics` (7)
 
 - **`create_receivable_scoped`** [D+T] — Raise a receivable (a customer debt). ADR #7.
 - **`get_ap_aging_report_scoped`** [D] — Generate the accounts payable aging report. ADR #7.
@@ -191,7 +194,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`get_staff_analytics_daily_scoped`** [D+T] — Per-day shift + sales series for one staff member over `[from, to]`.
 - **`get_staff_analytics_scoped`** [D+T] — Per-staff shift + sales summary for the session's store over `[from, to]`.
 
-### `commands::audit` (6)
+### `commands::audit` (8)
 
 - **`export_audit_log_scoped`** [D+T] — Export the session store's audit log to CSV (AUD-09).
 - **`get_audit_review_status_scoped`** [D+T] — Fetch the session store's latest review checkpoint + unreviewed count
@@ -203,7 +206,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 
 - **`export_security_events_scoped`** [D+T] — Export the ORGANIZATION-level security trail to CSV (owner ruling D61-7, D84).
 
-### `commands::auth` (11)
+### `commands::auth` (13)
 
 - **`create_session`** [D+T] — Create a new session and return an opaque session token.
 - **`destroy_session`** [D+T] — Destroy an active session, invalidating the token.
@@ -600,7 +603,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`record_payable_payment_scoped`** [D] — Record a payment against a payable (partial or full settlement). Requires `payables:settle`. Returns the updated payable; the payment history is a.
 - **`write_off_payable_scoped`** [D] — Write off a payable (forgive the remaining balance). Requires `payables:writeoff` — a money-destruction action, terminal and audited.
 
-### `commands::pos` (21)
+### `commands::pos` (19)
 
 - **`add_line_scoped`** [D+T] — Add a line to an active cart in the store resolved from a session token. ADR #7.
 - **`complete_sale_scoped`** [D+T] — Complete a sale within the store resolved from a session token.
@@ -730,9 +733,9 @@ compiled cold-boot market profile.
 
 - **`get_regional_config_scoped`** [D+T] — Read the effective regional configuration for one location of the session's store.
 - **`set_regional_config_scoped`** [D+T] — Write the regional configuration for one location of the session's store.
-- **`get_active_market_profile_scoped`** [D+T] — Read the compiled, locked market profile for one location of the session's store. Gate `settings:read` in `kasirmu_bridge::regional`; loaded once on cold boot and cached in application state, so **zero database reads happen during the sale lifecycle**. Registered in both shells (`apps/desktop-tauri/src/lib.rs:1763`, `apps/mobile-tauri/src/lib.rs:1331`).
+- **`get_active_market_profile_scoped`** [D+T] — Read the compiled, locked market profile for one location of the session's store. Gate `settings:read` in `kasirmu_bridge::regional`; loaded once on cold boot and cached in application state, so **zero database reads happen during the sale lifecycle**. Registered in both shells (`apps/desktop-tauri/src/app_builder.rs:522`, `apps/mobile-tauri/src/app_builder.rs:378`).
 
-### `commands::reports` (24)
+### `commands::reports` (25)
 
 - **`build_custom_report_scoped`** [D+T] — Build a custom report for the session's store.
 - **`get_basket_size_scoped`** [D+T] — Get average basket size for the session's store.
@@ -892,7 +895,7 @@ compiled cold-boot market profile.
 
 - **`get_over_quota_report_scoped`** [D+T] — The `_scoped` twin of `get_over_quota_report` for the owner-facing remediation view.
 
-### `commands::sync` (17)
+### `commands::sync` (16)
 
 - **`get_pg_sync_settings_scoped`** [D] — Get PG sync settings (scoped).
 - **`get_sync_plan_scoped`** [D+T] — Get sync plan (scoped).
@@ -980,7 +983,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 
 - **`void_sale_scoped`** [D+T] — Void a sale within the store resolved from a session token.
 
-### `commands::workspaces` (15)
+### `commands::workspaces` (16)
 
 - **`archive_workspace_instance_scoped`** [D] — Archive (soft-delete) a workspace instance (admin). ADR #7.
 - **`create_workspace_instance_scoped`** [D] — Create a new workspace instance (admin). Permission from session. ADR #7.
@@ -1007,7 +1010,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 
 Everything removed from the module sections above is here. None of these names can be
 invoked today; each line says what to call instead or where the real function lives.
-Re-derive the whole set with `python .agents/skills/docs-auditor/scripts/check-api-surface.py --full`.
+Re-derive the whole set with `python3.12 .agents/skills/docs-auditor/scripts/check-api-surface.py --full`.
 
 ### Retired unscoped twins (90 names)
 
@@ -1070,5 +1073,5 @@ sections because this page documents the **callable** surface.
 
 ---
 
-> last audited 11-10-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
 

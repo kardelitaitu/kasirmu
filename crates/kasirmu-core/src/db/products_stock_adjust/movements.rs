@@ -4,7 +4,7 @@
 //! Key functions: `list_stock_movements` (the immutable delta ledger for
 //! audit and sync) and `archive_stock_movements` (copy old rows to
 //! `stock_movements_archive`, consolidate them into one `archive-rollup`
-//! movement per product, delete them from the live table).
+//! movement per product AND location, delete them from the live table).
 //!
 //! Invariants: rollup rows are never re-archived; each item group is
 //! processed in its own transaction; incremental vacuum runs once after
@@ -85,8 +85,12 @@ impl Store<'_> {
     /// Uses archive-rollup consolidation (ADR #6 Q4 / P-1 Ledger Retention):
     ///
     /// 1. Copies old rows to `stock_movements_archive` for audit compliance.
-    /// 2. Inserts a single rollup row per product — `SUM(delta)` of all
-    ///    archived rows, with `reason: 'archive-rollup'`.
+    /// 2. Inserts one rollup row per (product, location) — `SUM(delta)` of
+    ///    that location's archived rows, with `reason: 'archive-rollup'`.
+    ///    Per location, not per product: `rebuild_stock_summary` re-derives
+    ///    `stock_summary` from this ledger, so a single canonical-default
+    ///    rollup would move every archived unit to the canonical location on
+    ///    the next rebuild (STK-01).
     /// 3. Deletes old rows from the live table.
     ///
     /// Rollup rows are excluded from future archiving via `WHERE reason != 'archive-rollup'`.
@@ -161,17 +165,29 @@ impl Store<'_> {
                        AND reason != 'archive-rollup'",
                 )?;
 
+                // STK-01: one rollup row per (item_id, location_id). A single
+                // rollup pinned to the canonical default location would keep the
+                // product TOTAL but destroy its per-location attribution, and
+                // rebuild_stock_summary re-derives stock_summary from this
+                // ledger — so the next rebuild would move every archived unit to
+                // the canonical location. The totals are read per location and
+                // inserted below with a fresh id each sweep (a deterministic id
+                // would collide with the previous sweep's rollup, which is
+                // deliberately never archived).
+                let mut select_rollup_totals = tx.prepare_cached(
+                    "SELECT location_id, COALESCE(SUM(delta), 0)
+                     FROM stock_movements
+                     WHERE item_id = ?1
+                       AND created_at < ?2
+                       AND reason != 'archive-rollup'
+                     GROUP BY location_id",
+                )?;
+
                 let mut insert_rollup = tx.prepare_cached(
                     "INSERT INTO stock_movements
                          (id, item_id, delta, reason, store_id, created_at,
                           location_id, inventory_transaction_id)
-                     SELECT ?1, ?2, COALESCE(SUM(delta), 0), 'archive-rollup',
-                            '', ?3,
-                            '01926b3a-0000-7000-8000-000000000001', NULL
-                     FROM stock_movements
-                     WHERE item_id = ?2
-                       AND created_at < ?4
-                       AND reason != 'archive-rollup'",
+                     VALUES (?1, ?2, ?3, 'archive-rollup', '', ?4, ?5, NULL)",
                 )?;
 
                 let mut delete_movements = tx.prepare_cached(
@@ -193,16 +209,27 @@ impl Store<'_> {
                     //    were supplied" and the archive transaction rolls back.
                     insert_archive.execute(params![item_id, cutoff_str])?;
 
-                    // 2. Insert a rollup row consolidating all archived deltas.
-                    //    Post migration 080 location_id is NOT NULL DEFAULT canonical
-                    //    UUID on stock_movements, so we anchor the rollup to the
-                    //    canonical default explicitly (the COALESCE would otherwise
-                    //    surface a NULL on pre-080 stock_movements rows). Post
-                    //    migration 085 inventory_transaction_id is NULLABLE; the
-                    //    rollup row has no original inventory_transaction session
-                    //    because it consolidates multiple sessions — NULL is correct.
-                    let rollup_id = uuid::Uuid::now_v7().to_string();
-                    insert_rollup.execute(params![rollup_id, item_id, now, cutoff_str])?;
+                    // 2. Insert one rollup row per location, consolidating that
+                    //    location's archived deltas. location_id is NOT NULL on
+                    //    stock_movements (migration 080), so every grouped row has
+                    //    a real location to attribute to. Post migration 085
+                    //    inventory_transaction_id is NULLABLE; a rollup has no
+                    //    original inventory_transaction session because it
+                    //    consolidates several — NULL is correct.
+                    let totals: Vec<(String, i64)> = select_rollup_totals
+                        .query_map(params![item_id, cutoff_str], |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                        })?
+                        .collect::<Result<_, _>>()?;
+                    for (location_id, delta) in totals {
+                        insert_rollup.execute(params![
+                            uuid::Uuid::now_v7().to_string(),
+                            item_id,
+                            delta,
+                            now,
+                            location_id,
+                        ])?;
+                    }
 
                     // 3. Delete old rows from the live table.
                     delete_movements.execute(params![item_id, cutoff_str])?;

@@ -174,7 +174,7 @@ describe('sales.ts IPC contract', () => {
   // camelCase the DTO name suggests -- `SerialTrackRow` declares the wire spelling, so a
   // "helpful" rename here would silently read `undefined` for every SKU and the cart would
   // treat every tracked product as untracked. The door graded is now the one the retail cart
-  // actually invokes (RetailPosScreen.tsx:191).
+  // actually invokes (RetailPosScreen.tsx:185).
   it('getProductTrackSerialBatchScoped invokes "get_product_track_serial_batch_scoped" with sessionToken + skus (PERF-03)', async () => {
     mockInvoke.mockResolvedValue([
       { sku: 'TRACKED', track_serial: true },

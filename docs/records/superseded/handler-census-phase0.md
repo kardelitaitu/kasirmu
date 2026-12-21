@@ -146,7 +146,7 @@ So registering this handler is *unimplemented future work*, not a live path.
 
 ### 4.3 Registered modules that own NO event handler
 
-`inventory`, `crm`, `tax`, `settings`, `staff`, `sales`, `reporting`, `terminal`, `currency`, `loyalty`, and the four stub verticals (`purchasing`, `promotions`, `giftcards`, `kitchen`) register **no** event handlers. Their `on_load/on_start/on_stop` hooks log and return `Ok(())`. This is consistent with `manager-codebase-review.md:366/:463`: 4 of 14 module crates self-describe as "Stub: lifecycle only" (~85-line lib.rs) and 10 modules' business logic is graded **TEST-ONLY**.
+`inventory`, `crm`, `tax`, `settings`, `staff`, `sales`, `reporting`, `terminal`, `currency`, `loyalty`, and the four stub verticals (`purchasing`, `promotions`, `giftcards`, `kitchen`) register **no** event handlers. Their `on_load/on_start/on_stop` hooks log and return `Ok(())`. This is consistent with `docs/plans/_active/manager-codebase-review.md:366/:463`: 4 of 14 module crates self-describe as "Stub: lifecycle only" (~85-line lib.rs) and 10 modules' business logic is graded **TEST-ONLY**.
 
 ---
 

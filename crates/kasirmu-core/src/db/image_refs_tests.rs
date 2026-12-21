@@ -404,3 +404,101 @@ fn mark_push_attempt_propagates_db_error_when_reading_attempts() {
         "expected CoreError::Db, got {err:?}"
     );
 }
+/// **IMG-01.** The image file store is content-addressed in ONE shared
+/// directory while refcounts are per tenant, so the GC has to ask whether
+/// ANOTHER tenant still holds an active reference before it deletes a file.
+#[test]
+fn image_hash_still_referenced_sees_another_tenants_row() {
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store.ref_image("tenant-a", "shared-photo", 100).unwrap();
+    store.ref_image("tenant-b", "shared-photo", 100).unwrap();
+
+    // Tenant A retires its last product: its row hits zero, tenant B's does not.
+    store.unref_image("tenant-a", "shared-photo").unwrap();
+    assert!(
+        store.image_hash_still_referenced("shared-photo").unwrap(),
+        "tenant B's active reference must keep the shared file alive"
+    );
+
+    // Only when the LAST tenant lets go may the file be reclaimed.
+    store.unref_image("tenant-b", "shared-photo").unwrap();
+    assert!(
+        !store.image_hash_still_referenced("shared-photo").unwrap(),
+        "no active reference left anywhere means the file is reclaimable"
+    );
+}
+
+/// IMG-WORKER-RACE-01: the push-attempt bump is a read-modify-write, and the
+/// image sync runs one worker per device/terminal, so two workers racing the
+/// same hash can both read attempts=N and both write N+1 - a silent lost
+/// update that under-counts the backoff schedule. The counter must therefore
+/// be read and written under ONE write lock.
+///
+/// A shared FILE database (not in-memory) is required: a lost update needs
+/// two connections, and SQLite in-memory databases cannot be opened twice.
+fn race_db() -> (String, rusqlite::Connection) {
+    let path = format!(
+        "{}/img-race-{}-{}.db",
+        std::env::temp_dir().display(),
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "busy_timeout", "5000").unwrap();
+    migrations::run(&mut conn).unwrap();
+    (path, conn)
+}
+
+#[test]
+fn mark_push_failure_serializes_across_workers() {
+    const WORKERS: usize = 8;
+    const ROUNDS: usize = 200;
+    let (path, setup) = race_db();
+    let mut lost = 0usize;
+    for round in 0..ROUNDS {
+        let hash = format!("hash-race-{round}");
+        {
+            let store = Store::new(&setup);
+            store.enqueue_image_push(&hash, 1024).unwrap();
+        }
+        let mut handles = Vec::new();
+        for _ in 0..WORKERS {
+            let p = path.clone();
+            let h = hash.clone();
+            handles.push(std::thread::spawn(move || {
+                let conn = rusqlite::Connection::open(&p).unwrap();
+                conn.pragma_update(None, "busy_timeout", "5000").unwrap();
+                let store = Store::new(&conn);
+                store.mark_push_attempt(&h, false).is_ok()
+            }));
+        }
+        let landed: usize = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|ok| *ok)
+            .count();
+        let attempts = setup
+            .query_row(
+                "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+                [&hash],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .unwrap()
+            .unwrap_or(-1);
+        if landed != WORKERS || attempts != WORKERS as i64 {
+            lost += 1;
+        }
+    }
+    std::fs::remove_file(&path).ok();
+    assert_eq!(
+        lost, 0,
+        "{lost} of {ROUNDS} rounds lost an update across {WORKERS} workers"
+    );
+}

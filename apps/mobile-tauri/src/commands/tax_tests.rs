@@ -461,7 +461,7 @@ async fn tax_gate_rejects_missing_user() {
 async fn scoped_tax_command_rejects_invalid_session() {
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test())
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = list_tax_rates_scoped("missing-token".into(), app.state()).await;
@@ -499,7 +499,7 @@ async fn scoped_tax_command_denies_user_without_permission() {
     );
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let result = list_tax_rates_scoped("cashier-token".into(), app.state()).await;
@@ -543,7 +543,7 @@ async fn scoped_tax_command_reads_only_the_session_store() {
 
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let store_a_rates = list_tax_rates_scoped("store-a-token".into(), app.state())
@@ -586,7 +586,7 @@ async fn scoped_tax_write_command_targets_only_the_session_store() {
     }
     let app = tauri::test::mock_builder()
         .manage(state)
-        .build(tauri::generate_context!())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
     let created = create_tax_rate_scoped(

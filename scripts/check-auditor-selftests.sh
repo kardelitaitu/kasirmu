@@ -16,7 +16,15 @@
 # 2026-09-29 once its classification was split out of main() as a pure function, so its
 # cases need no filesystem and survive the crate renames that silenced it once.
 set -e
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 cd "$(git rev-parse --show-toplevel)"
+
+# Same interpreter resolution the full matrix uses (scripts/check.sh sources it for
+# every step): these self-tests run the docs-auditor checkers, and they need
+# >= 3.12 -- a bare `python3` is 3.9.6 on the current macOS host, the same trap that
+# stopped the full matrix at step 02. Sourced here too so a standalone run does not
+# inherit the matrix's environment; this script is invoked on its own as well.
+. "$SCRIPT_DIR/python-env.sh"
 
 # EXPLICIT CALLS, not a `for t in ...; do python3 ".../$t.py" --self-test; done` loop.
 # The loop was correct and unreadable to every tool that audits wiring: a checker looking
@@ -27,24 +35,24 @@ cd "$(git rev-parse --show-toplevel)"
 # now greppable by a human and by any tool, and adding a checker means adding a line that
 # names it, instead of editing a semicolon-separated string where a typo silently drops a
 # case. Verified 2026-10-23: the same eight run, and the auditor now sees all eight.
-python3 .agents/skills/docs-auditor/scripts/check-env-docs.py --self-test
-python3 .agents/skills/docs-auditor/scripts/check-ci-claims.py --self-test
-python3 .agents/skills/docs-auditor/scripts/check-nav-paths.py --self-test
-python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py --self-test
-python3 .agents/skills/docs-auditor/scripts/check-adr-status.py --self-test
-python3 .agents/skills/docs-auditor/scripts/check-site-links.py --self-test
-python3 .agents/skills/docs-auditor/scripts/check-api-surface.py --self-test
-python3 .agents/skills/docs-auditor/scripts/check-cite-lines.py --self-test
-python3 .agents/skills/docs-auditor/scripts/check-orphans.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-env-docs.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-ci-claims.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-nav-paths.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-dead-refs.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-adr-status.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-site-links.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-api-surface.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-cite-lines.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-orphans.py --self-test
 # check-audit-stamps.py joined 2026-10-23: its whole decision is a three-branch date
 # comparison, and flipping it moves every under-reporting doc into the INFORMATIONAL
 # class -- the gate then exits 0 with the dangerous class empty. Its census floor counts
 # rows and cannot see a misclassified pair; the cases can, and all four mutations of the
 # comparison redden them.
-python3 .agents/skills/docs-auditor/scripts/check-audit-stamps.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-audit-stamps.py --self-test
 # check-gate-runners.py joined 2026-10-23. It is the only checker that asks whether a
 # gate CAN BE RUN, and both of its rules fail silently in opposite ways: a dead YAML
 # reader reports every ci block as unparseable (noise, and people stop reading), while a
 # reachability rule that always said True reports a clean tree. main() now DELEGATES to
 # the same reachability() the cases grade, so the cases cannot drift from the gate.
-python3 .agents/skills/docs-auditor/scripts/check-gate-runners.py --self-test
+"$PYTHON" .agents/skills/docs-auditor/scripts/check-gate-runners.py --self-test

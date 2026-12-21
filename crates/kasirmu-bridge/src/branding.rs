@@ -47,7 +47,10 @@ pub const ALLOWED_LOGO_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "svg
 /// describing why the path was rejected. `app_data` is the pre-mapped
 /// result of the shim's `app_handle.path().app_data_dir()` (Err carries
 /// the Display text so the original message is rebuilt verbatim).
-fn validate_logo_path(
+///
+/// `pub` (BR-S2): the tablet shell calls THIS rather than deriving its own
+/// containment rule, so one copy of the H-3 decision governs both shells.
+pub fn validate_logo_path(
     app_data: &Result<PathBuf, String>,
     path: &str,
 ) -> Result<String, BridgeError> {
@@ -186,8 +189,15 @@ pub async fn set_brand_logo_path(
         let conn = ctx.lock_global().await;
         Ok(Settings::set_brand_logo_path(&conn, &validated)?)
     } else {
-        // No AppHandle available (test/headless context) — allow the write
-        // without validation for backward compatibility.
+        // No AppHandle available (test/headless context) — REFUSE a non-empty path
+        // instead of writing it unvalidated (BR-S2). Writing raw made the H-3
+        // containment rule conditional on the shell rather than on the caller: any
+        // path the caller named was persisted verbatim, including one outside the
+        // application data directory. Fail closed; only the clear operation (empty
+        // string) needs no filesystem and remains allowed.
+        if !path.is_empty() {
+            return Err(BridgeError::Invalid("logo path cannot be validated in this context: the application data directory is unavailable, so containment cannot be checked".into()));
+        }
         let conn = ctx.lock_global().await;
         Ok(Settings::set_brand_logo_path(&conn, path)?)
     }
@@ -260,6 +270,13 @@ pub async fn set_brand_logo_path_scoped(
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         Ok(Settings::set_brand_logo_path(&conn, &validated)?)
     } else {
+        // BR-S2, same refusal as the ungated twin above: without an AppHandle there is
+        // no app data directory to contain the path, so a non-empty path is refused
+        // rather than persisted unvalidated. The scoped variant is the one every real
+        // caller takes, so this is the branch that mattered.
+        if !path.is_empty() {
+            return Err(BridgeError::Invalid("logo path cannot be validated in this context: the application data directory is unavailable, so containment cannot be checked".into()));
+        }
         let conn = _conn
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;

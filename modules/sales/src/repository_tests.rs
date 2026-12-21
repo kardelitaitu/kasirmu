@@ -36,6 +36,26 @@ fn sample_sale() -> Sale {
     Sale::from_cart_with_user(&cart, Some("u-42".to_string())).unwrap()
 }
 
+/// Seed one `sales` row through raw SQL with a status spelling the enum cannot
+/// parse.
+///
+/// The spelling is `'refunded'`, not an arbitrary string: the schema's own CHECK
+/// constraint (`crates/kasirmu-core/migrations/20260813_init.sql:604-605`)
+/// permits `'active' | 'pending' | 'completed' | 'voided' | 'refunded'`, while
+/// `SaleStatus` declares four variants and `from_stored_str` therefore returns
+/// `None` for the fifth. Seeding `'garbage'` fails at the CHECK and cannot reach
+/// the door at all.
+fn seed_sale_with_raw_status(conn: &Connection, raw_status: &str) {
+    conn.execute_batch(&format!(
+        "INSERT INTO sales (id, status, total_minor, line_count, currency, payment_method, \
+         tendered_minor, user_id, created_at, updated_at, discount_percent, discount_label, \
+         subtotal_minor, tax_total_minor) VALUES \
+         ('corrupt-status', '{raw_status}', 700, 2, 'USD', 'cash', NULL, 'u-42', \
+         '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 0, NULL, 700, 0);"
+    ))
+    .expect("raw seed must succeed");
+}
+
 #[test]
 fn get_sale_missing_returns_none() {
     let conn = fresh();
@@ -182,12 +202,63 @@ fn update_sale_status_changes_status_and_bumps_version() {
     assert_eq!(fetched.version, 2);
 }
 
+// ── the silent zero-row write ─────────────────────────────────────────
+//
+// REJECTED-RED TRACE (SALES-VOID-01): the two tests below both fail before the fix.
+// `update_sale_status_missing_id_is_noop` — the pin this one replaced — asserted
+// the pre-fix defect as correct behaviour (`Ok(())` on an id no row matches),
+// which is the same residue the core twin documents and repaired at
+// `crates/kasirmu-core/src/db/sales_crud.rs:649-668`.
+
 #[test]
-fn update_sale_status_missing_id_is_noop() {
+fn update_sale_status_reports_not_found_for_a_missing_id() {
     let conn = fresh();
     let repo = SalesRepository::new(&conn);
-    let result = repo.update_sale_status("missing", SaleStatus::Voided);
-    assert!(result.is_ok());
+
+    let err = repo
+        .update_sale_status("missing", SaleStatus::Voided)
+        .expect_err("an id no row matches must not answer Ok(())");
+
+    assert!(
+        matches!(err, SalesError::NotFound { ref id, .. } if id == "missing"),
+        "expected NotFound for the missing sale, got {err:?}"
+    );
+}
+
+/// A row whose stored status the reader cannot parse is refused, not blind-
+/// overwritten.
+///
+/// The door now reads the column before it writes it (the CAS predicate needs
+/// the observed value), and an unrecognised spelling fails closed — the same
+/// standard `get_sale` applies (MSL-1). The pre-fix `UPDATE … WHERE id = ?`
+/// never read the column at all, so this row was silently rewritten as `voided`
+/// and the corruption was answered with `Ok(())`.
+#[test]
+fn update_sale_status_refuses_to_overwrite_an_unreadable_stored_status() {
+    let conn = fresh();
+    seed_sale_with_raw_status(&conn, "refunded");
+
+    let repo = SalesRepository::new(&conn);
+    let err = repo
+        .update_sale_status("corrupt-status", SaleStatus::Voided)
+        .expect_err("an unreadable stored status must be refused, not overwritten");
+
+    assert!(
+        matches!(err, SalesError::Validation { field, .. } if field == "status"),
+        "expected a Validation error on `status`, got {err:?}"
+    );
+
+    let stored: String = conn
+        .query_row(
+            "SELECT status FROM sales WHERE id = 'corrupt-status'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored, "refunded",
+        "a refused write must leave the corrupt column readable for inspection"
+    );
 }
 
 // ── O-L22: the stored status string, and the cached INSERTs ─────────────

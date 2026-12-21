@@ -16,7 +16,9 @@
 --
 -- `product_type` is free-text (no CHECK in either engine; the bridge writes
 -- raw IPC strings into it), so the invariants above are enforced by the
--- comparators, not the schema — see modules/inventory/src/models.rs:95-97.
+-- comparators, not the schema — see `foundation/src/inventory.rs:90` (the
+-- `product_type` comparator, whose doc records the no-CHECK truth) beside the
+-- validated newtypes `foundation/src/sku.rs:18` / `foundation/src/barcode.rs:42`.
 --
 -- The bytes live in $APPCACHE/images/{hash16}.webp (Tauri asset protocol)
 -- on the device and $OZ_IMAGE_DIR on the cloud; this table never sees them.

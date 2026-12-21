@@ -326,10 +326,22 @@ export default function RetailModals(props: RetailModalsProps) {
           >
             <h3>{l10n.getString('pos-shift-closed-title')}</h3>
             <div className="retail-shift-summary">
-              <div>{l10n.getString('pos-shift-total-sales')}: {formatMoney({ minor_units: shift.closedShiftSummary.totalSalesMinor, currency: shift.storeSettings.currency })}</div>
-              <div>{l10n.getString('retail-shift-closed-cash-sales')} {formatMoney({ minor_units: shift.closedShiftSummary.totalCashMinor, currency: shift.storeSettings.currency })}</div>
-              <div>{l10n.getString('pos-shift-expected-cash')}: {shift.closedShiftSummary.expectedCashMinor != null ? formatMoney({ minor_units: shift.closedShiftSummary.expectedCashMinor, currency: shift.storeSettings.currency }) : '—'}</div>
-              <div>{l10n.getString('pos-shift-difference')}: {shift.closedShiftSummary.cashDifferenceMinor != null ? formatMoney({ minor_units: shift.closedShiftSummary.cashDifferenceMinor, currency: shift.storeSettings.currency }) : '—'}</div>
+              <div>
+                <span className="retail-shift-summary-label">{l10n.getString('pos-shift-total-sales')}</span>
+                <span className="retail-shift-summary-value">{formatMoney({ minor_units: shift.closedShiftSummary.totalSalesMinor, currency: shift.storeSettings.currency })}</span>
+              </div>
+              <div>
+                <span className="retail-shift-summary-label">{l10n.getString('retail-shift-closed-cash-sales')}</span>
+                <span className="retail-shift-summary-value">{formatMoney({ minor_units: shift.closedShiftSummary.totalCashMinor, currency: shift.storeSettings.currency })}</span>
+              </div>
+              <div>
+                <span className="retail-shift-summary-label">{l10n.getString('pos-shift-expected-cash')}</span>
+                <span className="retail-shift-summary-value">{shift.closedShiftSummary.expectedCashMinor != null ? formatMoney({ minor_units: shift.closedShiftSummary.expectedCashMinor, currency: shift.storeSettings.currency }) : '—'}</span>
+              </div>
+              <div>
+                <span className="retail-shift-summary-label">{l10n.getString('pos-shift-difference')}</span>
+                <span className="retail-shift-summary-value">{shift.closedShiftSummary.cashDifferenceMinor != null ? formatMoney({ minor_units: shift.closedShiftSummary.cashDifferenceMinor, currency: shift.storeSettings.currency }) : '—'}</span>
+              </div>
             </div>
             <div className="retail-shift-modal-actions">
               <button
