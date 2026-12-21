@@ -3224,13 +3224,11 @@ cargo test -p kasirmu-api --lib -- routes::tax_rates::
 → pg: 4 passed; routes: 25 passed. Full `cargo test -p kasirmu-api --lib` → 380 passed, 0 failed,
 14 ignored. `rustfmt --check --edition 2024` clean on all three files.
 
-**Follow-up:** the bound is now enforced at both authoring doors, but neither device APPLY path
-re-validates a snapshot row — `platform/sync/src/lib.rs:643-657` and
-`crates/kasirmu-core/src/sync_pull.rs:409` write `r.rate_bps` verbatim, so a rate stored before this
-fix (or by a writer that bypasses the API) still lands. Defence in depth there would be the same
-skip-and-warn shape the scope check already uses at `platform/sync/src/lib.rs:639`, and it needs a
-decision about what a branch does with a rate it refuses mid-pull. Not fixed here: the honest slice
-was closing the door that let the row in. Also unchanged: the schema CHECK remains
+**Follow-up:** the bound is now enforced at both authoring doors, **and since 2026-12-22 at both
+device APPLY paths** (`TAX-CEIL-APPLY-01` below): `platform/sync/src/lib.rs` and
+`crates/kasirmu-core/src/sync_pull.rs` re-validate `r.rate_bps` against
+`0..=MAX_TAX_RATE_BPS` and skip-and-warn a row outside it, keeping the local copy. Not fixed in
+the original slice: the honest slice was closing the door that let the row in. Also unchanged: the schema CHECK remains
 `rate_bps >= 0` (`crates/kasirmu-core/migrations/20260813_init.sql:884`,
 `20260813_init.pg.sql:2474`), so the ceiling is a code invariant rather than a storage one.
 ## REKEY-SCOPE-01 — `oz rekey` retired the install key while two at-rest families still needed it (`CLOSED 2026-12-10`, landed in `8cb2380f4`, added 2026-12-10 round 26)
@@ -5909,3 +5907,37 @@ files clean.
 
 **Remaining risk / follow-up:** the side-effect/dedup-row atomicity (companion (a)) is
 still open; (c) CC2-3/CC2-6 remain open from the same census.
+
+## TAX-CEIL-APPLY-01 — neither device APPLY path re-validated a snapshot tax rate against the authoring ceiling (`CLOSED 2026-12-22`, added 2026-12-22 round 12)
+
+**Was:** TAX-CEIL-01 closed the authoring doors (API create/update), but the two apply paths
+still wrote `r.rate_bps` verbatim: `platform/sync/src/lib.rs` `import_snapshot` and
+`crates/kasirmu-core/src/sync_pull.rs` `upsert_tax_rates`. A rate stored before that fix (or by
+a writer that bypasses the API) therefore landed on every branch, and the schema CHECK is only
+`rate_bps >= 0`.
+
+**Decision (skip-and-warn):** a snapshot rate outside `0..=MAX_TAX_RATE_BPS` is REFUSED — skipped
+with a `tracing::warn!` naming the id and the value, never clamped or flattened — and the rest
+of the snapshot still imports; an existing local row keeps its value. This is the same
+skip-and-warn shape the scope check already uses at `platform/sync/src/lib.rs:639`; the decision
+the original note left open was which error a branch surfaces mid-pull, and the answer is that a
+refused row is a logged skip, not a failed pull (matching the rounding-mode and scope rules).
+
+**Fix:**
+- `platform/sync/src/lib.rs` — inside the `import_snapshot` tax-rate loop, after the scope check:
+  `if !(0..=kasirmu_core::db::tax::MAX_TAX_RATE_BPS).contains(&r.rate_bps) { skipped_rate.push(...); continue; }`,
+  plus the warn block.
+- `crates/kasirmu-core/src/sync_pull.rs` — the same guard in `upsert_tax_rates` before the
+  `stmt.execute`, plus `skipped_rate` warn block naming `max_bps`.
+
+**Proven by:**
+- core `crates/kasirmu-core/src/sync_pull_tests.rs`:
+  `upsert_tax_rates_refuses_a_rate_above_the_authoring_ceiling` — `ceiling + 1` is skipped, the
+  valid sibling still lands.
+- `platform/sync/src/lib_tests.rs`:
+  `import_snapshot_refuses_a_tax_rate_above_the_authoring_ceiling` — same single-ABI: the
+  over-ceiling row is absent, the valid row is present.
+
+**Verification (unpiped):** `cargo test -p kasirmu-core --lib -- sync_pull` 7 passed / 0 failed
+(1 new); `cargo test -p platform-sync --lib` 502 passed / 0 failed / 4 ignored (1 new);
+`cargo fmt --all -- --check` clean; clippy on the four touched files clean.

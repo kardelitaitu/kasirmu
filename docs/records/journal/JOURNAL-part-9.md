@@ -5602,3 +5602,22 @@ provider and queues nothing.
 **Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- webhooks::` 58 passed
 / 0 failed / 2 ignored (new `a_failed_dedup_read_is_not_answered_as_a_new_event`);
 `cargo fmt --all -- --check` clean; clippy on touched files clean. No push.
+
+## 2026-12-22 — TAX-CEIL-APPLY-01: both device apply paths now enforce the tax-rate ceiling
+
+**Problem:** TAX-CEIL-01 closed the authoring doors, but `platform/sync/src/lib.rs`
+(`import_snapshot`) and `crates/kasirmu-core/src/sync_pull.rs` (`upsert_tax_rates`) still
+wrote `r.rate_bps` verbatim, so a rate stored before the fix or by a writer bypassing the API
+landed on branches.
+
+**Decision:** skip-and-warn (the scope check's shape) — a snapshot rate outside
+`0..=MAX_TAX_RATE_BPS` is refused, logged with id and value, and never clamped; the local
+copy, if any, keeps its value; the rest of the snapshot imports.
+
+**Commit:** `7b3c941ea` — fix(sync): enforce the tax-rate ceiling on both device apply paths (4 files, +111).
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- sync_pull` 7 passed / 0 failed (new
+`upsert_tax_rates_refuses_a_rate_above_the_authoring_ceiling`); `cargo test -p platform-sync
+--lib` 502 passed / 0 failed / 4 ignored (new
+`import_snapshot_refuses_a_tax_rate_above_the_authoring_ceiling`);
+`cargo fmt --all -- --check` clean; clippy on touched files clean. No push.
