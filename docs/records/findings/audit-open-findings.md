@@ -1036,6 +1036,44 @@ therefore **one open, four closed**, not the two-of-five this entry last recorde
 No workflow and no `scripts/check.sh` line was edited by this pass; nothing
 outside this file was edited.
 
+### Dated addition (2026-12-22, 20:40 +07) — GI-5's mechanism is now checked, not just its one instance
+
+The 2026-11-06 census repaired the `doc-uniqueness` INSTANCE by adding the steps to
+`dev-ci.yml#static-gates` (the wiring commit is `9b0fed0c6`, which is why
+`.github/workflows/dev-ci.yml:1849` runs `scripts/verify/verify-doc-uniqueness.py` and `:1851`
+its `--self-test` today). What no checker expressed is the CLASS: every record in
+`scripts/gates.json` that carries `ci: {workflow, job, steps: [...]}` states that this job runs
+these steps, and nothing compared the claim to the workflow.
+
+Two of the three legs are now machine-checked in `scripts/verify/verify-ci-docs-drift.py`:
+
+- **existence** — the pre-existing `dangling_ci_refs` (`:307`) proves the workflow is live and
+  the job is declared in it. It never proved the job runs anything.
+- **step level** — NEW in `c34b1ca05`: `ci_steps_inside_claimed_job` requires every name in a
+  record's `ci.steps` to appear as a `name:` line inside the CLAIMED job's own body
+  (`job_body_from_text` slices a job from its `  <job>:` header to the next one, reusing the
+  grammar `workflow_jobs`/`job_coe_from_text` already read — the self-test that pins that
+  grammar at two extractors was widened to three). Scoped to the claimed job on purpose: a name
+  appearing elsewhere in the file is not evidence, and a name inside a comment is not a step.
+  Measured before landing: **55 records carry `ci.steps`, 77 steps, 0 violations at HEAD** — it
+  arrives green, so it cannot be dismissed as a gate written to be bypassed.
+- **Not covered, and this is the leg that let `doc-uniqueness` read as covered for a year** — a
+  record with a bare `workflow`/`job` pair and NO `ci.steps` still makes no checkable claim.
+  Filling `steps` in is metadata work on 127 records, not a checker change; the checker now
+  grades every record that does fill it, and a bare pair is visibly ungraded rather than
+  silently trusted.
+
+Detector proved by sabotage, not by reading: deleting the job scoping in `job_body_from_text`
+(`in_job = m.group(1) == job` → `True`) fails exactly `a step that lives in a DIFFERENT job is
+still reported`; forcing the membership predicate to `False` fails `a renamed step is reported`
+too. Green: `python3.12 scripts/verify/verify-ci-docs-drift.py` → `0 drift item(s)`;
+`--self-test` → 57 ok / 0 failed.
+
+**Still open from GI-5:** the second half of its own text is unchanged — `verify-ftl-orphans.py`
+`--staged-only` has no CI representation by construction (CI runs `--self-test` and `--census`,
+`dev-ci.yml:332, 339`). GI-5 stays OPEN; this note records that its most checkable leg can no
+longer lie silently.
+
 ## Bug-hunt round 1 — full-repo sweep, areas 2–10 (added 2026-12-10, from `JOURNAL-part-9.md`, the sweep's section — appended there because part 8 passed the 2,000-line cap while a concurrent lane was splitting part 9)
 
 Status: **harvest + triage only.** The sweep charter (`docs/plans/_active/todo-bug-hunting-procedure.md` §10) forbids this round from repairing what it finds, so every entry below is OPEN or RE-CONFIRMED, and its fix is the owning round's work. The one Red-proved defect (KIOSK-IDLE-01) has its failing test committed with this section so the evidence lives in the tree; a concurrent lane picked up the repair the same day and has it in flight uncommitted, so that suite is currently **green** — the registered Red is there to fail again if the guard is ever reverted, and this entry does not close until the repair is committed. One row, SC-1, did not survive its own day: a concurrent lane independently found the same seeder defect, Red-proved and fixed it (`7332cd220`).
