@@ -2128,9 +2128,15 @@ fn total_refunded_for_sale_reports_an_error_instead_of_a_bogus_zero() {
 
 /// Seed like `seed_completed_sale` but with a deduction entry that carries NO
 /// `qty` key, and a sale line that sold MORE than the counted deductions sum:
-/// sold 5, deductions contribute 2. Probes the DIRECTION of the `filter_map`
-/// at refunds.rs:589 — whether dropping a qty-less entry understates the bound
-/// (refuses more, fail CLOSED) or overstates what may be credited (fail open).
+/// sold 5, deductions contribute 2. Probes the DIRECTION of the bound's entry
+/// reader — the historical `filter_map(..).sum()` that skipped a qty-less entry
+/// (leaving the bound too LOW) versus the fail-closed loop that now refuses it
+/// at `refunds/credit.rs:84-98`.
+///
+/// `refunds.rs:589` was this citation when the seed was written; `5e287684f`
+/// moved the reader into `refunds/credit.rs`, and this docstring kept pointing
+/// at a blank line in the old file (the gate only checks non-blankness, so it
+/// passed until a re-point).
 fn seed_sale_with_a_qty_less_deduction(conn: &Connection) {
     conn.execute_batch(
         "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
