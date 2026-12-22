@@ -3102,3 +3102,17 @@ resolve, resolved", which is a floor, not a certificate.
 **Commit.** `05d3921ea` — docs(cites): re-point citations that named drifted lines or deleted files (9 files, +38/−19).
 
 **Next unit.** The 151 that remain are structural, not sloppy: 89 ambiguous basenames need a per-citation decision about which file was meant, 63 name nothing at HEAD (mostly fixtures). Do not batch them. A cheaper adjacent unit: give the checker a mode that LISTs unresolved targets, so the next hunt does not need a patched copy in `/tmp`.
+
+### Round 73 (executed 2026-12-22) — the citation gate's silent bucket, and a listing mode so the next census needs no patched copy
+
+**Harvest.** Round 72 left 151 unresolvable citations and a process problem: censusing them required copying `scripts/checks/check-comment-citations.mjs` to `/tmp` and patching the copy, because the tracked checker reports only a count.
+
+**Red.** Patching the copy exposed the real defect one hop earlier: a citation that RESOLVES to a HEAD path whose blob cannot be read (gitlink, failed batch read) hit a bare `continue` — counted on the summary line, filed in no bucket. Fixture proof: a gitlink `t/sub.rs` plus a comment citing `t/sub.rs:1`, graded by HEAD's checker → `citations: 1`, everything else 0, exit 0.
+
+**Green.** `unreadable` is now counted and reported; `--json` carries `unresolvedRows`; self-test 10 → 13 cases (listing, listing target, gitlink counted); flag docstring updated.
+
+**Verify.** Gate exit 0 at HEAD with unchanged counts; `--self-test` 13/13; `check-auditor-selftests.sh` exit 0; `verify-selftest-sweep.py` 17 OK; `--json` on this repo lists 151 rows matching the independent census.
+
+**Commit.** `cccfb4264` — fix(checks): count citations whose target blob cannot be read, and list the unresolvable set (1 file, +45/−9).
+
+**Next unit.** Use the new listing to work down the 151 by decision, not by guess: take the ambiguous-basename clusters one file at a time and qualify the citation that clearly has one referent (round 72 did five in this shape). Cheaper still, and worth considering first: make the gate FAIL on unresolved growth (a ratchet with a recorded baseline), so the set cannot grow while it is being worked down.
