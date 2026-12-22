@@ -8482,7 +8482,7 @@ had simply not followed its own fix notes:
 currency *label* divergence (IDR printed "IDR 100,000" by the widget formatter) is a separate OPEN finding,
 `WIDGET-IDR-INTL-LABEL-01`.
 
-## WIDGET-IDR-INTL-LABEL-01 — the canvas widgets print IDR as "IDR 100,000" while every other screen prints "Rp 100.000" (OPEN, recorded 2026-12-23 round 115)
+## WIDGET-IDR-INTL-LABEL-01 — the canvas widgets print IDR as "IDR 100,000" while every other screen prints "Rp 100.000" (FIXED `ca8309879`, round 61)
 
 **Evidence.** `ui/src/features/sales/widgets/RevenueLineChartWidget.tsx:17-25` defines
 `fmtWidgetMoney(minor, currency)` as `new Intl.NumberFormat('en', { style: 'currency', currency, … })`. For `IDR`
@@ -8491,9 +8491,16 @@ app formats through `formatMoney`/`useMoney` and renders "Rp 100.000" (`id-ID` g
 by the other canvas widgets that copied it. Not a currency-mixing defect — the code is correct, the presentation
 differs from every other money label a cashier reads.
 
-**Why not fixed here.** Switching the formatter to the workspace locale is the plausible fix, but it is a
-presentation decision that affects four widgets and their tests, and the correct locale source (workspace locale
-vs the browser's) is the owner's call. Recorded with the exact line so it can be decided rather than guessed.
+**Fix (`ca8309879`, round 61).** The workaround avoided the locale question entirely: the widgets now go through
+the app-wide `formatMoney`, which the printed receipt also honours (including the store's own grouping separators),
+so a widget KPI reads exactly like every other money label. The local helper became one shared
+`ui/src/features/sales/widgets/widgetMoney.ts::fmtWidgetMoney` (four widgets had copied the `Intl` block; three
+carried it inline), and the axis formatters use it too.
+**Proof.** `RevenueLineChartWidget.test.tsx` RED first: "Rp 100.000" vs the old "IDR 100,000" (new case), and the
+two USD KPI expectations moved to the app-wide string `$ 80,00`/`$ 0,00`. After the fix: the three widget suites
+28 passed, adjacent report suites (`SalesReportScreen`, `DailyTotalWidget`, `SalesByHourWidget`,
+`salesReportPrintSheets`, `DebtRemindersCard`) 90 passed / 1 todo, `tsc --noEmit` clean, no `Intl.NumberFormat`
+left under `ui/src/features/sales/widgets/`.
 
 ---
 

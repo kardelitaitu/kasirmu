@@ -16,7 +16,7 @@ money-path ruling are parked for the owner, not guessed.
 | 5 | `CLOUD-SALE-VALIDATION-GAP-01` | direct cloud API client | server stores what local refuses (`kasirmu-api/src/pg/sales.rs:38-68` vs `core/src/db/sales_crud.rs:106-130`) | 4xx + re-derive policy | cloud writer + tests |
 | 6 | `REPORT-DAY-BUCKET-DIVERGENCE-01` | any +07:00 store | one day's total differs by a whole sale | which zone | SQL both engines |
 | 7 | `SETTINGS-CONCURRENT-WRITE-DIVERGES-01` | two tills offline | both keep a different value; newer edit never wins | ordering rule | ingest guard (envelope `created_at` is already on the wire) |
-| 8 | `WIDGET-IDR-INTL-LABEL-01` | every widget user | wrong-looking money label, correct amount | locale source | 4 widgets + tests |
+| 8 | `WIDGET-IDR-INTL-LABEL-01` | every widget user | wrong-looking money label, correct amount | **done round 61** (`ca8309879`) | — |
 | 9 | `CLI-CATEGORY-EMPTY-ID-01` | CLI | unreferenceable row | — | **in flight** in another lane's working tree |
 
 ## Recommended defaults
@@ -35,8 +35,8 @@ money-path ruling are parked for the owner, not guessed.
    twin needs the store's offset, which means sending it with the report request.
 7. **SETTINGS-CONCURRENT-WRITE-DIVERGES-01** — order by the envelope's `created_at` at ingest (reject an
    item older than the applied stamp); no schema change.
-8. **WIDGET-IDR-INTL-LABEL-01** — route the widgets through `formatMoney`/`useMoney` instead of the local
-   `Intl` helper; that removes the divergence without choosing a locale source.
+8. ~~**WIDGET-IDR-INTL-LABEL-01**~~ — DONE round 61 (`ca8309879`): widgets now call the shared
+   `fmtWidgetMoney` over `formatMoney`, so the locale-source question is moot.
 9. **CLI-CATEGORY-EMPTY-ID-01** — leave to the lane already holding the edit; register is accurate at HEAD.
 
 ## Counting
