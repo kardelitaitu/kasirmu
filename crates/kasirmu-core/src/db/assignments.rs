@@ -235,6 +235,16 @@ impl Assignment {
     }
 }
 
+/// Parse a scope column strictly: only `all` and `list` are meaningful, and everything
+/// else is `None` ("this row cannot be read") rather than silently `all`.
+fn strict_scope_all(value: &str) -> Option<bool> {
+    match value {
+        "all" => Some(true),
+        "list" => Some(false),
+        _ => None,
+    }
+}
+
 /// What a `users` row's assignment actually loaded as.
 ///
 /// The distinction that matters: [`AssignmentState::None`] means there IS no row (a
@@ -320,6 +330,21 @@ impl Store<'_> {
             )));
         };
 
+        // ASSIGNMENT-CORRUPT-BRANCH-SCOPE-WIDENS-01: these were `!= "list"`, so any value
+        // that was not the literal `list` — including a corrupt one — meant "all". Only
+        // the literal `all` may be read as all; anything else that is not `list` is a row
+        // this code cannot interpret, and the caller decides what that means.
+        let Some(branches_all) = strict_scope_all(&branch_scope) else {
+            return Ok(AssignmentState::Corrupt(format!(
+                "unparsable branch_scope {branch_scope:?}"
+            )));
+        };
+        let Some(workspaces_all) = strict_scope_all(&workspace_scope) else {
+            return Ok(AssignmentState::Corrupt(format!(
+                "unparsable workspace_scope {workspace_scope:?}"
+            )));
+        };
+
         let branches = self.branch_ids_for(user_id)?;
         let workspaces = self.workspace_keys_for(user_id)?;
 
@@ -327,9 +352,9 @@ impl Store<'_> {
             user_id: user_id.to_string(),
             role_id,
             scope_mode,
-            branches_all: branch_scope != "list",
+            branches_all,
             branches,
-            workspaces_all: workspace_scope != "list",
+            workspaces_all,
             workspaces,
             scope_type: Some(scope_type),
             scope_id,
@@ -432,6 +457,15 @@ impl Store<'_> {
             let Some(scope_type) = scope_type.as_deref().and_then(ScopeType::parse) else {
                 continue;
             };
+            // Same strictness as `assignment_state_for_user`: only the literal `all` means
+            // all, so a corrupt scope column drops out of this display projection rather
+            // than being rendered as the widest possible scope.
+            let (Some(branches_all), Some(workspaces_all)) = (
+                strict_scope_all(&branch_scope),
+                strict_scope_all(&workspace_scope),
+            ) else {
+                continue;
+            };
             let branches = branches_map.remove(&user_id).unwrap_or_default();
             let workspaces = workspaces_map.remove(&user_id).unwrap_or_default();
             map.insert(
@@ -440,9 +474,9 @@ impl Store<'_> {
                     user_id,
                     role_id,
                     scope_mode,
-                    branches_all: branch_scope != "list",
+                    branches_all,
                     branches,
-                    workspaces_all: workspace_scope != "list",
+                    workspaces_all,
                     workspaces,
                     scope_type: Some(scope_type),
                     scope_id,

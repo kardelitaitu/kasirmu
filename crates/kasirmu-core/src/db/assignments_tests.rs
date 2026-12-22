@@ -624,6 +624,52 @@ fn insert_scoped_assignment(conn: &rusqlite::Connection, scope_type: &str, scope
 /// not scope-restricted". The comment calls that fail-closed; for SCOPE it is the
 /// opposite — a corrupt row turns a branch-scoped user into one whose scope check is
 /// skipped entirely, so only their role's permissions remain as a limit.
+/// ASSIGNMENT-CORRUPT-BRANCH-SCOPE-WIDENS-01. The same family as the scope_mode case,
+/// one layer down: `branches_all` was computed as `branch_scope != "list"`, so ANY value
+/// that was not the literal `list` meant "every branch" — including an unreadable one.
+/// The schema CHECK is what normally bounds it, which is exactly the assumption a corrupt
+/// row breaks.
+#[test]
+fn an_unreadable_branch_scope_does_not_grant_every_branch() {
+    let conn = migrations::fresh_db();
+    seed_user(&conn);
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type)
+         VALUES ('u1', 'role-staff', 'scoped', 'list', 'all', 'organization')",
+        params![],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Positive control: a scoped assignment with an empty branch list denies any branch.
+    let denied = store
+        .require_permission_scoped("u1", "sales:view", Some("branch-9"), Some("ws-1"))
+        .unwrap_err();
+    assert!(
+        matches!(denied, CoreError::PermissionDenied(_)),
+        "got {denied:?}"
+    );
+
+    // Corrupt it. `everything` is not `list`, which the old parse read as "all branches".
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET branch_scope = 'everything' WHERE user_id = 'u1'",
+        params![],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    let err = store
+        .require_permission_scoped("u1", "sales:view", Some("branch-9"), Some("ws-1"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::PermissionDenied(_)),
+        "an unreadable branch scope must deny, not grant every branch: got {err:?}"
+    );
+}
+
 #[test]
 fn a_corrupt_scope_mode_does_not_release_a_scoped_assignment() {
     let conn = migrations::fresh_db();
