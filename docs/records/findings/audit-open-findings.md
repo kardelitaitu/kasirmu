@@ -7155,3 +7155,46 @@ the tx, check `status == "approved"`, then `UPDATE … SET status='received'` wi
 `AND status='approved'` — two receives both add stock. `stock_counts.rs:264-287` reads the
 count status before the tx and its comment claims the read "and this UPDATE are one unit of
 work". Both are the same reachability story: no shipped surface can interleave today.
+
+## `SYNC-PUSH-STALE-MARK-01` — the delivery stamp is computed from a mark read outside the insert transaction (OPEN, measured 2026-12-22 round 92, not fixed)
+
+**The two statements, read at HEAD.**
+- Stamp source: `apps/cloud-server/src/sync_store/tenant.rs:162-186` — `newest_created_at`
+  opens **its own transaction** (PG arm, `:173-183`), runs
+  `SELECT MAX(created_at) FROM offline_queue WHERE tenant_id = $1`, and drops it.
+- Dependent write: `apps/cloud-server/src/sync_store/pg.rs:43` —
+  `client.transaction()`, insert at `:92-97` (`ON CONFLICT (id) DO NOTHING RETURNING id`).
+  Between the two sit the pool checkout, `detect_page`'s transaction, and the restamp loop;
+  `push_batch` calls them in that order (`sync_store.rs:383` then `:398` then `:405`).
+
+**The skip.** `restamp_for_delivery` (`sync_store.rs:301-330`) promises every stored row sorts
+strictly after the tenant high-water mark *as of the insert*. It cannot: the mark is a snapshot
+taken before the insert's transaction exists. Push B reads mark `T0`; push A commits rows at
+`T0+50ms`; a peer pulls and persists cursor `T0+50ms`; B then stores its rows at `T0+1ms`. The
+pull predicate (`pg.rs:172-175`) is
+`WHERE tenant_id = $1 AND created_at >= $2 AND (created_at > $3 OR (created_at = $3 AND id > $4))`,
+so everything below `$3` is invisible — B's page is stored, answered `Accepted`, and never
+delivered to that peer, permanently. The module doc at `sync_store.rs:296-300` covers two
+pushes reading the SAME mark (harmless); it does not cover a stale mark relative to a third
+writer's commit, which is the case that loses rows.
+
+**Why the obvious fix is not enough.** Moving the MAX read into the insert transaction does
+NOT close it on PG at READ COMMITTED: two transactions both read the old MAX and their INSERTs
+do not conflict (different ids). The transaction must SERIALISE per tenant — either
+`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))` before the MAX read, or
+`SELECT 1 FROM tenant_plans WHERE tenant_id = $1 FOR UPDATE` — with the restamp moved inside
+that same transaction. On SQLite one `BEGIN IMMEDIATE` covering read + restamp + insert is
+enough, and `restamp_for_delivery`'s async re-lock makes that a restructuring, not a patch:
+the pure stamp arithmetic has to come out of the function before the lock can span it.
+
+**Why it is recorded rather than repaired.** No live PG here (`OZ_TEST_PG_URL` unset) and the
+change is an async refactor of the production push path — shipping it unverified would be
+worse than naming it. The acceptance test also cannot be written against the current API:
+`push_batch` recomputes the mark itself, so the stale value is not injectable, which is the
+same reason the defect survived (the window is not reachable from any seam a test can hold).
+
+**To land it in one go:** (1) split `restamp_for_delivery` into pure stamp arithmetic +
+a mark read; (2) open the backend transaction first, take the per-tenant lock, read MAX inside
+it, restamp, insert, commit; (3) PG test with `throwaway_pool` — two transactions, the second
+opened while the first holds the lock, assert the second's stamps are above the first's rows
+and that a pull at the first's cursor still sees the second's page.

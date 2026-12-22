@@ -6450,3 +6450,23 @@ Clippy on the crate is RED right now for a reason that is not mine:
 which is unstable (`str_as_str`, E0658) - another lane's in-flight file, left untouched per the
 shared-tree rule. Tests were green; the commit was blocked once by the pre-commit rustfmt step and
 landed after `rustfmt --edition 2024` on my three files.
+
+## Round 92 (2026-12-22, ~23:00 +07) — the sync-push skip, verified to the statement and deliberately NOT patched
+
+Read the subagent's #1 claim end to end before touching anything: the delivery stamp comes from
+`newest_created_at` (`sync_store/tenant.rs:162-186`), which opens and drops its OWN transaction, while
+the insert is a different transaction opened later (`sync_store/pg.rs:43`, insert `:92-97`) with the pool
+checkout, `detect_page` and the restamp loop in between. The pull predicate
+(`pg.rs:172-175`) filters `created_at > $3 OR (= AND id > $4)`, so a row stored at a stamp below a
+peer's cursor is invisible forever while the push answered `Accepted`. Confirmed.
+
+Did not patch, and the reason is the interesting part: the read-inside-the-tx fix is insufficient at PG
+READ COMMITTED (two txs read the same MAX and their inserts do not conflict), so the real fix is a
+per-tenant advisory lock plus moving the restamp inside that transaction — an async restructuring of
+the production push path with no live PG here to verify it. Writing the acceptance test first is also
+blocked in a way worth naming: `push_batch` recomputes the mark itself, so the stale value cannot be
+injected, which is exactly why no seam caught this.
+
+Recorded OPEN with the statement pair, the skip mechanism, the two fix shapes (advisory lock vs
+`FOR UPDATE`), the SQLite `BEGIN IMMEDIATE` equivalent, and a three-step landing plan including the
+`throwaway_pool` test that proves it.

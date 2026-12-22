@@ -2392,6 +2392,16 @@ insert tx; needs a per-tenant advisory lock on PG, unverifiable here), purchase-
 `update_stock_count` status guards (same read-outside-tx shape, no shipped surface to interleave
 them today).
 
+### Round 92 (executed 2026-12-22) — sync push: verified, recorded, not patched
+
+Confirmed the round-91 hand-off to the statement: the delivery stamp comes from a MAX read in its own
+transaction (`tenant.rs:162-186`), the insert is a later transaction (`pg.rs:43`), and the pull filter
+skips anything below a peer cursor — a batch can be accepted and never delivered. NOT patched on
+purpose: the in-tx read is insufficient at READ COMMITTED, the correct fix is a per-tenant advisory
+lock with the restamp moved inside that transaction, and there is no live PG here to verify it. The
+acceptance test is also unwritable against today's API (the stale mark is not injectable). Recorded as
+SYNC-PUSH-STALE-MARK-01 with a three-step landing plan.
+
 ### Round 55 (executed 2026-12-14) - bug hunt: the image push counter lost updates, and the census that found it graded 17 phantom doors
 
 **IMG-WORKER-RACE-01 + TOOLING-CWTFQPARAM-01, both closed at 780f03387 / 79071b245.**
