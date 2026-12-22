@@ -9662,6 +9662,22 @@ lib suite `810 passed; 0 failed`.
 HEAD; the two `PurchaseOrder` literals and one `CreatePurchaseOrderArgs` literal now pass `location_id: None`
 (the canonical default location, ADR-18/ADR-19).
 
+### Follow-up: one builder, two shells (commit `c7f5234a6`)
+
+The round-89 fix repaired the tablet's *copy* of the EOD aggregation, which left the class alive: the tablet still
+carried its own `EodReport`/`PaymentBreakdown` DTOs (no `totals_by_currency`, no `mixed_currency`, no receivable
+fields) and its own builder, while the desktop delegated to `kasirmu_bridge::history`. Two sheet shapes, one of them
+less honest. That drift is now structurally impossible:
+
+- `kasirmu_bridge::history::build_eod_report` became `pub`, with a doc comment naming this repair;
+- `apps/mobile-tauri/src/commands/history.rs` re-exports the bridge DTOs (`pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown}`) and both tablet commands (`export_eod_report`, `export_eod_report_scoped`) delegate — the scoped one through `state.bridge_ctx()`, exactly as the desktop shell does;
+- the tablet's `headline_currency` helper and both duplicated builders are deleted: −190 net lines.
+
+Verified: `cargo clippy -p kasirmu-bridge -p kasirmu-mobile --all-targets -- -D warnings` clean; mobile lib suite
+`810 passed`; both EOD tests (mixed-currency and the permission door) still pass through the delegated path, and the
+tablet JSON now carries `totals_by_currency`/`mixed_currency` so the shared `ui` sheet can show the same warning on
+both shells. The two `EodReport` fixtures in `history_tests.rs` gained the five bridge fields.
+
 ## `CLI-IMPORT-SALES-BEFORE-CUSTOMERS-01` — import ran the sales arm before the customers arm, so a sale linked to its own package customer died on the FK (FIXED 2026-12-23 `00e960854`)
 
 **Defect.** `run_import_kasirpkg` ran `// ── Sales` before `// ── Customers`; `sales.customer_id` is a real
