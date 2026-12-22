@@ -549,6 +549,7 @@ async fn pilot_merchant_first_run_provisioning_simulation_end_to_end() {
             kasirmu_hal::drivers::receipt::PaymentInfo::new("QRIS", money_idr(6_610), None),
         ],
         credit_terms: None,
+        balance_due: None,
         faktur_pajak: None,
     };
     let raw_chit = kasirmu_hal::drivers::receipt::format_sales_receipt(&test_receipt, &receipt_cfg);
