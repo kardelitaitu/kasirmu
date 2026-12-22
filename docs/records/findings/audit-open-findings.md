@@ -7410,3 +7410,44 @@ decrement is an atomic conditional `UPDATE ... WHERE current_balance_minor >= ?1
 **Proof.** `recovery_refuses_a_candidate_that_is_an_alias_of_the_live_database` and `recovery_refuses_a_destination_spelled_differently_from_the_same_file` in `crates/kasirmu-core/src/db/recovery_inline_tests.rs` — both RED before (`Ok(CandidateReport)`), GREEN after, and both assert the live bytes stay identical and no pre-restore snapshot appears. `cargo test -p kasirmu-core --lib recovery` → 21 passed; clippy clean; rustfmt clean; end-to-end binary run refuses the alias with exit 1.
 
 **Commit:** `a2b3a8778` — fix(core): refuse a restore whose candidate aliases the live database (2 files, +88/−2).
+
+## LOYALTY-REDEEM-AMOUNT-REPLAY-01 — a second points redemption on one sale silently answered with the first (`FIXED 2026-12-22`, found 2026-12-22 round 32)
+
+**Status: FIXED** in `f20efa8b1` — measured, fixed, regressed. The twin of
+`GIFT-CARD-REDEEM-AMOUNT-REPLAY-01` (fixed the same day): two stored-value value-loss
+paths, one defect shape.
+
+**Defect.** `Store::redeem_points` (`crates/kasirmu-core/src/db/loyalty.rs:385`) keys its
+replay guard on `(account, sale, 'redeem')` and, on a hit, returned the earlier transaction
+whatever amount the caller asked for. The partial unique index makes a second redeem row
+for the same sale impossible, so a different amount cannot be honoured — but the caller was
+told `Ok` with the OLD transaction. Measured before the fix: redeem `200` (discount 200) on
+a sale, then redeem `300` on the same sale → `Ok` carrying the `-200` transaction, discount
+`200`, points still `300`.
+
+**Blast radius.** Unlike the gift-card twin this is not an over-honour: the response carries
+the real discount, so the UI shows what was actually applied. What it loses is the caller's
+REQUEST — an operator who asked for a 300-point redemption is silently given a 200-point one
+with no error, and the requested intent is gone. On a shared replay key that is still the
+wrong answer: "the same key, a different amount" must be a refusal, not a substituted
+receipt.
+
+**Fix.** A replay must carry the same points: when the stored redemption's amount differs,
+the call is refused with `Validation { field: "points" }` naming both amounts. An exact
+replay stays idempotent.
+
+**Regression test.** `a_second_redemption_of_a_different_amount_on_the_same_sale_is_refused`
+(`crates/kasirmu-core/src/db/loyalty_tests.rs`): redeem 200 → replay 300 refused, message
+names `200` and `300`, points unchanged at 300; exact 200 replay returns the first
+transaction id. Proven red by neutralising the comparison. `loyalty` suite 60 passed,
+clippy `-D warnings` clean.
+
+**Audited alongside, no finding (so nobody re-opens these).** (1) `record_receivable_payment`
+and `record_bill_payment`: pre-checks positive amount / currency / terminal status, overflow
+via `checked_add`, and the accumulation is a bounded conditional
+`UPDATE ... WHERE status IN ('open','partial') AND paid_minor + ?2 <= amount_minor`, so a
+concurrent or replayed payment cannot over-collect; affected-row count 0 rolls back.
+(2) `top_up_gift_card`: no idempotency key, but an IPC retry is not a network replay and
+every top-up writes its own ledger row — two calls are two genuine top-ups, not a silent
+double credit. (3) `freeze`/`unfreeze`: compare-and-set with `WHERE status = expected`, so a
+rival writer is refused rather than silently overwritten.
