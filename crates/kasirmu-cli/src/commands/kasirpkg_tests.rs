@@ -1983,3 +1983,94 @@ fn kasirpkg_export_carries_the_sale_lines_not_only_headers() {
     assert_eq!(lines[0]["sku"], "COFFEE");
     assert_eq!(lines[1]["line_position"], 2);
 }
+
+// ── CLI-IMPORT-SALE-TAX-RATE-FK-01: `sale_lines.tax_rate_id` is a FK to
+//    `tax_rates(id)` and tax rates are NOT an exported arm. A package from a
+//    store that applied a tax rate (e.g. tax-ppn-11) imported into a freshly
+//    migrated store (no tax_rates rows) died with `FOREIGN KEY constraint
+//    failed` and rolled the whole import back.
+#[test]
+fn kasirpkg_import_nulls_a_sale_line_tax_rate_the_target_store_lacks() {
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-tax".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(110),
+        line_count: 1,
+        currency: usd,
+        payment_method: None,
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: "line-1".to_owned(),
+            sale_id: "sale-tax".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(100),
+            line_total: money(100),
+            line_position: 1,
+            tax_amount: money(10),
+            tax_rate_id: Some("tax-ppn-11".to_owned()),
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(100),
+        tax_total: money(10),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+    conn.execute("DELETE FROM tax_rates", []).unwrap();
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a sale line naming a missing tax rate must not abort the import");
+
+    let lines: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sale_lines WHERE sale_id = 'sale-tax'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(lines, 1, "the line must still be imported");
+    let rate: Option<String> = conn
+        .query_row(
+            "SELECT tax_rate_id FROM sale_lines WHERE sale_id = 'sale-tax'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(rate.is_none(), "the dangling tax_rate_id must be nulled");
+    let tax: i64 = conn
+        .query_row(
+            "SELECT tax_minor FROM sale_lines WHERE sale_id = 'sale-tax'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tax, 10, "the recorded tax amount must survive");
+}

@@ -531,6 +531,14 @@ pub(crate) fn run_import_kasirpkg(
     // foreign key would otherwise abort the whole import) and reported after
     // the commit.
     let mut products_without_category = 0usize;
+    // CLI-IMPORT-SALE-TAX-RATE-FK-01: `sale_lines.tax_rate_id` is a foreign
+    // key to `tax_rates(id)`, and tax rates are NOT an exported arm. A package
+    // from a store that applied a tax rate (e.g. tax-ppn-11) imported into a
+    // freshly migrated store (which has no tax_rates rows) died with
+    // `FOREIGN KEY constraint failed` and rolled the whole import back. Null
+    // the dangling reference on the line and report the count after commit,
+    // mirroring `products_without_category` above.
+    let mut lines_without_tax_rate = 0usize;
     // IMPORT-05: package roles this install does not have, substituted with
     // the built-in zero-grant `role-custom` preset. Reported after the commit,
     // like the uncategorised products above.
@@ -752,9 +760,25 @@ pub(crate) fn run_import_kasirpkg(
         // DO UPDATE. Removing this probe is a change to `kasirmu-core`'s API,
         // not to this file.
         let mut exists = tx.prepare_cached("SELECT 1 FROM sales WHERE id = ?1")?;
+        let existing_tax_rates: std::collections::HashSet<String> = {
+            let mut stmt = tx.prepare_cached("SELECT id FROM tax_rates")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let collected: std::result::Result<std::collections::HashSet<String>, _> =
+                rows.collect();
+            collected?
+        };
         for (row, val) in sales.into_iter().enumerate() {
-            let sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
+            let mut sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
             if !exists.exists(rusqlite::params![sale.id])? {
+                for line in &mut sale.lines {
+                    if let Some(rate_id) = line.tax_rate_id.take() {
+                        if existing_tax_rates.contains(&rate_id) {
+                            line.tax_rate_id = Some(rate_id);
+                        } else {
+                            lines_without_tax_rate += 1;
+                        }
+                    }
+                }
                 // CLI-1 fix: use the tx-aware variant — the previous
                 // `store.create_sale` opened a nested transaction on the
                 // same connection ("cannot start a transaction within a
@@ -893,6 +917,11 @@ pub(crate) fn run_import_kasirpkg(
     if products_without_category > 0 {
         eprintln!(
             "  {products_without_category} product(s) imported WITHOUT a category: the package referenced a category row that neither the package nor this store carries. Assign them in the catalog after the import."
+        );
+    }
+    if lines_without_tax_rate > 0 {
+        eprintln!(
+            "  {lines_without_tax_rate} sale line(s) imported WITHOUT a tax_rate_id: the package referenced a tax_rate row this store does not carry (tax rates are not an exported arm). The line's tax amount is still recorded; re-apply the rate in the catalog if it matters."
         );
     }
     if !roles_substituted.is_empty() {
