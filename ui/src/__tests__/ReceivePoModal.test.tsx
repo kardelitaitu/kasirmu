@@ -168,4 +168,35 @@ describe('ReceivePoModal', () => {
       expect(payablesApi.createPayableScoped).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('refuses On Account on a zero-total order instead of moving stock for a debt it cannot record', async () => {
+    // PO-RECEIVE-PAYABLE-UNATOMIC-01. The receipt used to land first and the payable
+    // second; `createPayableScoped` refuses `<= 0`, so a zero-total On-Account order
+    // moved the stock, lost the debt, and told the operator the receipt had failed.
+    // Both writes are unrepeatable (the status gate blocks a second receive), so the
+    // only safe moment to refuse is BEFORE the first one.
+    const onReceived = vi.fn();
+
+    await renderWithFluent(
+      <ReceivePoModal
+        po={{ ...samplePo, subtotal_minor: 0, total_minor: 0 }}
+        sessionToken="tok-test"
+        onClose={vi.fn()}
+        onReceived={onReceived}
+      />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: /On Account/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Receipt/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/nothing to owe/i)).toBeInTheDocument(),
+    );
+    expect(purchasingApi.receivePurchaseOrderScoped).not.toHaveBeenCalled();
+    expect(payablesApi.createPayableScoped).not.toHaveBeenCalled();
+    expect(onReceived).not.toHaveBeenCalled();
+  });
+
 });
