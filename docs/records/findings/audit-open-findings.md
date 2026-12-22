@@ -8278,6 +8278,16 @@ clean.
 
 ---
 
+## ANCHOR-RECOVERY-WEDGES-ON-CO-EXPIRED-KEY-01 — the snapshot-recovery path never refreshes a rejected key (`FIXED 2026-12-22`, found 2026-12-22 round 50)
+
+**Symptom.** A device whose pull anchor expired AND whose stored sync key expired (or was revoked while offline) stopped syncing permanently. Every tick: `POST /api/sync/pull` → 410 → snapshot fetch → 401 `token_expired` → status "snapshot recovery fetch failed: …" — and the next tick repeated it byte for byte. No key was ever minted: the 410 branch routes to `recover_expired_anchor`, which only formatted the 401 into a message; the refresh-on-401 logic lives in `handle_pull_error`, reached only when the PULL itself 401s.
+
+**Mechanism.** `recover_expired_anchor` (`platform/sync/src/daemon_tick.rs`) matched `Ok(snapshot)` plus a catch-all `Err(e)`; an `AuthExpired` from `fetch_snapshot` fell into the catch-all. With the anchor already expired the pull never returns 401, so the two paths never met and the key stayed stale forever — the device needed an operator to re-key it.
+
+**Fix.** The `Err(SyncError::AuthExpired)` arm refreshes the persisted key once, rebuilds a transport from it, and retries the snapshot in-tick; the import has not started, so the retry cannot double-apply. The import/apply body is extracted as `finish_snapshot_recovery` so both attempts share one path.
+
+**Tests.** `co_expired_key_recovers_the_expired_anchor` (`platform/sync/src/daemon_tests.rs`): the mock answers 410 on pull and 401 on the snapshot until `POST /api/v1/tokens` has been hit; asserts exactly one mint, two snapshot attempts, the anchor advanced to the server's `oldest_available`, and no status error. Sabotage (report the 401 instead of refreshing) → mints 0, test red. platform-sync 517 lib + 15 suites, clippy clean.
+
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
 
 **Found:** 2026-12-23, round 107, by a subagent auditing the report money path, then proven RED.
