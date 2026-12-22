@@ -1546,3 +1546,48 @@ fn warehouse_tx_veto_closes_limit_race_and_ignores_other_types() {
         "a store row must not move the warehouse count"
     );
 }
+
+#[test]
+fn a_zero_quantity_line_is_refused_by_name_not_by_the_schema_check() {
+    // The schema refuses `qty = 0` with `CHECK (qty > 0)`, which arrives as a bare
+    // `CoreError::Db` — unreadable for the operator and unusable for the caller. The
+    // guard names the field instead, and does it before the header row is written, so
+    // a refused call leaves no half-recorded session.
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO inventory_locations (id, name, type, created_at, updated_at)
+         VALUES ('loc-z', 'Zero Store', 'store', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    let lines = vec![InventoryTransactionLineInput {
+        sku: "SKU-Z".into(),
+        product_name: "Zero".into(),
+        qty: 0,
+        delta: 0,
+        barcode_scanned: None,
+    }];
+    let err = s
+        .create_inventory_transaction(
+            crate::inventory_transaction::InventoryTransactionType::ManualAdjustment,
+            "loc-z",
+            "staff-z",
+            "",
+            &lines,
+        )
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "qty");
+            assert!(message.contains("positive"), "{message}");
+        }
+        other => panic!("expected a named validation error, got {other:?}"),
+    }
+    let sessions: i64 = conn
+        .query_row("SELECT count(*) FROM inventory_transactions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sessions, 0, "a refused line writes no session header");
+}

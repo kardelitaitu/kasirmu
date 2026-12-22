@@ -22,9 +22,16 @@ pub struct InventoryTransactionLineInput {
     pub sku: String,
     /// Product Name.
     pub product_name: String,
-    /// Positive magnitude of change.
+    /// The quantity this line RECORDS — what was counted, scanned or tallied.
+    ///
+    /// It is not the size of the stock movement: see [`Self::delta`]. The two are
+    /// independent by design, because a count records what is on the shelf while the
+    /// adjustment records what the stock then changes by. A test fixture in
+    /// `inventory_tests.rs` relies on exactly that (counted 10, adjusted −5).
     pub qty: i64,
-    /// Signed delta adjustment.
+    /// The signed change actually posted to stock; `0` records without moving stock.
+    ///
+    /// Read alone when reconciling a movement; never assume it equals ±[`Self::qty`].
     pub delta: i64,
     /// Optional barcode value scanned.
     pub barcode_scanned: Option<String>,
@@ -525,6 +532,21 @@ impl Store<'_> {
         notes: &str,
         lines: &[InventoryTransactionLineInput],
     ) -> Result<String, CoreError> {
+        // A zero/negative recorded quantity is refused HERE with a named field, because
+        // the schema's `CHECK (qty > 0)` (`20260813_init.sql`) otherwise surfaces as a
+        // bare `CoreError::Db`, which no caller can act on and no operator can read.
+        for line in lines {
+            if line.qty <= 0 {
+                return Err(CoreError::Validation {
+                    field: "qty",
+                    message: format!(
+                        "line '{}' must record a positive quantity; use delta 0 for a record-only line",
+                        line.sku
+                    ),
+                });
+            }
+        }
+
         let tx = self.conn.unchecked_transaction()?;
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
