@@ -11,7 +11,7 @@ money-path ruling are parked for the owner, not guessed.
 |---|---|---|---|---|---|
 | 1 | `TOP-PIN-01` | anyone with a bearer token | **high** — any token can publish a signed topology revision; the PIN is a blankness test (`crates/kasirmu-api/src/routes/topology.rs:636-652`) | stored-credential decision | route + core + tests |
 | 2 | `TENANT-UNIQUE-01` | two tenants sharing an email / barcode | **high** — cross-tenant unique indexes (`migrations/20260813_init.pg.sql:2204,2206,2208,2573`) | email-identity policy | PG index change + regenerated `init.pg.sql` |
-| 3 | `RECEIPT-UNVERIFIED-PAYMENTS-01` | caller bug only | paper lies (under-total tender prints paid-looking) | marker vs refusal | small (`completedSale.ts`) |
+| 3 | `RECEIPT-UNVERIFIED-PAYMENTS-01` | caller bug only | paper lies (under-total tender prints paid-looking) | **done round 62** (`BALANCE DUE:` line end to end) | — |
 | 4 | `STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01` | regulatory markets | money shown ≠ rule declared | apply vs declare | money path |
 | 5 | `CLOUD-SALE-VALIDATION-GAP-01` | direct cloud API client | server stores what local refuses (`kasirmu-api/src/pg/sales.rs:38-68` vs `core/src/db/sales_crud.rs:106-130`) | 4xx + re-derive policy | cloud writer + tests |
 | 6 | `REPORT-DAY-BUCKET-DIVERGENCE-01` | any +07:00 store | one day's total differs by a whole sale | which zone | SQL both engines |
@@ -25,8 +25,8 @@ money-path ruling are parked for the owner, not guessed.
    re-auth) and make a missing PIN a 401, not a pass. Highest severity here.
 2. **TENANT-UNIQUE-01** — add `tenant_id` to the four indexes and keep login email unique *per tenant*.
    Needs the owner's word that two tenants may share an email.
-3. **RECEIPT-UNVERIFIED-PAYMENTS-01** — print the pre-checkout bill's unpaid marker when
-   `sum(payments) < total`; refusing would recreate the 2026-10-09 no-receipt incident.
+3. ~~**RECEIPT-UNVERIFIED-PAYMENTS-01**~~ — DONE round 62: `BALANCE DUE:` is computed in the UI builder, carried
+   as `balance_due`/`balanceDue` through the bridge and printed by the HAL; credit sales keep their own block.
 4. **STATUTORY-ROUNDING** — decide whether the market profile overrides `settings.tax_rounding_mode`.
    Applying it changes totals in regulatory markets; declaring it unimplemented is documentation.
 5. **CLOUD-SALE-VALIDATION-GAP-01** — mirror `validate_sale_charges` in the PG writer (one rule, two
