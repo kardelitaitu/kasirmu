@@ -881,6 +881,52 @@ fn a_negative_refund_total_does_not_credit_lifetime_spend() {
     );
 }
 
+/// The base-currency conversion must not wrap into a CREDIT.
+///
+/// `reverse_customer_spend_on_refund` prorates the refund into base currency as
+/// `refund_total × base_total / sale_total` (half-up in i128), then narrowed the
+/// quotient with `as i64`. When the conversion factor is large — a client-supplied
+/// `sale_base_total_minor` far above `sale_total_minor`, which no column bounds
+/// against the other — the quotient exceeds `i64::MAX` and the cast wraps
+/// NEGATIVE, so the clamped `MAX(total_spent_minor - ?, 0)` subtracts a negative
+/// and credits the customer. Measured: refund 1000 at base `i64::MAX` against a
+/// sale total of 1 wraps to exactly -1000, so spend 500 would become 1500.
+///
+/// A conversion that cannot be represented means "the whole lifetime spend is
+/// refunded", never "the customer gains" — hence the clamp at zero.
+#[test]
+fn a_base_currency_conversion_cannot_wrap_into_a_credit() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, total_spent_minor, created_at, updated_at) VALUES
+            ('cust-wrap', 'Wrap', 500, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    crate::db::refunds::reverse_customer_spend_on_refund(
+        &conn,
+        "cust-wrap",
+        1000,
+        1,
+        Some(i64::MAX),
+        "2025-02-01T00:00:00.000Z",
+    )
+    .unwrap();
+
+    let spent: i64 = conn
+        .query_row(
+            "SELECT total_spent_minor FROM customers WHERE id = 'cust-wrap'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        spent, 0,
+        "an overflowing conversion must clamp at zero, never credit the customer"
+    );
+}
+
 #[test]
 fn refund_zero_price_line_restores_stock() {
     let conn = fresh();

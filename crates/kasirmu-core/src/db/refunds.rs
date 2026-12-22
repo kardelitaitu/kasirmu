@@ -784,7 +784,18 @@ pub fn reverse_customer_spend_on_refund(
         (Some(base), total) if total > 0 && base != total => {
             let num = i128::from(refund_total_minor) * i128::from(base);
             let den = i128::from(total);
-            ((num * 2 + den) / (den * 2)) as i64
+            // Half-up in i128, then CLAMP rather than narrow with `as`: a
+            // client-supplied `base` far above `total` makes the quotient exceed
+            // `i64::MAX`, and `as` wraps it negative — which turns the clamped
+            // `MAX(total_spent_minor - ?, 0)` into a credit (measured: refund 1000
+            // at base `i64::MAX` against total 1 wraps to exactly -1000, so spend
+            // 500 became 1500). An unrepresentable conversion means "the whole
+            // lifetime spend is refunded", never "the customer gains".
+            num.checked_mul(2)
+                .and_then(|doubled| doubled.checked_add(den))
+                .map(|numerator| numerator / (den * 2))
+                .and_then(|quotient| i64::try_from(quotient).ok())
+                .unwrap_or(i64::MAX)
         }
         _ => refund_total_minor,
     };
