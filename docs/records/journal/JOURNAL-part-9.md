@@ -6148,3 +6148,13 @@ The banner also stopped being hand-maintained: `selfTest()` now prints its own r
 **Commit:** `abea7a952` — feat(checks): ratchet the citation gate on the unresolvable set (2 files, +91/−11).
 
 **Remaining risks / follow-ups:** a ratchet makes growth visible; it cannot fix a citation, so the 151 still need per-citation decisions. And it raises the bar for every lane: a new citation naming something outside this tree must carry `comment-citation: allow: <reason>` or the commit goes red — the failure message names both ways out, and this entry is the reason the bar is worth it.
+
+## 2026-12-22 — CLI-RESTORE-NO-FILE-01: refuse restore on a connection with no database file
+
+**Problem.** `run_restore` used `conn.path().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("kasir.db"))`. rusqlite returns `Some("")` for an in-memory connection, so `unwrap_or_else` never ran; the empty path reached `restore_from`, which failed at the final rename with `failed to move the verified candidate into place at '': No such file or directory (os error 2)`. The message described the swap, not the cause, and the `"kasir.db"` fallback would itself have swapped a cwd file the caller never opened and reported success against a live database that was untouched.
+
+**Fix.** Refuse up front when the connection has no file: `conn.path().filter(|path| !path.is_empty()).map(PathBuf::from).ok_or_else(...)` naming "in-memory or temporary database: the connection has no database file on disk to replace (open a file-backed database with --db)". Doc comment records both halves. Commit `f147f2430` — fix(cli): refuse restore on a connection with no database file (2 files, +40/−1).
+
+**Proof.** New test `restore_refuses_a_connection_without_a_file_on_disk` (`commands_tests.rs:584`) opened an in-memory connection against a valid backup and required the refusal message and no cwd `kasir.db`. RED against the old code failed on the message assertion with the empty-path swap error; GREEN after the fix. `cargo test -p kasirmu-cli --lib restore_` 2 passed; full `--lib` 179 passed; clippy and fmt clean.
+
+**Remaining risks / follow-ups:** none for this defect; other CLI commands were not swept for the same empty-path pattern in this round.
