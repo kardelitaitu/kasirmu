@@ -9229,3 +9229,33 @@ before each create. 14/14 purchase-order integration tests green; full workspace
 reads `crate::db::EXPECTED_RLS_TABLES` while the in-flight `apps/cloud-server/src/db.rs:428` declares it private
 (`E0603`). Every cloud-server file is dirty — that lane is mid-edit, so the breakage is theirs to finish, not a
 HEAD regression; it is why the workspace command above excludes the crate.
+
+## `BRIDGE-ADJUST-ORPHAN-TX-01` — the "Adjust stock" command minted an inventory-transaction id it never inserted (FIXED 2026-12-23 round 140)
+
+`crates/kasirmu-bridge/src/products/stock.rs:82` passed `Some(&InventoryTransactionId::new())` to
+`adjust_stock_at_location_with_reason`. The canonical writer stores that value on
+`stock_movements.inventory_transaction_id`, a column declared `REFERENCES inventory_transactions(id)`; nothing ever
+inserted the row. Every connection opens with `PRAGMA foreign_keys=ON`, so the FIRST adjustment failed with
+`FOREIGN KEY constraint failed` and the UI's Adjust Stock button was dead on every store. Transfers and counts were
+unaffected because they pass `None`.
+
+FIXED in `c56a7935e`: the command passes `None`, like its siblings, and the comment records that a transaction-audited
+adjustment is a feature this door never had. Pinned by
+`products_tests::adjusting_stock_through_the_scoped_command_lands`, which reproduced the exact FK error before the fix
+(10 units + 5 through the real session, store DB and canonical writer → 15). kasirmu-bridge 1638 passed afterwards.
+
+## Queue — stock-invariant audit (2026-12-23, subagent, not yet fixed)
+
+1. `SC-COUNT-NEGATIVE-BLOCKS-COMPLETION` (MED) — `crates/kasirmu-core/src/db/stock_counts.rs:629`
+   `validate_non_negative("previous_qty", previous_qty)?` aborts completion when the live `SUM(stock_summary)` is
+   negative. A location with `allow_negative_stock=1` can reach −1 via a sale, and one such SKU blocks the WHOLE count
+   (rollback, stays `in_progress`). The DB forces the shape: `stock_adjustments.previous_qty CHECK (previous_qty >= 0)`
+   (`20260813_init.sql:663`), so the repair is schema-side (clamp or NULL), not a Rust guard.
+2. `STOCK-ALLOW-NEGATIVE-IGNORED-01` (MED) — `products_stock_adjust/adjust.rs:221-236` reads
+   `workspace_inventory_locations.allow_negative_stock` only when `terminal_id` is `Some`; `inventory.rs:567`,
+   `stock_counts.rs:690`/`:706` and `stock_transfers.rs:561`/`:701`/`:827` pass `None`, so an opted-in location still
+   refuses. Fail-closed (no corruption) but it fights the documented opt-in.
+3. `STOCK-DELTA-QTY-MISMATCH-01` (LOW) — `inventory.rs:540-569` applies `line.delta` without checking it against
+   `line.qty`; `qty=5, delta=-500` records a session that disagrees with the movement.
+4. `LOCATION-DEACTIVATE-MISSES-LEGACY-01` (LOW) — `inventory.rs:270-281` counts only `stock_summary` when refusing to
+   deactivate a location holding stock; an upgraded store whose stock lives only in `inventory` can deactivate it.
