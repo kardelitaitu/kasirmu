@@ -9141,3 +9141,16 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 **Fix.** The fixture now inserts the sale a real checkout would have frozen: `customer_id = 'cust-loyal'`, `total_minor = 1000`, `subtotal_minor = 1000`, with the reason in a comment. `platform-startup --lib` 104 passed; clippy clean.
 
 **Whole-workspace evidence.** With the fixture repaired and the one dirty area excluded (another lane's uncommitted `apps/cloud-server/src/webhooks*.rs`), `cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --no-fail-fast -E 'not (package(kasirmu-cloud) and test(webhooks))'` reports **11029 run, 11029 passed, 69 skipped** (199.9s) — the first fully green workspace pass this session, and the strongest statement yet that HEAD is healthy outside that lane's working tree.
+
+## REFUND-ON-VOIDED-SALE-01 — measured, NOT a defect: the core refund writer is status-agnostic on purpose (CLOSED as a false alarm 2026-12-22 round 75)
+
+**What looked wrong.** `Store::create_refund` (`crates/kasirmu-core/src/db/refunds.rs:57`) reads total, currency, customer, base total and tenant from `sales` — never `status`. The two shipped shells each refuse a non-completed sale before building the refund (bridge `refunds.rs:108-115`, tablet `commands/refunds.rs:98-104`), so the rule looked like it lived only in callers. A void keeps `total_minor`, so every over-refund cap is blind to it. A test refunding a `status = 'voided'` sale **passed at HEAD**, and a remote `refund_sale` for a locally voided sale applied too.
+
+**Why the fix was abandoned, with the evidence.** Adding the status guard to `create_refund` and to the sync arm (`apply_refund_with_sale_in_tx`) reddened two EXISTING tests that encode the opposite contract deliberately:
+
+- `crates/kasirmu-core/src/db/refunds_tests.rs::the_refund_before_accrual_ordering_is_unreachable_and_the_floor_is_why_it_is_safe` (panicked at `:1212`) — the loyalty-floor test refunds a non-completed row on purpose;
+- `platform/sync/src/queue_tests.rs::apply_remote_atomic_refund_reverses_spend_for_any_status_and_never_mints_a_sale` (`:2901`) — its own comment: "the with-sale arm carries no status predicate — it nets against any row it finds", asserting a PENDING sale's spend is reversed and the row's status is left alone.
+
+That is the C64 invariant: a refund event describes money already taken somewhere, so the reversal must land whatever this terminal's copy says, and the queue's job is to net it rather than to adjudicate the sale's lifecycle. The shells' completed-only gate is the PRODUCT rule; the core is deliberately agnostic so the sync path can honour it. Both guards and both new tests were reverted (`git show HEAD:` restores, tree clean of them); `refunds::` 61 and `queue::` 101 pass again.
+
+**Residual, for an owner ruling only if it is one.** The accepted consequence is that a sale voided on this terminal can still carry refund rows applied from a peer. If that is not wanted, the change is a C64 ruling plus edits to the two tests above — not a quiet guard.
