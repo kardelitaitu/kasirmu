@@ -9356,3 +9356,27 @@ case (an empty aggregate row must not block).
 
 **Proof.** Both tests: the first RED before the fix and GREEN after; the second GREEN before and after. `cargo test -p
 kasirmu-core --lib deactivate_inventory_location` -> 7 passed; full core lib -> 3833 passed, 0 failed.
+
+## `EOD-MIXED-CURRENCY-SUM-01` — the end-of-day sheet added different currencies together and labelled the sum with one of them (CLOSED 2026-12-23 round 84)
+
+**Measured at HEAD.** Two completed sales on the same store-local business day — USD 5 000 minor and IDR 500 000 minor —
+produced `EodReport { currency: "USD", total_revenue: 505 000, total_sales: 2, payment_breakdown: [("cash", 500 000), ("cash", 5 000)] }`:
+a revenue figure true in no currency, labelled USD, with two identically-named `cash` rows that a reader would take for
+one method in one denomination. The defect is structural in `build_eod_report`
+(`crates/kasirmu-bridge/src/history.rs`): `total_revenue` summed `export_daily_summary` across currencies and `currency`
+was `daily.first()`. It is the third member of a family the paper already had: `HOURLY-EXPORT-MIXED-CURRENCY-01` gave hourly
+rows a currency column and the payments card stopped summing mixed rows — the EOD totals were never converted.
+
+**Fix (`0f67657b6`).** One headline currency: the slices are folded from the `(method, currency)` breakdown rows, sorted by
+takings (currency breaks ties so the same day always picks the same headline), and `currency` / `total_sales` /
+`total_revenue` / `payment_breakdown` / `discount_*` describe that slice only. The other currencies are exposed in a new
+`totals_by_currency: Vec<EodCurrencyTotal>` with `mixed_currency: bool`, both `#[serde(default)]` so older consumers
+compile; `void_count`/`void_total` stay store-wide because a void is a cancelled sale, not a currency's takings. Single-
+currency days are byte-identical to before. UI type gained the two optional fields (`ui/src/api/sales.ts`); the screen
+needs no change because the headline it already prints is now a real number.
+
+**Evidence.** RED first: the probe printed the 505 000/USD pair above; after the fix,
+`eod_report_does_not_sum_across_currencies` asserts `mixed_currency`, both slices, `currency == "IDR"`,
+`total_revenue == 500 000`, `total_sales == 1`, and that the USD 5 000 cannot appear in the IDR breakdown.
+Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
+`kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
