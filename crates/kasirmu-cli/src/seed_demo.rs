@@ -122,6 +122,19 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
 
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
 
+    // DEMO-SEED-NO-OPENING-LEDGER-01: the slices above write sales, products
+    // and `inventory` rows, but NOT the canonical stock surfaces. Measured on
+    // a freshly seeded store: 35 `inventory` rows, 126 sales, and ZERO
+    // `stock_movements` and `stock_summary` rows. The product list hides that
+    // (it COALESCEs onto `inventory.qty`) and checkout now tolerates it (round
+    // 20's legacy fallback), but the stock-variance report — the command whose
+    // whole job is to compare the ledger against the summary — can never see
+    // anything on demo data: it compares only (item, location) pairs that HAVE
+    // movement history, and there is none. Writing an explicit opening-stock
+    // movement per stocked product makes the demo store honest on both
+    // surfaces and gives the variance report something real to verify.
+    seed_opening_stock_baseline(conn)?;
+
     // ── Seed per-store databases ────────────────────────────────
     // ADR #7: the desktop app uses per-store SQLite files for domain
     // data. Products, categories, inventory, and customers need to be
@@ -132,6 +145,62 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
 
     eprintln!("Done.");
     Ok(())
+}
+
+/// Write each demo product's opening stock into the canonical surfaces.
+///
+/// One `stock_movements` row per stocked product (reason `demo-opening-stock`,
+/// delta = the `inventory` quantity) plus the matching `stock_summary` row at
+/// the canonical default location, so `SUM(delta) == summary.qty` holds for
+/// every seeded item and `stock-variance` reports an honest clean store rather
+/// than a vacuous one. Products that already carry ledger history are skipped,
+/// so re-running the seeder never doubles the opening balance.
+fn seed_opening_stock_baseline(conn: &Connection) -> Result<usize> {
+    let tx = conn
+        .unchecked_transaction()
+        .context("opening stock: starting transaction")?;
+
+    let mut seeded = 0usize;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT i.product_id, i.qty
+               FROM inventory i
+              WHERE i.qty <> 0
+                AND NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.item_id = i.product_id)",
+        )?;
+        let pairs = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
+
+        for (product_id, qty) in pairs {
+            tx.execute(
+                "INSERT INTO stock_movements (id, item_id, delta, reason, created_at) \
+                 VALUES (?1, ?2, ?3, 'demo-opening-stock', ?4)",
+                params![
+                    uuid::Uuid::now_v7().to_string(),
+                    product_id,
+                    qty,
+                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(item_id, location_id) DO UPDATE SET qty = excluded.qty",
+                params![
+                    product_id,
+                    kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                    qty,
+                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                ],
+            )?;
+            seeded += 1;
+        }
+    }
+    tx.commit().context("opening stock: committing")?;
+    Ok(seeded)
 }
 
 /// Resolve the directory that holds the per-store databases beside `db_path`.

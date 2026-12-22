@@ -334,3 +334,50 @@ fn store_db_directory_resolves_a_bare_filename_to_the_current_directory() {
     assert_eq!(store_db_directory("var/kasir.db"), PathBuf::from("var"));
     assert_eq!(store_db_directory("/tmp/kasir.db"), PathBuf::from("/tmp"));
 }
+
+// ── DEMO-SEED-NO-OPENING-LEDGER-01: a demo store carried inventory rows and
+//    sales but no ledger and no summary, so the stock-variance report could
+//    never see anything on it.
+
+#[test]
+fn opening_stock_baseline_makes_the_ledger_and_summary_agree() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('p1','COFFEE','Coffee',350,'USD','retail');
+         INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('p1', 7, '2026-12-22T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let seeded = super::seed_opening_stock_baseline(&conn).unwrap();
+    assert_eq!(seeded, 1);
+
+    let (delta, reason): (i64, String) = conn
+        .query_row(
+            "SELECT delta, reason FROM stock_movements WHERE item_id = 'p1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(delta, 7);
+    assert_eq!(reason, "demo-opening-stock");
+
+    let summary: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'p1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(summary, 7);
+
+    let store = kasirmu_core::db::Store::new(&conn);
+    assert!(
+        store.stock_variance_report(1, 100).unwrap().is_empty(),
+        "the opening balance must leave ledger and summary in agreement"
+    );
+
+    // Idempotent: a second run must not double the opening balance.
+    assert_eq!(super::seed_opening_stock_baseline(&conn).unwrap(), 0);
+}
