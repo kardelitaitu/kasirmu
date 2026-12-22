@@ -608,9 +608,14 @@ fn loyalty_earn_creates_account_and_earns_points() {
         )
         .unwrap();
         conn.execute(
-                "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-                 VALUES (?1, 0, 'USD', 0, 'completed', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 0, 0)",
-                rusqlite::params!["sale-loyal-1"],
+                // The sale row is the ledger the earn handler reads (round 34,
+            // `LOYALTY-EARN-BELIEVES-CALLER-TOTAL-01`): the customer and the
+            // total must be the ones a real checkout would have frozen,
+            // otherwise the guard refuses the event's claim — which is the
+            // whole point of moving the read off the payload.
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id, created_at, updated_at, subtotal_minor, tax_total_minor)
+                 VALUES (?1, 1000, 'USD', 0, 'completed', ?2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1000, 0)",
+                rusqlite::params!["sale-loyal-1", "cust-loyal"],
             )
             .unwrap();
     }
