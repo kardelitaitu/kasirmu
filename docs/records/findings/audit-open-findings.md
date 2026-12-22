@@ -8320,6 +8320,18 @@ clean.
 
 **Tests.** Tablet twins of the desktop guards: `update_sync_settings_data_refuses_enabling_without_a_server_url` (RED: `unwrap_err()` on `Ok`; old URL + disabled flag survive) and `update_sync_settings_data_refuses_enabling_with_an_unusable_url` (schemeless / whitespace / `ftp://` refused; the same value saves while disabled). Bridge sync tests 40, tablet settings tests 6, clippy clean.
 
+## PG-SYNC-ENABLED-WITHOUT-TARGET-SKIPS-SILENTLY-01 — an enabled PG config with no connection target reported a clean idle tick (`FIXED 2026-12-22`, found 2026-12-22 round 54)
+
+**Symptom.** Enabling PostgreSQL sync with the connection fields cleared (no host/dbname/user) left the daemon ticking on schedule, pushing and pulling nothing, and reporting `last_error: None` — an operator saw sync "on" and a clean status while nothing was ever attempted. Measured with `Settings::set_pg_sync_enabled(true)` and nothing else: `PgDaemonStatus { last_error: None, last_pushed: 0, last_pulled: 0 }` over six consecutive ticks.
+
+**Mechanism.** Two silent collapses in `platform/sync/src/pg_daemon.rs`:
+1. the config block ended with `if !host.is_empty() && !dbname.is_empty() { Some(...) } else { None }` — the `None` is the SAME shape as "sync disabled", so an enabled-but-incomplete config became an idle cycle;
+2. the transport was built through `.ok()`, so a construction failure was dropped on the floor and skipped the whole sync phase.
+
+**Fix.** An enabled config with a missing host/dbname/user now returns an error naming the missing keys, which reaches `last_error` (the read-failure channel); the `.ok()` is replaced by a match that records `pg sync transport construction failed: …`. The save side refuses the pair before writing: `validate_pg_target` in `crates/kasirmu-bridge/src/sync.rs` requires host, database name and user when enabled, and a non-empty port must parse as 1-65535 (blank stays "use the default"; the daemon's `unwrap_or(5432)` no longer silently retargets a typo).
+
+**Tests.** `pg_enabled_with_no_host_surfaces_a_status_error` (RED: `last_error: None`); `enabling_pg_sync_without_a_target_is_refused` (RED: `unwrap_err()` on `Ok`); `enabling_pg_sync_with_an_invalid_port_is_refused` (`abc`/`70000`/`0` refused; blank allowed; disabled saves unaffected). Sabotage (drop the guard call) → both bridge tests red. platform-sync 548 (including the new test) and bridge sync tests 42, clippy clean.
+
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
 
 **Found:** 2026-12-23, round 107, by a subagent auditing the report money path, then proven RED.
