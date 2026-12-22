@@ -421,62 +421,56 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-/// Report, at boot, whether the PostgreSQL connection can bypass row-level
-/// security — and, in production, REFUSE to start when it can.
+/// Report the live PostgreSQL tenant-isolation posture at boot.
 ///
-/// # Why this is fatal in production
-///
-/// The verdict was advisory until 2026-10-06, and the consequence was measured
-/// rather than imagined: production answered `rls_posture =
-/// "bypassed_by_owner_role"` on `/health`, meaning tenant isolation was inert on
-/// every protected table while the policies looked present. An advisory ERROR
-/// line did not stop that state from being the state.
-///
-/// The rule now matches the one `validate_production_secrets` already applies to
-/// a missing signing secret: a misconfigured public server refuses to serve
-/// rather than failing open. Losing tenant isolation is that class of problem —
-/// on a shared cloud database it means one tenant can read another's rows.
-///
-/// # What is fatal, and what is not
-///
-/// Fatal (production only): `BypassedBySuperuser`, `BypassedByOwnerRole`,
-/// `PartiallyEnforced`. Each means at least one protected table's policies are
-/// inert.
-///
-/// NOT fatal: `NoProtectedTables`. That verdict says this database carries no
-/// `tenant_isolation` policy at all — the legitimate shape for a single-tenant
-/// deployment or a database that has not had the schema applied. Treating it as
-/// a breach would refuse to boot a configuration that has nothing to isolate.
-///
-/// NOT fatal: a catalog read that failed. "Unknown" is not "enforced", but it is
-/// also not proof of a bypass, and grounding a deployment on a transient pool
-/// error would be its own outage. It warns loudly and continues.
-///
-/// # Escape hatch
-///
-/// `OZ_ALLOW_INERT_RLS=1` downgrades the refusal to an ERROR line. It exists for
-/// an operator mid-cutover who must restart the service before the FORCE
-/// migration has run — the state this gate is meant to make visible, not to make
-/// unrecoverable.
+/// Production requires positive evidence that the complete generated policy set
+/// exists, RLS and FORCE are enabled on every expected table, and the connection
+/// role cannot bypass RLS. Missing catalog evidence and an empty/incomplete schema
+/// fail closed just like an observed bypass. Non-production still warns rather
+/// than refusing startup. `OZ_ALLOW_INERT_RLS=1` is an explicit emergency
+/// override for either missing evidence or a non-enforced posture.
 ///
 /// # Errors
 ///
-/// Returns `Err` with an operator-facing message when production is set, the
-/// posture is a bypass, and the escape hatch is absent.
+/// Returns `Err` when production is set and RLS is not positively verified,
+/// unless the emergency override is enabled.
 async fn report_rls_posture(
     pool: &deadpool_postgres::Pool,
     production: bool,
 ) -> Result<(), String> {
+    let allow_inert = allow_inert_rls();
     let facts = match pool.get().await {
         Ok(client) => match crate::db::rls_facts(&client).await {
             Ok(facts) => facts,
             Err(e) => {
-                tracing::warn!(error = %e, "tenant-isolation posture unknown: could not read the catalog");
+                let message =
+                    format!("tenant-isolation posture unknown: could not read the catalog: {e}");
+                if rls_evidence_is_fatal(false, production, allow_inert) {
+                    tracing::error!(error = %e, "{}; refusing production startup", message);
+                    return Err(message);
+                }
+                tracing::warn!(error = %e, "{}", message);
+                if production {
+                    tracing::error!(
+                        "OZ_ALLOW_INERT_RLS=1 is set — starting without verified tenant isolation"
+                    );
+                }
                 return Ok(());
             }
         },
         Err(e) => {
-            tracing::warn!(error = %e, "tenant-isolation posture unknown: no connection from the pool");
+            let message =
+                format!("tenant-isolation posture unknown: no connection from the pool: {e}");
+            if rls_evidence_is_fatal(false, production, allow_inert) {
+                tracing::error!(error = %e, "{}; refusing production startup", message);
+                return Err(message);
+            }
+            tracing::warn!(error = %e, "{}", message);
+            if production {
+                tracing::error!(
+                    "OZ_ALLOW_INERT_RLS=1 is set — starting without verified tenant isolation"
+                );
+            }
             return Ok(());
         }
     };
@@ -489,15 +483,10 @@ async fn report_rls_posture(
         return Ok(());
     }
 
-    // Not a breach: this database carries no tenant_isolation policy at all, so
-    // no query can be leaking through one (a single-tenant deployment, or an
-    // unapplied schema). Warn and continue — see rls_verdict_is_fatal.
-    if matches!(posture, crate::db::RlsPosture::NoProtectedTables) {
-        tracing::warn!(rls_posture = posture.as_str(), "{}", message);
-        return Ok(());
-    }
-
-    // From here the posture IS a bypass. Report it at ERROR with the counts.
+    // The tenant tables and RLS policies are a required part of the cloud
+    // deployment. Anything other than a positive Enforced verdict is a failure
+    // in production, including no policies and partial policy-set drift.
+    // Report every non-enforced posture at ERROR with the measured counts.
     tracing::error!(
         rls_posture = posture.as_str(),
         role = %facts.role,
@@ -512,7 +501,7 @@ async fn report_rls_posture(
     // shape folded allow_inert_rls() into `fatal`, which made the
     // "starting anyway" branch below dead code (the hatch silently skipped the
     // ERROR that is its whole purpose).
-    if !rls_verdict_is_fatal(posture, production, allow_inert_rls()) {
+    if !rls_verdict_is_fatal(posture, production, allow_inert) {
         // Either production is off (dev/test connect as owner by design) or the
         // operator opted out. Only the opt-out needs saying out loud; a
         // non-production run is already covered by the ERROR above.
@@ -527,15 +516,16 @@ async fn report_rls_posture(
     }
 
     Err(format!(
-        "tenant isolation is NOT enforced (rls_posture={}, role={}, {}/{} protected tables forced). \
-         OZ_PRODUCTION=1 requires FORCE ROW LEVEL SECURITY: run scripts/db/rls-cutover.sql, then \
-         scripts/db/rls-cutover-force-remaining.sql, and confirm /health reports \
-         \"rls_posture\":\"enforced\". To start anyway during a migration window, set \
-         OZ_ALLOW_INERT_RLS=1.",
+        "tenant isolation is not positively verified (rls_posture={}, role={}, {}/{} protected tables FORCEd, {}/{} expected policies). \
+         OZ_PRODUCTION=1 requires all expected tenant policies, ENABLE ROW LEVEL SECURITY and FORCE ROW LEVEL SECURITY: \
+         run scripts/db/rls-cutover.sql, then scripts/db/rls-cutover-force-remaining.sql, and confirm /health \
+         reports \"rls_posture\":\"enforced\". OZ_ALLOW_INERT_RLS=1 is an explicit emergency override.",
         posture.as_str(),
         facts.role,
         facts.forced_tables,
-        facts.protected_tables
+        facts.protected_tables,
+        facts.expected_tables_present,
+        crate::db::EXPECTED_RLS_TABLES.len()
     ))
 }
 
@@ -556,30 +546,24 @@ fn allow_inert_rls() -> bool {
 /// Pure so the policy table is unit-testable without a database — the same split
 /// parse_worker_threads and RlsPosture::from_facts use.
 ///
-/// The rule in one sentence: a bypass is fatal in production; "nothing to
-/// isolate" never is.
-///
-/// - Enforced — nothing to gate.
-/// - NoProtectedTables — this database carries no tenant_isolation policy, so no
-///   query can be leaking through one. Legitimate for a single-tenant deployment
-///   or an unapplied schema; refusing to boot here would break a configuration
-///   with nothing to isolate.
-/// - BypassedBySuperuser / BypassedByOwnerRole / PartiallyEnforced — at least one
-///   protected table's policies are inert. Fatal under OZ_PRODUCTION=1 unless the
-///   operator opted out.
+/// The rule: only a positive `Enforced` verdict is acceptable in production;
+/// unknown evidence and every other posture fail closed unless explicitly
+/// overridden by the operator.
 fn rls_verdict_is_fatal(
     posture: crate::db::RlsPosture,
     production: bool,
     allow_inert: bool,
 ) -> bool {
-    use crate::db::RlsPosture;
-    let bypass = matches!(
-        posture,
-        RlsPosture::BypassedBySuperuser { .. }
-            | RlsPosture::BypassedByOwnerRole { .. }
-            | RlsPosture::PartiallyEnforced { .. }
-    );
-    bypass && production && !allow_inert
+    !posture.is_enforced() && production && !allow_inert
+}
+
+/// Whether missing catalog evidence must refuse production startup.
+///
+/// The same emergency override that softens a concrete non-enforced posture also
+/// softens an unreadable catalog, but production otherwise requires a positive
+/// `Enforced` verdict.
+fn rls_evidence_is_fatal(evidence_available: bool, production: bool, allow_inert: bool) -> bool {
+    !evidence_available && production && !allow_inert
 }
 
 /// Start the HTTP server on the configured port with graceful shutdown.

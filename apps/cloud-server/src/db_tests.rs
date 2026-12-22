@@ -1562,6 +1562,14 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         .await
         .expect("rolsuper read should succeed")
         .get(0);
+    let expected_bypass: bool = client
+        .query_one(
+            "SELECT COALESCE((SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user), false)",
+            &[],
+        )
+        .await
+        .expect("rolbypassrls read should succeed")
+        .get(0);
     // Each protected table carries exactly one `tenant_isolation` policy, so on
     // this schema the policy count and the protected-table count must agree.
     let policy_count: i64 = client
@@ -1573,6 +1581,57 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         .await
         .expect("policy count should succeed")
         .get(0);
+    let expected_policy_count = EXPECTED_RLS_TABLES.len() as i64;
+    let expected_names: Vec<&str> = EXPECTED_RLS_TABLES.to_vec();
+    let expected_names_present: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'public' AND c.relkind = 'r' \
+               AND c.relname = ANY($1) \
+               AND EXISTS (SELECT 1 FROM pg_policies p \
+                           WHERE p.schemaname = n.nspname \
+                             AND p.tablename = c.relname \
+                             AND p.policyname = 'tenant_isolation')",
+            &[&expected_names],
+        )
+        .await
+        .expect("expected tenant policy coverage query should succeed")
+        .get(0);
+    let scoped_policy_count: i64 = client
+        .query_one(
+            "SELECT count(DISTINCT p.tablename) FROM pg_policies p \
+             WHERE p.schemaname = 'public' AND p.policyname = 'tenant_isolation' \
+               AND p.tablename = ANY($1) AND p.cmd = 'ALL' \
+               AND p.qual LIKE '%tenant_id%oz.tenant_id%' \
+               AND p.with_check LIKE '%tenant_id%oz.tenant_id%'",
+            &[&expected_names],
+        )
+        .await
+        .expect("tenant-scoped policy shape query should succeed")
+        .get(0);
+    let rls_enabled_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'public' AND c.relkind = 'r' \
+               AND c.relname = ANY($1) AND c.relrowsecurity",
+            &[&expected_names],
+        )
+        .await
+        .expect("expected RLS-enabled table count should succeed")
+        .get(0);
+    let forced_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'public' AND c.relkind = 'r' \
+               AND c.relname = ANY($1) AND c.relrowsecurity AND c.relforcerowsecurity",
+            &[&expected_names],
+        )
+        .await
+        .expect("expected FORCE count should succeed")
+        .get(0);
 
     assert_eq!(
         facts.role, expected_role,
@@ -1583,16 +1642,60 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         "superuser flag must match pg_roles"
     );
     assert_eq!(
-        i64::from(facts.protected_tables),
-        policy_count,
-        "protected_tables must equal the tenant_isolation policy count"
+        facts.can_bypass_rls, expected_bypass,
+        "BYPASSRLS flag must match pg_roles"
     );
-    assert!(
-        facts.forced_tables <= facts.protected_tables,
-        "forced ({}) cannot exceed protected ({})",
-        facts.forced_tables,
-        facts.protected_tables
-    );
+    // ── 1b. Policy-set completeness. This is the post-cutover shape: the dev
+    //        container connects as a superuser until the FORCE cutover runs, so
+    //        demanding a complete FORCEd set here would fail before it could
+    //        exercise the verdict mapping below. The dedicated acceptance test
+    //        `pg_integration_rls_cutover_is_complete` demands it unconditionally.
+    let restricted_role = !facts.is_superuser && !facts.can_bypass_rls;
+    if restricted_role {
+        assert_eq!(
+            i64::from(facts.protected_tables),
+            policy_count,
+            "protected_tables must equal the tenant_isolation policy count"
+        );
+        assert_eq!(
+            policy_count, expected_policy_count,
+            "all expected tables need policies"
+        );
+        assert_eq!(
+            expected_names_present, expected_policy_count,
+            "every expected tenant table must carry tenant_isolation"
+        );
+        assert_eq!(
+            rls_enabled_count, expected_policy_count,
+            "RLS must be enabled everywhere"
+        );
+        assert_eq!(
+            forced_count, expected_policy_count,
+            "FORCE must be enabled everywhere"
+        );
+        assert_eq!(
+            scoped_policy_count, expected_policy_count,
+            "every expected policy must scope USING and WITH CHECK to the tenant"
+        );
+        assert_eq!(facts.expected_tables_present as i64, expected_policy_count);
+        assert_eq!(
+            facts.tenant_scoped_policy_tables as i64,
+            expected_policy_count
+        );
+        assert_eq!(facts.rls_enabled_tables as i64, expected_policy_count);
+        assert_eq!(facts.forced_tables as i64, expected_policy_count);
+        assert!(
+            facts.forced_tables <= facts.protected_tables,
+            "forced ({}) cannot exceed protected ({})",
+            facts.forced_tables,
+            facts.protected_tables
+        );
+    } else {
+        eprintln!(
+            "C7 cutover completeness not asserted: role={} superuser={} bypassrls={}",
+            facts.role, facts.is_superuser, facts.can_bypass_rls
+        );
+    }
 
     // ── 2. The verdict for the dev container as it stands. ──
     let posture = RlsPosture::from_facts(&facts);
@@ -1613,6 +1716,21 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     } else if facts.is_superuser {
         RlsPosture::BypassedBySuperuser {
             tables: facts.protected_tables,
+        }
+    } else if facts.can_bypass_rls {
+        RlsPosture::BypassedByRoleAttribute {
+            tables: facts.protected_tables,
+        }
+    } else if facts.expected_tables_present != EXPECTED_RLS_TABLES.len() as u32
+        || facts.protected_tables != EXPECTED_RLS_TABLES.len() as u32
+        || facts.tenant_scoped_policy_tables != EXPECTED_RLS_TABLES.len() as u32
+        || facts.rls_enabled_tables != EXPECTED_RLS_TABLES.len() as u32
+        || facts.forced_tables != EXPECTED_RLS_TABLES.len() as u32
+    {
+        RlsPosture::IncompletePolicySet {
+            present: facts.expected_tables_present,
+            actual: facts.protected_tables,
+            expected: EXPECTED_RLS_TABLES.len() as u32,
         }
     } else if facts.forced_tables >= facts.protected_tables {
         RlsPosture::Enforced {
@@ -1651,27 +1769,40 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     }
 
     // ── 3a. Negative control (in-process): the verdict must CHANGE. ──
-    let probe = |is_superuser: bool, forced: u32| RlsFacts {
+    let probe = |is_superuser: bool, can_bypass_rls: bool, forced: u32| RlsFacts {
         role: "probe".into(),
         is_superuser,
+        can_bypass_rls,
         forced_tables: forced,
-        protected_tables: 34,
+        protected_tables: 29,
+        expected_tables_present: 29,
+        tenant_scoped_policy_tables: 29,
+        rls_enabled_tables: 29,
     };
-    let superuser_verdict = RlsPosture::from_facts(&probe(true, 34));
-    let owner_verdict = RlsPosture::from_facts(&probe(false, 0));
-    let enforced_verdict = RlsPosture::from_facts(&probe(false, 34));
+    let superuser_verdict = RlsPosture::from_facts(&probe(true, false, 29));
+    let bypassrls_verdict = RlsPosture::from_facts(&probe(false, true, 29));
+    let owner_verdict = RlsPosture::from_facts(&probe(false, false, 0));
+    let enforced_verdict = RlsPosture::from_facts(&probe(false, false, 29));
     let empty_verdict = RlsPosture::from_facts(&RlsFacts {
         role: "probe".into(),
         is_superuser: false,
+        can_bypass_rls: false,
         forced_tables: 0,
         protected_tables: 0,
+        expected_tables_present: 0,
+        tenant_scoped_policy_tables: 0,
+        rls_enabled_tables: 0,
     });
     assert_eq!(
         superuser_verdict,
-        RlsPosture::BypassedBySuperuser { tables: 34 }
+        RlsPosture::BypassedBySuperuser { tables: 29 }
     );
-    assert_eq!(owner_verdict, RlsPosture::BypassedByOwnerRole { total: 34 });
-    assert_eq!(enforced_verdict, RlsPosture::Enforced { tables: 34 });
+    assert_eq!(
+        bypassrls_verdict,
+        RlsPosture::BypassedByRoleAttribute { tables: 29 }
+    );
+    assert_eq!(owner_verdict, RlsPosture::BypassedByOwnerRole { total: 29 });
+    assert_eq!(enforced_verdict, RlsPosture::Enforced { tables: 29 });
     assert_eq!(empty_verdict, RlsPosture::NoProtectedTables);
     assert_ne!(
         superuser_verdict, owner_verdict,
@@ -1699,6 +1830,7 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
                 "the query must report the switched role"
             );
             assert!(!as_app.is_superuser, "oz_app is not a superuser");
+            assert!(!as_app.can_bypass_rls, "oz_app must not have BYPASSRLS");
             assert_ne!(
                 as_app.role, facts.role,
                 "the live control must actually change the role"
@@ -1719,6 +1851,67 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
             );
         }
     }
+}
+
+/// Post-cutover acceptance gate (`pg-tests` feature only).
+///
+/// Demands the documented finished state: a role that cannot bypass RLS, every
+/// expected tenant table carrying exactly one tenant-scoped policy, RLS + FORCE
+/// everywhere, and the verdict `enforced`. A database that has not run the
+/// cutover fails this on purpose — `pg_integration_rls_posture_matches_the_live_server`
+/// is the one that must pass in both states.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+#[serial(pg_rls_cutover)]
+async fn pg_integration_rls_cutover_is_complete() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match DbPool::connect_postgres(&url, false, 4, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let client = pool.pg_client().await.expect("pg_client should succeed");
+    let facts = rls_facts(&client).await.expect("rls_facts must succeed");
+    let expected = EXPECTED_RLS_TABLES.len() as u32;
+
+    assert!(
+        !facts.is_superuser,
+        "cutover acceptance requires a non-superuser role, got {}",
+        facts.role
+    );
+    assert!(
+        !facts.can_bypass_rls,
+        "cutover acceptance requires a role without BYPASSRLS, got {}",
+        facts.role
+    );
+    assert_eq!(facts.protected_tables, expected, "policy set incomplete");
+    assert_eq!(
+        facts.expected_tables_present, expected,
+        "an expected table is missing its tenant_isolation policy"
+    );
+    assert_eq!(
+        facts.tenant_scoped_policy_tables, expected,
+        "a policy does not uniquely and exactly scope to the tenant"
+    );
+    assert_eq!(
+        facts.rls_enabled_tables, expected,
+        "RLS must be enabled on every expected table"
+    );
+    assert_eq!(
+        facts.forced_tables, expected,
+        "FORCE ROW LEVEL SECURITY must be set on every expected table"
+    );
+    assert_eq!(
+        RlsPosture::from_facts(&facts),
+        RlsPosture::Enforced { tables: expected },
+        "the finished cutover must report an enforced posture"
+    );
 }
 
 /// C7 live verification, end to end: `/health` carries the live RLS verdict.

@@ -1,7 +1,7 @@
 use super::*;
 use axum::{
     body::Body,
-    http::{Request, StatusCode},
+    http::{Method, Request, StatusCode},
 };
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -123,9 +123,9 @@ fn test_app() -> Router {
     )
 }
 
-/// Create a test JWT token.
+/// Create a test JWT token; ordinary cloud requests are scoped to `default`.
 fn test_token(tenant_id: Option<&str>) -> String {
-    kasirmu_api::auth::create_token("test", Some(24), tenant_id, None)
+    kasirmu_api::auth::create_token("test", Some(24), tenant_id.or(Some("default")), None)
         .unwrap()
         .token
 }
@@ -624,7 +624,10 @@ async fn cors_allowed_origin_echoed() {
     let app = test_app();
     let req = Request::builder()
         .uri("/api/sync/status")
-        .header("Authorization", format!("Bearer {}", test_token(None)))
+        .header(
+            "Authorization",
+            format!("Bearer {}", test_token(Some("default"))),
+        )
         .header("Origin", "tauri://localhost")
         .body(Body::empty())
         .unwrap();
@@ -641,7 +644,10 @@ async fn cors_disallowed_origin_gets_no_header() {
     let app = test_app();
     let req = Request::builder()
         .uri("/api/sync/status")
-        .header("Authorization", format!("Bearer {}", test_token(None)))
+        .header(
+            "Authorization",
+            format!("Bearer {}", test_token(Some("default"))),
+        )
         .header("Origin", "http://evil.example")
         .body(Body::empty())
         .unwrap();
@@ -650,6 +656,70 @@ async fn cors_disallowed_origin_gets_no_header() {
         resp.headers().get("access-control-allow-origin").is_none(),
         "disallowed origin must not receive CORS headers"
     );
+}
+
+/// The combined cloud router must reject a cryptographically valid JWT that has
+/// no tenant claim on every sync route. `sync_api_tests` covers the sync router
+/// in isolation; this pins the wiring `build_router` actually serves, so a
+/// future layer reshuffle cannot silently skip the tenant guard.
+#[tokio::test]
+async fn sync_routes_reject_tenantless_tokens_through_the_cloud_router() {
+    let app = test_app();
+    let token = kasirmu_api::auth::create_token("test", Some(24), None, None)
+        .unwrap()
+        .token;
+    let routes = [
+        (
+            Method::POST,
+            "/api/sync/push",
+            "[]",
+            "tenant_claim_required",
+        ),
+        (
+            Method::POST,
+            "/api/sync/pull",
+            r#"{"since":null}"#,
+            "tenant_claim_required",
+        ),
+        (Method::GET, "/api/sync/status", "", "tenant_claim_required"),
+        (
+            Method::GET,
+            "/api/sync/snapshot",
+            "",
+            "tenant_claim_required",
+        ),
+        (
+            Method::GET,
+            "/api/sync/conflicts",
+            "",
+            "tenant_claim_required",
+        ),
+        (
+            Method::POST,
+            "/api/sync/conflicts/conflict-a/resolve",
+            r#"{"resolution":"keep_local"}"#,
+            "tenant_claim_required",
+        ),
+    ];
+
+    for (method, uri, body, code) in routes {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "{uri} must reject a tenantless JWT through the combined router"
+        );
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], code, "{uri}");
+    }
 }
 
 #[tokio::test]
@@ -1227,16 +1297,21 @@ async fn request_id_middleware_preserves_incoming_id() {
 
 // ── RLS boot gate policy (report_rls_posture's decision, pure) ──────
 //
-// The gate refuses to start a production server whose tenant isolation is
-// inert. These pin the policy table rather than the message: a bypass is
-// fatal in production, "nothing to isolate" never is, and the escape hatch
-// is the only thing that softens it.
+// Production must have positive RLS evidence; missing evidence and any
+// non-enforced posture are fatal unless the explicit emergency override is set.
 
 use crate::db::RlsPosture;
 
-/// Every posture that means "at least one protected table's policies are inert".
-const BYPASSES: [RlsPosture; 3] = [
+/// Every posture that does not prove production tenant isolation is enforced.
+const NON_ENFORCED: [RlsPosture; 6] = [
+    RlsPosture::NoProtectedTables,
     RlsPosture::BypassedBySuperuser { tables: 29 },
+    RlsPosture::BypassedByRoleAttribute { tables: 29 },
+    RlsPosture::IncompletePolicySet {
+        present: 28,
+        actual: 29,
+        expected: 29,
+    },
     RlsPosture::BypassedByOwnerRole { total: 29 },
     RlsPosture::PartiallyEnforced {
         forced: 22,
@@ -1245,8 +1320,8 @@ const BYPASSES: [RlsPosture; 3] = [
 ];
 
 #[test]
-fn every_bypass_is_fatal_in_production() {
-    for posture in BYPASSES {
+fn every_non_enforced_posture_is_fatal_in_production() {
+    for posture in NON_ENFORCED {
         assert!(
             rls_verdict_is_fatal(posture, true, false),
             "{posture:?} must refuse a production boot"
@@ -1255,10 +1330,9 @@ fn every_bypass_is_fatal_in_production() {
 }
 
 #[test]
-fn a_bypass_never_blocks_a_non_production_boot() {
-    // Dev and test runs connect as the owner by design; refusing to start
-    // there would make the gate unusable on the machines that develop it.
-    for posture in BYPASSES {
+fn a_non_enforced_posture_never_blocks_a_non_production_boot() {
+    // Dev and test runs can use incomplete local schemas; they still warn at boot.
+    for posture in NON_ENFORCED {
         assert!(
             !rls_verdict_is_fatal(posture, false, false),
             "{posture:?} must not block a non-production start"
@@ -1267,8 +1341,8 @@ fn a_bypass_never_blocks_a_non_production_boot() {
 }
 
 #[test]
-fn the_escape_hatch_softens_a_bypass_and_nothing_else() {
-    for posture in BYPASSES {
+fn the_escape_hatch_softens_any_non_enforced_posture() {
+    for posture in NON_ENFORCED {
         assert!(
             !rls_verdict_is_fatal(posture, true, true),
             "OZ_ALLOW_INERT_RLS=1 must let {posture:?} start"
@@ -1286,14 +1360,28 @@ fn enforced_is_never_fatal() {
 }
 
 #[test]
-fn no_protected_tables_is_never_fatal_even_in_production() {
-    // The verdict says this database carries no tenant_isolation policy at all,
-    // so no query can be leaking through one. That is the legitimate shape for a
-    // single-tenant deployment or an unapplied schema, and treating it as a
-    // breach would refuse to boot a configuration with nothing to isolate.
+fn missing_catalog_evidence_is_fatal_in_production_unless_overridden() {
+    assert!(rls_evidence_is_fatal(false, true, false));
+    assert!(!rls_evidence_is_fatal(false, true, true));
+    assert!(!rls_evidence_is_fatal(false, false, false));
+    assert!(!rls_evidence_is_fatal(true, true, false));
+}
+
+#[test]
+fn empty_expected_policy_set_is_not_accepted_for_production() {
+    assert!(rls_verdict_is_fatal(
+        RlsPosture::NoProtectedTables,
+        true,
+        false
+    ));
     assert!(!rls_verdict_is_fatal(
         RlsPosture::NoProtectedTables,
         true,
+        true
+    ));
+    assert!(!rls_verdict_is_fatal(
+        RlsPosture::NoProtectedTables,
+        false,
         false
     ));
 }
@@ -1329,6 +1417,12 @@ fn the_decision_matrix_is_total_and_self_consistent() {
         RlsPosture::Enforced { tables: 29 },
         RlsPosture::NoProtectedTables,
         RlsPosture::BypassedBySuperuser { tables: 29 },
+        RlsPosture::BypassedByRoleAttribute { tables: 29 },
+        RlsPosture::IncompletePolicySet {
+            present: 28,
+            actual: 29,
+            expected: 29,
+        },
         RlsPosture::BypassedByOwnerRole { total: 29 },
         RlsPosture::PartiallyEnforced {
             forced: 22,
@@ -1361,22 +1455,15 @@ fn the_decision_matrix_is_total_and_self_consistent() {
     }
 }
 
-/// Only a real bypass can be gated. Enforced and NoProtectedTables are inert by
-/// definition — a gate that fired on either would refuse boots it has no reason to.
+/// Only `Enforced` is acceptable in production; all non-enforced postures are gateable.
 #[test]
-fn only_a_bypass_is_ever_gateable() {
-    for production in [false, true] {
-        for allow_inert in [false, true] {
-            assert!(!rls_verdict_is_fatal(
-                RlsPosture::Enforced { tables: 29 },
-                production,
-                allow_inert
-            ));
-            assert!(!rls_verdict_is_fatal(
-                RlsPosture::NoProtectedTables,
-                production,
-                allow_inert
-            ));
-        }
+fn only_non_enforced_postures_are_gateable_in_production() {
+    assert!(!rls_verdict_is_fatal(
+        RlsPosture::Enforced { tables: 29 },
+        true,
+        false
+    ));
+    for posture in NON_ENFORCED {
+        assert!(rls_verdict_is_fatal(posture, true, false), "{posture:?}");
     }
 }

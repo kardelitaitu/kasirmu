@@ -29,7 +29,7 @@ use serde::Deserialize;
 use sha2::Digest;
 use tokio::sync::Mutex;
 
-use kasirmu_api::auth::{ApiTokenClaims, auth_middleware};
+use kasirmu_api::auth::{ApiTokenClaims, auth_middleware, require_tenant_claim_middleware};
 use platform_sync::transport::{PullRequest, PullResponse, PushOutcome, PushResponse};
 
 use crate::metrics;
@@ -392,6 +392,7 @@ pub fn sync_router_with_plan_enforcement_with_cache(
         .with_state(state)
         .layer(middleware::from_fn(rate_limit_middleware))
         .layer(middleware::from_fn(plan_middleware))
+        .layer(middleware::from_fn(require_tenant_claim_middleware))
         .layer(middleware::from_fn(auth_middleware))
         .layer(axum::Extension(rate_limiter))
         .layer(axum::Extension(store))
