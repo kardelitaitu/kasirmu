@@ -9821,10 +9821,13 @@ constraint failed), GREEN after (line present, rate null, tax_minor 10 kept). Bi
 with the stderr note `4 sale line(s) imported WITHOUT a tax_rate_id`. `cargo test -p kasirmu-cli --lib` -> 209 passed;
 clippy clean.
 
-## SHELL-PARITY-DUPLICATED-COMMANDS — OPEN (two of four ported)
+## SHELL-PARITY-DUPLICATED-COMMANDS — FIXED (all four ported)
 
-**Status:** OPEN (2026-12-23; `currencies` and `exchange_rates` ported in `9f2940ddb`; `features` and
-`promotions` remain duplicated).
+**Status:** FIXED (2026-12-23). All four were ported: `currencies`/`exchange_rates` in
+`9f2940ddb`, `features`/`promotions` in the follow-up commit that also flattened the debt ledger
+(87 rows, ceiling 93). `features` kept the `all_feature_metadata` re-export its tests call directly;
+`promotions` kept `CreatePromotionArgs` and the `Store` import its test module reaches through
+`use super::*`.
 **Severity:** low per instance, high in aggregate — each duplicate is a second permission order and a second
 business rule that can drift from the desktop one.
 
@@ -9857,10 +9860,18 @@ equals the shell module name. `currencies` and `exchange_rates` are both served 
 `drift_pin_generated_ledger_is_the_sweeps_own_output`. The sweep now carries a narrow alias (only while
 `currency` still names a permission), so a bridge module that stops gating cannot hide behind it.
 
+### The ratchet moved with the ports
+
+Delegation made four previously-ungated reads name permissions (via the bridge files), so the
+generated debt ledger lost their rows: 91 → 87 rows, `DEBT_CEILING` 97 → 93, and the class-2 pin
+`RESOLVES_SESSION_NAMES_NO_PERMISSION` 46 → 42 so the partition still holds at `51 + 42 = 93`.
+This is the ratchet working in the paying direction — the names left the ledger because they
+stopped being debt, not because the ledger was edited by hand.
+
 ### Remaining work
 
-`features` (552 lines) and `promotions` (233 lines) still duplicate `kasirmu_bridge::features` /
-`kasirmu_bridge::promotions`; port them the same way when unfrozen.
+None for this entry. The census command above should now print nothing for these four; re-run it
+after any new command port.
 
 ## `CLI-SALE-STATUS-DONE-ALIAS-01` — `sale list` printed `done` but `sale update-status <id> done` refused it (FIXED 2026-12-23 `62d53e157`)
 
