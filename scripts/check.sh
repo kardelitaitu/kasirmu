@@ -78,9 +78,12 @@ step() {
     local retry_cmd=$1; shift
     local step_str; step_str=$(printf "%02d" "${step_counter}")
 
-    # CHECK_FROM: skip everything before step N without paying for it. The matrix has 218
-    # steps and the first 36 take about 20 minutes, so re-running it from the top to reach
-    # step 37 is how a late leg stays unverified for a hundred rounds. The comparison is
+    # CHECK_FROM: skip everything before step N without paying for it. The matrix numbers its
+    # steps at run time from a live counter -- it printed 244 when this comment claimed 218, so
+    # do not trust a constant here; `grep -c '^step "' scripts/check.sh` is the declaration count
+    # (246 on 2026-12-22) and conditional branches make the executed count smaller. The early
+    # steps take about 20 minutes in total, so re-running from the top to reach a late leg is
+    # how a late leg stays unverified for a hundred rounds. The comparison is
     # against this step's OWN number, before the increment, and the counter still advances
     # for skipped steps -- so a step number printed by a resumed run means exactly what it
     # means in a full one, and the log filename is unchanged. Set it only when you know the
