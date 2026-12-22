@@ -254,3 +254,57 @@ pub async fn spawn_stuck_cursor_server() -> String {
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     format!("http://localhost:{port}")
 }
+
+/// Spawn a mock server that accepts every push and counts how many push
+/// REQUESTS it received, so a test can prove the push path batches a backlog
+/// instead of sending one request per item.
+pub async fn spawn_counting_push_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>)
+{
+    use axum::{
+        Json, Router,
+        extract::State,
+        routing::{get, post},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(AtomicUsize::new(0));
+
+    async fn handle_push(
+        State(requests): State<Arc<AtomicUsize>>,
+        Json(items): Json<Vec<serde_json::Value>>,
+    ) -> Json<crate::transport::PushResponse> {
+        requests.fetch_add(1, Ordering::SeqCst);
+        Json(crate::transport::PushResponse {
+            results: vec![crate::transport::PushOutcome::Accepted; items.len()],
+        })
+    }
+
+    async fn handle_pull() -> Json<crate::transport::PullResponse> {
+        Json(crate::transport::PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })
+    }
+
+    async fn handle_health() -> &'static str {
+        "ok"
+    }
+
+    let app = Router::new()
+        .route("/api/health", get(handle_health))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull))
+        .with_state(requests.clone());
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    (format!("http://localhost:{port}"), requests)
+}

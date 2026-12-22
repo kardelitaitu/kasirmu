@@ -2250,3 +2250,76 @@ fn cursor_stalled_is_true_only_for_a_repeated_non_null_cursor() {
         "the server ending the stream is not a stall"
     );
 }
+
+// ── Batching: a large backlog must not become one request per item ──────
+
+/// The transport's per-item stamp margin is charged PER ITEM inside the
+/// chunker. The old accounting subtracted `margin * backlog_len` from the
+/// budget before batching, so at ~`MAX_BATCH_BYTES / STAMP_GROWTH_BYTES` (≈504)
+/// queued items the budget hit zero and EVERY item became its own POST — the
+/// drain collapsing exactly when a reconnect makes the queue largest.
+#[tokio::test]
+async fn engine_batches_a_large_backlog_instead_of_one_request_per_item() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let (server_url, requests) = crate::test_helpers::spawn_counting_push_server().await;
+    let db = migrations::fresh_db();
+    let store = Store::new(&db);
+    for i in 0..600 {
+        store
+            .enqueue_offline(
+                "settings.update",
+                &format!(r#"{{"key":"k{i}","value":"{i}"}}"#),
+            )
+            .unwrap();
+    }
+    // STAMPED — the margin only exists for a stamping transport, which is the
+    // shape this test is about (both shipped push paths stamp). Without this
+    // the old accounting would be invisible and the assertion vacuous.
+    let engine = SyncEngine::new(SyncConfig {
+        server_url,
+        api_key: None,
+    })
+    .with_vector_stamping("terminal-round-48", 1);
+    engine
+        .run_sync_cycle(&store)
+        .await
+        .expect("the cycle must drain the backlog");
+
+    let sent = requests.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(sent > 0, "the backlog must have been pushed");
+    assert!(
+        sent <= 60,
+        "600 queued items must batch, not send one request per item (sent {sent})"
+    );
+    assert_eq!(
+        store.pending_offline_count().unwrap(),
+        0,
+        "the whole backlog synced"
+    );
+}
+
+/// The chunker's own contract with a margin: every item is charged
+/// `estimate_item_bytes + margin`, so a budget that fits K items yields
+/// ceil(n/K) batches even when is the backlog is far larger than the budget.
+#[test]
+fn build_batches_charges_the_margin_per_item_not_per_backlog() {
+    let items: Vec<kasirmu_core::offline::OfflineQueueItem> = (0..2000)
+        .map(|i| {
+            kasirmu_core::offline::OfflineQueueItem::new(
+                "settings.update",
+                format!(r#"{{"key":"k{i}","value":"{i}"}}"#),
+            )
+        })
+        .collect();
+    let margin = transport_margin_per_item(true);
+    let batches = build_batches_with_margin(&items, push_batch_budget(), margin);
+    let total: usize = batches.iter().map(|b| b.len()).sum();
+    assert_eq!(total, items.len(), "no item is dropped or duplicated");
+    assert!(
+        batches.len() < 200,
+        "2000 items must not become 2000 single-item batches (got {})",
+        batches.len()
+    );
+}

@@ -413,13 +413,11 @@ pub(super) async fn run_tick(
                 // ESTIMATE, so it must be handed the budget left after the
                 // transport's own additions — the stamp's payload regrowth when
                 // this transport stamps, and the body's brackets/separators.
-                let budget = crate::MAX_BATCH_BYTES
-                    .saturating_sub(
-                        crate::transport_margin_per_item(transport.stamps_payloads())
-                            * pending.len(),
-                    )
-                    .saturating_sub(crate::TRANSPORT_MARGIN_BASE_BYTES);
-                let batches = crate::build_batches(&pending, budget);
+                let batches = crate::build_batches_with_margin(
+                    &pending,
+                    crate::push_batch_budget(),
+                    crate::transport_margin_per_item(transport.stamps_payloads()),
+                );
 
                 // Phase 3: push + apply, batch by batch. `push_batches` applies
                 // each batch's outcomes before sending the next (SYNC-02: the

@@ -287,6 +287,16 @@ pub const fn transport_margin_per_item(stamps: bool) -> usize {
 /// per boundary for their own escaping. See [`transport_margin_per_item`].
 pub const TRANSPORT_MARGIN_BASE_BYTES: usize = 1024;
 
+/// The transport budget to hand [`build_batches_with_margin`] for a push path.
+///
+/// [`MAX_BATCH_BYTES`] less only the body's fixed slack: the per-item stamp
+/// growth is charged inside the chunk loop (per item actually batched), never
+/// multiplied by the backlog length.
+#[must_use]
+pub const fn push_batch_budget() -> usize {
+    MAX_BATCH_BYTES.saturating_sub(TRANSPORT_MARGIN_BASE_BYTES)
+}
+
 /// Split pending items into batches that each carry a conservative estimate of
 /// at most `max_bytes` bytes of JSON. Ensures at least one item per batch (no
 /// empty requests) and never drops the last partial batch.
@@ -301,12 +311,11 @@ pub const TRANSPORT_MARGIN_BASE_BYTES: usize = 1024;
 /// # `max_bytes` must already be a TRANSPORT budget (O-M34)
 ///
 /// Each item is charged [`estimate_item_bytes`] — a conservative estimate, not
-/// its exact serialised length. So `max_bytes` is `MAX_BATCH_BYTES` MINUS the
-/// margins the caller's transport needs: [`transport_margin_per_item`] times
-/// the planned item count, plus [`TRANSPORT_MARGIN_BASE_BYTES`]. A stamped
-/// reqwest push therefore passes
-/// `MAX_BATCH_BYTES - transport_margin_per_item(true) * n - TRANSPORT_MARGIN_BASE_BYTES`.
-/// The estimate can only ever make batches SMALLER than the old exact
+/// its exact serialised length. A stamped reqwest push passes
+/// [`push_batch_budget`] (`MAX_BATCH_BYTES - TRANSPORT_MARGIN_BASE_BYTES`) and
+/// [`transport_margin_per_item(true)`](transport_margin_per_item) to
+/// [`build_batches_with_margin`], which adds the margin to every item it
+/// batches. The estimate can only ever make batches SMALLER than the old exact
 /// measurement would, never larger — the safe direction against a body limit.
 ///
 /// # The one clone that stays
@@ -319,6 +328,24 @@ pub const TRANSPORT_MARGIN_BASE_BYTES: usize = 1024;
 pub fn build_batches(
     items: &[kasirmu_core::offline::OfflineQueueItem],
     max_bytes: usize,
+) -> Vec<Vec<kasirmu_core::offline::OfflineQueueItem>> {
+    build_batches_with_margin(items, max_bytes, 0)
+}
+
+/// [`build_batches`] with the transport's per-item growth charged PER ITEM, not
+/// per planned backlog.
+///
+/// The stamp's payload regrowth ([`transport_margin_per_item`]) is incurred by
+/// every item that actually reaches the wire, so it belongs in each item's cost
+/// inside the chunk loop. Charging it against the whole backlog instead (the
+/// caller used to pass `MAX_BATCH_BYTES - margin * n`) makes the budget shrink
+/// as the backlog grows: at `MAX_BATCH_BYTES / STAMP_GROWTH_BYTES` ≈ 500 queued
+/// items the budget reaches zero and every item becomes its own request — the
+/// drain collapses exactly when a reconnect makes the queue largest.
+pub fn build_batches_with_margin(
+    items: &[kasirmu_core::offline::OfflineQueueItem],
+    max_bytes: usize,
+    per_item_margin: usize,
 ) -> Vec<Vec<kasirmu_core::offline::OfflineQueueItem>> {
     // O-M34: the order is a permutation of INDEXES into `items`, so the
     // backlog is never copied just to be sorted. The key is NOT re-implemented
@@ -341,8 +368,9 @@ pub fn build_batches(
     // applied to it IS the transmit order over `items`.
     for index in order {
         let item = &items[index];
-        // Conservative JSON size of this item alone — see `estimate_item_bytes`.
-        let item_bytes = estimate_item_bytes(item);
+        // Conservative JSON size of this item alone — see `estimate_item_bytes`
+        // — plus the transport growth this item will gain on the wire.
+        let item_bytes = estimate_item_bytes(item) + per_item_margin;
 
         // If adding this item would exceed the budget and we already have
         // items in the current batch, finalise and start a new batch.
@@ -850,12 +878,12 @@ impl SyncEngine {
             // the budget it is given must leave room for what the transport adds
             // on top of it (the stamp's payload regrowth, and the body's own
             // brackets/separators). See `build_batches`.
-            let budget = MAX_BATCH_BYTES
-                .saturating_sub(
-                    transport_margin_per_item(self.transport.stamps_payloads()) * pending.len(),
-                )
-                .saturating_sub(TRANSPORT_MARGIN_BASE_BYTES);
-            let batches = build_batches(&pending, budget);
+            let budget = push_batch_budget();
+            let batches = build_batches_with_margin(
+                &pending,
+                budget,
+                transport_margin_per_item(self.transport.stamps_payloads()),
+            );
             batch_count = batches.len();
             for (batch_idx, batch) in batches.iter().enumerate() {
                 let batch_items = batch.len();
