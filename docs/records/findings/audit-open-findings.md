@@ -7489,3 +7489,31 @@ concurrent or replayed payment cannot over-collect; affected-row count 0 rolls b
 every top-up writes its own ledger row — two calls are two genuine top-ups, not a silent
 double credit. (3) `freeze`/`unfreeze`: compare-and-set with `WHERE status = expected`, so a
 rival writer is refused rather than silently overwritten.
+
+## RECEIVABLE-OVERCOLLECT-BOUND — the paid total cannot pass the amount owed (`VERIFIED 2026-12-22`, round 33)
+
+**Status: VERIFIED, no defect.** Two tests now pin the guarantee that a receivable can never
+book more than it is owed — `d85269e59` and `1652e8d1c`
+(`crates/kasirmu-core/src/db/receivables_tests.rs`).
+
+**Mechanism.** `apply_paid_delta_in_tx` (`crates/kasirmu-core/src/db/receivables.rs:48-74`)
+executes `UPDATE receivables SET paid_minor = paid_minor + ?2, status = CASE … WHERE tenant_id
+= ?1 AND id = ?4 AND status IN ('open','partial') AND paid_minor + ?2 <= amount_minor`. The
+bound and the `open → partial → paid` derivation are evaluated by SQLite against the OLD row,
+so a caller whose snapshot is stale still cannot push `paid_minor` past `amount_minor`; a
+zero-row result rolls the caller's transaction back. `record_receivable_payment` adds a
+pre-check for the friendlier field-named error, but the SQL predicate is what holds when the
+pre-check's read is stale.
+
+**Tests.** (1) `the_sql_bound_refuses_a_delta_that_would_over_collect_a_stale_snapshot` drives
+the private applier with a deliberately stale expectation (300 paid, another 300 offered on
+500) and requires `0` rows matched; proven red by neutralising the predicate to `1 = 1`.
+(2) `concurrent_payments_never_over_collect` runs two real connections against one file DB
+(10 fresh databases, barrier-synchronised) and asserts `paid_minor` equals the sum of
+`receivable_payments` rows and never exceeds the amount. Honest scope: that second test proves
+the API invariant under real interleaving, NOT the SQL predicate — with the predicate removed
+it stays green because the pre-check's read catches the rival; the deterministic test is the
+one that isolates the predicate. Recorded so nobody reads a green race test as proof of the
+SQL bound.
+
+**Also cleared in the same sweep (no test needed).** `/opt/homebrew/bin/rustc`: none.
