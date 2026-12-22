@@ -8040,6 +8040,34 @@ each proven RED by removing the corresponding branch (stamp parse → 2 fail; ma
 sanitisation → 1 fail). `kasirmu-cloud` 437 passed / 46 ignored, clippy `-D warnings`
 clean.
 
+## OUTBOX-DEAD-LETTER-SILENT-01 — a webhook that would never be delivered again vanished without a trace (`FIXED 2026-12-22`, found 2026-12-22 round 40)
+
+**Status: FIXED** in `c1774707c` — measured, fixed, regressed.
+
+**Defect.** The outbox drain (`apps/cloud-server/src/outbox.rs`) claims a row as `delivering`
+with a 600 s lease, retries with backoff, and on the last attempt sets `status = 'dead_letter'`,
+`next_attempt_at = NULL` — the terminal state. That transition recorded the reason in
+`last_error` and nothing else: no log line, no metric, and the module's own header states there
+is no admin route that lists outbox rows. A dead letter is therefore invisible to every operator
+and to every alerting rule, in a system where the module doc admits at-least-once delivery (a
+crash between the POST and the `delivered` mark re-delivers the same `event_id` on the next
+cycle).
+
+**Blast radius.** Every webhook or mail notification that permanently fails disappears silently;
+the absence is only noticed when a downstream system reports missing events. Nothing bounded it
+before: `attempts` and `last_error` lived only in the row nobody could read.
+
+**Fix.** The SQLite and Postgres drain arms now increment
+`OUTBOX_DEAD_LETTERED_TOTAL{topic}` and emit `tracing::error!` with the entry id, topic, attempt
+count and reason at the moment of death; `OUTBOX_DEAD_LETTER_ROWS` is refreshed from
+`COUNT(*) WHERE status = 'dead_letter'` after each cycle (best effort), so the standing backlog
+is exposed by the metrics registry the server already serves.
+
+**Regression test.** `a_dead_letter_is_observable_in_logs_and_metrics` (`outbox_tests.rs`)
+zeroes the gauge, drains a `max_attempts = 1` entry against a refusing deliverer, then asserts
+`dead_letter` status, the retained reason, a counter delta and a non-zero gauge; proven RED with
+the instrumentation removed. `kasirmu-cloud` 438 passed / 46 ignored, clippy `-D warnings` clean.
+
 ---
 
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
