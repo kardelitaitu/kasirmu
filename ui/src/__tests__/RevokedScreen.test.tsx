@@ -10,34 +10,32 @@
 // still VIEW AND EXPORT their own data even though §2.5 refuses every session.
 // That promise is what these tests hold up.
 
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { act, screen, waitFor, fireEvent } from "@testing-library/react";
-import { renderWithProvidersSync } from "@/__tests__/test-utils/render";
-import RevokedScreen from "@/features/auth/RevokedScreen";
-import { DATA_TYPES } from "@/features/settings/dataManagementModel";
-import type * as ToastModule from "@/components/Toast";
-import sharedFtl from "@/locales/shared.ftl?raw";
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { act, screen, waitFor, fireEvent } from '@testing-library/react';
+import { renderWithProvidersSync } from '@/__tests__/test-utils/render';
+import RevokedScreen from '@/features/auth/RevokedScreen';
+import { DATA_TYPES } from '@/features/settings/dataManagementModel';
+import type * as ToastModule from '@/components/Toast';
+import sharedFtl from '@/locales/shared.ftl?raw';
 
 const mockPickExportPath = vi.fn();
 const mockExport = vi.fn();
 const mockAddToast = vi.fn();
 
-vi.mock("@/api/data", () => ({
+vi.mock('@/api/data', () => ({
   pickExportPath: (...args: unknown[]) => mockPickExportPath(...args),
   exportDataWithoutSession: (...args: unknown[]) => mockExport(...args),
 }));
 
-vi.mock("@/components/StatusBar", () => ({
+vi.mock('@/components/StatusBar', () => ({
   default: () => <div data-testid="status-bar" />,
 }));
 
-vi.mock("@/components/Toast", async (importOriginal) => {
+vi.mock('@/components/Toast', async (importOriginal) => {
   const actual = await importOriginal<typeof ToastModule>();
   return {
     ...actual,
-    useToast: () => ({
-      addToast: (...args: unknown[]) => mockAddToast(...args),
-    }),
+    useToast: () => ({ addToast: (...args: unknown[]) => mockAddToast(...args) }),
   };
 });
 
@@ -47,72 +45,54 @@ beforeEach(() => {
   mockAddToast.mockReset();
 });
 
-const renderScreen = () =>
-  renderWithProvidersSync(<RevokedScreen />, sharedFtl);
+const renderScreen = () => renderWithProvidersSync(<RevokedScreen />, sharedFtl);
 
-describe("RevokedScreen — the revoked merchant can still get their data out", () => {
-  it("renders the suspension notice and an export control", () => {
+describe('RevokedScreen — the revoked merchant can still get their data out', () => {
+  it('renders the suspension notice and an export control', () => {
     renderScreen();
 
-    expect(screen.getByTestId("revoked-screen")).toBeInTheDocument();
+    expect(screen.getByTestId('revoked-screen')).toBeInTheDocument();
     // The screen is headed and the control is named, so a reader can act on it.
-    expect(
-      screen.getByRole("heading", { name: /Account suspended/i }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /Export all local store data/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Account suspended/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export all local store data/i })).toBeInTheDocument();
 
     // The aria-label REPLACES the visible text as the accessible name, so a
     // screen-reader user hears the descriptive sentence rather than the button's
     // four visible words. Asserted because this is a deliberate choice: dropping
     // the attribute would silently downgrade the announcement to "Export my data"
     // with no test noticing.
-    const button = screen.getByRole("button", {
-      name: /Export all local store data/i,
-    });
+    const button = screen.getByRole('button', { name: /Export all local store data/i });
     expect(button).toHaveAttribute(
-      "aria-label",
-      "Export all local store data to an encrypted package",
+      'aria-label',
+      'Export all local store data to an encrypted package',
     );
   });
 
-  it("opens ONE save dialog when Export is double-tapped", async () => {
+  it('opens ONE save dialog when Export is double-tapped', async () => {
     // Two taps would open two native save dialogs and could start two whole-database
     // exports at once — on the one screen that exists to get a locked-out merchant's
     // data out.
     let release: ((v: string | null) => void) | undefined;
-    mockPickExportPath.mockReturnValue(
-      new Promise((res) => {
-        release = res;
-      }),
-    );
-    mockExport.mockResolvedValue({ path: "/tmp/x.kasirpkg", sizeBytes: 1 });
+    mockPickExportPath.mockReturnValue(new Promise((res) => { release = res; }));
+    mockExport.mockResolvedValue({ path: '/tmp/x.kasirpkg', sizeBytes: 1 });
     renderScreen();
 
-    const btn = screen.getByRole("button", {
-      name: /Export all local store data/i,
-    });
+    const btn = screen.getByRole('button', { name: /Export all local store data/i });
     await act(async () => {
       fireEvent.click(btn);
       fireEvent.click(btn);
     });
 
-    release?.("/tmp/x.kasirpkg");
+    release?.('/tmp/x.kasirpkg');
     await waitFor(() => expect(mockPickExportPath).toHaveBeenCalledTimes(1));
   });
 
-  it("exports every data type the promise covers, with the picked output path", async () => {
-    mockPickExportPath.mockResolvedValue("/tmp/merchant-export.kasirpkg");
-    mockExport.mockResolvedValue({
-      path: "/tmp/merchant-export.kasirpkg",
-      sizeBytes: 1,
-    });
+  it('exports every data type the promise covers, with the picked output path', async () => {
+    mockPickExportPath.mockResolvedValue('/tmp/merchant-export.kasirpkg');
+    mockExport.mockResolvedValue({ path: '/tmp/merchant-export.kasirpkg', sizeBytes: 1 });
     renderScreen();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /Export all local store data/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /Export all local store data/i }));
 
     await waitFor(() => {
       expect(mockExport).toHaveBeenCalledTimes(1);
@@ -120,12 +100,12 @@ describe("RevokedScreen — the revoked merchant can still get their data out", 
     // The four types are the promise's shape: a merchant locked out of selling
     // must still recover sales, products, customers and settings. Stock travels
     // inside the product rows, which is why there is no `inventory` arm — and the
-    // bridge now refuses a token that names no arm (BR-C7), so asking for one
+    // bridge now refuses a token that names no arm (BR-EXPORT-TYPES-UNKNOWN-01), so asking for one
     // would fail this export instead of quietly omitting it.
     expect(mockExport).toHaveBeenCalledWith({
-      types: ["sales", "products", "customers", "settings"],
-      password: "",
-      outputPath: "/tmp/merchant-export.kasirpkg",
+      types: ['sales', 'products', 'customers', 'settings'],
+      password: '',
+      outputPath: '/tmp/merchant-export.kasirpkg',
     });
 
     // Detector for the same drift in either direction: every token this screen
@@ -133,27 +113,22 @@ describe("RevokedScreen — the revoked merchant can still get their data out", 
     const sent = (mockExport.mock.calls[0]?.[0] as { types: string[] }).types;
     const known = DATA_TYPES.map((t) => t.key as string);
     for (const type of sent) {
-      expect(
-        known,
-        `RevokedScreen sent "${type}", which no export arm matches`,
-      ).toContain(type);
+      expect(known, `RevokedScreen sent "${type}", which no export arm matches`).toContain(type);
     }
     await waitFor(() => {
       expect(mockAddToast).toHaveBeenCalledWith(
-        expect.objectContaining({ type: "success" }),
+        expect.objectContaining({ type: 'success' }),
       );
     });
   });
 
-  it("does NOT export when the merchant cancels the file picker", async () => {
+  it('does NOT export when the merchant cancels the file picker', async () => {
     // pickExportPath resolves null when the user dismisses the dialog. Exporting
     // anyway would write a package the merchant never chose a home for.
     mockPickExportPath.mockResolvedValue(null);
     renderScreen();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /Export all local store data/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /Export all local store data/i }));
 
     await waitFor(() => {
       expect(mockPickExportPath).toHaveBeenCalled();
@@ -161,59 +136,43 @@ describe("RevokedScreen — the revoked merchant can still get their data out", 
     expect(mockExport).not.toHaveBeenCalled();
     // And the control must come back, not stay stuck in its exporting state.
     await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: /Export all local store data/i }),
-      ).not.toBeDisabled();
+      expect(screen.getByRole('button', { name: /Export all local store data/i })).not.toBeDisabled();
     });
   });
 
-  it("reports a failed export without leaking the backend error text", async () => {
+  it('reports a failed export without leaking the backend error text', async () => {
     // ERR-10: raw backend text must never reach a user-facing surface. The toast
     // goes through plainErrorMessage, so the SQL/identifier a Rust error can carry
     // does not appear.
-    mockPickExportPath.mockResolvedValue("/tmp/x.kasirpkg");
-    mockExport.mockRejectedValue(
-      new Error("SQLITE_ERROR: no such table: secret_table"),
-    );
+    mockPickExportPath.mockResolvedValue('/tmp/x.kasirpkg');
+    mockExport.mockRejectedValue(new Error('SQLITE_ERROR: no such table: secret_table'));
     renderScreen();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /Export all local store data/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /Export all local store data/i }));
 
     await waitFor(() => {
       expect(mockAddToast).toHaveBeenCalledWith(
-        expect.objectContaining({ type: "error" }),
+        expect.objectContaining({ type: 'error' }),
       );
     });
-    const toast = mockAddToast.mock.calls.find(
-      (c) => (c[0] as { type: string }).type === "error",
-    )![0] as { message: string };
-    expect(toast.message).not.toContain("secret_table");
-    expect(toast.message).not.toContain("SQLITE_ERROR");
+    const toast = mockAddToast.mock.calls.find((c) => (c[0] as { type: string }).type === 'error')![0] as { message: string };
+    expect(toast.message).not.toContain('secret_table');
+    expect(toast.message).not.toContain('SQLITE_ERROR');
   });
 
-  it("disables the control while an export is in flight", async () => {
+  it('disables the control while an export is in flight', async () => {
     // Exporting is slow and writes a file; a second click must not start a second
     // export over the same path.
     let release: (v: unknown) => void = () => {};
-    mockPickExportPath.mockResolvedValue("/tmp/slow.kasirpkg");
-    mockExport.mockReturnValue(
-      new Promise((r) => {
-        release = r;
-      }),
-    );
+    mockPickExportPath.mockResolvedValue('/tmp/slow.kasirpkg');
+    mockExport.mockReturnValue(new Promise((r) => { release = r; }));
     renderScreen();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /Export all local store data/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /Export all local store data/i }));
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: /Export all local store data/i }),
-      ).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Export all local store data/i })).toBeDisabled();
     });
-    release({ path: "/tmp/slow.kasirpkg" });
+    release({ path: '/tmp/slow.kasirpkg' });
   });
 });
