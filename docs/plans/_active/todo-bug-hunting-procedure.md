@@ -2378,6 +2378,20 @@ mixed tender (`sales_crud.rs:82-89`). Register entry pinned with a "do not add t
 Second null round in a row. Next unit is a NEW shape, not this surface: read-then-write TOCTOU
 inside a transaction (no census measures it).
 
+### Round 91 (executed 2026-12-22) — a stale read wrote an absolute money total
+
+The TOCTOU shape from round 90's hand-off, hunted with one subagent (reachable concurrency only).
+Winner: `record_receivable_payment` / `record_payable_payment` read the row outside the tx, checked
+the balance against that snapshot, then wrote an ABSOLUTE `paid_minor` - two collectors could leave
+the stored total short of the payment ledger. Fixed `2f05d8c6e` (relative + bound in the WHERE,
+status derived in SQL, `apply_paid_delta_in_tx` extracted so the refusal is driveable), two tests,
+3781 passed. Statement-level Red, not a race reproduction - said so in the journal.
+
+Left open with evidence: cloud-server sync push high-water mark (read in its own tx before the
+insert tx; needs a per-tenant advisory lock on PG, unverifiable here), purchase-order receive and
+`update_stock_count` status guards (same read-outside-tx shape, no shipped surface to interleave
+them today).
+
 ### Round 55 (executed 2026-12-14) - bug hunt: the image push counter lost updates, and the census that found it graded 17 phantom doors
 
 **IMG-WORKER-RACE-01 + TOOLING-CWTFQPARAM-01, both closed at 780f03387 / 79071b245.**

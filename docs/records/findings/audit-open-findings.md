@@ -7112,3 +7112,46 @@ crediting the whole line's ingredients (50 vs 45).
 behaviour lives. The refund path is a directory (`refunds.rs` + `refunds/credit.rs`);
 the first grep scanned one of the two files and produced a plausible, fully wrong
 finding. Measure before filing.
+
+## `RECEIVABLE-PAID-ABSOLUTE-01` — a stale read wrote an absolute paid total (FIXED 2026-12-22 round 91, `2f05d8c6e`)
+
+**Where.** `crates/kasirmu-core/src/db/receivables.rs::record_receivable_payment` and its
+twin `payables.rs::record_payable_payment`. Both read the row through `get_receivable`/
+`get_payable` **outside** the transaction, checked `new_paid <= amount` against that
+snapshot, then wrote an ABSOLUTE total inside the tx:
+`SET paid_minor = ?2, status = ?3, settled_at = ?4 WHERE … AND status IN ('open','partial')`.
+The `status` predicate catches a terminal transition and nothing else.
+
+**Why it is a defect.** Two collectors on a 100_000 receivable both read `paid = 0`, both
+pass the bound, both update (`status` is still `open`), and the row ends at the second
+payment's value while `receivable_payments` holds both rows — the stored total and the
+ledger disagree, and a receivable that was fully collected stays `partial`. The invariant
+broken is `receivables.paid_minor == SUM(receivable_payments.amount_minor)`. Same shape as
+COR-25 in `refunds.rs` (a money guard judged on a value read outside the write's tx), which
+is why that module's header is the reference.
+
+**Reachability, stated plainly.** Latent on today's desktop: one store connection behind a
+mutex and a single-instance guard, and no receivables/payables route exists in
+`kasirmu-api`/`kasirmu-local-api`. It becomes live the moment a second writer opens the
+store DB read-write (a CLI/admin tool or an API route), which is exactly the kind of change
+that would not think to look here.
+
+**Fix.** The write is now relative and bounded in the statement —
+`SET paid_minor = paid_minor + ?2 … WHERE … AND paid_minor + ?2 <= amount_minor` — with
+`status`/`settled_at` derived in SQL (every SET expression sees the OLD row, so the CASE and
+the predicate are judged on the same authoritative total). The write moved into
+`apply_paid_delta_in_tx` so the refusal is driveable from a test. The Rust-side pre-check
+stays as a fast, well-worded refusal; it is no longer what protects the invariant.
+
+**Tests** (`receivables_tests.rs`): `over_collecting_delta_is_refused_by_the_statement`
+drives the helper with a delta sized against the OLD snapshot while the row already holds
+60_000 of 100_000 — the statement must change nothing — and
+`paid_total_always_equals_the_payment_ledger` pins `paid == SUM(payments)` end to end.
+Verified: core `--lib` 3781 passed / 1 ignored; `db::receivables` 12/12, `db::payables`
+16/16.
+
+**Not fixed, recorded.** `purchase_orders.rs:378-402` (and `:455-480`) read the PO outside
+the tx, check `status == "approved"`, then `UPDATE … SET status='received'` with no
+`AND status='approved'` — two receives both add stock. `stock_counts.rs:264-287` reads the
+count status before the tx and its comment claims the read "and this UPDATE are one unit of
+work". Both are the same reachability story: no shipped surface can interleave today.

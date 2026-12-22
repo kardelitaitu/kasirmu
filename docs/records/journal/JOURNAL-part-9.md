@@ -6425,3 +6425,28 @@ to exhaustion (transaction doors, conn-param multi-writes, INSERT OR REPLACE res
 chaining, tax-rate stamps, settings migration cleanup) was already hardened, and the two remaining
 register leads are owner-gated. The unpicked shape is read-then-write TOCTOU INSIDE a transaction,
 which no census in this repo has measured — that is the next unit, not another pass over this surface.
+
+## Round 91 (2026-12-22, ~22:56 +07) — the COR-25 shape was still alive in receivables/payables
+
+Subagent-assisted sweep for guards read OUTSIDE the write's transaction (`toctou-hunter`, brief:
+money/stock/quota, reachable concurrency only). It returned one reachable cloud-server finding
+(sync push high-water mark read in its own tx before the insert tx, ms-scale window, needs a
+per-tenant advisory lock - NOT repaired here, PG fix unverified without a live server) and two
+latent money/stock ones. I took the deterministic one: `record_receivable_payment` and its payable
+twin wrote an ABSOLUTE `paid_minor` computed from a pre-transaction read, so two collectors could
+leave the stored total short of the ledger. Same shape as COR-25, same module family as the
+refunds guard that was already fixed - the sibling nobody re-checked.
+
+Fix `2f05d8c6e`: relative increment + the balance bound in the WHERE, status/settled_at derived in
+SQL, write extracted as `apply_paid_delta_in_tx` so the refusal is driveable. Two tests, verified
+3781 passed. TDD caveat, stated rather than papered over: on a single connection the interleave
+cannot be produced, so the helper test drives the STATEMENT with a stale-sized delta - it fails
+against the old absolute SQL by construction, but it is a statement-level Red, not a race
+reproduction. Recording that distinction is the point; a race test here would have been flaky and
+would have proven less.
+
+Clippy on the crate is RED right now for a reason that is not mine:
+`crates/kasirmu-core/src/db/sales_lifecycle_tests.rs:281` and `:827` call `.as_str()` on a String,
+which is unstable (`str_as_str`, E0658) - another lane's in-flight file, left untouched per the
+shared-tree rule. Tests were green; the commit was blocked once by the pre-commit rustfmt step and
+landed after `rustfmt --edition 2024` on my three files.
