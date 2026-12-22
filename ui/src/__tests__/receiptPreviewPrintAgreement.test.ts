@@ -53,18 +53,19 @@ describe('receipt preview/print agreement (IDR)', () => {
     ).toBe(printed);
   });
 
-  it('caps the fraction for every exp-0 currency, and keeps 2 for USD', () => {
-    // The cap is the exponent rule, not an IDR special case.
+  it('lets the currency exponent decide the fraction, for every currency', () => {
+    // PREVIEW-CURRENCY-MAJOR-UNITS-01 (round 127) rewrote what this case measures. It
+    // used to pin the MAJOR-unit convention — "15" meaning fifteen dollars — because
+    // that is what the formatter did. The app's `Money` is minor units everywhere and
+    // so is the renderer's input, so 15 is fifteen CENTS: `0.15`.
+    // exp-0 currencies still print no fraction at all.
     expect(formatPrice(1500, false, 'JPY', 'dot', 2, false)).toBe('1500');
     expect(formatPrice(1500, false, 'KRW', 'dot', 2, false)).toBe('1500');
-    // An exp-2 currency is unchanged: the caller asking for 2 gets 2.
-    // (`formatPrice` takes the MAJOR number and renders `fractionDigits` zeros after
-    // the separator — it is a display formatter, not a minor-unit converter.)
-    expect(formatPrice(15, false, 'USD', 'dot', 2, false)).toBe('15.00');
-    // KWD is exp-3; a caller asking for 2 must not be RAISED to 3.
-    expect(formatPrice(15, false, 'KWD', 'dot', 2, false)).toBe('15.00');
-    // ...but a caller asking for 3 on KWD gets 3.
-    expect(formatPrice(15, false, 'KWD', 'dot', 3, false)).toBe('15.000');
+    expect(formatPrice(15, false, 'USD', 'dot', 2, false)).toBe('0.15');
+    // A caller cannot shorten the fraction below the exponent: that would print a
+    // wrong number, not a shorter one. KWD (exp 3) keeps all three digits.
+    expect(formatPrice(15, false, 'KWD', 'dot', 2, false)).toBe('0.015');
+    expect(formatPrice(15, false, 'KWD', 'dot', 3, false)).toBe('0.015');
   });
 
   it('groups thousands when configured, which D6 made the printer able to do', () => {

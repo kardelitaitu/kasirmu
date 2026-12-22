@@ -95,7 +95,12 @@ describe('approxCols', () => {
 describe('formatPrice', () => {
   it('renders the major part verbatim, matching the ESC/POS renderer (no grouping)', () => {
     expect(formatPrice(85255, false, 'IDR')).toBe('85255');
-    expect(formatPrice(93000, false, 'USD')).toBe('93000');
+    // PREVIEW-CURRENCY-MAJOR-UNITS-01: amounts are MINOR units, as everywhere else in
+    // the app and as the renderer's `format_money` reads them — 93 000 cents is
+    // $930.00. Before this the integer was printed raw, which coincided with the
+    // truth only for an exp-0 currency (IDR, the default screen), and was 100× out
+    // for every other one.
+    expect(formatPrice(93000, false, 'USD')).toBe('930.00');
   });
 
   it('prefixes IDR with "Rp "', () => {
@@ -108,8 +113,10 @@ describe('formatPrice', () => {
     // (receipt.rs:403-421) — `$` for USD/SGD/HKD, the code itself for an unknown one.
     // The preview used to print the raw code, so an SGD store previewed `SGD 35000`
     // for a receipt that prints `$350`.
-    expect(formatPrice(85255, true, 'USD')).toBe('$ 85255');
-    expect(formatPrice(85255, true, 'SGD')).toBe('$ 85255');
+    // The currency's exponent decides the fraction, so 85 255 cents is $852.55 —
+    // the paper prints the cents whatever the Show Decimals toggle says.
+    expect(formatPrice(85255, true, 'USD')).toBe('$ 852.55');
+    expect(formatPrice(85255, true, 'SGD')).toBe('$ 852.55');
   });
 
   it('handles zero', () => {
@@ -124,10 +131,10 @@ describe('formatPrice', () => {
     expect(formatPrice(85255, true, 'IDR', 'dot', 2)).toBe('Rp 85255');
     expect(formatPrice(85255, true, 'IDR', 'comma', 2)).toBe('Rp 85255');
     expect(formatPrice(85255, true, 'IDR', 'none', 2)).toBe('Rp 85255');
-    expect(formatPrice(85255, true, 'USD', 'dot', 2)).toBe('$ 85255.00');
-    expect(formatPrice(85255, true, 'USD', 'comma', 2)).toBe('$ 85255,00');
+    expect(formatPrice(85255, true, 'USD', 'dot', 2)).toBe('$ 852.55');
+    expect(formatPrice(85255, true, 'USD', 'comma', 2)).toBe('$ 852,55');
     // whole minor units render identically under dot/comma
-    expect(formatPrice(85255, true, 'USD', 'comma')).toBe('$ 85255');
+    expect(formatPrice(85255, true, 'USD', 'comma')).toBe('$ 852,55');
   });
 
   it('renders a negative amount with a leading minus', () => {
@@ -143,10 +150,13 @@ describe('formatPrice', () => {
     expect(formatPrice(10000, false, 'IDR', 'comma', 2, false)).toBe('10000');
 
     // With dot decimal separator (US convention): thousand separator is comma ','
-    expect(formatPrice(10000, false, 'USD', 'dot', 0, true)).toBe('10,000');
-    expect(formatPrice(10000, false, 'USD', 'dot', 0, false)).toBe('10000');
-    expect(formatPrice(10000, false, 'USD', 'dot', 2, true)).toBe('10,000.00');
-    expect(formatPrice(10000, false, 'USD', 'dot', 2, false)).toBe('10000.00');
+    expect(formatPrice(10000, false, 'IDR', 'dot', 0, true)).toBe('10,000');
+    expect(formatPrice(10000, false, 'IDR', 'dot', 0, false)).toBe('10000');
+    // 10 000 cents is $100.00; grouping applies to the integer part only.
+    expect(formatPrice(10000, false, 'USD', 'dot', 2, true)).toBe('100.00');
+    expect(formatPrice(1000000, false, 'USD', 'dot', 2, true)).toBe('10,000.00');
+    // Ungrouped, the same $100.00 — the fraction is never a grouping artefact.
+    expect(formatPrice(10000, false, 'USD', 'dot', 2, false)).toBe('100.00');
 
     // With currency prefix and large numbers
     expect(formatPrice(1250000, true, 'IDR', 'comma', 0, true)).toBe('Rp 1.250.000');

@@ -128,15 +128,29 @@ export function receiptCurrencySymbol(currency: string | null | undefined): stri
 }
 
 export const formatPrice = (
-  amount: number,
+  amountMinor: number,
   showCurrency: boolean,
   currency: string,
   decimalSeparator: DecimalSeparator = 'dot',
   fractionDigits = 0,
   showThousandsSeparator = false,
 ): string => {
-  const negative = amount < 0;
-  const rawMajor = Math.abs(Math.trunc(amount)).toString();
+  const negative = amountMinor < 0;
+  // PREVIEW-CURRENCY-MAJOR-UNITS-01: the sample figures are MINOR units, exactly like
+  // every `Money` in the app and like the renderer's `format_money`
+  // (kasirmu-hal/src/drivers/receipt.rs:357), which divides by the currency exponent
+  // before printing. This function used to print the raw integer, so for an exp-0
+  // currency (IDR — the default screen) nothing looked wrong, while a USD/SGD store
+  // previewed `$ 35000` for a receipt that prints `$350.00`: a hundredfold error on
+  // every line of the document a merchant uses to check the paper.
+  // An empty code keeps the screen's long-standing IDR default (exp 0), the same
+  // fallback the prefix below uses.
+  const code = currency || 'IDR';
+  const exponent = minorUnitExponent(code);
+  const factor = 10 ** exponent;
+  const abs = Math.abs(Math.trunc(amountMinor));
+  const rawMajor = Math.trunc(abs / factor).toString();
+  const rawFrac = abs % factor;
 
   const sep = decimalSeparator === 'comma' ? ',' : '.';
   const thousandChar = sep === ',' ? '.' : ',';
@@ -144,28 +158,22 @@ export const formatPrice = (
     ? rawMajor.replace(/\B(?=(\d{3})+(?!\d))/g, thousandChar)
     : rawMajor;
   // The fraction is capped by the CURRENCY'S canonical exponent, because that is the
-  // only thing the printer can render. `format_money`
-  // (kasirmu-hal/src/drivers/receipt.rs:333-365) delegates the decimal math to
-  // `foundation::format_minor`, which uses the currency's exponent — IDR is exp-0, so
-  // it yields a bare major part and `frac` is None. The renderer then falls to its
-  // `(_, _)` arm and prints the major ALONE, whatever `decimal_separator` says.
+  // only thing the printer can render (receipt.rs:357-389 delegates the decimal math
+  // to `foundation::format_minor`). IDR is exp-0, so asking for 2 digits yields none —
+  // the preview used to render `Rp 1.500,00` while the paper printed `Rp 1500`.
   //
-  // Without this cap, a caller passing `showDecimals ? 2 : 0` (as
-  // `RestaurantReceiptsScreen.tsx` does) made the IDR preview render
-  // `Rp 1.500,00` while the paper printed `Rp 1500`. The decimals knob is
-  // preview-only by construction: `ReceiptConfig` (receipt.rs:175-198) has no
-  // fraction-digits field, so no value for it can reach the printer. Verified
-  // 2026-10-13: the OTHER two knobs ARE on ReceiptConfig — `grouping` (:193,
-  // since D6) and `decimal_separator` (:181) — so only this one is preview-only,
-  // and the header above now says so instead of claiming a blanket symmetry.
-  const exponent = minorUnitExponent(currency);
-  const effectiveDigits = Math.min(fractionDigits, exponent);
-  const showFrac = decimalSeparator !== 'none' && effectiveDigits > 0;
-  const fraction = showFrac ? `${sep}${'0'.repeat(effectiveDigits)}` : '';
+  // The EXPONENT decides, exactly as the renderer's does. `fractionDigits` is kept for
+  // signature compatibility but cannot shorten the fraction: a caller asking for 0 on
+  // a USD amount would otherwise print `$ 852` for $852.55 — a wrong number rather
+  // than a shorter one. The paper prints the cents whatever the preview toggle says,
+  // so the faithful choice is to print them too.
+  void fractionDigits;
+  const showsFraction = decimalSeparator !== 'none' && exponent > 0;
+  const fraction = showsFraction ? `${sep}${String(rawFrac).padStart(exponent, '0')}` : '';
   // The paper prefixes the symbol and no space (`Rp109.000`); the preview keeps one
   // space for legibility, which is the ONE difference this formatter still owns.
   // An empty code keeps the screen's long-standing IDR default.
-  const prefix = showCurrency ? `${receiptCurrencySymbol(currency || 'IDR')} ` : '';
+  const prefix = showCurrency ? `${receiptCurrencySymbol(code)} ` : '';
   return `${negative ? '-' : ''}${prefix}${major}${fraction}`;
 };
 
