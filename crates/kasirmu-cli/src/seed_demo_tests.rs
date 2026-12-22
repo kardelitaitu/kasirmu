@@ -300,6 +300,47 @@ fn demo_tender_rows_splits_a_split_sale_in_two() {
 /// "no store-*.sqlite files here": the per-store loop was skipped, the command
 /// printed its no-files note, and still exited 0 with `Done.`.
 #[test]
+fn seed_demo_without_a_slice_refuses_and_writes_nothing() {
+    // CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` printed "No slice
+    // selected", still migrated the store, wrote the opening-stock ledger and
+    // exited 0 — setup-dev.ps1 then reported "Demo data loaded".
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("no-slice.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    // A pre-existing inventory row that the old code would have turned into
+    // an opening-stock movement.
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('p1','COFFEE','Coffee',350,'USD','retail');
+         INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('p1', 7, '2026-12-22T00:00:00.000Z');",
+    )
+    .unwrap();
+    let args = SeedDemoArgs {
+        retail: false,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+
+    let err = run_seed_demo(&conn, &args).expect_err("no slice must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("--retail") && rendered.contains("--all"),
+        "the refusal must name the slices: {rendered}"
+    );
+    let movements: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(movements, 0, "a refused run must write no opening ledger");
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(products, 1, "the store must be untouched");
+}
+
+#[test]
 fn seed_store_databases_propagates_a_directory_read_failure() {
     let dir = kasirmu_test_support::tempdir();
     let not_a_dir = dir.path().join("store-dir-is-a-file");

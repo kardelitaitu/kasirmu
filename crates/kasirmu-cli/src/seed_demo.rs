@@ -91,6 +91,18 @@ fn is_store_db_filename(fname: &str) -> bool {
 /// products, categories, inventory, customers). The per-store databases
 /// are used by ADR #7 scoped commands (`list_products_scoped`, etc.).
 pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
+    // CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` printed "No slice
+    // selected" but carried on: it opened the database, ran migrations, wrote
+    // the demo opening-stock ledger into whatever store it pointed at, printed
+    // "Done." and exited 0. `scripts/dev/setup-dev.ps1` even reported "Demo
+    // data loaded" for that run. Refuse before touching the connection — a
+    // selection is required, not optional.
+    if !args.all && !args.retail && !args.restaurant {
+        anyhow::bail!(
+            "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was read, migrated or written."
+        );
+    }
+
     // Disable FK checks during bulk seeding for performance and to avoid
     // ordering issues. Demo data is self-consistent; FKs will be checked
     // when re-enabled at the end.
@@ -115,11 +127,6 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
         eprintln!("Seeding restaurant POS demo data ({days} days)...");
         seed_restaurant(conn, days)?;
     }
-    if !args.all && !args.retail && !args.restaurant {
-        eprintln!("No slice selected. Use --retail, --restaurant, or --all.");
-        eprintln!("Example: kasir seed-demo --all --days 90");
-    }
-
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
 
     // DEMO-SEED-NO-OPENING-LEDGER-01: the slices above write sales, products

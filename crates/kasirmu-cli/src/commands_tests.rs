@@ -885,6 +885,35 @@ fn restore_removes_wal_sidecars_and_replaces_database() {
 
 // ── CLI-READ-GHOST-01: a read lane must not create the database ──────
 
+/// CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` is refused before the
+/// database is opened, so a mistyped --db creates no file and no sidecars.
+#[test]
+fn seed_demo_without_a_slice_refuses_before_opening_a_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-seed-noslice");
+    let path = dir.path().join("ghost.db");
+    let command = Command::SeedDemo(SeedDemoArgs {
+        retail: false,
+        restaurant: false,
+        all: false,
+        days: 1,
+    });
+    let err = match super::open_for_command(&command, path.to_str().unwrap()) {
+        Ok(_) => panic!("bare seed-demo must refuse"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("--retail"),
+        "names the slices: {err}"
+    );
+    assert!(!path.exists(), "no database file may be created");
+    for sidecar in ["ghost.db-wal", "ghost.db-shm"] {
+        assert!(
+            !dir.path().join(sidecar).exists(),
+            "no {sidecar} may be created"
+        );
+    }
+}
+
 /// A read/inspection lane pointed at a path that does not exist must refuse
 /// BEFORE opening anything: `open_db` would create a ghost database (and its
 /// sidecars), and the very next statement would report "no such table" about
