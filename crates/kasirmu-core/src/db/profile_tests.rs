@@ -529,6 +529,46 @@ fn assign_role_guarded_denies_incomplete_profile() {
     assert_eq!(role, "role-sens");
 }
 
+/// ROLE-GRANTS-CORRUPT-FAILOPEN-01. `role_grants_sensitive` parsed the role's
+/// `permissions` JSON with `unwrap_or_default()`, reading an unreadable grant set as
+/// "this role grants nothing sensitive" — so a corrupt row let an INCOMPLETE profile be
+/// given a management role, which is exactly what ADR #35 D6 forbids. The safe reading
+/// of "I cannot tell what this role grants" is to refuse, not to proceed.
+#[test]
+fn assign_role_guarded_refuses_to_treat_an_unreadable_grant_set_as_harmless() {
+    let conn = migrations::fresh_db();
+    insert_role(&conn, "role-basic", &["sales:view"]);
+    // A role that WOULD grant something sensitive, with its stored grant set corrupted
+    // the way a bad migration or a hand edit would leave it.
+    insert_role(
+        &conn,
+        "role-corrupt",
+        &["staff:read", "staff:read_identity"],
+    );
+    conn.execute(
+        "UPDATE roles SET permissions = '{not json' WHERE id = 'role-corrupt'",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let user = store
+        .create_user("legacy", "h", "Legacy", "role-basic")
+        .unwrap();
+
+    let err = store
+        .assign_role_guarded(&user.id, "role-corrupt")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field: "role", .. }),
+        "an unreadable grant set must refuse the assignment, got {err:?}"
+    );
+    // Nothing was written: the user keeps the role they had.
+    assert_eq!(
+        store.get_user(&user.id).unwrap().unwrap().role_id,
+        "role-basic"
+    );
+}
+
 #[test]
 fn deactivation_preserves_profile() {
     let conn = migrations::fresh_db();
