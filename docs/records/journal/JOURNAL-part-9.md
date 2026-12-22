@@ -6854,3 +6854,25 @@ Noticed while editing, deliberately NOT fixed here: the AR/AP aging exports on t
 (`DebtRemindersCard.tsx:136-150`), and `ReceivableAgingBucket` carries no currency field at all — so whether the
 aging buckets are already summed across currencies is a backend question I have not read yet. Next unit starts
 there, because if the buckets are mixed then the export *and* the aging report share the defect.
+
+## Round 113 (2026-12-23, ~00:58 +07) — the aging report that added rupiah to dollars
+
+The unit was handed to me by round 112's own note: the AR/AP aging exports format a single
+`report.summary` with the workspace code, and `ReceivableAgingBucket` has no currency field. Reading the SQL
+found the defect one layer down, which is why the export could not be fixed in the UI alone: `get_ar_aging_report`
+grouped by customer only and summed `amount_minor - paid_minor` across every currency, then labelled the total
+with the store default. A customer owing IDR 100 000 and USD 5 000 appeared as one **IDR 105 000** row. The AP
+query was the exact twin.
+
+Both queries now carry `currency` into the SELECT and GROUP BY, rows carry their own code, and the report's single
+`summary` became one bucket per currency — I removed the report-level `currency` field rather than leave a
+store-default label sitting above per-currency buckets. The CSV exports gained a `Currency` column and one TOTAL
+line per currency.
+
+RED proof by dropping `r.currency` from the GROUP BY in place: `left: 1, right: 2` on "one row per (customer,
+currency)". `cargo test -p kasirmu-core --lib` 3805 passed; bridge and both shells compile; IPC parity OK.
+`fix(core)` `236ddf373`, 10 files, +285/−110.
+
+This one reached further than the UI fixes because it changed a serialized DTO — the mobile and desktop shells
+needed no edits (they return the struct as-is), but the UI types did, and three pre-existing export tests had to be
+updated to the new shape. Worth knowing when the next backend money field moves.

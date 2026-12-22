@@ -3637,3 +3637,18 @@ Next unit: the AR/AP aging blocks behind the same card's exports. `DebtReminders
 `get_ar_aging_report` in `crates/kasirmu-core/src/db/receivables.rs` (or its report twin) to decide whether the
 buckets are already summed across currencies; if they are, the defect is in the SQL and the export is its first
 victim.
+
+### Round 113 — AR-AGING-MIXED-CURRENCY-01 (fixed, AR + AP)
+
+The backend half of round 112's lead. `get_ar_aging_report` and `get_ap_aging_report` grouped by customer/vendor
+only and summed `amount_minor - paid_minor` across currencies, stamping the total with the store default; one
+report-level `summary` bucket became one per currency, rows carry their own code, exports emit a `Currency` column
+and one TOTAL per currency. RED: dropping `r.currency` from GROUP BY gives `left: 1, right: 2`.
+Commit `236ddf373`; core lib 3805 passed; bridge/shells compile; IPC parity OK.
+
+Next unit: with the currency dimension now present on aging rows, the report has no on-screen consumer — the card
+only exports it. Two candidate next steps, both bounded: (a) the remaining `REPORT-MIXED-CURRENCY-SUMS-01`
+members that reduce currency-bearing rows (`RevenueLineChartWidget.tsx:81-84,127-133`,
+`CategoryPieChartWidget.tsx:122-129`, `HourlyHeatmapWidget.tsx:124-131`) fixed with the same per-currency grouping;
+(b) `analytics-data.ts:447-477` `heatTotals`, which sums per currency only for intensity (documented intentional)
+but feeds tooltips that show the mixed money — check whether the tooltip can show per-currency cells.

@@ -8239,6 +8239,39 @@ into one number stamped with a single currency — a wrong total, not a styling 
 convert into the workspace currency at a stated rate (requires a rate source and a date policy). Guessing either
 would change printed totals, so the list is recorded with file:line.
 
+## AR-AGING-MIXED-CURRENCY-01 — the AR/AP aging reports added every currency into one total (`FIXED 2026-12-23`, `236ddf373`)
+
+**Defect (found in round 12 while closing the UI half of `REPORT-MIXED-CURRENCY-SUMS-01`).** `get_ar_aging_report`
+(`crates/kasirmu-core/src/db/receivables.rs:516-531` before the fix) grouped by customer only and summed
+`r.amount_minor - r.paid_minor` across EVERY receivable, with no `r.currency` in the SELECT or the GROUP BY. The
+report then stamped the total with `Settings::get_default_currency` (`:513-514`). A customer owing IDR 100 000 and
+USD 5 000 therefore appeared as one **IDR 105 000** row — a debt payable in no currency — on the report a merchant
+uses to chase it. `get_ap_aging_report` (`crates/kasirmu-core/src/db/payables.rs:456-520`) was the exact twin. Both
+tables have carried a `currency` column since `20261021_receivables.sql:31,62`, so the data was there and only the
+query ignored it. Reachable: `create_receivable` takes its currency from the caller's `Money`
+(`receivables.rs:116`), so a USD sale's receivable coexists with IDR ones.
+
+**Fix.** `r.currency` / `p.currency` joined the SELECT and GROUP BY; `CustomerAgingRow` and `VendorAgingRow` gained
+`currency`; `ReceivableAgingBucket` / `PayableAgingBucket` gained `currency`; the single report-level `summary`
+bucket became **one bucket per currency** (`Vec<...>`, built through a `BTreeMap` so the order is deterministic)
+and the report-level `currency` field was removed rather than left behind as a misleading store-default label.
+The CSV exports emit a `Currency` column and one `TOTAL` line per currency.
+
+**Proof.** `ar_aging_keeps_currencies_apart` / `ap_aging_keeps_currencies_apart`
+(`crates/kasirmu-core/src/db/receivables_tests.rs`, `payables_tests.rs`). RED proven by dropping `r.currency` from
+the GROUP BY in place: `assertion left == right failed: one row per (customer, currency)` — `left: 1, right: 2`.
+`cargo test -p kasirmu-core --lib` → 3805 passed; `cargo check -p kasirmu-bridge -p kasirmu-app -p kasirmu-mobile
+--all-targets` clean; `verify-ipc-parity.py` → OK; UI typecheck and eslint clean.
+
+**Commit:** `236ddf373` — fix(core): keep AR and AP aging totals per currency (10 files, +285/−110).
+
+**Follow-on recorded, not fixed:** `ui/src/features/reports/DebtRemindersCard.tsx` still formats the aging CSV's
+`TOTAL` rows correctly per bucket now, but nothing displays the aging report on screen — the card only exports it,
+so the per-currency shape has no visual consumer yet. If a screen is added later it must render one section per
+bucket rather than summing `summary`.
+
+---
+
 ## CLI-INITDB-RESETS-LIVE-STORE-01 — `init-db` on a live store silently reset name, currency and feature preset (`CLOSED 2026-12-22`, landed in `be3dec251`, added 2026-12-23 round 2)
 
 **Defect.** `kasir init-db` is documented as a first-run provisioner, but it always wrote `store.name = "My Store"`, `currency.default = "USD"` and the requested feature preset. Re-running it against an already-seeded store (`kasir --db live.db init-db --preset restaurant`, a plausible typo) printed `database initialised successfully` and exit 0 after overwriting a live merchant's name and re-denominating its currency. Measured on the built binary: `store.name` changed from `Warung Sedap` to `My Store`, `currency.default` from `IDR` to `USD`.
@@ -8248,6 +8281,9 @@ would change printed totals, so the list is recorded with file:line.
 **Proof.** `init_db_refuses_to_reseed_an_already_initialised_store` in `crates/kasirmu-cli/src/commands_tests.rs` — RED: the second run returned `Ok` and reset the name/currency; GREEN after, leaving both untouched. `cargo test -p kasirmu-cli --lib` → 193 passed; clippy clean; rustfmt clean.
 
 **Commit:** `be3dec251` — fix(cli): refuse to re-seed an already initialised store (2 files, +59).
+
+**Update (round 113):** the aging reports behind that card's exports were the same defect one layer down, and they
+are fixed as `AR-AGING-MIXED-CURRENCY-01` (`236ddf373`). The card's on-screen totals were already fixed in round 112.
 
 **Update (round 112):** `DebtRemindersCard.tsx` no longer belongs on this list — it summed balances across
 currencies and stamped them with the workspace code (proven RED by reverting the render: one "Rp 105.000").
