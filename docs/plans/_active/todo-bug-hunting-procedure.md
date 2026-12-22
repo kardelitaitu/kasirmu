@@ -3837,3 +3837,8 @@ same-tenant rotation preserved. API 393 + cloud 443 passed.
 
 **Fixed.** `CLOUD-SALE-ID-UNSCOPED-01`: four statements gained `AND tenant_id = $n`. No offline RED (PG arm is
 DB-backed); API 393 + cloud 443 passed.
+
+## Round 135 — unforgeable rate-limit key (`9ccea4c98`)
+
+**Fixed.** `CLOUD-RATELIMIT-XFF-KEYED-01`: public `ConnectInfo` peer wins; forwarded hop only behind loopback/private peers;
+both servers install `ConnectInfo`. Cloud 445 + API 393 passed.

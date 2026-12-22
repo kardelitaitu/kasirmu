@@ -8987,7 +8987,9 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    window as Stripe, parsing the RFC 3339 header and rejecting an unparseable one. (Was:) never compares the timestamp to now
    (`webhooks.rs:504-527`) while the Stripe twin rejects `|Δ| > 300` (`:460-473`); with the dedup row written AFTER the
    side effect (`:782-822`) a replayed delivery re-finalises a sale.
-5. `CLOUD-RATELIMIT-XFF-KEYED-01` (MED-LOW, edge-dependent) — the 30/min mint bucket keys on the first
+5. `CLOUD-RATELIMIT-XFF-KEYED-01` (MED-LOW, edge-dependent) — FIXED 2026-12-23 (`9ccea4c98`): a PUBLIC
+   `ConnectInfo` peer address now wins (unforgeable), the forwarded hop is used only behind a loopback/private peer, and
+   both servers serve with `into_make_service_with_connect_info`. (Was:) the 30/min mint bucket keyed on the first
    `X-Forwarded-For` hop (`rate_limit.rs:426-447`), so rotation dodges it unless the edge strips the header.
 6. `CLOUD-READ-GATE-FAILS-OPEN-01` (LOW, latent) — `read_tiers.rs:238-242` bypasses when claims are absent and `:255-259`
    bypasses any `(method, path)` missing from `READ_KEY_MAP`.

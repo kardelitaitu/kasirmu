@@ -7198,3 +7198,17 @@ statement that identifies a row must also identify its owner.
 ## 2026-12-23 — CLI-CATEGORY-DELETE-FK-01 / CLI-ERROR-DOUBLE-PREFIX-01 (`23dda3c53`, `9cbf82495`)
 
 `category delete` on a referenced category surfaced as `database error: FOREIGN KEY constraint failed`; `delete_category` now returns a validation error naming the referencing product count and leaves both rows. The nine CLI fallback mappings that wrapped `CoreError` in `anyhow!("Error: {e}")` printed `Error: Error:` through `main`'s own prefix; removed. CLI lib 199 passed, core delete_category tests 5 passed.
+
+## Round 135 — the throttle keyed on the attacker's own header (2026-12-23)
+
+`CLOUD-RATELIMIT-XFF-KEYED-01`. The 30/min bucket on `POST /api/v1/tokens` — the endpoint that guards the admin key, and
+through it every tenant's plans, users and terminal secrets — took its key from the first `X-Forwarded-For` hop. The
+docstring said the reverse proxy overwrites that header; nothing enforced it, and on any deployment where the edge passes
+the client's value through, rotating it per request gave unlimited guesses.
+
+The key is now the socket peer when that peer is public (it cannot be forged), and the forwarded hop only when the peer is
+loopback/private — which is exactly the behind-a-proxy shape the docstring describes. Both binaries now serve through
+`into_make_service_with_connect_info`, because without it there is no peer address to prefer and the fix would be a comment.
+
+**Lesson.** A rate limiter is only as good as its key's provenance. "The proxy overwrites it" is a contract with a party the
+process cannot see; prefer the value the kernel handed you.
