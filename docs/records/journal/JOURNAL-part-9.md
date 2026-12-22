@@ -6876,3 +6876,19 @@ currency)". `cargo test -p kasirmu-core --lib` 3805 passed; bridge and both shel
 This one reached further than the UI fixes because it changed a serialized DTO — the mobile and desktop shells
 needed no edits (they return the struct as-is), but the UI types did, and three pre-existing export tests had to be
 updated to the new shape. Worth knowing when the next backend money field moves.
+
+## Round 114 (2026-12-23, ~01:00 +07) — the donut that called a dollar a rupiah
+
+Third widget of the same family, and the first where the defect is visible as a *drawn* amount rather than a
+printed total: `CategoryPieChartWidget` fed per-(category, currency) rows (`REP-06`) into a single donut and
+formatted every slice with the workspace currency, so a USD 50 category was drawn and labelled as "Rp 50".
+
+The widget now renders one donut per currency, each with its own formatter, and a visible currency label when
+there is more than one. `groupRowsByCurrency(rows, fallback)` does the split and attributes a blank-currency row
+to the workspace code — the same rule the daily widget needed, for the same reason (a naming rule must not hide
+money). RED proven by collapsing the grouping to a single group in place: `expected [...] to have a length of 2
+but got 1`. Fix `8a004b685`, 43 tests across the four touched suites green, typecheck and eslint clean.
+
+A UI consequence worth naming rather than hiding: a multi-currency period now renders a taller tile with one
+chart per currency. That is a layout change in a dashboard widget, and it is the price of not printing a lie —
+the alternative (converting) needs a rate source the app does not have.

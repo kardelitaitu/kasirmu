@@ -3652,3 +3652,16 @@ members that reduce currency-bearing rows (`RevenueLineChartWidget.tsx:81-84,127
 `CategoryPieChartWidget.tsx:122-129`, `HourlyHeatmapWidget.tsx:124-131`) fixed with the same per-currency grouping;
 (b) `analytics-data.ts:447-477` `heatTotals`, which sums per currency only for intensity (documented intentional)
 but feeds tooltips that show the mixed money — check whether the tooltip can show per-currency cells.
+
+### Round 114 — REPORT-MIXED-CURRENCY-SUMS-01 (CategoryPieChartWidget member fixed)
+
+`ui/src/features/sales/widgets/CategoryPieChartWidget.tsx` drew one donut over per-(category, currency) rows and
+formatted every slice in the workspace code. Now one donut per currency (each with its own formatter and a visible
+code label when there are several), via `groupRowsByCurrency` in `ui/src/utils/moneyByCurrency.ts`. RED by
+collapsing the grouping to one group: `to have a length of 2 but got 1`. Commit `8a004b685`.
+
+Next unit: the two remaining widgets on the list — `RevenueLineChartWidget.tsx:81-84,127-133` (a line chart whose
+y-axis formatter uses one currency) and `HourlyHeatmapWidget.tsx:124-131` (tooltips over `heatTotals`, which sums
+per currency only for intensity). The line chart has a plain answer in the same shape as this round (one series
+per currency); the heatmap needs a read of whether the tooltip money can be per-currency without changing the
+intensity normalization (`analytics-data.ts:447-477`, documented as intentional).
