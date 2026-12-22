@@ -313,10 +313,15 @@ fn snapshot_live_database(db_path: &Path, snapshot: &Path) -> Result<(), CoreErr
 
     if let Err(e) = staged {
         let _ = std::fs::remove_file(&temporary);
+        remove_sidecars(&temporary);
         return Err(e);
     }
+    // The verify open left temp sidecars beside the staged snapshot; renaming
+    // only the main file into place would strand them in the store's directory.
+    remove_sidecars(&temporary);
     std::fs::rename(&temporary, snapshot).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
+        remove_sidecars(&temporary);
         CoreError::Internal(format!(
             "failed to move the pre-restore snapshot into place at '{}': {e}",
             snapshot.display()
@@ -408,6 +413,20 @@ fn sidecar_path(db_path: &Path, extension: &str) -> PathBuf {
         .to_string_lossy()
         .into_owned();
     db_path.with_file_name(format!("{name}{extension}"))
+}
+
+/// Remove the `-wal` / `-shm` companions a WAL open leaves beside a staged or
+/// temporary database file.
+///
+/// `verify_file` opens read-only, but SQLite still creates the sidecars for a
+/// WAL-mode file. Renaming only the main file into place used to leave
+/// `.restore-<uuid>-shm`/`-wal` and `.pre-restore.db.tmp-<uuid>-shm`/`-wal`
+/// behind on every successful restore. Best effort: a missing sidecar is fine,
+/// and a file that cannot be removed is not worth failing the recovery over.
+fn remove_sidecars(db_path: &Path) {
+    for extension in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(sidecar_path(db_path, extension));
+    }
 }
 
 /// Validate `candidate`, then swap it over `db_path` atomically.
@@ -511,6 +530,7 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
     })();
 
     let swapped = staged.and_then(|()| {
+        remove_sidecars(&temporary);
         std::fs::rename(&temporary, db_path).map_err(|e| {
             CoreError::Internal(format!(
                 "failed to move the verified candidate into place at '{}': {e}",
@@ -530,6 +550,7 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
         Ok(()) => Ok(report),
         Err(e) => {
             let _ = std::fs::remove_file(&temporary);
+            remove_sidecars(&temporary);
 
             // MSL-25: the rollback's OUTCOME decides the MESSAGE, not just the
             // state. This used to discard the copy's Result and always report

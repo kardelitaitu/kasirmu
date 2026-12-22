@@ -733,3 +733,33 @@ fn recovery_refuses_a_destination_spelled_differently_from_the_same_file() {
     assert_eq!(sha256(&live), before);
     assert!(!pre_restore_snapshot_path(&live).exists());
 }
+
+// ── a successful restore leaves no staged-file debris behind ────────────
+
+/// The verify step opens a staged/stretched file read-only in WAL mode, which
+/// creates `<path>-shm` and `<path>-wal` beside it. Renaming only the main file
+/// into place left those sidecars behind, so every successful restore left
+/// `.restore-<uuid>-shm` / `.pre-restore.db.tmp-<uuid>-shm` debris — for a
+/// one-shot recovery command that is surprising, and it grows with each run.
+#[test]
+fn recovery_successful_restore_leaves_no_staged_or_snapshot_sidecars() {
+    let scratch = Scratch::new("no-debris");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&live, "live");
+    live_db(&candidate, "candidate");
+
+    restore_from(&candidate, &live).unwrap();
+    assert_eq!(marker(&live), "candidate");
+
+    let leftovers: Vec<String> = std::fs::read_dir(scratch.0.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp-") || name.contains(".restore-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "a successful restore must leave no staged-file debris behind: {leftovers:?}"
+    );
+    assert!(pre_restore_snapshot_path(&live).is_file());
+}
