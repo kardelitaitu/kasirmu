@@ -93,14 +93,30 @@ function salesReceiptBody(): string {
   if (start === -1) return '';
   // Next top-level formatter bounds the body; so does EOF.
   const nextFn = src.indexOf('pub fn format_', start + 1);
-  return src.slice(start, nextFn === -1 ? undefined : nextFn);
+  const body = src.slice(start, nextFn === -1 ? undefined : nextFn);
+  // COMMENTS ARE NOT PRINTED. The first version of this guard matched the raw
+  // slice, so a `//` note that happened to use the word "cashier" turned the
+  // suite red for a comment and a reader had to edit prose to get green — the
+  // guard was then policing wording, not the document. Strip whole-line
+  // comments (doc and ordinary) before matching, so only code and printed
+  // string literals can trip it.
+  return body
+    .split('\n')
+    .filter((line) => {
+      const t = line.trimStart();
+      return !(t.startsWith('//') || t.startsWith('/*') || t.startsWith('*'));
+    })
+    .join('\n');
 }
 
 describe('receipt toggle copy does not promise the paper (F22)', () => {
   it('the printer really has no staff line (guards the guard)', () => {
     // If this ever changes, the staff entry above must be revisited rather than
     // silently constraining copy that became accurate.
-    expect(/staff|cashier/i.test(salesReceiptBody())).toBe(false);
+    // The paper is bilingual in practice: the Indonesian staff label is
+    // "Kasir", and a guard that only knew the English word would pass a real
+    // staff line on every Indonesian receipt. Same words, both locales.
+    expect(/staff|cashier|kasir|operator/i.test(salesReceiptBody())).toBe(false);
   });
 
   it('every toggle description naming printing belongs to a printer field', () => {
