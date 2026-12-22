@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { sumRowsByCurrency, joinPerCurrency, shareWithinCurrency } from '@/features/reports/dashboardCategoryTotals';
+import { sumRowsByCurrency, joinPerCurrency, shareWithinCurrency, groupRowsByCurrency } from '@/features/reports/dashboardCategoryTotals';
 
 const format = (minor: number, currency: string) => `${currency}:${minor}`;
 
@@ -59,5 +59,25 @@ describe('shareWithinCurrency', () => {
   it('returns null for an unknown category or a zero currency total', () => {
     expect(shareWithinCurrency(rows, 'Nope')).toBeNull();
     expect(shareWithinCurrency([{ category_name: 'X', total_minor: 0, currency: 'IDR' }], 'X')).toBeNull();
+  });
+});
+
+describe('groupRowsByCurrency', () => {
+  it('groups rows by their own code, preserving first-seen order', () => {
+    const groups = groupRowsByCurrency([
+      { currency: 'USD', total_minor: 5000 },
+      { currency: 'IDR', total_minor: 100000 },
+      { currency: 'USD', total_minor: 2500 },
+    ]);
+    expect(groups.map((g) => g.currency)).toEqual(['USD', 'IDR']);
+    expect(groups[0]?.rows).toHaveLength(2);
+    expect(groups[1]?.rows).toHaveLength(1);
+  });
+
+  it('attributes a blank currency to the fallback, or drops it when there is none', () => {
+    expect(groupRowsByCurrency([{ currency: '', total_minor: 700 }], 'IDR')).toEqual([
+      { currency: 'IDR', rows: [{ currency: '', total_minor: 700 }] },
+    ]);
+    expect(groupRowsByCurrency([{ currency: '  ', total_minor: 700 }])).toEqual([]);
   });
 });

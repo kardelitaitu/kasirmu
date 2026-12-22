@@ -188,3 +188,47 @@ describe('CategoryPieChartWidget', () => {
     expect(mockGetPrimaryLocationScoped).toHaveBeenCalled();
   });
 });
+
+describe('CategoryPieChartWidget currencies', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: 'UTC' });
+  });
+
+  it('draws one donut per currency instead of one mixed one', async () => {
+    // get_category_breakdown emits a row per (category, currency) (REP-06), and a
+    // single donut summed them and formatted the total in the workspace code —
+    // a USD slice drawn as rupiah. Reverting the grouping collapses this to one
+    // group and reddens both `data-currency` assertions.
+    mockGetCategoryBreakdown.mockResolvedValue([
+      { category_name: 'Food', total_minor: 5000, currency: 'USD' },
+      { category_name: 'Nasi', total_minor: 100000, currency: 'IDR' },
+      { category_name: 'Drinks', total_minor: 2500, currency: 'USD' },
+    ]);
+    render(<CategoryPieChartWidget />);
+
+    const groups = await waitFor(() => {
+      const found = screen.getAllByTestId('category-pie-group');
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    expect(groups.map((g) => g.getAttribute('data-currency'))).toEqual(['USD', 'IDR']);
+    const count = (g: Element | undefined) =>
+      g?.querySelector('[data-testid="pie-chart"]')?.getAttribute('data-count');
+    expect(count(groups[0])).toBe('2');
+    expect(count(groups[1])).toBe('1');
+  });
+
+  it('attributes a row with no currency to the workspace currency', async () => {
+    // The fallback is what keeps a legacy row visible; dropping it would hide
+    // real money to satisfy a naming rule.
+    mockGetCategoryBreakdown.mockResolvedValue([{ category_name: 'Legacy', total_minor: 700 }]);
+    render(<CategoryPieChartWidget />);
+
+    const group = await waitFor(() => {
+      expect(screen.getAllByTestId('category-pie-group')).toHaveLength(1);
+      return screen.getAllByTestId('category-pie-group')[0]!;
+    });
+    expect(group.getAttribute('data-currency')).toBe('USD');
+  });
+});

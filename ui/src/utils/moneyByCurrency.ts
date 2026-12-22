@@ -18,6 +18,30 @@ export interface CurrencyAmountRow {
   currency: string;
 }
 
+/**
+ * Group rows by the currency they are denominated in, preserving row order
+ * within each group and first-seen order across groups.
+ *
+ * `fallbackCurrency` is used only for a row whose `currency` is blank: the
+ * amount is real money and must land somewhere, and the caller is the layer
+ * that knows the workspace default. Passing `undefined` drops such rows instead
+ * (the strict rule the report readers use).
+ */
+export function groupRowsByCurrency<T extends CurrencyAmountRow>(
+  rows: ReadonlyArray<T>,
+  fallbackCurrency?: string,
+): Array<{ currency: string; rows: T[] }> {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const code = (row.currency || '').trim() || fallbackCurrency;
+    if (!code) continue;
+    const existing = groups.get(code);
+    if (existing) existing.push(row);
+    else groups.set(code, [row]);
+  }
+  return [...groups.entries()].map(([currency, group]) => ({ currency, rows: group }));
+}
+
 /** One currency's total, in the order the rows first mentioned that currency. */
 export interface CurrencySum {
   currency: string;

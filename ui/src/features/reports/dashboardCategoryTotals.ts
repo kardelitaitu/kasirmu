@@ -6,6 +6,7 @@
  * this module keeps the dashboard's existing imports and vocabulary.
  */
 export {
+  groupRowsByCurrency,
   joinPerCurrency,
   sumRowsByCurrency,
   shareWithinCurrency,
