@@ -1250,3 +1250,50 @@ fn the_probe_url_is_trimmed_before_use() {
         Some("https://saved.example.com".to_string())
     );
 }
+
+/// The PG twin of `SYNC-PADDED-URL-STORED-VERBATIM-01`. `validate_pg_target`
+/// trims before it checks presence and before it parses the port, so a pasted
+/// `" db.example.com "` / `" 5432 "` passes the guard — and the writer used to
+/// store both verbatim. The daemon then hands those strings to the transport as
+/// the connection target, so the install reads "PostgreSQL sync enabled",
+/// fails every attempt against a host with a leading space, and the field shows
+/// the padding back with nothing naming it as the cause. Port is worse: the
+/// transport parses it as a number, so any surrounding whitespace is a
+/// permanent parse failure on a value the guard already accepted.
+#[test]
+fn a_padded_pg_target_is_stored_trimmed() {
+    let conn = crate::testing::temp_conn();
+    let args = UpdatePgSyncSettingsArgs {
+        enabled: true,
+        host: Some("  db.example.com ".into()),
+        port: Some(" 5432\n".into()),
+        dbname: Some("\tkasirmu ".into()),
+        user: Some(" kasirmu_user  ".into()),
+        password: Some("secret".into()),
+        require_tls: Some(false),
+    };
+    update_pg_sync_settings_data(&conn, &args).unwrap();
+
+    assert_eq!(
+        Settings::get_pg_sync_host(&conn).unwrap().as_deref(),
+        Some("db.example.com")
+    );
+    assert_eq!(
+        Settings::get_pg_sync_port(&conn).unwrap().as_deref(),
+        Some("5432")
+    );
+    assert_eq!(
+        Settings::get_pg_sync_dbname(&conn).unwrap().as_deref(),
+        Some("kasirmu")
+    );
+    assert_eq!(
+        Settings::get_pg_sync_user(&conn).unwrap().as_deref(),
+        Some("kasirmu_user")
+    );
+    // A password is a secret, not a target: it is stored byte-for-byte, because
+    // trimming it would silently change a credential.
+    assert_eq!(
+        Settings::get_pg_sync_password(&conn).unwrap().as_deref(),
+        Some("secret")
+    );
+}

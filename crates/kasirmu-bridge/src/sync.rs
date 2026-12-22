@@ -294,10 +294,21 @@ pub fn update_pg_sync_settings_data(
     Settings::set_pg_sync_enabled(&tx, args.enabled)?;
     // `None` (or an empty string) clears the field — the same row-presence
     // contract the HTTP sync URL handling uses.
-    Settings::set_pg_sync_host(&tx, args.host.as_deref().unwrap_or(""))?;
-    Settings::set_pg_sync_port(&tx, args.port.as_deref().unwrap_or(""))?;
-    Settings::set_pg_sync_dbname(&tx, args.dbname.as_deref().unwrap_or(""))?;
-    Settings::set_pg_sync_user(&tx, args.user.as_deref().unwrap_or(""))?;
+    //
+    // STORED AS THE VALIDATOR SAW IT (round 68, the PG twin of round 63's
+    // `SYNC-PADDED-URL-STORED-VERBATIM-01`): `validate_pg_target` trims before
+    // its presence checks and before parsing the port, so padded values passed
+    // the guard and were then written verbatim. The daemon hands these strings
+    // to the transport as the connection target, so the padding became a
+    // permanent connect/parse failure on a target the Settings screen called
+    // configured. `None` stays `None`; only the stored spelling changes.
+    let target = |value: Option<&str>| value.unwrap_or("").trim().to_string();
+    Settings::set_pg_sync_host(&tx, &target(args.host.as_deref()))?;
+    Settings::set_pg_sync_port(&tx, &target(args.port.as_deref()))?;
+    Settings::set_pg_sync_dbname(&tx, &target(args.dbname.as_deref()))?;
+    Settings::set_pg_sync_user(&tx, &target(args.user.as_deref()))?;
+    // A password is a credential, not a target: it is written byte-for-byte,
+    // because trimming it would silently change the secret.
     if let Some(ref password) = args.password {
         Settings::set_pg_sync_password(&tx, password)?;
     }
