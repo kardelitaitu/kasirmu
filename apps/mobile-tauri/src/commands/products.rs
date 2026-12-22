@@ -149,7 +149,7 @@ fn map_products_to_dtos(
     // PROD-12/O-H14: batch-load tax rates for all products in one query,
     // replacing the N+1 per-product lookup (get_product_tax_rates_batch).
     let skus: Vec<String> = products.iter().map(|p| p.product.sku.to_string()).collect();
-    let tax_rates = store.get_product_tax_rates_batch(&skus).unwrap_or_default();
+    let tax_rates = store.get_product_tax_rates_batch(&skus)?;
 
     let dtos: Vec<ProductDto> = products
         .into_iter()
@@ -221,9 +221,7 @@ fn map_pwd_to_dto(
     pwd: Option<kasirmu_core::db::ProductWithDetails>,
 ) -> Result<Option<ProductDto>, AppError> {
     let tax_rate_ids = match pwd {
-        Some(ref p) => store
-            .get_product_tax_rates(p.product.sku.as_str())
-            .unwrap_or_default(),
+        Some(ref p) => store.get_product_tax_rates(p.product.sku.as_str())?,
         None => vec![],
     };
     Ok(pwd.map(|pwd| {
@@ -285,11 +283,17 @@ fn to_update_attributes(
 }
 
 /// Business logic for the batch serial-tracking lookup (extracted for testing).
-fn run_get_product_track_serial_batch(store: &Store<'_>, skus: &[String]) -> Vec<SerialTrackRow> {
-    let map = store
-        .get_products_track_serial_batch(skus)
-        .unwrap_or_default();
-    skus.iter()
+///
+/// Unknown SKUs keep `track_serial = false`, but a failed database read is
+/// propagated: treating it as "no product tracks serials" would silently
+/// hide the serial-capture UI for every SKU in the cart.
+fn run_get_product_track_serial_batch(
+    store: &Store<'_>,
+    skus: &[String],
+) -> Result<Vec<SerialTrackRow>, AppError> {
+    let map = store.get_products_track_serial_batch(skus)?;
+    Ok(skus
+        .iter()
         .map(|sku| {
             let track_serial = map.get(sku).copied().unwrap_or(false);
             SerialTrackRow {
@@ -297,7 +301,7 @@ fn run_get_product_track_serial_batch(store: &Store<'_>, skus: &[String]) -> Vec
                 track_serial,
             }
         })
-        .collect()
+        .collect())
 }
 
 // ── Popularity search signal (ADR #37) ──────────────────────────────
@@ -644,7 +648,7 @@ pub async fn get_product_track_serial_batch_scoped(
             .lock()
             .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db_guard);
-        run_get_product_track_serial_batch(&store, &skus)
+        run_get_product_track_serial_batch(&store, &skus)?
     };
     Ok(rows)
 }

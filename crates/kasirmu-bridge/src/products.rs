@@ -146,9 +146,7 @@ fn map_pwd_to_dto(
     pwd: Option<kasirmu_core::db::ProductWithDetails>,
 ) -> Result<Option<ProductDto>, BridgeError> {
     let tax_rate_ids = match pwd {
-        Some(ref p) => store
-            .get_product_tax_rates(p.product.sku.as_str())
-            .unwrap_or_default(),
+        Some(ref p) => store.get_product_tax_rates(p.product.sku.as_str())?,
         None => vec![],
     };
     Ok(pwd.map(|pwd| {
@@ -196,16 +194,20 @@ fn map_pwd_to_dto(
 }
 
 /// Business logic for the batch serial-tracking lookup over a caller-built
-/// store. Error and missing-product cases collapse into `track_serial = false`
-/// so the batch never fails for unknown SKUs.
+/// store. Unknown SKUs keep `track_serial = false`, but a failed database
+/// read is propagated: treating it as "no product tracks serials" would
+/// silently hide the serial-capture UI for every SKU in the cart.
+///
+/// # Errors
+///
+/// Returns [`BridgeError::Core`] when the batch query fails.
 pub fn run_get_product_track_serial_batch(
     store: &Store<'_>,
     skus: &[String],
-) -> Vec<SerialTrackRow> {
-    let map = store
-        .get_products_track_serial_batch(skus)
-        .unwrap_or_default();
-    skus.iter()
+) -> Result<Vec<SerialTrackRow>, BridgeError> {
+    let map = store.get_products_track_serial_batch(skus)?;
+    Ok(skus
+        .iter()
         .map(|sku| {
             let track_serial = map.get(sku).copied().unwrap_or(false);
             SerialTrackRow {
@@ -213,7 +215,7 @@ pub fn run_get_product_track_serial_batch(
                 track_serial,
             }
         })
-        .collect()
+        .collect())
 }
 
 /// Fetch all products for the store resolved from a session token. ADR #7.
@@ -360,7 +362,7 @@ pub async fn get_product_track_serial_batch(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
-    Ok(run_get_product_track_serial_batch(&store, skus))
+    run_get_product_track_serial_batch(&store, skus)
 }
 
 // ── Stock adjustment (transaction + domain event) ───────────────────
