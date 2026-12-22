@@ -345,6 +345,83 @@ fn complete_stock_count_reconciles_a_line_that_matches_its_snapshot() {
 }
 
 #[test]
+fn complete_stock_count_leaves_an_uncounted_line_alone() {
+    // STOCK-COUNT-UNCOUNTED-LINE-01. An uncounted line carries NO information, but
+    // completion used `counted_qty.unwrap_or(expected_qty)` and then diffed that
+    // snapshot against the LIVE baseline: pressing Complete on a half-counted sheet
+    // wrote one adjustment per untouched line, forcing stock back to whatever number
+    // was typed when the line was added — undoing every sale that happened while the
+    // count was open, while the screen showed "—" for exactly those lines.
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let count_id = uuid::Uuid::now_v7().to_string();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    seed_user(&conn, "user-1");
+    seed_product(&conn, "SKU-UNCOUNTED", "Product Uncounted");
+    let pid: String = conn
+        .query_row(
+            "SELECT id FROM products WHERE sku='SKU-UNCOUNTED'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    seed_inventory(&conn, &pid, 10);
+
+    store
+        .create_stock_count(&StockCount {
+            id: count_id.clone(),
+            count_number: "CNT-UNCOUNTED".into(),
+            status: StockCountStatus::InProgress,
+            count_type: CountType::Full,
+            notes: String::new(),
+            counted_by: None,
+            created_at: now.clone(),
+            completed_at: None,
+            updated_at: now.clone(),
+        })
+        .unwrap();
+    store
+        .add_count_line(&StockCountLine {
+            id: uuid::Uuid::now_v7().to_string(),
+            count_id: count_id.clone(),
+            sku: "SKU-UNCOUNTED".into(),
+            product_name: "Product Uncounted".into(),
+            expected_qty: 10,
+            counted_qty: None,
+            difference: 0,
+            notes: String::new(),
+        })
+        .unwrap();
+
+    // Three units were sold after the line's snapshot was taken.
+    conn.execute(
+        "UPDATE inventory SET qty = 7 WHERE product_id = ?1",
+        params![pid],
+    )
+    .unwrap();
+
+    let adjustments = store
+        .complete_stock_count(&count_id, Some("user-1"))
+        .unwrap();
+    assert!(
+        adjustments.is_empty(),
+        "an uncounted line must not produce an adjustment, got {adjustments:?}"
+    );
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id=?1",
+            params![pid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        qty, 7,
+        "completion must not move stock for an uncounted line"
+    );
+}
+
+#[test]
 fn next_count_number_generates_sequential() {
     let conn = fresh_conn();
     let store = Store::new(&conn);

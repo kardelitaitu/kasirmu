@@ -583,7 +583,17 @@ impl Store<'_> {
 
         for line in &lines {
             validate_line_quantities(line)?;
-            let counted_qty = line.counted_qty.unwrap_or(line.expected_qty);
+            // STOCK-COUNT-UNCOUNTED-LINE-01: an uncounted line is "no information",
+            // not "counted as expected". Falling back to `expected_qty` here made
+            // Complete write an adjustment per untouched line — and because the
+            // delta is taken against the LIVE baseline, it forced stock back to the
+            // line's snapshot, undoing every sale made while the count was open.
+            // The validator already reads `None` as "difference 0", so skipping is
+            // the consistent reading; the line stays visible, unchanged and
+            // unadjusted.
+            let Some(counted_qty) = line.counted_qty else {
+                continue;
+            };
 
             let product_id: String = tx
                 .query_row(
