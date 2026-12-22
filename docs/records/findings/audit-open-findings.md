@@ -6921,3 +6921,22 @@ NULL reason — and restored. `cargo test -p kasirmu-cli` → 188 passed; clippy
 deferred §3.4 item and not a maintenance change: it needs a transaction, typed `LocationId`/`UserId`, and the legacy `inventory` read would persist
 unless the canonical path is adopted wholesale. Recorded, not started.
 
+## TAXRATE-UPDATE-STAMP-SILENT-01 — `PATCH /tax-rates/{id}` reported a rounding mode it never stored (`FIXED 2026-12-22`, round 88, added 2026-12-22 round 88)
+
+**Was:** the update arm of the hub's tax-rate route had the create arm's defect one round later. `update_tax_rate_scoped` commits its own transaction, then the hub-authored `rounding_mode` (E1-9, D61 ruling 3) was written by a separate `db.execute` with `warn!`-and-carry-on, and the route answered **200** either way. The operator sets a mode on an existing rate, the hub says saved, and every branch keeps rounding by its own preference — with a sendmail-like `warn!` as the only signal. The create arm's version of this is `TAXRATE-STAMP-SILENT-PARTIAL-01` (round 86, rollback added round 87); the update arm was left behind because it only stamps ONE column.
+
+**Found by:** the round-54 detector's remaining `multi` door list, this door named in round 87's plan as the next unit.
+
+**Red:** `update_tax_rate_fails_when_the_mode_stamp_fails_and_reverts_the_row` (`crates/kasirmu-api/src/routes/tax_rates_tests.rs`). The trigger is `BEFORE UPDATE OF rounding_mode ON tax_rates` — deliberately column-scoped, because a plain `BEFORE UPDATE` would also abort the store's own UPDATE and prove nothing about the stamp. HEAD: `left: 200, right: 500`, with the rename already committed.
+
+**Fix:** `update_tax_rate_scoped_in_tx(tx, …)` in `crates/kasirmu-core/src/db/tax/scopes.rs` (the create arm's split, `create_tax_rate_scoped_in_tx`), with `update_tax_rate_scoped` reduced to open → call → commit. The route opens `db.unchecked_transaction()`, does the tenant ownership check and `check_scope_target_sqlite` inside it, calls the `_in_tx` door, stamps the mode on the same transaction and commits; every early return drops `tx`. The MSL-31 comment and its `.optional()`-over-`.ok()` reasoning moved with the read unchanged.
+
+**Both halves pinned:** the new test asserts the 500 **and** that the rename rolled back to `VAT 10%` with the mode the row had — a 500 over a committed edit would be a different bug wearing the same status code.
+
+**Verification:** `cargo test -p kasirmu-api --lib` — 390 passed, 0 failed, 18 ignored; tax-rate route module 31/31. `cargo test -p kasirmu-core --lib` — 3775 passed, 0 failed, 1 ignored (122.7 s). Clippy `-D warnings` on both crates clean; rustfmt clean.
+
+**Commit:** `ebd060e8f`
+
+### Cleared, not a finding: `repair_store_db_from_global_rows` (`crates/kasirmu-bridge/src/workspaces.rs:147`/`:160`)
+
+Triaged and dismissed in the same round. It is the detector's other remaining `multi` door, and it is not an atomicity gap: every statement is `INSERT OR IGNORE` keyed on the global row's id, so a partial pass is idempotent and self-healing on the next boot; the function's contract is explicitly per-row reporting ("Every failure is REPORTED, never swallowed" — its own doc), and a parent-row failure is already named in the warn as the reason the instances below will be rejected. Wrapping it in one transaction would change a repair nobody can observe into a repair that either fully lands or none does — a behaviour change with no caller able to see it, which is exactly what round 54's plan warned against for dormant code. Recorded so the next round does not re-measure it.

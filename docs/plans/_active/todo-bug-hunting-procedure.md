@@ -2302,6 +2302,21 @@ Next unit (recorded, not owner design): the two remaining multi-write suspects f
 `crates/kasirmu-api/src/routes/tax_rates.rs`'s `update_tax_rate` — both now have the same trigger-injection
 Red recipe and, where core is involved, the `_in_tx` pattern to copy.
 
+### Round 88 (executed 2026-12-22) — the update arm catches up
+
+`update_tax_rate_scoped_in_tx` added to core (the create arm's split); `update_tax_rate_scoped` reduced to
+open → call → commit. The route holds one transaction across the tenant check, scope check, update and
+`rounding_mode` stamp. Red used a COLUMN-scoped trigger (`BEFORE UPDATE OF rounding_mode`) so the store's
+own UPDATE is untouched — the plain form would have failed the wrong statement. Also triaged and CLEARED
+the detector's last `multi` door, `repair_store_db_from_global_rows` (idempotent `INSERT OR IGNORE`,
+self-healing, per-row reporting by contract). `kasirmu-api --lib` 390 passed / 18 ignored (module 31/31);
+`kasirmu-core --lib` green; clippy clean on both. Commit `ebd060e8f`.
+
+With that, every `multi` door the round-54 detector found is either fixed or recorded as cleared. Next unit
+(recorded, not owner design): move the detector's own `conn-param` population under the same triage — 29
+writes in `crates/kasirmu-core/src/db` and 21 in `rest` call `.execute` on a caller-passed `&Connection`
+with no transaction in scope, and a multi-write one there is the same gap these three rounds closed.
+
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
 classification is not an acceptance):

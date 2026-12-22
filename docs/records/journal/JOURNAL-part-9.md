@@ -6364,3 +6364,15 @@ Using `AuditEntry::new` for both refund rows fixes it: the entry takes the write
 
 **Verification:** the round-86 trigger-injected test passes unchanged (500, no row) — now via rollback. `kasirmu-api --lib` 389 passed / 18 ignored; `kasirmu-core --lib` full suite green; clippy `-D warnings` on both crates; rustfmt clean. The compensating delete (`discard_tax_rate`) is deleted, so the crash window the round-86 entry named is closed rather than documented.
 
+## 2026-12-22 — the update arm, one round behind the create arm
+
+**Problem:** round 87 closed the create arm's rollback window; the update arm still stamped `rounding_mode` after `update_tax_rate_scoped` had committed, with `warn!`-and-carry-on and a 200 on the way out. Same lie, one column instead of two, and one round later because the create arm was the one the detector flagged first.
+
+**Solution:** `update_tax_rate_scoped_in_tx`, the create arm's split applied to the update body — validations, the MSL-27 `.optional()` existence probe, the tier clear and the UPDATE all on the caller's transaction; the public door reduced to open → call → commit (signature unchanged). The route now holds one transaction across the tenant ownership check, `check_scope_target_sqlite`, the update and the mode stamp.
+
+**The Red took one careful choice:** the trigger had to be `BEFORE UPDATE OF rounding_mode`, not `BEFORE UPDATE ON tax_rates`. The plain form also aborts the store's own UPDATE, so the 500 would have come from the fail-cheap path and the test would have proved the wrong thing — a green tick on a mechanism that was never exercised. Column-scoped triggers are the tool when a table has two writers of different columns.
+
+**Verification:** `kasirmu-api --lib` 390 passed / 18 ignored (tax-rate module 31/31); `kasirmu-core --lib` full suite green; clippy `-D warnings` clean on both crates. The new test pins the rollback, not just the status: the name must still read `VAT 10%` afterwards.
+
+**Cleared in the same round:** `repair_store_db_from_global_rows` (`crates/kasirmu-bridge/src/workspaces.rs:147`/`:160`) is the detector's last remaining `multi` door and is NOT a gap — `INSERT OR IGNORE` per global row makes a partial pass idempotent and self-healing, and the function's contract is per-row reporting by design. Wrapping it in one transaction would make an unobservable repair all-or-nothing.
+
