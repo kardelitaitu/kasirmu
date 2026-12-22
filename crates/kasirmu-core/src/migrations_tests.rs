@@ -4568,3 +4568,74 @@ fn placeholder_primary_repair_leaves_a_pre_provision_install_alone() {
         "an unprovisioned install keeps its only location as primary"
     );
 }
+
+// ── TENANT-UNIQUE-01: the generated PG schema's unique-index scoping ──
+//
+// The hub keeps every tenant in ONE Postgres table, scoped by `tenant_id` and
+// guarded by RLS, so a bare-column UNIQUE there is a CROSS-tenant rule wearing a
+// per-tenant name — while on SQLite the same line is correct, because a store
+// database holds exactly one tenant. The owner's ruling (2026-12-22) is
+// per-index: six become `(tenant_id, col)`, four stay global until their tables
+// grow a tenant column.
+//
+// This pin is the migration's acceptance test, written BEFORE the migration on
+// purpose: the register recorded that no test has ever put two tenants on one
+// barcode or email, and that the existing assertion only checks an index EXISTS,
+// never what it is scoped to. `#[ignore]` keeps a known-red assertion out of CI
+// while leaving the criterion in the tree; un-ignoring it is part of landing the
+// rebuild, not a follow-up.
+
+/// The full statement that defines `name`, multi-line definitions included
+/// (`idx_locations_primary` and `idx_stock_thresholds_global` wrap).
+fn pg_index_definition(name: &str) -> String {
+    let lines: Vec<&str> = PG_INIT.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.contains("UNIQUE INDEX") && l.contains(name))
+        .unwrap_or_else(|| panic!("{name} is absent from the generated PG schema"));
+    let mut def = String::new();
+    for line in &lines[start..] {
+        def.push_str(line);
+        if line.trim_end().ends_with(';') {
+            break;
+        }
+        def.push('\n');
+    }
+    def
+}
+
+#[test]
+#[ignore = "TENANT-UNIQUE-01: un-ignore with the per-tenant unique rebuild (owner ruling 2026-12-22)"]
+fn pg_unique_indexes_follow_the_tenant_scoping_ruling() {
+    for name in [
+        "idx_users_email",
+        "idx_users_national_id",
+        "idx_users_national_id_hash",
+        "uq_products_barcode",
+        "idx_locations_primary",
+        "uq_product_variants_barcode",
+    ] {
+        let def = pg_index_definition(name);
+        assert!(
+            def.contains("tenant_id"),
+            "{name} must be tenant-scoped after TENANT-UNIQUE-01 — as written it collides two \
+             tenants and answers 409, which is also an existence oracle RLS is there to withhold. \
+             Definition: {def}"
+        );
+    }
+
+    // Deliberately global: these tables have no tenant column, so scoping them
+    // would be a different change. The ruling keeps them as they are.
+    for name in [
+        "idx_suppliers_code",
+        "idx_purchase_orders_po_number",
+        "idx_stock_thresholds_global",
+        "idx_payments_idempotency_key",
+    ] {
+        let def = pg_index_definition(name);
+        assert!(
+            !def.contains("tenant_id"),
+            "{name} stays GLOBAL by the same ruling (its table has no tenant column): {def}"
+        );
+    }
+}
