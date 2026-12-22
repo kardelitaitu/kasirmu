@@ -416,7 +416,8 @@
       "_note": "Wired 2026-10-24 (local matrix and dev-ci, SELF-TEST only). The Python half of scripts/checks/check-query-plans.py -- everything between the Rust probe's output and the console -- was ungraded until then, and it is where the file records three measured defects: ANSI noise, phantom blocks from cargo's own 'Compiling ...' lines, and a plan body running past the harness footer. The Rust assertions are covered by the probe's own falsification test; this row covers the formatters (ascii_only, is_harness_line, offender_blocks, clean_block, count_probed, and the two source parsers large_tables/covered_probes). Pure strings -- no build, no cargo, no daemon.",
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Query-plan regression probe", "Query-plan formatter self-test"]
       },
       "runners": {
         "check.sh": [
@@ -474,7 +475,8 @@
       "status": "required",
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["No raw query params", "No raw query params falsification"]
       },
       "runners": {
         "check.sh": [
@@ -492,7 +494,8 @@
       "_note": "Added 0.0.37. scripts/verify/verify-scoped-coverage.sh enforces H-1/H-2 -- every registered Tauri command has a _scoped variant or an allowlist entry -- and is the check.sh step IMMEDIATELY AFTER no-raw-params, which has been catalogued all along. One of three adjacent verification gates that were simply never recorded; the others are ipc-parity and topology-parity. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh; not in the pre-commit hook. (Corrected 2026-09-20, closing the note half of GI-1.)",
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Scoped command coverage"]
       },
       "runners": {
         "check.sh": [
@@ -524,7 +527,8 @@
       "_note": "Added 0.0.37. scripts/verify/verify-ipc-parity.py enforces three directions. Forward: the UI invokes a command string absent from a shell's generate_handler![]. Reverse (backlog item 46): a shell registers a *_scoped command that no client invokes, so its permission check guards nothing -- the mirror of the gap the item-46 sweep kept finding, and the reason three SECURITY_MANAGE / SETTINGS_EDIT gates were mistaken for live security posture for several rounds. Both directions use dated allowlist sections (desktop/tablet, plus scoped_orphans for the reverse) and both self-clean, so neither list can accrete. Third direction, added 2026-09-18: an entry no direction reproduces -- production UI code names it nowhere and the shell does not register it -- now FAILS the run instead of being printed as info[<shell>-unreachable] while the run returned 0. It was the last population this file accepted and graded nothing about, and the three entries it found were deleted in the same change (desktop list_categories, list_products; tablet list_products -- the tablet's unscoped products command still exists in products.rs and stays an F-006 deletion candidate), so a shell section now carries measured gaps only and the entry counts went 11 -> 9 and 139 -> 138. Measured 2026-12-22 (re-derive with `python3.12 scripts/verify/verify-ipc-parity.py`, read its `info[desktop]` / `info[tablet]` lines; the figures below are a date-stamped sample, not a constant): 503 UI command strings; desktop 510 registered / 15 unregistered UI names / 2 unregistered fns; tablet 437 registered / 78 unregistered UI names / 3 unregistered fns. Superseded the 2026-09-18 sample (441 strings; desktop 455/9/3; tablet 320/138/3). The 25 allowlisted scoped orphans are a WORK QUEUE, not a clean bill -- most look like dead surface for F-006 to remove. --write-allowlist preserves sections it does not own. Runs in CI at dev-ci.yml#ipc-parity and in check.sh; the note claiming it local-only was itself stale and was corrected here. MOVED 2026-09-24: this gate and its --self-test left dev-ci.yml#static-gates for a job of their own, because the self-test measured 209s and 216s on two runs -- 33% of a job that also gated ~25 cheap checks. The real gate runs first in the new job so an actual parity violation still reports in ~30s; the self-test, which answers a rarer question, takes the slower slot. Path-gated on rust OR ui, since a parity break can only come from crates/, apps/*/src or ui/.",
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "ipc-parity"
+        "job": "ipc-parity",
+        "steps": ["IPC command parity", "IPC command parity self-test"]
       },
       "runners": {
         "check.sh": [
@@ -841,7 +845,8 @@
       "status": "required",
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Plugin guide parity", "Plugin guide parity self-test"]
       },
       "runners": {
         "check.sh": [
@@ -897,7 +902,8 @@
       "_note": "Was ci.yml#windows-config. Runs in dev-ci.yml#static-gates, verified green locally.",
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Windows config drift"]
       }
     },
     {
@@ -1068,7 +1074,8 @@
       },
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Unsafe safety comments"]
       },
       "_note": "Added 2026-09-28 with P3-3. P2-6 raised `#![deny(unsafe_code)]` from 7 to 38 of 43 crate roots, so the crates holding NO unsafe cannot grow any — but five legitimately keep it (kasirmu-logging syslog/eventlog FFI, kasirmu-security CredWriteW/CredReadW, kasirmu-hal JNI + Bluetooth, kasirmu-lua's Send/Sync impls, and the Tauri shells' `#[unsafe(link_section)]`), and a deny cannot protect those. Nothing else did either: measured 2026-09-27, no script and no gates.json entry mentioned SAFETY at all, so the only thing standing between a new unsafe block in those five and an unreviewed justification was the reviewer's eye. Now it is mechanical — `scripts/verify/verify-unsafe-safety.py` fails any real construct without a `SAFETY:` comment, with a 18-case `--self-test`. WIRED INTO CI 2026-10-14: the `static-gates` step named above now runs it on every PR, because leaving it local-only cost exactly the thing it was built to prevent — it was found failing on THREE unjustified constructs (two `#[unsafe(no_mangle)]` JNI entry points and one `unsafe extern` block) that had sat unread since it was written, and a gate nobody runs cannot protect a crate the deny cannot reach. TWO MEASURED TRAPS the checker had to be taught, both recorded in its docstring: (a) grepping `unsafe` is nearly useless in this repo because the audit stamps are doc comments that say things like 'zero unsafe, no FFI/IO' and '8 unsafe blocks (not 6 — prior stamp miscount)' — an unanchored `unsafe impl` match flagged five sites in kasirmu-lua that were all PROSE about unsafe, two of them explaining that the crate deliberately does NOT implement it, and one a test assertion whose string literal starts with the phrase; (b) a strict same-or-adjacent-line rule for SAFETY produced 12 false positives because this repo documents a whole statement GROUP above the first of several calls (db_tests.rs:160-170 justifies four separate env calls in one block, windows.rs:66-73 justifies a block from six lines up). Hence the anchored arm, the comment-line filter, and the 12-line lookback."
     },
@@ -1769,7 +1776,8 @@
       },
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Self-tests are wired", "Self-tests are wired self-test"]
       }
     },
     {
@@ -1991,7 +1999,8 @@
       },
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Ownership map parity"]
       },
       "_note": "Added 2026-09-30 (Round 4 of the modular-scaffolding plan, Immediate Next Action 3). ADR-62 named the module seams; docs/architecture/module-namespace-governance.md names the rules and this enforces the mechanical half of them SOFTLY. Rule 1 (no new cross-vertical raw SQL outside the reporting facade) fails only on a NEW edge -- the two edges that exist are frozen in scripts/namespace-governance-baseline.json: modules/reporting/src/repository.rs reads sales directly (known facade-bypass debt, plan 9.5) and modules/loyalty/src/repository.rs reads gift_cards while loyalty declares only [crm] (found by this inventory, not surfaced by the plan). Rule 2 (no new unclassified handler) fails a type absent from scripts/handler-classification.json, populated from the Phase 0 census (docs/records/superseded/handler-census-phase0.md) with the ADR-62 D4 vocabulary. Rule 3 (undeclared dependency) is informational, not blocking, because real edges exist today. Style is deliberately soft, not strict: every module shares one SQLite connection, so a namespace boundary is a convention rather than a mechanically expressible property, and strict enforcement is deferred to Phase 4. The checker reads table names OUT of Rust string literals (a mask-strings-first scanner finds nothing, which is how the first draft reported 0 of 2 known edges); it carries --self-test, and the pair is listed under checker-selftest-companions via verify-selftests-wired.py. | Updated 2026-10-03 (Phase 4 P4.5): the gate step now runs --strict (scripts/check.sh), so an undeclared dependency (Rule 3) blocks instead of being informational. Strictness is safe because the population was clean at flip time (0 undeclared edges; 1 frozen cross-vertical edge, baselined and grant-marked)."
     },
@@ -2006,7 +2015,8 @@
       },
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Ownership map parity"]
       },
       "_note": "Added 2026-10-03 (Phase 4 P4.1 of the modular-scaffolding plan). A module manifest's `capabilities` array was free text, so a grant for a namespace the module does not own and does not declare as a dependency read exactly like a legitimate one. This gate makes the set mechanical: `read:<id>` + `write:<id>` when the module owns tables in modules/ownership.json, plus `read:<dep>` for every entry in its `dependencies`. verify-namespace-governance.py --check-capabilities derives the expected set for all 14 manifests (36 capabilities) and fails on any drift; --emit-capabilities rewrites them. It is the manifest half of the strict enforcement Phase 4 targets -- the runtime NamespacedStore check in crates/kasirmu-core is the other half, and the two must agree on the same ownership map."
     },
@@ -2022,7 +2032,8 @@
       },
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Ownership map parity"]
       },
       "_note": "Added 2026-10-02 (Phase 2 of the modular-scaffolding plan, resolving the NamespacedStore draft section 7). The table->module ownership map had TWO hand-maintained copies (docs/architecture/module-namespace-governance.md section 3 prose and TABLE_OWNERS in scripts/verify/verify-namespace-governance.py); Phase 2 needs a third copy in Rust so the runtime NamespacedStore check can consult the same map, and a third hand-maintained list is exactly what drifts. So the map now has ONE source, modules/ownership.json: scripts/dev/generate-ownership-map.mjs generates crates/kasirmu-core/src/db/ownership.rs from it (--check fails on drift) and verify-namespace-governance.py --check-ownership fails when its TABLE_OWNERS disagrees. Three consumers, one source, pinned by a Rust unit test (crates/kasirmu-core/src/db/ownership_tests.rs) and a Python self-test (mutation fixtures for duplicate-table and empty-map). Enforced in scripts/check.sh and in dev-ci.yml#static-gates."
     },
@@ -2092,7 +2103,8 @@
       "_note": "Wired 2026-10-02, same reasoning as docs-orphans. check-audit-stamps.py grades the AGENTS.md footer convention (> last audited DD-MM-YY by <name>) against each document's own stamp, so a footer that under-reports its audit fails. It caught one real defect on the day it was first run (onboarding-guide's footer still read 22-09-26 after its stamp was bumped to 2026-10-02, fixed in c70242335). WIRED INTO CI 2026-10-14 (static-gates). The original note said it was \"left out of CI deliberately: it reads the working tree, which a runner's checkout legitimately differs from\". That was true when written and is not true now, so the exclusion was re-checked rather than inherited: the checker's ONLY git call is `git check-ignore --stdin`, which can only EXCLUDE paths. A clean checkout therefore sees a SUBSET of a dev tree and is strictly more permissive -- it cannot fail on a file the runner lacks -- and the docstring records that a missing git degrades to the old behaviour. Every offender that motivated the wiring was tracked, so a runner catches exactly what a dev does. The reason it needed wiring at all: with the gate local-only, records landed unfootered in four consecutive rounds (1, 2, 11, 7 files) and each was found by hand long after the commit. The FOOTER REQUIREMENT itself (every file under docs/records/audits/ needs one, with scripts/audit-footer-baseline.json naming the 90 that predate it and allowed only to shrink) was added 2026-10-14 in the same pass.",
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "static-gates"
+        "job": "static-gates",
+        "steps": ["Audit record footers"]
       }
     },
     {
