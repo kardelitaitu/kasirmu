@@ -86,7 +86,8 @@ impl Store<'_> {
     /// plain door commits before it returns, so a failed stamp could only be
     /// compensated after the fact (delete the row — round 86's first fix) rather
     /// than rolled back. Same shape as
-    /// [`Store::create_user_in_tx`](crate::db::staff::Store::create_user_in_tx),
+    /// the `Store::create_user_in_tx` precedent (a crate-private body the
+    /// caller's transaction owns),
     /// which exists for the identical nested-BEGIN reason.
     ///
     /// The validations run here, not only in the wrapper, because a caller that
