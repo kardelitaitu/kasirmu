@@ -17,6 +17,24 @@ use crate::Category;
 /// check reads the same in every crate that needs it.
 const SQLITE_CONSTRAINT_PRIMARYKEY: i32 = 1555;
 
+/// Whether `colour` is a CSS hex colour the category UI can render: `#RGB`
+/// or `#RRGGBB` (the short form is what every test fixture and the old
+/// palette use). The loyalty tier validator (`loyalty.rs`) uses the same
+/// shape, but it requires six digits; categories have always accepted `#fff`.
+fn validate_category_colour(colour: &str) -> Result<(), CoreError> {
+    let hex = colour.strip_prefix('#');
+    let digits = hex.map(str::len);
+    let valid = matches!(digits, Some(3 | 6))
+        && hex.is_some_and(|h| h.chars().all(|c| c.is_ascii_hexdigit()));
+    if !valid {
+        return Err(CoreError::Validation {
+            field: "colour",
+            message: format!("colour must be a hex colour like #RGB or #RRGGBB, got '{colour}'"),
+        });
+    }
+    Ok(())
+}
+
 impl Store<'_> {
     /// List all categories, ordered by name.
     pub fn list_categories(&self) -> Result<Vec<Category>, CoreError> {
@@ -54,6 +72,7 @@ impl Store<'_> {
                 message: "category name must not be empty".into(),
             });
         }
+        validate_category_colour(colour)?;
 
         let result = self.conn.execute(
             "INSERT INTO categories (id, name, colour, icon) VALUES (?1, ?2, ?3, ?4)",
@@ -104,6 +123,7 @@ impl Store<'_> {
                 message: "category name must not be empty".into(),
             });
         }
+        validate_category_colour(colour)?;
 
         let result = self.conn.execute(
             "UPDATE categories SET name = ?1, colour = ?2, icon = ?3 WHERE id = ?4",

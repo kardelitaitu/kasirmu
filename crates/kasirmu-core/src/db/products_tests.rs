@@ -3431,3 +3431,51 @@ fn update_product_rejects_an_unknown_category() {
         other => panic!("expected a category_id validation error, got {other:?}"),
     }
 }
+
+#[test]
+fn create_category_rejects_a_non_hex_colour() {
+    // The UI's CAT-09 comment claims client-side validation "mirrors the
+    // backend's authoritative rules (non-empty name, unique ID, valid colour)",
+    // but the core accepted any colour string: `category create c3 Bad zzz`
+    // stored `zzz` and exited 0, and an empty colour stored `""` — both render
+    // as invalid CSS in every category chip. Only `#RGB` / `#RRGGBB` is a colour.
+    for bad in [
+        "", "zzz", "red", "#12", "#12345", "#1234567", "06b6d4", "#gggggg",
+    ] {
+        let conn = fresh();
+        let err = store(&conn)
+            .create_category("cat-bad", "Bad", bad, "")
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "colour"),
+            "colour {bad:?} must be a validation error on colour, got {err:?}"
+        );
+        assert!(store(&conn).list_categories().unwrap().is_empty());
+    }
+    // Both accepted forms survive unaffected.
+    for good in ["#fff", "#10b981"] {
+        let conn = fresh();
+        store(&conn)
+            .create_category("cat-ok", "Ok", good, "")
+            .unwrap_or_else(|e| panic!("colour {good:?} must be accepted: {e:?}"));
+    }
+}
+
+#[test]
+fn update_category_rejects_a_non_hex_colour_and_keeps_the_row() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_category("cat-1", "Drinks", "#06b6d4", "").unwrap();
+    for bad in ["", "zzz"] {
+        let err = s.update_category("cat-1", "Drinks", bad, "").unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "colour"),
+            "colour {bad:?} must be rejected on update, got {err:?}"
+        );
+    }
+    let cat = s.get_category("cat-1").unwrap().unwrap();
+    assert_eq!(
+        cat.colour, "#06b6d4",
+        "the refused update must not rewrite it"
+    );
+}
