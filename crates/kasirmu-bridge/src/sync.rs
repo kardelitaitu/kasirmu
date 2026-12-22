@@ -124,7 +124,7 @@ pub struct UpdateSyncSettingsArgs {
 /// because `server_url` is empty. A schemeless or non-http target is refused for
 /// the same reason: the transport would fail on every tick while the UI
 /// reported sync as on.
-fn validate_sync_target(server_url: Option<&str>, enabled: bool) -> Result<(), BridgeError> {
+pub fn validate_sync_target(server_url: Option<&str>, enabled: bool) -> Result<(), BridgeError> {
     if !enabled {
         return Ok(());
     }

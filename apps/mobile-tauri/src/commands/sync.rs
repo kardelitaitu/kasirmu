@@ -87,6 +87,12 @@ pub fn update_sync_settings_data(
     conn: &Connection,
     args: &UpdateSyncSettingsArgs,
 ) -> Result<(), AppError> {
+    // Desktop parity: enabling sync requires a usable absolute http(s) URL.
+    // The rule lives in the bridge so the two shells cannot drift into answering
+    // "can this install sync?" differently (a tablet save once wiped the URL on
+    // desktop only — see the wire-keys pair test).
+    kasirmu_bridge::sync::validate_sync_target(args.server_url.as_deref(), args.enabled)
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
     let tx = conn.unchecked_transaction()?;
     // Always update server URL (passing `null` or empty string clears it).
     let url = args.server_url.as_deref().unwrap_or("");
