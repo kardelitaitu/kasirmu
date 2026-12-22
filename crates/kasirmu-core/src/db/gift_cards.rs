@@ -453,6 +453,25 @@ impl Store<'_> {
         };
 
         if let Some(txn) = existing {
+            // GIFT-CARD-REDEEM-AMOUNT-REPLAY-01: the replay key is (card, sale),
+            // and `uq_gift_card_redeem_sale` makes that pair structurally
+            // single-use — so a second redemption of a DIFFERENT amount cannot be
+            // honoured. Returning the first transaction regardless told the
+            // caller "redeemed" for money that was never taken off the card
+            // (measured: redeem 200, then 300 on the same sale → Ok with the
+            // 200 txn, balance unchanged at 800). A replay must carry the same
+            // amount; anything else is a distinct intent this key cannot express.
+            if -txn.amount_minor != amount_minor {
+                return Err(CoreError::Validation {
+                    field: "amount_minor",
+                    message: format!(
+                        "gift card already redeemed {} for sale {}; a second redemption of {} is not possible on the same sale",
+                        format_minor(-txn.amount_minor, parse_currency(&card.currency)),
+                        sale_id,
+                        format_minor(amount_minor, parse_currency(&card.currency))
+                    ),
+                });
+            }
             let updated = self.get_gift_card_by_raw_id(&card.id)?;
             return Ok(RedeemGiftCardResult {
                 card: updated.unwrap_or(card),
