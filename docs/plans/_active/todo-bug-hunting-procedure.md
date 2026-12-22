@@ -3130,3 +3130,17 @@ resolve, resolved", which is a floor, not a certificate.
 **Commit.** `abea7a952` — feat(checks): ratchet the citation gate on the unresolvable set (2 files, +91/−11).
 
 **Next unit.** Spend the ratchet down: take the ambiguous-basename clusters one file at a time (round 72's shape — qualify the cite that clearly has one referent), lowering `UNRESOLVED_BASELINE` with each commit so the progress is recorded where the gate reads it.
+
+### Round 75 (executed 2026-12-22) — first spend of the ratchet: 151 → 137, and the vocabulary gap that was blocking it
+
+**Harvest.** The round-74 ratchet named the next unit: spend it down. Grouping the 151 by citing file put 14 in `scripts/checks/check-citation-drift.mjs` and 11 in `scripts/checks/check-comment-citations.mjs` (fixture strings, inert), and the real code slice was 10 citations inside dated audit stamps plus a handful of unqualified bridge paths.
+
+**Red.** The self-test case for a dated stamp failed on the first attempt (`exempt 0`, want 1) — the stamp test lived in `isHistorical`, which the unresolved branch never reaches. That is the same ordering defect round 74 fixed for the pragma, caught this time by its own test.
+
+**Green.** `AUDIT_STAMP` consulted in `isHistorical` and before the unresolved counter; three live citations qualified with verified coordinates (`products.rs:356`, `sales_lifecycle.rs:41`, `sales_lifecycle.rs:266`); `UNRESOLVED_BASELINE` lowered `151 → 137` with its composition recorded.
+
+**Verify.** Worktree census before lowering: `137 unresolvable / 157 exempt / 0 findings` — zero findings is what proves the qualified coordinates are real. Self-test 21 cases. At `cd3c120e5`: gate exit 0, no ratchet line. `check-cite-lines.py` also went red on a drifted runbook citation and is now green.
+
+**Commits.** `ae9df61a8` (3 files, +35/−12), `cd3c120e5` (1 file, +1/−1).
+
+**Next unit.** The 20 citations "reachable only from another root" — each is a `bridge/…` or `ui/…` path missing its `crates/kasirmu-bridge/src/` or `ui/src/` prefix, so they are mechanical and each one is a real coordinate a reader can follow. Lower the baseline with each batch.
