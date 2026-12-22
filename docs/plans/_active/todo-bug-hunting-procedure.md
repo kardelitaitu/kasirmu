@@ -3477,3 +3477,14 @@ Next unit: the same builder's `payments` are assembled by the CALLER (two sites 
 and neither derives the printed change from the read-back. Check what a printed receipt shows when the
 tender was split — `change` is passed as `null` for gateway sales and computed by the caller for cash;
 whether that number can disagree with the sale's own `tendered_minor`/`total` is the question.
+
+### Round 100 (2026-12-22) — the printed cash line understated the tender
+
+`buildCompletedSaleReceipt` passed the applied amount through to a renderer that prints it above `CHANGE:`.
+Fixed in `75587bb60` by printing `amount + change`. Split rows untouched (they cannot produce change).
+
+Next unit: the receipt's `payments` are the only place the printed money can disagree with the sale. The
+next claim to test is the OTHER direction of the same arithmetic — a tender BELOW the total is refused by
+`sufficient` in the shell, but `buildCompletedSaleReceipt` accepts any payments it is handed, so a
+programming error that passes an under-total cash row prints a receipt that looks paid. Assert what the
+builder does with it, and decide whether it should refuse.

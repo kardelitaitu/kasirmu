@@ -7398,6 +7398,44 @@ must give `[undefined, undefined]` for `items[].taxAmount` while `tax.minorUnits
 against the old expression (one line at 550). Full UI suite after: 846 files, 13 483 passed, 3 skipped,
 1 todo; `npm run typecheck` clean.
 
+## `PRINTED-CASH-TENDER-UNDERSTATED-01` — the receipt printed change out of a payment that did not contain it (FIXED 2026-12-22 round 100, `75587bb60`)
+
+**Where.** `ui/src/features/sales/payment/completedSale.ts::buildCompletedSaleReceipt`, the `payments`
+it passes straight through to the printer, against the renderer at
+`crates/kasirmu-hal/src/drivers/receipt.rs:713-727` (and the preview at
+`ui/src/features/sales/ReceiptPreview.tsx:182-203`), both of which print `CASH <amount>` immediately
+above `CHANGE: <change>`.
+
+**Why it is a defect.** The callers pass the amount APPLIED to the sale
+(`PaymentModal.tsx`, lone-cash arm: `effectiveTotalInCartCurrency`) while `change` is the excess returned
+(`useTenderMath.ts:188-195`, `change = tendered - total`, cash path only). So a 47_000 bill tendered with
+50_000 printed:
+
+```
+TOTAL:   47.000
+CASH     47.000
+CHANGE:   3.000
+```
+
+Change out of a payment that does not contain it — the tendered amount appeared nowhere on the paper, and
+a customer reading the line could reasonably think 3_000 was withheld. This is the ordinary cash-with-change
+case, not an edge: it is the default outcome whenever the cashier rounds up.
+
+**Fix.** The payment line now prints the TRADE, not the applied amount: `amount.minorUnits + change.minorUnits`
+for any payment carrying a non-zero change. `tendered === applied + change` holds by construction, split rows
+and gateway sales carry `change: null` and pass through untouched (so their amounts still sum to the total),
+and the change itself is unchanged. Both the printer and the preview render from the same args, so both were
+wrong and both are now right without a second fix.
+
+**Tests.** `ui/src/__tests__/completedSale.test.ts`: `CASH 47_000 / change 3_000` must print `50_000` with the
+change intact, and a two-row split must keep `[20000, 27000]`. RED first (47_000 vs 50_000 — the split case
+was already right, which is what made the lone-cash arithmetic the suspect). Full UI suite after: 846 files,
+13_485 passed, 3 skipped, 1 todo; `npm run typecheck` and `npm run lint` clean.
+
+**Not changed, deliberately.** The split arm still prints `change: null` per row. That is correct and already
+documented in `PaymentModal.tsx`: `splitComplete` requires the rows to sum to the payable exactly
+(`useTenderMath.ts:184`), so a split cannot produce change at all.
+
 ## PROMO-CLAMP-CEILING — a promotion cannot drive the payable total below zero (`VERIFIED 2026-12-22`, added 2026-12-22 round 30)
 
 **Status: VERIFIED, no defect.**

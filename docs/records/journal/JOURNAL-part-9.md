@@ -6618,3 +6618,16 @@ first (the 550 line), then 22/22 in the file and 846 files / 13 483 tests green 
 ## 2026-12-22 — CLI-SALE-LIST-UTF8-SLICE-01
 
 **Sale list panicked on a multibyte date.** `&date_str[..10]` split a free-form `created_at` mid-codepoint (`abcdefgh1é9`) and killed the command with exit 101. `sale_date_prefix` now slices ten characters. RED-on-binary: panic trace at `sale.rs:54`; GREEN: 191/191. Commit `fead681a7`.
+
+## Round 100 (2026-12-22, ~23:52 +07) — the receipt printed change out of the wrong number
+
+`PRINTED-CASH-TENDER-UNDERSTATED-01`. The caller hands the receipt the amount APPLIED to the sale; the
+renderer prints `CASH <amount>` directly above `CHANGE: <change>`. A 47_000 bill tendered with 50_000
+therefore printed CASH 47_000 and CHANGE 3_000 — change out of a payment that does not contain it, with
+the tendered amount nowhwere on the paper. Not an edge case: rounding up is what a cashier does.
+
+`75587bb60`: the payment line prints the trade (`amount + change` for a non-zero change), documented at the
+site with the arithmetic that makes it exact (`tendered === applied + change`, cash path only). Split rows
+and gateway sales carry `change: null` and still sum to the total. PREVIEW and PRINTER share these args, so
+one fix covered both. Red first (47_000 vs 50_000), then 846 files / 13_485 tests green, typecheck and lint
+clean.
