@@ -6144,3 +6144,24 @@ the guard is for transport failures.
 - `pg_integration_scan_fails_when_a_tenant_check_could_not_run` (:877, `pg-tests`) — same temp-table shadow plus a pool of 1 so the scan reuses the session; the scan must be `Err`. Controlled RED: pre-fix returned `Ok(0)`.
 
 **Verification.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- quota_detector::tests` → 18 passed / 0 failed / 3 ignored; `--features pg-tests` against the dev PG → 21 passed / 0 failed; full bin suite → see commit; `rustfmt --check` clean.
+
+## CRDT-DELTA-APPLY-01 — replicated LAN CRDT deltas stored priority as text and swallowed every write failure (`CLOSED 2026-12-22`, landed in `6b6211ed4`, added 2026-12-22 round 20)
+
+**Defect.** Both LAN CRDT apply arms — desktop [setup_lan.rs](apps/desktop-tauri/src/setup_lan.rs) and tablet [setup_lan.rs](apps/mobile-tauri/src/setup_lan.rs) — inlined the same `INSERT OR IGNORE INTO offline_queue` for a `CrdtSyncEvent::DeltaBroadcast` batch, and both bound `item.priority.as_str()` (`"critical"`/`"normal"`/`"low"`) into the INTEGER `priority` column. Every other writer stores `item.priority as i32` (`crates/kasirmu-core/src/db/offline/enqueue.rs:147,252,317`). SQLite keeps a non-numeric string in an INTEGER column as TEXT, so:
+
+- the queue is ordered `priority ASC` and every replicated row's text sorted after every local row's number — a replicated Critical sale lost its precedence;
+- `row_to_offline_queue_item` reads `priority` as `i32`, so the text failed to decode and silently fell back to `SyncPriority::Normal`.
+
+Both arms also discarded every `tx.execute` error and the `tx.commit()` result with `let _ =`: a failed insert or commit left a partial/no replica while the handler went on to emit `sync:crdt-delta-received` as if it applied. The arms also dropped `sale_id` and the row's `retry_count`.
+
+**Fix.** New `Store::apply_crdt_delta_batch(&self, batch: &[OfflineQueueItem]) -> Result<usize, CoreError>` in [crdt.rs](crates/kasirmu-core/src/db/offline/crdt.rs) (module `crates/kasirmu-core/src/db/offline.rs`:140). One transaction for the whole batch; writes `priority as i32` and every source field including `sale_id`; propagates insert and commit errors; returns the number of rows actually inserted (0 on replay via `INSERT OR IGNORE`). Both shells replace their inline loop with a call and `tracing::warn!` on error ([desktop](apps/desktop-tauri/src/setup_lan.rs):265, [mobile](apps/mobile-tauri/src/setup_lan.rs):230).
+
+**Proven** ([offline_tests.rs](crates/kasirmu-core/src/db/offline_tests.rs)):
+- `apply_crdt_delta_batch_persists_numeric_priority_and_source_identity` (:2184) — stored column is the integer tier, priority decodes back to `Critical`, identity/tenant/origin/sale preserved, and the Critical row sorts first for push.
+- `apply_crdt_delta_batch_is_idempotent_on_replay_and_does_not_clobber` (:2224) — a replay returns 0 inserted and leaves an already-synced local row synced.
+- `apply_crdt_delta_batch_rolls_back_and_reports_a_failed_insert` (:2251) — a trigger abort on the second row returns `Err` and leaves the whole batch unapplied.
+- `apply_crdt_delta_batch_reports_and_rolls_back_a_failed_commit` (:2280) — a deferred-FK commit failure is returned as `Err` and leaves no replica.
+
+Controlled RED by restoring the old body (text priority, swallowed errors, `Ok(batch.len())`): all four failed — the stored priority read failed, replay reported 1 inserted, and the failing insert/commit tests expected `Err` but got `Ok`.
+
+**Verification.** `cargo test -p kasirmu-core --lib -- db::offline::tests` → 89 passed / 0 failed; `cargo check -p kasirmu-app -p kasirmu-mobile --all-targets` finished; `rustfmt --check` clean on all five files.

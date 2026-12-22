@@ -5783,3 +5783,28 @@ dev container `oz-pg-test-15432` (started for this round).
 428 passed / 0 failed / 42 ignored; `rustfmt --check` clean on both files; docs gates OK.
 
 **Commit:** `8d9cfb683` — fix(cloud): fail closed on quota tier reads (2 files, +221/−33).
+
+## 2026-12-22 — CRDT-DELTA-APPLY-01: replicated CRDT deltas stored priority as text and swallowed write failures
+
+**Problem:** both LAN CRDT apply arms (`apps/desktop-tauri/src/setup_lan.rs`,
+`apps/mobile-tauri/src/setup_lan.rs`) inlined `INSERT OR IGNORE INTO offline_queue` with
+`item.priority.as_str()` (`"critical"`…) bound into the INTEGER `priority` column, whereas every
+other writer uses `priority as i32`. SQLite keeps the string as TEXT, so replicated rows sort
+after every local row under `priority ASC` and decode back as `Normal` (the `i32` read fails).
+Both arms also discarded every `execute` error and the `commit()` result with `let _ =`, and
+dropped `sale_id`.
+
+**Solution:** new `Store::apply_crdt_delta_batch(&[OfflineQueueItem]) -> Result<usize, CoreError>`
+in `crates/kasirmu-core/src/db/offline/crdt.rs`: one transaction for the batch, integer priority,
+all source fields including `sale_id`, insert and commit errors propagated, returns rows inserted
+(0 on replay). Both shells call it and `tracing::warn!` on error.
+
+**Tests:** four new tests in `offline_tests.rs` (numeric priority / ordering / identity, replay
+idempotence, failed insert rollback, failed commit rollback). Controlled RED with the old body
+restored: all four failed.
+
+**Verification:** `cargo test -p kasirmu-core --lib -- db::offline::tests` → 89 passed / 0 failed;
+`cargo check -p kasirmu-app -p kasirmu-mobile --all-targets` finished; rustfmt clean on the five
+files.
+
+**Commit:** `6b6211ed4` — fix(sync): apply replicated CRDT deltas with numeric priority and error propagation (5 files, +216/−37).
