@@ -164,7 +164,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 - [x] Domain-to-schema mapping: `Product`, `Category`, `Inventory`, `Sale`, `SaleLine`, `Settings`
 - [x] `Cart` (in-memory) → `Sale` (persisted) pipeline with `Sale::from_cart()`
 - [x] `kasirmu-cli init-db` — seeds default settings + preset flags + feature flags
-- [x] `kasirmu-cli init-db` — seeds 39 ISO-4217 currencies, 3 built-in roles (owner/manager/staff), and admin user
+- [x] `kasirmu-cli init-db` — seeds 39 ISO-4217 currencies, the built-in role presets (owner/manager/staff/admin/auditor/custom), and admin user
 
 ### API — REST Endpoints (Phase 1 MVP)
 - [x] `GET /api/v1/health` — server health + version

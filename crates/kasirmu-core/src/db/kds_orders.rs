@@ -650,6 +650,35 @@ impl Store<'_> {
         })
     }
 
+    /// Apply a `KdsSyncEvent::Recalled` received from another LAN terminal.
+    ///
+    /// The origin routes a served ticket asked back to `preparing`/`ready`
+    /// through [`Store::recall_kds_order`] (KDS-02) and everything else
+    /// through the forward-only [`Store::update_kds_status`]. A peer that
+    /// always called the forward writer silently rejected every recall, so
+    /// a recalled ticket never left its served state on the other board
+    /// (KDS-03). This helper mirrors the origin's routing so both LAN
+    /// receive arms can call one method.
+    ///
+    /// The ticket is read first: a `served` ticket with a
+    /// `preparing`/`ready` target takes the recall writer; any other
+    /// transition keeps the forward machine's rules.
+    pub fn apply_remote_kds_recall(
+        &self,
+        id: &str,
+        to_status: &str,
+    ) -> Result<KdsOrder, CoreError> {
+        let current = self.get_kds_order(id)?.ok_or_else(|| CoreError::NotFound {
+            entity: "kds_order",
+            id: id.to_owned(),
+        })?;
+        if current.status == "served" && matches!(to_status, "preparing" | "ready") {
+            self.recall_kds_order(id, to_status)
+        } else {
+            self.update_kds_status(id, to_status)
+        }
+    }
+
     /// Recall a served ticket only when it belongs to the current KDS instance.
     ///
     /// Same visibility gate as [`Store::update_kds_status_for_instance`], so the

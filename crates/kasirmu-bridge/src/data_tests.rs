@@ -2733,3 +2733,265 @@ fn no_backup_command_holds_the_global_guard_across_a_filesystem_call() {
         &["ctx.lock_global().await", "zip.write_all("],
     );
 }
+
+// ── IMPORT-04: a row the bridge cannot decode aborts the import loudly ──
+//
+// The five import arms in `data.rs` used to be `if let Ok(row) =
+// serde_json::from_value::<T>(val)`, so a drifted or hand-edited package
+// imported zero rows of that type, counted none, and returned `Ok` with
+// every `*_imported` count short — indistinguishable from an empty arm. The
+// export side was already hardened by O-M50; this pins the import side.
+
+/// Write one fixture package under a scratch dir and return both.
+fn import_fixture_package(
+    tag: &str,
+    payload: &kasirmu_core::kasirpkg::KasirpkgPayload,
+) -> (kasirmu_test_support::ScratchDir, std::path::PathBuf) {
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["categories".into(), "products".into(), "customers".into()],
+        std::collections::HashMap::new(),
+        payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new(tag);
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+    (dir, path)
+}
+
+#[tokio::test]
+async fn import_data_reports_a_row_that_cannot_be_decoded() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut product = kasirmu_core::Product::new(
+        "PRD-GOOD",
+        "Coffee",
+        kasirmu_core::Money {
+            minor_units: 1_000,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    product.id = "id-PRD-GOOD".to_owned();
+
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![serde_json::to_value(&product).expect("product serializes")],
+        sales: None,
+        customers: Some(vec![
+            serde_json::json!({ "id": "bad-customer" }),
+            serde_json::json!({ "id": "also-bad" }),
+        ]),
+        users: None,
+        settings: None,
+    };
+    assert!(
+        serde_json::from_value::<kasirmu_core::Customer>(
+            payload.customers.as_ref().unwrap()[0].clone()
+        )
+        .is_err(),
+        "fixture must carry an undecodable customer row"
+    );
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-decode", &payload);
+
+    let ctx = bridge.ctx();
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("an undecodable package row must abort the import, not be skipped");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("customers") && rendered.contains("row 1"),
+        "the error must name the arm and the row: {rendered}"
+    );
+
+    let conn = ctx.db.lock().await;
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .expect("count products");
+    assert_eq!(
+        products, 0,
+        "the whole import must roll back, including the products arm that ran before the bad row"
+    );
+}
+
+// ── IMPORT-05: a package user's role that this install does not have ──
+//
+// Roles are not an exported arm of the package (`KasirpkgPayload` carries no
+// `roles`), while every production install can author custom roles
+// (`create_role_scoped` mints `role-<uuidv7>`, writable from the Staff screen).
+// A package whose users hold a custom role therefore hit the `users.role_id` /
+// `assignments.role_id` foreign key on the target and aborted the WHOLE
+// restore. The unknown role now resolves to the built-in `role-custom` preset
+// (zero grants — fail-closed) and the substitution is reported.
+
+#[tokio::test]
+async fn import_data_falls_back_to_role_custom_for_an_unknown_role() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    // Each `token_granting` call runs `INSERT OR REPLACE` on its own role row,
+    // which does not seed the built-in presets; seed the fallback the way a
+    // real install's wizard does. Start from a store with NO custom roles.
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        let store = Store::new(&conn);
+        store.seed_default_roles().expect("seed built-in roles");
+        assert!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM roles WHERE id = 'role-custom'",
+                [],
+                |r| { r.get::<_, i64>(0) }
+            )
+            .unwrap()
+                == 1
+        );
+        // The seeded session user is an ACTIVE non-owner, so the Free staff
+        // cap (1) would refuse the NEW package user before the role path is
+        // reached. Lift the cap to Pro so this test exercises the FK.
+        conn.execute(
+            "UPDATE tenant_subscription SET tier_key = 'pro' WHERE tenant_id = 'default'",
+            [],
+        )
+        .expect("lift the staff cap");
+    }
+
+    let mut user = kasirmu_core::User::new("alice", "", "Alice", "role-exported-cashier");
+    user.id = "user-role-fallback".to_owned();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![serde_json::to_value(&user).expect("user serializes")]),
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["users".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-role-fallback");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("an unknown package role must fall back to role-custom, not abort the restore");
+    assert_eq!(result.users_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let user_role: String = conn
+        .query_row(
+            "SELECT role_id FROM users WHERE id = 'user-role-fallback'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read back the imported user's role");
+    assert_eq!(
+        user_role, "role-custom",
+        "the user must land under the zero-grant fallback role"
+    );
+    let assignment_role: String = conn
+        .query_row(
+            "SELECT role_id FROM assignments WHERE user_id = 'user-role-fallback'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read back the imported user's assignment");
+    assert_eq!(
+        assignment_role, "role-custom",
+        "the assignment mirrors role_id (IMPORT-02) and must move with the fallback"
+    );
+}
+
+#[tokio::test]
+async fn import_data_names_the_missing_role_when_no_fallback_is_seeded() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    {
+        // Strip the fallback role and lift the Free staff cap so the import
+        // reaches the role resolution rather than refusing on quota.
+        let conn = ctx.db.lock().await;
+        conn.execute("DELETE FROM roles WHERE id = 'role-custom'", [])
+            .expect("remove the fallback role");
+        conn.execute(
+            "UPDATE tenant_subscription SET tier_key = 'pro' WHERE tenant_id = 'default'",
+            [],
+        )
+        .expect("lift the staff cap");
+    }
+
+    let mut user = kasirmu_core::User::new("alice", "", "Alice", "role-exported-cashier");
+    user.id = "user-role-fallback".to_owned();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![serde_json::to_value(&user).expect("user serializes")]),
+        settings: None,
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Import Store",
+        "0.0.1",
+        vec!["users".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-role-missing");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("with no fallback role seeded the import must refuse");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("role-exported-cashier") && rendered.contains("role-custom"),
+        "the error must name both the package role and the missing fallback: {rendered}"
+    );
+    let conn = ctx.db.lock().await;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE id = 'user-role-fallback'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count users");
+    assert_eq!(count, 0, "the refused import must roll back completely");
+}

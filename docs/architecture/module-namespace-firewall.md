@@ -97,11 +97,14 @@ dependency), and `the_real_loyalty_grant_names_a_declared_dependency` pins the i
 `scripts/verify/verify-core-size.py` enforces a ceiling on `crates/kasirmu-core` production lines
 (`scripts/core-size-baseline.json`). The required gate `core-size-ratchet`
 (`scripts/gates.json`) fails when core grows above the recorded ceiling without a
-deliberate `--emit-baseline` commit. Current ceiling: **41439 lines across 181 files**
-(`scripts/core-size-baseline.json`; re-measured live 2026-12-21 — `python3
-scripts/verify/verify-core-size.py` reports 41438 vs ceiling 41439, headroom 1, exit 0, split
-db 28169/28170 + non-db 13269/13269. QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
-history (raised 2026-10-24 — 40597 → 40616, +19 attributable to
+deliberate `--emit-baseline` commit. Current ceiling: **41603 lines across 181 files**
+(`scripts/core-size-baseline.json`; re-measured live 2026-12-22 — `python3
+scripts/verify/verify-core-size.py` reports 41603 vs ceiling 41603, headroom 0, exit 0, split
+db 28322/28322 + non-db 13281/13281. QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
+history (raised 2026-12-22 — 41439 → 41603, +164 attributable to four
+0.0.43 bug fixes: db/tables.rs +97, db/roles.rs +41, db/kds_orders.rs +15,
+sync_pull.rs +12, with −1 in db/products_stock_adjust/adjust.rs; raised
+2026-10-24 — 40597 → 40616, +19 attributable to
 `PaymentSplitArg::effective_gateway_status` in `payment.rs`, the ADR-64 tender
 lifecycle state machine, with eight other files of incidental churn offset by −7 of
 cleanup; see the baseline `description`. 40597 before that on 2026-10-23, 40417 on

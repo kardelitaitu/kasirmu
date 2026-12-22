@@ -618,11 +618,38 @@ pub async fn list_sync_conflicts_scoped(
         conflicts: Vec<SyncConflictDto>,
     }
 
-    let body: Body = response
-        .json()
+    let status = response.status();
+    let text = response
+        .text()
         .await
+        .map_err(|e| AppError::Internal(format!("conflict list read failed: {e}")))?;
+    conflict_list_http_outcome(status, &text)?;
+    let body: Body = serde_json::from_str(&text)
         .map_err(|e| AppError::Internal(format!("conflict list decode failed: {e}")))?;
     Ok(body.conflicts)
+}
+
+/// Check the conflict-list HTTP status before decoding.
+///
+/// `CONFLICT-LIST-STATUS`: the list used to call `response.json()`
+/// unconditionally, so a `403 plan_required` from the sync plan middleware
+/// surfaced as "conflict list decode failed" — an untyped internal error the
+/// screen renders with its generic copy instead of the subscription copy.
+/// 2xx proceeds to decode; a plan gate is the typed subscription error; every
+/// other refusal names the HTTP status.
+fn conflict_list_http_outcome(status: reqwest::StatusCode, body: &str) -> Result<(), AppError> {
+    if status.is_success() {
+        return Ok(());
+    }
+    if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
+        return Err(kasirmu_core::CoreError::SubscriptionUpgradeRequired(
+            "cloud sync requires a paid plan".into(),
+        )
+        .into());
+    }
+    Err(AppError::Internal(format!(
+        "the sync server refused the conflict list (HTTP {status})"
+    )))
 }
 
 /// Map the sync server's answer to a conflict resolution to the command's

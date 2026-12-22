@@ -310,7 +310,7 @@ Every PR must pass `cargo fmt`, Clippy, `tsc --noEmit`, and all tests before mer
 
 ## Status
 
-**Where we are: v0.0.42 — all seven roadmap phases delivered, three follow-through gaps open.** The phase table in `docs/guides/product/ROADMAP.md` is the authority, and the release line below is the version lock: `Cargo.toml` `version = "0.0.42"` on branch `0.0.42`. (Note: the ROADMAP's phase *names* differ from the shorthand this section used until 2026-09-17 — "CRM, Restaurant, Accounting" and "Multi-store topology, Cloud Sync, Plugin system" were never ROADMAP phases. The real names are used below.)
+**Where we are: v0.0.43 — all seven roadmap phases delivered, three follow-through gaps open.** The phase table in `docs/guides/product/ROADMAP.md` is the authority, and the release line below is the version lock: `Cargo.toml` `version = "0.0.43"` on branch `0.0.43`. (Note: the ROADMAP's phase *names* differ from the shorthand this section used until 2026-09-17 — "CRM, Restaurant, Accounting" and "Multi-store topology, Cloud Sync, Plugin system" were never ROADMAP phases. The real names are used below.)
 
 | Phase (ROADMAP) | State | What's real | What's still open |
 |---|---|---|---|
@@ -326,7 +326,7 @@ Every PR must pass `cargo fmt`, Clippy, `tsc --noEmit`, and all tests before mer
 
 Module-level truth (`modules/`): 10 active (`inventory`, `crm`, `tax`, `settings`, `staff`, `terminal`, `currency`, `sales`, `reporting`, `loyalty`), 4 still stubs with no domain logic (`purchasing`, `promotions`, `giftcards`, `kitchen` — the KDS UI in `ui/src/features/kds/` is frontend-only; the PROMO-3 engine lives in `kasirmu-core`, not `modules/promotions`; gift-card types still sit in `modules/loyalty`). There is **no accounting module** — no chart of accounts, journal, or expense tracking exists anywhere in `modules/`, migrations, or UI. What the platform does have is sales accounting's raw material: revenue/COGS/gross-profit reporting (`crates/kasirmu-core/src/db/reports/revenue.rs`), shift cash reconciliation, and purchase-order history.
 
-Latest release: **v0.0.42** (on branch `0.0.42`).
+Latest release: **v0.0.43** (on branch `0.0.43`).
 
 See [ROADMAP.md](./docs/guides/product/ROADMAP.md) for the full phased delivery plan, and [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed granular checklists covering feature presets, restaurant workflows, LAN KDS discovery, and Docker cloud server containerization (`apps/cloud-server`).
 

@@ -968,3 +968,43 @@ fn only_a_missing_row_reports_a_conflict_as_already_resolved() {
         );
     }
 }
+
+// ── CONFLICT-LIST-STATUS: the conflict list must not swallow a refusal ──
+
+/// Desktop twin (`sync_test_pins.rs::conflict_list_reports_a_refusal_by_status_not_as_a_decode_failure`).
+#[test]
+fn conflict_list_reports_a_refusal_by_status_not_as_a_decode_failure() {
+    assert!(
+        conflict_list_http_outcome(reqwest::StatusCode::OK, "{\"conflicts\":[]}").is_ok(),
+        "a 2xx list response must proceed to decode",
+    );
+    let plan = conflict_list_http_outcome(
+        reqwest::StatusCode::FORBIDDEN,
+        "{\"error\":\"plan_required\"}",
+    )
+    .expect_err("a plan gate must not look like a decode failure");
+    assert!(
+        matches!(
+            plan,
+            AppError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::SubscriptionUpgradeRequired,
+                ..
+            }
+        ),
+        "403 plan_required must be the typed subscription error, got: {plan:?}",
+    );
+    for status in [
+        reqwest::StatusCode::FORBIDDEN,
+        reqwest::StatusCode::UNAUTHORIZED,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        reqwest::StatusCode::BAD_GATEWAY,
+    ] {
+        let err = conflict_list_http_outcome(status, "{}")
+            .expect_err("a refusal must not look like a decode failure");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(status.as_str()),
+            "the error must name the HTTP status, got: {rendered}",
+        );
+    }
+}

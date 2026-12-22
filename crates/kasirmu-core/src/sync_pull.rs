@@ -405,6 +405,7 @@ fn upsert_tax_rates(
     let mut count = 0usize;
     let mut skipped: Vec<String> = Vec::new();
     let mut skipped_rounding: Vec<(String, String)> = Vec::new();
+    let mut skipped_rate: Vec<(String, i64)> = Vec::new();
     let mut stmt = tx.prepare(
         "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive,
                                 created_at, updated_at,
@@ -437,6 +438,14 @@ fn upsert_tax_rates(
         // allowed — that would round a statutory rate with the preference.
         if !matches!(r.rounding_mode.as_str(), "" | "half_up" | "truncate") {
             skipped_rounding.push((r.id.clone(), r.rounding_mode.clone()));
+            continue;
+        }
+        // TAX-CEIL-01 follow-up: the device APPLY path re-validates the
+        // authoring ceiling instead of trusting a snapshot that bypassed the
+        // API. A rate outside 0..=MAX_TAX_RATE_BPS is REFUSED (skip and warn),
+        // never clamped or flattened; the local copy, if any, keeps its value.
+        if !(0..=crate::db::tax::MAX_TAX_RATE_BPS).contains(&r.rate_bps) {
+            skipped_rate.push((r.id.clone(), r.rate_bps));
             continue;
         }
         // The four scope/window columns are assigned UNCONDITIONALLY on
@@ -475,6 +484,14 @@ fn upsert_tax_rates(
             skipped = ?skipped_rounding,
             count = skipped_rounding.len(),
             "snapshot tax rates skipped: rounding_mode outside the statutory              alphabet ('', 'half_up', 'truncate'). Flattening it to '' would round a              statutory rate with the store preference, so the row is refused and the              local copy, if any, keeps its current value."
+        );
+    }
+    if !skipped_rate.is_empty() {
+        tracing::warn!(
+            skipped = ?skipped_rate,
+            count = skipped_rate.len(),
+            max_bps = crate::db::tax::MAX_TAX_RATE_BPS,
+            "snapshot tax rates skipped: rate_bps outside the authoring ceiling 0..=MAX_TAX_RATE_BPS"
         );
     }
     Ok(count)

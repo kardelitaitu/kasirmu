@@ -5360,3 +5360,327 @@ Open objectives carried verbatim: UPDR-01 wiring stays OPEN as owner-design work
 discriminator); PLG-LINETARGET-01 implementation stays OPEN as owner-design work (the sale model has
 no per-line discount field). The PR/push decision is the user (branch 0.0.42 has no upstream and no
 open PR).
+
+## 2026-12-21 — IMPORT-04: undecodable .kasirpkg rows are now a hard error in both import lanes
+
+**Problem:** The five row-decoding arms in `crates/kasirmu-cli/src/commands/kasirpkg.rs` and
+their twins in `crates/kasirmu-bridge/src/data.rs` were `if let Ok(row) =
+serde_json::from_value::<T>(val)`. A package written by a build whose row shape drifted, or a
+hand-edited package, imported zero rows of that type, counted none, and reported success (CLI
+exit 0, bridge `Ok` with a short `*_imported` count). The export side had been hardened against
+this shape by O-M50; the import side had not. The IMP-01 register follow-up recorded this exact
+residue.
+
+**Solution:** `decode_import_row<T: DeserializeOwned>(val, arm, row)` (CLI
+`crates/kasirmu-cli/src/commands/kasirpkg.rs:322`, bridge `crates/kasirmu-bridge/src/data.rs:545`)
+propagates the decode error through `?` with the arm name and 1-based row index. Since every arm
+runs inside the import transaction, the `?` rolls the whole package back. The bridge maps to
+`BridgeError::Invalid`. Grounded in Red-before-Green on three tests: two in
+`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs` (malformed product row; user row missing
+`pin_hash`) and one in `crates/kasirmu-bridge/src/data_tests.rs` (malformed customer row after a
+good product arm), each observed failing with the retired silent-skip behaviour first. Stale
+comments claiming the arms swallow decode failures were updated in the same commit.
+
+**Commits:** `bc204bd51` — fix(import): abort loudly on an undecodable kasirpkg row.
+
+**Test counts:** `cargo test -p kasirmu-cli --lib` 172 passed / 0 failed; `cargo test -p
+kasirmu-bridge --lib data::` 64 passed / 0 failed; `cargo test -p platform-core --lib
+user_deserialization_requires_pin_hash` 1 passed; scoped clippy clean; `cargo fmt --all --
+--check` clean.
+
+**Remaining risks / follow-ups:** the bridge batch quota gates in
+`crates/kasirmu-bridge/src/data/helpers.rs:199,247` still `filter_map(..ok())` when counting
+rows pre-transaction. A malformed row is under-counted there, but the import loop now aborts on
+that row before committing, so the gate under-counts only a batch that will be refused anyway
+(fail-closed); left unchanged to keep the slice on the import loop. The custom-`role_id` FK half
+of the IMP-01 follow-up remains open. No push.
+
+## 2026-12-22 — FREEZE-06: the four open freeze-window items answered, two acceptance lines named as blockers
+
+**Problem:** The freeze-window plan's log closed 2026-12-21 with four items still "awaiting an owner":
+`TOP-PIN-01` (step-up PIN checked for non-blankness only), `TENANT-UNIQUE-01` (four live cross-tenant unique
+indexes on the hub), the ARCH-01 implementation lane (§3.5 decided the shape in ADR-69 but named no
+implementer), and §3.2/§3.4 (Windows-lane rebuild digests and tablet timings) that this macOS host cannot
+produce. Nothing in the register said which way the owner had ruled, so the next session would have
+re-litigated the same questions.
+
+**Solution:** Recorded the owner rulings in the register and the plan log: TOP-PIN-01 Option A (keep ADR-66 D5,
+verify `step_up_pin` against `users.pin_hash` with a real `users.id` in the dashboard session; post-freeze);
+TENANT-UNIQUE-01 per-index (the four live indexes plus `idx_locations_primary` and `uq_product_variants_barcode`
+become `(tenant_id, col)` post-freeze; `idx_suppliers_code`, `idx_purchase_orders_po_number`,
+`idx_stock_thresholds_global`, `idx_payments_idempotency_key` stay global and are documented as deliberate);
+ARCH-01 owner/target named (cloud/sync lane, January 2027) with the implementation written up in
+`docs/plans/_backlog/plan-arch01-cloud-drain.md`. §3.2 is recorded as a blocker, not a pass: `release.yml`
+triggers only on `push: tags: ['v*']`, signs the updater payload at `:243-267`, and this repo has no
+`UPDATER_PRIVATE_KEY` secret and no `release` environment (`:614`), and no Windows lane exists on this host —
+so no tag push was made and the digests stay un-earned. §3.4 is recorded as a named exception: `adb devices`
+returned empty, so the tablet stopwatch timings were not taken. dev-ci routing was re-verified closed
+(`bash scripts/tests/test-ci-routing.sh` 25/25). `docs/plans/README.md` counts updated (`_backlog/` 7 → 8)
+and `docs/records/README.md` regenerated.
+
+**Commits:** `af82ff88b` — docs(records): record freeze-window owner rulings and name two acceptance blockers
+(5 files; the journal line itself is a follow-up docs commit).
+
+**Test counts:** doc gates only for a docs change: `python3.12 scripts/verify/verify-root-policy.py` exit 0,
+`python3.12 scripts/checks/check-docs-budget.py` exit 0, `python3.12 scripts/checks/check-register-hygiene.py`
+exit 0, `python3.12 .agents/skills/docs-auditor/scripts/check-dead-refs.py` exit 0 (0 unresolved in 13 live
+docs), `python3.12 scripts/verify/verify-ci-docs-drift.py` exit 0 (0 drift items),
+`node scripts/dev/generate-records-index.mjs --check` exit 0. `bash scripts/check.sh` and
+`cd ui && npm run check:all` were not re-run for a docs-only entry.
+
+**Remaining risks / follow-ups:** §3.2 and §3.4 stay open until a Windows runner and a reference tablet exist;
+`TOP-PIN-01` and `TENANT-UNIQUE-01` implementations are post-freeze work; ARCH-01 stays OPEN until ADR-69 §6
+lands; no push.
+
+MEDIA REFS: none.
+Open objectives carried verbatim: §3.2 (Windows-lane NSIS/MSI rebuild + digests) and §3.4 (physical-tablet
+timings) remain open; `TOP-PIN-01` Option A and `TENANT-UNIQUE-01` per-index implementations are post-freeze;
+ARCH-01 implementation (cloud/sync lane, Jan 2027) remains open; user's approval quote (m02986): "do your
+recommendations. verify, commits" — push has not been ordered.
+
+## 2026-12-21 — IMPORT-05: a package user's custom role no longer aborts the whole restore
+
+**Problem:** Roles are not an exported arm of `.kasirpkg` (`KasirpkgPayload` has no
+`roles`), yet every production install can author custom roles: the Staff screen's
+Role authoring panel calls `create_role_scoped`, which mints `role-<uuidv7>` ids
+outside `ROLE_PRESETS` (wired in both desktop and mobile app builders). Both import
+lanes wrote `user.role_id` verbatim into `users.role_id` and `assignments.role_id`,
+both real foreign keys to `roles(id)`, so a package exported from one install and
+restored into another carried a role the target did not have and aborted the WHOLE
+restore on `FOREIGN KEY constraint failed`. This closes the role half of the
+IMPORT-01 follow-up; the "whether custom role ids are reachable from production"
+question it left open is now answered from the two app-builder call sites.
+
+**Solution:** one core method owns the rule:
+`Store::resolve_import_role` (`crates/kasirmu-core/src/db/roles.rs:221`) returns the
+id unchanged when a LIVE role row exists, otherwise the built-in zero-grant
+`role-custom` preset with the original id in `fallback`, and a hard
+`CoreError::Validation` naming both ids when even the fallback is absent. Both users
+arms resolve once per row and bind the resolved id to both the users and the
+assignments write; the CLI prints the substitution after commit and the bridge
+`tracing::warn!`s it. Trashed roles are treated as missing so they can still be
+purged. Grounded in Red-before-Green: CLI tests failed with `Error code 787: Foreign
+key constraint failed`, bridge tests with `sqlite: FOREIGN KEY constraint failed`
+(the bridge tests also lift the Free staff cap to Pro so the new package user reaches
+the FK instead of the quota gate).
+
+**Commits:** `5dca39f32` — fix(import): fall back to role-custom for a package role
+the install lacks (6 files, +454/−5).
+
+**Test counts:** `cargo test -p kasirmu-core --lib roles` 53 passed / 0 failed;
+`cargo test -p kasirmu-cli --lib` 174 passed / 0 failed; `cargo test -p kasirmu-bridge
+--lib import_data_` 15 passed / 0 failed; scoped clippy clean; `cargo fmt --all --
+--check` clean; docs gates clean.
+
+**Remaining risks / follow-ups:** the fallback is fail-closed — a restored user loses
+their previous custom grants until an operator re-assigns permissions. There is still
+no package arm carrying role definitions; adding one is a format change left out of
+this slice. The CLI `db init` seeds only owner/manager/staff inline, not `role-custom`,
+so a CLI-initialised DB that never ran provisioning would hit the both-ids refusal
+until seeded. No push.
+
+## 2026-12-22 — IMPORT-06: the CLI `db init` seeds roles from the shared presets
+
+**Problem:** `run_init_db` seeded roles from a hand-written three-row
+`INSERT OR IGNORE` (`role-owner`, `role-manager`, `role-staff`) whose manager/staff
+grants had drifted from `ROLE_PRESETS` (`platform/core/src/rbac_presets.rs`), and it
+omitted `role-admin`, `role-auditor` and the zero-grant `role-custom` placeholder.
+Every other bootstrap path seeds all six through `Store::seed_default_roles`. The
+IMPORT-05 unknown-role fallback resolves to `role-custom`, so a CLI-initialised
+database that never ran provisioning refused an imported user with an unknown role
+instead of falling back, and a re-run never re-synced a changed preset.
+
+**Solution:** `run_init_db` now calls `store.seed_default_roles()` instead of the
+inline `execute_batch`, so the preset table is the single source and both seeding and
+re-sync are idempotent. CLI README and ROADMAP's "3 default roles" claim updated.
+
+**Commits:** `2b68b9cff` — fix(cli): seed init-db roles from the shared role presets
+(2 files, +46/−10).
+
+**Test counts:** `cargo test -p kasirmu-cli --lib` 175 passed / 0 failed (the new
+`run_init_db_seeds_every_builtin_role_preset` RED before: `init-db did not seed preset
+role role-admin`); clippy clean; `cargo fmt --all -- --check` clean; docs gates clean.
+No push.
+
+## 2026-12-22 — KDS-03: a replicated KDS recall now reaches the peer board
+
+**Problem:** Both LAN receive arms (`apps/desktop-tauri/src/setup_lan.rs`,
+`apps/mobile-tauri/src/setup_lan.rs`) applied `KdsSyncEvent::Recalled` through the
+forward-only `update_kds_status` and discarded the error. That writer refuses
+`served -> preparing/ready`, so a recall published by the origin (KDS-02) was rejected
+on every peer and the peer board kept the ticket served, silently.
+
+**Solution:** new `Store::apply_remote_kds_recall` in
+`crates/kasirmu-core/src/db/kds_orders.rs` reads the ticket and routes a served ticket
+asked back to `preparing`/`ready` through `recall_kds_order`, else `update_kds_status`.
+Both LAN arms call it and `tracing::warn!` on failure instead of discarding the error.
+
+**Commits:** (code) fix(kds): route a replicated recall through the recall writer.
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::kds::` 120 passed / 0 failed
+(new `apply_remote_kds_recall_routes_a_served_ticket_through_the_recall_writer` RED
+before the helper existed — `no method named apply_remote_kds_recall`); `cargo test -p
+kasirmu-bridge --lib -- kds::` 39 passed / 0 failed; `cargo check -p kasirmu-app` and
+`-p kasirmu-mobile` Finished; `cargo fmt --all -- --check` clean. No push.
+
+## 2026-12-22 — REKEY-01 follow-up: the crypto family tests now pin all ten at-rest families
+
+**Problem:** the two at-rest family tests in `crates/kasirmu-crypto/src/lib_tests.rs`
+still enumerated eight families and asserted `seen.len() == 8`, while
+`AtRestFamily` (`crates/kasirmu-crypto/src/lib.rs:800`) had grown to ten with the
+cloud-export and payment-gateway families. A new at-rest family could have shipped
+with a duplicate domain and neither test would have noticed it.
+
+**Solution:** both tests now list all ten variants, `seen.len() == 10`; the
+closure split (`SmtpAtRest | ProfileAtRest | CloudExportAtRest |
+PaymentGatewayAtRest`) and the `accepts_legacy_plaintext` comment follow the
+current enum.
+
+**Commit:** `40950936f` — test(crypto): pin all ten at-rest credential families
+(2 files, +15/−8).
+
+**Test counts:** `cargo test -p kasirmu-crypto --lib` 44 passed / 0 failed;
+`cargo clippy -p kasirmu-crypto --all-targets -- -D warnings` clean;
+`cargo fmt --all -- --check` clean. No push.
+
+## 2026-12-22 — CONFLICT-LIST-STATUS: a refused conflict list now reports the refusal
+
+**Problem:** `list_sync_conflicts_scoped` on both shells decoded the response body without
+checking the HTTP status, so a `403 plan_required` (Free tenant) surfaced as
+"conflict list decode failed" — a generic internal error — instead of the subscription
+refusal. The resolve command (CONFLICT-RESOLVE-01) had already been fixed; this is its
+sibling.
+
+**Solution:** both shells check the status through a
+`conflict_list_http_outcome(status, body)` helper before decoding: 2xx proceeds,
+403 `plan_required` maps to `CoreErrorKind::SubscriptionUpgradeRequired`, anything else
+names the status. `ui/src/utils/app-error.ts` maps `subscriptionupgraderequired` to the
+subscription copy.
+
+**Commit:** `e60eebcdd` — fix(sync): report a refused conflict list by status, not as a
+decode failure (6 files, +153/−5).
+
+**Test counts:** `cargo test -p kasirmu-app --lib -- commands::sync` 4 passed / 0 failed;
+`cargo test -p kasirmu-mobile --lib -- commands::sync` 29 passed / 0 failed; UI
+`app-error.test.ts` 20 passed; `cargo fmt --all -- --check` clean; eslint clean. No push.
+
+## 2026-12-22 — LAN-02: a discovered table snapshot no longer rolls the floor plan back
+
+**Problem:** the tablet's LAN discovery arm applied `discovery.table_states` by calling
+`update_table` unconditionally for known tables (and `create_table` otherwise), swallowing
+errors. An older snapshot could overwrite a newer local edit — the stale-wins race LAN-01
+fixed for status events, left open on the discovery path.
+
+**Solution:** new `Store::apply_discovered_tables` in
+`crates/kasirmu-core/src/db/tables.rs`: validate every row first, then one transaction that
+inserts unknown tables and replaces known tables only when the snapshot's `updated_at` is
+strictly newer; an empty `updated_at` counts as now; an invalid row rejects the batch. The
+tablet arm calls it and warns on error.
+
+**Commit:** `305b13805` — fix(lan): apply a discovered table snapshot monotonically
+(3 files, +196/−6).
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- db::tables::tests` 46 passed / 0
+failed (including the two new `apply_discovered_tables_*` tests);
+`cargo check -p kasirmu-mobile` Finished; `cargo fmt --all -- --check` clean. No push.
+
+## 2026-12-22 — WEBHOOK-DEDUP-OPEN-01: a database fault no longer makes the dedup gate fail open
+
+**Problem:** `event_already_processed` answered `bool` and mapped every backend failure to
+`false` (`unwrap_or(false)` / `unwrap_or(0)`), so during a database fault the webhook dedup
+gate degraded to "never seen" while `record_event_processed` could not record the row
+either — every redelivery re-applied the side effect with no second line of defence.
+
+**Solution:** the helper and its Square twin now return
+`Result<bool, (StatusCode, String)>`; a pool/query failure is a 500 naming the read, and
+both handlers propagate with `?`. A dedup read that cannot run keeps the event open at the
+provider and queues nothing.
+
+**Commit:** `2945bb0ab` — fix(webhooks): fail closed when the dedup read fails
+(2 files, +98/−19).
+
+**Test counts:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- webhooks::` 58 passed
+/ 0 failed / 2 ignored (new `a_failed_dedup_read_is_not_answered_as_a_new_event`);
+`cargo fmt --all -- --check` clean; clippy on touched files clean. No push.
+
+## 2026-12-22 — TAX-CEIL-APPLY-01: both device apply paths now enforce the tax-rate ceiling
+
+**Problem:** TAX-CEIL-01 closed the authoring doors, but `platform/sync/src/lib.rs`
+(`import_snapshot`) and `crates/kasirmu-core/src/sync_pull.rs` (`upsert_tax_rates`) still
+wrote `r.rate_bps` verbatim, so a rate stored before the fix or by a writer bypassing the API
+landed on branches.
+
+**Decision:** skip-and-warn (the scope check's shape) — a snapshot rate outside
+`0..=MAX_TAX_RATE_BPS` is refused, logged with id and value, and never clamped; the local
+copy, if any, keeps its value; the rest of the snapshot imports.
+
+**Commit:** `7b3c941ea` — fix(sync): enforce the tax-rate ceiling on both device apply paths (4 files, +111).
+
+**Test counts:** `cargo test -p kasirmu-core --lib -- sync_pull` 7 passed / 0 failed (new
+`upsert_tax_rates_refuses_a_rate_above_the_authoring_ceiling`); `cargo test -p platform-sync
+--lib` 502 passed / 0 failed / 4 ignored (new
+`import_snapshot_refuses_a_tax_rate_above_the_authoring_ceiling`);
+`cargo fmt --all -- --check` clean; clippy on touched files clean. No push.
+
+## 2026-12-22 — GI-1/GI-2: gate manifest notes now agree with their `ci` blocks, and the ipc-parity figures are current
+
+**Problem:** three `scripts/gates.json` records still said "local-only" / "NO ci block BY
+DESIGN" while carrying a `ci` block (`adr-status`, `site-links`, `updater-signature`), and
+the `ipc-parity` note quoted 2026-09-18 figures that had all drifted (441 → 503 command
+strings; desktop 455/9/3 → 510/15/2; tablet 320/138/3 → 437/78/3). GI-1/GI-2 in the
+register.
+
+**Solution:** notes only. `adr-status`/`site-links` now say "Historically NO ci block BY
+DESIGN … until 2026-10-19"; `updater-signature` names the release-readiness self-test;
+`ipc-parity` carries the 2026-12-22 measurement, the re-derive command, and the superseded
+2026-09-18 sample. No checker changed — GI-2's structural gap (nothing guards the prose
+numbers) remains open and is recorded as such.
+
+**Commit:** `9627f5bef` — docs(gates): correct stale local-only notes and refresh the
+ipc-parity figures (1 file, +4/−4).
+
+**Verification:** `verify-ci-docs-drift.py` 0 drift items (+ self-test ladder PASS);
+`verify-gate-completeness.py` OK (+ self-test 34 cases, shell ladder 9 cases);
+`check-gate-runners.py` every declared runner resolves. No push.
+
+## 2026-12-22 — GI-3 closed: all three `--staged-only` gates read the index
+
+**Problem:** the flag named "staged" meant three things. `verify-ftl-orphans.py` read the
+index already; `verify-migration-column-types.py` read staged NAMES from the index but BYTES
+from the working copy; `verify-bundle-parity.py` read the full working-copy content for its
+positional paths. Two of the three therefore let a green `--staged-only` describe content a
+commit does not contain.
+
+**Solution:** both laggards read the staged blob via `git show :<rel>`. Migration ladder
+rung 8 and bundle-parity rung 5 stage a fixture in a real temp git index and clean the
+working copy; a mutation back to disk reads makes each rung fail.
+
+**Commits:** `9a930c18f` — fix(verify): judge staged migration bytes from the git index
+(1 file, +75/−13); `ea16fc4a9` — fix(verify): judge staged bundle-parity files from the
+git index (1 file, +60/−16).
+
+**Verification:** `verify-migration-column-types.py --self-test` — LADDER OK (8 rungs);
+`verify-bundle-parity.py --self-test` — SELF-TEST OK (6 cases) + SHELL LADDER OK (6 cases);
+default bundle-parity run — 0 missing keys; `check-comment-citations.mjs` — no findings.
+No push.
+
+## 2026-12-22 — LIC-02-SEAT-FAILOPEN-01: an unreadable seat query no longer admits the activation
+
+**Problem:** `machineLimitExceeded` in `apps/license-server/activate.go` discarded the error
+from the `tenant_machines` seat query (`machines, _ := …`), so a missing or unreadable
+collection read as zero occupied seats and every activation passed the tier limit on both the
+first-activation and re-activation arms.
+
+**Solution:** the helper returns `(string, error)`; a query failure is answered with 500
+"failed to verify the machine seat limit; try again shortly" at both call sites and the key
+stays `unused` for a retry. New `TestMachineLimitFailsClosedWhenTheSeatQueryCannotRun` and
+`TestActivateHandler_ReactivationMissingMachinesCollection`; the existing
+`TestActivateHandler_MissingMachinesCollection` now expects 500 and pins the unused key.
+Controlled RED: restoring `machines = nil` made all three fail (200 / 200 / empty message).
+
+**Commit:** `ca01e577e` — fix(license): fail closed when the machine seat query cannot run
+(3 files, +108/−20).
+
+**Test counts:** `cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'TestMachineLimit|MissingMachinesCollection' -count=1 ./...`
+→ ok 1.8s; full `GOTOOLCHAIN=go1.25.0 go test -count=1 ./...` → ok 137.6s; `gofmt -l .`
+clean. No push.

@@ -504,6 +504,46 @@ fn run_init_db_custom() {
     assert!(result.is_ok());
 }
 
+#[test]
+fn run_init_db_seeds_every_builtin_role_preset() {
+    // `db init` used to seed a hand-written three-row role table: only owner,
+    // manager and staff, with grants that already differed from the presets,
+    // and none of admin/auditor/custom. The `role-custom` fallback that
+    // IMPORT-05 relies on (an unknown package role resolves to the zero-grant
+    // built-in) therefore did not exist in a CLI-initialised database. Seed
+    // from ROLE_PRESETS like every other bootstrap path.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let args = InitDbArgs {
+        preset: "custom".into(),
+    };
+    run_init_db(&conn, &args).expect("init-db must seed the roles");
+
+    let store = Store::new(&conn);
+    let roles = store.list_roles().expect("list roles");
+
+    // Oracle: a DB seeded through `Store::seed_default_roles` is the
+    // canonical preset set, so the CLI's init-db rows must match it exactly.
+    let canonical_conn = kasirmu_core::migrations::fresh_db();
+    Store::new(&canonical_conn)
+        .seed_default_roles()
+        .expect("seed canonical presets");
+    let canonical = Store::new(&canonical_conn)
+        .list_roles()
+        .expect("list canonical roles");
+    for preset in &canonical {
+        let role = roles
+            .iter()
+            .find(|r| r.id == preset.id)
+            .unwrap_or_else(|| panic!("init-db did not seed preset role {}", preset.id));
+        assert_eq!(
+            role.permissions, preset.permissions,
+            "init-db wrote stale grants for {}",
+            preset.id
+        );
+    }
+    assert!(roles.iter().any(|r| r.id == "role-custom"));
+}
+
 // ── Migrate ───────────────────────────────────────────────────────
 
 #[test]

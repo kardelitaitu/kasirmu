@@ -282,7 +282,11 @@ export function userErrorKey(err: AppError | unknown): string {
       }
       if (sub === 'notfound') return 'app-error-not-found';
       if (sub === 'validation') return 'app-error-validation';
-      if (sub === 'subscriptionlimitexceeded' || sub === 'invalidsubscriptionsignature') {
+      if (
+        sub === 'subscriptionlimitexceeded' ||
+        sub === 'invalidsubscriptionsignature' ||
+        sub === 'subscriptionupgraderequired'
+      ) {
         return 'app-error-subscription';
       }
       return 'app-error-generic';

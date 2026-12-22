@@ -854,7 +854,7 @@ impl AtRestFamily {
     /// Whether a value that is NOT this crate's ciphertext is a legacy plaintext
     /// this family should re-encrypt during a rotation.
     ///
-    /// Seven of the eight answer "anything not in our ciphertext format", which is
+    /// Every family but LocalApiSecret answers "anything not in our ciphertext format", which is
     /// the same gate their own readers use. [`Self::LocalApiSecret`] cannot use that
     /// gate and takes a **positive** test instead: its legacy plaintext is exactly
     /// 64 lowercase hex characters, which IS valid base64 of 48 bytes and so passes

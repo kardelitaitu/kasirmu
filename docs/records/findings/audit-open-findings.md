@@ -41,7 +41,9 @@ Key open items:
 - ~~**REP-05** — Current product/category joins can erase or rewrite historical sales attribution~~ — **ERASE HALF CLOSED 2026-08-31 (`cd4bdaa8`)**: `top_products`/`category_breakdown` INNER JOINed the mutable products table — deleting a product silently erased its historical sales from both reports (totals stopped reconciling; the category pie inflated surviving slices). Both LEFT JOIN now: deleted products keep revenue under their stored sku and bucket into Uncategorised. **Rewrite half remains open as a design item**: renames/category moves still retroactively change historical labels because `sale_lines` stores only `sku` — fixing it needs sale-line snapshot columns (name/category at sale time), a backfill for legacy rows, and cloud-sync parity; deliberately not smuggled into this slice. **REWRITE HALF CLOSED 2026-08-31 (`8952c558`)**: `sale_lines` gained snapshot columns (`product_id`, `product_name`, `category_id` — migration `20260826_sale_line_snapshots.sql` with best-effort backfill from current products for legacy rows; PG init + cloud `create_sale` + the cutover copy tool in parity). `insert_sale_line` resolves all three in its existing single product lookup. Both reports read snapshot-first with the products join as legacy fallback — renames, category moves and sku reuse now keep every sale era on its own correctly-labelled row (5 new core tests, incl. the flipped deleted-product semantics: a snapshot keeps its TRUE category instead of bucketing to Uncategorised).
 - ~~**REP-05R** (P2, found 2026-12-10, round 7) — REP-05 residue: three report readers still resolved the display name from the mutable `products` join~~ — **CLOSED 2026-12-10**, landed in `c0490b0f3`. `VOIDED_ITEMS_SQL` (`crates/kasirmu-core/src/db/reports/sales_summary.rs:132`, read by `voided_items`), `query_sale_lines_with_margin` (`crates/kasirmu-reporting/src/margin.rs:89`) and the menu-engineering aggregation (`crates/kasirmu-reporting/src/menu_engineering.rs:197`, plus its `merge_same_product_rows`) each resolved identity as `COALESCE(p.name, sl.sku)` / `COALESCE(p.id, sl.sku)` through `LEFT JOIN products p ON sl.sku = p.sku`. REP-05 rewrite half (`8952c558`) rewired only `top_products` and `category_breakdown`, so a rename still relabelled every historical void, margin and menu-engineering row, and a deleted-then-reused sku still fused two sale eras into one row labelled by whichever product currently holds that sku. All three now read `COALESCE(sl.product_name, p.name, sl.sku)` with the snapshot in the GROUP BY key, and menu engineering resolves `product_id` snapshot-first with `(product_id, sku, currency)` as its merge key. Money was already snapshot-safe everywhere (`COALESCE(sl.cost_minor, p.cost_minor, 0)`), so this was label-only — P2, not P1. Five new tests (2 core, 1 margin, 2 menu-engineering) each proven RED first. Deliberately NOT touched: `crates/kasirmu-core/src/db/popularity.rs:368` INNER JOIN, which is the open REP-06 forecast gap already recorded above.
 - ~~**REP-03** — Date boundaries have no store-timezone contract or input validation~~ — **CLOSED 2026-08-31 (`35f76dc3`)** per the design below, with one correction to the sketch: IANA names are NOT resolved (no `chrono-tz` dep) — the stored contract is a fixed offset string `'+HH:MM'`/`'-HH:MM'` (schema default `'UTC'` normalized to `'+00:00'`; anything unparseable falls back to UTC so a misconfigured store never silently shifts money buckets). The `UTC`→`+00:00` normalization is load-bearing: SQLite 3.45 (rusqlite bundled) treats the `UTC` *modifier* as a local→UTC conversion on bare values — `DATE('now','UTC')` shifted a whole day in tests; 3.50 behaves differently; `±HH:MM` is pure arithmetic and version-stable. Threaded through ALL date-bucket queries at once: 14 `reports.rs` functions incl. the REP-04 refund CTEs, `analytics.rs` staff series, `popularity.rs` trend (scoring decay windows stay UTC by design — rolling windows, not calendar buckets), `sales.rs` today-exports (both sides of the comparison shifted) and `shifts.rs` hourly labels (window filter stays on absolute instants). Boundaries validated as strict YYYY-MM-DD (SQLite silently NULLs garbage — a mistyped bound used to vanish rows instead of erroring). UI submits store-local boundary dates: `rangeForGranularity`/`cardRange`/presets/custom defaults anchor to the primary store day via `getPrimaryStoreScoped` (device-local legacy until the profile loads). **Open residual:** no settings UI exists to edit `store_profiles.timezone` (API + SQL only — the field had no editor before this slice either); cloud email tz parity needs a per-tenant setting (recorded above).
-- **ARCH-01 (new, found during the REP-04 cloud parity sweep 2026-08-31)** — POS terminals push offline_queue items to `/api/sync/push`, but the cloud stores them **store-and-forward with NO runtime drain into `sales`/`sale_lines`/`refunds`**: the cloud revenue tables are populated only by the `migrate_sqlite_to_pg` cutover tool and the REST `POST /api/v1/sales` path. Consequence: terminal sales and refunds never appear in cloud email reports — those reflect only cloud-owned (REST-created + cutover-copied) data. The approved "sync refunds to Postgres" premise for the netting slice was therefore WRONG as stated; slice 2 was honestly rescoped to cutover-copy coverage (refunds added to `DEFAULT_TABLES` + `tenant_id`/RLS/grants) + faithful query netting. **The drain gap is a separate architectural decision (who owns the write path, idempotency, tenant attribution of queued rows) — deliberately NOT silently fixed here.** That decision is now taken: **ADR-69** (`docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md`) rules that the cloud owns the drain, materializes inside the push transaction, is idempotent on the terminal's sale id via the existing `sale_idempotency` contract, and shares one materializer with `POST /api/v1/sales`. The finding stays OPEN: the ADR decides the shape, §6 of it is the (post-freeze) work.
+- **ARCH-01 (new, found during the REP-04 cloud parity sweep 2026-08-31)** — POS terminals push offline_queue items to `/api/sync/push`, but the cloud stores them **store-and-forward with NO runtime drain into `sales`/`sale_lines`/`refunds`**: the cloud revenue tables are populated only by the `migrate_sqlite_to_pg` cutover tool and the REST `POST /api/v1/sales` path. Consequence: terminal sales and refunds never appear in cloud email reports — those reflect only cloud-owned (REST-created + cutover-copied) data. The approved "sync refunds to Postgres" premise for the netting slice was therefore WRONG as stated; slice 2 was honestly rescoped to cutover-copy coverage (refunds added to `DEFAULT_TABLES` + `tenant_id`/RLS/grants) + faithful query netting. **The drain gap is a separate architectural decision (who owns the write path, idempotency, tenant attribution of queued rows) — deliberately NOT silently fixed here.** That decision is now taken: **ADR-69** (`docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md`) rules that the cloud owns the drain, materializes inside the push transaction, is idempotent on the terminal's sale id via the existing `sale_idempotency` contract, and shares one materializer with `POST /api/v1/sales`. The finding stays OPEN: the ADR decides the shape, §6 of it is the (post-freeze) work. Implementer lane and
+target are now named: the cloud/sync lane, target January 2027, written up as
+`docs/plans/_backlog/plan-arch01-cloud-drain.md`.
 - Also: stale-request races, unbounded custom-report results, CSV escaping
 
 ---
@@ -693,6 +695,12 @@ reproduce; each correction is inline, in the bullet that carries it.
   the three a green `--staged-only` is a statement about the mutable surface — which is exactly how a
   working-tree claim gets read as a HEAD claim, by the next hook log or the next agent. Owner: the
   three `scripts/verify-*.py` paths.
+  **CLOSED 2026-12-22** (rounds 13–14): `verify-ftl-orphans.py` already read the index;
+  `verify-migration-column-types.py` now reads staged bytes from the index (`git show :<path>`,
+  rung 8 of its ladder) in `9a930c18f`; `verify-bundle-parity.py` now reads staged bytes from
+  the index and its rung 5 stages a real git index then cleans the working copy — only an
+  index reader passes — in `ea16fc4a9`. The three paths now share the promoted semantics:
+  `--staged-only` judges what a commit will contain.
 - **GI-4 — five unwired checkers (seven files): verification that reads as coverage and enforces
   nothing.** Census 11:41 +07 over the **30** tracked `scripts/verify-*`: 21 are named in
   `.github/workflows/dev-ci.yml`, 23 in `scripts/check.sh` or `scripts/check-ui.mjs`, 3 in
@@ -2461,7 +2469,7 @@ cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'Activate|Activation
 cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 143.6s, ok
 ```
 
-**Follow-up (recorded, not fixed):** the query error is discarded (`machines, _ := …`), so an unreadable `tenant_machines` collection reads as zero seats and admits the activation — the same fail-open shape the detector’s `countRecordsByFilter` had to be repaired for. Admitting an activation is the cheaper direction to fail, but it is an assumption, not a decision written down anywhere.
+**Follow-up (was recorded, not fixed — now CLOSED 2026-12-22):** the query error was discarded (`machines, _ := …`), so an unreadable `tenant_machines` collection read as zero seats and admitted the activation — the same fail-open shape the detector’s `countRecordsByFilter` had to be repaired for. It is now fail-closed and filed as `LIC-02-SEAT-FAILOPEN-01` below.
 
 ## LIC-03 — an enterprise approval code was marked redeemed AFTER the key was minted, and a failed mark was ignored (`CLOSED 2026-12-10`, landed in `7c028d617`, added 2026-12-10 round 10)
 
@@ -2559,7 +2567,7 @@ cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-bridge --lib impo
 cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-cli -- kasirpkg_imports_a_products_only
 ```
 
-**Follow-up (recorded, not fixed):** the categories arm still runs before the users arm but roles are NOT an exported type, so a package whose users carry a custom `role_id` the target store lacks still aborts the whole import on the `users.role_id` foreign key; the CLI test helper only exists because the target is hand-seeded with `role-1` (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:858-866`). Whether custom role ids are reachable from production is not established, so it was left open rather than guessed at. Separately, the five `serde_json::from_value::<T>` arms in the CLI import still swallow decode failures with `if let Ok(..)` and count nothing, so a package written by a build whose row shape drifted imports zero rows of that type and still exits 0 — the export side was already hardened against that shape by O-M50, the import side is not.
+**Follow-up (recorded, not fixed):** the categories arm still runs before the users arm but roles are NOT an exported type, so a package whose users carry a custom `role_id` the target store lacks aborted the whole import on the `users.role_id` foreign key; the CLI test helper only existed because the target is hand-seeded with `role-1` (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:865-873`). Whether custom role ids are reachable from production was not established when that note was written; it is now established and the gap is **CLOSED as IMPORT-05 below** (`5dca39f32`, 2026-12-21): `create_role_scoped` mints `role-<uuidv7>` rows outside `ROLE_PRESETS` from the Staff screen, and both import lanes now resolve an unknown package role to the zero-grant built-in `role-custom` (or refuse naming both ids when even that is absent). The separate decode-swallow half is now closed as **IMPORT-04** below (`bc204bd51`): all five arms in both lanes abort with the arm name and row position, so a drifted package cannot import zero rows and report success.
 
 ## REP-03R — Menu engineering bucketed its days in UTC, so a WIB store saw the wrong day of takings (`CLOSED 2026-12-10`, landed in `cd08e44ab`, added 2026-12-10 round 11)
 
@@ -2713,7 +2721,7 @@ grep -n 'StatusChanged' apps/desktop-tauri/src/lib.rs apps/mobile-tauri/src/lib.
 cargo test -p kasirmu-core --lib -- db::tables::tests::apply_remote
 ```
 
-**Follow-up:** (1) discovery still overwrites unconditionally on the tablet (`apps/mobile-tauri/src/lib.rs` `table_states` loop calls `update_table`), so a snapshot older than a local change can still win; `apply_remote_table_status` is the guard to route it through. (2) Creation is not replicated: a table created on a tablet never reaches the desktop, because `TableStatusChanged` carries no store key. (3) The desktop applies to every open store; with several stores open the first one holding the id wins, which is correct only while ids are globally unique.
+**Follow-up:** (1) discovery still overwrote unconditionally on the tablet (`apps/mobile-tauri/src/lib.rs` `table_states` loop called `update_table`), so a snapshot older than a local change could still win; **closed 2026-12-22** in `305b13805` (LAN-02 below) — the discovery arm now calls `Store::apply_discovered_tables`, which creates unknown tables and applies known ones only when the snapshot's `updated_at` is strictly newer. (2) Creation is not replicated: a table created on a tablet never reaches the desktop, because `TableStatusChanged` carries no store key. (3) The desktop applies to every open store; with several stores open the first one holding the id wins, which is correct only while ids are globally unique.
 ## REC-01 — The pre-restore snapshot captured the last checkpoint, not the last commit (`CLOSED 2026-12-10`, landed in `c9031dff9`, added 2026-12-10 round 14)
 
 **Was:** `recovery::restore_from` wrote its rollback source with `std::fs::copy(db_path, &snapshot)` — a byte copy of the MAIN database file only. Production stores run under `PRAGMA journal_mode = WAL` (`platform/core/src/database/manager.rs:173`, `platform/core/src/database/pool.rs:42`), so the newest committed transactions can still be in the `<db>-wal` sidecar — exactly the state a terminal that died without a clean close leaves behind, and the in-app restore is consumed at BOOT, before anything opens the database (`apps/desktop-tauri/src/recovery.rs`, `apps/mobile-tauri/src/recovery.rs`), so no connection exists to checkpoint first. The next step deletes `-wal` and `-shm`, so the missed frames were destroyed rather than merely left out, and that snapshot is both the rollback source and the operator recovery point:
@@ -3222,13 +3230,11 @@ cargo test -p kasirmu-api --lib -- routes::tax_rates::
 → pg: 4 passed; routes: 25 passed. Full `cargo test -p kasirmu-api --lib` → 380 passed, 0 failed,
 14 ignored. `rustfmt --check --edition 2024` clean on all three files.
 
-**Follow-up:** the bound is now enforced at both authoring doors, but neither device APPLY path
-re-validates a snapshot row — `platform/sync/src/lib.rs:643-657` and
-`crates/kasirmu-core/src/sync_pull.rs:409` write `r.rate_bps` verbatim, so a rate stored before this
-fix (or by a writer that bypasses the API) still lands. Defence in depth there would be the same
-skip-and-warn shape the scope check already uses at `platform/sync/src/lib.rs:639`, and it needs a
-decision about what a branch does with a rate it refuses mid-pull. Not fixed here: the honest slice
-was closing the door that let the row in. Also unchanged: the schema CHECK remains
+**Follow-up:** the bound is now enforced at both authoring doors, **and since 2026-12-22 at both
+device APPLY paths** (`TAX-CEIL-APPLY-01` below): `platform/sync/src/lib.rs` and
+`crates/kasirmu-core/src/sync_pull.rs` re-validate `r.rate_bps` against
+`0..=MAX_TAX_RATE_BPS` and skip-and-warn a row outside it, keeping the local copy. Not fixed in
+the original slice: the honest slice was closing the door that let the row in. Also unchanged: the schema CHECK remains
 `rate_bps >= 0` (`crates/kasirmu-core/migrations/20260813_init.sql:884`,
 `20260813_init.pg.sql:2474`), so the ceiling is a code invariant rather than a storage one.
 ## REKEY-SCOPE-01 — `oz rekey` retired the install key while two at-rest families still needed it (`CLOSED 2026-12-10`, landed in `8cb2380f4`, added 2026-12-10 round 26)
@@ -3238,7 +3244,7 @@ was closing the door that let the row in. Also unchanged: the schema CHECK remai
 - `settings.cloud_export_config` — `crates/kasirmu-core/src/export/cloud_destination.rs:158` `pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";`, whose BigQuery `service_account_key_b64` and Snowflake `password` are sealed by `seal_cloud_export_credentials` (`:171`) and written by `Store::save_cloud_export_config` (`crates/kasirmu-core/src/export/mod.rs:592`).
 - `payment_gateways.config_json` — sealed by `kasirmu_crypto::encrypt_payment_gateway_config` inside `Store::upsert_payment_gateway` (`crates/kasirmu-core/src/db/payment_gateways.rs:142`), reached from the UI through `crates/kasirmu-bridge/src/local_payment.rs:176`.
 
-`run_rekey` retires the parked key UNCONDITIONALLY once `rotate_at_rest_rows` returns, and the verify gate could not see the gap either: `verify_visitor` (:467) only ever sees the rows the walk produced, so `verified.not_under_current == swept.unreadable == 0`, the transaction commits, and the command prints `ROTATED`. The operator was told a total sweep succeeded while two credential families kept depending on a key that was then deleted. `crates/kasirmu-crypto/src/lib_tests.rs:702` pins `seen.len() == 8`, so even the crypto crate asserted a count that predates the two at-rest families.
+`run_rekey` retires the parked key UNCONDITIONALLY once `rotate_at_rest_rows` returns, and the verify gate could not see the gap either: `verify_visitor` (:467) only ever sees the rows the walk produced, so `verified.not_under_current == swept.unreadable == 0`, the transaction commits, and the command prints `ROTATED`. The operator was told a total sweep succeeded while two credential families kept depending on a key that was then deleted. `crates/kasirmu-crypto/src/lib_tests.rs:806` pinned `seen.len() == 8`, so even the crypto crate asserted a count that predates the two at-rest families; that pin is now corrected to the ten families the enum carries (`40950936f`).
 
 **Fix:** the sweep now covers five shapes. `SweepTarget` gained `CloudExportCredentialField { key }` (the credential FIELD inside the JSON blob, mirroring `SmtpPasswordField`) and `PaymentGatewayConfig { id }` (the whole sealed column). `walk_at_rest_rows` reaches `cloud_export_config` through a new `is_cloud_export_config_key` (it cannot go through `keys::credential_base`, which returns `None` for that key because it is not on `SECRET_KEY_DENY_LIST`) and reads `SELECT id, config_json FROM payment_gateways`. `rewrap_visitor` rebuilds the blob with `rebuild_cloud_export_blob` so the destination identifiers survive. `require_rekey_database` now also requires `payment_gateways`, and the report prints both new counts.
 
@@ -3267,7 +3273,7 @@ cargo test -p kasirmu-cli --lib -- commands::rekey
 
 13 passed, 0 failed. Full suite `cargo test -p kasirmu-cli --lib` 170 passed. `rustfmt --check --edition 2024` clean on both files.
 
-**Follow-up:** (1) an install that already ran a pre-fix `oz rekey` has its cloud-export credentials and payment-gateway configs sealed under a DELETED key — they fail to decrypt (`CoreError::Internal("failed to decrypt payment gateway config for …")`, and `unseal_cloud_export_credentials` errors) and there is no repair command; the values must be re-entered. (2) `crates/kasirmu-crypto/src/lib_tests.rs:702` still asserts `seen.len() == 8` and should be raised to the ten families the enum now has. (3) The two machine-bound families named in `OUT_OF_SCOPE_NOTE` are still out of scope by design.
+**Follow-up:** (1) an install that already ran a pre-fix `oz rekey` has its cloud-export credentials and payment-gateway configs sealed under a DELETED key — they fail to decrypt (`CoreError::Internal("failed to decrypt payment gateway config for …")`, and `unseal_cloud_export_credentials` errors) and there is no repair command; the values must be re-entered. (2) `crates/kasirmu-crypto/src/lib_tests.rs:806` still asserted `seen.len() == 8` and should be raised to the ten families the enum now has — **closed 2026-12-22** (the family tests now cover all ten variants, `seen.len() == 10`). (3) The two machine-bound families named in `OUT_OF_SCOPE_NOTE` are still out of scope by design.
 ## TOP-PIN-01 — The topology step-up PIN is checked for non-blankness, so any bearer token can publish a signed revision (`OPEN`, filed 2026-12-10 round 26)
 
 **Was:** `POST /api/v1/topology/publish` accepts `step_up_pin` in the body or `X-Step-Up-PIN` in the header, and the entire validation is a blankness test — `crates/kasirmu-api/src/routes/topology.rs:636-652`:
@@ -3295,6 +3301,13 @@ This contradicts the contract it claims to implement:
 Exposure: any token that already holds topology write scope can publish an arbitrary branch revision. The revision is HMAC-signed by the server (`sign_topology_revision_payload`, `topology.rs:757`), so every downstream terminal will accept it as authentic — the signature attests to the SERVER's authorship, not the operator's.
 
 **Why it is filed rather than fixed:** a PIN cannot be verified today because the cloud API has no operator identity to verify it against. `ApiTokenClaims.sub` (`crates/kasirmu-api/src/auth.rs`) is documented as "a human-readable label for this token", not a `users.id`, and `topology_publish_handler` uses it directly as the audit `actor` (`topology.rs:563 let actor = claims.sub.clone();`). There is also no production caller: `step_up_pin` appears only in the request type (`ui/src/api/client/topology.ts:35`) and in `ui/src/__tests__/api-client.test.ts`, which sends a literal `'123456'`. The repair is a design decision — either (a) carry a real user id on the dashboard session and verify against `users.pin_hash` (the column exists in PG, `crates/kasirmu-core/migrations/20260813_init.pg.sql:2177` `pin_hash TEXT NOT NULL`), or (b) drop D5 from the ADR and the EXTENDING row. Both need an owner ruling, so this entry records the gap and leaves the code alone.
+
+**RULING (owner, 2026-12-22): Option A — keep ADR-66 D5 and enforce it.** The cloud dashboard session will
+carry the real `users.id` (not the token's `sub` label) and `POST /api/v1/topology/publish` will verify
+`step_up_pin` against `users.pin_hash` (`crates/kasirmu-core/migrations/20260813_init.pg.sql:2177`) via the
+existing `verify_pin` primitive; the audit `actor` follows the real user id. The EXTENDING row is corrected
+when that lands. Implementation is post-freeze work (no schema change is required; `pin_hash` already exists);
+the entry stays OPEN until a publish with a wrong PIN is observed to return 401 and the test pins it.
 
 **Re-derive, verbatim:**
 
@@ -3401,11 +3414,9 @@ cargo test -p kasirmu-core --lib -- recall_kds_order
 cargo test -p kasirmu-bridge --lib -- kds::
 ```
 
-**Follow-up:** KDS-03 — both LAN receive arms still call the forward-only writer for
-`KdsSyncEvent::Recalled` and discard the error, so a recall does not reach a peer board.
-Both files (`apps/desktop-tauri/src/setup_lan.rs`,
-`apps/mobile-tauri/src/setup_lan.rs`) were untracked in another lane's `app_setup` split
-when this landed, so the change belongs to that lane's commit.
+**Follow-up:** KDS-03 — both LAN receive arms still called the forward-only writer for
+`KdsSyncEvent::Recalled` and discarded the error, so a recall did not reach a peer board.
+That follow-up is now closed as **KDS-03** below.
 
 ## TURNOVER-01 — The analytics inventory card divided store-wide sales by one shelf, and that shelf did not exist
 
@@ -3678,7 +3689,7 @@ cargo test -p kasirmu-app --lib -- only_a_missing_row
 cargo test -p kasirmu-mobile --lib -- only_a_missing_row
 ```
 
-**Follow-up:** the sibling `list_sync_conflicts_scoped` still decodes the body without looking at the status, so a `403 plan_required` there surfaces as "conflict list decode failed" rather than "your plan does not include this" — same class, different sentence, and the screen shows no rows either way. Filed here rather than fixed because the list's copy is a product decision (it is the one place a Free tenant could be told to upgrade). The same status-collapsing shape was not audited in the other cloud-backed commands.
+**Follow-up:** the sibling `list_sync_conflicts_scoped` used to decode the body without looking at the status, so a `403 plan_required` there surfaced as "conflict list decode failed" rather than a plan refusal — **closed 2026-12-22** in `e60eebcdd` (CONFLICT-LIST-STATUS below). The same status-collapsing shape was not audited in the other cloud-backed commands.
 
 ## TENANT-UNIQUE-01 — The hub's barcode and staff-identity uniqueness rules are cross-tenant (`OPEN 2026-12-10`, filed 2026-12-10 round 28)
 
@@ -3711,6 +3722,17 @@ grep -n "CREATE UNIQUE INDEX" crates/kasirmu-core/migrations/20260813_init.pg.sq
 grep -n "pub async fn create_product" crates/kasirmu-api/src/pg/products.rs
 grep -n "pub async fn create_user" crates/kasirmu-api/src/pg/users.rs
 ```
+
+**RULING (owner, 2026-12-22): per-index.** The four live indexes — `idx_users_email`,
+`idx_users_national_id`, `idx_users_national_id_hash`, `uq_products_barcode` — and the two latent indexes on
+tables that already carry `tenant_id` (`idx_locations_primary`, `uq_product_variants_barcode`) become
+`(tenant_id, col)` uniqueness post-freeze, following `20260831_per_tenant_unique_rebuild.sql` as the template
+and regenerating the PG half with `python3 scripts/generate-pg-migration.py`. The four that stay global, on
+purpose, until a tenant column exists on their tables: `idx_suppliers_code`, `idx_purchase_orders_po_number`,
+`idx_stock_thresholds_global`, `idx_payments_idempotency_key` — they are documented as deliberate, not
+residue. A PG test must put two tenants on the same barcode/email and observe both succeed (the existing
+`migrations_tests.rs:1841` EXISTS-only shape is the test gap this ruling closes). This is a schema migration,
+so freeze §4 keeps it out of the 0.0.42 window; the entry stays OPEN until the migration lands.
 
 ## How to close these
 
@@ -4776,8 +4798,8 @@ the unpiped log. The pin filter → 1 passed / 0 failed. `cargo fmt -p kasirmu-c
     grep -n 'record_event_processed' apps/cloud-server/src/webhooks.rs
 
 **OPEN companions from the same census, not repaired here.** (a) The side-effect/dedup-row atomicity above.
-(b) `event_already_processed` failing open, which turns a database fault into "no event has ever been
-processed" for the duration. (c) The same census's CC2-3/CC2-6 (`crates/kasirmu-api/src/routes/sales.rs:345-357`
+(b) ~~`event_already_processed` failing open, which turns a database fault into "no event has ever been
+processed" for the duration.~~ **CLOSED 2026-12-22** in `2945bb0ab` (WEBHOOK-DEDUP-OPEN-01 below). (c) The same census's CC2-3/CC2-6 (`crates/kasirmu-api/src/routes/sales.rs:345-357`
 resolves `tenant_id` for the idempotency slot and then calls a tenant-agnostic `create_sale`, whose
 `insert_sale_with_lines` hard-codes `'default'`) and CC2-4 (`crates/kasirmu-api/src/routes/sales.rs:434-437`
 updates a sale by id with no tenant predicate) are the higher-severity members of the same area-2 pass.
@@ -5669,3 +5691,348 @@ propagates its error. What that grep cannot see is a **transaction boundary**, w
 of a function's signature rather than of a statement's error handling. The next census of a
 write-heavy area should diff the two arms' signatures against each other: a pair that mirrors in
 error handling and disagrees in transaction shape is the shape of this defect.
+
+
+## IMPORT-04 — an undecodable `.kasirpkg` row was silently skipped in both import lanes, and the import reported success (`CLOSED 2026-12-21`, landed in `bc204bd51`, added 2026-12-21)
+
+**Was:** all five row-decoding arms in both lanes — `crates/kasirmu-cli/src/commands/kasirpkg.rs` (categories/products/sales/customers/users) and its twin `crates/kasirmu-bridge/src/data.rs` — wrapped the decode in `if let Ok(row) = serde_json::from_value::<T>(val)`. A row written by a build whose shape had drifted, or a hand-edited row, was dropped without a count, without a warning and without an error: the package imported zero rows of that type and the CLI exited 0 / the bridge returned `Ok` with a short `*_imported` count. The export side had already been hardened against this failure shape by O-M50; the import side had not. The coupling case is real and tested: `User::pin_hash` has no `#[serde(default)]`, so a user row omitting it failed the decode and every user vanished while the command reported success (`platform/core/src/staff_tests.rs::user_deserialization_requires_pin_hash` already pinned the deserialization half).
+
+**Fix:** each arm now binds the decoded row through `decode_import_row<T: DeserializeOwned>(val, arm, row)` — `crates/kasirmu-cli/src/commands/kasirpkg.rs:322` and `crates/kasirmu-bridge/src/data.rs:545` — which propagates the decode error through `?` with the arm name and the 1-based row index in the message. Because every arm runs inside the import transaction, the `?` rolls the whole package back instead of partially importing it: no rows are committed from a package that cannot be decoded. The bridge maps the failure to `BridgeError::Invalid` (a bad package is a bad request, not an internal error).
+
+**Proven by** (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`, `crates/kasirmu-bridge/src/data_tests.rs`):
+- `kasirpkg_import_reports_a_row_that_cannot_be_decoded` (CLI) — a package with one valid product and one malformed product row must fail with `products` and `row 2` in the error, and the categories/products counts must be 0 (whole-transaction rollback). RED against the old `if let Ok(..)`: the import returned `Ok(())`, printed `import complete — 2 records written.`, and the assertion failed on `()` (error was absent).
+- `kasirpkg_import_reports_a_user_row_missing_pin_hash` (CLI) — a user row missing `pin_hash` must fail naming `users` and `pin_hash`, with 0 users written. RED before the fix (same silent-success output).
+- `import_data_reports_a_row_that_cannot_be_decoded` (bridge) — one good product plus two malformed customer rows must return `Err` naming `customers` and `row 1`, and the product arm that ran first must be rolled back to 0. RED returned `ImportDataResult { products_imported: 1, customers_imported: 0, ... }` with `Ok`.
+
+**Re-derive, verbatim:**
+
+```bash
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-cli --lib kasirpkg_import_reports_a_
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-bridge --lib import_data_reports_a_row_that_cannot_be_decoded
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-cli --lib` → **172 passed / 0 failed**; `cargo test -p kasirmu-bridge --lib data::` → **64 passed / 0 failed**; `cargo test -p platform-core --lib user_deserialization_requires_pin_hash` → 1 passed; scoped `cargo clippy -p kasirmu-cli -p kasirmu-bridge --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean.
+
+**Scope note / remaining risk:** the bridge's two batch quota gates in `crates/kasirmu-bridge/src/data/helpers.rs:199,247` still `filter_map(..ok())` while counting rows for the pre-transaction quota check. A malformed row is not counted there, but the import loop now aborts on that same row before committing, so the gate can only under-count a batch that will be refused anyway — fail-closed rather than fail-open. Not changed here to keep this slice on the import loop; the gate's count remains a lower bound on the decoded rows.
+
+## IMPORT-05 — a package user's custom role aborted the whole restore, because roles are not an exported arm (`CLOSED 2026-12-21`, landed in `5dca39f32`, added 2026-12-21 round 5)
+
+**Was:** roles are not an exported arm of `.kasirpkg` — `KasirpkgPayload` (`crates/kasirmu-core/src/kasirpkg.rs:102`) carries categories, products, sales, customers, users and settings, and no `roles`. Both import lanes wrote `user.role_id` straight into `users.role_id` and `assignments.role_id` (`crates/kasirmu-bridge/src/data.rs`, the users arm; `crates/kasirmu-cli/src/commands/kasirpkg.rs`, same arm), and both columns are real foreign keys to `roles(id)` (`crates/kasirmu-core/migrations/20260813_init.sql:29`, `:977`). Every production install can author custom roles — `ui/src/features/staff/components/RoleAuthoringPanel.tsx:396` calls `create_role_scoped` (`crates/kasirmu-bridge/src/staff.rs:512`), which mints `role-<uuidv7>` ids outside `ROLE_PRESETS`, wired in both `apps/desktop-tauri/src/app_builder.rs:107` and `apps/mobile-tauri/src/app_builder.rs:108` — so a package exported from one install and restored into another carried a role id the target did not have. The import then died on `FOREIGN KEY constraint failed` (SQLite error 787) and rolled back the WHOLE package, including every row that had nothing to do with the missing role. The CLI lane's own import helper (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:858-865`) had to hand-seed `role-1` to make the users arm pass at all, which is why the gap was visible only in tests. Reachability, previously "not established" in the IMPORT-01 follow-up, is now established from the two production call sites above.
+
+**Fix:** a new `Store::resolve_import_role(&self, role_id: &str) -> Result<ImportRoleResolution, CoreError>` (`crates/kasirmu-core/src/db/roles.rs:221`) owns the rule, so the two lanes cannot drift:
+
+- a LIVE role row (`deleted_at IS NULL`) — the package id is kept untouched;
+- otherwise the built-in zero-grant `role-custom` preset — the resolved id is returned in `role_id` and the package's original id in `fallback`, so each lane can report the substitution after its transaction commits (`eprintln!` in the CLI, `tracing::warn!` in the bridge);
+- when `role-custom` itself is missing, a `CoreError::Validation` naming BOTH ids — a hard refusal instead of a bare FK message from SQLite.
+
+Both users arms resolve once per row before the users/assignments writes and bind the resolved id to both statements. "LIVE" deliberately excludes a soft-deleted role: `purge_expired_roles` refuses to delete anything still referenced, so keeping a trashed role assignable would strand it forever. Nothing else changes — the package role is not created, the fallback grants nothing, and an operator assigns the right permissions afterwards.
+
+**Proven by** (`crates/kasirmu-core/src/db/roles_tests.rs`, `crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`, `crates/kasirmu-bridge/src/data_tests.rs`):
+- core: `resolve_import_role_keeps_a_live_role`, `resolve_import_role_falls_back_to_role_custom_for_an_authored_id`, `resolve_import_role_falls_back_for_a_trashed_role`, `resolve_import_role_names_both_ids_when_the_fallback_is_missing` — 4 passed.
+- CLI: `kasirpkg_import_falls_back_to_role_custom_for_an_unknown_role` and `kasirpkg_import_names_the_missing_role_when_no_fallback_is_seeded`. RED before the fix: `FOREIGN KEY constraint failed: Error code 787`.
+- bridge: `import_data_falls_back_to_role_custom_for_an_unknown_role` and `import_data_names_the_missing_role_when_no_fallback_is_seeded`. RED before the fix: `Core { sub_kind: Db, message: "sqlite: FOREIGN KEY constraint failed" }`; both tests lift the Free staff cap to Pro because the seeded session user is an active non-owner.
+
+**Re-derive, verbatim:**
+
+```bash
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-core --lib resolve_import_role
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-cli --lib kasirpkg_import_
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-bridge --lib import_data_
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-core --lib roles` → 53 passed / 0 failed; `cargo test -p kasirmu-cli --lib` → **174 passed / 0 failed**; `cargo test -p kasirmu-bridge --lib import_data_` → 15 passed / 0 failed; `cargo clippy -p kasirmu-core -p kasirmu-cli -p kasirmu-bridge --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; docs gates (`check-docs-budget`, `check-dead-refs`, `check-comment-citations`) clean.
+
+**Remaining risk / follow-up:** the fallback is a fail-closed substitution, so a restored user loses their previous custom grants until an operator re-assigns permissions; there is no package arm that carries role definitions, and adding one is a format change (exported-arm list, PG twin, version bump) left out of this slice. The `role-custom` fallback requires `seed_default_roles` to have run on the target (the wizard and `provisioning.rs:468` do); a target database with no seeded presets refuses the import with the message naming both ids rather than assigning limbo. The CLI `db init` seeded only owner/manager/staff inline (`crates/kasirmu-cli/src/commands/db.rs:105-112`), not `role-custom`, so a CLI-initialised DB that never ran provisioning would hit that refusal — that half is now closed as **IMPORT-06** below (`2b68b9cff`).
+
+## IMPORT-06 — the CLI `db init` seeded a stale three-row role table, so a CLI-initialised database was missing `role-custom` and every other preset (`CLOSED 2026-12-22`, landed in `2b68b9cff`, added 2026-12-22 round 6)
+
+**Was:** `run_init_db` in `crates/kasirmu-cli/src/commands/db.rs:102-112` seeded roles from a hand-written `INSERT OR IGNORE INTO roles` with only `role-owner`, `role-manager` and `role-staff` — and the manager/staff permission lists had drifted from `ROLE_PRESETS` (`platform/core/src/rbac_presets.rs:70`). `role-admin`, `role-auditor` and the zero-grant `role-custom` placeholder were never created, even though every other bootstrap path (`Store::seed_default_roles`, used by the wizard and desktop/staff setup) seeds all six. The IMPORT-05 unknown-role fallback resolves to `role-custom`; on a CLI-initialised database that never ran provisioning, an imported package user with an unknown role therefore refused with the both-ids `Validation` error instead of falling back. The `INSERT OR IGNORE` also meant a re-run never re-synced a preset row whose grants had since changed.
+
+**Fix:** `run_init_db` calls `store.seed_default_roles()` (the one preset table, `ROLE_PRESETS`), replacing the inline `execute_batch`. Every preset is now seeded and re-synced on an idempotent re-run, and `role-custom` exists for the import fallback. CLI README and ROADMAP's "3 default roles" claim updated to name the built-in presets.
+
+**Proven by:** `crates/kasirmu-cli/src/commands_tests.rs::run_init_db_seeds_every_builtin_role_preset` — an init-db database's roles must match a database seeded via `Store::seed_default_roles` (the preset oracle), including `role-custom`. RED before the fix: `init-db did not seed preset role role-admin`. GREEN after: 175 passed / 0 failed in `cargo test -p kasirmu-cli --lib`.
+
+**Re-derive, verbatim:**
+
+```bash
+cd "$(git rev-parse --show-toplevel)" && cargo test -p kasirmu-cli --lib run_init_db
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-cli --lib` → 175 passed / 0 failed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; docs gates (`check-docs-budget`, `check-dead-refs`, `check-comment-citations`) clean.
+
+**Remaining risk / follow-up:** none recorded beyond IMPORT-05's own open item (no package arm carries role definitions).
+
+## KDS-03 — a replicated KDS recall never reached a peer board (`CLOSED 2026-12-22`, added 2026-12-22 round 7)
+
+**Was:** both LAN receive arms (`apps/desktop-tauri/src/setup_lan.rs` and
+`apps/mobile-tauri/src/setup_lan.rs`) handled `KdsSyncEvent::Recalled` by calling
+`store.update_kds_status(&recalled.kds_order_id, &recalled.recall_to)` and discarding the
+error with `let _ =`. The forward machine refuses `served -> preparing/ready` with
+`CoreError::Validation`, so a recall the origin published (KDS-02) was rejected on every
+peer and the peer board kept the ticket served. It was a silent failure because the error
+was dropped.
+
+**Fix:** new `Store::apply_remote_kds_recall(&self, id: &str, to_status: &str) ->
+Result<KdsOrder, CoreError>` in `crates/kasirmu-core/src/db/kds_orders.rs`. It reads the
+ticket and routes a `served` ticket asked back to `preparing`/`ready` through the recall
+writer, mirroring the origin's routing; every other transition keeps the forward machine.
+Both LAN receive arms now call it and log a failure with `tracing::warn!` (error, order).
+
+**Proven by:** `crates/kasirmu-core/src/db/kds_tests.rs::apply_remote_kds_recall_routes_a_served_ticket_through_the_recall_writer`
+— pins the forward machine still refusing `served -> preparing` (`CoreError::Validation`),
+then requires the recall to land `preparing` with `served_at`/`ready_at` cleared and the
+line item back at `preparing`, then checks a non-served ticket still takes the forward
+ladder.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- db::kds::
+cargo test -p kasirmu-bridge --lib -- kds::
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-core --lib -- db::kds::` 120 passed / 0
+failed; `cargo test -p kasirmu-bridge --lib -- kds::` 39 passed / 0 failed;
+`cargo check -p kasirmu-app` and `cargo check -p kasirmu-mobile` both Finished;
+`cargo fmt --all -- --check` clean; `cargo clippy` on the touched crates reports only
+pre-existing test-style warnings in unrelated files (no finding in `kds_orders.rs`,
+`kds_tests.rs`, or either `setup_lan.rs`).
+
+**Remaining risk / follow-up:** none recorded.
+
+## CONFLICT-LIST-STATUS — a refused conflict list surfaced as "conflict list decode failed" (`CLOSED 2026-12-22`, landed in `e60eebcdd`, added 2026-12-22 round 9)
+
+**Was:** both shells' `list_sync_conflicts_scoped` called `response.json()` unconditionally
+and mapped every error to `AppError::Internal("conflict list decode failed: …")`. A
+`403 {"error":"plan_required"}` from the sync plan middleware
+(`apps/cloud-server/src/sync_api.rs:449` `plan_middleware`) therefore reached the screen as
+an internal error — the UI's generic "Something went wrong" copy — instead of the
+subscription refusal. The resolve command had already been fixed (CONFLICT-RESOLVE-01);
+this is its sibling.
+
+**Fix:** both shells now read the status before decoding through
+`conflict_list_http_outcome(status, body) -> Result<(), AppError>`: `2xx` proceeds,
+`403` + `plan_required` is `CoreErrorKind::SubscriptionUpgradeRequired` (rendered as the
+subscription copy), anything else names the HTTP status. The UI's `userErrorKey` now maps
+`subscriptionupgraderequired` (as well as the two existing subscription subkinds) to
+`app-error-subscription`.
+
+**Proven by** `conflict_list_reports_a_refusal_by_status_not_as_a_decode_failure` on both
+shells (`apps/desktop-tauri/src/commands/sync_test_pins.rs`,
+`apps/mobile-tauri/src/commands/sync_tests.rs`) and the `SubscriptionUpgradeRequired` case
+in `ui/src/__tests__/app-error.test.ts`. The tests pin: 200 proceeds; 403 plan_required is
+the typed subscription error; 403/401/500/502 each name the HTTP status.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-app --lib -- conflict_list
+cargo test -p kasirmu-mobile --lib -- conflict_list
+cd ui && npx vitest run src/__tests__/app-error.test.ts
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-app --lib -- commands::sync` 4 passed /
+0 failed; `cargo test -p kasirmu-mobile --lib -- commands::sync` 29 passed / 0 failed;
+`npx vitest run src/__tests__/app-error.test.ts` 20 passed; `cargo fmt --all -- --check`
+clean; `npx eslint` clean on both changed TS files. `cargo clippy -p kasirmu-app -p
+kasirmu-mobile --all-targets -- -D warnings` reports only a pre-existing loop-index test
+lint at `apps/desktop-tauri/src/commands/topology/topology_command_tests.rs:843`, unrelated
+to this change.
+
+**Remaining risk / follow-up:** the same status-collapsing shape was not audited in the
+other cloud-backed commands.
+
+## LAN-02 — A discovered table snapshot could roll the floor plan back, and write errors were swallowed (`CLOSED 2026-12-22`, landed in `305b13805`, added 2026-12-22 round 10)
+
+**Was:** the tablet's discovery arm (`apps/mobile-tauri/src/setup_lan.rs`, `LanEvent::Discovery`
+→ `discovery.table_states`) looped the snapshot and called `update_table` for any table it
+already knew, unconditionally, then `create_table` otherwise; both errors were discarded with
+`let _ =`. A discovery response generated before a later local edit (or a peer snapshot
+stamped earlier) therefore overwrote the local row — the exact stale-wins race LAN-01 fixed
+for status events, left open on the discovery path.
+
+**Fix:** new `Store::apply_discovered_tables(&self, tables: &[Table]) -> Result<usize, CoreError>`
+in `crates/kasirmu-core/src/db/tables.rs`. It validates every row first (name, capacity,
+geometry, status), then runs one transaction: an unknown id is inserted (local
+`created_at` from the snapshot, falling back to the snapshot time), a known id is replaced
+only when the snapshot's `updated_at` is strictly newer than the local one, and an empty
+snapshot `updated_at` is treated as "now" so it cannot win over a stamped local row. A
+malformed row rejects the whole batch with nothing applied. The tablet arm calls it and
+`tracing::warn!`s on error.
+
+**Proven by** `crates/kasirmu-core/src/db/tables_tests.rs`:
+- `apply_discovered_tables_creates_unknown_and_only_applies_newer_snapshots` — a stale
+  snapshot of `t1` loses to a local `reserved` edit, an unknown `t2` is created, a newer
+  snapshot is adopted.
+- `apply_discovered_tables_rejects_an_invalid_row_without_partial_apply` — an invalid row
+  rejects the batch and leaves the valid row unwritten.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-core --lib -- db::tables::tests::apply_discovered
+cargo check -p kasirmu-mobile
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-core --lib -- db::tables::tests` 46 passed
+/ 0 failed (2 new); `cargo check -p kasirmu-mobile` Finished; `cargo fmt --all -- --check`
+clean; clippy on the touched files clean (no finding in `tables.rs` or `tables_tests.rs`).
+
+**Remaining risk / follow-up:** creation is still not replicated to the desktop over status
+events (LAN-01 follow-up (2)); the desktop applies a status change to every open store,
+first id wins (follow-up (3)).
+
+## WEBHOOK-DEDUP-OPEN-01 — a database fault turned the webhook dedup gate into "never seen" (`CLOSED 2026-12-22`, landed in `2945bb0ab`, added 2026-12-22 round 11)
+
+**Was:** `event_already_processed` (`apps/cloud-server/src/webhooks.rs`) answered `bool` and
+mapped every backend failure to `false` — a pool-acquire failure returned `false`, the PG
+query used `.unwrap_or(false)`, and the SQLite `COUNT(*)` used `.unwrap_or(0)`. During a
+database fault the dedup gate therefore degraded to "this event has never been processed"
+while `record_event_processed` could not save its row either, so every redelivery re-applied
+the side effect with no second line of defence (the `WEBHOOK-DEDUPSWALLOW-01` companion).
+
+**Fix:** `event_already_processed` and its Square twin now return
+`Result<bool, (StatusCode, String)>`; a pool/query failure maps to 500 naming the read
+("failed to read the webhook dedup state: …"). Both handlers propagate with `?`, so a
+dedup read that cannot run keeps the event open at the provider and queues nothing.
+
+**Proven by** `apps/cloud-server/src/webhooks_tests.rs::a_failed_dedup_read_is_not_answered_as_a_new_event`
+— the table is renamed so every read fails, and the handler must answer 500 naming the read
+and queue zero `finalize_sale` rows. The two existing dedup assertions now unwrap the
+`Result`.
+
+**Re-derive, verbatim:**
+
+```bash
+cargo test -p kasirmu-cloud --bin kasirmu-cloud -- webhooks::
+```
+
+**Verification (unpiped):** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- webhooks::`
+58 passed / 0 failed / 2 ignored; `cargo fmt --all -- --check` clean; clippy on the touched
+files clean.
+
+**Remaining risk / follow-up:** the side-effect/dedup-row atomicity (companion (a)) is
+still open; (c) CC2-3/CC2-6 remain open from the same census.
+
+## TAX-CEIL-APPLY-01 — neither device APPLY path re-validated a snapshot tax rate against the authoring ceiling (`CLOSED 2026-12-22`, added 2026-12-22 round 12)
+
+**Was:** TAX-CEIL-01 closed the authoring doors (API create/update), but the two apply paths
+still wrote `r.rate_bps` verbatim: `platform/sync/src/lib.rs` `import_snapshot` and
+`crates/kasirmu-core/src/sync_pull.rs` `upsert_tax_rates`. A rate stored before that fix (or by
+a writer that bypasses the API) therefore landed on every branch, and the schema CHECK is only
+`rate_bps >= 0`.
+
+**Decision (skip-and-warn):** a snapshot rate outside `0..=MAX_TAX_RATE_BPS` is REFUSED — skipped
+with a `tracing::warn!` naming the id and the value, never clamped or flattened — and the rest
+of the snapshot still imports; an existing local row keeps its value. This is the same
+skip-and-warn shape the scope check already uses at `platform/sync/src/lib.rs:639`; the decision
+the original note left open was which error a branch surfaces mid-pull, and the answer is that a
+refused row is a logged skip, not a failed pull (matching the rounding-mode and scope rules).
+
+**Fix:**
+- `platform/sync/src/lib.rs` — inside the `import_snapshot` tax-rate loop, after the scope check:
+  `if !(0..=kasirmu_core::db::tax::MAX_TAX_RATE_BPS).contains(&r.rate_bps) { skipped_rate.push(...); continue; }`,
+  plus the warn block.
+- `crates/kasirmu-core/src/sync_pull.rs` — the same guard in `upsert_tax_rates` before the
+  `stmt.execute`, plus `skipped_rate` warn block naming `max_bps`.
+
+**Proven by:**
+- core `crates/kasirmu-core/src/sync_pull_tests.rs`:
+  `upsert_tax_rates_refuses_a_rate_above_the_authoring_ceiling` — `ceiling + 1` is skipped, the
+  valid sibling still lands.
+- `platform/sync/src/lib_tests.rs`:
+  `import_snapshot_refuses_a_tax_rate_above_the_authoring_ceiling` — same single-ABI: the
+  over-ceiling row is absent, the valid row is present.
+
+**Verification (unpiped):** `cargo test -p kasirmu-core --lib -- sync_pull` 7 passed / 0 failed
+(1 new); `cargo test -p platform-sync --lib` 502 passed / 0 failed / 4 ignored (1 new);
+`cargo fmt --all -- --check` clean; clippy on the four touched files clean.
+
+## GI-1 / GI-2 — the gate manifest's own notes contradicted its `ci` blocks and carried figures that had drifted (`PARTIALLY CLOSED 2026-12-22`, landed in `9627f5bef`)
+
+**Was (GI-1, re-measured 2026-12-22):** three records still claimed in their `_note` to be
+local-only while carrying a `ci` block — `adr-status` ("NO ci block BY DESIGN, local-only
+like auditor-selftests", yet `ci: dev-ci.yml/static-gates`), `site-links` ("NO ci block BY
+DESIGN, local-only like adr-status"), and `updater-signature` ("Local-only for the
+self-test: the real verification runs inside release.yml", yet `ci: dev-ci.yml/release-readiness`,
+whose step `Verify updater signature self-test` really does run it at `dev-ci.yml:2201`).
+(The GI-1 list's `scoped-coverage`/`topology-parity`/`test-shadow-copies` notes were
+already corrected by 2026-12-22 — each now says "Runs in dev-ci.yml#static-gates".)
+
+**Was (GI-2):** the `ipc-parity` note quoted "Measured 2026-09-18: 441 UI command strings;
+desktop 455 registered / 9 unregistered UI names / 3 unregistered fns; tablet 320
+registered / 138 …" — re-running `/opt/homebrew/bin/python3.12
+scripts/verify/verify-ipc-parity.py` on 2026-12-22 prints `info[desktop]: 503 UI command
+strings, 510 registered, 15 unregistered UI command names (2 unregistered tauri command
+fns)` and `info[tablet]: 503 UI command strings, 437 registered, 78 unregistered UI command
+names (3 unregistered tauri command fns)`. Every quoted figure had moved.
+
+**Fix (notes only — no checker change):** `scripts/gates.json`
+- `adr-status`, `site-links`: "Historically NO ci block BY DESIGN (local-only like …) until
+  2026-10-19" — keeping the history while agreeing with the `ci` block.
+- `updater-signature`: "The self-test runs in CI at dev-ci.yml#release-readiness; the real
+  signature verification runs inside release.yml."
+- `ipc-parity`: figures replaced with the 2026-12-22 measurement plus the re-derive command
+  and an explicit "date-stamped sample, not a constant" qualifier; the 2026-09-18 sample is
+  kept as the superseded figure.
+
+**Why no code closed GI-2:** a number written into prose can only be re-typed; the checker
+`verify-ci-docs-drift.py` validates `_note` existence, not its truth. This entry records the
+re-typing (and the re-derive command) rather than pretending a gate now guards the numbers.
+
+**Verification (unpiped):** `/opt/homebrew/bin/python3.12 scripts/verify/verify-ci-docs-drift.py`
+→ "verify-ci-docs-drift: 0 drift item(s)"; `--self-test` ladder PASS;
+`verify-gate-completeness.py` → "OK: every check.sh step is named by a gates.json runner
+label, or classified without one" and its `--self-test` → "SELF-TEST OK (34 cases)";
+`scripts/checks/check-gate-runners.py` → "every declared runner resolves … 13 self_test
+command(s) resolve"; `json.loads(scripts/gates.json)` → 161 gates.
+
+**Remaining (still open, deliberately):** GI-2's structural gap (nothing refreshes or
+validates the prose numbers) is unchanged; the `ipc-parity` figures will drift again. GI-3
+(`--staged-only` reads the working tree in migration-column-types and bundle-parity) is
+**CLOSED 2026-12-22** — landed in `9a930c18f` (migration column-type checker) and `ea16fc4a9`
+(bundle-parity); see the GI-3 entry above.
+
+## LIC-02-SEAT-FAILOPEN-01 — an unreadable seat query admitted the activation (`CLOSED 2026-12-22`, landed in `ca01e577e`, added 2026-12-22 round 15)
+
+**Was:** `machineLimitExceeded` (`apps/license-server/activate.go`) discarded the error from
+`app.FindRecordsByFilter("tenant_machines", …)` (`machines, _ :=`), so a missing or unreadable
+`tenant_machines` collection read as zero occupied seats and every activation passed the tier
+limit. Both activation arms were affected (first activation and re-activation); the existing
+`TestActivateHandler_MissingMachinesCollection` pinned the wrong direction explicitly
+("machine registration is non-fatal" → expect 200). This is the open follow-up left by
+`LIC-02` when it fixed the revoked-seat predicate.
+
+**Fix:** `machineLimitExceeded(app core.App, tenantID, machineID, tier string, max int) (string, error)`
+returns the query failure as an error; both call sites log it and answer
+`500 {"error": "failed to verify the machine seat limit; try again shortly"}` instead of
+admitting the activation or returning the cached subscription. The key stays `unused` so the
+caller can retry. No new decision was needed: the register had already recorded that admitting
+an activation is cheaper but unwritten, and fail-closed is the direction the rest of the seat
+limit uses.
+
+**Proven by:**
+- `apps/license-server/machine_limit_test.go`:
+  `TestMachineLimitFailsClosedWhenTheSeatQueryCannotRun` — a missing `tenant_machines`
+  collection returns an error and no limit message.
+- `apps/license-server/handler_test.go`:
+  `TestActivateHandler_MissingMachinesCollection` — now expects 500, no `signed_payload`, and
+  the key still `unused` (was pinned to 200); and
+  `TestActivateHandler_ReactivationMissingMachinesCollection` — the re-activation arm answers
+  500 and does not return the cached subscription.
+- Controlled RED: restoring `machines = nil` on the query error made all three tests fail
+  (`got 200` on both handler arms, `got msg=""` on the unit arm); restored green.
+- The existing `TestMachineLimitCountsOnlyUnrevokedMachines`,
+  `TestMachineLimitAllowsANewMachineWhenEverySeatWasRevoked` and
+  `TestActivateHandler_SameTenantKeyReuse` stayed green.
+
+**Re-derive, verbatim:**
+
+```bash
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'TestMachineLimit|MissingMachinesCollection' -count=1 ./...
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 137.6s, ok
+```
+
+**Remaining risk / follow-up:** the `registerMachine` save failure after a successful limit
+check is still logged non-fatal (the subscription is already valid); that is a separate
+durability choice and is unchanged here.

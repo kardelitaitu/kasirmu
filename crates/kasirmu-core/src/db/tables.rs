@@ -385,6 +385,127 @@ impl Store<'_> {
         })
     }
 
+    /// Apply the table snapshot carried by a LAN discovery response.
+    ///
+    /// LAN-01 follow-up (1): the tablet used to call `update_table` on every
+    /// discovered row unconditionally, so a discovery snapshot older than a
+    /// local edit could overwrite the floor plan, and a failed write was
+    /// swallowed. This method applies each snapshot row with the same
+    /// monotonic rule as [`Self::apply_remote_table_status`]: an unknown table
+    /// is created, a known table is replaced only when the snapshot's
+    /// `updated_at` is strictly newer than the local one, and the local
+    /// `created_at` is never moved. A snapshot with an empty `updated_at` is
+    /// treated as "now" so it cannot win over a stamped local row.
+    ///
+    /// Validation (name, capacity, geometry, status) runs before any write,
+    /// so one malformed row rejects the whole batch and nothing is applied.
+    /// The whole batch is one transaction when no caller transaction is open.
+    /// Returns the number of rows created or updated.
+    pub fn apply_discovered_tables(&self, tables: &[Table]) -> Result<usize, CoreError> {
+        if self.conn.is_autocommit() {
+            let tx = self.conn.unchecked_transaction()?;
+            let applied = Self::apply_discovered_tables_on(&tx, tables)?;
+            tx.commit()?;
+            Ok(applied)
+        } else {
+            Self::apply_discovered_tables_on(self.conn, tables)
+        }
+    }
+
+    /// The validation and guarded upsert for [`Self::apply_discovered_tables`],
+    /// on a connection or a caller-owned transaction.
+    fn apply_discovered_tables_on(
+        conn: &rusqlite::Connection,
+        tables: &[Table],
+    ) -> Result<usize, CoreError> {
+        for table in tables {
+            if table.name.trim().is_empty() {
+                return Err(CoreError::Validation {
+                    field: "name",
+                    message: "table name must not be empty".into(),
+                });
+            }
+            if table.capacity < 0 {
+                return Err(CoreError::Validation {
+                    field: "capacity",
+                    message: "capacity must not be negative".into(),
+                });
+            }
+            validate_table_geometry(table)?;
+            if crate::TableStatus::from_str(&table.status).is_none() {
+                return Err(CoreError::Validation {
+                    field: "status",
+                    message: "invalid table status".into(),
+                });
+            }
+        }
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut applied = 0usize;
+        for table in tables {
+            let snapshot_updated = if table.updated_at.trim().is_empty() {
+                now.clone()
+            } else {
+                table.updated_at.clone()
+            };
+            let active_int: i64 = i64::from(table.active);
+            match read_table(conn, &table.id)? {
+                None => {
+                    let id = if table.id.is_empty() {
+                        uuid::Uuid::now_v7().to_string()
+                    } else {
+                        table.id.clone()
+                    };
+                    let created_at = if table.created_at.trim().is_empty() {
+                        snapshot_updated.clone()
+                    } else {
+                        table.created_at.clone()
+                    };
+                    conn.execute(
+                        "INSERT INTO tables (id, name, capacity, pos_x, pos_y, shape, width, height, status, active_sale_id, section, active, sort_order, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        params![
+                            id, table.name, table.capacity,
+                            table.pos_x, table.pos_y, table.shape,
+                            table.width, table.height, table.status,
+                            table.active_sale_id, table.section, active_int,
+                            table.sort_order, created_at, snapshot_updated,
+                        ],
+                    )?;
+                    applied += 1;
+                }
+                Some(local) => {
+                    if snapshot_updated <= local.updated_at {
+                        continue;
+                    }
+                    conn.execute(
+                        "UPDATE tables SET name = ?1, capacity = ?2, pos_x = ?3, pos_y = ?4,
+                         shape = ?5, width = ?6, height = ?7, status = ?8,
+                         active_sale_id = ?9, section = ?10, active = ?11, sort_order = ?12,
+                         updated_at = ?13 WHERE id = ?14",
+                        params![
+                            table.name,
+                            table.capacity,
+                            table.pos_x,
+                            table.pos_y,
+                            table.shape,
+                            table.width,
+                            table.height,
+                            table.status,
+                            table.active_sale_id,
+                            table.section,
+                            active_int,
+                            table.sort_order,
+                            snapshot_updated,
+                            table.id,
+                        ],
+                    )?;
+                    applied += 1;
+                }
+            }
+        }
+        Ok(applied)
+    }
+
     /// Apply a table status transition received from another LAN terminal.
     ///
     /// The floor plan is replicated over the LAN, not through the cloud, so a

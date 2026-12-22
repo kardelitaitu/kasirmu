@@ -323,7 +323,12 @@ def refuse_roots(flag: str | None, values: list[str], base: Path = ROOT) -> int:
 
 
 def scan_file(path: Path) -> list[Hit]:
-    text = strip_comments(path.read_text(encoding="utf-8"))
+    return scan_text(path.name, path.read_text(encoding="utf-8"))
+
+
+def scan_text(name: str, raw: str) -> list[Hit]:
+    """Scan one migration's SQL text under its file name (GI-3: index bytes, not disk)."""
+    text = strip_comments(raw)
     hits: list[Hit] = []
     table = "?"
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -331,7 +336,7 @@ def scan_file(path: Path) -> list[Hit]:
         if m:
             table = m.group(1)
         for am in ALTER_RE.finditer(line):
-            hits.append(Hit(path.name, am.group(1), am.group(2), lineno))
+            hits.append(Hit(name, am.group(1), am.group(2), lineno))
         for cm in COL_RE.finditer(line):
             col = cm.group(1)
             if col.upper() in NOT_A_COLUMN:
@@ -340,7 +345,7 @@ def scan_file(path: Path) -> list[Hit]:
             # COL_RE would double-report them with the wrong table context.
             if re.search(rf"ADD\s+(?:COLUMN\s+)?\"?{re.escape(col)}\"?\s+{FLOAT_TYPE}", line, re.IGNORECASE):
                 continue
-            hits.append(Hit(path.name, table, col, lineno))
+            hits.append(Hit(name, table, col, lineno))
     return hits
 
 
@@ -370,6 +375,34 @@ def staged_migration_paths(base: Path = ROOT) -> set[str] | None:
         )
         return None
     return {p for p in proc.stdout.split("\0") if p}
+
+
+def staged_migration_contents(base: Path = ROOT) -> dict[str, str] | None:
+    """Staged migration path -> the bytes the INDEX holds for it (GI-3).
+
+    `--staged-only` used to filter working-copy files by staged names, so a file
+    staged half-way was judged on content no commit contains. The commit is the
+    index, so these are the bytes the gate must read. None when the index or any
+    staged blob cannot be read; an unreadable blob is a refusal, not "clean".
+    """
+    paths = staged_migration_paths(base=base)
+    if paths is None:
+        return None
+    contents: dict[str, str] = {}
+    for rel in sorted(paths):
+        try:
+            proc = subprocess.run(
+                ["git", "show", f":{rel}"],
+                cwd=base, capture_output=True, text=True, check=True,
+            )
+        except Exception as exc:
+            print(
+                f"error: cannot read the staged blob for {rel} ({base}:{rel}): {exc}",
+                file=sys.stderr,
+            )
+            return None
+        contents[rel] = proc.stdout
+    return contents
 
 
 # The complete set of dashed arguments this script implements. `main` below is its only
@@ -744,7 +777,33 @@ def _shell_ladder_body() -> int:
         print(f"  x rung 7: nested --self-test must exit 0 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
         return 1
 
-    print(f"LADDER OK ({rungs} rungs: violation-kill, clean-pass, stale-whitelist, empty-refusal, unknown-flag, positional-refusal, nested-selftest)")
+    # rung 8 -- GI-3: --staged-only judges the INDEX bytes, not the working copy.
+    #     Mutation: scan working-copy files picked by staged name (the pre-GI-3
+    #     shape). With a float column staged and the working copy cleaned after
+    #     staging, that shape exits 0; the index reader exits 1.
+    rungs += 1
+    with tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
+        fixture_base = Path(td).resolve()
+        mgr = fixture_base / "crates" / "kasirmu-core" / "migrations"
+        _populate_whitelist_fixtures(mgr)
+        dirty = "CREATE TABLE gi3 (id INTEGER PRIMARY KEY, bad_col REAL);\n"
+        clean = "CREATE TABLE gi3 (id INTEGER PRIMARY KEY);\n"
+        (mgr / "20261222_gi3_staged.sql").write_text(dirty, encoding="utf-8")
+        git = ["git", "-C", str(fixture_base)]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "crates/kasirmu-core/migrations/20261222_gi3_staged.sql"], check=True)
+        # Clean the WORKING copy after staging: the index still holds the dirty bytes.
+        (mgr / "20261222_gi3_staged.sql").write_text(clean, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main(argv=["--staged-only"], root=fixture_base)
+        text = out.getvalue() + err.getvalue()
+        if rc != 1 or "bad_col is float-typed" not in text or "20261222_gi3_staged.sql" not in text:
+            print(f"  x rung 8: a staged float column must fail rc 1 from INDEX bytes even "
+                  f"after the working copy is cleaned (rc={rc} text={text[-160:]!r})", file=sys.stderr)
+            return 1
+
+    print(f"LADDER OK ({rungs} rungs: violation-kill, clean-pass, stale-whitelist, empty-refusal, unknown-flag, positional-refusal, nested-selftest, staged-index-bytes)")
     return 0
 
 
@@ -774,15 +833,22 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     staged_only = "--staged-only" in argv
     mode = "--staged-only" if staged_only else "whole-tree (no --staged-only)"
     corpus = sorted(migrations.glob("*.sql"))
-    files = corpus
+    hits: list[Hit] = []
     if staged_only:
-        staged = staged_migration_paths(base=base)
-        if staged is None:
+        # GI-3: judge the BYTES THE INDEX HOLDS, not the working copy. A file
+        # staged half-way used to be scanned from disk under its staged name.
+        staged_contents = staged_migration_contents(base=base)
+        if staged_contents is None:
             refuse(mode, 0, len(corpus), index_unreadable=True, migrations_dir=migrations, repo_root=base)
             return 2
-        files = [f for f in corpus if str(f.relative_to(base)).replace("\\", "/") in staged]
+        scanned = len(staged_contents)
+        for rel, raw in sorted(staged_contents.items()):
+            hits.extend(scan_text(Path(rel).name, raw))
+    else:
+        scanned = len(corpus)
+        for f in corpus:
+            hits.extend(scan_file(f))
 
-    scanned = len(files)
     # An empty WHOLE-TREE walk is not a clean schema, it is a gate that read nothing --
     # typically a copy of this file outside a checkout, whose script-relative root holds
     # no migrations at all. Refuse it. An empty STAGED set is a correct answer (pre-commit
@@ -791,10 +857,6 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     if scanned == 0 and not staged_only:
         refuse(mode, scanned, len(corpus), migrations_dir=migrations, repo_root=base)
         return 2
-
-    hits: list[Hit] = []
-    for f in files:
-        hits.extend(scan_file(f))
 
     allowed = {(a.file, a.table, a.column) for a in WHITELIST}
     violations = [h for h in hits if (h.file, h.table, h.column) not in allowed]

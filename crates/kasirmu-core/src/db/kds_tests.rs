@@ -4143,3 +4143,57 @@ fn ingest_kds_order_adopts_progress_from_a_newer_snapshot() {
     assert_eq!(lines[0].item_status, "served");
     assert_eq!(lines[0].served_at.as_deref(), Some("2026-10-06T09:05:00Z"));
 }
+
+/// KDS-03: a peer applying a `KdsSyncEvent::Recalled` for a served ticket
+/// must reach the recall writer, not the forward-only one. The forward
+/// machine still rejects the backward move (pinned below), which is what
+/// makes the old `update_kds_status` call in both LAN receive arms silently
+/// drop every recall.
+#[test]
+fn apply_remote_kds_recall_routes_a_served_ticket_through_the_recall_writer() {
+    let conn = fresh();
+    let s = store(&conn);
+    let (order, _sale) = seed_completed_sale_to_kds(&s);
+    let items = s
+        .create_kds_line_items(
+            &order.id,
+            &[crate::CreateKdsLineItemInput {
+                sku: "KDS-SKU".into(),
+                display_name: "Burger".into(),
+                qty: 1,
+                course: None,
+                modifiers: vec![],
+            }],
+        )
+        .unwrap();
+    for item in &items {
+        for step in ["preparing", "ready", "served"] {
+            s.update_kds_line_item_status(&item.id, step).unwrap();
+        }
+    }
+    s.update_kds_status(&order.id, "preparing").unwrap();
+    s.update_kds_status(&order.id, "ready").unwrap();
+    s.update_kds_status(&order.id, "served").unwrap();
+
+    // The forward-only writer must keep refusing — the same call the LAN
+    // arms made before this helper existed.
+    let err = s.update_kds_status(&order.id, "preparing").unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { .. }),
+        "the forward machine must stay forward-only: {err:?}"
+    );
+
+    let recalled = s
+        .apply_remote_kds_recall(&order.id, "preparing")
+        .expect("a peer recall of a served ticket must land");
+    assert_eq!(recalled.status, "preparing");
+    assert_eq!(recalled.served_at, None);
+    assert_eq!(recalled.ready_at, None);
+    assert_eq!(recalled.prep_time_seconds, 0);
+    let lines = s.get_kds_order_lines(&order.id).unwrap();
+    assert_eq!(lines[0].item_status, "preparing");
+
+    // A non-served ticket still goes through the forward ladder.
+    let ready = s.apply_remote_kds_recall(&order.id, "ready").unwrap();
+    assert_eq!(ready.status, "ready");
+}

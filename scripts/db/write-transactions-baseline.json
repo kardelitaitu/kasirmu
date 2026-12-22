@@ -431,7 +431,7 @@
       "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
       "sql": "INSERT INTO promotions (id, name, description, promo_type, value_minor"
     },
-    "crates/kasirmu-core/src/db/roles.rs:680:.execute": {
+    "crates/kasirmu-core/src/db/roles.rs:758:.execute": {
       "fn": "fn restore_role",
       "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
       "sql": "UPDATE roles SET deleted_at = NULL, updated_at = ?1 \\ WHERE id = ?2 AN"
@@ -476,14 +476,14 @@
       "note": "Single UPDATE sync_conflicts SET status - resolves one conflict after the merge has been applied, so the row is the record of an already-committed effect. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "UPDATE sync_conflicts SET status = 'resolved', resolution = ?3, resolv"
     },
-    "apps/cloud-server/src/webhooks.rs:771:.execute": {
+    "apps/cloud-server/src/webhooks.rs:796:.execute": {
       "fn": "fn record_event_processed",
-      "note": "PG branch of the dedup insert (INSERT ... ON CONFLICT DO NOTHING), mutually exclusive with :786 by the return Ok(()) between them. The file comment at :750-757 records that the side effect and its dedup row are not atomic and leaves that to its own work; register CC2 already chose duplicate-over-lost for this path. Census shape reads multi because it counts statements, not paths - the blind direction the round-68 shape note names. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
+      "note": "PG branch of the dedup insert (INSERT ... ON CONFLICT DO NOTHING), mutually exclusive with :811 by the return Ok(()) between them. The file comment at :776-780 records that the side effect and its dedup row are not atomic and leaves that to its own work; register CC2 already chose duplicate-over-lost for this path. Census shape reads multi because it counts statements, not paths - the blind direction the round-68 shape note names. Accepted by the round-66 rest-family re-baseline (2026-12-13); keys re-pointed 2026-12-22 for the WEBHOOK-DEDUP-OPEN-01 line shift.",
       "sql": "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES"
     },
-    "apps/cloud-server/src/webhooks.rs:786:.execute": {
+    "apps/cloud-server/src/webhooks.rs:811:.execute": {
       "fn": "fn record_event_processed",
-      "note": "sqlite branch of the same dedup insert (INSERT OR IGNORE INTO processed_webhooks), mutually exclusive with :771. Same comment at :750-757, same CC2 acceptance. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
+      "note": "sqlite branch of the same dedup insert (INSERT OR IGNORE INTO processed_webhooks), mutually exclusive with :796. Same comment at :776-780, same CC2 acceptance. Accepted by the round-66 rest-family re-baseline (2026-12-13); keys re-pointed 2026-12-22 for the WEBHOOK-DEDUP-OPEN-01 line shift.",
       "sql": "INSERT OR IGNORE INTO processed_webhooks (event_id, provider, event_ty"
     },
     "apps/desktop-tauri/src/state.rs:331:.execute": {

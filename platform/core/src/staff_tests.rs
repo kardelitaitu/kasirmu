@@ -162,9 +162,10 @@ fn user_serde_roundtrip() {
 /// omits the field does NOT deserialize. This is the coupling that stops the
 /// `.kasirpkg` export arms from simply dropping `pin_hash`: both import lanes
 /// (and `gate_import_user_batch`) go through
-/// `serde_json::from_value::<User>` inside an `if let Ok(..)`, so a missing
-/// field is a SILENT per-row skip, not an error — every user would vanish from
-/// the import while the command still reported success.
+/// `serde_json::from_value::<User>`, so a missing field fails that decode.
+/// Since IMPORT-04 the import arms abort loudly on such a row; the quota gate
+/// still filters decode failures out of its count, which would under-count the
+/// batch rather than admit it.
 ///
 /// Pinned deliberately: if someone adds `#[serde(default)]` to make the strip
 /// safe, this test fails and points them at the two arms that can then be

@@ -1389,3 +1389,68 @@ fn the_purge_still_collects_a_role_no_row_references() {
     assert_eq!(s.purge_expired_roles().unwrap(), 1);
     assert!(s.get_role(AUTHORED).unwrap().is_none(), "the row is gone");
 }
+
+// ── IMPORT-05: package role ids resolve against this install's roles ──
+
+/// An id this install HAS is kept verbatim — the import must not rewrite a
+/// perfectly good assignment into `role-custom`.
+#[test]
+fn resolve_import_role_keeps_a_live_role() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.seed_default_roles().unwrap();
+    let resolved = s.resolve_import_role("role-staff").unwrap();
+    assert_eq!(resolved.role_id, "role-staff");
+    assert_eq!(resolved.fallback, None);
+}
+
+/// A package custom role this install does not have resolves to the built-in
+/// zero-grant `role-custom`, with the original id reported back.
+#[test]
+fn resolve_import_role_falls_back_to_role_custom_for_an_authored_id() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.seed_default_roles().unwrap();
+    let resolved = s
+        .resolve_import_role("role-9f24c0de-export-install")
+        .unwrap();
+    assert_eq!(resolved.role_id, "role-custom");
+    assert_eq!(
+        resolved.fallback.as_deref(),
+        Some("role-9f24c0de-export-install"),
+        "the caller needs the original id to report the substitution"
+    );
+}
+
+/// A TRASHED role is not live: assigning to it would keep it from ever being
+/// purged, so the fallback applies exactly as for a missing id.
+#[test]
+fn resolve_import_role_falls_back_for_a_trashed_role() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.seed_default_roles().unwrap();
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-01T00:00:00.000Z' WHERE id = 'role-auditor'",
+        [],
+    )
+    .unwrap();
+    let resolved = s.resolve_import_role("role-auditor").unwrap();
+    assert_eq!(resolved.role_id, "role-custom");
+    assert_eq!(resolved.fallback.as_deref(), Some("role-auditor"));
+}
+
+/// When the fallback role is itself missing, the refusal names BOTH ids —
+/// the package's and the missing fallback — instead of a bare FK message.
+#[test]
+fn resolve_import_role_names_both_ids_when_the_fallback_is_missing() {
+    let conn = fresh();
+    let s = store(&conn);
+    let err = s
+        .resolve_import_role("role-export-only")
+        .expect_err("no roles seeded at all must refuse");
+    let message = err.to_string();
+    assert!(
+        message.contains("role-export-only") && message.contains("role-custom"),
+        "the error must name the package role and the missing fallback: {message}"
+    );
+}

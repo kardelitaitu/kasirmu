@@ -48,17 +48,17 @@ func TestMachineLimitCountsOnlyUnrevokedMachines(t *testing.T) {
 	revokeMachine(t, app, quotaDevB)
 
 	// Plus tier = two seats, one of them retired: the new device fits.
-	if msg := machineLimitExceeded(app, tenantID, quotaDevC, "plus", 2); msg != "" {
-		t.Fatalf("a revoked machine still consumes a seat: %s", msg)
+	if msg, err := machineLimitExceeded(app, tenantID, quotaDevC, "plus", 2); err != nil || msg != "" {
+		t.Fatalf("a revoked machine still consumes a seat (err=%v): %s", err, msg)
 	}
 
 	// The live machine still counts: at a cap of one, the next new device is
 	// refused, and re-activating that live machine stays allowed.
-	if msg := machineLimitExceeded(app, tenantID, quotaDevD, "free", 1); msg == "" {
-		t.Fatal("the live machine must keep consuming the free tier's single seat")
+	if msg, err := machineLimitExceeded(app, tenantID, quotaDevD, "free", 1); err != nil || msg == "" {
+		t.Fatalf("the live machine must keep consuming the free tier's single seat (err=%v, msg=%q)", err, msg)
 	}
-	if msg := machineLimitExceeded(app, tenantID, quotaDevA, "free", 1); msg != "" {
-		t.Fatalf("re-activating an already registered live machine must be allowed: %s", msg)
+	if msg, err := machineLimitExceeded(app, tenantID, quotaDevA, "free", 1); err != nil || msg != "" {
+		t.Fatalf("re-activating an already registered live machine must be allowed (err=%v): %s", err, msg)
 	}
 }
 
@@ -78,7 +78,24 @@ func TestMachineLimitAllowsANewMachineWhenEverySeatWasRevoked(t *testing.T) {
 		revokeMachine(t, app, id)
 	}
 
-	if msg := machineLimitExceeded(app, tenantID, quotaDevC, "free", 1); msg != "" {
-		t.Fatalf("every seat was revoked, so the free tier's seat is free: %s", msg)
+	if msg, err := machineLimitExceeded(app, tenantID, quotaDevC, "free", 1); err != nil || msg != "" {
+		t.Fatalf("every seat was revoked, so the free tier's seat is free (err=%v): %s", err, msg)
+	}
+}
+
+// TestMachineLimitFailsClosedWhenTheSeatQueryCannotRun pins the other half of
+// LIC-02's follow-up: an unreadable tenant_machines collection used to read as
+// zero seats (`machines, _ := ...`) and admit the activation. The query error
+// is now returned to the caller, which answers 500 instead of guessing.
+func TestMachineLimitFailsClosedWhenTheSeatQueryCannotRun(t *testing.T) {
+	app, _ := setupDirectAppWithoutCollection(t, map[string]bool{"tenant_machines": true})
+	defer app.Cleanup()
+
+	msg, err := machineLimitExceeded(app, "missingcollection001", quotaDevA, "free", 1)
+	if err == nil {
+		t.Fatalf("expected a seat-query error when tenant_machines is missing, got msg=%q", msg)
+	}
+	if msg != "" {
+		t.Fatalf("an unreadable seat query must not become a limit message, got %q", msg)
 	}
 }

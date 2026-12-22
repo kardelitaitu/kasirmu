@@ -707,8 +707,12 @@ async fn pg_integration_webhooks_read_write_postgres() {
     let event_id = format!("evt_pg_{}", uuid::Uuid::now_v7());
 
     // ── Dedup helpers ──
-    assert!(!event_already_processed(&state, &event_id).await);
-    assert!(!square_event_already_processed(&state, &event_id).await);
+    assert!(!event_already_processed(&state, &event_id).await.unwrap());
+    assert!(
+        !square_event_already_processed(&state, &event_id)
+            .await
+            .unwrap()
+    );
     record_event_processed(
         &state,
         &event_id,
@@ -717,8 +721,12 @@ async fn pg_integration_webhooks_read_write_postgres() {
     )
     .await
     .expect("record_event_processed");
-    assert!(event_already_processed(&state, &event_id).await);
-    assert!(square_event_already_processed(&state, &event_id).await);
+    assert!(event_already_processed(&state, &event_id).await.unwrap());
+    assert!(
+        square_event_already_processed(&state, &event_id)
+            .await
+            .unwrap()
+    );
 
     // ── Payment → sale lookup + finalize_sale enqueue ──
     {
@@ -1550,5 +1558,51 @@ async fn a_dedup_row_that_fails_to_write_is_never_answered_as_accepted() {
          permits still runs, because the side effect and its dedup row are not atomic \
          (register CC2 follow-up). This round proves it is no longer SILENT — no \
          delivery is answered accepted — so a retrying provider and the log both see it"
+    );
+}
+
+/// WEBHOOK-DEDUP-OPEN-01: the dedup read used to fail OPEN on a database
+/// fault (`unwrap_or(false)`), so a redelivery re-applied the side effect
+/// while `record_event_processed` could not save the row either — the two
+/// halves degraded together with no second line of defence. The read now
+/// fails CLOSED: the handler answers 500 and applies nothing.
+#[tokio::test]
+async fn a_failed_dedup_read_is_not_answered_as_a_new_event() {
+    let secret = "whsec_dedup_open";
+    let state = test_state_with_stripe(secret);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_dedup_open", "sale_dedup_open");
+        // Rename the table instead of dropping it: every read of
+        // `processed_webhooks` now fails while the rest of the schema works.
+        conn.execute(
+            "ALTER TABLE processed_webhooks RENAME TO processed_webhooks_gone",
+            [],
+        )
+        .expect("arm the dedup read failure");
+    }
+
+    let (status, body) = post_stripe_event(&state, "evt_dedup_open", "pi_dedup_open").await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a dedup read that cannot run must not answer like a new event: got {body:?}"
+    );
+    assert!(
+        body.contains("failed to read the webhook dedup state"),
+        "the message must name the READ that failed: got {body:?}"
+    );
+    let depth = {
+        let conn = state.db.lock().await;
+        conn.query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE action = 'finalize_sale'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        depth, 0,
+        "the handler must not queue a finalize_sale when it cannot tell whether the event already ran"
     );
 }

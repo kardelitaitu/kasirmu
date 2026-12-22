@@ -630,6 +630,7 @@ pub(crate) fn import_snapshot(
             .map_err(|e| SyncError::Replication(format!("prepare tax_rates: {e}")))?;
 
         let mut skipped: Vec<String> = Vec::new();
+        let mut skipped_rate: Vec<(String, i64)> = Vec::new();
         for r in &snapshot.tax_rates {
             // A scope this database cannot honour is REFUSED, never flattened:
             // writing NULL would promote a single-location rate to the
@@ -638,6 +639,14 @@ pub(crate) fn import_snapshot(
             // the branch already had.
             if !snapshot_tax_rate_scope_is_applicable(&tx, r)? {
                 skipped.push(r.id.clone());
+                continue;
+            }
+            // TAX-CEIL-01 follow-up: the APPLY path re-validates the authoring
+            // ceiling instead of trusting a snapshot that bypassed the API. A
+            // rate outside 0..=MAX_TAX_RATE_BPS is REFUSED (skip and warn), never
+            // clamped; the local copy, if any, keeps its value.
+            if !(0..=kasirmu_core::db::tax::MAX_TAX_RATE_BPS).contains(&r.rate_bps) {
+                skipped_rate.push((r.id.clone(), r.rate_bps));
                 continue;
             }
             stmt.execute(rusqlite::params![
@@ -664,6 +673,14 @@ pub(crate) fn import_snapshot(
                 count = skipped.len(),
                 "snapshot tax rates skipped: scope target absent locally, or the row is \
                  scoped to both an entity and a location"
+            );
+        }
+        if !skipped_rate.is_empty() {
+            tracing::warn!(
+                skipped = ?skipped_rate,
+                count = skipped_rate.len(),
+                max_bps = kasirmu_core::db::tax::MAX_TAX_RATE_BPS,
+                "snapshot tax rates skipped: rate_bps outside the authoring ceiling"
             );
         }
     }
