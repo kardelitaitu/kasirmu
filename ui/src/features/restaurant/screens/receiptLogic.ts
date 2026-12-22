@@ -200,7 +200,15 @@ export interface ReceiptPreviewResult {
   subtotal: number;
   tax: number;
   total: number;
-  /** Change from a fixed Rp 100.000 cash note. */
+  /**
+   * Change from a fixed Rp 120.000 cash note.
+   *
+   * The sample used to tender Rp 100.000 against a Rp 109.000 bill, so every preview
+   * showed `Change Rp 0` — a document whose headline number says the customer
+   * underpaid. A preview exists to show what a COMPLETED sale prints; the tender is
+   * part of the sample, so it has to clear the total
+   * (PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01).
+   */
   change: number;
 }
 
@@ -268,7 +276,7 @@ export const computeReceiptPreview = ({
   // Inclusive pricing never adds tax on top: the total IS the gross, and the
   // tax line reports the part already inside it.
   const total = showTax ? subtotal + tax : grossTotal;
-  const cash = 100000;
+  const cash = 120000;
   const change = Math.max(0, cash - total);
 
   return { itemPrices, subtotal, tax, total, change };

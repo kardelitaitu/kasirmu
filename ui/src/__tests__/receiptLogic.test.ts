@@ -186,7 +186,7 @@ describe('computeReceiptPreview', () => {
     expect(r.subtotal).toBe(GROSS);
     expect(r.tax).toBe(0);
     expect(r.total).toBe(GROSS);
-    expect(r.change).toBe(0); // 100.000 - 109.000 floors at zero
+    expect(r.change).toBe(11000); // 120.000 - 109.000
   });
 
   it('applies half-up rounding on tax with a 10% rate', () => {
@@ -245,7 +245,7 @@ describe('computeReceiptPreview', () => {
     expect(r.subtotal).toBe(GROSS);
     expect(r.tax).toBe(0);
     expect(r.total).toBe(GROSS);
-    expect(r.change).toBe(0);
+    expect(r.change).toBe(11000);
   });
 
   it('preserves the gross line sum at any rate (net-of-tax math)', () => {
@@ -255,7 +255,7 @@ describe('computeReceiptPreview', () => {
     expect(r.subtotal).toBe(54500);
     expect(r.tax).toBe(54500);
     expect(r.total).toBe(GROSS);
-    expect(r.change).toBe(0);
+    expect(r.change).toBe(11000);
   });
 
   it('prices each row as a LINE TOTAL, because the real receipt multiplies qty', () => {
@@ -275,6 +275,6 @@ describe('computeReceiptPreview', () => {
     expect(r.subtotal).toBe(99091);
     expect(r.tax).toBe(9909);
     expect(r.total).toBe(109000);
-    expect(r.change).toBe(0);
+    expect(r.change).toBe(11000);
   });
 });
