@@ -6002,3 +6002,19 @@ controlled RED showed the old body opened the shift for `user-ghost`.
 `verify-core-size.py` 41630/41631.
 
 **Commit:** `b13452228` — fix(shifts): fail open_shift when the local users read fails (2 files, +39/−5).
+
+## 2026-12-22 — REGIONAL-RAIL-READ-FAILOPEN-01: the market profile failed closed on a rail decode error
+
+**Problem:** `load_active_market_profile` collected enabled `local_payment_methods.rail_code` rows with
+`.filter_map(std::result::Result::ok)`. A row whose `rail_code` could not be decoded as `String` was silently dropped,
+so the boot-time profile under-reported enabled tenders — and the tender UI treats a short whitelist as authoritative.
+
+**Solution:** the collector propagates the decode error (`collect::<Result<Vec<String>, _>>().map_err(CoreError::Db)?`).
+
+**Tests:** `load_active_market_profile_propagates_a_rail_decode_failure` inserts `rail_code = x'FF'` and requires
+`Err(CoreError::Db)`; controlled RED returned `Ok` with whitelist `["qris", "cash"]`.
+
+**Verification:** regional tests 59 passed; `cargo check -p kasirmu-core --all-targets` finished; rustfmt clean;
+`verify-core-size.py` 41630/41631.
+
+**Commit:** `60549bc17` — fix(regional): fail the market profile when a rail row cannot be decoded (2 files, +32/−2).

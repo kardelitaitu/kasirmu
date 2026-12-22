@@ -6292,3 +6292,13 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Proven** ([shifts_tests.rs](crates/kasirmu-core/src/db/shifts_tests.rs):58): `open_shift_propagates_a_users_table_read_failure` renames `users` to `users_away` and requires `open_shift` to return `CoreError::Db` and leave no shift row. Controlled RED against the old `.unwrap_or(false)`: the open succeeded and returned `Ok(Shift { user_id: "user-ghost", .. })`.
 
 **Verification.** `cargo test -p kasirmu-core --lib -- shifts::tests` → 38 passed / 0 failed; `cargo check -p kasirmu-core --all-targets` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41630/41631, longest 864.
+
+## REGIONAL-RAIL-READ-FAILOPEN-01 — `load_active_market_profile` dropped a payment rail whose row failed to decode (`CLOSED 2026-12-22`, landed in `60549bc17`, added 2026-12-22 round 31)
+
+**Defect.** [regional.rs](crates/kasirmu-core/src/regional.rs) collected the enabled `local_payment_methods.rail_code` whitelist with `.filter_map(std::result::Result::ok)` (pre-fix `:826`). A row whose `rail_code` could not be decoded as `String` (invalid UTF-8 BLOB, type mismatch) was silently dropped from `enabled_payment_rails`, so the boot-time market profile under-reported enabled tenders — and a SHORT whitelist is authoritative to the tender UI (`useLocalPaymentRails.ts:210-216`).
+
+**Fix.** The collector propagates the decode error: `.collect::<Result<Vec<String>, _>>().map_err(core::CoreError::Db)?` ([regional.rs](crates/kasirmu-core/src/regional.rs):821-832).
+
+**Proven** ([regional_tests.rs](crates/kasirmu-core/src/regional_tests.rs):852): `load_active_market_profile_propagates_a_rail_decode_failure` inserts an enabled rail with `rail_code = x'FF'` and requires `load_active_market_profile` to be `Err(CoreError::Db)`. Controlled RED against the old `filter_map`: it returned `Ok` with whitelist `["qris", "cash"]`, silently omitting the corrupt row.
+
+**Verification.** `cargo test -p kasirmu-core --lib -- regional::tests` → 59 passed / 0 failed; `cargo check -p kasirmu-core --all-targets` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41630/41631, longest 864.
