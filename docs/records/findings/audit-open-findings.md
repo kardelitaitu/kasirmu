@@ -8835,10 +8835,12 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
    printer reads `currency.thousands_separator` (`hardware.rs:441-460`, which defaults IDR to Dot). Default preview
    therefore shows `109000` where an IDR store's paper prints `109.000`. `RestaurantReceiptsScreen.test.tsx:232-256`
    pins the divergence with a comment that is factually stale ("ReceiptConfig has NO grouping field" — false since D6).
-3. **PREVIEW-CURRENCY-PREFIX-01** (`receiptLogic.ts:123-124`) — `formatPrice` prefixes `"Rp "`/`"SGD "` (with a space)
-   and treats amounts as MAJOR units, while the renderer uses `currency_symbol()` (no space) and MINOR units; a
-   non-IDR store previews `SGD 35,000.00` for a `$350.00` receipt. Also `fraction` is always `'0'.repeat(n)`, so real
-   cents can never appear (latent: no caller passes `fractionDigits > 0` today).
+3. **PREVIEW-CURRENCY-PREFIX-01** (symbol half FIXED 2026-12-23, `58ece6135`; units half OPEN) — `formatPrice`
+   prefixed `${currency} ` while the renderer prefixes `currency_symbol()`, so an SGD store previewed `SGD 85255` for a
+   receipt that prints `$852.55`. The preview now mirrors the renderer's table arm for arm
+   (`receiptCurrencySymbol`, guarded by a test that parses `receipt.rs`). **Still open:** amounts are treated as MAJOR
+   units here and MINOR units by the renderer, so a non-IDR store's sample is a different magnitude; and `fraction` is
+   still `'0'.repeat(n)`, so real cents never appear. Both are sample-content decisions, not formatter bugs.
 4. **PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01** (`receiptLogic.ts:197-198`) — the sample's cash is 100.000 against a 109.000
    total, and `Math.max(0, cash - total)` prints `Change 0` for an underpaid sale. Product call: either raise the note
    or label it honestly.
@@ -8858,3 +8860,23 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
 - **Still true, unchanged:** the toggle's default is now the store's value, so an IDR store with no explicit key
   (`currency.thousands_separator` absent → printer defaults to Dot for IDR) shows the ungrouped preview until the
   operator saves once. Seeding `'dot'` on a fresh IDR store would close that gap and is deliberately not done here.
+
+## `SYNC-PADDED-URL-STORED-VERBATIM-01` — a padded server URL validates, then never syncs (FIXED 2026-12-22 round 63)
+
+**What was wrong.** `kasirmu_bridge::sync::validate_sync_target` (`crates/kasirmu-bridge/src/sync.rs:127-146`) compares the target after `trim()`, but `update_sync_settings_data` (`:154-171`) wrote `args.server_url` VERBATIM — the string the guard approved and the string that was stored were different strings. Every downstream consumer then joined ASCII paths onto padding: `HttpTransport::try_new` kept only a trailing-slash trim (`platform/sync/src/transport.rs:348`) and `push_items` built `format!("{}/api/sync/push", base_url)` (`:414`), which reqwest refuses to parse — so a pasted `" https://sync.example.com "` produced a Settings screen that said *configured*, a daemon that failed every cycle, and a field showing back the padded string with nothing naming the space as the cause. The debug health probe had the same shape (`resolve_sync_probe_url`, `crates/kasirmu-bridge/src/sync.rs:317-324`, returned the untrimmed candidate/saved value), so the indicator also stayed red on a reachable target.
+
+**Fix.** Trim at each boundary rather than at none: `update_sync_settings_data` stores `args.server_url.trim()` (the only write boundary shared by desktop, tablet, and the bootstrap), `resolve_sync_probe_url` returns `.trim()`ed values, and `HttpTransport::try_new` trims before the trailing-slash trim so any other caller inherits the guarantee.
+
+**Evidence.** Three tests, each RED against the pre-fix tree: `crates/kasirmu-bridge/src/sync_tests.rs::a_padded_server_url_is_stored_trimmed` (was `"  https://sync.example.com/  "`), `::the_probe_url_is_trimmed_before_use` (candidate and saved, tabs/newlines), and `platform/sync/src/transport_tests.rs::transport_trims_surrounding_whitespace` (asserts the joined push URL as well as `base_url`). After: bridge `sync::` 44, `platform-sync --lib` 521 passed/4 ignored, clippy clean on both crates.
+
+### Fix round 126 — the preview's symbol is the printer's symbol (`58ece6135`)
+
+- **RED.** New parity case in `receiptPreviewPrintAgreement.test.ts` (`it.each` over USD/SGD/HKD/EUR/GBP/JPY/IDR/MYR/
+  PHP/THB/KRW/BRL/CHF/INR) failed in 6+ arms before the change (`expected '$' to be 'USD'` once the parser was right);
+  the parser reads `currency_symbol`'s match arms out of `receipt.rs:403-421` so the two tables cannot drift silently.
+- **Fix.** `formatPrice` prefixes `receiptCurrencySymbol(code)` (the printer's table, unknown codes fall back to the code,
+  empty keeps the screen's IDR default) with one space — spacing is the single documented difference, since the paper is
+  monospace-tight.
+- **Tests updated, not deleted:** `receiptLogic.test.ts` expectations `'USD 85255'` → `'$ 85255'` (and the SGD,
+  `.00`, `,00` variants), with the reason recorded in the case description.
+- **Verified.** 47 (receiptLogic + agreement) + 88 (screen/sidebar/settings suites) green; typecheck and lint clean.
