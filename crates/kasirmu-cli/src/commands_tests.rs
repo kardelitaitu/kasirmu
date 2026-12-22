@@ -153,6 +153,49 @@ fn sale_void_through_the_status_verb_writes_the_lifecycle_effects() {
     );
 }
 
+// ── CLI-INVENTORY-ADJUST-UNATTRIBUTED-01: the CLI's adjust is the last live
+//    caller of the deprecated wrapper; it must at least record WHY and WHO.
+
+#[test]
+fn inventory_adjust_records_reason_and_actor() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency)
+             VALUES ('p1','COFFEE','Coffee',350,'USD');
+         INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('p1', 5, '2026-12-22T11:00:00.000Z');",
+    )
+    .unwrap();
+    let store = make_store(&conn);
+
+    run_inventory_adjust(&store, "COFFEE", 2).unwrap();
+
+    let (delta, reason, user): (i64, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT delta, reason, source_user_id FROM stock_movements ORDER BY created_at DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(delta, 2);
+    assert_eq!(
+        reason.as_deref(),
+        Some(CLI_ADJUST_REASON),
+        "a hand adjustment must say it was one: NULL reason is indistinguishable \
+         from a machine reaper's movement"
+    );
+    assert_eq!(user.as_deref(), Some("system"));
+
+    let audit_user: String = conn
+        .query_row(
+            "SELECT user_id FROM audit_log WHERE action = 'stock.adjust'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit_user, "system");
+}
+
 #[test]
 fn run_product_get_not_found() {
     let conn = setup_in_memory_db();
