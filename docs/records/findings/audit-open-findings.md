@@ -9381,6 +9381,27 @@ needs no change because the headline it already prints is now a real number.
 Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
 `kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
 
+## `CREDIT-LIMIT-ANONYMOUS-BYPASS-01` — the credit ceiling was never applied to a sale with no customer (FIXED `de164f9b9`)
+
+The outstanding-credit query in `sales_checkout.rs` attributed existing balance by exactly two
+things: `sales.customer_id`, or the credit split's `gateway_reference` (a customer NAME). A credit
+sale with neither — which nothing requires, `customer_name` is documented as optional — matched
+neither branch, so `outstanding_minor` came back `0` on every such sale and `max_limit_minor` could
+be exceeded indefinitely, one individually-legal sale at a time.
+
+Fix: anonymous credit shares a single bucket (`customer_id` empty AND `gateway_reference` empty),
+which is what a ceiling means when there is nobody to attribute the balance to. The identified
+branches are untouched, so per-customer and per-name attribution behave exactly as before.
+
+Evidence: `credit_checkout_applies_the_limit_to_anonymous_credit_sales` — first 3000 anonymous
+credit sale accepted, second refused with `credit_limit` (red before the change: the second was
+accepted). `credit_checkout_enforces_max_credit_limit_ceiling` still green, so the identified path
+did not move. Full core lib **3839 passed**.
+
+Left open, deliberately: settling credit (`settled_at`) is the only thing that frees a bucket, so an
+anonymous credit never settled blocks the bucket forever — correct, if blunt, and the operator's
+remedy (settle the tab) already exists in the retail screen.
+
 ## `SETTLE-CREDIT-SILENT-NOOP-01` — settling credit reported success for sales it never touched (FIXED `c9db9d249`)
 
 `settle_credit_scoped` ran `UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method =

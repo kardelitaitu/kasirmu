@@ -7439,3 +7439,12 @@ passed after the stale client comment was corrected. Commits `c9db9d249`, `1a91e
 Fixture lesson, recorded because it cost two attempts: the identity DB and the store DB are
 separate — `TestBridge::with_conn` replaces the former, `db_manager().open_store("default")` is the
 latter, and the permission gate reads the identity side.
+
+## 2026-12-23 — round 76: the credit ceiling had nobody to charge
+
+`CREDIT-LIMIT-ANONYMOUS-BYPASS-01`. The credit-limit query matched outstanding balance on
+`sales.customer_id` OR the split's `gateway_reference`; a credit sale with neither matched nothing,
+so the running total was 0 every time and a configured ceiling could be exceeded one legal sale at
+a time. Anonymous credit now shares one bucket. Red test first (second 3000 sale accepted under a
+5000 ceiling), green after; the identified-customer test unchanged; core lib 3839 passed. Commit
+`de164f9b9`.
