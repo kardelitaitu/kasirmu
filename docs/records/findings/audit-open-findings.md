@@ -9336,3 +9336,23 @@ asserts the `echarts-mock` placeholder is what renders, and unmounts inside the 
 `echarts-for-react/lib/core` mock deleted, the test fails with exactly the two errors above (`No "dispose" export`,
 `No "getInstanceByDom" export`) instead of leaking them into whichever file is running — which is what made the
 original exit code depend on timing.
+
+## `LOCATION-DEACTIVATE-MISSES-LEGACY-01` — deactivation ignored stock that lives only in the legacy aggregate (FIXED 2026-12-23 round 71)
+
+**Defect.** `Store::deactivate_inventory_location` (`crates/kasirmu-core/src/db/inventory.rs`) refused a location whose
+`stock_summary` balance was non-zero, and asked nothing else. A product whose quantity exists only in the legacy
+`inventory` aggregate — no `stock_summary` row anywhere, the pre-079 shape `legacy_aware_location_qty` still honours by
+falling back to that aggregate — passed the check, so the location could be deactivated while stock was still on it.
+
+**Reproduced.** Fresh store, location + product `prod-legacy` with a single `inventory (product_id, qty)` row of 7 and no
+summary rows: `deactivate_inventory_location` returned `Ok`. RED test
+`deactivate_inventory_location_with_legacy_stock_errors` (`.unwrap_err()` panicked with "called `Result::unwrap_err()`
+on an `Ok` value").
+
+**Fix.** The balance count is legacy-aware, mirroring `legacy_aware_location_qty`'s predicate: a summary balance at the
+location OR a legacy `inventory` row with `qty <> 0` for a product that has no summary rows anywhere. The refusal
+message is unchanged. Counterpart `deactivate_inventory_location_ignores_a_legacy_row_at_zero` pins the no-false-positive
+case (an empty aggregate row must not block).
+
+**Proof.** Both tests: the first RED before the fix and GREEN after; the second GREEN before and after. `cargo test -p
+kasirmu-core --lib deactivate_inventory_location` -> 7 passed; full core lib -> 3833 passed, 0 failed.

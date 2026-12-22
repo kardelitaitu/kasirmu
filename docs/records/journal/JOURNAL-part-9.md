@@ -7386,3 +7386,13 @@ the same predicate. Layer 1 being *stricter* looks safe and is not: it makes a s
 application, and no test noticed because every negative-stock test went through the terminal path.
 
 Tests: core 3831 passed; core integration 557 passed.
+
+## Round 71 (2026-12-23) — deactivation asked only half the balance question
+
+`deactivate_inventory_location` counted `stock_summary` and stopped. The legacy aggregate was invisible to it, so a
+location could be turned off with stock on it — and `legacy_aware_location_qty` would keep reporting that stock as
+present at the (now inactive) location, exactly the orphan the guard exists to prevent.
+
+The lesson is the same one round 143 taught from the other side: when a quantity has two homes, every guard has to name
+both or it names neither. The fix reuses the predicate rather than the number, and the counterpart test pins that an
+empty aggregate row still passes — a correct guard must not turn into a wrong refusal.
