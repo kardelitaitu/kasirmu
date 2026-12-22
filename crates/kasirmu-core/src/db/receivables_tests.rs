@@ -511,6 +511,6 @@ fn concurrent_payments_never_over_collect() {
             "over-collection: paid {} on a 500 receivable",
             after.paid.minor_units
         );
-        assert_eq!(successes as i64, rows, "a recorded payment per success");
+        assert_eq!(i64::from(successes), rows, "a recorded payment per success");
     }
 }
