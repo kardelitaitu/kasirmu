@@ -8435,7 +8435,7 @@ into the status fix so the two changes stay separately reviewable.
 - **Compatibility note.** `EodReport.hourly_breakdown` JSON and the CLI `sales-by-hour` CSV gain one field/column.
   Both are additive; the CLI has no header assertion, and the bridge serializes the row as-is.
 
-## REPORT-MIXED-CURRENCY-SUMS-01 — several report surfaces sum per-currency rows under one label (OPEN, recorded 2026-12-23 round 107)
+## REPORT-MIXED-CURRENCY-SUMS-01 — several report surfaces sum per-currency rows under one label (CLOSED 2026-12-22 round 60: every listed surface is per-currency)
 
 **Evidence (subagent audit, `ui/src`).** Each of these reduces rows that the backend emits per `(day, currency)`
 into one number stamped with a single currency — a wrong total, not a styling issue:
@@ -8464,9 +8464,23 @@ into one number stamped with a single currency — a wrong total, not a styling 
   `PiutangCollectionsCard.tsx`, `RefundsCard.tsx`, `utils/analyticsCardCsv.ts`; no float money or
   division-before-multiply was found anywhere in scope.
 
-**Why not fixed here.** The fix is a product decision per surface — bucket-per-currency (correct, more rows), or
-convert into the workspace currency at a stated rate (requires a rate source and a date policy). Guessing either
-would change printed totals, so the list is recorded with file:line.
+**Why it was not fixed in round 107.** The fix is a product decision per surface — bucket-per-currency (correct,
+more rows), or convert into the workspace currency at a stated rate (requires a rate source and a date policy).
+Guessing either would change printed totals, so the list was recorded with file:line. The decision was then made
+implicitly, surface by surface, as rounds 109-120 fixed each one to bucket-per-currency.
+
+**Closed 2026-12-22 (round 60).** The two bullets still listed as unfixed are now per-currency, and the heading
+had simply not followed its own fix notes:
+- `analytics-data.ts:447-477` (`heatTotals`) aggregates into `byCurrency: Map<string, number>` beside the mixed
+  `minor`/`orders` convenience fields, and `:514` returns it for the per-cell tooltips.
+- `analytics-data.ts:669-694` (`loadRevenue`) keys every bucket by `(key, currency)` and stamps each `Bucket`
+  with its own `currency`, so the Revenue Overview card and its trend chart draw one series per code.
+- `PaymentsCard.tsx:29` was fixed in round 119 (`1a74f35ac`, per-currency stacked bar and percentages); the
+  amendments 110-120 listed above cover DashboardScreen, DailyTotal, DebtReminders, CategoryPie, RevenueLine and
+  HourlyHeatmap.
+`grep -l 'byCurrency\|currency' ui/src/features/sales/widgets/*.tsx` now matches all five widgets. The remaining
+currency *label* divergence (IDR printed "IDR 100,000" by the widget formatter) is a separate OPEN finding,
+`WIDGET-IDR-INTL-LABEL-01`.
 
 ## WIDGET-IDR-INTL-LABEL-01 — the canvas widgets print IDR as "IDR 100,000" while every other screen prints "Rp 100.000" (OPEN, recorded 2026-12-23 round 115)
 
