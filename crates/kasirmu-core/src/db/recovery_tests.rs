@@ -297,3 +297,46 @@ fn recovery_backup_refuses_a_relative_alias_of_the_live_database() {
     assert_eq!(verified_marker(&db_path), "only-copy");
     assert!(!scratch.join("live.1.db").exists());
 }
+
+/// A live store's `-wal` / `-shm` sidecars belong to the source too: `backup`
+/// onto `live.db-wal` renamed its snapshot straight over the live WAL and
+/// reported success (`backup complete`), replacing the sidecar with a full
+/// SQLite file while the connection was still open on the store. The guard
+/// must recognise the sidecar paths as the live database.
+#[test]
+fn recovery_backup_refuses_a_sidecar_of_the_live_database_as_its_destination() {
+    let scratch = Scratch::new("self-sidecar");
+    let (db_path, conn) = file_store_db(&scratch, "live.db");
+    let s = store(&conn);
+    s.set_setting(MARKER, "only-copy").unwrap();
+    // Materialise the WAL sidecar so there is a live file at the refused path.
+    conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+    s.set_setting(MARKER, "only-copy").unwrap();
+    let wal = scratch.join("live.db-wal");
+    if !wal.exists() {
+        std::fs::write(&wal, b"hot wal frames").unwrap();
+    }
+    let before = bytes(&wal);
+
+    for sidecar in ["live.db-wal", "live.db-shm"] {
+        let path = scratch.join(sidecar);
+        let err = s
+            .backup(&path.to_string_lossy())
+            .expect_err("a backup onto the live database's sidecar must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("same") || msg.contains("live database"),
+            "the refusal must name the real cause: {msg}"
+        );
+    }
+    assert_eq!(
+        bytes(&wal),
+        before,
+        "the live WAL sidecar must be untouched after the refusal"
+    );
+    assert_eq!(verified_marker(&db_path), "only-copy");
+    assert!(
+        !scratch.join("live.1.db-wal").exists(),
+        "a refused backup must not rotate the live sidecar"
+    );
+}

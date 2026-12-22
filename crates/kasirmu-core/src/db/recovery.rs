@@ -383,7 +383,7 @@ pub fn pre_restore_snapshot_path(db_path: &Path) -> PathBuf {
 /// parent plus the file name, so a relative spelling of an existing file is
 /// still recognised. A path that cannot be resolved falls back to the plain
 /// textual equality the caller would have used.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -403,6 +403,23 @@ fn same_file(a: &Path, b: &Path) -> bool {
         (Some((da, na)), Some((db, nb))) => da == db && na == nb,
         _ => false,
     }
+}
+
+/// Whether `path` names the live database file or one of its `-wal` / `-shm`
+/// sidecars.
+///
+/// A sidecar belongs to the live store just as much as the main file: writing
+/// a backup or an exported package over `live.db-wal` replaced the write-ahead
+/// log with a full SQLite database / encrypted package while the connection was
+/// still open on the store, and the command reported success. Every output lane
+/// that must not target its own source asks this one predicate.
+pub fn path_targets_live_database(live_db: &Path, path: &Path) -> bool {
+    if same_file(live_db, path) {
+        return true;
+    }
+    ["-wal", "-shm"]
+        .iter()
+        .any(|extension| same_file(&sidecar_path(live_db, extension), path))
 }
 
 /// Path of a sidecar (`-wal` / `-shm`) belonging to a database file.

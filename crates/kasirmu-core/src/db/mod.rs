@@ -354,35 +354,9 @@ impl Store<'_> {
         let Some(source) = self.conn.path().filter(|p| !p.is_empty()) else {
             return false;
         };
-        let source = Path::new(source);
-        if source == destination {
-            return true;
-        }
-        if let (Ok(s), Ok(d)) = (
-            std::fs::canonicalize(source),
-            std::fs::canonicalize(destination),
-        ) {
-            return s == d;
-        }
-        // Destination does not exist yet: compare its parent + file name after
-        // canonicalizing the parent, because a relative `./live.db` and the
-        // absolute source are the same prospectively-created file.
-        if let (Some(sp), Some(dp)) = (source.parent(), destination.parent()) {
-            let sp = if sp.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                sp
-            };
-            let dp = if dp.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                dp
-            };
-            if let (Ok(sc), Ok(dc)) = (std::fs::canonicalize(sp), std::fs::canonicalize(dp)) {
-                return sc == dc && source.file_name() == destination.file_name();
-            }
-        }
-        false
+        // The main file, `./live.db`, a symlink, and the live `-wal` / `-shm`
+        // sidecars all resolve through the one shared predicate.
+        recovery::path_targets_live_database(Path::new(source), destination)
     }
 
     /// Write a verified snapshot of the live database to a temporary file

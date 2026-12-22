@@ -206,18 +206,16 @@ pub(crate) fn run_export_kasirpkg(
     // live.db` pointed it at the SQLite store itself, overwriting the database
     // with an encrypted package and exiting 0. Refuse BEFORE reading the store
     // or encrypting anything, comparing canonicalized paths so `./live.db` and
-    // a symlink are caught too.
+    // a symlink are caught too. CLI-EXPORT-SIDECAR-TARGET-01: the live `-wal`
+    // / `-shm` sidecars belong to the store just as much — overwriting
+    // `live.db-wal` with the package left the next connection failing with
+    // `disk I/O error` — so the shared predicate covers them as well.
     if let Some(source) = conn.path().filter(|p| !p.is_empty()) {
         let source = std::path::Path::new(source);
         let output = std::path::Path::new(output);
-        let same = source == output
-            || match (std::fs::canonicalize(source), std::fs::canonicalize(output)) {
-                (Ok(a), Ok(b)) => a == b,
-                _ => false,
-            };
-        if same {
+        if kasirmu_core::db::recovery::path_targets_live_database(source, output) {
             anyhow::bail!(
-                "export output '{}' is the same file as the live database; choose a different --output path — writing the package here would overwrite the store",
+                "export output '{}' is the same file as the live database (or one of its sidecars); choose a different --output path — writing the package here would overwrite the store",
                 output.display()
             );
         }

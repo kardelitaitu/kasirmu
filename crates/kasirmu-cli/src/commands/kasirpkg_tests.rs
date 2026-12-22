@@ -1772,3 +1772,45 @@ fn kasirpkg_export_refuses_to_write_over_the_live_database() {
     );
     assert_eq!(std::fs::read(&db_path).unwrap(), before);
 }
+
+#[test]
+fn kasirpkg_export_refuses_to_write_over_a_sidecar_of_the_live_database() {
+    // CLI-EXPORT-SIDECAR-TARGET-01: `export -o live.db-wal` wrote the package
+    // over the WAL file. The command exited 0 and the next connection to the
+    // store failed with "disk I/O error". Both sidecars must be refused.
+    let (db_path, conn, _dir) = file_backed_seeded_db("export-sidecar");
+    let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    Settings::set(&conn, keys::STORE_NAME, "Warung Sedap").unwrap();
+    let wal = db_path.with_file_name(format!(
+        "{}-wal",
+        db_path.file_name().unwrap().to_string_lossy()
+    ));
+    if !wal.exists() {
+        std::fs::write(&wal, b"hot wal frames").unwrap();
+    }
+    let before = std::fs::read(&wal).unwrap();
+
+    for suffix in ["-wal", "-shm"] {
+        let path = db_path.with_file_name(format!(
+            "{}{suffix}",
+            db_path.file_name().unwrap().to_string_lossy()
+        ));
+        let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), "settings", PWD)
+            .expect_err("exporting over a live database sidecar must be refused");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("live database") || rendered.contains("sidecar"),
+            "the refusal must name the real cause: {rendered}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(&wal).unwrap(),
+        before,
+        "the live WAL sidecar must be untouched after the refusal"
+    );
+    // The store still reads.
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))
+        .unwrap();
+    assert!(n > 0);
+}
