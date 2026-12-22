@@ -60,7 +60,7 @@ layout-rotate-to-landscape = Putar perangkat Anda ke lanskap untuk tata letak le
 statusbar-conflict-count = { $count } konflik sinkronisasi terselesaikan
 # SYNC-12: StatusBar visible labels + ARIA (localized at the render boundary)
 statusbar-app-status-aria = Status aplikasi
-statusbar-version = v0.0.42
+statusbar-version = v0.0.43
 statusbar-sync-name = Sinkronisasi
 statusbar-gateway-name = Stripe
 statusbar-license = Lisensi Proprietary

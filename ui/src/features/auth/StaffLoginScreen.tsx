@@ -180,7 +180,7 @@ export default function StaffLoginScreen() {
   const { l10n } = useLocalization();
   const { login, loading: authLoading, error, clearError, session } = useAuth();
   // The footer reports the REAL version and the stamped commit, not literals.
-  // `currentVersion` reached the screen as a hardcoded 'v0.0.42' until
+  // `currentVersion` reached the screen as a hardcoded 'v0.0.43' until
   // 2026-10-04, so a build from any point in the release's life looked
   // identical; `buildId` is what actually distinguishes one build from another.
   const { currentVersion, buildId } = useVersionStatus();

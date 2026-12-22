@@ -42,6 +42,12 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 > dated entries that mention `docs/releases/release-process.md` are release-time records left as
 > written. Re-base a pointer by prepending `records/` when a file must resolve.
 
+## [0.0.43] — 2026-12-22
+
+Per-release notes not authored for 0.0.43 — the release-notes set has no 0.0.43 file (it stops at CHANGELOG-0.0.36). The bump script's default pointer to `docs/records/releases/CHANGELOG-0.0.43.md` was replaced inline 2026-12-22 rather than fabricating an empty stub; re-derive the set with `ls docs/records/releases/`.
+
+---
+
 ## [0.0.42] — 2026-12-07
 
 Per-release notes not authored for 0.0.42 — this section has no release-note body of its own to lift and the release-notes set has no 0.0.42 file (it stops at 0.0.36). The pointer was dropped 2026-12-08 (docs-auditor) rather than fabricating an empty stub; re-derive the set with `ls docs/records/releases/`.

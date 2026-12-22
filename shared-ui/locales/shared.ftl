@@ -426,7 +426,7 @@ layout-rotate-to-landscape = Rotate your device to landscape for the full layout
 statusbar-conflict-count = { $count } sync conflict(s) resolved
 # SYNC-12: StatusBar visible labels + ARIA (localized at the render boundary)
 statusbar-app-status-aria = Application status
-statusbar-version = v0.0.42
+statusbar-version = v0.0.43
 statusbar-sync-name = Sync
 statusbar-gateway-name = Stripe
 statusbar-license = Proprietary License

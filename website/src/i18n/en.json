@@ -320,9 +320,9 @@
   },
   "download": {
     "title": "Download kasir.mu",
-    "subtitle": "Version 0.0.42 — free forever, no signup required.",
+    "subtitle": "Version 0.0.43 — free forever, no signup required.",
     "version": "Current version",
-    "versionValue": "0.0.42",
+    "versionValue": "0.0.43",
     "platformsTitle": "Choose your platform",
     "requirementsTitle": "System requirements",
     "requirements": [

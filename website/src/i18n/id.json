@@ -324,9 +324,9 @@
   },
   "download": {
     "title": "Unduh kasir.mu",
-    "subtitle": "Versi 0.0.42 — gratis selamanya, tanpa pendaftaran.",
+    "subtitle": "Versi 0.0.43 — gratis selamanya, tanpa pendaftaran.",
     "version": "Versi saat ini",
-    "versionValue": "0.0.42",
+    "versionValue": "0.0.43",
     "platformsTitle": "Pilih platform Anda",
     "requirementsTitle": "Persyaratan sistem",
     "requirements": [
