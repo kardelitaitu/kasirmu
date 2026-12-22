@@ -778,3 +778,73 @@ fn command_label(command: &Command) -> &'static str {
         _ => "other",
     }
 }
+
+// ── CLI-PRODUCT-UPDATE-WIPE-01: omitted flags must not clear fields ──
+
+/// `kasir product update SKU Name Price` without `--category-id` or
+/// `--barcode` must leave those columns alone. The clap help says
+/// "empty to clear", so omitted and empty have always been documented as
+/// different — the CLI collapsed both to `None`, which `Store::update_product`
+/// writes as SQL NULL, silently wiping a product's category and barcode on
+/// every plain price/name edit.
+#[test]
+fn product_update_with_omitted_optional_flags_keeps_category_and_barcode() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let usd = Currency::from_str("USD").unwrap();
+    store
+        .create_category("cat-1", "Drinks", "#fff", "")
+        .unwrap();
+    store
+        .create_product(
+            "SKU-1",
+            "Widget",
+            Money {
+                minor_units: 500,
+                currency: usd,
+            },
+            Some("cat-1"),
+            Some("12345"),
+            0,
+            None,
+        )
+        .unwrap();
+
+    // Plain edit: name and price only, no category/barcode flags.
+    run_product_update(&store, "SKU-1", "Widget v2", 600, "USD", None, None).unwrap();
+
+    let p = store.get_product("SKU-1").unwrap().unwrap();
+    assert_eq!(p.product.name, "Widget v2");
+    assert_eq!(p.product.price.minor_units, 600);
+    assert_eq!(
+        p.product.category_id.as_deref(),
+        Some("cat-1"),
+        "an omitted --category-id must not wipe the category"
+    );
+    assert_eq!(
+        p.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("12345"),
+        "an omitted --barcode must not wipe the barcode"
+    );
+
+    // Explicit empty still clears, as the clap help promises.
+    run_product_update(&store, "SKU-1", "Widget v2", 600, "USD", Some(""), Some("")).unwrap();
+    let p = store.get_product("SKU-1").unwrap().unwrap();
+    assert_eq!(
+        p.product.category_id, None,
+        "explicit empty clears category"
+    );
+    assert_eq!(p.product.barcode, None, "explicit empty clears barcode");
+}
+
+#[test]
+fn product_update_missing_sku_without_optional_flags_still_reports_not_found() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let err = run_product_update(&store, "NOPE", "X", 100, "USD", None, None)
+        .expect_err("an unknown SKU must fail");
+    assert!(
+        format!("{err:#}").contains("Product not found"),
+        "error must name the not-found: {err:#}"
+    );
+}

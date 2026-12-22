@@ -167,9 +167,30 @@ pub(crate) fn run_product_update(
     };
 
     // Treat empty strings passed via --category-id or --barcode as None
-    // so the caller can clear a previously-set value.
-    let cat = category_id.filter(|s| !s.is_empty());
-    let bar = barcode.filter(|s| !s.is_empty());
+    // so the caller can clear a previously-set value — but ONLY when the
+    // flag is present. An OMITTED flag (`None`) means "leave alone": the
+    // retired code collapsed omitted and empty to `None` here, and
+    // `Store::update_product` writes its `Option` straight into the
+    // UPDATE as SQL NULL, so a plain `kasir product update SKU Name Price`
+    // wiped the product's category and barcode. Resolve an omitted flag
+    // from the current row so the UPDATE rewrites the same value.
+    let current = store
+        .get_product(sku)
+        .context("looking up product before update")?;
+    let cat = match category_id {
+        Some("") => None,
+        Some(id) => Some(id),
+        None => current
+            .as_ref()
+            .and_then(|p| p.product.category_id.as_deref()),
+    };
+    let bar = match barcode {
+        Some("") => None,
+        Some(b) => Some(b),
+        None => current
+            .as_ref()
+            .and_then(|p| p.product.barcode.as_ref().map(|b| b.as_str())),
+    };
 
     let product = store
         .update_product(sku, name, money, cat, bar, None, None)
