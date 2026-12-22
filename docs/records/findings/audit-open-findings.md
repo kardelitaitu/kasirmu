@@ -8999,10 +8999,16 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    SKU was an unchecked text input (`PurchaseOrderForm.tsx:273-280`); receiving resolved it via
    `product_id_by_sku(...)?.ok_or(NotFound)` (`adjust.rs:200-205`), and no command could edit a line, so one typo made an
    approved PO permanently unreceivable and blocked its other lines.
-5. `PO-RECEIVE-PAYABLE-UNATOMIC-01` — `ReceivePoModal.tsx:60` receives, `:66-77` then creates the payable; a zero-total PO
-   (reachable: new lines seed `unit_cost_minor: 0`, `PurchaseOrderForm.tsx:61`) moves stock, then `create_payable` refuses
-   `<= 0` (`payables.rs:69-72`) and the retry is blocked by the status gate (`purchase_orders.rs:383`), so the debt is lost
-   while the toast says the receipt failed. Tablet shell silently skips the payable altogether (`ReceivePoModal.tsx:67`).
+5. `PO-RECEIVE-PAYABLE-UNATOMIC-01` — HALF FIXED 2026-12-23 (`e8744d746`): the On-Account path now refuses a
+   `total_minor <= 0` order BEFORE the receipt runs (`ReceivePoModal.tsx` guard), so the state that lost the debt is no
+   longer reachable — nothing is written, and the toast names the reason. Pinned by `refuses On Account on a zero-total
+   order instead of moving stock for a debt it cannot record`, mutation-proved red without the guard. STILL OPEN: the two
+   writes remain separate calls, so any OTHER `createPayableScoped` failure (network, validation, desktop-only command
+   absent) still lands the receipt first and loses the debt on the tablet path, which skips the payable by design
+   (`ReceivePoModal.tsx:67`). Closing that arm needs one transaction spanning core's receive and payables, or a
+   compensating reversal — a design change, not a guard. (Was:) `ReceivePoModal.tsx:60` received, `:66-77` then created
+   the payable; a zero-total PO moved stock, then `create_payable` refused `<= 0` (`payables.rs:69-72`) and the retry was
+   blocked by the status gate (`purchase_orders.rs:383`), so the debt was lost while the toast said the receipt failed.
 
 ### Queue — cloud auth/sync audit (subagent `cloud-authz-auditor`, 2026-12-23)
 

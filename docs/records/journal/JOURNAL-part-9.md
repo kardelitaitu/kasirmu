@@ -7270,3 +7270,20 @@ one used the product's *id* (`prod-po`) as its SKU, a mistake the new check caug
 transition: is there a command that can undo a bad input on the way here? If not, validate at the only door that has one.
 
 Tests: core 3819 passed; kasirmu-bridge 1637 passed; kasirmu-api 397 passed.
+
+## 2026-12-23 — round 139: an On-Account receipt with nothing to owe is refused before it moves stock
+
+The modal receives first and creates the payable second. `createPayableScoped` refuses a total of zero, and PO lines seed
+`unit_cost_minor: 0`, so a zero-total On-Account order moved the stock, lost the debt, and reported "failed to receive" —
+with the status gate blocking any retry. The fix is a guard before the first write: there is nothing to owe, so cash is
+the only honest term, and the message says so in both locales.
+
+**What this does NOT fix, and the register now says so plainly:** the two writes are still separate calls, so a payable
+that fails for any *other* reason still lands the receipt first. That arm needs one transaction across core's receive and
+payables, or a compensating reversal — a design change. The guard removes the reachable-in-UI trigger, not the shape.
+
+The test was proved red without the guard, then green with it; the two neighbouring suites (warehouse receive failure,
+PO form) still pass.
+
+**Lesson.** When a fix removes the trigger but not the shape, the ledger entry must say which one it removed. A
+"FIXED" that quietly means "this particular path can no longer reach it" reads the next hunter's diligence as a lie.
