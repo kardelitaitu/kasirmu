@@ -9259,3 +9259,22 @@ adjustment is a feature this door never had. Pinned by
    `line.qty`; `qty=5, delta=-500` records a session that disagrees with the movement.
 4. `LOCATION-DEACTIVATE-MISSES-LEGACY-01` (LOW) — `inventory.rs:270-281` counts only `stock_summary` when refusing to
    deactivate a location holding stock; an upgraded store whose stock lives only in `inventory` can deactivate it.
+
+## `UI-MINIMAL-CHART-MOCK-UNHANDLED-01` — the chart wrapper threw twice per full UI run, so exit 1 was nondeterministic (CLOSED 2026-12-23 round 82)
+
+**Measured.** Three consecutive full `vitest run` invocations each reported **all 854 files passing** yet exited **1**, with
+`Errors 2 errors` — and one of the three additionally failed five tests inside `src/__tests__/paymentsCardCurrency.test.tsx`.
+The unhandled errors were both from the real `EChartsReactCore`: `No "getInstanceByDom" export is defined on the "echarts/core" mock`
+(on update) and `No "dispose" export is defined on the "echarts/core" mock` (on unmount). The global mocks in
+`ui/src/test-setup.ts` covered `echarts-for-react` (full bundle) and `echarts/core`, but **not** `echarts-for-react/lib/core`
+— which is the entry point every analytics chart imports — so the real wrapper ran against the mocked namespace.
+
+**Fix.** A global `vi.mock('echarts-for-react/lib/core')` in `ui/src/test-setup.ts` that renders a
+`createElement('div', …)` placeholder (the per-file mocks in `AnalyticsCardContent`/`AnalyticsScreen`/`DashboardScreen`
+already used that pattern; a first draft returned a bare `{type,props}` object and React refused it as a child —
+`createElement` is the fix). Verified: two full runs, both **exit 0**, 854 files / 13 547 tests, no `Errors` block;
+typecheck clean; lint 0 errors (1 pre-existing `react-refresh` warning at `EodReportScreen.tsx:47`). `b704a9631`.
+
+**Why it mattered beyond the exit code.** An unhandled exception is the one failure mode a green summary cannot show,
+and it was making the suite's verdict depend on timing — the same tree could pass and fail between two runs. The
+"2 errors" line had been read as noise for several runs before this.
