@@ -7175,3 +7175,7 @@ Both stores now make the update conditional on the row belonging to the same ten
 
 **Lesson.** `ON CONFLICT` answers "the row exists"; it says nothing about "and it is yours". Every upsert keyed on a
 client-supplied identifier needs the ownership predicate in the SQL, not in a comment.
+
+## 2026-12-23 — CLI-SEED-DEMO-NO-SLICE-01 (`f7093f99c`)
+
+A bare `kasir seed-demo` printed "No slice selected" and still migrated + wrote the opening-stock ledger, exiting 0; setup-dev.ps1 reported "Demo data loaded" for it. Refused in `open_for_command` before the DB is opened and again in `run_seed_demo`; setup-dev.ps1 now calls `seed-demo --all`. CLI lib 199 passed.

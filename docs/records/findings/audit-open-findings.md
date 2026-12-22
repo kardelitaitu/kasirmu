@@ -9057,3 +9057,13 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 **Fix.** `db_detail` (`crates/kasirmu-api/src/pg/error.rs`) downcasts any `&dyn Error` to `tokio_postgres::Error`, and when the failure carries a `DbError` renders `SQLSTATE SEVERITY: message`, appending `detail:` and `constraint:` when present. Every one of the 228 sites now maps through it. This cannot leak to a client: `PgError::Db` still renders a fixed `internal error` body, and the enriched string is used only by the `tracing::error!` line.
 
 **Evidence.** `crates/kasirmu-api/src/pg_tests.rs::db_detail_names_the_sqlstate_and_statement` forces a real server error (`SELECT 1 FROM no_such_table_round_70`) and asserts the rendering contains `42P01` and the table name — it fails against the old `e.to_string()` rendering. Ran with `--features pg-tests`: 1 passed; `kasirmu-api --lib` 392 passed; clippy `-D warnings` clean; rustfmt applied (the staged-file gate refused the first commit, as designed).
+
+## CLI-SEED-DEMO-NO-SLICE-01 — a bare `seed-demo` wrote the opening-stock ledger and exited 0 with no slice selected (FIXED `f7093f99c`)
+
+**Defect.** `run_seed_demo` printed "No slice selected" but continued: it ran migrations on the target database, wrote the demo opening-stock ledger into any existing inventory rows, printed `Done.` and exited 0. Measured on the built binary: a pre-existing store gained a `stock_movements`/`stock_summary` row from a bare `kasir --db store.db seed-demo`; `scripts/dev/setup-dev.ps1` ran exactly that bare form and reported "Demo data loaded" on exit 0.
+
+**Fix.** `open_for_command` refuses `SeedDemo` with no `--retail` / `--restaurant` / `--all` BEFORE opening the database (no ghost file or sidecars), and `run_seed_demo` repeats the refusal for direct callers. The setup script now passes `--all`.
+
+**Proof.** `seed_demo_without_a_slice_refuses_and_writes_nothing` (`crates/kasirmu-cli/src/seed_demo_tests.rs`) and `seed_demo_without_a_slice_refuses_before_opening_a_database` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the bare run returned `Ok(())` and wrote a movement; GREEN after, store untouched and no `--db` file created. Binary run exits 1 with the message and creates nothing. `cargo test -p kasirmu-cli --lib` → 199 passed; clippy clean.
+
+**Commit:** `f7093f99c` — fix(cli): refuse seed-demo with no slice before opening the database.
