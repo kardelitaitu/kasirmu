@@ -1,4 +1,4 @@
-# Open-findings decision queue — 9 rulings
+# Open-findings decision queue — 10 rulings
 
 Written 2026-12-22 (round 60) from the OPEN census of
 `docs/records/findings/audit-open-findings.md` (10 headings; `REPORT-MIXED-CURRENCY-SUMS-01`
@@ -18,6 +18,7 @@ money-path ruling are parked for the owner, not guessed.
 | 7 | `SETTINGS-CONCURRENT-WRITE-DIVERGES-01` | two tills offline | both keep a different value; newer edit never wins | ordering rule | ingest guard (envelope `created_at` is already on the wire) |
 | 8 | `WIDGET-IDR-INTL-LABEL-01` | every widget user | wrong-looking money label, correct amount | **done round 61** (`ca8309879`) | — |
 | 9 | `CLI-CATEGORY-EMPTY-ID-01` | CLI | unreferenceable row | — | **in flight** in another lane's working tree |
+| 10 | `REPRINT-FABRICATES-TENDER-01` | anyone who reprints a split/credit sale | paper states a tender the customer never made | expose recorded tenders (feature, post-freeze) | bridge read path + reprint rebuild + tests |
 
 ## Recommended defaults
 
@@ -44,3 +45,7 @@ money-path ruling are parked for the owner, not guessed.
 Census after round 60: **165 sections — 103 CLOSED, 38 FIXED, 9 OPEN, 4 VERIFIED, 1 PINNED, 10
 unmarked/observation**. Two of the nine (1 and 2) are security-shaped; the rest are money/label
 decisions. Nothing here is blocked on missing information — only on a ruling.
+10. **REPRINT-FABRICATES-TENDER-01** — add a read path for `payments` (core fn already exists at
+   `crates/kasirmu-core/src/db/payments.rs:136-150`), put the tenders on `SaleDetail` or a new
+   `list_sale_payments` command, and rebuild every reprint site from them. Frozen only because it is a
+   surface addition, not a decision — the data is already stored correctly.

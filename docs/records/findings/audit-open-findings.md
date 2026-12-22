@@ -8880,3 +8880,16 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
 - **Tests updated, not deleted:** `receiptLogic.test.ts` expectations `'USD 85255'` → `'$ 85255'` (and the SGD,
   `.00`, `,00` variants), with the reason recorded in the case description.
 - **Verified.** 47 (receiptLogic + agreement) + 88 (screen/sidebar/settings suites) green; typecheck and lint clean.
+
+## `REPRINT-FABRICATES-TENDER-01` — a reprinted receipt invents one tender for the whole total (OPEN, added 2026-12-22 round 64)
+
+**What happens.** The checkout paper and the reprint show different tenders for the same sale. `PaymentModal.tsx:1730-1760` prints one row per tender (`paymentSplits.map(...)`, each with its own method and amount) and, for `pay_later`, the credit block anchored on `outstandingBalance`. `SalesHistoryScreen.tsx:668-700` (`handleReprint`) instead builds `payments: [{ method: detail.paymentMethod ?? <localized label>, amount: { minorUnits: detail.total.minor_units } }]` — ONE row for the FULL total, whatever the tenders actually were.
+
+**Measured consequences.**
+- A split sale (e.g. CASH 20 000 + CARD 27 000 on a 47 000 bill) has a single header `payment_method` (`sales.payment_method`, written from `storedMethod` at `PaymentModal.tsx:1617`) while `payments` holds one row per tender (`crates/kasirmu-core/src/db/sales_checkout.rs:887-903`, table shape `migrations/20260813_init.pg.sql:3055-3076`). The reprint therefore prints `CASH 47 000` for a sale that took 20 000 cash — a tender the customer never made, on a document used for disputes and warranty claims.
+- A `pay_later` sale reprints with a fabricated full-total tender and no receivable block, so the copy reads as settled where the original said what was still owed.
+- `detail.paymentMethod` can be `null` (legacy rows); the reprint then prints the localized generic label as a payment method.
+
+**Why this is not fixed in this round.** The data exists (`payments` table; `Store::list_payments_for_sale`, `crates/kasirmu-core/src/db/payments.rs:136-150`) but no IPC surface exposes it: `SaleDetail` (`ui/src/api/sales.ts:583-628`) carries `paymentMethod`/`tenderedMinor` only, and `list_payments_for_sale` has no bridge caller (only `crates/kasirmu-core/tests/integration/corruption_recovery.rs:207`). Fixing the paper means adding a read path — a feature, frozen until 2026-12-31 — then rebuilding `handleReprint` from real tenders (and the receivable block from the open balance). Until then the honest options are: hide Reprint for split/credit sales, or stamp the copy `REPRINT — tenders shown as recorded at checkout time are unavailable`. Neither is a call this lane should make unilaterally.
+
+**Also affected.** `ui/src/features/restaurant/screens/RestaurantReceiptsScreen.tsx:916` and `ui/src/features/tables/TableManagementScreen.tsx:713` build their own reprint args from the same detail shape; both inherit the same fabrication whenever a sale had more than one tender.
