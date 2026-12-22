@@ -2480,3 +2480,33 @@ async fn set_setting_accepts_user_with_active_session_and_permission() {
     };
     assert_eq!(read_back.as_deref(), Some("Verified Store"));
 }
+
+/// `hardware_profiles` read failure must not look like "no row yet".
+///
+/// Before the fix the DB read ended in `.ok()`, so a missing table / broken
+/// query became `None` — the SAME value as "this terminal has no row" — and
+/// `get_hardware_settings` fell through to the JSON/legacy seed. That is the
+/// wrong direction for an authoritative store: a read fault would re-seed the
+/// profile from a file the row was meant to supersede. The absent-row case
+/// (covered elsewhere) still falls through; a FAILED read propagates.
+#[tokio::test]
+async fn hw_profile_read_failure_is_not_a_missing_row() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = crate::testing::TestBridge::new().with_terminal_id("t-broken-read");
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("ALTER TABLE hardware_profiles RENAME TO hardware_profiles_away;")
+            .unwrap();
+    }
+    write_profile_file(&base, "t-broken-read", &hw_profile("/file/should/not/seed"));
+
+    let err = get_hardware_settings(&ctx, &base)
+        .await
+        .expect_err("a failed hardware_profiles read must propagate, not re-seed from JSON");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("hardware_profiles"),
+        "the error should name the unreadable table, got: {message}"
+    );
+}

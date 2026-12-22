@@ -55,6 +55,7 @@ use platform_core::settings::Settings as TrackedSettings;
 use platform_core::settings::is_manager_owned_key;
 use platform_core::settings::keys::{LAN_SERVER_PSK, LOCAL_API_SECRET, normalised_candidate};
 use platform_core::terminal_profile::TerminalProfile;
+use rusqlite::OptionalExtension;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
@@ -309,13 +310,19 @@ pub async fn get_hardware_settings(
     // fell through to the file otherwise.
     {
         let conn = ctx.db.lock().await;
+        // **SETTINGS-HW-PROFILE-READ-FAILOPEN-01.** `.optional()?` instead of
+        // `.ok()`: "no row for this terminal" is the ABSENT case and legitimately
+        // falls through to the JSON seed; a query FAILURE (missing table, column
+        // mismatch, locked/corrupt DB) is not the same fact, and collapsing it
+        // with `.ok()` made a broken read look like a first run — re-seeding
+        // from a JSON/legacy source the row was meant to supersede. Propagate.
         let profile_json: Option<String> = conn
             .query_row(
                 "SELECT profile_json FROM hardware_profiles WHERE terminal_id = ?1",
                 rusqlite::params![&terminal_id],
                 |row| row.get(0),
             )
-            .ok();
+            .optional()?;
         if let Some(json) = profile_json {
             return match serde_json::from_str::<TerminalProfile>(&json) {
                 Ok(profile) => Ok(HardwareSettingsDto::from(profile)),
