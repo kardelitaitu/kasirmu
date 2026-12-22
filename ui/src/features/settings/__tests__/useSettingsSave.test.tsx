@@ -408,6 +408,49 @@ describe('useSettingsSave result reporting', () => {
 });
 
 // ── 6. A REAL EDIT STILL SAVES ─────────────────────────────────────────
+describe('useSettingsSave with a sync pair the backend refuses', () => {
+  // Round 52 taught the backend to refuse "enabled with a blank URL"; the
+  // fan-out still sent it and reported the refusal as a generic partial save,
+  // which made a saved receipt look unsaved and named no field.
+  it('never sends a refused pair and names the URL when it is the only change', async () => {
+    const s = setup({ draft: { syncServerUrl: '   ', sync: { ...SYNC_A, enabled: true } } });
+    await s.run();
+    expect(api.setSync).not.toHaveBeenCalled();
+    expect(s.addToast).toHaveBeenCalledWith({
+      message: 'settings-sync-not-configured',
+      type: 'error',
+    });
+  });
+
+  it('does not turn a saved receipt into a partial failure', async () => {
+    const s = setup({
+      draft: {
+        receipt: { ...RECEIPT_A, footer: 'see you' },
+        syncServerUrl: '   ',
+        sync: { ...SYNC_A, enabled: true },
+      },
+    });
+    await s.run();
+    expect(api.setReceipt).toHaveBeenCalledTimes(1);
+    expect(api.setSync).not.toHaveBeenCalled();
+    expect(s.addToast).toHaveBeenCalledWith({
+      message: 'settings-sync-not-configured',
+      type: 'error',
+    });
+    expect(s.addToast).not.toHaveBeenCalledWith({
+      message: 'settings-save-partial',
+      type: 'error',
+    });
+  });
+
+  it('leaves the sync snapshot on the server value', async () => {
+    const s = setup({ draft: { syncServerUrl: '   ', sync: { ...SYNC_A, enabled: true } } });
+    await s.run();
+    // The draft holds a refused blank URL; Revert must not adopt it.
+    expect(s.setSyncState).not.toHaveBeenCalled();
+  });
+});
+
 describe('useSettingsSave with genuine edits', () => {
   it('sends only the edited receipt fields over the server copy', async () => {
     const s = setup({ draft: { receipt: { ...RECEIPT_A, footer: 'see you' } }, server: { receipt: RECEIPT_B } });

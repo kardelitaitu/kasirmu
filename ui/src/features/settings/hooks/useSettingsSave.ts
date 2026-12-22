@@ -27,6 +27,7 @@
  * comment at saveTasks before ever simplifying it back to results[i].
  */
 import type { Dispatch, SetStateAction } from 'react';
+import { syncTargetProblem } from './syncTarget';
 import type { useToast } from '@/components/Toast';
 import {
   getReceiptSettingsScoped,
@@ -236,9 +237,21 @@ export function useSettingsSave({
     // (failed < saveTasks.length) read 0 < 0 as false and ended as a silent
     // do-nothing; and it must not be confused with a 1-of-1 failure, which is
     // why read-back failures are NOT folded into this branch.
-    const toSend = planned.filter((t) => t.fires);
+    // A sync pair the backend is guaranteed to refuse (round 52's
+    // `validate_sync_target`) is never sent. Sending it produced only the
+    // generic partial/failed toast, so the operator could not tell which field
+    // Save objected to - and the refusal was counted as a section failure,
+    // making a perfectly saved receipt look unsaved.
+    const plannedSync = planned.find((t) => t.name === 'sync' && t.fires);
+    const syncRefusal = plannedSync
+      ? syncTargetProblem({
+          serverUrl: (plannedSync.payload as unknown as UpdateSyncSettingsArgs).serverUrl ?? null,
+          enabled: (plannedSync.payload as unknown as UpdateSyncSettingsArgs).enabled,
+        })
+      : null;
+    const toSend = planned.filter((t) => t.fires && !(t.name === 'sync' && syncRefusal));
     const readFailures = readFailedTasks(planned);
-    if (toSend.length === 0 && readFailures.length === 0) {
+    if (toSend.length === 0 && readFailures.length === 0 && !syncRefusal) {
       // Nothing is dirty any more - the draft and the server agree on every
       // field Save could write - but report nothing: no saved flash, no toast.
       setIsDirty(false);
@@ -269,11 +282,14 @@ export function useSettingsSave({
     const plannedPayload = (name: SaveTaskName): Flat | null =>
       planned.find((t) => t.name === name)?.payload ?? null;
 
-    const failed = settled.filter((r) => r.status === 'rejected').length + readFailures.length;
+    const failed = settled.filter((r) => r.status === 'rejected').length
+      + readFailures.length
+      + (syncRefusal ? 1 : 0);
     const succeeded = settled.filter((r) => r.status === 'fulfilled').length;
-    // A read-back failure is a failed task that never wrote: it counts towards
-    // "everything failed" but never towards "at least one saved".
-    const attempted = saveTasks.length + readFailures.length;
+    // A read-back failure is a failed task that never wrote, and a refused sync
+    // pair is a failed task that never fired: both count towards "everything
+    // failed" but never towards "at least one saved".
+    const attempted = saveTasks.length + readFailures.length + (syncRefusal ? 1 : 0);
 
     if (succeeded > 0) {
       setIsDirty(false);
@@ -357,7 +373,12 @@ export function useSettingsSave({
     }
     savedSnapshotRef.current = snapshot;
 
-    if (failed === attempted) {
+    if (syncRefusal) {
+      // One message that names the field Save objected to, even when another
+      // section failed for its own reason: "some changes were not saved" would
+      // hide the only actionable half of the outcome.
+      addToast({ message: l10n.getString(syncRefusal), type: 'error' });
+    } else if (failed === attempted) {
       addToast({ message: l10n.getString('settings-save-error'), type: 'error' });
     } else if (failed > 0) {
       addToast({ message: l10n.getString('settings-save-partial'), type: 'error' });
