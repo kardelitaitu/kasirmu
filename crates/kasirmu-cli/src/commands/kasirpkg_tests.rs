@@ -796,6 +796,20 @@ fn kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package() {
         "a refused export must leave no package file behind"
     );
 
+    // CLI-EXPORT-DUPLICATE-TYPES-01: a repeated token is refused by name
+    // instead of being silently collapsed.
+    let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), "products,products", PWD)
+        .expect_err("a duplicate --types name must refuse the export");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("duplicate") && rendered.contains("products"),
+        "error must name the duplicate: {rendered}"
+    );
+    assert!(
+        !path.exists(),
+        "a refused export must leave no package file behind"
+    );
+
     // An empty or whitespace-only list selects nothing, which is not a valid
     // export request either.
     for empty in ["", "  "] {

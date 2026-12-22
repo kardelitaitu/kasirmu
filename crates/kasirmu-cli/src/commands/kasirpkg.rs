@@ -197,6 +197,30 @@ pub(crate) fn run_export_kasirpkg(
                 known_types.join(", ")
             );
         }
+
+        // CLI-EXPORT-DUPLICATE-TYPES-01: `--types products,products` is
+        // accepted (each arm is a membership test), but a duplicated token is
+        // almost always a copy-paste slip — and it hides whether the caller
+        // meant a third arm and lost it. Refuse the repeat by name rather
+        // than silently deduplicating, matching the unknown-token arm above.
+        let mut seen: Vec<&str> = Vec::new();
+        let mut duplicates: Vec<&str> = Vec::new();
+        for name in &requested {
+            if seen.contains(&name.as_str()) {
+                if !duplicates.contains(&name.as_str()) {
+                    duplicates.push(name.as_str());
+                }
+            } else {
+                seen.push(name.as_str());
+            }
+        }
+        if !duplicates.is_empty() {
+            anyhow::bail!(
+                "duplicate --types value(s): {}; list each type once (accepted: all, {})",
+                duplicates.join(", "),
+                known_types.join(", ")
+            );
+        }
     }
 
     let wants = |name: &str| all_types || requested.iter().any(|r| r == name);
