@@ -282,6 +282,12 @@ async fn push_retry_after_auth_refresh(
 /// the new server. Best-effort (a failure just keeps the old URL for one more
 /// cycle).
 async fn persist_migration_url(db: &DbConnection, new_url: &str) {
+    // Belt to `parse_server_migrated`'s braces: no caller may overwrite the
+    // configured server with a blank target, which would disable sync silently.
+    if new_url.trim().is_empty() {
+        tracing::warn!("ignoring a blank migration URL — the configured server is kept");
+        return;
+    }
     let db = db.clone();
     let url = new_url.to_owned();
     let _ = tokio::task::spawn_blocking(move || {

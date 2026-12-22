@@ -84,6 +84,21 @@ fn parse_server_migrated_ignores_other_errors() {
     assert_eq!(super::parse_server_migrated("not json"), None);
 }
 
+/// ADR #11: a redirect naming no server is not a redirect. Blank (or
+/// whitespace) `new_url` must not parse, or the caller persists "" as the sync
+/// server and the daemon silently stops syncing forever.
+#[test]
+fn parse_server_migrated_rejects_a_blank_new_url() {
+    assert_eq!(
+        super::parse_server_migrated(r#"{"error":"server_migrated","new_url":""}"#),
+        None
+    );
+    assert_eq!(
+        super::parse_server_migrated(r#"{"error":"server_migrated","new_url":"   "}"#),
+        None
+    );
+}
+
 #[test]
 fn parse_server_migrated_requires_new_url() {
     // Missing new_url field — should return None.

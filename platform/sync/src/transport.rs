@@ -650,7 +650,14 @@ fn classify_auth_401(body: &str) -> SyncError {
 fn parse_server_migrated(body: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     if v.get("error")?.as_str()? == "server_migrated" {
-        v.get("new_url")?.as_str().map(|s| s.to_owned())
+        // A blank `new_url` is not a redirect target: persisting "" would make
+        // the next tick treat sync as unconfigured and skip it silently while
+        // the backlog grows. Reject it so the 421 falls through to the ordinary
+        // transport error the operator can see.
+        v.get("new_url")?
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
     } else {
         None
     }

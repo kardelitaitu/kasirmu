@@ -3874,3 +3874,108 @@ async fn co_expired_key_recovers_the_expired_anchor() {
         status.read().await.last_error
     );
 }
+
+// ── A blank ADR #11 redirect must not disable sync ──────────────────────
+
+/// A 421 whose `new_url` is empty. Parsing it as a redirect persists "" as the
+/// sync server; the next tick then treats sync as unconfigured and skips it
+/// silently — the backlog grows with no error and no pull.
+fn spawn_blank_redirect_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = std::net::TcpListener::bind("localhost:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+
+    let hits_for_handler = hits.clone();
+    let body = serde_json::json!({"error": "server_migrated", "new_url": ""});
+    let app = Router::new()
+        .route(
+            "/api/sync/push",
+            post(move || {
+                let hits = hits_for_handler.clone();
+                let body = body.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::MISDIRECTED_REQUEST, Json(body)).into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/sync/pull",
+            post(|| async move {
+                (
+                    StatusCode::MISDIRECTED_REQUEST,
+                    Json(serde_json::json!({"error": "server_migrated", "new_url": ""})),
+                )
+                    .into_response()
+            }),
+        );
+    let rt = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            axum::serve(listener, app).await.unwrap();
+        });
+    });
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    (format!("http://localhost:{port}"), hits)
+}
+
+/// A blank migration URL is not a migration. The configured server must survive
+/// the tick and the failure must stay visible, so the daemon keeps syncing to
+/// the address the operator set instead of going quiet.
+#[tokio::test]
+async fn a_blank_migration_url_never_overwrites_the_configured_server() {
+    use std::sync::atomic::Ordering;
+
+    let (server_url, hits) = spawn_blank_redirect_server();
+    let db = setup_db();
+    let db_setup = db.clone();
+    let url = server_url.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db_setup.blocking_lock();
+        let store = Store::new(&conn);
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        Settings::set_sync_server_url(&conn, &url).unwrap();
+        store
+            .enqueue_offline("settings.update", r#"{"key":"k","value":"v"}"#)
+            .unwrap();
+    })
+    .await
+    .unwrap();
+
+    let status = Arc::new(RwLock::new(DaemonStatus::default()));
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+
+    let configured = tokio::task::spawn_blocking({
+        let db = db.clone();
+        move || {
+            let conn = db.blocking_lock();
+            Settings::get_sync_server_url(&conn).unwrap()
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        configured.as_deref(),
+        Some(server_url.as_str()),
+        "a blank redirect must not replace the configured server"
+    );
+    assert!(
+        status.read().await.last_error.is_some(),
+        "the rejected redirect stays visible as an error"
+    );
+
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "the next tick still contacts the configured server"
+    );
+}
