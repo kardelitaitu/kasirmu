@@ -760,6 +760,58 @@ fn kasirpkg_export_refuses_to_write_a_package_it_could_not_serialize() {
     assert!(!path.exists(), "nothing may be left behind by a failed arm");
 }
 
+#[test]
+fn kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package() {
+    // The retired export treated `--types` as a pure membership filter: an
+    // unknown name matched no arm, wrote a package with every arm empty, and
+    // exited 0. A typo such as `--types product` therefore looked like a
+    // successful export of a store with no products.
+    let conn = seeded_source_db();
+    let (path, _dir) = temp_path("unknown-type");
+
+    let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), "product", PWD)
+        .expect_err("an unknown --types name must refuse the export");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("product"),
+        "the error must name the unknown type: {rendered}"
+    );
+    assert!(
+        rendered.contains("products"),
+        "the error must list the accepted types: {rendered}"
+    );
+    assert!(
+        !path.exists(),
+        "a refused export must leave no package file behind"
+    );
+
+    // Mixed input is refused for the same reason: dropping the unknown half
+    // would silently write a partial package the caller did not ask for.
+    let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), "products,bogus", PWD)
+        .expect_err("a known-by-unknown mix must refuse the export");
+    let rendered = format!("{err:#}");
+    assert!(rendered.contains("bogus"), "error must name it: {rendered}");
+    assert!(
+        !path.exists(),
+        "a refused export must leave no package file behind"
+    );
+
+    // An empty or whitespace-only list selects nothing, which is not a valid
+    // export request either.
+    for empty in ["", "  "] {
+        let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), empty, PWD)
+            .expect_err("an empty --types value must refuse the export");
+        assert!(
+            !format!("{err:#}").is_empty(),
+            "the refusal must carry a message"
+        );
+        assert!(
+            !path.exists(),
+            "a refused export must leave no package file behind"
+        );
+    }
+}
+
 /// One package payload for the import tests, every portable arm populated.
 fn first_import_payload() -> KasirpkgPayload {
     KasirpkgPayload {

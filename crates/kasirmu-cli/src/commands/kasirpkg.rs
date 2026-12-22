@@ -155,15 +155,49 @@ pub(crate) fn run_export_kasirpkg(
     let store = Store::new(conn);
 
     // Parse which data types to include.
-    let all_types = types_str == "all";
+    //
+    // `all` is the only wildcard; every other token must name a known arm.
+    // Treating unknown names as a non-match (the retired behaviour) wrote a
+    // package with every arm empty and exited 0, so a typo like `--types
+    // product` was indistinguishable from a valid export of an empty store.
+    let normalized = types_str.trim().to_lowercase();
+    let all_types = normalized == "all";
+    let known_types = [
+        "products",
+        "categories",
+        "sales",
+        "customers",
+        "users",
+        "settings",
+    ];
     let requested: Vec<String> = if all_types {
         vec![]
     } else {
-        types_str
+        normalized
             .split(',')
-            .map(|s| s.trim().to_lowercase())
+            .map(|s| s.trim().to_string())
             .collect()
     };
+    if !all_types {
+        let unknown: Vec<&str> = requested
+            .iter()
+            .filter(|name| !known_types.contains(&name.as_str()))
+            .map(|name| {
+                if name.is_empty() {
+                    "<empty>"
+                } else {
+                    name.as_str()
+                }
+            })
+            .collect();
+        if !unknown.is_empty() {
+            anyhow::bail!(
+                "unknown --types value(s): {}; accepted types: all, {}",
+                unknown.join(", "),
+                known_types.join(", ")
+            );
+        }
+    }
 
     let wants = |name: &str| all_types || requested.iter().any(|r| r == name);
 
