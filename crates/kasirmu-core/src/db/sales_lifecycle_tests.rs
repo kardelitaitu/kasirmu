@@ -150,6 +150,101 @@ fn tender_with_colliding_keys(total: i64) -> Vec<crate::PaymentSplitArg> {
     vec![mk(half), mk(total - half)]
 }
 
+// ── NEGATIVE-CHARGE-UNDERCHARGE-01 on the shortfall door ────────
+
+/// The shortfall-resolution door inserts the sale row directly, so round
+/// 67's shared guard is the ONLY thing between a negative surcharge and a
+/// stored total below what was granted. This door had no negative-charge
+/// test; checkout door did (`sales_checkout_tests.rs:1037`).
+#[test]
+fn shortfall_door_refuses_a_negative_tip_before_any_write() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SF-NEG-TIP");
+    let mut sale = single_line_sale("SF-NEG-TIP", Some("cashier-2"));
+    sale.tip_minor = -500;
+
+    let err = s
+        .complete_sale_with_resolved_shortfalls(
+            &sale,
+            None,
+            &tender(1000),
+            "cashier-2",
+            None,
+            &[],
+            &[],
+        )
+        .unwrap_err();
+
+    assert!(
+        err.to_string().contains("tip must be non-negative"),
+        "the guard must name the field, got {err:?}"
+    );
+    assert_eq!(sale_count(&conn), 0, "nothing may be written");
+    assert_eq!(audit_count(&conn), 0);
+}
+
+/// Same door, the service-charge half of the guard.
+#[test]
+fn shortfall_door_refuses_a_negative_service_charge() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SF-NEG-SVC");
+    let mut sale = single_line_sale("SF-NEG-SVC", Some("cashier-2"));
+    sale.service_charge_minor = -300;
+
+    let err = s
+        .complete_sale_with_resolved_shortfalls(
+            &sale,
+            None,
+            &tender(1000),
+            "cashier-2",
+            None,
+            &[],
+            &[],
+        )
+        .unwrap_err();
+
+    assert!(
+        err.to_string()
+            .contains("service charge must be non-negative"),
+        "the guard must name the field, got {err:?}"
+    );
+    assert_eq!(sale_count(&conn), 0);
+}
+
+/// The guard is a sign check, not a surcharge ban: a positive tip settles and
+/// is stored.
+#[test]
+fn shortfall_door_still_settles_a_positive_tip() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SF-POS-TIP");
+    let mut sale = single_line_sale("SF-POS-TIP", Some("cashier-2"));
+    sale.tip_minor = 250;
+    let total = sale.total.minor_units + 250;
+
+    s.complete_sale_with_resolved_shortfalls(
+        &sale,
+        None,
+        &tender(total),
+        "cashier-2",
+        None,
+        &[],
+        &[],
+    )
+    .unwrap();
+
+    let stored: i64 = conn
+        .query_row(
+            "SELECT tip_minor FROM sales WHERE id = ?1",
+            [&sale.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 250, "the granted tip must be frozen on the row");
+}
+
 // ── In-transaction audit row (door seat) ────────────────────────
 
 /// HEAD-failure: FAILS AGAINST HEAD. Before this change this door wrote no
