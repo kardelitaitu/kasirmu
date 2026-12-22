@@ -679,13 +679,13 @@ describe('loaders — raw rows mapped to card shapes', () => {
     expect(buckets[0]?.value).toBe(1250000);
   });
 
-  it('loadAov divides revenue by sale count and returns range totals', async () => {
+  it('loadAov divides revenue by sale count and returns range totals per currency', async () => {
     const result = await loadAov({
       workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-27', sessionToken: 's',
     });
     expect(result.buckets[0]?.value).toBe(Math.round(1250000 / 12));
-    expect(result.total_minor).toBe(1250000);
-    expect(result.total_orders).toBe(12);
+    expect(result.buckets[0]?.currency).toBe('USD');
+    expect(result.totalsByCurrency).toEqual([{ currency: 'USD', total_minor: 1250000, total_orders: 12 }]);
   });
 
   it('loadRevenue zero-fills days without sales rows', async () => {
@@ -743,6 +743,28 @@ describe('loaders — raw rows mapped to card shapes', () => {
     ]);
   });
 
+  it('loadAov divides each currency by its own orders, never across codes', async () => {
+    const { getDailyRevenue } = await import('@/api/reports');
+    (getDailyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { date: '2026-07-27', total_minor: 10000, currency: 'USD', sale_count: 2, cogs_minor: 0, gross_profit_minor: 10000, gross_margin_percent: 100 },
+      { date: '2026-07-27', total_minor: 50000, currency: 'IDR', sale_count: 5, cogs_minor: 0, gross_profit_minor: 50000, gross_margin_percent: 100 },
+    ]);
+    const result = await loadAov({
+      workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-27', sessionToken: 's',
+    });
+    // USD 100.00 / 2 orders = USD 50.00; IDR 50 000 / 5 orders = IDR 10 000.
+    expect(result.buckets).toEqual([
+      { label: '07-27', value: 5000, currency: 'USD' },
+      { label: '07-27', value: 10000, currency: 'IDR' },
+    ]);
+    expect(result.totalsByCurrency).toEqual([
+      { currency: 'USD', total_minor: 10000, total_orders: 2 },
+      { currency: 'IDR', total_minor: 50000, total_orders: 5 },
+    ]);
+    // The mixed-division defect would report 60000 / 7 = 8571 as one AOV.
+    expect(result.buckets.map((b) => b.value)).not.toContain(8571);
+  });
+
   it('loadAov zero-fills the same gaps on the shared revenue axis', async () => {
     const { getDailyRevenue } = await import('@/api/reports');
     (getDailyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
@@ -752,13 +774,12 @@ describe('loaders — raw rows mapped to card shapes', () => {
       workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-28', sessionToken: 's',
     });
     expect(result.buckets).toEqual([
-      { label: '07-27', value: 4000 },
-      { label: '07-28', value: 0 },
+      { label: '07-27', value: 4000, currency: 'USD' },
+      { label: '07-28', value: 0, currency: 'USD' },
     ]);
     // Zero-filled gaps contribute no orders, so the range totals come only
     // from the active bucket.
-    expect(result.total_minor).toBe(24000);
-    expect(result.total_orders).toBe(6);
+    expect(result.totalsByCurrency).toEqual([{ currency: 'USD', total_minor: 24000, total_orders: 6 }]);
   });
 
   it('loadBasketSize buckets daily rows with weighted averages', async () => {

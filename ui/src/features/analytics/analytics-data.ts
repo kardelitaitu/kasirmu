@@ -691,12 +691,30 @@ export async function loadRevenue(q: AnalyticsQuery): Promise<Bucket[]> {
  * range) plus the range totals so the KPI can compute the true weighted
  * average (revenue ÷ orders) instead of an unweighted mean of daily AOVs.
  */
-export interface AovTrend {
-  /** Per-bucket AOV (total_minor ÷ sale_count), zero-filled to the range. */
-  buckets: Bucket[];
-  /** Total revenue across the range in minor units. */
+/** One currency's range totals, the basis for its own weighted AOV. */
+export interface AovCurrencyTotal {
+  currency: string;
   total_minor: number;
-  /** Total completed orders across the range. */
+  total_orders: number;
+}
+
+export interface AovTrend {
+  /** Per-bucket AOV, one bucket per (key, currency), zero-filled to the range. */
+  buckets: Bucket[];
+  /**
+   * Range totals PER CURRENCY. Never add these together: revenue in different
+   * denominations does not sum, and dividing one sum by all orders is an AOV
+   * that is true in no currency (REP-06).
+   */
+  totalsByCurrency: AovCurrencyTotal[];
+  /**
+   * @deprecated Single-currency convenience: the totals ONLY when exactly one
+   * currency is present, 0 otherwise. Never divide one of these by the other
+   * without checking `totalsByCurrency.length === 1` — that is the mixed
+   * division the per-currency totals exist to prevent.
+   */
+  total_minor: number;
+  /** @deprecated see `total_minor`. */
   total_orders: number;
 }
 
@@ -704,28 +722,44 @@ export interface AovTrend {
 export async function loadAov(q: AnalyticsQuery): Promise<AovTrend> {
   const g = bucketGranularity(q.granularity, q.from, q.to);
   const rows = await revenueRows(g, q);
+  // Aggregate per (key, currency): both the per-bucket average and the range
+  // average must stay inside one denomination.
   const byKey = new Map<string, { total: number; count: number }>();
+  const totalsByCurrency = new Map<string, { total: number; count: number }>();
   for (const r of rows) {
-    const key = rowKey(r);
+    const code = r.currency || '';
+    const key = `${rowKey(r)}\u0000${code}`;
     const agg = byKey.get(key) ?? { total: 0, count: 0 };
     agg.total += r.total_minor;
     agg.count += r.sale_count;
     byKey.set(key, agg);
+    const range = totalsByCurrency.get(code) ?? { total: 0, count: 0 };
+    range.total += r.total_minor;
+    range.count += r.sale_count;
+    totalsByCurrency.set(code, range);
   }
-  const buckets = bucketKeys(g, q.from, q.to).map((key) => {
-    const agg = byKey.get(key);
-    return {
-      label: revenueLabel(g, key, rangeSpansYears(q)),
-      value: agg && agg.count > 0 ? Math.round(agg.total / agg.count) : 0,
-    };
-  });
-  let totalMinor = 0;
-  let totalOrders = 0;
-  for (const [, agg] of byKey) {
-    totalMinor += agg.total;
-    totalOrders += agg.count;
-  }
-  return { buckets, total_minor: totalMinor, total_orders: totalOrders };
+  const codes = [...totalsByCurrency.keys()].filter((c) => c !== '');
+  const bucketCodes = codes.length > 0 ? codes : [''];
+  const buckets = bucketKeys(g, q.from, q.to).flatMap((key) =>
+    bucketCodes.map((code) => {
+      const agg = byKey.get(`${key}\u0000${code}`);
+      return {
+        label: revenueLabel(g, key, rangeSpansYears(q)),
+        value: agg && agg.count > 0 ? Math.round(agg.total / agg.count) : 0,
+        ...(code ? { currency: code } : {}),
+      };
+    }),
+  );
+  const sums = [...totalsByCurrency.entries()].filter(([code]) => code !== '');
+  const single = sums.length === 1 ? sums[0]![1] : null;
+  return {
+    buckets,
+    total_minor: single ? single.total : 0,
+    total_orders: single ? single.count : 0,
+    totalsByCurrency: [...totalsByCurrency.entries()]
+      .filter(([code]) => code !== '')
+      .map(([currency, v]) => ({ currency, total_minor: v.total, total_orders: v.count })),
+  };
 }
 
 /** Staff analytics (shared Staff Performance + restaurant Top Waitstaff). */
