@@ -1815,29 +1815,46 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
 
     // ── 3b. Negative control (LIVE): change the connection's role and watch
     //        the query report it. `SET ROLE` is session-scoped on this test's
-    //        own client; `RESET ROLE` restores it. ──
-    match client.execute("SET ROLE oz_app", &[]).await {
+    //        own client; `RESET ROLE` restores it.
+    //
+    //        The probe role depends on where the test connected from: against
+    //        the superuser fixture it switches INTO `oz_app`; when the URL
+    //        already connects as `oz_app` (the post-cutover shape) `SET ROLE
+    //        oz_app` is a no-op, so it switches into the BYPASSRLS resolver
+    //        role instead — still a role change, still a verdict change. ──
+    let (probe_role, probe_is_superuser, probe_bypasses) = if facts.role == "oz_app" {
+        ("oz_webhook_resolver", false, true)
+    } else {
+        ("oz_app", false, false)
+    };
+    match client.execute(&format!("SET ROLE {probe_role}"), &[]).await {
         Ok(_) => {
             // Capture the result BEFORE asserting: a panic between SET ROLE and
             // RESET ROLE would return this pooled connection to the pool still
-            // wearing `oz_app`, leaking the role into another test.
-            let as_app_result = rls_facts(&client).await;
+            // wearing the probe role, leaking it into another test.
+            let as_probe_result = rls_facts(&client).await;
             let _ = client.execute("RESET ROLE", &[]).await;
-            let as_app = as_app_result.expect("rls_facts must succeed after SET ROLE");
+            let as_probe = as_probe_result.expect("rls_facts must succeed after SET ROLE");
 
             assert_eq!(
-                as_app.role, "oz_app",
+                as_probe.role, probe_role,
                 "the query must report the switched role"
             );
-            assert!(!as_app.is_superuser, "oz_app is not a superuser");
-            assert!(!as_app.can_bypass_rls, "oz_app must not have BYPASSRLS");
+            assert_eq!(
+                as_probe.is_superuser, probe_is_superuser,
+                "superuser flag must follow the probe role"
+            );
+            assert_eq!(
+                as_probe.can_bypass_rls, probe_bypasses,
+                "BYPASSRLS flag must follow the probe role"
+            );
             assert_ne!(
-                as_app.role, facts.role,
+                as_probe.role, facts.role,
                 "the live control must actually change the role"
             );
             if facts.protected_tables > 0 {
                 assert_ne!(
-                    RlsPosture::from_facts(&as_app),
+                    RlsPosture::from_facts(&as_probe),
                     posture,
                     "the verdict must change when the connection's role changes — a \
                      posture function that always returned one variant would fail here"
@@ -1846,24 +1863,36 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         }
         Err(e) => {
             println!(
-                "C7 live role control not run: SET ROLE oz_app rejected ({e}); the \
+                "C7 live role control not run: SET ROLE {probe_role} rejected ({e}); the \
                  in-process control above still proves the verdict varies"
             );
         }
     }
 }
 
-/// Post-cutover acceptance gate (`pg-tests` feature only).
+/// Post-cutover acceptance gate (`pg-tests` feature only, opt-in).
 ///
 /// Demands the documented finished state: a role that cannot bypass RLS, every
 /// expected tenant table carrying exactly one tenant-scoped policy, RLS + FORCE
-/// everywhere, and the verdict `enforced`. A database that has not run the
-/// cutover fails this on purpose — `pg_integration_rls_posture_matches_the_live_server`
-/// is the one that must pass in both states.
+/// everywhere, and the verdict `enforced`.
+///
+/// OPT-IN because CI's Postgres service is a fresh, un-cutovered database and a
+/// fresh service would fail this before the cutover is even relevant. Set
+/// `OZ_RLS_CUTOVER_ACCEPTANCE=1` and point `OZ_TEST_PG_URL` at the app role after
+/// running `scripts/db/rls-cutover.sql` + `rls-cutover-force-remaining.sql`.
+/// `pg_integration_rls_posture_matches_the_live_server` is the ungated test that
+/// must pass in both states.
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_rls_cutover_is_complete() {
+    if std::env::var("OZ_RLS_CUTOVER_ACCEPTANCE").as_deref() != Ok("1") {
+        eprintln!(
+            "cutover acceptance skipped: set OZ_RLS_CUTOVER_ACCEPTANCE=1 and OZ_TEST_PG_URL \
+             to the app role to run it"
+        );
+        return;
+    }
     let url = std::env::var("OZ_TEST_PG_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match DbPool::connect_postgres(&url, false, 4, false).await {

@@ -47,28 +47,40 @@ async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
 
     // Clean up stale throwaway DBs from crashed runs.
     //
-    // ONLY databases with no live connections, and that clause is load-bearing.
-    // Measured 2026-10-01: a parallel `cargo test -p kasirmu-cloud --all-features`
-    // failed 1 test with "connection to the new database ... refused" on every
-    // run, and passed 412/412 with `--test-threads=1`. The name pattern
-    // `oz_sync_test_%` matches EVERY throwaway DB on the server, including ones
-    // created seconds earlier by a test still running in this same binary, and
-    // `WITH (FORCE)` terminates their sessions. So this cleanup was killing a
-    // concurrent test's database mid-use -- which then failed to connect.
+    // TWO filters, because either one alone loses a race:
+    //   1. no live session (`pg_stat_activity`), and
+    //   2. the name's embedded PID is not THIS process.
     //
-    // `datallowconn` is Postgres's own flag for exactly this and is the cheaper
-    // predicate; it is false while any session is attached. Matching on it rather
-    // than on age or on PID: the name embeds the process id, but parallel tests
-    // inside ONE process share that id, so a PID filter would not separate them.
+    // Filter 2 is what closes the remaining window: a DB is created and then
+    // takes a moment to get its first connection, so between `CREATE DATABASE`
+    // and `pool.get()` it has no session and would look "stale" to a sibling
+    // test — `WITH (FORCE)` would then drop it mid-`PG_INIT`. The name already
+    // contains the creating PID (`oz_sync_test_{pid}_{uuid}`), so this process's
+    // in-flight DBs are excluded by construction. Databases from a previous
+    // crashed run carry a different PID and are still collected.
+    //
+    // `datallowconn` was the predicate here until 2026-12-23 and it is wrong:
+    // it is a catalog FLAG (false only for databases like template0), not a
+    // live-session indicator — it reads `true` for every ordinary database
+    // whether or not anyone is attached. Filtering on it selected EVERY
+    // throwaway DB, including ones in use, which is why the parallel PG suite
+    // lost a different test per run while `--test-threads=1` passed 497/497.
+    let own_prefix = format!("oz_sync_test_{}_", std::process::id());
     let stale: Vec<String> = match admin
         .query(
-            "SELECT datname FROM pg_database
-             WHERE datname LIKE 'oz_sync_test_%' AND datallowconn",
+            "SELECT d.datname FROM pg_database d
+             WHERE d.datname LIKE 'oz_sync_test_%'
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a
+                               WHERE a.datname = d.datname)",
             &[],
         )
         .await
     {
-        Ok(rows) => rows.iter().map(|r| r.get::<_, String>(0)).collect(),
+        Ok(rows) => rows
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .filter(|name| !name.starts_with(&own_prefix))
+            .collect(),
         Err(e) => {
             eprintln!("throwaway_pool: listing stale oz_sync_test_ databases failed: {e}");
             return None;
