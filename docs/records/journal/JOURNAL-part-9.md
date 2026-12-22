@@ -6288,3 +6288,13 @@ So the deliverable became the guard instead: product and user key-set tests deri
 **Commits:** `461ec7af2` — test(cloud): pin every snapshot section to the wire contract's key set (+163/−37); `1b796ddea` — docs(checks): re-point the conflict-detection citation to its real line. Suite 433 passed / 0 failed; clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean.
 
 **Observed, not fixed:** the cloud envelope carries no `version`, while `platform/sync` defines `SNAPSHOT_SCHEMA_VERSION` and its importer refuses a newer payload (`platform/sync/src/lib.rs:504`). The core pull cannot refuse one. Nothing misbehaves today because the server sends no version — it will matter at the first schema bump.
+
+## 2026-12-22 — CLI-INITDB-ATOMICITY-01: make `init-db` a single transaction
+
+**Problem.** `run_init_db` wrote settings, features, currencies, roles and the admin user as separate autocommit statements / self-opening transactions. A failure at the last step (the admin `INSERT OR IGNORE`) returned an error but left `settings` with `store.setup_complete = "true"`, seeded currencies and roles, and no admin user — a half-initialised store that locks the operator out. The write-transactions `--callers`/`--chains` census has named this exact call site (`commands/mod.rs:163 fn run calls run_init_db with no transaction open`) since round 69.
+
+**Fix.** One `unchecked_transaction()` in `run_init_db`, every write through the `tx` handle, `Settings::set_batch_with_policy(&tx, .., TrustedLocal)` instead of the self-transacting `save_features`, single `tx.commit()` at the end. Commit `69f4912ee` — fix(cli): make init-db one transaction so a refused admin insert leaves nothing behind (2 files, +67/−9).
+
+**Proof.** New test `run_init_db_is_one_transaction` (`commands_tests.rs:508`): `BEFORE INSERT ON users` abort trigger, requires `Err`, asserts `settings`/`roles`/`users` all have 0 rows. RED against the old code: `settings kept 10 row(s) from an init-db that failed — init-db is not atomic`; GREEN after. `cargo test -p kasirmu-cli --lib run_init_db` 7 passed; full `--lib` 180 passed; clippy and fmt clean.
+
+**Remaining risks / follow-ups:** the write-transactions `--callers`/`--chains` entry for `run_init_db` should drop on the next census; the other 10 no-tx call sites are other lanes' findings.
