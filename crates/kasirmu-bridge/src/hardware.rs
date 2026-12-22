@@ -198,6 +198,12 @@ pub struct PrintSalesReceiptArgs {
     #[serde(default)]
     /// Optional total outstanding debt balance after this sale.
     pub outstanding_balance: Option<MoneyDto>,
+    #[serde(default)]
+    /// Money still owed after the tendered total (under-total tender).
+    ///
+    /// Printed as a `BALANCE DUE:` line; without it an under-total receipt
+    /// reads as settled (`RECEIPT-UNVERIFIED-PAYMENTS-01`).
+    pub balance_due: Option<MoneyDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -600,6 +606,7 @@ pub async fn run_print_receipt_inner(
             })
             .collect::<Result<Vec<_>, _>>()?,
         credit_terms,
+        balance_due: args.balance_due.map(|b| b.to_money()).transpose()?,
         faktur_pajak: args.faktur_pajak,
     };
 

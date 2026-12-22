@@ -1008,6 +1008,18 @@ export interface PrintSalesReceiptArgs {
   isInvoice?: boolean | undefined;
   statutoryNumber?: string | null | undefined;
   customerName?: string | null | undefined;
+  customerPhone?: string | null | undefined;
+  /** Credit/kasbon due date, when the sale carries terms. */
+  dueDate?: string | null | undefined;
+  /** Outstanding debt after a credit sale (prints the credit-terms block). */
+  outstandingBalance?: MoneyDto | null | undefined;
+  /**
+   * Money still owed after an under-total tender (RECEIPT-UNVERIFIED-PAYMENTS-01).
+   * Printed as an explicit `BALANCE DUE:` line so the paper cannot read as
+   * settled. The Rust twin at `crates/kasirmu-bridge/src/hardware.rs` carries
+   * the same field.
+   */
+  balanceDue?: MoneyDto | undefined;
   customerTaxId?: string | null | undefined;
   printerTarget?: string | null | undefined;
 }

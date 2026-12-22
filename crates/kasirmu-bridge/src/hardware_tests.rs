@@ -654,3 +654,41 @@ fn print_sales_receipt_args_with_credit_terms_deserialise() {
         Some(25000)
     );
 }
+
+/// A caller that tenders short must be able to SAY so on the wire; without this
+/// field the paper printed a paid-looking receipt (`RECEIPT-UNVERIFIED-PAYMENTS-01`).
+#[test]
+fn print_sales_receipt_args_carry_an_outstanding_balance_due() {
+    let json = r#"{
+        "date": "2026-12-22",
+        "receiptNumber": "R-102",
+        "items": [],
+        "subtotal": { "minorUnits": 47000, "currency": "IDR" },
+        "total": { "minorUnits": 47000, "currency": "IDR" },
+        "payments": [
+            { "method": "CASH", "amount": { "minorUnits": 40000, "currency": "IDR" } }
+        ],
+        "balanceDue": { "minorUnits": 7000, "currency": "IDR" }
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        args.balance_due.as_ref().map(|b| b.minor_units),
+        Some(7000),
+        "balanceDue must deserialize or the marker never reaches the printer"
+    );
+    assert!(args.balance_due.is_some());
+
+    // Omitted field stays None, so every existing caller keeps its old paper.
+    let plain = r#"{
+        "date": "2026-12-22",
+        "receiptNumber": "R-102",
+        "items": [],
+        "subtotal": { "minorUnits": 47000, "currency": "IDR" },
+        "total": { "minorUnits": 47000, "currency": "IDR" },
+        "payments": [
+            { "method": "CASH", "amount": { "minorUnits": 40000, "currency": "IDR" } }
+        ]
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(plain).unwrap();
+    assert!(args.balance_due.is_none());
+}

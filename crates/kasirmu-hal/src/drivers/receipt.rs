@@ -331,6 +331,13 @@ pub struct SalesReceipt {
     pub total: Money,
     /// Payments tendered.
     pub payments: Vec<PaymentInfo>,
+    /// Amount still owed after the tendered total (an under-total tender).
+    ///
+    /// `RECEIPT-UNVERIFIED-PAYMENTS-01`: without this, a 47 000 bill tendered
+    /// with 40 000 printed a paid-looking receipt (`TOTAL 47 000` / `CASH
+    /// 40 000`) with no marker distinguishing it from a settled sale. Printed
+    /// as an explicit `BALANCE DUE:` line right after the payment lines.
+    pub balance_due: Option<Money>,
     /// Optional credit terms / customer debt info (for pay_later credit sales).
     pub credit_terms: Option<CreditTermsInfo>,
     /// Optional 17-digit DJP Faktur Pajak string (e-Faktur Coretax PER-11/PJ/2025).
@@ -725,6 +732,13 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
         if let Some(ref chg) = pmt.change {
             b.text(&right_line("CHANGE:", &format_money(chg, config), w));
         }
+    }
+
+    // An under-total tender must not read as settled: the marker sits directly
+    // under the payment lines, where a cashier compares them to TOTAL.
+    if let Some(ref due) = r.balance_due {
+        b.blank();
+        b.bold(&right_line("BALANCE DUE:", &format_money(due, config), w));
     }
 
     // ── Credit Terms & Customer Acknowledgment (pay_later / kasbon) ──

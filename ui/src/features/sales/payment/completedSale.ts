@@ -174,6 +174,28 @@ export function buildCompletedSaleReceipt({
   const readBackLineCount = completedSale?.lines?.length ?? 0;
   const taxColumnIsComplete = readBackLineCount >= cartLines.length;
 
+  // RECEIPT-UNVERIFIED-PAYMENTS-01 (round 62): the change-add-back below makes
+  // each payment row the TRADE, not the applied amount, so summing the
+  // transformed rows is the tendered total. A tender short of it leaves a
+  // balance the paper has to show; credit sales are excluded because their
+  // shortfall is already explained by the credit-terms block.
+  const receiptPayments = payments.map((payment) =>
+    payment.change && payment.change.minorUnits > 0
+      ? {
+          ...payment,
+          amount: {
+            minorUnits: payment.amount.minorUnits + payment.change.minorUnits,
+            currency: payment.amount.currency,
+          },
+        }
+      : payment,
+  );
+  const receiptTotalMinor = saleTotal?.minor_units ?? fallbackTotalMinor;
+  const tenderedMinor = receiptPayments.reduce((sum, p) => sum + p.amount.minorUnits, 0);
+  const isCreditSale =
+    outstandingBalance != null || payments.some((p) => p.method.toLowerCase() === 'pay_later');
+  const balanceDueMinor = isCreditSale ? 0 : Math.max(0, receiptTotalMinor - tenderedMinor);
+
   return {
     date: new Date().toLocaleDateString('en-US', {
       year: 'numeric', month: 'short', day: 'numeric',
@@ -243,17 +265,10 @@ export function buildCompletedSaleReceipt({
     // (useTenderMath.ts:188-195, change = tendered - total, only on the cash path).
     // Split rows and gateway sales carry `change: null` and pass through untouched,
     // and their amounts still sum to the total.
-    payments: payments.map((payment) =>
-      payment.change && payment.change.minorUnits > 0
-        ? {
-            ...payment,
-            amount: {
-              minorUnits: payment.amount.minorUnits + payment.change.minorUnits,
-              currency: payment.amount.currency,
-            },
-          }
-        : payment,
-    ),
+    payments: receiptPayments,
+    ...(balanceDueMinor > 0
+      ? { balanceDue: { minorUnits: balanceDueMinor, currency: cartCurrency } }
+      : {}),
     ...(tableNumber ? { tableNumber } : {}),
     ...(taxIdLabel ? { taxIdLabel } : {}),
     ...(taxRegime ? { taxRegime } : {}),
