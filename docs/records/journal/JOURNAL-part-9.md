@@ -7408,3 +7408,21 @@ empty aggregate row still passes — a correct guard must not turn into a wrong 
 ## 2026-12-23 — round 7 (cont.): duplicate export --types
 
 `CLI-EXPORT-DUPLICATE-TYPES-01`. `--types products,products` silently collapsed; now refused with the duplicate named before any write. Test extended in `kasirpkg_tests.rs`; CLI lib 205 passed. Commit `b422d1ee2`.
+
+## 2026-12-23 — round 73: a test that lied about its own subject
+
+The comment-citation gate was red on `crates/kasirmu-core/src/db/purchase_orders_tests.rs:1373 ->
+purchase_orders.rs:383`, a blank line — drift from the receiving-location edits. Re-anchoring it
+exposed the worse defect: the same paragraph asserted "The status UPDATE is UNGUARDED (`WHERE id =
+?3`, no `AND status = 'approved'`, :402 and :480)". Both doors have carried
+`AND status='approved'` since the CAS round (`:579`, `:704`), so a reader was being told a
+double-receive race exists that the code closes.
+
+Rewrote the paragraph with current anchors and the honest mechanism: the guard reads are
+`:550`/`:672`, the compare-and-set predicates are in the statements at `:579`/`:704`, and the
+transaction is still DEFERRED — two connections can both pass the read, so the *predicate*, not the
+lock timing, is what refuses the second receive.
+
+`check-comment-citations.mjs`: 1392 citations, 0 unreachable. `check-citation-drift.mjs`,
+`check-rust-doc-paths.py`, `check-register-hygiene.py`, `check-chokepoints.py`: clean. Commit
+`2ce1d0b02`.
