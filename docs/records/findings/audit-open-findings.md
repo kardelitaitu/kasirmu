@@ -6864,10 +6864,31 @@ Measured on the built binary before the fix: each of the nine read/backup/export
 
 **Red:** `create_tax_rate_fails_when_the_tenant_stamp_fails_and_leaves_no_row` (`crates/kasirmu-api/src/routes/tax_rates_tests.rs`) installs `CREATE TRIGGER refuse_tenant_stamp BEFORE UPDATE ON tax_rates BEGIN SELECT RAISE(ABORT, 'stamp refused'); END` — the INSERT succeeds, the stamp cannot — then asserts the response is 500 **and** that no row named `VAT 10%` survives. HEAD: `left: 201, right: 500`.
 
-**The fix this is NOT, and why it is recorded.** The first attempt wrapped insert + stamps in `db.unchecked_transaction()` with `Store::new(&tx)`. Three existing tests went red with a masked `{"error":"internal error"}`; instrumentation showed none of the new error paths fired, so the failure was inside the store call: `create_tax_rate_scoped` opens and commits **its own** transaction (`crates/kasirmu-core/src/db/tax/scopes.rs:68`), so the nested `BEGIN` dies with "cannot start a transaction within a transaction" — the exact shape `staff.rs` documents for `create_user_in_tx`. That is what the 500s were. A true rollback would need a `_in_tx` variant added to core; ~10 call sites (bridge `tax.rs:341`, nine core tests) make that a refactor, not this round.
+**The fix this is NOT, and why it is recorded.** The first attempt wrapped insert + stamps in `db.unchecked_transaction()` with `Store::new(&tx)`. Three existing tests went red with a masked `{"error":"internal error"}`; instrumentation showed none of the new error paths fired, so the failure was inside the store call: `create_tax_rate_scoped` opens and commits **its own** transaction (`crates/kasirmu-core/src/db/tax/scopes.rs:64`), so the nested `BEGIN` dies with "cannot start a transaction within a transaction" — the exact shape `staff.rs` documents for `create_user_in_tx`. That is what the 500s were. A true rollback would need a `_in_tx` variant added to core; ~10 call sites (bridge `tax.rs:341`, nine core tests) make that a refactor, not this round.
 
 **Fix shipped (compensating, not atomic):** the stamp outcome is checked, and on failure the row this request created is deleted by id (`discard_tax_rate`, logged at `error!` if the delete itself fails) before answering **500** with a `CoreError::Internal`. The honest limit: the row is committed by core before the stamps can run, so there is a real window in which a crash leaves the unscopable row; the delete closes the ordinary failure path, not a power cut. The next unit is the `_in_tx` variant that closes the window.
 
 **Verification:** `cargo test -p kasirmu-api --lib` — 389 passed, 0 failed, 18 ignored (pre-existing); the tax-rate route module 30/30. `cargo clippy -p kasirmu-api --all-targets -- -D warnings` clean; `rustfmt --check` clean on both files.
 
 **Commit:** `467f147f5`
+
+## CLI-SALE-VOID-LOCAL-ONLY-01 — the CLI's void was a local status flip: no audit row, no kitchen cancellation, no sync row (`CLOSED 2026-12-22`, landed in `f0bf130df`, added 2026-12-22 round 17)
+
+**Trigger.** Round 16's question ("which update verb writes a legal-looking value it should not") pushed on to the other `Update*` verbs in the CLI. `kasir sale update-status <id> voided` reads like a lifecycle operation and is documented as one (`crates/kasirmu-cli/README.md:16`, "status transitions (pending, active, completed, voided)").
+
+**Defect.** The verb called `Store::update_sale_status` — a bare compare-and-set on `sales.status` — while the lifecycle's `Store::void_sale` (`crates/kasirmu-core/src/db/sales_lifecycle.rs:1017-1090`) does four things in one transaction: the status flip, the `sale.void` audit row, `cancel_kds_orders_for_sale_in_tx`, and the `void_sale` transactional-outbox row. Measured before/after on an active sale (3 units, stock 2 after the sale):
+
+| effect | status verb (before) | after the fix |
+|---|---|---|
+| `sales.status` | `voided` | `voided` |
+| `audit_log` rows, action `sale.void` | **0** | **1** |
+| `offline_queue` rows, action `void_sale` | **0** | **1** |
+| KDS tickets | untouched | cancelled (same store call) |
+
+The outbox row is the serious half: a void made through the CLI never propagated, so every other terminal kept treating the sale as live — a silent divergence of the books, not just a missing audit line. Stock behavior is unchanged by either path: `void_sale` does not return stock (that is the refund flow's job), so the fixture's inventory stayed 2 under both.
+
+**Fix.** `run_sale_update_status` routes `Voided` through `store.void_sale(id, "system", "cli status override")` and leaves the other transitions on `update_sale_status` (`f0bf130df`). The `system` actor is the store's own precedent (`void_pending_sale`'s reaper writes `sale.void` as `system`), and the reason string makes the override visible in the audit details. A pending sale still cannot be voided through this verb — `void_sale` requires `Active`, the same refusal the DAG gave before, with a clearer message.
+
+**Evidence (Red → Green).** `sale_void_through_the_status_verb_writes_the_lifecycle_effects` drives the command, then asserts `Voided`, one `sale.void` audit row, and one `void_sale` outbox row. At HEAD it failed on the audit count (0 ≠ 1) with the type already `Voided` — the flip worked and the effects were missing. After the fix it passes. `cargo test -p kasirmu-cli` → **187 passed**; clippy `-D warnings` clean; rustfmt clean.
+
+**Residual risk.** The completion edge (`Active → Completed`) has the same shape — `update_sale_status` writes no `sale.complete` audit and enqueues nothing — but completion from a maintenance verb is a state-repair operation whose business effects (payments, finalize) belong to a different flow, and no measured contract says the CLI must emulate it. Recorded here so the next round asks the same question with data rather than a hunch.
