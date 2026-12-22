@@ -6326,3 +6326,20 @@ Using `AuditEntry::new` for both refund rows fixes it: the entry takes the write
 **Proof.** `read_lanes_refuse_a_missing_database_and_create_nothing` (`commands_tests.rs:719`) covers nine variants and asserts absence, not just the message. RED: `product must refuse a missing database`; GREEN 181/181; binary re-run: all nine lanes exit 1 and create nothing; bare `kasir` creates no `var/`.
 
 **Commit:** `5eb880ef3` — fix(cli): refuse missing-store paths on read, backup and export lanes (2 files, +197/−38).
+
+## 2026-12-22 — HW-MIGRATION-CLEANUP-UNCONDITIONAL-01: the migration that cleaned up after a failure it could not detect
+
+**Problem:** `get_hardware_settings` (`crates/kasirmu-bridge/src/settings.rs`) is the read path that migrates a pre-ADR #22 terminal's hardware settings off the legacy `settings` keys. It writes the JSON profile, then the canonical `hardware_profiles` row, then deletes the five legacy keys under a comment that reads *"Clean up old SQLite keys after successful migration"*. The two writes are each `if let Err(e) = … warn!`; the deletions were not conditioned on either. A read on a terminal whose row write failed (locked database, disk full, a schema that refuses the row) therefore deleted the only copy of the printer and scanner configuration, and the following read served `TerminalProfile::default()` — a receipt printer that no longer exists, reported as a warning line nobody reads. The comment asserted a check the code did not perform, which is the cheapest kind of bug to find and the easiest to miss: the intent was in the file, the implementation was not.
+
+**How it surfaced:** not by reading the file. Round 54's transaction detector (`scripts/db/check-write-transactions.py`, relocated to `scripts/db/` by `bde724523`) grades SQL writes against transaction evidence and marks each door `single` or `multi`; `multi` is the atomicity-gap shape. This door is one of 12 `multi` rows, picked by call traffic because it sits on every POS startup. Of the 12, two were false positives with the contract in their name (`create_user_in_tx`/`update_user_in_tx` are caller-transaction-scoped, and their public wrappers open `unchecked_transaction()` *before* the writes — the detector has no rule for that idiom), so the detector's precision on this sample is 10/12 as a *list of suspects*, not as a list of bugs.
+
+**Solution:** capture the INSERT's outcome and gate the cleanup on it — `if canonical_row_written`. The JSON file is excluded from the condition on purpose: it is a convenience copy and the row always wins over it (`hw_db_row_wins_over_json_file`), so a stale file is not a reason to keep keys the canonical row has superseded.
+
+**The measurement worth keeping:** the Red had to make a write fail for real. Dropping the table fails the read path first, so the injection is a recreated `hardware_profiles` whose `CHECK (schema_version < 0)` refuses every row: the SELECT still returns "no row", the INSERT is impossible, and the legacy keys are provably the only copy. Making the JSON write fail instead would have needed a read-only directory (Unix-only, and flaky under root), so the CHECK carries the test. The second pin (`hw_successful_migration_removes_the_legacy_keys`) exists because the first one alone can be satisfied by deleting the cleanup entirely — a fix with one direction pinned is half a fix.
+
+
+## 2026-12-22 — CLI-PRODUCT-UPDATE-WIPE-01 and CLI-CUSTOMER-SPENT-MINOR-01
+
+**Product update wiped omitted columns.** `Open` vs `Empty` was collapsed to `None` before `Store::update_product`, which writes its `Option` as SQL NULL. Fixed by resolving an omitted flag from the current row and leaving explicit empty as the clear spelling. RED: `an omitted --category-id must not wipe the category`; GREEN 183/183. Commit `293c9e31e`.
+
+**Customer spend printed as minor units.** `Spent: 12345 USD` for $123.45. `format_customer_spent` formats through `format_minor` and falls back to the raw minor value for a non-ISO stored code. GREEN 184/184. Commit `db06f3b94`.

@@ -6818,9 +6818,9 @@ Measured on the built binary before the fix: each of the nine read/backup/export
 
 **Both directions are pinned:** `hw_failed_migration_keeps_the_legacy_keys` (a failed row write leaves the keys) and `hw_successful_migration_removes_the_legacy_keys` (a landed row removes all five), so "never clean up" cannot pass.
 
-**Verification:** `cargo test -p kasirmu-bridge --lib` — FULL-SUITE-RESULT-PLACEHOLDER. `cargo clippy -p kasirmu-bridge --all-targets -- -D warnings` clean; `rustfmt --check` clean on both files.
+**Verification:** `cargo test -p kasirmu-bridge --lib` — 1626 passed, 0 failed, 1 ignored. `cargo clippy -p kasirmu-bridge --all-targets -- -D warnings` clean; `rustfmt --check` clean on both files.
 
-**Commit:** COMMIT-PLACEHOLDER
+**Commit:** `0c88df798`
 
 ## CLI-PRODUCT-UPDATE-WIPE-01 — plain `product update` wiped the category and barcode it was not asked to touch (`CLOSED 2026-12-22`, landed in `293c9e31e`, added 2026-12-22 round 2)
 

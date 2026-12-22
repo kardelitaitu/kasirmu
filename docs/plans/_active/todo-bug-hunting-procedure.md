@@ -2257,6 +2257,22 @@ most write traffic in crates/kasirmu-core/src/db (the sales and products familie
 for accepting a repair is the one the round-54 fixture already pins: an own-tx BEFORE the write,
 not after it.
 
+### Round 85 (executed 2026-12-22) — the failed migration that deleted its own backup
+
+Round 54 left a detector and 12 `multi`-write doors. Triaged two by name (both false positives: the
+`_in_tx` pair in `crates/kasirmu-core/src/db/staff.rs`, caller-transaction-scoped by contract, whose
+public wrappers open `unchecked_transaction()` before the writes) and one by traffic
+(`crates/kasirmu-bridge/src/settings.rs:386`, the pre-ADR #22 hardware-settings migration on every POS
+startup). That one deleted the five legacy `settings` keys unconditionally, under a comment claiming
+"after successful migration", while both writes above it are `warn!`-only. Fixed by gating the cleanup
+on the canonical row landing. Red `left: None, right: Some("/only/copy")`; pins in both directions;
+`cargo test -p kasirmu-bridge --lib` 1626 passed / 1 ignored; clippy and rustfmt clean. Commit `0c88df798`.
+
+Next unit (recorded, not owner design): the nine untriaged `multi` doors, ranked by call traffic —
+`crates/kasirmu-api/src/routes/tax_rates.rs:304`/`:320` first (`create_tax_rate`'s `tenant_id` and
+`rounding_mode` stamps are `warn!`-only, so a crash between them leaves a row a snapshot cannot scope).
+
+
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
 classification is not an acceptance):
