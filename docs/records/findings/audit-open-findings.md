@@ -7436,6 +7436,47 @@ was already right, which is what made the lone-cash arithmetic the suspect). Ful
 documented in `PaymentModal.tsx`: `splitComplete` requires the rows to sum to the payable exactly
 (`useTenderMath.ts:184`), so a split cannot produce change at all.
 
+## `RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01` — a short read-back prints SUBTOTAL == TOTAL beside TAX (OPEN, recorded 2026-12-22 round 101)
+
+**Where.** `ui/src/features/sales/payment/completedSale.ts::buildCompletedSaleReceipt`, the subtotal
+fallback added for the 2026-10-09 tablet incident: `subtotal: completedSale?.subtotal ?? { total }`, while
+the tax line prints from `completedSale.taxTotal` whenever it is positive, and the renderer prints
+`SUBTOTAL / TAX / TOTAL` unconditionally (`crates/kasirmu-hal/src/drivers/receipt.rs:694-708`).
+
+**The arithmetic on the paper.** With the read-back's subtotal missing and a tax total of 1_000 on a
+11_000 bill, the receipt reads `SUBTOTAL 11 000 / TAX 1 000 / TOTAL 11 000` — wrong by exactly the tax in
+the EXCLUSIVE model (`total = subtotal + tax`), and correct in the INCLUSIVE model, where the tax sits
+inside the total and the subtotal IS the total.
+
+**Why it is not fixed here.** The builder is not told the tax mode, and the two candidate fixes are not
+equivalent:
+- derive `subtotal = total - tax` — right in exclusive mode, wrong in inclusive mode;
+- omit the tax line whenever the subtotal was derived — arithmetically safe, but drops a line a VAT/GST
+  receipt may be required to carry, on exactly the degraded receipts this fallback exists for.
+
+Guessing would replace one wrong receipt with another class of wrong receipt. The honest next step is to
+pass the mode (`cartTaxExclusive`, already computed at `ui/src/features/sales/PosScreen.tsx:953` and
+`ui/src/features/retail/RetailPosScreen.tsx:1290`) into this builder, and only then choose. Until that
+lands, the behaviour is pinned by a characterisation test that must be changed deliberately:
+`completedSale.test.ts`, `CHARACTERISES the subtotal fallback …`.
+
+## `RECEIPT-UNVERIFIED-PAYMENTS-01` — an under-total tender prints a paid-looking receipt (OPEN, recorded 2026-12-22 round 101)
+
+**Where.** `completedSale.ts::buildCompletedSaleReceipt` prints whatever `payments` it is handed and never
+compares their sum to the total. The only refusal for a short tender is the shell's `sufficient` gate
+(`ui/src/features/sales/payment/useTenderMath.ts:188-192`).
+
+**Why it matters.** A caller bug that passes an under-total cash row produces a receipt reading
+`TOTAL 47 000 / CASH 40 000` with no change line and no unpaid marker — indistinguishable, on paper, from a
+settled sale. `buildPreCheckoutBillReceipt` has the marker this builder lacks (`payments: []` plus the
+unpaid document kind).
+
+**Why it is not fixed here.** Refusing would turn a caller bug into "the customer gets no receipt", which
+is the failure mode the 2026-10-09 incident was fixed to avoid; marking it unpaid needs a field the renderer
+can print and a decision about what a partially paid COMPLETED sale even means (the pay-later path already
+uses `outstandingBalance` for its own case). Pinned by characterisation instead:
+`completedSale.test.ts`, `CHARACTERISES the payment trust boundary …`.
+
 ## PROMO-CLAMP-CEILING — a promotion cannot drive the payable total below zero (`VERIFIED 2026-12-22`, added 2026-12-22 round 30)
 
 **Status: VERIFIED, no defect.**

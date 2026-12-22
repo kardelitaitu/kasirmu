@@ -6631,3 +6631,20 @@ site with the arithmetic that makes it exact (`tendered === applied + change`, c
 and gateway sales carry `change: null` and still sum to the total. PREVIEW and PRINTER share these args, so
 one fix covered both. Red first (47_000 vs 50_000), then 846 files / 13_485 tests green, typecheck and lint
 clean.
+
+## Round 101 (2026-12-22, ~23:54 +07) — two receipts trust boundaries, pinned instead of guessed
+
+Round 100's hand-off asked what the builder does with an under-total payment. The answer is "prints it" —
+and chasing that turned up a second, older one in the same builder. Both are now characterisation tests
+plus OPEN register entries, because in both cases the two candidate fixes are NOT equivalent and the
+inputs needed to choose are not in scope here:
+
+- `RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01`: with the read-back's subtotal missing, the fallback prints
+  the TOTAL as the SUBTOTAL beside a TAX line. Right in inclusive mode, wrong by exactly the tax in
+  exclusive mode. The builder is not told the mode; `cartTaxExclusive` already exists one layer up.
+- `RECEIPT-UNVERIFIED-PAYMENTS-01`: an under-total tender prints as a complete sale. Refusing would cost
+  the receipt a caller bug was already damaging; marking it unpaid needs a renderer field and a decision
+  about what a partially paid completed sale means.
+
+Pinning instead of patching is the deliberate move: a "fix" guessed at the wrong mode would trade one wrong
+receipt for another, and the tests make the next lane change them on purpose.

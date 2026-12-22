@@ -3488,3 +3488,14 @@ next claim to test is the OTHER direction of the same arithmetic — a tender BE
 `sufficient` in the shell, but `buildCompletedSaleReceipt` accepts any payments it is handed, so a
 programming error that passes an under-total cash row prints a receipt that looks paid. Assert what the
 builder does with it, and decide whether it should refuse.
+
+### Round 101 (2026-12-22) — two trust boundaries in the completed receipt
+
+`RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01` and `RECEIPT-UNVERIFIED-PAYMENTS-01`, both OPEN and both pinned by
+characterisation (`completedSale.test.ts`, 26/26). Both need an input or a renderer field this builder does
+not have, so guessing was refused.
+
+Next unit: close the first one properly — thread `cartTaxExclusive` (already computed in
+`PosScreen.tsx:953` and `RetailPosScreen.tsx:1290`) through `PaymentModal` into
+`buildCompletedSaleReceipt`, then make the subtotal fallback mode-aware and flip the characterisation test
+into a real assertion.
