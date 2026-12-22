@@ -228,6 +228,17 @@ def load_gates() -> list[dict] | None:
             print("error: gate manifest entry missing non-empty string 'id'", file=sys.stderr)
             return None
         gid = g["id"]
+        # A slug is the contract, not a style: ids are what scripts, prose and this
+        # gate's own messages name, and a record whose id is six hundred characters
+        # of pasted prose is invisible to every key that looks for a gate name. One
+        # such row shipped (the `shell-syntax` history note landed in its id field).
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", gid):
+            print(
+                f"error: gate id {gid[:60]!r} is not a slug ([a-z0-9-]); a name field "
+                f"holding prose is not a gate name",
+                file=sys.stderr,
+            )
+            return None
         if gid in seen_ids:
             print(f"error: duplicate gate id '{gid}' in gates.json", file=sys.stderr)
             return None
@@ -1211,6 +1222,12 @@ def self_test() -> int:
             ]}), encoding="utf-8")
             if load_gates() is not None:
                 failed.append("load_gates: a string runners value must fail closed")
+            globals()["GATES_MANIFEST"].write_text(json.dumps({"gates": [
+                {"id": "shell-syntax RUST DOC PATHS ADDED 2026-10-23", "status": ok_status,
+                 "runners": {"check.sh": ["one-needle"]}},
+            ]}), encoding="utf-8")
+            if load_gates() is not None:
+                failed.append("load_gates: a prose id must fail closed")
             globals()["GATES_MANIFEST"].write_text("{not json", encoding="utf-8")
             if load_gates() is not None:
                 failed.append("load_gates: invalid JSON must fail closed")
