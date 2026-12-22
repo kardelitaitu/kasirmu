@@ -1102,11 +1102,63 @@ fn export_sales_by_hour_with_sales() {
     let cart = make_cart();
     let sale = Sale::from_cart(&cart).unwrap();
     s.create_sale(&sale).unwrap();
+    // A freshly created sale is Pending; only completed sales are revenue.
+    conn.execute(
+        "UPDATE sales SET status = 'completed' WHERE id = ?1",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
 
     let rows = s.export_sales_by_hour().unwrap();
     assert!(!rows.is_empty(), "should find today's hourly aggregation");
     assert_eq!(rows[0].sale_count, 1);
     assert_eq!(rows[0].total_minor, 1150);
+}
+
+/// Only COMPLETED sales are revenue, so the hourly export must exclude a
+/// pending or voided row — `void_sale` leaves `total_minor` intact, so an
+/// unfiltered SUM reports a cancelled sale as takings.
+///
+/// This is the same predicate `export_daily_summary` documents as "the whole
+/// point of this query" (`crates/kasirmu-core/src/db/sales.rs`), and the EOD
+/// screen prints both: the header sums the daily summary while the HOURLY
+/// BREAKDOWN bars come from this one, so omitting it here makes the bars
+/// disagree with the total printed directly above them.
+#[test]
+fn export_sales_by_hour_counts_only_completed_sales() {
+    let conn = fresh();
+    let s = store(&conn);
+    let cart = make_cart();
+
+    let completed = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&completed).unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'completed' WHERE id = ?1",
+        rusqlite::params![completed.id],
+    )
+    .unwrap();
+
+    // A voided sale keeps its total, and a pending one never counted.
+    let voided = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&voided).unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'voided' WHERE id = ?1",
+        rusqlite::params![voided.id],
+    )
+    .unwrap();
+    let _pending = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&_pending).unwrap();
+
+    let rows = s.export_sales_by_hour().unwrap();
+    assert_eq!(rows.len(), 1, "all three sales fall in the same hour");
+    assert_eq!(
+        rows[0].sale_count, 1,
+        "only the completed sale may be counted; a voided or pending row is not revenue"
+    );
+    assert_eq!(
+        rows[0].total_minor, 1150,
+        "the voided 1150 and the pending 1150 must not be summed as takings"
+    );
 }
 
 // ── Status transition edge cases ─────────────────────────────

@@ -384,12 +384,29 @@ impl Store<'_> {
 
     /// Query sales volume grouped by hour of day (for the store's today,
     /// REP-03 — hours are store-local).
+    ///
+    /// C5 applies here too, and the omission was a real disagreement on the
+    /// printed page: `export_daily_summary` above filters `status = 'completed'`
+    /// so the EOD header counts only real takings, while this query fed the
+    /// HOURLY BREAKDOWN bars from an unfiltered SUM — and `void_sale` leaves
+    /// `total_minor` intact, so a cancelled sale was reported as revenue in the
+    /// bars while the total printed directly above them excluded it (measured:
+    /// one completed + one voided + one pending sale all in the same hour gave
+    /// `sale_count` 3, `total_minor` 3450 against a header of 1150).
+    ///
+    /// Known limit, unchanged here: the rows carry no currency, so a store that
+    /// took two currencies in one hour sums their minor units into one number.
+    /// Expressing that properly changes this row type and the bars that consume
+    /// it, so it is recorded (`HOURLY-EXPORT-MIXED-CURRENCY-01`) rather than
+    /// done in the same change that fixes the status filter.
     pub fn export_sales_by_hour(&self) -> Result<Vec<SalesByHourRow>, CoreError> {
         let tz = self.tz_modifier();
         let mut stmt = self.conn.prepare(&format!(
             "SELECT CAST(strftime('%H', created_at, '{tz}') AS INTEGER) AS hour,
                     SUM(total_minor) AS total_minor, COUNT(*) AS sale_count
-             FROM sales WHERE DATE(created_at, '{tz}') = DATE('now', '{tz}')
+             FROM sales
+             WHERE status = 'completed'
+               AND DATE(created_at, '{tz}') = DATE('now', '{tz}')
              GROUP BY hour ORDER BY hour",
         ))?;
         let rows = stmt.query_map([], |row| {
