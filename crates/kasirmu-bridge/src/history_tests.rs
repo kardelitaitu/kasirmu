@@ -286,6 +286,8 @@ fn eod_report_serialize() {
             total_minor: 250000,
             discount_count: 5,
             discount_total_minor: 10000,
+            void_count: 0,
+            void_total_minor: 0,
         }],
         mixed_currency: false,
     };
@@ -436,9 +438,20 @@ fn eod_report_does_not_sum_across_currencies() {
         )
         .expect("seed sale");
     };
+    let void = |currency: &str, total: i64| {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 'voided', 'cash', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![uuid::Uuid::now_v7().to_string(), total, currency],
+        )
+        .expect("seed voided sale");
+    };
     // 5 000 minor in USD is $50.00; 500 000 minor in IDR is Rp 500 000.
     sale("USD", 5_000, "cash");
     sale("IDR", 500_000, "cash");
+    // Voids are money on the sheet too, and they get the same treatment.
+    void("USD", 7_000);
+    void("IDR", 900_000);
 
     let report = build_eod_report(&conn).expect("EOD report");
 
@@ -479,6 +492,13 @@ fn eod_report_does_not_sum_across_currencies() {
         .find(|t| t.currency == "USD")
         .expect("USD slice");
     assert_eq!((usd.sale_count, usd.total_minor), (1, 5_000));
+
+    // Voids follow the same rule: the sheet's void line is the IDR void alone,
+    // and each slice carries its own.
+    assert_eq!(report.void_count, 1, "one IDR void");
+    assert_eq!(report.void_total, 900_000, "the IDR void, not 907 000");
+    assert_eq!(usd.void_count, 1);
+    assert_eq!(usd.void_total_minor, 7_000);
 }
 
 /// A day that only settled piutang (no sales) must still show its collections:

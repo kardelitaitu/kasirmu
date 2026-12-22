@@ -392,9 +392,9 @@ pub struct EodReport {
     pub currency: String,
     /// Payment Breakdown.
     pub payment_breakdown: Vec<PaymentBreakdown>,
-    /// Void Count.
+    /// Void Count — for [`Self::currency`] only (see `totals_by_currency`).
     pub void_count: i64,
-    /// Void Total.
+    /// Void Total — for [`Self::currency`] only.
     pub void_total: i64,
     /// Discount Count.
     pub discount_count: i64,
@@ -443,6 +443,12 @@ pub struct EodCurrencyTotal {
     pub discount_count: i64,
     /// Discounted minor units in this currency, a slice of `total_minor`.
     pub discount_total_minor: i64,
+    /// Voided sales in this currency (a void keeps its `total_minor`).
+    #[serde(default)]
+    pub void_count: i64,
+    /// Their summed totals, in this currency's minor units.
+    #[serde(default)]
+    pub void_total_minor: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -510,6 +516,28 @@ fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError>
                 total_minor: row.total_minor,
                 discount_count: row.discount_count,
                 discount_total_minor: row.discount_total_minor,
+                void_count: 0,
+                void_total_minor: 0,
+            }),
+        }
+    }
+    // Voids belong to a currency too: a voided USD sale and a voided IDR sale
+    // cannot be added, so each slice carries its own void line. A currency that
+    // was only ever voided still gets a slice, so the money stays on the sheet.
+    for v in &voids {
+        match slices.iter_mut().find(|s| s.currency == v.currency) {
+            Some(slice) => {
+                slice.void_count += v.void_count;
+                slice.void_total_minor += v.void_total_minor;
+            }
+            None => slices.push(EodCurrencyTotal {
+                currency: v.currency.clone(),
+                sale_count: 0,
+                total_minor: 0,
+                discount_count: 0,
+                discount_total_minor: 0,
+                void_count: v.void_count,
+                void_total_minor: v.void_total_minor,
             }),
         }
     }
@@ -584,8 +612,11 @@ fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError>
         total_revenue,
         currency,
         payment_breakdown: payment_rows,
-        void_count: voids.void_count,
-        void_total: voids.void_total_minor,
+        // Voids are reported for the headline currency only, the same rule the
+        // sales totals follow; every currency's own void line is in
+        // `totals_by_currency`.
+        void_count: headline.as_ref().map(|s| s.void_count).unwrap_or(0),
+        void_total: headline.as_ref().map(|s| s.void_total_minor).unwrap_or(0),
         discount_count,
         discount_total,
         hourly_breakdown: hourly,

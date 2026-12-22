@@ -130,7 +130,14 @@ pub struct EodBreakdownRow {
 /// Voided sales for one store-local business day.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct EodVoidRow {
-    /// Number of voided sales.
+    /// ISO-4217 currency of the voided sales in this row.
+    ///
+    /// Voids are grouped by currency for the same reason completed sales are:
+    /// a voided USD sale and a voided IDR sale cannot be added, so the sheet
+    /// picks the currency's own line instead of a cross-currency sum
+    /// (EOD-MIXED-CURRENCY-SUM-01 family).
+    pub currency: String,
+    /// Number of voided sales in this currency.
     pub void_count: i64,
     /// Sum of their totals in minor units — a void keeps `total_minor`.
     pub void_total_minor: i64,
@@ -478,24 +485,25 @@ impl Store<'_> {
     /// completed-only revenue total excludes it, and `void_sale` leaves
     /// `total_minor` untouched, so the money has to be shown somewhere or
     /// it vanishes from the sheet.
-    pub fn export_eod_voids(&self) -> Result<EodVoidRow, CoreError> {
+    pub fn export_eod_voids(&self) -> Result<Vec<EodVoidRow>, CoreError> {
         let tz = self.tz_modifier();
-        let row = self.conn.query_row(
-            &format!(
-                "SELECT COUNT(*) AS void_count,
-                        COALESCE(SUM(total_minor), 0) AS void_total_minor
-                 FROM sales
-                 WHERE status = 'voided' AND DATE(created_at, '{tz}') = DATE('now', '{tz}')"
-            ),
-            [],
-            |row| {
-                Ok(EodVoidRow {
-                    void_count: row.get("void_count")?,
-                    void_total_minor: row.get("void_total_minor")?,
-                })
-            },
-        )?;
-        Ok(row)
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT currency,
+                    COUNT(*) AS void_count,
+                    COALESCE(SUM(total_minor), 0) AS void_total_minor
+             FROM sales
+             WHERE status = 'voided' AND DATE(created_at, '{tz}') = DATE('now', '{tz}')
+             GROUP BY currency
+             ORDER BY void_total_minor DESC, currency"
+        ))?;
+        let rows = stmt.query_map([], |row| {
+            Ok(EodVoidRow {
+                currency: row.get("currency")?,
+                void_count: row.get("void_count")?,
+                void_total_minor: row.get("void_total_minor")?,
+            })
+        })?;
+        rows.map(|r| Ok(r?)).collect()
     }
 
     /// Today's customer receivable (piutang) collection aggregation, bucketed by

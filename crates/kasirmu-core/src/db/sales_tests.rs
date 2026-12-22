@@ -967,8 +967,12 @@ fn export_daily_summary_counts_completed_sales_only() {
     // 5. The voided money is still reported, by the query that owns it —
     //    completed-only revenue must not make a void vanish from the sheet.
     let voids = s.export_eod_voids().unwrap();
-    assert_eq!(voids.void_count, 1);
-    assert_eq!(voids.void_total_minor, 1150);
+    let void_row = voids
+        .iter()
+        .find(|v| v.currency == "USD")
+        .expect("the void's currency must be on the row");
+    assert_eq!(void_row.void_count, 1);
+    assert_eq!(void_row.void_total_minor, 1150);
 }
 
 /// C5. The EOD body (`export_eod_breakdown`) and the header
@@ -1054,9 +1058,12 @@ fn export_eod_breakdown_reconciles_with_the_daily_summary() {
         "discount {discount_total} must sit inside revenue {header_total}"
     );
 
-    // The void is excluded from revenue and still reported on the sheet.
-    assert_eq!(voids.void_count, 1);
-    assert_eq!(voids.void_total_minor, voided_sale.total.minor_units);
+    // The void is excluded from revenue and still reported on the sheet, in
+    // its own currency's row.
+    let total_void_count: i64 = voids.iter().map(|v| v.void_count).sum();
+    let total_void_minor: i64 = voids.iter().map(|v| v.void_total_minor).sum();
+    assert_eq!(total_void_count, 1);
+    assert_eq!(total_void_minor, voided_sale.total.minor_units);
     assert_eq!(
         header_total,
         cash_sale.total.minor_units + card_sale.total.minor_units,
