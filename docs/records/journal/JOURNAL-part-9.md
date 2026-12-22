@@ -5663,3 +5663,24 @@ git index (1 file, +60/−16).
 `verify-bundle-parity.py --self-test` — SELF-TEST OK (6 cases) + SHELL LADDER OK (6 cases);
 default bundle-parity run — 0 missing keys; `check-comment-citations.mjs` — no findings.
 No push.
+
+## 2026-12-22 — LIC-02-SEAT-FAILOPEN-01: an unreadable seat query no longer admits the activation
+
+**Problem:** `machineLimitExceeded` in `apps/license-server/activate.go` discarded the error
+from the `tenant_machines` seat query (`machines, _ := …`), so a missing or unreadable
+collection read as zero occupied seats and every activation passed the tier limit on both the
+first-activation and re-activation arms.
+
+**Solution:** the helper returns `(string, error)`; a query failure is answered with 500
+"failed to verify the machine seat limit; try again shortly" at both call sites and the key
+stays `unused` for a retry. New `TestMachineLimitFailsClosedWhenTheSeatQueryCannotRun` and
+`TestActivateHandler_ReactivationMissingMachinesCollection`; the existing
+`TestActivateHandler_MissingMachinesCollection` now expects 500 and pins the unused key.
+Controlled RED: restoring `machines = nil` made all three fail (200 / 200 / empty message).
+
+**Commit:** `ca01e577e` — fix(license): fail closed when the machine seat query cannot run
+(3 files, +108/−20).
+
+**Test counts:** `cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'TestMachineLimit|MissingMachinesCollection' -count=1 ./...`
+→ ok 1.8s; full `GOTOOLCHAIN=go1.25.0 go test -count=1 ./...` → ok 137.6s; `gofmt -l .`
+clean. No push.

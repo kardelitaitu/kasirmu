@@ -2469,7 +2469,7 @@ cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'Activate|Activation
 cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 143.6s, ok
 ```
 
-**Follow-up (recorded, not fixed):** the query error is discarded (`machines, _ := …`), so an unreadable `tenant_machines` collection reads as zero seats and admits the activation — the same fail-open shape the detector’s `countRecordsByFilter` had to be repaired for. Admitting an activation is the cheaper direction to fail, but it is an assumption, not a decision written down anywhere.
+**Follow-up (was recorded, not fixed — now CLOSED 2026-12-22):** the query error was discarded (`machines, _ := …`), so an unreadable `tenant_machines` collection read as zero seats and admitted the activation — the same fail-open shape the detector’s `countRecordsByFilter` had to be repaired for. It is now fail-closed and filed as `LIC-02-SEAT-FAILOPEN-01` below.
 
 ## LIC-03 — an enterprise approval code was marked redeemed AFTER the key was minted, and a failed mark was ignored (`CLOSED 2026-12-10`, landed in `7c028d617`, added 2026-12-10 round 10)
 
@@ -5992,3 +5992,47 @@ validates the prose numbers) is unchanged; the `ipc-parity` figures will drift a
 (`--staged-only` reads the working tree in migration-column-types and bundle-parity) is
 **CLOSED 2026-12-22** — landed in `9a930c18f` (migration column-type checker) and `ea16fc4a9`
 (bundle-parity); see the GI-3 entry above.
+
+## LIC-02-SEAT-FAILOPEN-01 — an unreadable seat query admitted the activation (`CLOSED 2026-12-22`, landed in `ca01e577e`, added 2026-12-22 round 15)
+
+**Was:** `machineLimitExceeded` (`apps/license-server/activate.go`) discarded the error from
+`app.FindRecordsByFilter("tenant_machines", …)` (`machines, _ :=`), so a missing or unreadable
+`tenant_machines` collection read as zero occupied seats and every activation passed the tier
+limit. Both activation arms were affected (first activation and re-activation); the existing
+`TestActivateHandler_MissingMachinesCollection` pinned the wrong direction explicitly
+("machine registration is non-fatal" → expect 200). This is the open follow-up left by
+`LIC-02` when it fixed the revoked-seat predicate.
+
+**Fix:** `machineLimitExceeded(app core.App, tenantID, machineID, tier string, max int) (string, error)`
+returns the query failure as an error; both call sites log it and answer
+`500 {"error": "failed to verify the machine seat limit; try again shortly"}` instead of
+admitting the activation or returning the cached subscription. The key stays `unused` so the
+caller can retry. No new decision was needed: the register had already recorded that admitting
+an activation is cheaper but unwritten, and fail-closed is the direction the rest of the seat
+limit uses.
+
+**Proven by:**
+- `apps/license-server/machine_limit_test.go`:
+  `TestMachineLimitFailsClosedWhenTheSeatQueryCannotRun` — a missing `tenant_machines`
+  collection returns an error and no limit message.
+- `apps/license-server/handler_test.go`:
+  `TestActivateHandler_MissingMachinesCollection` — now expects 500, no `signed_payload`, and
+  the key still `unused` (was pinned to 200); and
+  `TestActivateHandler_ReactivationMissingMachinesCollection` — the re-activation arm answers
+  500 and does not return the cached subscription.
+- Controlled RED: restoring `machines = nil` on the query error made all three tests fail
+  (`got 200` on both handler arms, `got msg=""` on the unit arm); restored green.
+- The existing `TestMachineLimitCountsOnlyUnrevokedMachines`,
+  `TestMachineLimitAllowsANewMachineWhenEverySeatWasRevoked` and
+  `TestActivateHandler_SameTenantKeyReuse` stayed green.
+
+**Re-derive, verbatim:**
+
+```bash
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'TestMachineLimit|MissingMachinesCollection' -count=1 ./...
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 137.6s, ok
+```
+
+**Remaining risk / follow-up:** the `registerMachine` save failure after a successful limit
+check is still logged non-fatal (the subscription is already valid); that is a separate
+durability choice and is unchanged here.
