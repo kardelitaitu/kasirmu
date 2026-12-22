@@ -3520,3 +3520,13 @@ next unit's input.
 
 Next unit: triage `money-auditor`'s suspects against the allocation invariants (parts sum to the whole, no float,
 guards judged on the written value), and take the first reachable one to a Red.
+
+### Round 104 — REFUND-SPEND-CONVERSION-WRAP-01 (fixed)
+
+A subagent's sweep of db allocation sites paid off where a heuristic had not: the defect was a sign flip
+inside a guard, not a missing guard. `as i64` on a prorated money quotient wrapped negative, turning
+`MAX(spend - x, 0)` into a credit. Fixed by clamping (`3541f325c`), pinned by a red-first test.
+
+Next unit: the auditor's second suspect (`refunds.rs:338-339`, the documented per-line `+1` tolerance) stays
+OUT of scope — it is documented as intentional and the sale-level bound caps it. The better follow-up is the
+same class elsewhere: grep every `as i64` / `as i32` on a value derived from a division, in `crates/`.

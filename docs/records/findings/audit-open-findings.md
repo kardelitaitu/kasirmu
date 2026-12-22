@@ -7827,3 +7827,33 @@ validate against) and is already receipted by `sync_applied_items.effect_key`
 (`REFUND-ABSENT-SALE-REPLAY-01`); the per-line QUANTITY cap (`create_refund` step 0b) is not
 mirrored here — it needs `sale_lines` to compare against and is tracked as the remaining
 parity gap, not a regression.
+
+---
+
+## REFUND-SPEND-CONVERSION-WRAP-01 — a refund that CREDITS lifetime spend (FIXED `3541f325c`)
+
+**Found:** 2026-12-23, round 104, by a subagent auditing `crates/kasirmu-core/src/db/**` allocations, then
+confirmed by a failing test.
+
+**Class:** unchecked narrowing (`as i64`) of a money quotient. No errant guard — the guard itself was fed a
+value with the wrong sign.
+
+**Trigger.** `reverse_customer_spend_on_refund` (`crates/kasirmu-core/src/db/refunds.rs`) converts the refund
+into base currency when `sale_base_total_minor != sale_total_minor`: `num = refund × base`, `den = total`,
+half-up in i128, then `((num * 2 + den) / (den * 2)) as i64`. A base total far above the sale total — both
+client-supplied on `complete_sale` (`crates/kasirmu-bridge/src/pos/checkout.rs:427`) and on the sync lane's
+replay — makes the quotient exceed `i64::MAX`, and `as` wraps it negative. The clamped UPDATE is
+`MAX(total_spent_minor - ?1, 0)`, so subtracting a negative INCREASES the column: the refund becomes a credit.
+
+**Measured.** `refund_total_minor = 1000`, `sale_total_minor = 1`, `sale_base_total_minor = i64::MAX` →
+quotient `9.223e21` → `as i64` = **-1000** → a customer at 500 ended at **1500**.
+
+**Blast radius.** CRM only (`customers.total_spent_minor`, which drives loyalty tiering and reports), never
+drawer cash — which is exactly why it went unnoticed: nothing on the receipt or the till total disagrees.
+
+**Fix.** `checked_mul(2) → checked_add(den) → / (den * 2) → i64::try_from(..).ok() → unwrap_or(i64::MAX)`.
+An unrepresentable conversion means "the whole lifetime spend is refunded", never "the customer gains".
+
+**Regression test.** `a_base_currency_conversion_cannot_wrap_into_a_credit`
+(`crates/kasirmu-core/src/db/refunds_tests.rs`) — proven RED at `left: 1500, right: 0`. Module 61/61, clippy
+`-D warnings` clean, `check-rust-doc-paths.py` clean.

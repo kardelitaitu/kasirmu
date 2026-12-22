@@ -6688,3 +6688,23 @@ The per-line tax policy at `checkout.rs:499,883` is a different knob.
 Left OPEN on purpose: applying it changes printed totals, tendered/change, receivables and every downstream sum
 (money semantics, owner's call), while removing it deletes a compliance claim. Recorded with the negative
 evidence so nobody assumes a rounded total because the profile said so.
+
+## Round 104 (2026-12-23, ~00:14 +07) — a refund that CREDITS the customer
+
+A subagent audited every allocation/proration site under `crates/kasirmu-core/src/db/` and reported the
+db layer mostly free of true split code, with one unchecked narrowing worth a look:
+`refunds.rs`'s base-currency conversion narrowed an i128 quotient with `as i64`.
+
+It is a real defect, and the trigger is a rebate in the wrong direction: `refund_total × base / sale_total`
+is computed half-up in i128, then cast. A client-supplied `sale_base_total_minor` far above `sale_total_minor`
+(no column bounds one against the other) pushes the quotient past `i64::MAX` and the cast wraps NEGATIVE, so
+`MAX(total_spent_minor - ?, 0)` subtracts a negative. Measured RED: refund 1000 at base `i64::MAX` against a
+sale total of 1 wrapped to exactly `-1000`, and a customer who had spent 500 ended at **1500** — a refund
+that credits.
+
+Fix `3541f325c`: `checked_mul(2) → checked_add(den) → / (den*2) → i64::try_from → unwrap_or(i64::MAX)`.
+An unrepresentable conversion now means "the whole lifetime spend is refunded", never "the customer gains".
+Module 61/61, clippy `-D warnings` clean, the Rust doc-path citation gate clean (1466 files).
+
+Lesson worth keeping: the auditor ranked this "low impact, CRM only" and it still flipped the sign of a money
+column. Impact ranking is not a reason to skip a sign bug — the direction of a clamp is the whole contract.
