@@ -833,10 +833,21 @@ fn right_pad(s: &str, width: usize) -> String {
 /// margin that [`right_pad`]-padded line items and `separator()` reach —
 /// visible as the `Total` column edge jagging against the item rows.
 fn right_line(label: &str, value: &str, width: usize) -> String {
-    let gap_cells = width.saturating_sub(cell_width(label) + cell_width(value));
+    let cells = cell_width(label) + cell_width(value);
+    let gap_cells = width.saturating_sub(cells);
     if gap_cells == 0 {
-        // No room to align: emit a single space and let the line overflow.
-        format!("{label} {value}")
+        if cells == width {
+            // Exact fit: the label and value already fill the page, there is
+            // no cell left for a separator. Emitting one anyway made the line
+            // width+1 and a 32-cell printer wrapped the amount onto a line of
+            // its own — the one case where a "right-aligned" amount was not on
+            // the same line as its label.
+            format!("{label}{value}")
+        } else {
+            // Genuinely too long: keep the separator so the value stays
+            // readable; the line overflows and the printer wraps it.
+            format!("{label} {value}")
+        }
     } else {
         format!("{label}{}{value}", " ".repeat(gap_cells))
     }
