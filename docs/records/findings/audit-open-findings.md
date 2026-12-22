@@ -9558,3 +9558,49 @@ mixture, so the code carries a doc-comment limitation (`get_shift_report`) point
 **Contrast.** The EOD sheet went the other way in rounds 84-86 (`EOD-MIXED-CURRENCY-SUM-01`,
 `EOD-RECEIVABLE-CURRENCY-MIX-01`, `EOD-VOID-CURRENCY-MIX-01`) because a report *can* pick a headline currency and
 expose the rest; a cash drawer cannot — it is one physical box, which is exactly why the fix needs policy first.
+
+## EOD-MOBILE-MIXED-CURRENCY-SUM-01 — VERIFIED
+
+**Status:** VERIFIED (2026-12-23, commit `39eb5ff0d`).
+**Severity:** medium — the tablet's daily sheet claimed a revenue number that is true in no currency.
+
+### Symptom
+
+The tablet's EOD report (`apps/mobile-tauri/src/commands/history.rs`, both the plain and the session-scoped
+builder) summed `export_daily_summary` and `export_eod_breakdown` across currencies: `total_revenue` was the sum
+of every completed sale, `payment_breakdown` carried one row per `(method, currency)` with no currency label,
+and `void_count`/`void_total` came from every voided sale. The same class of defect the desktop bridge fixed in
+`EOD-MIXED-CURRENCY-SUM-01` (round 84) — the mobile twin had been left unpatched, and the mobile target then
+stopped compiling because `export_eod_voids` had changed shape underneath it.
+
+### Measurement (this round's fixture)
+
+Same store, same day, `payments` rows present:
+
+| sales | old `total_revenue` | old `total_sales` | old `payment_breakdown` |
+|---|---|---|---|
+| USD 5 000 cash + IDR 500 000 cash | 505 000 | 2 | `[("cash", 500 000), ("cash", 5 000)]` |
+
+Neither `IDR 505 000` nor `USD 505 000` exists: the number is a cross-currency addition.
+
+### Repair
+
+`headline_currency(&[DailySummaryRow])` mirrors the bridge rule — the currency with the largest completed-sales
+total wins, an exact tie falls to the alphabetically first code (deterministic, not query-order dependent), and an
+empty day keeps the historical `"USD"` default. Every headline figure is then filtered to that currency:
+`total_revenue`, `total_sales`, `payment_breakdown`, `discount_*`, and the void totals (so a USD void is not
+claimed by an IDR sheet). The mobile DTO is unchanged — no new wire field was needed.
+
+### Proof
+
+New test `export_eod_report_scoped_does_not_sum_across_currencies` asserts headline `IDR`, revenue 500 000,
+`total_sales == 1`, no leaked breakdown row, and `void_count == 0` with a voided USD sale in the window.
+Sabotage (restore the cross-sum) → `left: 505000 right: 500000`, exactly the measured defect. Restored: mobile
+lib suite `810 passed; 0 failed`.
+
+### Accompanying build repair
+
+`apps/mobile-tauri/src/commands/purchasing_tests.rs` fixtures were missing the `location_id` field that
+`c638a4e38` added to `PurchaseOrder` / `CreatePurchaseOrderArgs`, so the mobile test target did not compile at
+HEAD; the two `PurchaseOrder` literals and one `CreatePurchaseOrderArgs` literal now pass `location_id: None`
+(the canonical default location, ADR-18/ADR-19).
