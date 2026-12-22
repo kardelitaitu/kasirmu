@@ -3104,3 +3104,101 @@ fn sqlite_only_a_constraint_violation_is_a_row_verdict() {
         "a non-SQLite error is never a row verdict"
     );
 }
+
+/// A Postgres row-decode failure on the anchor/high-water reads must not be
+/// collapsed into "empty queue" — `Ok(None)`.
+///
+/// The SQLite arm already propagates a decode error from `query_row`, but the
+/// Postgres arms ended in `.try_get(...).ok().flatten()`, which returned
+/// `Ok(None)` for a failed decode. `newest_created_at` then reported an empty
+/// queue, so `restamp_for_delivery` could store a row behind the tenant's real
+/// high-water mark and the peer would never pull it.
+#[tokio::test]
+async fn sqlite_anchor_and_high_water_decode_failures_are_errors() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let before = crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get();
+
+    // A schema whose MIN/MAX result cannot decode as Option<String>.
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute_batch(
+                "DROP TABLE offline_queue;
+             CREATE TABLE offline_queue (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, created_at INTEGER NOT NULL);
+             INSERT INTO offline_queue (id, tenant_id, created_at) VALUES ('i1', 'tenant-a', 100);",
+            )
+            .expect("replace fixture");
+    }
+
+    // The min-scan keeps returning None by design, but it must be REPORTED.
+    assert!(store.oldest_created_at("tenant-a").await.is_none());
+    assert_eq!(
+        crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get(),
+        before + 1.0,
+        "a decode failure on the anchor read must be counted, not silently look like an empty queue"
+    );
+
+    // The high-water read has no `None` fallback: a decode failure is an error.
+    let err = store
+        .newest_created_at("tenant-a")
+        .await
+        .expect_err("a decode failure on the high-water read must not look like an empty queue");
+    assert!(!err.is_empty());
+}
+
+/// The same contract against Postgres: a decode failure on `newest_created_at`
+/// is `Err`, and `oldest_created_at` still returns None while counting the skip.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable");
+    };
+    let store = SyncStore::postgres(pool.clone());
+
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                "DROP TABLE offline_queue;
+                 CREATE TABLE offline_queue (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, created_at BIGINT NOT NULL);
+                 INSERT INTO offline_queue (id, tenant_id, created_at) VALUES ('i1', 'tenant-a', 100);",
+            )
+            .await
+            .unwrap();
+    }
+
+    let before = crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get();
+    assert!(store.oldest_created_at("tenant-a").await.is_none());
+    assert_eq!(
+        crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get(),
+        before + 1.0,
+        "a Postgres decode failure on the anchor read must be counted, not silently look like an empty queue"
+    );
+
+    let err = store.newest_created_at("tenant-a").await.expect_err(
+        "a Postgres decode failure on the high-water read must not look like an empty queue",
+    );
+    assert!(!err.is_empty());
+
+    // Cleanup: drop the throwaway database (same pattern as the sibling PG tests).
+    drop(store);
+    drop(pool);
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}
