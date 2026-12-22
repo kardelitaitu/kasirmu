@@ -3432,3 +3432,15 @@ Next unit: run the five invocation-red checkers exactly as `scripts/check.sh` in
 prove them green that way or record them as broken invocations — a checker that only works when a
 human types its arguments is a checker the CI lane is not running. Then take the next OPEN register
 entry with a reachable path.
+
+### Round 96 (2026-12-22) — the invocation reds were mine
+
+All five were correctly wired in `scripts/check.sh` with arguments my bare runs omitted; ten of twelve
+checker+self-test invocations are green, one was another lane's transient compile error, one needs a
+coverage report by design. The one real red — `verify-core-size.py` at +27 — was UNCOMMITTED db work
+(no commit since the raise), i.e. the ratchet measures the working tree.
+
+Next unit: hunt where the round-95/96 sweeps found no gate at all — the UI side has no equivalent of
+`check-write-transactions.py` or the core-size ratchet, and `ui/src/features/sales/payment/` is where
+money strings are parsed and rounded. Concretely: prove or refute that every `parseMinorUnits` call site
+passes a currency-derived exponent, then pick the first one that does not.

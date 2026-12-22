@@ -6539,3 +6539,28 @@ fact: the measure is crate-wide, so splitting a module moves it by zero.
 Worth saying plainly: the ceiling was left with zero headroom, exactly at the measured count, because
 padding it would be a number nobody can attribute. If another lane's commit turns this red again
 within the hour, that is the gate doing its job, not a defect in this raise.
+
+## Round 96 (2026-12-22, ~23:29 +07) — the five reds were mine; the sixth was someone else's uncommitted work
+
+Took round 95's next unit: run the "invocation-red" checkers the way `scripts/check.sh` runs them.
+They are all wired, with the arguments I had omitted — `check-query-plans.py --check` (`check.sh:754`,
+plus `--self-test` at `:758`), `verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml`
+(`:495`), `verify-architecture-boundaries.py --strict` (`:361`), `verify-commit-subjects.py --range
+origin/main..HEAD` (`:1942`), `verify-coverage-floors.py` (`:596`, with a guarded stub at `:591` for the
+no-report case), `verify-core-size.py` (`:954`).
+
+Twelve invocations (each checker plus its `--self-test`): ten green. `check-query-plans.py --check` was
+rc=2 on a transient compile error in `kasirmu-core` (another lane mid-edit). `verify-coverage-floors.py`
+is rc=1 BY DESIGN without `coverage-probe.json` — it prints the exact `cargo llvm-cov` command and names
+the bridge exclusion, and `check.sh` runs a stub when the report is absent, so that is not a hole.
+
+And `verify-core-size.py` was red again two minutes after `f9e33440c` raised it: db 28523 vs 28496 (+27).
+`git log f9e33440c..HEAD -- crates/kasirmu-core/src/db` prints NOTHING, so the +27 is uncommitted work in
+the shared tree, not a commit. That is worth recording as a property rather than a defect: the ratchet
+measures the working tree, so any lane's in-flight db edit turns it red and the lane that commits next
+owns the decision. Raising the ceiling for a number nobody has committed would be measuring a draft.
+
+One drift check done on the way, negative: the UI exponent table (`ui/src/types/domain.ts:322-326`) and
+the canonical Rust one (`foundation/src/money.rs:97-103`) agree exactly — 7 zero-exponent currencies
+(IDR JPY KRW VND CLP ISK HUF), 5 three-exponent (KWD OMR BHD JOD TND), default 2. A mismatch there would
+be a 100x money bug, so it is worth knowing it is absent.
