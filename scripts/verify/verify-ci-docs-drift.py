@@ -402,6 +402,41 @@ def job_body_from_text(text: str, job: str) -> str | None:
     return "\n".join(body) if found else None
 
 
+def declared_step_names(text: str, job: str) -> set[str] | None:
+    """Step names of `job` that are really steps, ignoring block scalars.
+
+    A `run: |` body carries arbitrary shell text, and all four live workflows
+    contain lines there that read `- name: ...`. Matching the raw job body lets such
+    a decoy count as a declared step, so a record naming the decoy grades green
+    while enforcing nothing -- the silent-coverage failure this check exists for,
+    recreated one level down. Everything indented deeper than a `key: |` / `key: >`
+    line is text, not YAML, and is skipped here.
+
+    Returns None when the job is not declared; callers stay silent on that and
+    leave the finding to dangling_ci_refs.
+    """
+    body = job_body_from_text(text, job)
+    if body is None:
+        return None
+    names: set[str] = set()
+    block_indent: int | None = None
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if block_indent is not None:
+            if indent > block_indent:
+                continue  # inside a block scalar: text, never a step
+            block_indent = None
+        m = re.match(r"^\s*-\s+name:\s*(.+?)\s*$", line)
+        if m:
+            names.add(m.group(1).strip().strip("\"'"))
+        if re.match(r"^\s*(?:-\s+)?[\w.-]+:\s*[|>][-+]?\s*$", line):
+            block_indent = indent
+    return names
+
+
 def ci_steps_inside_claimed_job(
     gates: list[dict], texts: dict[str, str] | None = None
 ) -> list[str]:
@@ -415,7 +450,8 @@ def ci_steps_inside_claimed_job(
     the same silent-coverage failure `dangling_ci_refs` exists for, one level down.
 
     Scoped to the CLAIMED job's body on purpose: a step name appearing elsewhere in
-    the workflow is not evidence, and a name inside a comment is not a step. Records
+    the workflow is not evidence, and neither a name inside a comment nor a `name:`
+    line inside a `run: |` block is a step. Records
     with no `ci.steps` make no claim and are skipped.
 
     `texts` maps workflow file name -> content so the self-test never touches
@@ -442,13 +478,9 @@ def ci_steps_inside_claimed_job(
         text = texts.get(wf)
         if text is None:
             continue
-        body = job_body_from_text(text, job)
-        if body is None:
+        declared = declared_step_names(text, job)
+        if declared is None:
             continue
-        declared = {
-            m.group(1).strip().strip("\"'")
-            for m in re.finditer(r"^\s*-?\s*name:\s*(.+?)\s*$", body, re.M)
-        }
         for step in steps:
             if not isinstance(step, str) or not step.strip():
                 continue
@@ -1054,6 +1086,10 @@ def self_test() -> int:
             "      - name: Rendered artifacts are tracked\n"
             "        run: python3 scripts/verify/verify-ftl-orphans.py\n"
             "      # a COMMENT naming a step is not a step\n"
+            "      - name: \"Quoted step name\"\n"
+            "        run: |\n"
+            "          set -e\n"
+            "          - name: decoy-not-a-step\n"
             "  other-job:\n"
             "    runs-on: ubuntu-latest\n"
             "    steps:\n"
@@ -1085,6 +1121,13 @@ def self_test() -> int:
               ci_steps_inside_claimed_job(
                   step_rec(["Rendered artifacts are tracked"], job="ghost"),
                   STEP_DOCS), [])
+        check("a quoted step name resolves",
+              ci_steps_inside_claimed_job(step_rec(["Quoted step name"]), STEP_DOCS), [])
+        # A decoy: the line IS in the job body, inside a run: | block, so it is
+        # shell text rather than a step. An optional-dash regex counts it, and the
+        # rule then goes deaf for any record naming that decoy.
+        check("a name: line inside a run block is not a declared step",
+              len(ci_steps_inside_claimed_job(step_rec(["decoy-not-a-step"]), STEP_DOCS)), 1)
         # Control: the manifest as it stands makes no such claim.
         check("current gates.json claims no step its job does not run",
               ci_steps_inside_claimed_job(full), [])
