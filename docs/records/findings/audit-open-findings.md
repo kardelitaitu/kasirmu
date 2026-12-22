@@ -9781,3 +9781,44 @@ store carries or nulls a dangling one, counting the latter; a post-commit messag
 constraint failed), GREEN after (line present, rate null, tax_minor 10 kept). Binary probe: the same package now imports
 with the stderr note `4 sale line(s) imported WITHOUT a tax_rate_id`. `cargo test -p kasirmu-cli --lib` -> 209 passed;
 clippy clean.
+
+## SHELL-PARITY-DUPLICATED-COMMANDS — OPEN (two of four ported)
+
+**Status:** OPEN (2026-12-23; `currencies` and `exchange_rates` ported in `9f2940ddb`; `features` and
+`promotions` remain duplicated).
+**Severity:** low per instance, high in aggregate — each duplicate is a second permission order and a second
+business rule that can drift from the desktop one.
+
+### Measurement (the sweep that finds them)
+
+```bash
+for f in apps/mobile-tauri/src/commands/*.rs; do case "$f" in *_tests.rs) continue;; esac
+  s=$(grep -c "Store::new(" "$f"); d=$(grep -c "kasirmu_bridge::" "$f")
+  [ "$s" -gt 0 ] && [ "$d" -eq 0 ] && echo "$(basename "$f" .rs) store=$s bridge=0"; done
+```
+
+Before `9f2940ddb` the answer was `currencies`, `exchange_rates`, `features`, `promotions`. The desktop shell
+delegates all four to `kasirmu_bridge::{currency,features,promotions}`; the tablet carried its own bodies.
+
+### What changed
+
+`apps/mobile-tauri/src/commands/{currencies,exchange_rates}.rs` are now thin IPC shapes over
+`kasirmu_bridge::currency`, mirroring the desktop files: same command names, parameter lists and
+`Result<_, AppError>` returns; bodies deleted (−208 net lines). The four tests in each file still pass; the
+files' `#[cfg(test)] #[path = …_tests.rs] mod tests;` footers were restored after the rewrite dropped them —
+a whole-file rewrite that loses a test wiring loses its tests silently (caught by `cargo test … --lib currencies::`
+reporting 0 matched tests).
+
+### The sweep had a matching blind spot (fixed in the same commit)
+
+The tablet's registration-gate sweep classifies a delegating command as gated only when the bridge file stem
+equals the shell module name. `currencies` and `exchange_rates` are both served by
+`crates/kasirmu-bridge/src/currency.rs`, whose stem is `currency`, so the port turned three sweep legs red:
+`drift_pin_three_way_partition_is_complete_and_sums`, `drift_pin_debt_ceilings_only_shrink`, and
+`drift_pin_generated_ledger_is_the_sweeps_own_output`. The sweep now carries a narrow alias (only while
+`currency` still names a permission), so a bridge module that stops gating cannot hide behind it.
+
+### Remaining work
+
+`features` (552 lines) and `promotions` (233 lines) still duplicate `kasirmu_bridge::features` /
+`kasirmu_bridge::promotions`; port them the same way when unfrozen.
