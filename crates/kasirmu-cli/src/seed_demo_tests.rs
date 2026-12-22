@@ -290,3 +290,47 @@ fn demo_tender_rows_splits_a_split_sale_in_two() {
         "a one-minor-unit total cannot carry two non-zero tenders"
     );
 }
+
+/* ── per-store directory resolution and read errors ─────────────────── */
+
+/// A directory that cannot be read is not an empty directory.
+///
+/// `seed_store_databases` read `db_dir` with `if let Ok(dir) = read_dir(..)`,
+/// so an unreadable directory (permissions, wrong path) looked the same as
+/// "no store-*.sqlite files here": the per-store loop was skipped, the command
+/// printed its no-files note, and still exited 0 with `Done.`.
+#[test]
+fn seed_store_databases_propagates_a_directory_read_failure() {
+    let dir = kasirmu_test_support::tempdir();
+    let not_a_dir = dir.path().join("store-dir-is-a-file");
+    std::fs::write(&not_a_dir, b"not a directory").unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+
+    let err = seed_store_databases(&not_a_dir, &args, "unused-main.db")
+        .expect_err("an unreadable per-store directory must fail the seed");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("store-dir-is-a-file"),
+        "the error must name the directory: {rendered}"
+    );
+}
+
+/// A bare `--db kasir.db` has an EMPTY parent, not the current directory.
+///
+/// `Path::new("kasir.db").parent()` is `Some("")`, so the old
+/// `.parent().unwrap_or(".")` left `db_dir` empty and `read_dir("")` failed
+/// (silently, see above): per-store `store-*.sqlite` databases beside a bare
+/// relative `--db` were never seeded.
+#[test]
+fn store_db_directory_resolves_a_bare_filename_to_the_current_directory() {
+    use std::path::PathBuf;
+
+    assert_eq!(store_db_directory("kasir.db"), PathBuf::from("."));
+    assert_eq!(store_db_directory("var/kasir.db"), PathBuf::from("var"));
+    assert_eq!(store_db_directory("/tmp/kasir.db"), PathBuf::from("/tmp"));
+}

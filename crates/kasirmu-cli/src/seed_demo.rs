@@ -127,13 +127,24 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
     // data. Products, categories, inventory, and customers need to be
     // present in those files too (but not sales — those are different
     // per store).
-    let db_dir = std::path::Path::new(db_path)
-        .parent()
-        .unwrap_or(std::path::Path::new("."));
-    seed_store_databases(db_dir, args, db_path)?;
+    let db_dir = store_db_directory(db_path);
+    seed_store_databases(&db_dir, args, db_path)?;
 
     eprintln!("Done.");
     Ok(())
+}
+
+/// Resolve the directory that holds the per-store databases beside `db_path`.
+///
+/// A bare relative filename has an EMPTY `p.parent()` (`Some("")`), which
+/// `read_dir("")` rejects; the old `.parent().unwrap_or(".")` therefore
+/// silently skipped per-store seeding for `--db kasir.db`. The empty parent
+/// resolves to the current directory instead.
+fn store_db_directory(db_path: &str) -> std::path::PathBuf {
+    match std::path::Path::new(db_path).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    }
 }
 
 /// Find and seed all `store-*.sqlite` databases in `db_dir` with
@@ -146,43 +157,49 @@ fn seed_store_databases(
 ) -> Result<()> {
     let mut found = false;
 
-    if let Ok(dir) = std::fs::read_dir(db_dir) {
-        for entry in dir.flatten() {
-            let path = entry.path();
-            let fname = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
+    let dir = std::fs::read_dir(db_dir)
+        .with_context(|| format!("reading per-store database directory {}", db_dir.display()))?;
+    for entry in dir {
+        let entry = entry.with_context(|| {
+            format!(
+                "reading a directory entry under per-store database directory {}",
+                db_dir.display()
+            )
+        })?;
+        let path = entry.path();
+        let fname = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
 
-            // Match store-*.sqlite but exclude WAL/SHM/index files
-            if !is_store_db_filename(&fname) {
-                continue;
-            }
-            // Skip journal/WAL files that happen to match the pattern
-            if fname.ends_with("-wal") || fname.ends_with("-shm") {
-                continue;
-            }
-
-            found = true;
-            eprintln!("\nSeeding per-store DB: {fname}");
-
-            let store_conn = rusqlite::Connection::open(&path)
-                .with_context(|| format!("opening store db {}", path.display()))?;
-            store_conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-
-            // Run migrations on the store DB (idempotent)
-            {
-                let mut mconn = rusqlite::Connection::open(&path)?;
-                kasirmu_core::migrations::run(&mut mconn)
-                    .with_context(|| format!("migrating store db {}", path.display()))?;
-            }
-
-            // Copy reference data from main to store DB
-            copy_reference_data(main_db_path, &store_conn)?;
-
-            store_conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-            eprintln!("  ✅ store DB seeded");
+        // Match store-*.sqlite but exclude WAL/SHM/index files
+        if !is_store_db_filename(&fname) {
+            continue;
         }
+        // Skip journal/WAL files that happen to match the pattern
+        if fname.ends_with("-wal") || fname.ends_with("-shm") {
+            continue;
+        }
+
+        found = true;
+        eprintln!("\nSeeding per-store DB: {fname}");
+
+        let store_conn = rusqlite::Connection::open(&path)
+            .with_context(|| format!("opening store db {}", path.display()))?;
+        store_conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+
+        // Run migrations on the store DB (idempotent)
+        {
+            let mut mconn = rusqlite::Connection::open(&path)?;
+            kasirmu_core::migrations::run(&mut mconn)
+                .with_context(|| format!("migrating store db {}", path.display()))?;
+        }
+
+        // Copy reference data from main to store DB
+        copy_reference_data(main_db_path, &store_conn)?;
+
+        store_conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        eprintln!("  ✅ store DB seeded");
     }
 
     if !found {
