@@ -627,11 +627,51 @@ pub(super) fn apply_refund_with_sale_in_tx(
     // read, never substituted: a NULL local tenant binds NULL and the column's
     // own NOT NULL constraint refuses the row rather than the refund silently
     // becoming 'default'.
-    let tenant_id: Option<String> = tx.query_row(
-        "SELECT tenant_id FROM sales WHERE id = ?1",
+    let (tenant_id, sale_total, sale_currency): (Option<String>, i64, String) = tx.query_row(
+        "SELECT tenant_id, total_minor, currency FROM sales WHERE id = ?1",
         rusqlite::params![payload.sale_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    // ORIGINATOR PARITY (COR-26): `Store::create_refund` refuses a refund
+    // denominated in a currency other than the sale's, because the cumulative
+    // SUM below is per currency — a foreign-currency refund would compare
+    // minor units against the wrong total and, once recorded, escapes the
+    // cap that the next same-currency refund is measured against (so the
+    // originator would happily allow a second full refund in the sale's
+    // currency). The wire is not a validator: a corrupt or buggy peer can
+    // ship this payload. Measured 2026-12-22: a 5,000 refund applied against
+    // a 1,000 sale because this arm inserted the payload unchecked.
+    if payload.currency != sale_currency {
+        return Err(CoreError::CurrencyMismatch(
+            sale_currency,
+            payload.currency.clone(),
+        ));
+    }
+    // ORIGINATOR PARITY (COR-25): the cumulative money cap, read FAIL-CLOSED
+    // (a failed SUM must abort, never read as "no refunds yet").
+    let already_refunded: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
+        rusqlite::params![payload.sale_id, payload.currency],
         |row| row.get(0),
     )?;
+    let after = already_refunded
+        .checked_add(payload.total_minor)
+        .ok_or_else(|| CoreError::Validation {
+            field: "total",
+            message: "refund total overflow".into(),
+        })?;
+    if after > sale_total {
+        return Err(CoreError::Validation {
+            field: "total",
+            message: format!(
+                "refund total {} exceeds refundable balance {} for sale {} (already refunded {})",
+                payload.total_minor,
+                sale_total - already_refunded,
+                payload.sale_id,
+                already_refunded
+            ),
+        });
+    }
     tx.execute(
         "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at, tenant_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

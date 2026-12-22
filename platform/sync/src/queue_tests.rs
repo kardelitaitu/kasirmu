@@ -3406,3 +3406,77 @@ fn complete_sale_arm_applies_a_sale_settled_elsewhere() {
     assert!(queue.apply_remote_atomic(&store, &remote).unwrap());
     assert_eq!(inventory_qty(&store, "COFFEE"), 48);
 }
+
+/// A remote refund is money the receiving terminal credits. The originator
+/// refuses (a) a currency other than the sale's and (b) a cumulative total
+/// above the sale; this arm used to insert the payload unchecked, so a peer
+/// shipping 5,000 against a 1,000 sale was applied — stock credited, loyalty
+/// reversed, analytics netted past zero — and the originator's own per-currency
+/// cap could no longer refuse an honest second refund (measured 2026-12-22,
+/// REMOTE-REFUND-NO-PARITY-01). Both guards are re-checked on the wire.
+#[test]
+fn a_remote_refund_above_the_sale_or_in_another_currency_is_refused() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-parity-1", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    let over = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-over-1", "sale-parity-1", 5000),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &over)
+        .expect_err("an over-refund must be refused, not applied");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "total"),
+        other => panic!("expected the cumulative cap to refuse, got {other:?}"),
+    }
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-over-1"), 0);
+
+    // The currency guard: a refund in EUR against a USD sale.
+    let absent = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-eur-1", "sale-parity-1").replace(
+            "\"currency\":\"USD\",\"reason\"",
+            "\"currency\":\"EUR\",\"reason\"",
+        ),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &absent)
+        .expect_err("a foreign-currency refund must be refused");
+    assert!(
+        matches!(err, CoreError::CurrencyMismatch(ref expected, ref got) if expected == "USD" && got == "EUR"),
+        "expected CurrencyMismatch(USD, EUR), got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-eur-1"), 0);
+
+    // An honest partial refund still applies, and its own cap still binds.
+    let partial = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-ok-1", "sale-parity-1", 400),
+    );
+    assert!(
+        queue
+            .apply_remote_atomic_full(&store, &partial)
+            .expect("an in-bounds refund must apply")
+            .applied
+    );
+    assert_eq!(refunds_row_count(&store, "refund-ok-1"), 1);
+    let second = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-over-2", "sale-parity-1", 700),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &second)
+        .expect_err("400 + 700 exceeds the 1,000 sale");
+    assert!(matches!(err, CoreError::Validation { field, .. } if field == "total"));
+}
