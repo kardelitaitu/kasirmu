@@ -7354,3 +7354,39 @@ fixes: `cargo test -p kasirmu-core --lib` → **3789 passed, 0 failed, 1 ignored
 (`args.promotion_ids`) and validated server-side against active/window/scope/min-order —
 that surface is guarded. Nothing here bounds the client's ability to CHOOSE a promotion
 the store configured; that is a configuration question, not a code path.
+
+## GIFT-CARD-REDEEM-AMOUNT-REPLAY-01 — a second redemption on the same sale silently answered with the first (`FIXED 2026-12-22`, found 2026-12-22 round 31)
+
+**Status: FIXED** in `6bfd49db0` — measured, fixed, regressed.
+
+**Defect.** `Store::redeem_gift_card` (`crates/kasirmu-core/src/db/gift_cards.rs:369`) keys
+its replay guard on `(card, sale)` and, on a hit, returned the stored transaction
+regardless of the amount asked for. `uq_gift_card_redeem_sale` (migration 20260901) makes
+`(gift_card_id, sale_id)` structurally single-use for `txn_type = 'redeem'`, so a second
+redemption of a DIFFERENT amount cannot be honoured — but the caller was told `Ok` with the
+earlier transaction and the card balance untouched. Measured before the fix: redeem `200`
+on a sale, then redeem `300` on the same sale → `Ok` carrying the `-200` transaction,
+balance still `800`.
+
+**Blast radius.** The caller books a gift-card tender it believes was applied while the
+card never gave up the difference — under-collection at the point of sale. Any UI flow that
+issues two redemptions of one card against one sale (split tender, an amount correction
+after a partial apply) hits it.
+
+**Fix.** A replay now has to carry the same amount: when the stored redemption's amount
+differs, the call is refused with `Validation { field: "amount_minor" }` naming both
+amounts (formatted in the card's own currency). An exact replay stays idempotent and still
+returns the original transaction and balance.
+
+**Regression test.** `second_redemption_of_a_different_amount_on_the_same_sale_is_refused`
+(`crates/kasirmu-core/src/db/gift_cards_tests.rs`): first redeem 200 → balance 800; second
+redeem 300 refused with `field: "amount_minor"` and a message naming both sides; balance
+stays 800 and exactly one ledger row exists; an exact 200 replay still returns the first
+transaction. Proven red by neutralising the amount comparison. `gift_card` suite 35 passed,
+clippy `-D warnings` clean.
+
+**Related, already guarded (re-read, not changed).** The replay READ itself is fail-closed
+since `redeem_refuses_when_the_idempotency_read_errors_instead_of_double_redeeming`
+(a decode failure propagates instead of reading as "no prior redemption"), and the balance
+decrement is an atomic conditional `UPDATE ... WHERE current_balance_minor >= ?1`
+(PA-01). The defect here was the third layer: what a *successful* replay is allowed to claim.
