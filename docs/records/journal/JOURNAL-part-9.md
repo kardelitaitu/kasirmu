@@ -6063,3 +6063,19 @@ The same defect had a live caller. `RevokedScreen.tsx` asked for an `inventory` 
 **Remaining risks / follow-ups:** the first draft of the five code comments cited `BR-C7`, which is an already-closed row for a different bridge defect (`gather_usage`, register `:401`). That is the false-close class from the 2026-12-10 BR-S2/BR-S11 incident; the rename landed before the register row was written, and `grep -rn BR-C7` now returns only the real row and the plan's reference. `types: []` still means "everything" on both lanes — intentional, and now the only lenient input left. The `export_data` gated twin routes through the same body, so it inherits the refusal without its own test; the ungated twin is the one the revoked screen uses and is covered.
 
 **Id note:** the five code sites and the register row cite `BRIDGE-EXPORT-TYPES-UNKNOWN-01` as of `9fdd2e8df`; the `BR-` spelling from `4988a5060` is superseded because it shares a prefix family with the BR-S2/BR-S11 gate-integrity rows this entry's follow-up cites.
+
+## 2026-12-22 — CITE-TARGET-UNREACHABLE-01: the required comment-citations gate was red at HEAD on three coordinates
+
+**Problem:** `node scripts/checks/check-comment-citations.mjs` exited 1 at HEAD — 3 of 1,386 comment citations pointed at a line that carries nothing. The gate is `required` in `scripts/gates.json` and runs from `scripts/check.sh:1368-1369` and the `static-gates` CI job, so this was a red required gate, not a doc nit. The three: `provisioning_tests.rs:529` cited `setup.rs:370` for a `ctx.lock_global()` that had moved to `:386` (the fn is declared at `:382` and grew underneath the coordinate); and `kasirmu-lua/src/lib.rs:482` plus `lib_tests.rs:368` cited a bare `README.md:16`, which resolves to the 432-line root README whose line 16 is blank — the intent was the 98-line crate README, whose line 16 is the `calc_line_tax` contract row. Same number, different file.
+
+**Solution:** re-derive the drifted coordinate (`setup.rs:370` → `:386`) and qualify the two README citations with the crate path. No prose changed; an unfollowable coordinate is the defect.
+
+**Tests:** the gate itself is the failing test, and it fails for the right reason — it names the citing file, the target and the blank line. Detector proven by that Red: the three were caught with nobody touching the checker.
+
+**Trap recorded:** the gate grades the COMMITTED HEAD blob (self-test case "an uncommitted target edit is invisible"), so a working-tree edit does not move the verdict. Red was observed at the old HEAD, Green only after the commit. Do not read "same three findings after my edit" as a broken gate.
+
+**Verification:** after `23699371e` — gate exit 0, "0 cannot reach what they name (136 historical, 157 unresolvable)"; self-test OK (10 cases); pre-commit gate passed with step 9's `cargo check` on `kasirmu-lua`.
+
+**Commit:** `23699371e` — docs(lua,core): point three comment citations at the lines they name (3 files, +3/−3).
+
+**Remaining risks / follow-ups:** 157 citations are counted "unresolvable" and never graded — that is this gate's measured floor and the next unit. 136 more are exempt as historical under an explicit `dead-ref: ok:`.

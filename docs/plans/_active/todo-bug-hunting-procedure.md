@@ -3042,3 +3042,49 @@ scripts/wtree-guard.sh own` -> verify -> check was clean on both committed paths
 **NEXT UNIT:** the three write_target rows through run_rekey are the closure-precision limit of the
 static walk — resolving which closure is passed into walk_at_rest_rows is the next unit; until then
 the 11 direct no-tx sites stay outside the gate as --callers and --chains themselves do.
+
+### Round 71 (executed 2026-12-22) — gate health: the required comment-citations gate was red at HEAD on three coordinates
+
+**Charter.** When a comment cites `path:line`, the required `comment-citations` gate must resolve that
+coordinate to a line that carries something; a citation nobody can follow is a comment lying about
+the code, and the gate exists so that class cannot accumulate silently.
+
+**Measurement before.** `node scripts/checks/check-comment-citations.mjs` → **exit 1**: 1,386 comment
+citations across 2,237 files, **3 unreachable**. The gate is `required` in `scripts/gates.json`
+(id `comment-citations`), run by `scripts/check.sh:1368-1369` as a plain run plus self-test and by
+`dev-ci.yml`'s `static-gates` job, so this was a red required gate at HEAD — CI unshippable — not a
+cosmetic doc nit.
+
+The three, each read before repair:
+
+1. `crates/kasirmu-core/src/db/provisioning_tests.rs:529` cited `kasirmu-bridge/src/setup.rs:370` for
+   `ctx.lock_global()`. Line 370 is blank; `provision_device` is declared at `:382` and its lock is at
+   `:386`. The coordinate had drifted when the function grew.
+2. `crates/kasirmu-lua/src/lib.rs:482` and 3. `crates/kasirmu-lua/src/lib_tests.rs:368` cited
+   `README.md:16` for the `{rate_bps, is_inclusive}` contract. A bare `README.md` resolves
+   repo-root-relative, and the root README (432 lines) has a blank line 16. The citation meant the
+   crate README (`crates/kasirmu-lua/README.md`, 98 lines), whose line 16 is exactly the
+   `calc_line_tax` contract row — the same number, a different file. Both citations were correct
+   about the line and silent about the file.
+
+**The repair.** `setup.rs:370` → `:386`; the two `README.md:16` citations → `crates/kasirmu-lua/README.md:16`.
+No prose changed: a coordinate that cannot be followed is the defect, and re-deriving it to the line
+that carries the claim is the whole fix (`23699371e`, 3 files, +3/−3).
+
+**A trap worth recording.** The gate grades the **committed HEAD blob**, not the working tree — its
+self-test has an explicit case named "an uncommitted target edit is invisible". Editing the citation
+in the working tree therefore does **not** move the verdict; Red was observed at the old HEAD and
+Green only after the commit. A hunter who edits, re-runs, sees the same three findings, and concludes
+the edit did nothing is reading a correct gate doing its job. Verify this gate post-commit, or read
+`git show HEAD:<path>` rather than the file on disk.
+
+**Verification.** After `23699371e`: gate exit **0** — "1,386 comment citation(s) in 2,237 file(s) at
+HEAD; 0 cannot reach what they name (136 historical, 157 unresolvable)"; self-test "SELF-TEST OK (10
+cases: graded classes, exemption vocabulary, the HEAD round trip)"; pre-commit gate passed, step 9's
+`cargo check` on `kasirmu-lua` included. The gate's own Red on the real finding is the detector proof:
+the three coordinates were caught without anyone editing the checker.
+
+**NEXT UNIT:** the **157 unresolvable** citations are the gate's measured blind spot — counted in the
+summary line and never graded. A census of those (what shape is unresolvable, and how many are
+reachable at all) is the next unit; until then this gate's green means "every citation it could
+resolve, resolved", which is a floor, not a certificate.
