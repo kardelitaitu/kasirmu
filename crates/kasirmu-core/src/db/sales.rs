@@ -331,6 +331,12 @@ fn validate_payment_splits_cover_total(
     total_minor: i64,
 ) -> Result<(), CoreError> {
     let mut sum: i64 = 0;
+    // PAYMENT-SPLIT-NON-CASH-OVERAGE-01: how much of the tender is CASH, because that is
+    // the only leg whose overage is legitimate — the change handed back. Every other
+    // tender that exceeds the bill is money taken twice: nothing in this schema records
+    // a refund of the difference, so the shift close counts it as takings and the
+    // cashier's drawer reads short by the overage.
+    let mut cash: i64 = 0;
     for split in splits {
         if split.amount_minor < 0 {
             return Err(CoreError::Validation {
@@ -347,11 +353,29 @@ fn validate_payment_splits_cover_total(
                 field: "payments",
                 message: "payment split total overflow".into(),
             })?;
+        if split.method.trim().eq_ignore_ascii_case("cash") {
+            cash = cash
+                .checked_add(split.amount_minor)
+                .ok_or_else(|| CoreError::Validation {
+                    field: "payments",
+                    message: "payment split total overflow".into(),
+                })?;
+        }
     }
     if sum < total_minor {
         return Err(CoreError::Validation {
             field: "payments",
             message: format!("payment splits ({sum}) do not cover the sale total ({total_minor})"),
+        });
+    }
+    let excess = sum - total_minor;
+    if excess > cash {
+        return Err(CoreError::Validation {
+            field: "payments",
+            message: format!(
+                "non-cash tenders exceed the sale total by {} minor units; only cash change may exceed the bill",
+                excess - cash
+            ),
         });
     }
     Ok(())

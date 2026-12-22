@@ -2563,6 +2563,77 @@ fn tender(amount_minor: i64) -> Vec<crate::PaymentSplitArg> {
     }]
 }
 
+/// A non-cash tender that exceeds the bill is a double charge, not a change drawer.
+///
+/// PAYMENT-SPLIT-NON-CASH-OVERAGE-01. `validate_payment_splits_cover_total` accepted ANY
+/// over-collection (`sum >= total`), so a card leg above the bill was recorded as takings
+/// with no change column anywhere: the drawer expectation then included money the customer
+/// never parted with. Cash overpayment is different — it is the change the cashier hands
+/// back — so the excess is allowed up to the cash leg and refused beyond it.
+#[test]
+fn non_cash_tender_above_the_bill_is_refused() {
+    let splits = vec![crate::PaymentSplitArg {
+        method: "card".into(),
+        amount_minor: 6000,
+        gateway_reference: None,
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    }];
+    let err = validate_payment_splits_cover_total(&splits, 5000).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "payments",
+                ..
+            }
+        ),
+        "expected a payments validation refusal, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("cash change"),
+        "the message must explain the cash-change exception, got: {err}"
+    );
+}
+
+#[test]
+fn cash_tender_above_the_bill_is_allowed_so_change_can_be_given() {
+    // The counterpart: refusing this would break every cash payment where the
+    // customer pays with a round note and takes change.
+    validate_payment_splits_cover_total(&tender(6000), 5000).unwrap();
+}
+
+#[test]
+fn mixed_tender_may_exceed_the_bill_only_by_its_cash_leg() {
+    let split = |method: &str, amount_minor: i64| crate::PaymentSplitArg {
+        method: method.into(),
+        amount_minor,
+        gateway_reference: None,
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    };
+    // 6000 against a 5000 bill: the 1000 excess is covered by the 2000 cash leg.
+    validate_payment_splits_cover_total(&[split("card", 4000), split("cash", 2000)], 5000).unwrap();
+    // Exactly at the boundary: 1500 excess, 1500 cash.
+    validate_payment_splits_cover_total(&[split("card", 5000), split("cash", 1500)], 5000).unwrap();
+    // A card leg carrying the excess is refused.
+    let err =
+        validate_payment_splits_cover_total(&[split("card", 5500), split("cash", 1000)], 5000)
+            .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "payments",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+}
+
 /// The tender method is normalised at the WRITE, not trusted from the caller:
 /// `sales_checkout.rs:888` lowercases before the INSERT, and the `payments.method`
 /// CHECK constraint only admits the lowercase enum. Two bridge arms build splits
