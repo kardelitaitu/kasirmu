@@ -2414,6 +2414,16 @@ control RUN: `page ids = []` without the lock. 50/50 module green. Commit `e6367
 Lesson for the next rounds: when a finding is blocked on infrastructure, TRY TO START THE
 INFRASTRUCTURE before downgrading it to a record. The container was already on this machine.
 
+### Round 94 (executed 2026-12-22) — transitions that overwrote their own guard
+
+Purchase-order receive (both entry points) and `update_stock_count` checked a status outside the
+transaction and then wrote unconditionally: a double receive re-adds stock, a completed count can be
+overwritten. `3cf003eb1` moves the predicate into the WHERE and treats zero rows as the same
+Validation error. Tests: reachable half + a statement pin (explicitly labelled, not a race).
+
+Defence in depth rather than a reachable defect: one connection behind a mutex, no API route. Known
+cost this round: two foreign compilation breaks in the shared tree, ~6 minutes of waiting.
+
 ### Round 55 (executed 2026-12-14) - bug hunt: the image push counter lost updates, and the census that found it graded 17 phantom doors
 
 **IMG-WORKER-RACE-01 + TOOLING-CWTFQPARAM-01, both closed at 780f03387 / 79071b245.**

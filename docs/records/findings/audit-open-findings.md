@@ -7293,3 +7293,35 @@ clean.
 
 **Residual (unchanged).** An oversized POSITIVE tip is still believed — same class as
 `LOYALTY-SPEND-BASE-TRUST-01`: the sign is now bounded, the magnitude is not.
+
+## `PO-RECEIVE-STALE-STATUS-01` — receive and stock-count transitions overwrote the state they had checked (FIXED 2026-12-22 round 94, `3cf003eb1`)
+
+**Where.** `crates/kasirmu-core/src/db/purchase_orders.rs` — `receive_purchase_order` and
+`receive_purchase_order_with_lines` read the order, assert `status == "approved"`, open a
+transaction, then ran `UPDATE purchase_orders SET status='received' … WHERE id=?` with **no
+status predicate**; `stock_counts.rs::update_stock_count` had the same shape and a comment
+claiming "the guard read above and this UPDATE are one unit of work" — they were not, the read
+was outside the transaction.
+
+**Why it is a defect.** Two receives that both read `approved` (the shape COR-25 fixed in
+refunds) both write, and the second re-adjusts the same lines: a purchase order received twice
+adds its quantity to stock twice. The same class on a stock count overwrites a count another
+session had just completed or cancelled.
+
+**Reachability, stated plainly.** No shipped surface can interleave today — the desktop holds one
+store connection behind a mutex across the whole call, and neither `kasirmu-api` nor
+`kasirmu-local-api` exposes a purchase-order or stock-count route. This is defence in depth
+against the second writer that does not exist yet, bought for two WHERE clauses.
+
+**Fix.** The predicate moved into the statement —
+`… WHERE id=? AND status='approved'` (receive) and
+`… WHERE id=? AND status NOT IN ('completed','cancelled')` (count) — and `changed == 0` returns
+the same Validation error the read produced, with the transaction dropped (rollback). The false
+comment in `stock_counts.rs` is corrected in place.
+
+**Tests.** `receiving_twice_does_not_adjust_stock_twice` pins the reachable half (a second
+receive refused, stock unmoved at 15) and `the_receive_update_is_conditional_on_approved` pins
+the statement itself — 1 row then 0 rows. That second test is a STATEMENT pin, not a race
+reproduction, and fails against the unconditional SQL it replaced; say so rather than pretending
+a single-connection harness can produce the interleave. Verified: `db::purchase_orders` 37/37,
+`db::stock_counts` 27/27.

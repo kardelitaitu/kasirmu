@@ -6492,3 +6492,24 @@ next full run - a flake under parallel PG test DBs, not a consequence of this ch
 compilation break in `crates/kasirmu-core/src/db/mod.rs` (`destination_is_source` missing) cost ~2
 minutes mid-round: another lane was mid-edit, the file now defines it, and the fix needed no change.
 SQLite's arm still restamps before its transaction - recorded in the register, not silently carried.
+
+## Round 94 (2026-12-22, ~23:10 +07) — two transitions that overwrote what they had checked
+
+Took the round-93 hand-off (purchase-order receive, stock-count update). Both read the row OUTSIDE the
+transaction, asserted a status, then wrote the new status unconditionally: two receives both write and
+the second re-adds the ordered qty to stock; a stock count completed by another session gets
+overwritten. `stock_counts.rs` even carried "the guard read above and this UPDATE are one unit of work"
+- the read was before the transaction.
+
+Commit `3cf003eb1`: `AND status='approved'` / `AND status NOT IN ('completed','cancelled')`, `changed
+== 0` returns the same Validation error, tx dropped, false comment corrected. Tests: the reachable
+half (second receive refused, stock unmoved) and a STATEMENT pin (1 row then 0 rows) - labelled as
+such, because a single-connection harness cannot produce the interleave. 37/37 and 27/27.
+
+Honest framing: this is defence in depth, not a reachable defect - one connection behind a mutex and no
+API route to either surface. Two WHERE clauses, bought cheaply.
+
+Cost of the shared tree this round: two separate compilation breaks from other lanes
+(`destination_is_source` in `db/mod.rs`, then a `crate::db::` path in `sales_crud` call sites plus a
+`zz_probe_tip_tests.rs` probe calling an old signature) meant ~6 minutes of waiting between the patch
+and the commit. The UI suite was also run in full while waiting: 845 files, 13,471 tests, all green.
