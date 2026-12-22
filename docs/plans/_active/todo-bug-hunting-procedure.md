@@ -3582,3 +3582,25 @@ Next unit: `ui/src/features/reports/SalesReportScreen.tsx` itself still displays
 while `multiCurrencyPeriod` is true (the screen knows, and the printout now disagrees with the screen). Decide
 whether the headline should show every currency's total as a row — that is a display change with a plain correct
 answer, no conversion needed.
+
+### Round 110 — REPORT-MIXED-CURRENCY-SUMS-01 (DashboardScreen member fixed)
+
+**Refuted first:** round 109's "next unit" note was wrong — `ui/src/features/reports/SalesReportScreen.tsx:601-603`
+already renders every currency joined by ` · ` when `multiCurrencyPeriod` is true (the delta chip is suppressed
+for multi-currency). No fix was needed there.
+
+**Fixed (`b9c8a10a2`):** the dashboard category donut. `CategoryBreakdownRow` carries `currency`
+(`ui/src/api/reports.ts:96-104`), yet `DashboardScreen.tsx:374` reduced every row into one `total`, shown in the
+centre with the workspace currency (`:388`) — IDR 100 000 + USD 5 000 rendered "Rp 105K" — and the
+selected-category percentage (`:575`) divided by that same mixed total (24.7% where the truth is 25%). Both now
+go through `ui/src/features/reports/dashboardCategoryTotals.ts` (`sumRowsByCurrency`, `joinPerCurrency`,
+`shareWithinCurrency`), with 6 tests including a discriminating case asserting the old denominator gives a
+different answer.
+
+Next unit: `REPORT-MIXED-CURRENCY-SUMS-01` still lists the analytics cards and widgets
+(`analytics-data.ts:643-647`, `RevenueCard.tsx:27,39`, `RevenueTrendChart.tsx:26`, `PaymentsCard.tsx:29`,
+`DailyTotalWidget.tsx:53,56`, `RevenueLineChartWidget.tsx:81-84,127-133`, `CategoryPieChartWidget.tsx:122-129`,
+`HourlyHeatmapWidget.tsx:124-131`, `analytics-data.ts:447-477`, `:669-694`, `DebtRemindersCard.tsx:93,108`) —
+each needs the bucket-or-convert ruling, which is the owner's. A non-money alternative for the next round: the
+`analytics-data.ts:669-694` AOV blends before `Math.round`, which is a pure double-rounding defect independent of
+the currency ruling (per-currency AOVs rounded, then averaged, ≠ the average rounded once).
