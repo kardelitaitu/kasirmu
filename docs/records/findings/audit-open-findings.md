@@ -8332,6 +8332,18 @@ clean.
 
 **Tests.** `pg_enabled_with_no_host_surfaces_a_status_error` (RED: `last_error: None`); `enabling_pg_sync_without_a_target_is_refused` (RED: `unwrap_err()` on `Ok`); `enabling_pg_sync_with_an_invalid_port_is_refused` (`abc`/`70000`/`0` refused; blank allowed; disabled saves unaffected). Sabotage (drop the guard call) → both bridge tests red. platform-sync 548 (including the new test) and bridge sync tests 42, clippy clean.
 
+## CROSS-FIELD-REFUSAL-SCOPE-01 — sync is the only settings family with a cross-field refusal (`MEASURED 2026-12-22`, round 58)
+
+**Question.** After rounds 52–57 hardened the sync pair (enabled requires a URL), is the same shape (UI can construct a pair the backend refuses, then reports a generic failure) present in the other settings families?
+
+**Measurements, each read from the tree:**
+- **EDC terminals** carry a real cross-field rule (`transport_is_valid`, `crates/kasirmu-core/src/db/edc_terminals.rs:78`: wired⇒serial|usb, wireless⇒bluetooth|tcp) and a matching unit test, but the UI cannot construct a violation: `EdcTerminalsCard.handleConnectionTypeChange` resets the transport to a member of the new family (`serial`/`tcp`) whenever the connection type changes.
+- **PG sync** refuses an enabled-without-target pair at the bridge, but has no UI writer at all (see `SYNC-WRITER-GUARD-01`).
+- **Receipt margins** are plain `i64` millimetre values threaded to `platform_core` without a range rule, so an out-of-range margin is a layout input, not a refused pair.
+- The remaining settings DTOs (store, prefs, brand) have no cross-field rule that a save can violate.
+
+**Conclusion.** The refusal/misreport shape is confined to the sync family and is now graded end to end (backend r52, tablet r53, PG r54, screen r55, fan-out r56, writer invariant r57). No additional UI mirror was added — a mirror for an unreachable pair would itself drift.
+
 ## SYNC-WRITER-GUARD-01 — every sync-settings writer is pinned to the shared target rule (`PINNED 2026-12-22`, round 57)
 
 **Why.** Rounds 55 and 56 found the same shape twice: a UI writer sending a pair the backend refuses (sync enabled + blank URL), each with a generic toast and a guaranteed-refused IPC. Two accidents of one shape are an invariant, so it is now graded at the source level.
