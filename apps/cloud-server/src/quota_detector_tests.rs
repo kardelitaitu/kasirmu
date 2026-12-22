@@ -46,7 +46,7 @@ fn test_resolve_tenant_tier_priority() {
 
     // Default tenant without records resolves to Free
     assert_eq!(
-        resolve_tenant_tier_sqlite(&conn, "tenant-unknown"),
+        resolve_tenant_tier_sqlite(&conn, "tenant-unknown").expect("the lookup runs"),
         SubscriptionTier::Free
     );
 
@@ -57,7 +57,7 @@ fn test_resolve_tenant_tier_priority() {
     )
     .unwrap();
     assert_eq!(
-        resolve_tenant_tier_sqlite(&conn, "tenant-plans-pro"),
+        resolve_tenant_tier_sqlite(&conn, "tenant-plans-pro").expect("the lookup runs"),
         SubscriptionTier::Pro
     );
 
@@ -74,7 +74,7 @@ fn test_resolve_tenant_tier_priority() {
     )
     .unwrap();
     assert_eq!(
-        resolve_tenant_tier_sqlite(&conn, "tenant-sub"),
+        resolve_tenant_tier_sqlite(&conn, "tenant-sub").expect("the lookup runs"),
         SubscriptionTier::Plus
     );
 }
@@ -613,6 +613,56 @@ fn a_broken_schema_makes_the_scan_fail_rather_than_report_nothing() {
     );
 }
 
+/// The TIER lookup that could not run must not look like a Free tenant.
+///
+/// The third step of the same rule the two pins below cover: `resolve_tenant_tier_sqlite`
+/// returned a bare `SubscriptionTier` and swallowed both `query_row` errors into the
+/// Free default. A locked database was therefore reported as "tenant is Free" and
+/// checked against the Free caps (200 products / 1 staff / 1 location) -- for a PAID
+/// tenant that is a false violation, and when `tenant_plans` itself is unreadable the
+/// check silently answers against the wrong tier instead of failing.
+#[test]
+fn a_tier_lookup_that_could_not_run_fails_the_check_rather_than_resolving_free() {
+    let conn = setup_test_db();
+    let tenant = "tenant-tier-broken";
+    // A Pro tenant under the Pro cap but over the Free products cap: if a broken
+    // lookup silently resolves Free it reports a violation that is not real. With
+    // 201 products (over Free's 200, under Pro's 500) the healthy check is clean.
+    conn.execute(
+        "INSERT INTO tenant_subscription (tenant_id, tier_key, status, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key, updated_at)
+         VALUES (?1, 'pro', 'active', 2, 2, '[]', 'sig', 'payload', 'key', '2026-01-01T00:00:00Z')",
+        params![tenant],
+    )
+    .unwrap();
+    for i in 1..=201 {
+        seed_product(&conn, tenant, &format!("p-{i}"), &format!("SKU-{i}"));
+    }
+    assert!(
+        check_tenant_quota_sqlite(&conn, tenant)
+            .expect("the check runs against a live schema")
+            .is_empty(),
+        "precondition: the Pro tenant is under its cap while the schema is intact"
+    );
+
+    // Break the tier table only. The counts stay readable, so the failure is
+    // attributable to the tier lookup.
+    conn.execute("DROP TABLE tenant_subscription", [])
+        .expect("drop tenant_subscription");
+
+    assert!(
+        resolve_tenant_tier_sqlite(&conn, tenant).is_err(),
+        "a tier lookup that could not run must not resolve to Free"
+    );
+    assert!(
+        check_tenant_quota_sqlite(&conn, tenant).is_err(),
+        "the check must fail, not fall back to the Free caps"
+    );
+    assert!(
+        scan_all_tenants_quota_sqlite(&conn).is_err(),
+        "a scan whose tier lookup could not run must fail rather than return the healthy list"
+    );
+}
+
 /// A COUNT that could not run must not look like a tenant under its cap.
 ///
 /// The sibling pin above covers the ENUMERATION step. This one covers the step
@@ -750,4 +800,110 @@ async fn pg_integration_locations_axis_counts_zero_on_the_cloud() {
             &[&format!("{tenant}-loc")],
         )
         .await;
+}
+
+/// Integration test: the PG tier resolver fails closed too.
+///
+/// The SQLite half is pinned by `a_tier_lookup_that_could_not_run_fails_the_check_rather_than_resolving_free`.
+/// This arm proves the PG sibling (`resolve_tenant_tier_pg`) does the same against a real
+/// database: a `tenant_subscription` read that fails is `Err`, not "Free". The failure is
+/// induced with a **session-local temp table** that shadows the real one and lacks the
+/// `tier_key` column — no DDL touches the shared table, so concurrent lanes are unaffected.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_a_tier_lookup_that_could_not_run_fails_closed() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match crate::db::DbPool::connect_postgres(&url, false, 2, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let client = pool.pg_client().await.expect("pg_client");
+
+    let tenant = format!("tier-probe-{}", std::process::id());
+    client
+        .execute(
+            "INSERT INTO tenant_subscription (tenant_id, tier_key, status, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key, updated_at)
+             VALUES ($1, 'pro', 'active', 2, 2, '[]', 'sig', 'payload', 'key', now())",
+            &[&tenant],
+        )
+        .await
+        .expect("seed a pro tenant_subscription row");
+    let tier = resolve_tenant_tier_pg(&client, &tenant)
+        .await
+        .expect("the lookup runs against a live schema");
+    assert_eq!(tier, SubscriptionTier::Pro);
+    let _ = client
+        .execute(
+            "DELETE FROM tenant_subscription WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await;
+
+    // Shadow tenant_subscription with a temp table that lacks `tier_key` for
+    // THIS session only: `SELECT tier_key` then fails with "column does not
+    // exist", which is exactly the class of read error the resolver used to
+    // swallow into Free.
+    client
+        .batch_execute("CREATE TEMP TABLE tenant_subscription (tenant_id text PRIMARY KEY)")
+        .await
+        .expect("create the shadowing temp table");
+    let err = resolve_tenant_tier_pg(&client, &tenant).await;
+    client
+        .batch_execute("DROP TABLE pg_temp.tenant_subscription")
+        .await
+        .expect("drop the shadowing temp table");
+    assert!(
+        err.is_err(),
+        "a failed tenant_subscription read must be Err, not Ok(Free): got {err:?}"
+    );
+}
+
+/// Integration test: the PG scan fails when a tenant's check could not run.
+///
+/// The SQLite sibling already propagates (`scan_all_tenants_quota_sqlite`); the PG
+/// scan used to `warn!` and continue, answering `Ok` with only the tenants whose
+/// reads succeeded. The failure is induced with a session-local temp table that
+/// shadows `tenant_subscription` without its `tier_key` column. A pool of size 1
+/// makes the next checkout reuse the connection that holds the temp table.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_scan_fails_when_a_tenant_check_could_not_run() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match crate::db::DbPool::connect_postgres(&url, false, 1, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let crate::db::DbPool::Postgres(pg_pool) = &pool else {
+        unreachable!("connect_postgres returns a Postgres pool");
+    };
+
+    // Take the single connection, shadow the table for this session, and drop
+    // the client so deadpool hands the same connection back to the scan.
+    let client = pool.pg_client().await.expect("pg_client");
+    client
+        .batch_execute("CREATE TEMP TABLE tenant_subscription (tenant_id text PRIMARY KEY)")
+        .await
+        .expect("create the shadowing temp table");
+    drop(client);
+
+    let result = scan_all_tenants_quota_pg(pg_pool).await;
+    assert!(
+        result.is_err(),
+        "a scan whose tenant check could not run must be Err, not Ok({:?})",
+        result.map(|v| v.len())
+    );
 }
