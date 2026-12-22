@@ -13,7 +13,7 @@ money-path ruling are parked for the owner, not guessed.
 | 2 | `TENANT-UNIQUE-01` | two tenants sharing an email / barcode | **high** — cross-tenant unique indexes (`migrations/20260813_init.pg.sql:2204,2206,2208,2573`) | email-identity policy | PG index change + regenerated `init.pg.sql` |
 | 3 | `RECEIPT-UNVERIFIED-PAYMENTS-01` | caller bug only | paper lies (under-total tender prints paid-looking) | **done round 62** (`BALANCE DUE:` line end to end) | — |
 | 4 | `STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01` | regulatory markets | money shown ≠ rule declared | apply vs declare | money path |
-| 5 | `CLOUD-SALE-VALIDATION-GAP-01` | direct cloud API client | server stores what local refuses (`kasirmu-api/src/pg/sales.rs:38-68` vs `core/src/db/sales_crud.rs:106-130`) | 4xx + re-derive policy | cloud writer + tests |
+| 5 | `CLOUD-SALE-VALIDATION-GAP-01` | direct cloud API client | server stores what local refuses | **charge half done round 67** (`validate_sale_charges` shared); re-derive policy + tender parity remain | policy call |
 | 6 | `REPORT-DAY-BUCKET-DIVERGENCE-01` | any +07:00 store | one day's total differs by a whole sale | which zone | SQL both engines |
 | 7 | `SETTINGS-CONCURRENT-WRITE-DIVERGES-01` | two tills offline | both keep a different value; newer edit never wins | ordering rule | ingest guard (envelope `created_at` is already on the wire) |
 | 8 | `WIDGET-IDR-INTL-LABEL-01` | every widget user | wrong-looking money label, correct amount | **done round 61** (`ca8309879`) | — |

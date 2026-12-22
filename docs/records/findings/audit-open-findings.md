@@ -7935,7 +7935,7 @@ clean.
 
 ---
 
-## CLOUD-SALE-VALIDATION-GAP-01 — the cloud writer accepts charges the local writer refuses (OPEN, recorded 2026-12-23 round 105)
+## CLOUD-SALE-VALIDATION-GAP-01 — the cloud writer accepts charges the local writer refuses (PARTIALLY FIXED 2026-12-22 round 67; recorded 2026-12-22)
 
 **Evidence.** `validate_sale_charges` (`crates/kasirmu-core/src/db/sales_crud.rs:106-130`) rejects a negative
 `tip_minor`/`service_charge_minor` and an out-of-range `discount_percent`; the documented consequence is a USD
@@ -7943,9 +7943,21 @@ clean.
 (`crates/kasirmu-api/src/pg/sales.rs:38-68`) checks `qty`, `line_total`, `tax`, `total/subtotal/tax_total` and
 `tendered` for negativity — and nothing else.
 
-**Why it is not fixed here.** Accept/reject parity is a policy question at the API boundary (a 4xx shape, and
-whether the cloud should re-derive the total rather than trust the payload) — the same family as the OPEN
-`PGSQL-NO-ENFORCEMENT-01`. Recorded so the gap is not mistaken for parity.
+**Fixed in round 67: the charge half.** The rule was already written once, so it is now shared instead of
+restated: `validate_sale_charges` became `pub` (`crates/kasirmu-core/src/db/sales_crud.rs:106`) and is
+re-exported from the crate root, and PG `create_sale` calls it before the pool is touched
+(`crates/kasirmu-api/src/pg/sales.rs:75-88`), mapping `CoreError` to `PgError::Validation`. So a negative tip,
+a negative service charge, or an out-of-range discount is now a 4xx on the cloud path exactly as it is locally.
+Two tests prove it with a lazily-built pool pointed at a closed port — they never reach `get()`, which is the
+point: `crates/kasirmu-api/src/pg/sales_tests.rs::a_negative_tip_is_refused_before_the_pool_is_touched` and
+`::a_negative_service_charge_is_refused_before_the_pool_is_touched` (both RED before the call, with
+`Db("Error occurred while creating a new object: error connecting to server")` — the write was about to happen).
+
+**Still open.** The other half of the gap is the missing TENDER parity: `validate_payment_splits_cover_total`
+is not reachable from the cloud writer at all, because `payments` rows are written only by the local
+settlement transaction, not by `create_sale`. And the re-derive question — should the cloud compute `total`
+from `lines + tip + service` rather than trust the payload — is a policy call, the same family as
+`PGSQL-NO-ENFORCEMENT-01`. Recorded so what remains is not mistaken for parity.
 
 ---
 
