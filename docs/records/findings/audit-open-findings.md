@@ -8172,6 +8172,33 @@ beside the tick and the module is `pub(crate)` so the PostgreSQL daemon can reac
 five existing PostgreSQL anchor tests keep passing through the shared helper. platform-sync 509
 lib passed, clippy clean.
 
+## PG-REWIND-CLOBBERED-BY-REBUILD-RESTORE-01 — a failed stock summary rebuild put the advanced anchor back over an operator rewind (`FIXED 2026-12-22`, found 2026-12-22 round 46)
+
+**Status: FIXED** in the same commit as its guard refactor — measured, fixed, regressed.
+
+**Defect.** The PostgreSQL daemon's tick-end contract says a failed ADR #6 summary rebuild
+"restores the durable pull anchor to the value this tick captured" so the next tick retries the
+pages and the rebuild (`pg_daemon.rs rebuild_tick_summary`, doc + `TickRebuild::Restored`). But
+the call passed the tick's **in-memory** advance (`pull_since`/`pull_cursor`), which the page loop
+keeps moving even when the SYNC-09 mid-pull guard *skipped* the durable write because an operator
+rewind landed. So: operator requeues a dead-lettered item mid-tick (anchor → `NULL`), the tick's
+rebuild fails (broken `stock_summary`), the restore writes the advanced anchor back — clobbering
+the rewind, and the requeued item is then skipped forever because its `created_at` predates the
+restored anchor. The mid-pull guard did its job on the page write and the *failure* path undid it.
+
+**Fix.** `anchor_moved(...)` extracted as the guard's predicate (both halves compared, so a
+concurrent forward move is detected too) and a `rewound_mid_pull` flag carried by the tick;
+`rebuild_failure_restore(rewound, since, cursor)` returns the operator's `NULL` pair when a rewind
+was seen and the captured pair otherwise. A rewound tick logs that the rewind is retained and the
+next tick is a full re-pull (the idempotency ledger absorbs the replay, and the rebuild re-runs
+too).
+
+**Regression tests** (`platform/sync/src/pg_daemon_tests.rs`):
+`a_rewound_tick_does_not_restore_its_advanced_anchor_over_the_rewind` (RED when the restore
+ignores the flag — `left: Some("2026-02-01…")`), `anchor_moved_detects_the_operator_rewind`
+(NULL-durable, cursor-only move, unchanged pair, first sync). platform-sync 511 lib + all 15
+integration suites, clippy clean.
+
 ---
 
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
