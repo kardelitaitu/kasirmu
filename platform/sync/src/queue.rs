@@ -321,6 +321,13 @@ impl SyncQueue {
             )?
         };
         if already {
+            // The effect was applied by an earlier delivery, so the mutation
+            // is skipped — but a skip with no receipt is re-delivered on every
+            // page forever. Record the DELIVERY (effect key `None`: the effect
+            // is already claimed by the row that made this one redundant, and
+            // the unique effect index would refuse a second claim anyway).
+            store.mark_remote_item_applied_in_tx(&tx, &item.id, &item.action)?;
+            store.clear_remote_failure_in_tx(&tx, &item.id)?;
             tx.commit()?;
             return Ok(ApplyOutcome::default());
         }

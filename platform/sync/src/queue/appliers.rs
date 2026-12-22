@@ -578,7 +578,17 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
         "payment.recorded" => Some(format!("payment:{}", field("id")?)),
         "stock.movement" if !is_crdt_envelope => Some(format!("stock_movement:{}", field("id")?)),
         "product.created" => Some(format!("product:{}:create", field("sku")?)),
-        "settings.update" | "settings.change" => Some(format!("setting:{}", field("key")?)),
+        // NOT keyed by the setting's NAME. The arm writes the VALUE
+        // (`set_with_policy` overwrites the row), so each update is a distinct
+        // effect on that value, not a repeat of the first write: two terminals
+        // setting the same key to different values are two effects, and a
+        // third change back to an earlier value is a THIRD effect, not a repeat
+        // of the first. A `setting:<key>` key made the pull apply only the
+        // first of them and silently drop the rest (SETTINGS-SYNC-LAST-WRITE-
+        // LOST-01, measured) — the newer value never landed on any terminal.
+        // Delivery-level dedup by item id is the honest receipt here; the
+        // arm's own ingest policy decides staleness.
+        "settings.update" | "settings.change" => None,
         // stock.adjusted, a CRDT-enveloped stock.movement, and any unknown
         // action: no single effect to name (see the doc comment).
         _ => None,
@@ -761,10 +771,17 @@ pub(super) fn record_refund_effect(
     )
 }
 
-/// The effect key the absent-sale refund branch records. One string, one
-/// place, so the writer and the probe cannot drift.
+/// The effect key the absent-sale refund branch records and probes.
+///
+/// It MUST be the same string `remote_effect_key` derives for a `refund_sale`
+/// item (`refund:<id>`, see its `refund_sale` arm): the ledger's primary key is
+/// `item_id`, so the first row written for an item is the only one that lands.
+/// A private local spelling here claimed the item's row with a key the atomic
+/// receipt layer then could not add, leaving the refund's effect unrecorded —
+/// and a duplicate of the same refund under a second item id was applied again
+/// (measured: stock 2 → 4 through `apply_remote_atomic`).
 fn absent_sale_refund_effect_key(refund_id: &str) -> String {
-    format!("refund.absent:{refund_id}")
+    format!("refund:{refund_id}")
 }
 
 /// Reverse the sale's loyalty award proportionally, on the caller's transaction.

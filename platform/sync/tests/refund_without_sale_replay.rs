@@ -41,6 +41,28 @@ fn setup() -> rusqlite::Connection {
     conn
 }
 
+/// Build a `refund_sale` queue item (the payload `payload()` already returns).
+struct SyncQueueItem;
+
+impl SyncQueueItem {
+    fn refund(id: &str, refund_id: &str) -> kasirmu_core::offline::OfflineQueueItem {
+        kasirmu_core::offline::OfflineQueueItem {
+            id: id.to_string(),
+            action: "refund_sale".into(),
+            payload: payload(refund_id),
+            status: kasirmu_core::offline::OfflineQueueStatus::Pending,
+            retry_count: 0,
+            last_error: None,
+            tenant_id: "default".into(),
+            created_at: "2026-12-22T11:00:00Z".into(),
+            synced_at: None,
+            priority: kasirmu_core::offline::SyncPriority::Critical,
+            origin_terminal_id: None,
+            sale_id: Some(SALE_ABSENT.to_string()),
+        }
+    }
+}
+
 fn stock(conn: &rusqlite::Connection) -> i64 {
     conn.query_row(
         "SELECT COALESCE(SUM(qty),0) FROM stock_summary WHERE item_id = 'P1'",
@@ -100,5 +122,40 @@ fn a_different_item_carrying_the_same_refund_is_refused_too() {
         2,
         "the second delivery carries the same refund, so the effect ledger must \
          refuse it"
+    );
+}
+
+#[test]
+fn a_duplicate_effect_is_skipped_but_still_receipted() {
+    // Same refund, a DIFFERENT queue item: the C3 effect key recognises the
+    // duplicate and the mutation is skipped. The skip must still leave a
+    // delivery receipt — without one the item is re-pulled forever.
+    let conn = setup();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let a = SyncQueueItem::refund("it-a", "ref-9");
+    let b = SyncQueueItem::refund("it-b", "ref-9");
+
+    assert!(
+        queue.apply_remote_atomic(&store, &a).unwrap(),
+        "first delivery applies"
+    );
+    assert!(
+        !queue.apply_remote_atomic(&store, &b).unwrap(),
+        "the same refund under a new item id is the same effect and must be skipped"
+    );
+    assert_eq!(stock(&conn), 2, "the duplicate must not credit again");
+
+    let receipts: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sync_applied_items WHERE item_id IN ('it-a','it-b')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        receipts, 2,
+        "the skipped duplicate needs its own delivery receipt, or every page \
+         re-delivers it"
     );
 }
