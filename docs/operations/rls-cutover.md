@@ -14,16 +14,17 @@ normal state of a fresh dev database. The cutover makes the policy effective:
 
 | Piece | Script | Effect |
 |---|---|---|
-| Role + grants + FORCE on the main set | `scripts/db/rls-cutover.sql` | Creates `oz_app` (NOLOGIN) and the read/write roles, `GRANT`s the protected tables, `ALTER TABLE … FORCE ROW LEVEL SECURITY` on 22 tables |
+| Role + grants + FORCE on the main set | `scripts/db/rls-cutover.sql` | Creates `oz_app` (NOLOGIN) and the read/write roles, `GRANT`s the protected tables, `ALTER TABLE … FORCE ROW LEVEL SECURITY` on 24 tables |
 | FORCE on the remainder | `scripts/db/rls-cutover-force-remaining.sql` | FORCEs `sale_lines`, `sale_idempotency`, `locations`, `edc_terminals`, `receipt_number_counters`, `entity_index_cursors`, `entity_index_tombstones` |
 
 Both scripts are pure, idempotent SQL, executed verbatim by the tests
 (`include_str!`). The authoritative table list is `EXPECTED_RLS_TABLES` in
 `apps/cloud-server/src/db.rs`, pinned to the generator's `RLS_TABLES` by a unit
-test — 29 tables today. Never hand-maintain a count in prose here: re-derive it.
+test — 31 tables today (promoted 2026-12-23: `snapshot_versions`,
+`webhook_endpoints`). Never hand-maintain a count in prose here: re-derive it.
 
 The policy the cutover relies on scopes **both** `USING` and `WITH CHECK` to
-`tenant_id = current_setting('app.current_tenant')`. The posture checks below
+`tenant_id = current_setting('oz.tenant_id', true)`. The posture checks below
 verify that exact predicate on every protected table, plus FORCE and RLS
 enabled, plus one policy per table, plus the connection role's `SELECT` grant.
 
@@ -57,7 +58,7 @@ Run in order as a superuser, with `ON_ERROR_STOP=1`:
 1. `scripts/db/rls-cutover.sql`
 2. `scripts/db/rls-cutover-force-remaining.sql`
 
-Do not stop between them: the first leaves 22 of 29 tables forced, which reads
+Do not stop between them: the first leaves 24 of 31 tables forced, which reads
 as `partially_enforced` — a legitimate intermediate state, not an accepted one.
 The boot gate (see §5) refuses that state in production.
 
@@ -107,9 +108,9 @@ only for this run — the default CI suite leaves it unset and skips the test.
 ```json
 {
   "rls_posture": "enforced",
-  "rls_protected_tables": 29,
-  "rls_forced_tables": 29,
-  "rls_granted_tables": 29
+  "rls_protected_tables": 31,
+  "rls_forced_tables": 31,
+  "rls_granted_tables": 31
 }
 ```
 
