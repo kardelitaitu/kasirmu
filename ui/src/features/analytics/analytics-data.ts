@@ -52,6 +52,7 @@ import type {
 import { getStaffAnalyticsScoped } from '@/api/analytics';
 import type { StaffAnalyticsRow } from '@/api/analytics';
 import type { Granularity, WorkspaceView } from './utils/dateRangePresets';
+import type { CurrencySum } from '../../utils/moneyByCurrency';
 
 // ── Shared layout shapes ────────────────────────────────────────────
 
@@ -417,14 +418,23 @@ function parseIsoDate(iso: string): Date {
 
 /** Aggregated raw revenue + order count for one heatmap cell key. */
 interface HeatTotals {
+  /**
+   * Sum of every currency's minor units under this key. This is the INTENSITY
+   * basis only (levels, peak/low selection) — it is not a money figure and
+   * must never be rendered; `totalsByCurrency` is what a human reads.
+   */
   minor: number;
   orders: number;
+  /** Money per ISO-4217 code in this key — the only renderable amounts. */
+  byCurrency: Map<string, number>;
 }
 
 /** One heatmap cell's value: raw totals plus the normalized 0–4 level. */
 export interface HeatCell extends HeatTotals {
   /** 0–4 heat level normalized against the strongest cell in the set. */
   level: number;
+  /** Per-currency revenue for the tooltip/insight copy, largest first. */
+  totalsByCurrency: CurrencySum[];
 }
 
 /** The yearly heatmap's `YYYY-MM:week` cell key for a Monday week_start. */
@@ -455,28 +465,30 @@ function heatTotals(
   data: { daily?: DailyRevenueRow[]; hourly?: HourlyHeatmapRow[]; weekly?: WeeklyRevenueRow[] },
 ): Map<string, HeatTotals> {
   const totals = new Map<string, HeatTotals>();
-  const add = (key: string, minor: number, orders: number) => {
-    const t = totals.get(key) ?? { minor: 0, orders: 0 };
+  const add = (key: string, minor: number, orders: number, currency: string) => {
+    const t = totals.get(key) ?? { minor: 0, orders: 0, byCurrency: new Map<string, number>() };
     t.minor += minor;
     t.orders += orders;
+    const code = currency || '';
+    if (code) t.byCurrency.set(code, (t.byCurrency.get(code) ?? 0) + minor);
     totals.set(key, t);
   };
   if (g === 'monthly') {
     for (const r of data.daily ?? []) {
-      add(String(parseIsoDate(r.date).getUTCDate()), r.total_minor, r.sale_count);
+      add(String(parseIsoDate(r.date).getUTCDate()), r.total_minor, r.sale_count, r.currency);
     }
   } else if (g === 'yearly') {
     for (const r of data.weekly ?? []) {
-      add(yearlyWeekKey(r.week_start), r.total_minor, r.sale_count);
+      add(yearlyWeekKey(r.week_start), r.total_minor, r.sale_count, r.currency);
     }
   } else if (g === 'weekly') {
     for (const r of data.hourly ?? []) {
-      add(`${mondayFirst(r.day_of_week)}:${r.hour}`, r.total_minor, r.sale_count);
+      add(`${mondayFirst(r.day_of_week)}:${r.hour}`, r.total_minor, r.sale_count, r.currency);
     }
   } else {
     // daily + custom: the 7-day weekday view aggregated from hourly rows.
     for (const r of data.hourly ?? []) {
-      add(String(mondayFirst(r.day_of_week)), r.total_minor, r.sale_count);
+      add(String(mondayFirst(r.day_of_week)), r.total_minor, r.sale_count, r.currency);
     }
   }
   return totals;
@@ -496,7 +508,15 @@ export function buildHeatmapCells(
   const levels = normalizeTotals(totals);
   const cells = new Map<string, HeatCell>();
   for (const [key, t] of totals) {
-    cells.set(key, { ...t, level: levels.get(key) ?? 0 });
+    cells.set(key, {
+      minor: t.minor,
+      orders: t.orders,
+      byCurrency: t.byCurrency,
+      level: levels.get(key) ?? 0,
+      totalsByCurrency: [...t.byCurrency.entries()]
+        .map(([currency, total_minor]) => ({ currency, total_minor }))
+        .sort((a, b) => b.total_minor - a.total_minor),
+    });
   }
   return cells;
 }

@@ -126,6 +126,10 @@ export default function AnalyticsScreen() {
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
   const fmt = (minor: number) =>
     new Intl.NumberFormat(numLocale, { style: 'currency', currency, maximumFractionDigits: exp }).format(minor / 10 ** exp);
+  // REP-06: report rows carry their own code — the heatmap tooltips and the
+  // busiest/quietest insights format each cell's per-currency totals in it.
+  const fmtIn = (minor: number, code: string) =>
+    new Intl.NumberFormat(numLocale, { style: 'currency', currency: code, maximumFractionDigits: minorUnitExponent(code) }).format(minor / 10 ** minorUnitExponent(code));
   const { goToWorkspacePicker } = useWorkspaceNav();
   const { sessionToken, availableWorkspaces, activeInstance } = useWorkspace();
   // Keep the session alive while this dashboard is open (ping every 10 min).
@@ -792,7 +796,7 @@ export default function AnalyticsScreen() {
                       status={heatmapQuery.status}
                       error={heatmapQuery.error}
                       data={heatmapData}
-                      fmt={fmt}
+                      fmtIn={fmtIn}
                     />
                   ) : (
                     <AnalyticsCardContent

@@ -604,24 +604,31 @@ describe('buildHeatmapCells — per-cell values for the heatmap card', () => {
   it('sums duplicate keys and normalizes the level against the peak', () => {
     const cells = buildHeatmapCells('weekly', { hourly });
     // Monday 10:00 sums 100 + 100 = 200 (peak) → level 4; orders 2 + 1 = 3.
-    expect(cells.get('0:10')).toEqual({ minor: 200, orders: 3, level: 4 });
+    expect(cells.get('0:10')).toMatchObject({ minor: 200, orders: 3, level: 4 });
+    expect(cells.get('0:10')?.totalsByCurrency).toEqual([{ currency: 'USD', total_minor: 200 }]);
     // Tuesday 11:00 = 50 → 25% of peak → level 1.
-    expect(cells.get('1:11')).toEqual({ minor: 50, orders: 3, level: 1 });
+    expect(cells.get('1:11')).toMatchObject({ minor: 50, orders: 3, level: 1 });
   });
 
-  it('sums multi-currency daily rows into one monthly cell', () => {
+  it('sums multi-currency daily rows into one intensity, keeping the money apart', () => {
     const daily = [
       { date: '2026-07-27', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 },
       { date: '2026-07-27', total_minor: 50, currency: 'IDR', sale_count: 2, cogs_minor: 0, gross_profit_minor: 50, gross_margin_percent: 100 },
     ];
     const cells = buildHeatmapCells('monthly', { daily });
-    expect(cells.get('27')).toEqual({ minor: 150, orders: 3, level: 4 });
+    // `minor` is the INTENSITY basis only (levels/peak compare magnitudes);
+    // the renderable money keeps each code, never 150 under one label.
+    expect(cells.get('27')?.minor).toBe(150);
+    expect(cells.get('27')?.totalsByCurrency).toEqual([
+      { currency: 'USD', total_minor: 100 },
+      { currency: 'IDR', total_minor: 50 },
+    ]);
   });
 
   it('uses the yearly YYYY-MM:week key', () => {
     const weekly = [{ week_start: '2026-07-21', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 }];
     const cells = buildHeatmapCells('yearly', { weekly });
-    expect(cells.get('2026-07:2')).toEqual({ minor: 100, orders: 1, level: 4 });
+    expect(cells.get('2026-07:2')).toMatchObject({ minor: 100, orders: 1, level: 4 });
   });
 
   it('heatPeak returns the strongest cell and ignores zero-activity cells', () => {

@@ -3,6 +3,7 @@ import { useLocalization, type ReactLocalization } from '@fluent/react';
 import Tooltip from '@/app/Tooltip';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { monthCalendarGrid, DAY_LABEL_KEYS, MONTH_LABEL_KEYS, type HeatCell, type YearlyHeatmapColumn } from './analytics-data';
+import { joinPerCurrency } from '../../utils/moneyByCurrency';
 import type { QueryStatus } from './useAnalyticsQuery';
 import type { Granularity } from './utils/dateRangePresets';
 
@@ -32,7 +33,7 @@ export function AnalyticsHeatmap({
   status,
   error,
   data,
-  fmt,
+  fmtIn,
 }: {
   granularity: Granularity;
   range: { from: string; to: string };
@@ -44,7 +45,8 @@ export function AnalyticsHeatmap({
   status: QueryStatus;
   error: unknown;
   data: HeatmapQueryData | null;
-  fmt: (minor: number) => string;
+  /** Per-currency money formatter (REP-06): the code comes from the cell. */
+  fmtIn: (minor: number, currency: string) => string;
 }) {
   const { l10n } = useLocalization();
 
@@ -79,6 +81,14 @@ export function AnalyticsHeatmap({
     [l10n, yearlyMonthLabel],
   );
 
+  // Money reads per currency: `cell.minor` is the intensity basis (it sums
+  // codes) and rendering it under the workspace code is what printed
+  // IDR + USD as one number. Cells always carry at least one code.
+  const cellMoney = useCallback(
+    (cell: HeatCell) => joinPerCurrency(cell.totalsByCurrency, fmtIn),
+    [fmtIn],
+  );
+
   // ── Insight lines ──────────────────────────────────────────────
   const peakCell = useMemo(() => {
     if (!peakKey || !data) return null;
@@ -89,7 +99,7 @@ export function AnalyticsHeatmap({
   const peakInsight = peakCell
     ? l10n.getString('analytics-heat-busiest', {
         label: heatPeakLabel(granularity, peakCell.key),
-        sales: fmt(peakCell.cell.minor),
+        sales: cellMoney(peakCell.cell),
       })
     : null;
 
@@ -108,9 +118,9 @@ export function AnalyticsHeatmap({
     if (!lowKey || !lowCell) return null;
     return l10n.getString('analytics-heat-quietest', {
       label: heatPeakLabel(granularity, lowKey),
-      sales: fmt(lowCell.minor),
+      sales: cellMoney(lowCell),
     });
-  }, [cells, data, peakKey, l10n, heatPeakLabel, granularity, fmt]);
+  }, [cells, data, peakKey, l10n, heatPeakLabel, granularity, cellMoney]);
 
   // ── Cell render helpers ────────────────────────────────────────
   const heatCellTooltip = useCallback(
@@ -118,11 +128,11 @@ export function AnalyticsHeatmap({
       if (!cell) return label;
       return l10n.getString('analytics-heat-cell-tooltip', {
         label,
-        sales: fmt(cell.minor),
+        sales: cellMoney(cell),
         orders: l10n.getString('analytics-heat-cell-orders', { count: cell.orders }),
       });
     },
-    [l10n, fmt],
+    [l10n, cellMoney],
   );
 
   const heatCell = useCallback(

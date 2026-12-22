@@ -991,6 +991,26 @@ describe('AnalyticsScreen layout shell', () => {
     expect(screen.getByText(/Mon 10:00/)).toBeTruthy();
   });
 
+  it('reads the same heat cell in each currency it holds', async () => {
+    // REP-06: the backend emits one row per (day, hour, currency). The cell's
+    // tooltip must name each code's own money — the intensity sum (100 + 5000)
+    // is not an amount in any currency.
+    mockGetHourlyHeatmap.mockResolvedValueOnce([
+      { currency: 'USD', day_of_week: 1, hour: 10, total_minor: 100, sale_count: 1 },
+      { currency: 'IDR', day_of_week: 1, hour: 10, total_minor: 5000, sale_count: 1 },
+    ]);
+    vi.useFakeTimers();
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    await flushRecalc();
+
+    const peak = document.querySelector('.analytics-heat-cell--peak');
+    const tip = peak?.getAttribute('data-tooltip-content') ?? '';
+    expect(tip).toContain('$');
+    expect(tip).toContain('IDR');
+    // The mixed sum must never be printed as one labelled amount.
+    expect(tip).not.toContain('5,100');
+  });
+
   it('shows revenue and order count in each heat cell tooltip', async () => {
     vi.useFakeTimers();
     renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
