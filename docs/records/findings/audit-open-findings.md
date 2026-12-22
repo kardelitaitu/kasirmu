@@ -8298,6 +8298,18 @@ clean.
 
 **Tests.** `parse_server_migrated_rejects_a_blank_new_url` (empty and whitespace bodies → `None`; RED: `left: Some("")`) and `a_blank_migration_url_never_overwrites_the_configured_server` (mock 421s both endpoints with an empty `new_url`; asserts the configured URL survives, the error is visible, and the next tick still contacts the server — two hits). platform-sync 519 lib + 15 suites, clippy clean.
 
+## SYNC-CAN-BE-ENABLED-WITH-NO-SERVER-01 — "Enable sync" without a usable URL persisted a lie (`FIXED 2026-12-22`, found 2026-12-22 round 52)
+
+**Symptom.** Clear the server URL, leave the Enable toggle on, press Save: the save succeeded, the Settings screen reported sync configured, and the daemon skipped every tick because `server_url` was empty. The "not configured" hint stayed hidden — it is keyed on `!enabled` — so nothing on screen explained why nothing synced.
+
+**Mechanism.** `update_sync_settings_data` (`crates/kasirmu-bridge/src/sync.rs`) writes URL, key and enabled flag atomically but with no cross-field rule; the screen offers `type="url"` and no pre-save validation, so the three writes could contradict each other.
+
+**Fix.** `validate_sync_target` runs before the transaction: `enabled` requires a non-blank absolute `http://`/`https://` URL; otherwise the save is refused and nothing is written. Saves with sync disabled keep the old contract (a blank URL row is written deliberately, and an operator may still be editing).
+
+**Tests.** `enabling_sync_without_a_server_url_is_refused` (RED: `unwrap_err()` on `Ok(())`; also asserts the old URL and disabled flag survive) and `enabling_sync_with_an_unusable_url_is_refused` (schemeless, whitespace, `ftp://` all refused; the same value saves fine while disabled). The existing `update_sync_settings_data_clear_url_writes_empty_row` contract test still passes.
+
+**Residual.** The screen surfaces only the generic `settings-save-error` toast — a specific message needs a new FTL string, deferred while the freeze window is open.
+
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
 
 **Found:** 2026-12-23, round 107, by a subagent auditing the report money path, then proven RED.
@@ -8553,3 +8565,21 @@ site is covered by typecheck only — the decision lives in the tested pure modu
 - Fixture drift again (second time this family): `mockGetPaymentMethodBreakdown` and the rounding test's override
   rows carried no `currency`, so the card grouped to zero and the screen test saw an empty legend. Rows repaired;
   the 100 % assertion now exercises the real grouping.
+
+### Amendment round 120 — AOV divides inside one currency (`c3ecfbd3c`)
+
+- `loadAov` (`ui/src/features/analytics/analytics-data.ts`) summed every `(key, currency)` row into one revenue figure
+  and one order count, then divided: USD 100.00 + IDR 50 000 over 7 orders = `8571`, an average true in no currency,
+  rendered as `$85.71`. Buckets are now per `(key, currency)` and the range totals moved to
+  `totalsByCurrency: AovCurrencyTotal[]`.
+- `AovTrend.total_minor` / `total_orders` survive ONLY as single-currency conveniences (0 when more than one code is
+  present) and are marked `@deprecated`. That keeps the existing screen fixtures honest while making the unsafe
+  division impossible to write by accident.
+- `AovCard` reads `totalsByCurrency`: the KPI joins each code's own weighted average, the delta chip is withheld when
+  multi, and the trend line / CSV are bound to the primary (largest-revenue) code with its own formatter.
+- **Still OPEN, same finding:** the AOV trend chart draws the primary currency only. A multi-series line was attempted
+  and abandoned — see the round-120 journal entry: mounting several `ReactEChartsCore` instances inside one card made
+  the `AnalyticsScreen` suite spin (the card re-rendered until the 10 s test timeout). Doing it properly needs the
+  card to hand the chart a stable formatter and a per-series colour key, which is a chart-interface change.
+- RED: restoring the old KPI computation fails `expected 'IDR 0Average Order ValueCSV…' to contain '$50.00'`;
+  the unit-level RED is the mixed division `{ label: '07-27', value: 8571 }` against the per-currency buckets.

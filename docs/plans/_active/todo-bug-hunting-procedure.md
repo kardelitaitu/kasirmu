@@ -3725,3 +3725,15 @@ typecheck + eslint clean.
 
 **Open.** `REPORT-MIXED-CURRENCY-SUMS-01` still names `analytics-data.ts:669-694` (read next) and
 `HOURLY-EXPORT-MIXED-CURRENCY-01` (`SalesByHourRow` has no currency — a shape change, backend).
+
+## Round 120 — AOV per currency (`c3ecfbd3c`)
+
+**Fixed.** `loadAov` keeps `(key, currency)`; `totalsByCurrency` is the new range basis; legacy totals are
+single-currency-only and `@deprecated`. `AovCard` joins per-currency averages, hides the delta when multi, and binds
+the chart/CSV to the primary code. New `aovCardCurrency.test.tsx`.
+
+**Proven.** RED at both levels (`value: 8571` for the loader; `'IDR 0…'` for the KPI); 187 tests green; typecheck and
+eslint clean.
+
+**Open.** Multi-series AOV chart (deferred: mounting N ECharts instances inside the card looped the screen suite);
+`HOURLY-EXPORT-MIXED-CURRENCY-01`; `SalesByHourRow` shape change.

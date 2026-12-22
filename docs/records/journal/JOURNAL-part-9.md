@@ -6965,3 +6965,19 @@ method" that could be decided by comparing a dollar method against a rupiah one.
 - RED: `expected [ 'IDR' ] to deeply equal [ 'USD', 'IDR' ]`.
 - The screen fixtures had drifted again (no `currency` on the payment rows), which is how the card grouped to
   nothing — the test caught it only after the new test forced the shape.
+
+## Round 120 — AOV divided dollars by all the orders (2026-12-23)
+
+`loadAov` summed the range's revenue across currencies and divided it by the range's order count. USD 100.00 and
+IDR 50 000 across 7 orders produced "8571", rendered `$85.71` — a number with no denomination and no meaning.
+
+- Buckets and range totals are per currency now (`totalsByCurrency`); the legacy `total_minor`/`total_orders` are
+  single-currency-only and deprecated.
+- AovCard joins per-currency averages in the KPI and withholds the delta when multi; the chart and CSV follow one
+  currency (documented as OPEN).
+- **Lesson paid for twice:** the first attempt rendered one ECharts instance per currency inside the card. Under the
+  `AnalyticsScreen` suite that card re-rendered in a loop until the test timed out at 10 s — and the failure surfaced
+  as an unrelated worker crash (`Worker exited unexpectedly`) in one run and as a *different* test's timeout in
+  another. A logged render counter showed the card cycling with `data` still `false`, which is what a chart wrapper
+  reacting to a fresh `fmt` closure on every render looks like. Rebuilding it with a single chart and a stable binding
+  fixed it; the multi-series version is deferred with that evidence recorded rather than guessed at.
