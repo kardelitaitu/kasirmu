@@ -118,8 +118,8 @@ const mockGetMonthlyRevenue = vi.fn((startDate?: string, _endDate?: string, _tok
   { month: (startDate ?? '2026-07').slice(0, 7), total_minor: 35000000, currency: 'USD', sale_count: 280, cogs_minor: 14000000, gross_profit_minor: 21000000, gross_margin_percent: 60 },
 ]));
 const mockGetTopProducts = vi.fn(() => Promise.resolve([
-  { product_id: 'p1', sku: 'SKU-001', name: 'Espresso', total_qty: 45, total_minor: 90000, cogs_minor: 30000, gross_profit_minor: 60000, gross_margin_percent: 66.7 },
-  { product_id: 'p2', sku: 'SKU-002', name: 'Latte', total_qty: 38, total_minor: 95000, cogs_minor: 30000, gross_profit_minor: 65000, gross_margin_percent: 68.4 },
+  { product_id: 'p1', sku: 'SKU-001', name: 'Espresso', total_qty: 45, total_minor: 90000, currency: 'USD', cogs_minor: 30000, gross_profit_minor: 60000, gross_margin_percent: 66.7 },
+  { product_id: 'p2', sku: 'SKU-002', name: 'Latte', total_qty: 38, total_minor: 95000, currency: 'USD', cogs_minor: 30000, gross_profit_minor: 65000, gross_margin_percent: 68.4 },
 ]));
 const mockGetHourlyHeatmap = vi.fn(() => Promise.resolve([
   { currency: 'USD', day_of_week: 1, hour: 10, total_minor: 350000, sale_count: 3 },
@@ -225,7 +225,7 @@ const mockGetHourlyOccupancy = vi.fn(() => Promise.resolve([
   { hour: 20, table_orders: 44 },
 ]));
 const mockGetMenuEngineering = vi.fn(() => Promise.resolve({
-  rows: [{ product_id: 'm1', sku: 'SKU-M1', name: 'Pasta', total_volume: 50, unit_price_minor: 10000, unit_cost_minor: 4000, margin_per_unit: 6000, total_margin_minor: 300000, total_revenue_minor: 500000 }],
+  rows: [{ product_id: 'm1', sku: 'SKU-M1', name: 'Pasta', total_volume: 50, currency: 'USD', unit_price_minor: 10000, unit_cost_minor: 4000, margin_per_unit: 6000, total_margin_minor: 300000, total_revenue_minor: 500000 }],
   median_volume: 25,
   median_margin: 5000,
 }));
