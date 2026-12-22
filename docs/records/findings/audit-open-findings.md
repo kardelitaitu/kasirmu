@@ -9429,3 +9429,21 @@ demo. The run also created a fresh database at the `--db` path before refusing a
 `seed_demo_with_zero_days_refuses_before_opening_a_database` (`commands_tests.rs`) — RED: `--days 0` returned Ok with 35
 products; GREEN after, no file created. `cargo test -p kasirmu-cli --lib` -> 205 passed; clippy clean; binary probe exits
 1 with no file in the directory.
+
+## `EOD-RECEIVABLE-CURRENCY-MIX-01` — the piutang block added different currencies together (CLOSED 2026-12-23 round 85)
+
+**Measured.** One business day with an IDR 60 000 collection and a USD 999 collection reported
+`receivable_collections_total: 60999` — a number true in neither currency — and both rows sat in one
+`receivable_breakdown` under the sheet's single `currency`. Same mechanism as `EOD-MIXED-CURRENCY-SUM-01`
+(round 84): `export_eod_receivable_collections` groups by `(method, currency)` and returns the currency, then
+`build_eod_report` dropped it and summed the totals.
+
+**Fix (`3cd171aa2`).** The receivable rows are filtered to the headline currency before the breakdown and the two
+counters are built, so the block is denominated in the currency printed beside it. The headline itself gained the
+matching edge rule: on a sales-free day (settlements only) the headline is the collections' own currency — the
+previous hardcoded fallback would have picked USD and then filtered out the very rows the sheet exists to show.
+
+**Evidence.** RED first: the new test printed `left: 60999, right: 60000`; after the fix,
+`eod_report_receivable_collections_stay_in_the_headline_currency` asserts 60 000 / 1 collection / breakdown sum equal to
+the total, and `eod_report_shows_collections_on_a_sales_free_day` asserts the IDR headline with zero sales. Sabotage:
+removing the filter reproduces `left: 60999`; `history::` 22 passed, clippy `--all-targets -D warnings` clean.
