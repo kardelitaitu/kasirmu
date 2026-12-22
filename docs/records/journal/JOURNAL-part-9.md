@@ -7478,3 +7478,10 @@ Commit `b8ceeddf9`.
 ## 2026-12-23 — round 9: sales exported header-only
 
 `CLI-EXPORT-SALES-LINES-01`. `export` serialised `Store::list_sales()` (headers, `lines: Vec::new()`), so a package carried every sale with `line_count = N` and `lines: []`; import produced sales with zero `sale_lines`. The sales arm now reloads each sale through `get_sale` (ordered lines). Test `kasirpkg_export_carries_the_sale_lines_not_only_headers` (RED: 0 lines, GREEN: 2); probe round-trip 30 sales / 87 lines both sides; CLI lib 208 passed. Commit `fcb089ae5`.
+
+## 2026-12-23 — round 78: `!= "list"` is not a scope check
+
+`ASSIGNMENT-CORRUPT-BRANCH-SCOPE-WIDENS-01`. `branches_all = branch_scope != "list"` made every
+unexpected value mean "all branches". `strict_scope_all` now accepts only `all`/`list`; the
+loader reports corrupt (deny) and the display projection drops the row rather than showing it
+as org-wide. Core 3842. Commit `022fca359`.

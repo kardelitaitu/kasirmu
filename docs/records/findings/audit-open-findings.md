@@ -9381,6 +9381,23 @@ needs no change because the headline it already prints is now a real number.
 Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
 `kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
 
+## `ASSIGNMENT-CORRUPT-BRANCH-SCOPE-WIDENS-01` — `!= "list"` meant "every branch" (FIXED `022fca359`)
+
+The same family as `ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01`, one layer down. `branches_all` and
+`workspaces_all` were computed as `column != "list"`, so every value that was not the literal
+`list` — including an unreadable one — meant "all". A hand-edited or migration-damaged row
+therefore granted every branch and workspace, and the schema CHECK is exactly what such a row
+has escaped.
+
+Fix: `strict_scope_all` accepts only `all` and `list`; anything else is unreadable, so the
+loader reports `Corrupt` (deny) and `list_assignments_map` drops the row from its display
+projection instead of rendering it as the widest possible scope.
+
+Evidence: `an_unreadable_branch_scope_does_not_grant_every_branch` — a scoped assignment with
+an empty branch list denies `branch-9`; after `branch_scope='everything'` it denied too (red
+before: allowed). `a_corrupt_scope_mode_does_not_release_a_scoped_assignment` still green.
+Core lib **3842 passed**.
+
 ## `ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01` — a corrupt assignment released its scope (FIXED `b8ceeddf9`)
 
 `assignment_for_user` mapped an unparsable `scope_mode` or `scope_type` to `None`, and all
