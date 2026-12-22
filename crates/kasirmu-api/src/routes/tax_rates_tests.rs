@@ -134,6 +134,59 @@ async fn create_tax_rate_stamps_tenant_from_claims() {
     );
 }
 
+/// The `tenant_id` stamp is not decoration: the branch snapshot filter is
+/// `WHERE tenant_id = ?`, so a rate whose stamp never landed is invisible to
+/// every till while the operator's 201 says it was saved. Both stamps used to be
+/// `warn!`-and-carry-on, on a row the store had already autocommitted — so the
+/// failure left an unscoped row AND reported success, and a retry would author a
+/// duplicate (a POST is deliberately additive here).
+///
+/// The test makes the stamp impossible and asserts both halves: the request must
+/// fail, and the row must be gone. Failing without a transaction would satisfy
+/// only the first — the insert is still committed — which is why the fix wraps
+/// the whole write, not just the stamp.
+#[tokio::test]
+async fn create_tax_rate_fails_when_the_tenant_stamp_fails_and_leaves_no_row() {
+    let app_state = state();
+    {
+        let db = app_state.db.lock().await;
+        // The INSERT must succeed; the stamp must not.
+        db.execute_batch(
+            "CREATE TRIGGER refuse_tenant_stamp BEFORE UPDATE ON tax_rates
+             BEGIN SELECT RAISE(ABORT, 'stamp refused'); END;",
+        )
+        .unwrap();
+    }
+
+    let response = create_tax_rate(
+        State(app_state.clone()),
+        HeaderMap::new(),
+        Extension(claims(Some("tenant-42"))),
+        Json(body()),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a rate the snapshot cannot scope must not be reported as created"
+    );
+
+    let db = app_state.db.lock().await;
+    let rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM tax_rates WHERE name = 'VAT 10%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        rows, 0,
+        "the failed write must roll back — leaving the row behind turns the retry \
+         into a second rate with the same name"
+    );
+}
+
 #[tokio::test]
 async fn create_tax_rate_returns_400_on_validation_error() {
     let bad = CreateTaxRateRequest {
