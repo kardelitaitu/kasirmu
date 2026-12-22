@@ -52,9 +52,10 @@ every cli.rs coordinate on this page moved: `:40`→`:48`, `:109`→`:117`, `:74
 the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lines added inside the struct).
 
 **The seeds are still what the page says.** `init-db` inserts **39** currencies and 39 distinct
-ones at that, from the block opening `INSERT OR IGNORE INTO currencies` at
-`crates/kasirmu-cli/src/commands/db.rs:57`; three roles at
-`crates/kasirmu-cli/src/commands/db.rs:103` (`role-owner` with `["*"]`, `role-manager` with four
+ones at that: the currency seed at `crates/kasirmu-cli/src/commands/db.rs:77` runs the
+`INSERT OR IGNORE INTO currencies` statement two lines below it; three roles from the seed that
+opens at
+`crates/kasirmu-cli/src/commands/db.rs:125` (`role-owner` with `["*"]`, `role-manager` with four
 keys, `role-staff` with three); and the four presets really are the `--preset` arms at
 `crates/kasirmu-cli/src/commands/db.rs:38`.
 
