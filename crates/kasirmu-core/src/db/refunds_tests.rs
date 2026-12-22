@@ -71,6 +71,60 @@ fn seed_split_location_sale(conn: &Connection) {
     ).unwrap();
 }
 
+/// REFUND-AUDIT-UNCHAINED-01: a refund's audit row must join the hash chain.
+///
+/// `create_refund` hand-rolled its `audit_log` INSERT with the eight legacy
+/// columns, so the row was born with `hash = ''` — and `VERIFY_AUDIT_CHAIN_SQL`
+/// walks `WHERE hash != ''` (a filter that exists to grandfather pre-chain
+/// rows). The refund row was therefore *skipped*, not failed: an operator can
+/// edit or delete the audit record of a money refund and `verify_audit_chain`
+/// still answers `is_valid: true` with an unchanged `total_checked`. Same
+/// family as TOPOLOGY-AUDIT-02, which repaired the publish row by writing it
+/// through `Store::log_audit_in_tx`.
+#[test]
+fn a_refund_audit_row_is_visible_to_the_hash_chain_walk() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+
+    let line = RefundLine::new("ref-sl-1", "COFFEE", 2, price(350), price(700));
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "customer changed mind",
+        "",
+        "user-1",
+        vec![line],
+    );
+    s.create_refund(&refund).unwrap();
+
+    let verification = s.verify_audit_chain().unwrap();
+    assert!(verification.is_valid, "the chain itself must be unbroken");
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
+        .unwrap();
+    let chained: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log WHERE hash != ''", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let actions: Vec<String> = conn
+        .prepare("SELECT action FROM audit_log ORDER BY action")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows, chained,
+        "every audit row must join the hash chain, but this refund left {actions:?} with \
+         hash = '' — those rows are SKIPPED by the walk, so their audit record can be \
+         tampered with and verify_audit_chain still reports a clean log"
+    );
+    assert_eq!(verification.total_checked as i64, chained);
+}
+
 #[test]
 fn create_refund_persists() {
     let conn = fresh();
@@ -508,6 +562,24 @@ fn refund_legacy_sale_with_null_deduction_locations() {
     assert_eq!(
         warn_count, 1,
         "legacy fallback should emit a warning audit entry"
+    );
+
+    // REFUND-AUDIT-UNCHAINED-01 covers this writer too: the warning row is
+    // chained like the primary one, so a deleted or edited legacy-fallback
+    // record breaks `verify_audit_chain` instead of vanishing from it.
+    let verification = s.verify_audit_chain().unwrap();
+    assert!(verification.is_valid, "the chain must be unbroken");
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
+        .unwrap();
+    let chained: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log WHERE hash != ''", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        rows, chained,
+        "every audit row written by a refund must join the hash chain"
     );
 }
 
