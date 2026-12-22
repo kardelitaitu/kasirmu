@@ -381,9 +381,26 @@ impl Store<'_> {
     }
 
     /// Load all assignments indexed by user_id in three queries (assignments, branches, workspaces).
+    ///
+    /// Rows whose scope columns cannot be read are OMITTED — see
+    /// [`Self::list_assignments_map_with_corrupt`] for the variant that also reports them,
+    /// which is what a caller must use if it would otherwise render a missing entry as the
+    /// widest possible scope.
     pub fn list_assignments_map(
         &self,
     ) -> Result<std::collections::HashMap<String, Assignment>, CoreError> {
+        Ok(self.list_assignments_map_with_corrupt()?.0)
+    }
+
+    /// [`Self::list_assignments_map`], plus the ids whose row was unreadable.
+    ///
+    /// A missing entry and an unreadable entry mean opposite things: the first is a
+    /// legacy user, the second is a row the gates will DENY. A display surface that
+    /// collapses both to "no assignment" shows a corrupt row as global all/all, which is
+    /// the widest scope there is (`ASSIGNMENT-CORRUPT-RENDERS-AS-GLOBAL-01`).
+    pub fn list_assignments_map_with_corrupt(
+        &self,
+    ) -> Result<(std::collections::HashMap<String, Assignment>, Vec<String>), CoreError> {
         let mut branches_map: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         {
@@ -441,6 +458,7 @@ impl Store<'_> {
         })?;
 
         let mut map = std::collections::HashMap::new();
+        let mut corrupt = Vec::new();
         for r in rows {
             let (
                 user_id,
@@ -452,9 +470,11 @@ impl Store<'_> {
                 scope_id,
             ) = r?;
             let Some(scope_mode) = ScopeMode::parse(&scope_mode_str) else {
+                corrupt.push(user_id);
                 continue;
             };
             let Some(scope_type) = scope_type.as_deref().and_then(ScopeType::parse) else {
+                corrupt.push(user_id);
                 continue;
             };
             // Same strictness as `assignment_state_for_user`: only the literal `all` means
@@ -464,6 +484,7 @@ impl Store<'_> {
                 strict_scope_all(&branch_scope),
                 strict_scope_all(&workspace_scope),
             ) else {
+                corrupt.push(user_id);
                 continue;
             };
             let branches = branches_map.remove(&user_id).unwrap_or_default();
@@ -483,7 +504,7 @@ impl Store<'_> {
                 },
             );
         }
-        Ok(map)
+        Ok((map, corrupt))
     }
 
     /// The ADR #47 coverage decision for one already-loaded assignment,
