@@ -3806,3 +3806,8 @@ snapshot (RED pinned qty 7 -> 10). Core lib 3810 passed.
 ignores the location picker; no status machine; free-text SKU; receive+payable unatomic. Cloud — sale reads unscoped under
 inert RLS; missing tenant claim becomes `"default"`; terminal hijack; Square webhook has no freshness check; rate limit
 keyed on XFF; read gate fails open.
+
+## Round 130 — receive writes the line columns (`cd1c5213b`)
+
+**Fixed.** `PO-RECEIVE-SKIPS-LINE-COLUMNS-01`: simple receive writes `received_qty=qty, damaged_qty=0`, returns the updated
+struct, and the DTO carries both fields (bridge test pins the JSON keys). Core 3811 + bridge 1637 passed.

@@ -8939,7 +8939,9 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 
 ### Queue — purchase-order / warehouse audit (subagent `po-auditor`, 2026-12-23)
 
-1. `PO-RECEIVE-SKIPS-LINE-COLUMNS-01` — `receive_purchase_order` (`purchase_orders.rs:410-443`) updates the header and
+1. `PO-RECEIVE-SKIPS-LINE-COLUMNS-01` — FIXED 2026-12-23 (`cd1c5213b`): both halves. The receive loop now writes
+   `received_qty=qty, damaged_qty=0` per line and the returned struct agrees; `PurchaseOrderLineDto` carries both fields.
+   (Was:) `receive_purchase_order` (`purchase_orders.rs:410-443`) updates the header and
    adjusts stock but never writes `received_qty`/`damaged_qty` (the sibling `_with_lines` path does, `:562-565`), and
    `PurchaseOrderLineDto` (`kasirmu-bridge/src/purchasing.rs:91-106`, from-impl `:145-157`) DROPS both fields while
    `ui/src/api/purchasing.ts:69-70` declares them required. A fully received order therefore reads `short_qty() = qty`

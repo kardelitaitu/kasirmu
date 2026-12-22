@@ -7115,3 +7115,16 @@ with sale reads that are tenant-scoped by RLS alone in a server that allows RLS 
 ## 2026-12-23 — CLI-SALE-GET-FORMAT-01 / CLI-CATEGORY-CONFLICT-FIELD-01
 
 `sale get --format yaml` fell through to the text renderer and exited 0; `run_sale_get` now refuses anything but `text` / `json` before touching the store. `create_category` reported a duplicate PRIMARY KEY as a duplicate `name`; it now maps `SQLITE_CONSTRAINT_PRIMARYKEY` to `field: "id"`. Both landed with RED-then-GREEN tests; CLI lib 196 passed, core create_category tests 5 passed.
+
+## Round 130 — a received order that says nothing arrived (2026-12-23)
+
+`PO-RECEIVE-SKIPS-LINE-COLUMNS-01`. Two receive paths live in `purchase_orders.rs`. The `_with_lines` one writes
+`received_qty`/`damaged_qty` per line; the simple one — the only button the Purchase Orders screen has — adjusted stock and
+flipped the header and wrote neither column. `short_qty()` (`purchase_order.rs:83-86`) subtracts exactly those columns, so
+every fully received order reported its entire quantity as outstanding, forever.
+
+The bridge then hid the truth a second time: `PurchaseOrderLineDto` dropped both fields while `ui/src/api/purchasing.ts`
+declared them required, so the client computed `short_qty` from `undefined`.
+
+**Lesson.** Two functions implementing one domain verb that disagree about which columns a receipt writes is not a missing
+line — it is a missing invariant. The same test now walks both halves: the re-read row, and the wire the screen sees.
