@@ -107,7 +107,7 @@ export function formatReceiptLineNote(
  *    than assumed: `foundation/src/sales.rs:186-195` numbers the sale lines
  *    `i + 1` while enumerating `cart.lines()`, so `line_position` IS the cart
  *    order; both readers order by it (`crates/kasirmu-core/src/db/sales_crud.rs:594`
- *    on SQLite, `crates/kasirmu-api/src/pg/sales.rs:548` on Postgres); the shell
+ *    on SQLite, `crates/kasirmu-api/src/pg/sales.rs:627` on Postgres); the shell
  *    hands this function `lineItemsInCartCurrency`, which maps `lineItems` 1:1 and
  *    does not sort (`useTenderMath.ts:168-178`); and the one sort in this file is
  *    in `buildKitchenChitReceipt` (course order), which prints no tax column.

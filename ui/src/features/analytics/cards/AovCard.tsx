@@ -42,9 +42,9 @@ export function AovCard({ q, title, expanded, compare }: { q: AnalyticsQuery; ti
   // (a multi-series line is recorded as the remaining OPEN sub-item).
   const groups = groupBucketsByCurrency(buckets);
   const primaryCode = groups.reduce<string | null>((best, g) => {
-    const total = (data?.totalsByCurrency.find((t) => t.currency === g.currency)?.total_minor ?? 0);
+    const total = (data?.totalsByCurrency?.find((t) => t.currency === g.currency)?.total_minor ?? 0);
     if (!best) return g.currency;
-    const bestTotal = data?.totalsByCurrency.find((t) => t.currency === best)?.total_minor ?? 0;
+    const bestTotal = data?.totalsByCurrency?.find((t) => t.currency === best)?.total_minor ?? 0;
     return total > bestTotal ? g.currency : best;
   }, null);
   const primaryBuckets = primaryCode ? (groups.find((g) => g.currency === primaryCode)?.buckets ?? NO_BUCKETS) : NO_BUCKETS;
@@ -52,14 +52,14 @@ export function AovCard({ q, title, expanded, compare }: { q: AnalyticsQuery; ti
   const active = activeBuckets(primaryBuckets);
   const avgIn = (trend: AovTrend | null | undefined, code: string | null): number => {
     if (!trend || !code) return 0;
-    const t = trend.totalsByCurrency.find((x) => x.currency === code);
+    const t = trend.totalsByCurrency?.find((x) => x.currency === code);
     return t && t.total_orders > 0 ? Math.round(t.total_minor / t.total_orders) : 0;
   };
-  const multiCurrency = (data?.totalsByCurrency.length ?? 0) > 1;
+  const multiCurrency = (data?.totalsByCurrency?.length ?? 0) > 1;
   // Weighted average per currency; joined so no code's money is mislabelled.
   const kpiLabel = data
     ? multiCurrency
-      ? data.totalsByCurrency.map((t) => fmtIn(t.total_orders > 0 ? Math.round(t.total_minor / t.total_orders) : 0, t.currency)).join(' · ')
+      ? (data.totalsByCurrency ?? []).map((t) => fmtIn(t.total_orders > 0 ? Math.round(t.total_minor / t.total_orders) : 0, t.currency)).join(' · ')
       : fmt(avgIn(data, primaryCode))
     : '';
   const avg = avgIn(data, primaryCode);

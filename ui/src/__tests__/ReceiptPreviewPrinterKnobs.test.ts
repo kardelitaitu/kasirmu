@@ -67,7 +67,10 @@ describe('receipt preview knobs vs what ReceiptConfig can carry', () => {
     ).toBe(false);
     // The cap: IDR is exp-0, so a caller asking for 2 gets none.
     expect(formatPrice(1500, true, 'IDR', 'comma', 2, true)).toBe('Rp 1.500');
-    // An exp-2 currency still gets the digits it asks for.
-    expect(formatPrice(15, true, 'USD', 'dot', 2, false)).toBe('USD 15.00');
+    // An exp-2 currency still gets the digits it asks for. The sample is MINOR
+    // units (1500 = $15.00) and the prefix is the PRINTED symbol, per
+    // PREVIEW-CURRENCY-MAJOR-UNITS-01 / PREVIEW-CURRENCY-PREFIX-01 — this row
+    // predated both and expected the old `USD 15.00` rendering.
+    expect(formatPrice(1500, true, 'USD', 'dot', 2, false)).toBe('$ 15.00');
   });
 });

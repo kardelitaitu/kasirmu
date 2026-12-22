@@ -170,9 +170,21 @@ describe('AnalyticsCardContent', () => {
     expect(screen.getByText("Couldn't load this chart. Check your connection and refresh.")).toBeInTheDocument();
   });
 
+  // The AOV contract gained the currency dimension in c3ecfbd3c
+  // ("divide AOV within each currency"): buckets carry their code and the range
+  // totals are per currency. The three cases below share this fixture; the old
+  // shape (no currency, no totalsByCurrency) grouped nothing and drew no chart.
+  const aovTrendFixture = () => ({
+    aov_minor: 1500,
+    total_orders: 20,
+    total_minor: 30000,
+    buckets: [{ label: 'Aug 1', value: 1500, currency: 'USD' }],
+    totalsByCurrency: [{ currency: 'USD', total_minor: 30000, total_orders: 20 }],
+  });
+
   it('renders aov card with data', () => {
     mockUseAnalyticsQuery.mockReturnValue({
-      data: { aov_minor: 1500, total_orders: 20, total_minor: 30000, buckets: [{ label: 'Aug 1', value: 1500 }] },
+      data: aovTrendFixture(),
       isLoading: false,
       error: null,
     });
@@ -252,7 +264,7 @@ describe('AnalyticsCardContent', () => {
 
   it('handles compare mode prop', () => {
     mockUseAnalyticsQuery.mockReturnValue({
-      data: { aov_minor: 1500, total_orders: 20, total_minor: 30000, buckets: [{ label: 'Aug 1', value: 1500 }] },
+      data: aovTrendFixture(),
       isLoading: false,
       error: null,
     });
@@ -262,7 +274,7 @@ describe('AnalyticsCardContent', () => {
 
   it('handles expanded prop', () => {
     mockUseAnalyticsQuery.mockReturnValue({
-      data: { aov_minor: 1500, total_orders: 20, total_minor: 30000, buckets: [{ label: 'Aug 1', value: 1500 }] },
+      data: aovTrendFixture(),
       isLoading: false,
       error: null,
     });

@@ -735,7 +735,7 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     }
 
     // An under-total tender must not read as settled: the marker sits directly
-    // under the payment lines, where a cashier compares them to TOTAL.
+    // under the payment lines, where an operator compares them to TOTAL.
     if let Some(ref due) = r.balance_due {
         b.blank();
         b.bold(&right_line("BALANCE DUE:", &format_money(due, config), w));

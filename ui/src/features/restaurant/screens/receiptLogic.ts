@@ -201,7 +201,17 @@ export interface ReceiptPreviewResult {
   tax: number;
   total: number;
   /**
-   * Change from a fixed Rp 120.000 cash note.
+   * The fixed cash note the sample tenders (Rp 120.000).
+   *
+   * PREVIEW-SAMPLE-CASH-SPLIT-01: the screen printed its own literal
+   * `sampleCash = 100000` while this function tendered 120000, so the preview
+   * showed `Cash 100000` and `Change 11000` — a document whose own two numbers
+   * do not subtract to its change, and whose cash line is below its total. The
+   * note is part of the sample, so it is returned here and displayed from here.
+   */
+  cash: number;
+  /**
+   * Change from the fixed Rp 120.000 cash note.
    *
    * The sample used to tender Rp 100.000 against a Rp 109.000 bill, so every preview
    * showed `Change Rp 0` — a document whose headline number says the customer
@@ -279,7 +289,7 @@ export const computeReceiptPreview = ({
   const cash = 120000;
   const change = Math.max(0, cash - total);
 
-  return { itemPrices, subtotal, tax, total, change };
+  return { itemPrices, subtotal, tax, total, cash, change };
 };
 
 // ── Test Print Result Codes & Logic ────────────────────────────────

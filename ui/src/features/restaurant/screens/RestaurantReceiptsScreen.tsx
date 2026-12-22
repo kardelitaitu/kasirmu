@@ -1448,7 +1448,7 @@ export default function RestaurantReceiptsScreen({
   const sampleSubtotal = preview.subtotal;
   const sampleTax = preview.tax;
   const sampleTotal = preview.total;
-  const sampleCash = 100000;
+  const sampleCash = preview.cash;
   const sampleChange = preview.change;
 
   return (

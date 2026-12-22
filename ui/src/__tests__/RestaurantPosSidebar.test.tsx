@@ -733,7 +733,12 @@ describe('RestaurantReceiptsScreen — Font Size & Table Number Gating', () => {
     expect(screen.getByText('99091')).toBeInTheDocument();
     expect(screen.getByText('9909')).toBeInTheDocument();
     expect(screen.getByText('109000')).toBeInTheDocument();
-    expect(screen.getByText('0')).toBeInTheDocument();
+    // The sample tenders Rp 120.000 (PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01): the
+    // cash row and the change row must subtract to each other, so `Cash 120000`
+    // and `Change 11000` — the old assertion expected the 100.000/0 pair that
+    // read as an underpaid document.
+    expect(screen.getByText('120000')).toBeInTheDocument();
+    expect(screen.getByText('11000')).toBeInTheDocument();
 
     // Switch to Truncate (Legacy)
     const truncateBtn = screen.getByRole('button', { name: 'Truncate (Legacy)' });
