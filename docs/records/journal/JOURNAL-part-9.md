@@ -6079,3 +6079,15 @@ The same defect had a live caller. `RevokedScreen.tsx` asked for an `inventory` 
 **Commit:** `23699371e` — docs(lua,core): point three comment citations at the lines they name (3 files, +3/−3).
 
 **Remaining risks / follow-ups:** 157 citations are counted "unresolvable" and never graded — that is this gate's measured floor and the next unit. 136 more are exempt as historical under an explicit `dead-ref: ok:`.
+
+## 2026-12-22 — CLI-SEED-STORE-DIR-READ-01: `seed-demo` fails on an unreadable per-store directory
+
+**Problem:** `seed_store_databases` read the directory with `if let Ok(dir) = read_dir(...)` and `flatten()`, so an unreadable directory looked like "no store-*.sqlite files" — the loop was skipped, the note printed, exit 0. `--db kasir.db` also gave `parent() == Some("")`, making `read_dir("")` fail into the same silent path.
+
+**Solution:** added `store_db_directory` (empty parent → `.`) and used it in `run_seed_demo`; `read_dir` and per-entry errors now propagate with the directory path in context.
+
+**Tests:** `seed_store_databases_propagates_a_directory_read_failure` (controlled RED returned `Ok(())`) and `store_db_directory_resolves_a_bare_filename_to_the_current_directory`.
+
+**Verification:** CLI lib tests 178 passed; seed_demo tests 16 passed; clippy `-D warnings` clean; rustfmt clean; pre-commit gate passed.
+
+**Commit:** `4e7484300` — fix(cli): propagate per-store seed directory read errors (2 files, +97/−36).

@@ -6355,3 +6355,15 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Trap for the next hunter — this gate cannot be verified before committing.** It grades the **committed HEAD blob**, not the working tree; its self-test carries an explicit case named "an uncommitted target edit is invisible". A fix edited in place therefore leaves the verdict unchanged, and reading "the same three findings again" as evidence the edit did nothing is misreading a correct gate. Verify post-commit, or diff against `git show HEAD:<path>`.
 
 **Remaining risk / follow-up:** 157 citations are reported as **unresolvable** and are never graded — that is this gate's measured floor, and it is the next unit. The 136 "historical" ones are an explicit `dead-ref: ok:` decision, not a gap.
+
+## CLI-SEED-STORE-DIR-READ-01 — `kasir seed-demo` treated an unreadable per-store directory as "no store-*.sqlite files" (`CLOSED 2026-12-22`, landed in `4e7484300`, added 2026-12-22 round 2)
+
+**Defect.** `seed_store_databases` ([seed_demo.rs](crates/kasirmu-cli/src/seed_demo.rs)) opened the per-store directory with `if let Ok(dir) = std::fs::read_dir(db_dir)` and iterated `dir.flatten()`. An unreadable directory — wrong path, permissions, a regular file where a directory was expected — collapsed into the same empty-iterator case as "no per-store databases here", so the per-store loop was skipped, the informational note printed, and the command still exited 0 with `Done.`. Compounding it, `run_seed_demo` derived the directory with `Path::new(db_path).parent().unwrap_or(".")`: for a bare relative `--db kasir.db`, `parent()` is `Some("")` (an empty path, not `None`), so `read_dir("")` failed and that failure was swallowed by the same `if let Ok`.
+
+**Fix.** `store_db_directory` maps an empty/missing parent to `.` and is used by `run_seed_demo`; `seed_store_databases` propagates `read_dir` failures and per-entry errors with context naming the directory ([seed_demo.rs](crates/kasirmu-cli/src/seed_demo.rs):143-169).
+
+**Proven** ([seed_demo_tests.rs](crates/kasirmu-cli/src/seed_demo_tests.rs):303, `:330`): `seed_store_databases_propagates_a_directory_read_failure` points at a regular file and requires `Err` naming it; `store_db_directory_resolves_a_bare_filename_to_the_current_directory` pins `.` for `kasir.db`, `var` for `var/kasir.db`, `/tmp` for an absolute path. Controlled RED against the old silent `if let Ok`: the call returned `Ok(())`.
+
+**Verification.** `cargo test -p kasirmu-cli --lib` → 178 passed / 0 failed; `cargo test -p kasirmu-cli --lib seed_demo::tests` → 16 passed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` finished; `rustfmt --edition 2024 --check` clean on both files.
+
+**Remaining risk / follow-up:** none for this defect; `copy_reference_data`'s PRAGMA-derived column reads and `Value` row reads were already recorded as unreachable in the source comment.
