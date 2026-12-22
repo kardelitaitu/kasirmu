@@ -9308,3 +9308,9 @@ warnings` clean; baseline `rustfmt` clean.
 
 **Known residue (not fixed here):** a store already carrying the old code's duplicate customer rows (60 for 30 demo
 customers) keeps them — the fix prevents new duplicates and reuses by email going forward.
+
+**Pinned 2026-12-23 round 83** (`421513198`): `ui/src/__tests__/chartMockContract.test.tsx` mounts `PaymentMixChart`,
+asserts the `echarts-mock` placeholder is what renders, and unmounts inside the test. Sabotage-proven: with the
+`echarts-for-react/lib/core` mock deleted, the test fails with exactly the two errors above (`No "dispose" export`,
+`No "getInstanceByDom" export`) instead of leaking them into whichever file is running — which is what made the
+original exit code depend on timing.
