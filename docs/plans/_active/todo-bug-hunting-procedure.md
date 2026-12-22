@@ -3811,3 +3811,11 @@ keyed on XFF; read gate fails open.
 
 **Fixed.** `PO-RECEIVE-SKIPS-LINE-COLUMNS-01`: simple receive writes `received_qty=qty, damaged_qty=0`, returns the updated
 struct, and the DTO carries both fields (bridge test pins the JSON keys). Core 3811 + bridge 1637 passed.
+
+## Round 131 — received is terminal (`d70e1de62`)
+
+**Fixed.** `PO-NO-STATUS-MACHINE-01`: `update_po_status` refuses `-> received` (use the receive verb) and any move out of
+`received`; two RED tests pin the phantom receipt (stock unmoved, `received_date` NULL) and the double receipt (stock +4
+once, second receive refused). Core 3814 passed.
+
+**Still queued:** receive ignores the location picker; free-text SKU; receive+payable unatomic; the six cloud findings.

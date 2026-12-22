@@ -7132,3 +7132,17 @@ line — it is a missing invariant. The same test now walks both halves: the re-
 ## 2026-12-23 — CLI-INVENTORY-ZERO-DELTA-01 (`a51204c74`)
 
 `inventory adjust SKU 0` wrote a zero-delta stock movement and printed "Stock restocked … new qty: N" with exit 0. Refused up front in `run_inventory_adjust`; the test pins quantity and movement count unchanged. CLI lib 197 passed.
+
+## Round 131 — "received" was a word anyone could write (2026-12-23)
+
+`PO-NO-STATUS-MACHINE-01`. `update_po_status` validated membership in the status list and nothing else. Two of the edges it
+allowed cost real rows: `approved -> received` wrote the terminal state with no stock movement and no `received_date`, and
+then locked the order out of the receive verb forever (which only accepts `approved`); `received -> approved` re-opened a
+received order, so a second receive posted the stock again and created a second payable for one delivery — payables has no
+uniqueness on `po_id`.
+
+`received` is now reachable only by receiving, and it is terminal. The UI never walked either bad edge, so this is a
+containment fix for the IPC surface rather than a change to any button.
+
+**Lesson.** A status column with a CHECK constraint is a vocabulary, not a state machine. The constraint stops typos; only a
+transition rule stops the two sequences that both look legal one step at a time.

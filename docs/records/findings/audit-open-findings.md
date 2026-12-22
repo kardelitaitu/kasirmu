@@ -8951,7 +8951,10 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    (`:415-423` → `purchasing.rs:794-801` → `commands/purchasing.rs:149-154`) carries none, and
    `purchase_orders.rs:490-492` posts to `CANONICAL_DEFAULT_LOCATION`. `purchase_orders.location_id` exists in
    `20260813_init.sql:509-520` with ZERO readers (create INSERT `:218-236` omits it).
-3. `PO-NO-STATUS-MACHINE-01` — `update_po_status` checks membership only (`purchase_orders.rs:329,354-357`), so
+3. `PO-NO-STATUS-MACHINE-01` — FIXED 2026-12-23 (`d70e1de62`): `received` is reachable ONLY through the receive verbs and is
+   terminal, so `approved -> received` (a phantom receipt: no stock, no `received_date`, order dead) and
+   `received -> approved` (a second stock post and a second payable) are both refused. (Was:) `update_po_status` checked
+   membership only (`purchase_orders.rs:329,354-357`), so
    `approved → received` writes the status with no stock and no `received_date`, and `received → approved` re-opens an order
    for a second stock post and a second payable (no unique `po_id` in `20260918_payables.sql:33-38`). IPC-only reachable
    today (`PurchaseOrdersScreen.tsx:228-275`).
