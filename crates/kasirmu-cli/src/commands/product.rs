@@ -138,7 +138,7 @@ pub(crate) fn run_product_create(
             CoreError::Conflict { entity, field } => {
                 anyhow::anyhow!("Conflict: {entity} already exists ({field})")
             }
-            _ => anyhow::anyhow!("Error: {e}"),
+            _ => anyhow::anyhow!("{e}"),
         })?;
 
     println!(
@@ -209,7 +209,7 @@ pub(crate) fn run_product_update(
         .map_err(|e| match &e {
             CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
             CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            _ => anyhow::anyhow!("Error: {e}"),
+            _ => anyhow::anyhow!("{e}"),
         })?;
 
     println!(
@@ -224,7 +224,7 @@ pub(crate) fn run_product_update(
 pub(crate) fn run_product_delete(store: &Store<'_>, sku: &str) -> Result<()> {
     store.delete_product(sku).map_err(|e| match &e {
         CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
-        _ => anyhow::anyhow!("Error: {e}"),
+        _ => anyhow::anyhow!("{e}"),
     })?;
 
     println!("Deleted product: {sku}");

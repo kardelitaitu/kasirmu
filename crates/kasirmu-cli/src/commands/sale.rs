@@ -155,7 +155,7 @@ pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &s
     .map_err(|e| match &e {
         CoreError::NotFound { .. } => anyhow::anyhow!("Sale not found: {id}"),
         CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-        _ => anyhow::anyhow!("Error: {e}"),
+        _ => anyhow::anyhow!("{e}"),
     })?;
 
     println!("Sale {id} status updated to {:?}", sale.status);

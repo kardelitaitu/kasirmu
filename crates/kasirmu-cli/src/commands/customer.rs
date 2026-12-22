@@ -126,7 +126,7 @@ pub(crate) fn run_customer_create(
         .create_customer(name, email, phone, notes)
         .map_err(|e| match &e {
             CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            _ => anyhow::anyhow!("Error: {e}"),
+            _ => anyhow::anyhow!("{e}"),
         })?;
 
     println!("Created customer: {} ({})", c.name, c.id);

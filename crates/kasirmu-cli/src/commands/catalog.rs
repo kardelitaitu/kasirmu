@@ -74,7 +74,7 @@ pub(crate) fn run_category_create(
             CoreError::Conflict { entity, field } => {
                 anyhow::anyhow!("Conflict: {entity} already exists ({field})")
             }
-            _ => anyhow::anyhow!("Error: {e}"),
+            _ => anyhow::anyhow!("{e}"),
         })?;
 
     println!("Created category: {} ({})", cat.name, cat.id);
@@ -85,7 +85,7 @@ pub(crate) fn run_category_create(
 pub(crate) fn run_category_delete(store: &Store<'_>, id: &str) -> Result<()> {
     store.delete_category(id).map_err(|e| match &e {
         CoreError::NotFound { .. } => anyhow::anyhow!("Category not found: {id}"),
-        _ => anyhow::anyhow!("Error: {e}"),
+        _ => anyhow::anyhow!("{e}"),
     })?;
 
     println!("Deleted category: {id}");
@@ -152,7 +152,7 @@ pub(crate) fn run_inventory_adjust(store: &Store<'_>, sku: &str, delta: i64) -> 
         .map_err(|e| match &e {
             CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
             CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            _ => anyhow::anyhow!("Error: {e}"),
+            _ => anyhow::anyhow!("{e}"),
         })?;
 
     let verb = if delta >= 0 { "restocked" } else { "sold" };
