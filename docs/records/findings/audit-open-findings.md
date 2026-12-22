@@ -7198,3 +7198,40 @@ a mark read; (2) open the backend transaction first, take the per-tenant lock, r
 it, restamp, insert, commit; (3) PG test with `throwaway_pool` — two transactions, the second
 opened while the first holds the lock, assert the second's stamps are above the first's rows
 and that a pull at the first's cursor still sees the second's page.
+
+## LOYALTY-SPEND-NEGATIVE-BASE-01 — a client-supplied negative earn basis could DECREASE a customer's lifetime spend (`FIXED 2026-12-22`, found 2026-12-22 round 28)
+
+**Status: FIXED** in `ca101709d` — measured, fixed, regressed.
+
+**Defect.** `apply_customer_stats_on_completion` (`crates/kasirmu-core/src/db/sales_lifecycle.rs:65`)
+derived the accrual basis as `base_total_minor.unwrap_or(total_minor)`. `base_total_minor`
+is CLIENT-SUPPLIED — the bridge copies it straight through
+(`crates/kasirmu-bridge/src/pos/checkout.rs`, `base_total_minor: args.base_total_minor`)
+and no server read re-derives it. A negative value therefore reached
+`Store::accrue_lifetime_spend_in_tx`, a plain `total_spent_minor + ?1`, and wrote
+**downward** into a CRM balance. Measured before the fix: a USD 10.00 sale with
+`base_total_minor = -1000` finalized to `customers.total_spent_minor = -1000`.
+Points were already floored (`earn_points_with_conn` returns `None` when the award is
+`<= 0`), so only the spend half of the hook was exposed — and it is the half a local
+checkout client can drive at will.
+
+**Blast radius.** `total_spent_minor` is the customer's lifetime spend: surfaced in the
+customers API (`db/customers.rs:54,87,145`) and in the reports UI
+(`ui/src/features/reports/CustomReportScreen.tsx:30`). Any checkout client with a
+customer attached could zero or invert it on the path whose only job is to add to it.
+
+**Fix.** The earn basis is now `Some(base) if base > 0 => base, _ => total_minor.max(0)`:
+a non-positive base is not believed at all, the server-re-derived sale total is used,
+and `max(0)` keeps a corrupt total from becoming a debit. Points and spend therefore
+share one bounded basis. This does not bound an oversized POSITIVE base — that remains
+the open question recorded in the hook's doc block (no sale ceiling exists in the schema
+or engine, and guessing one would refuse legitimate large sales).
+
+**Regression test.** `a_negative_client_base_total_cannot_reduce_lifetime_spend`
+(`crates/kasirmu-core/src/db/sales_checkout_tests.rs`): negative base sale finalizes to
+spend `1000` (the sale total), with one normal earn booked. Proven red by restoring
+`base_total_minor.unwrap_or(total_minor)` → `left: -1000, right: 1000`.
+
+**Related open item (unchanged).** `LOYALTY-SPEND-BASE-TRUST-01` in the section above
+still records that a positive-but-inflated base is believed; this fix bounds the
+direction that corrupts data, not the magnitude that inflates rewards.
