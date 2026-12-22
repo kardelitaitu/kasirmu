@@ -7156,7 +7156,7 @@ the tx, check `status == "approved"`, then `UPDATE … SET status='received'` wi
 count status before the tx and its comment claims the read "and this UPDATE are one unit of
 work". Both are the same reachability story: no shipped surface can interleave today.
 
-## `SYNC-PUSH-STALE-MARK-01` — the delivery stamp is computed from a mark read outside the insert transaction (OPEN, measured 2026-12-22 round 92, not fixed)
+## `SYNC-PUSH-STALE-MARK-01` — the delivery stamp is computed from a mark read outside the insert transaction (FIXED 2026-12-22 round 93, `e63678d06`)
 
 **The two statements, read at HEAD.**
 - Stamp source: `apps/cloud-server/src/sync_store/tenant.rs:162-186` — `newest_created_at`
@@ -7235,3 +7235,23 @@ spend `1000` (the sale total), with one normal earn booked. Proven red by restor
 **Related open item (unchanged).** `LOYALTY-SPEND-BASE-TRUST-01` in the section above
 still records that a positive-but-inflated base is believed; this fix bounds the
 direction that corrupts data, not the magnitude that inflates rewards.
+
+**Closed 2026-12-22 (round 93, `e63678d06`).** The dev Postgres came up
+(`docker start oz-pg-test-15432`, PG 17.12 on :15432), so the fix was landed WITH its
+test instead of recorded as a plan. `restamp_for_delivery` lost its arithmetic to a pure
+`restamp_against_mark(items, mark, ceiling)` (`delivery_ceiling()` split out beside it), and
+`pg::pg_push_batch_multirow` now takes `pg_advisory_xact_lock(hashtextextended($1,0))` in its
+insert transaction, reads `MAX(created_at)` **inside** that transaction, and restamps the page
+against it before the INSERTs. The advisory lock is what the plan called for: the in-tx read
+alone is not enough at READ COMMITTED. Test
+`sync_store::tests::pg_push_stamps_above_a_mark_that_moved_under_the_lock` manufactures the
+window deterministically - a rival transaction holds the tenant lock with a row above the old
+mark, the push blocks on it, the rival commits, the push proceeds - then asserts the batch is
+visible to a pull cursored at the rival row. Negative control RUN: with the lock+restamp block
+removed the test fails with `page ids = []` (the batch is undeliverable), with it the module is
+50 passed / 0 failed / 10 ignored.
+
+**Residual, recorded rather than silently carried:** the SQLite arm of `push_batch` still
+restamps from the pre-transaction mark. That backend is embedded and single-process, and its
+rows are not the production sync path; the shape is the same, so a future SQLite multi-writer
+deployment needs the same `BEGIN IMMEDIATE` treatment.

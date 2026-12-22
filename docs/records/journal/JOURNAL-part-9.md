@@ -6470,3 +6470,25 @@ injected, which is exactly why no seam caught this.
 Recorded OPEN with the statement pair, the skip mechanism, the two fix shapes (advisory lock vs
 `FOR UPDATE`), the SQLite `BEGIN IMMEDIATE` equivalent, and a three-step landing plan including the
 `throwaway_pool` test that proves it.
+
+## Round 93 (2026-12-22, ~23:03 +07) — the sync-push skip is fixed, with a real Red on a real PG
+
+`docker start oz-pg-test-15432` brought up PG 17.12 on :15432 (it had been running 12 hours), so the
+finding round 92 recorded as unfixable-here became fixable-here. Split the stamp arithmetic out of
+`restamp_for_delivery` into pure `restamp_against_mark` + `delivery_ceiling`, and made
+`pg::pg_push_batch_multirow` take `pg_advisory_xact_lock(hashtextextended($1,0))` and read
+`MAX(created_at)` inside its own transaction before restamping the page. Commit `e63678d06`.
+
+The test is the part worth noting: `pg_push_stamps_above_a_mark_that_moved_under_the_lock` does not
+race, it MANUFACTURES the window - a rival tx holds the tenant advisory lock with a row above the old
+mark, the push blocks on the lock (so its pre-tx mark is provably stale), the rival commits, the push
+proceeds, then a pull cursored at the rival row must still see the batch. Negative control run:
+removing the lock+restamp block makes it fail with `page ids = []`, i.e. exactly the undeliverable
+batch this finding described. Module: 50 passed / 0 failed / 10 ignored.
+
+Two honest notes. One module run showed a single unrelated failure
+(`sqlite_anchor_and_high_water_decode_failures_are_errors`), which passed in isolation and on the
+next full run - a flake under parallel PG test DBs, not a consequence of this change. And a
+compilation break in `crates/kasirmu-core/src/db/mod.rs` (`destination_is_source` missing) cost ~2
+minutes mid-round: another lane was mid-edit, the file now defines it, and the fix needed no change.
+SQLite's arm still restamps before its transaction - recorded in the register, not silently carried.

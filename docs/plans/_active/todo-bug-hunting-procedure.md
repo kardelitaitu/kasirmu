@@ -2402,6 +2402,18 @@ lock with the restamp moved inside that transaction, and there is no live PG her
 acceptance test is also unwritable against today's API (the stale mark is not injectable). Recorded as
 SYNC-PUSH-STALE-MARK-01 with a three-step landing plan.
 
+### Round 93 (executed 2026-12-22) — the sync-push skip, fixed on a real PG
+
+Round 92's blocker was "no live PG"; `docker start oz-pg-test-15432` removed it (PG 17.12, :15432).
+Landed the plan from the register: pure `restamp_against_mark` + `delivery_ceiling` split out, and
+`pg_push_batch_multirow` takes `pg_advisory_xact_lock(hashtextextended($1,0))`, reads MAX inside its
+transaction, restamps, inserts. Test manufactures the window instead of racing it (rival holds the
+lock, push blocks, rival commits, pull cursored at the rival row must see the batch) - negative
+control RUN: `page ids = []` without the lock. 50/50 module green. Commit `e63678d06`.
+
+Lesson for the next rounds: when a finding is blocked on infrastructure, TRY TO START THE
+INFRASTRUCTURE before downgrading it to a record. The container was already on this machine.
+
 ### Round 55 (executed 2026-12-14) - bug hunt: the image push counter lost updates, and the census that found it graded 17 phantom doors
 
 **IMG-WORKER-RACE-01 + TOOLING-CWTFQPARAM-01, both closed at 780f03387 / 79071b245.**
