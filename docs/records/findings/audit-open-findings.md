@@ -9714,3 +9714,20 @@ a schema change plus open-shift forms on two shells.
 `Store::analytics_headline_currency(from, to)` + a `currency` parameter on both staff queries, then `StaffAnalyticsDto`
 / `StaffAnalyticsDailyDto` gain `currency` and the card switches to `fmtIn`; shifts stay documented as mixed until
 `shifts.currency` exists.
+
+## `CLI-EXPORT-SALES-LINES-01` — the `.kasirpkg` sales arm exported headers with empty `lines` (FIXED 2026-12-23 `fcb089ae5`)
+
+**Defect.** `run_export_kasirpkg` serialised `Store::list_sales()`, whose row mapper deliberately returns each `Sale` with
+`lines: Vec::new()` (only the header columns are selected; `get_sale`/`get_sale_for_tenant` load the child rows). The
+package therefore carried every sale with `line_count = N` and `lines: []`, and an import into another store produced a
+sale with `line_count` claiming items but ZERO `sale_lines` rows — silent loss of the line detail and a total that no
+longer matched the receipt.
+
+**Fix.** The sales arm now loads each header's full sale through `Store::get_sale(&header.id)` before
+`export_arm`, so the payload carries the ordered lines. The `KasirpkgPayload.sales` doc comment no longer claims
+"header only, no lines for privacy".
+
+**Proof.** `kasirpkg_export_carries_the_sale_lines_not_only_headers` (`kasirpkg_tests.rs`) — RED before (one sale, 0
+lines in the package), GREEN after (2 lines, sku/position preserved). Binary probe: demo store `export --types
+sales,customers` -> fresh store import -> source 30 sales / 87 lines, target 30 sales / 87 lines. `cargo test -p
+kasirmu-cli --lib` -> 208 passed; clippy clean.

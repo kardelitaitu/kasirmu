@@ -7474,3 +7474,7 @@ reported success while the hook's `rustfmt --check --edition 2024` could not fin
 fail-closed, but for scope it removes the only restriction. Split the state into
 missing/corrupt/loaded; the three gates deny a corrupt row. Core 3841, bridge auth 82.
 Commit `b8ceeddf9`.
+
+## 2026-12-23 — round 9: sales exported header-only
+
+`CLI-EXPORT-SALES-LINES-01`. `export` serialised `Store::list_sales()` (headers, `lines: Vec::new()`), so a package carried every sale with `line_count = N` and `lines: []`; import produced sales with zero `sale_lines`. The sales arm now reloads each sale through `get_sale` (ordered lines). Test `kasirpkg_export_carries_the_sale_lines_not_only_headers` (RED: 0 lines, GREEN: 2); probe round-trip 30 sales / 87 lines both sides; CLI lib 208 passed. Commit `fcb089ae5`.
