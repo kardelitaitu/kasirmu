@@ -349,6 +349,34 @@ impl Store<'_> {
                 id: id.to_owned(),
             })?;
 
+        // PO-NO-STATUS-MACHINE-01. Membership alone is not a state machine, and
+        // the two edges it missed both cost real rows:
+        //
+        //   approved -> received  wrote the terminal state with NO stock movement
+        //                         and no `received_date`, and the order could then
+        //                         never be received for real (the receive verbs
+        //                         only accept `approved`);
+        //   received -> approved  re-opened a received order, so a second receive
+        //                         posted the same stock again and created a second
+        //                         payable for one delivery.
+        //
+        // `received` is therefore reachable ONLY through the receive verbs, and it
+        // is terminal: stock has moved, so the only correct repair is a new order
+        // (or an explicit return path, which does not exist yet).
+        if new_status == "received" {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "use receive_purchase_order to receive an order, not a status change"
+                    .into(),
+            });
+        }
+        if current == "received" {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "a received purchase order is terminal; create a new order instead".into(),
+            });
+        }
+
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
         let rows = tx.execute(

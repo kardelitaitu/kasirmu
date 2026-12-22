@@ -372,6 +372,101 @@ fn po_cancel_then_reopen_then_receive() {
 }
 
 #[test]
+fn po_cannot_be_marked_received_without_receiving() {
+    // PO-NO-STATUS-MACHINE-01, half 1. `update_po_status` accepted every state in
+    // the membership list, so an IPC caller could write `received` on an approved
+    // order: no stock moved, no `received_date` was written, and the order then
+    // could never be received for real (the receive verb only accepts `approved`).
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let lines = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 4,
+        unit_cost_minor: 1000,
+    }];
+    let po = store(&conn)
+        .create_purchase_order("PO-PHANTOM", "sup-po", "", "", None, &lines)
+        .unwrap();
+    store(&conn)
+        .update_po_status(&po.order.id, "approved")
+        .unwrap();
+
+    let err = store(&conn)
+        .update_po_status(&po.order.id, "received")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "status"),
+        "marking an order received must go through the receive path, got {err:?}"
+    );
+
+    let still: (String, Option<String>) = conn
+        .query_row(
+            "SELECT status, received_date FROM purchase_orders WHERE id=?1",
+            params![po.order.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(still.0, "approved");
+    assert_eq!(still.1, None, "no receive ever ran, so no received_date");
+
+    let stock: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id='prod-po'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stock, 10, "a status write must not move stock");
+}
+
+#[test]
+fn po_received_is_terminal_and_cannot_be_re_received() {
+    // PO-NO-STATUS-MACHINE-01, half 2. `received -> approved` used to pass the
+    // receive verb's `status != approved` gate, so a second receive re-posted the
+    // same stock and created a second payable for one delivery.
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let lines = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 4,
+        unit_cost_minor: 1000,
+    }];
+    let po = store(&conn)
+        .create_purchase_order("PO-TERMINAL", "sup-po", "", "", None, &lines)
+        .unwrap();
+    store(&conn)
+        .update_po_status(&po.order.id, "approved")
+        .unwrap();
+    store(&conn).receive_purchase_order(&po.order.id).unwrap();
+
+    let err = store(&conn)
+        .update_po_status(&po.order.id, "approved")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "status"),
+        "a received order is terminal, got {err:?}"
+    );
+
+    let err = store(&conn)
+        .receive_purchase_order(&po.order.id)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Validation { field, .. } if field == "status"));
+
+    let stock: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id='prod-po'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stock, 14, "stock moved exactly once: seed 10 + ordered 4");
+}
+
+#[test]
 fn po_update_status_nonexistent_id() {
     let conn = fresh();
     let err = store(&conn)
