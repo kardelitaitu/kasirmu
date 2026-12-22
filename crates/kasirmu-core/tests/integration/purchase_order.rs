@@ -78,6 +78,9 @@ fn one_line(sku: &str, name: &str, qty: i64, cost: i64) -> CreatePoLineInput {
 fn create_po_starts_as_draft_with_lines() {
     let conn = setup();
     seed_supplier(&conn, "sup-1", "Acme");
+    // Draft creation now resolves every line's SKU against the catalog
+    // (PO-FREE-TEXT-SKU-01), so the product must exist first.
+    seed_product_with_inventory(&conn, "SKU-001", "Widget", 0);
 
     let lines = vec![one_line("SKU-001", "Widget", 5, 1000)];
     let po = store(&conn)
@@ -97,6 +100,8 @@ fn create_po_starts_as_draft_with_lines() {
 fn create_po_with_multiple_lines() {
     let conn = setup();
     seed_supplier(&conn, "sup-1", "Acme");
+    seed_product_with_inventory(&conn, "SKU-A", "Product A", 0);
+    seed_product_with_inventory(&conn, "SKU-B", "Product B", 0);
 
     let lines = vec![
         one_line("SKU-A", "Product A", 3, 500),
@@ -167,6 +172,7 @@ fn create_po_negative_cost_fails() {
 fn list_purchase_orders_includes_lines_and_supplier() {
     let conn = setup();
     seed_supplier(&conn, "sup-1", "Acme Corp");
+    seed_product_with_inventory(&conn, "SKU-001", "Widget", 0);
 
     let lines = vec![one_line("SKU-001", "Widget", 2, 500)];
     store(&conn)
@@ -183,6 +189,7 @@ fn list_purchase_orders_includes_lines_and_supplier() {
 fn get_po_by_id_returns_lines() {
     let conn = setup();
     seed_supplier(&conn, "sup-1", "Acme");
+    seed_product_with_inventory(&conn, "SKU-001", "Widget", 0);
 
     let lines = vec![one_line("SKU-001", "Widget", 3, 1000)];
     let created = store(&conn)
