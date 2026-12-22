@@ -1088,15 +1088,26 @@ async fn pg_integration_rls_force_blocks_owner() {
         // the next three runs red at a line none of them had touched. Same shape
         // as the stale sweep in `sync_store_tests.rs:25`-`:40`, which this block
         // originally omitted.
+        // TWO filters, the same shape as `throwaway_pool` (sync_store_tests):
+        //   1. no live session (`pg_stat_activity`), and
+        //   2. this process's own throwaway is never a sweep candidate.
+        // `datallowconn` is NOT a live-session signal — it is a catalog flag
+        // that reads true for every ordinary database — so filtering on it
+        // alone would drop a sibling test's database mid-init.
+        let own_name = format!("oz_rls_force_{}", std::process::id());
         let stale: Vec<String> = admin
             .query(
-                "SELECT datname FROM pg_database WHERE datname LIKE 'oz_rls_force_%'",
+                "SELECT d.datname FROM pg_database d
+                 WHERE d.datname LIKE 'oz_rls_force_%'
+                   AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a
+                                   WHERE a.datname = d.datname)",
                 &[],
             )
             .await
             .unwrap_or_default()
             .iter()
             .map(|r| r.get::<_, String>(0))
+            .filter(|name| name != &own_name)
             .collect();
         for d in &stale {
             let _ = admin

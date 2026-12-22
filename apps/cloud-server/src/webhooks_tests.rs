@@ -965,15 +965,26 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
     // Sweep any stale throwaway DBs a crashed run left behind (only this
     // test creates `oz_wh_rls_%`), then drop a leftover resolver role
     // whose grants died with those DBs.
+    // TWO filters, the same shape as `throwaway_pool` (sync_store_tests):
+    //   1. no live session (`pg_stat_activity`), and
+    //   2. this process's own throwaway is never a sweep candidate.
+    // `datallowconn` is NOT a live-session signal — it is a catalog flag that
+    // reads true for every ordinary database — so filtering on it alone would
+    // drop a sibling test's database mid-init.
+    let own_name = format!("oz_wh_rls_{}", std::process::id());
     let stale: Vec<String> = admin
         .query(
-            "SELECT datname FROM pg_database WHERE datname LIKE 'oz_wh_rls_%'",
+            "SELECT d.datname FROM pg_database d
+             WHERE d.datname LIKE 'oz_wh_rls_%'
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a
+                               WHERE a.datname = d.datname)",
             &[],
         )
         .await
         .expect("stale database query")
         .iter()
         .map(|r| r.get::<_, String>(0))
+        .filter(|name| name != &own_name)
         .collect();
     for d in &stale {
         admin
