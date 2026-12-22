@@ -6036,3 +6036,49 @@ cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 137.6s
 **Remaining risk / follow-up:** the `registerMachine` save failure after a successful limit
 check is still logged non-fatal (the subscription is already valid); that is a separate
 durability choice and is unchanged here.
+
+## LIC-04-LIFECYCLE-FAILOPEN-01 — admin tenant lookups and the delete cascade treated a failed read as "none found" (`CLOSED 2026-12-22`, added 2026-12-22 round 16)
+
+**Was:** `apps/license-server/admin_tenant_lifecycle.go` discarded four query errors and two
+child-row write errors. `handleAdminUpdateTenant`'s duplicate-email lookup
+(`dupes, _ := app.FindRecordsByFilter("tenants", …)`) read a failed query as "no duplicate"
+and renamed the tenant onto an address it could not prove was free. `handleAdminGrantSubscription`
+checked `if subErr == nil && …` and so read a failed subscription lookup as "no active
+subscription", stacking a second active subscription over an existing one. `handleAdminDeleteTenant`
+ignored the errors from its three cascade queries (`tenant_machines`, `subscriptions`,
+`license_keys`) and from every per-row `Delete`/`Save`, then deleted the tenant anyway:
+with `cascadeDelete:false` on all three relations, a failed read left those rows orphaned
+against a deleted tenant, and the response still reported `deleted: true`.
+
+**Fix:** all three arms fail closed.
+- The duplicate-email lookup returns a 500 `failed to check email uniqueness` and changes nothing.
+- The active-subscription lookup returns a 500 `failed to check for an active subscription`
+  and writes no subscription and no tenant status flip.
+- The delete cascade runs in one `app.RunInTransaction`, and every query, `Delete` and
+  `Save` error aborts it; the transaction rolls back so tenant and child rows stay
+  consistent, the request answers 500 `delete failed`, and the in-memory web sessions are
+  dropped only after the commit.
+
+**Proven by** `apps/license-server/admin_lifecycle_failclosed_test.go` (new file, fault-injecting
+`faultApp` wrapper):
+- `TestAdminUpdateTenant_EmailLookupFailureIs500AndWritesNothing` — 500 and the email is unchanged.
+- `TestAdminGrantSubscription_ActiveLookupFailureIs500AndWritesNothing` — 500, no subscription,
+  tenant stays `revoked`.
+- `TestAdminDeleteTenant_CascadeQueryFailureRollsBack` — 500, tenant and device survive, sessions kept.
+- `TestAdminDeleteTenant_CascadeChildDeleteFailureRollsBackWholeCascade` — a failing subscription
+  delete rolls back the earlier device delete and keeps the tenant.
+- Controlled RED against the pre-fix `admin_tenant_lifecycle.go`: PATCH returned 200 and renamed;
+  grant returned 200 and minted; the cascade query arm dropped sessions before returning 500;
+  the child-delete arm left 0 machines (partial cascade). All four fail on HEAD, pass after the fix.
+
+**Re-derive, verbatim:**
+
+```bash
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'EmailLookupFailure|ActiveLookupFailure|DeleteTenant_Cascade' -count=1 ./...
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 138.2s, ok
+```
+
+**Remaining risk / follow-up:** two other admin reads still discard their error in the same
+spirit — `handleAdminGetTenant`'s device-list read (`admin_dashboard.go:185`) and
+`handleGenerateEnterpriseCode`'s duplicate-code lookup (`enterprise_admin.go:97`) — both are
+display/existence checks rather than writes and are left as-is for now.

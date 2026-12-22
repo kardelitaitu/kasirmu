@@ -5684,3 +5684,29 @@ Controlled RED: restoring `machines = nil` made all three fail (200 / 200 / empt
 **Test counts:** `cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'TestMachineLimit|MissingMachinesCollection' -count=1 ./...`
 → ok 1.8s; full `GOTOOLCHAIN=go1.25.0 go test -count=1 ./...` → ok 137.6s; `gofmt -l .`
 clean. No push.
+
+## 2026-12-22 — LIC-04-LIFECYCLE-FAILOPEN-01: admin tenant lookups and the delete cascade fail closed
+
+**Problem:** `apps/license-server/admin_tenant_lifecycle.go` discarded the duplicate-email
+lookup error in `handleAdminUpdateTenant`, checked `if subErr == nil && …` in
+`handleAdminGrantSubscription`, and ignored every query and child-row write error in
+`handleAdminDeleteTenant`'s cascade. A failed read therefore read as "nothing found": a
+rename continued onto an address it could not prove was free, a grant stacked a second active
+subscription, and a delete orphaned child rows (all three relations are `cascadeDelete:false`)
+while answering `deleted: true`.
+
+**Solution:** each lookup's error now answers 500 and changes nothing; the grant's active
+lookup error answers 500 and writes no subscription or tenant flip; the delete cascade runs
+in one `app.RunInTransaction` where every query, `Delete` and `Save` error aborts and rolls
+back, with web sessions dropped only after the commit. Four fault-injection tests in the new
+`admin_lifecycle_failclosed_test.go` (a `faultApp` wrapper that fails a named collection's
+query or delete) pin the 500s, the unchanged state and the rollback.
+
+**Commit:** `7e4f24f61` — fix(license): fail closed on tenant lifecycle lookup and cascade errors
+(2 files, +289/−30).
+
+**Test counts:** `cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run
+'EmailLookupFailure|ActiveLookupFailure|DeleteTenant_Cascade' -count=1 ./...` → ok;
+full `GOTOOLCHAIN=go1.25.0 go test -count=1 ./...` → ok 138.2s; `gofmt -l .` clean.
+Controlled RED against HEAD: PATCH 200-renamed, grant 200-minted, cascade query arm dropped
+sessions, child-delete arm left 0 machines. No push.
