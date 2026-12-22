@@ -120,6 +120,72 @@ async fn sale(
     (status, id)
 }
 
+/// A token minted with NO `tenant_id` claim, hitting a tenant-scoped read on a
+/// surface that never declared itself single-tenant.
+///
+/// CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01. Every reader in this crate did
+/// `claims.tenant_id.as_deref().unwrap_or("default")`, so an unscoped token read and
+/// wrote the literal `default` tenant's data — ABSENT scope became GRANTED scope,
+/// and `routes/terminals.rs` lets anyone register `"default"` as an ordinary tenant
+/// id. The embedded (local) surface is exempt ON PURPOSE: it declares itself with
+/// `SingleTenantSurface`, so absent really does mean "the one store".
+#[tokio::test]
+async fn a_tenantless_token_is_refused_by_a_multi_tenant_surface() {
+    let ctx = ctx();
+    let req = Request::builder()
+        .uri("/api/v1/products")
+        .header("authorization", format!("Bearer {}", token(None)))
+        .body(Body::empty())
+        .unwrap();
+    let res = ctx.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::FORBIDDEN,
+        "an unscoped token must not be promoted to the `default` tenant"
+    );
+    let body: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes())
+        .unwrap_or(Value::Null);
+    assert_eq!(body["error"], "tenant_claim_required");
+}
+
+#[tokio::test]
+async fn a_scoped_token_still_reads_on_a_multi_tenant_surface() {
+    let ctx = ctx();
+    let req = Request::builder()
+        .uri("/api/v1/products")
+        .header("authorization", format!("Bearer {}", token(Some(TENANT_A))))
+        .body(Body::empty())
+        .unwrap();
+    let res = ctx.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_tenantless_token_still_reads_on_a_single_tenant_surface() {
+    // The embedded surface marks every request with `SingleTenantSurface` (the same
+    // layering `kasirmu-local-api` installs), and there absent means the one store.
+    use crate::routes::tokens::SingleTenantSurface;
+    use axum::middleware;
+    let state = AppState::test(kasirmu_core::migrations::fresh_db());
+    let app = router(state).layer(middleware::from_fn(
+        |mut req: Request<Body>, next: middleware::Next| async move {
+            req.extensions_mut().insert(SingleTenantSurface);
+            next.run(req).await
+        },
+    ));
+    let req = Request::builder()
+        .uri("/api/v1/products")
+        .header("authorization", format!("Bearer {}", token(None)))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "the embedded surface keeps working with its long-standing tenantless token"
+    );
+}
+
 async fn get_sale(app: &axum::Router, tenant: &str, id: &str) -> (StatusCode, Value) {
     let res = app
         .clone()

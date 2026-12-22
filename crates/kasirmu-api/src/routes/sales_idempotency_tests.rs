@@ -38,11 +38,18 @@ fn ctx() -> Ctx {
     }
 }
 
-/// A non-expired token, optionally carrying a tenant claim.
+/// A non-expired token. `None` means THE DEFAULT TENANT, not "no claim": the
+/// multi-tenant router refuses a token that carries no tenant at all
+/// (`CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01`), which is the point of the fix.
 fn token(tenant: Option<&str>) -> String {
-    auth::create_token("terminal-1", Some(1), tenant, None)
-        .unwrap()
-        .token
+    auth::create_token(
+        "terminal-1",
+        Some(1),
+        Some(tenant.unwrap_or("default")),
+        None,
+    )
+    .unwrap()
+    .token
 }
 
 /// A one-line basket, assembled through serde_json so nothing needs escaping.

@@ -405,6 +405,10 @@ pub fn router_with_openapi(
         )
         // Read-tier gate runs INSIDE auth (auth inserts claims first, then
         // this gates GETs against them) — spec 0047 F3.
+        // Tenant-claim guard: a token with NO tenant is refused instead of being
+        // silently promoted to `"default"`, unless the surface is single-tenant
+        // (CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01). Inside auth, like the read gate.
+        .layer(middleware::from_fn(auth::require_tenant_claim_middleware))
         .layer(middleware::from_fn(read_tiers::read_gate_middleware));
 
     // Write-audit runs INSIDE auth (added before the auth layer, so auth

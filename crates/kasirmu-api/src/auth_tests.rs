@@ -3,7 +3,7 @@ use crate::AppState;
 
 #[tokio::test]
 async fn create_and_validate() {
-    let resp = create_token("test-script", Some(1), None, None).unwrap();
+    let resp = create_token("test-script", Some(1), Some("default"), None).unwrap();
     let claims = validate_token(&resp.token).await.unwrap();
     assert_eq!(claims.sub, "test-script");
     assert_eq!(claims.jti, resp.token_id);
@@ -16,7 +16,7 @@ async fn bad_token_is_rejected() {
 
 #[tokio::test]
 async fn tampered_token_is_rejected() {
-    let resp = create_token("tamper", Some(24), None, None).unwrap();
+    let resp = create_token("tamper", Some(24), Some("default"), None).unwrap();
     // Append junk to invalidate the signature.
     let bad = format!("{}x", resp.token);
     assert!(validate_token(&bad).await.is_err());
@@ -96,7 +96,7 @@ async fn whitespace_only_token_is_rejected() {
 #[tokio::test]
 async fn create_token_default_expiry_works() {
     // None expiry should default to 24 hours and produce a valid token.
-    let resp = create_token("default-exp", None, None, None).unwrap();
+    let resp = create_token("default-exp", None, Some("default"), None).unwrap();
     assert!(!resp.token.is_empty());
     assert!(!resp.expires_at.is_empty());
     assert!(!resp.token_id.is_empty());
@@ -106,7 +106,7 @@ async fn create_token_default_expiry_works() {
 
 #[test]
 fn token_id_is_uuid_v4_format() {
-    let resp = create_token("uuid-test", Some(1), None, None).unwrap();
+    let resp = create_token("uuid-test", Some(1), Some("default"), None).unwrap();
     assert_eq!(resp.token_id.len(), 36, "UUID v4 should be 36 chars");
     assert_eq!(
         resp.token_id.chars().filter(|c| *c == '-').count(),
@@ -117,7 +117,7 @@ fn token_id_is_uuid_v4_format() {
 
 #[test]
 fn expires_at_is_valid_rfc3339() {
-    let resp = create_token("rfc3339", Some(1), None, None).unwrap();
+    let resp = create_token("rfc3339", Some(1), Some("default"), None).unwrap();
     // RFC 3339: "2025-01-15T10:30:00+00:00" or "2025-01-15T10:30:00Z"
     assert!(
         resp.expires_at.contains('T'),
@@ -138,7 +138,7 @@ fn expires_at_is_valid_rfc3339() {
 
 #[tokio::test]
 async fn claims_have_non_empty_fields() {
-    let resp = create_token("fields", Some(1), None, None).unwrap();
+    let resp = create_token("fields", Some(1), Some("default"), None).unwrap();
     let claims = validate_token(&resp.token).await.unwrap();
     assert!(!claims.sub.is_empty());
     assert!(!claims.jti.is_empty());
@@ -148,15 +148,15 @@ async fn claims_have_non_empty_fields() {
 
 #[tokio::test]
 async fn claims_exp_is_after_iat() {
-    let resp = create_token("time-order", Some(1), None, None).unwrap();
+    let resp = create_token("time-order", Some(1), Some("default"), None).unwrap();
     let claims = validate_token(&resp.token).await.unwrap();
     assert!(claims.exp > claims.iat, "exp should be after iat");
 }
 
 #[test]
 fn two_tokens_have_different_ids() {
-    let a = create_token("a", Some(1), None, None).unwrap();
-    let b = create_token("b", Some(1), None, None).unwrap();
+    let a = create_token("a", Some(1), Some("default"), None).unwrap();
+    let b = create_token("b", Some(1), Some("default"), None).unwrap();
     assert_ne!(a.token_id, b.token_id, "each token should have a unique ID");
     assert_ne!(a.token, b.token, "each token should have a unique JWT");
 }
@@ -178,7 +178,7 @@ fn token_response_serialization() {
 fn token_with_zero_hour_expiry_is_well_formed() {
     // 0-hour expiry: token may or may not be valid depending on
     // clock precision, but it should always be structurally correct.
-    let resp = create_token("zero", Some(0), None, None).unwrap();
+    let resp = create_token("zero", Some(0), Some("default"), None).unwrap();
     assert!(!resp.token.is_empty());
     assert!(!resp.token_id.is_empty());
     assert!(!resp.expires_at.is_empty());
@@ -211,7 +211,7 @@ async fn dev_secret_token_rejected_by_custom_secret() {
     // The reverse direction: a token forged with the known dev constant
     // must not pass validation on a server configured with a real secret.
     let secret = "per-install-secret-c9f5";
-    let forged = create_token("forged", Some(1), None, None).unwrap();
+    let forged = create_token("forged", Some(1), Some("default"), None).unwrap();
     assert!(
         validate_token_with_secret(&forged.token, Some(secret))
             .await
@@ -249,7 +249,9 @@ async fn stateful_middleware_uses_state_secret() {
     let good = create_token_full("ok", Some(1), None, None, None, Some(secret))
         .unwrap()
         .token;
-    let forged = create_token("forged", Some(1), None, None).unwrap().token;
+    let forged = create_token("forged", Some(1), Some("default"), None)
+        .unwrap()
+        .token;
 
     let req = Request::builder()
         .uri("/x")
