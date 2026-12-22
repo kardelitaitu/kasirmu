@@ -109,6 +109,10 @@ export function formatReceiptLineNote(
  *    hold the same SKU twice (different modifiers, different notes) and the
  *    read-back carries no client line id to disambiguate them, so index is the
  *    only key that cannot merge two lines.
+ *
+ *    The column is all-or-nothing, see RECEIPT-SHORT-READBACK-TAX-01 below: a run
+ *    of taxed lines followed by untaxed ones is a column that sums short of the
+ *    printed total, which is a worse lie than printing no column at all.
  *  - `subtotal` prefers the read-back but `total` never does — `total` is the
  *    authoritative `saleResult.total` with the client estimate behind it. That
  *    asymmetry is the original behaviour of BOTH copies, kept exactly as found.
@@ -154,6 +158,15 @@ export function buildCompletedSaleReceipt({
     ? marketProfile.tax_regime
     : undefined;
 
+  // RECEIPT-SHORT-READBACK-TAX-01 (round 99): the per-line tax column is printed
+  // only when the read-back COVERS the cart. With fewer read-back lines than cart
+  // lines, the covered lines used to print a tax and the rest print none, so the
+  // column summed SHORT of the printed tax total while looking complete. A partial
+  // column invites the customer to add it up and find the difference, so it is
+  // omitted entirely and only the total tax prints.
+  const readBackLineCount = completedSale?.lines?.length ?? 0;
+  const taxColumnIsComplete = readBackLineCount >= cartLines.length;
+
   return {
     date: new Date().toLocaleDateString('en-US', {
       year: 'numeric', month: 'short', day: 'numeric',
@@ -161,7 +174,7 @@ export function buildCompletedSaleReceipt({
     receiptNumber: (isInvoice && statutoryNumber) ? statutoryNumber : (completedSale?.displayCode ?? `SALE-${saleId}`),
     items: cartLines.map((line, i) => {
       const computedLine = completedSale?.lines?.[i];
-      const tax = computedLine?.tax_amount
+      const tax = taxColumnIsComplete && computedLine?.tax_amount
         ? { minorUnits: computedLine.tax_amount.minor_units, currency: computedLine.tax_amount.currency }
         : null;
       const note = formatReceiptLineNote(line.modifiers, line.note);

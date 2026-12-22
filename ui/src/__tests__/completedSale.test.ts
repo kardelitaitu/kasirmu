@@ -116,6 +116,36 @@ describe('buildCompletedSaleReceipt', () => {
     expect(receipt.items).toHaveLength(1);
   });
 
+  it('omits the per-line tax column ENTIRELY when the read-back is short', () => {
+    // RECEIPT-SHORT-READBACK-TAX-01 (round 99). A read-back with fewer lines than
+    // the cart used to hand tax to the lines it happened to cover and none to the
+    // rest, so the printed column summed SHORT of the printed tax total while
+    // looking complete. A partial column is worse than no column: it invites the
+    // customer to add it up and find the difference.
+    const sale = makeSaleDetail({
+      taxTotal: makeMoney(1000),
+      lines: [
+        {
+          id: 'line-1', sku: 'SKU-A', name: 'A', qty: 1,
+          unit_price: makeMoney(9000), total_minor: 9000,
+          tax_amount: makeMoney(550), tax_rate_id: null,
+        },
+      ],
+    });
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(11000),
+      completedSale: sale,
+      cartLines: [makeCartLine('A', 1, 9000), makeCartLine('B', 1, 2000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 11000,
+      payments: [makePayment('cash', 11000)],
+    });
+    // No line carries a tax, and the total tax still prints.
+    expect((receipt.items ?? []).map((i) => i.taxAmount)).toEqual([undefined, undefined]);
+    expect(receipt.tax?.minorUnits).toBe(1000);
+  });
+
   it('does not throw when the read-back omits total or taxTotal', () => {
     const sale = makeSaleDetail();
     const short = { ...sale, total: undefined, taxTotal: undefined } as unknown as SaleDetail;
