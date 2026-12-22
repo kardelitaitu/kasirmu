@@ -368,6 +368,99 @@ def dangling_ci_refs(
     return out
 
 
+def job_body_from_text(text: str, job: str) -> str | None:
+    """The body of one job: its lines under `  <job>:` up to the next job.
+
+    Same 2-space job grammar `workflow_jobs` and `job_coe_from_text` read, kept
+    separate because this one returns the BODY -- the lines a check has to search --
+    rather than the names or one step's `run:` block.
+
+    Returns None when the job is not declared. Callers stay silent on that: a job
+    that does not exist is `dangling_ci_refs`' finding, and repeating it here would
+    teach readers the two checks disagree.
+    """
+    body: list[str] = []
+    in_jobs = False
+    in_job = False
+    found = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not in_jobs:
+            if stripped == "jobs:":
+                in_jobs = True
+            continue
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if m:
+            in_job = m.group(1) == job
+            found = found or in_job
+            continue
+        if line and not line.startswith(" ") and not stripped.startswith("#"):
+            in_jobs = False  # a column-0 key ends the jobs: mapping
+            continue
+        if in_job:
+            body.append(line)
+    return "\n".join(body) if found else None
+
+
+def ci_steps_inside_claimed_job(
+    gates: list[dict], texts: dict[str, str] | None = None
+) -> list[str]:
+    """Active gates whose `ci.steps` names a step that the claimed job does not run.
+
+    `dangling_ci_refs` proves the workflow and the job exist. It says nothing about
+    the STEPS a record claims that job runs, and `ci.steps` is the field the rest of
+    the tooling trusts when it says "dev-ci.yml#static-gates runs this". A step
+    renamed or moved inside the workflow therefore leaves the record asserting a CI
+    step nobody runs, while every schema rule and the existence check still pass --
+    the same silent-coverage failure `dangling_ci_refs` exists for, one level down.
+
+    Scoped to the CLAIMED job's body on purpose: a step name appearing elsewhere in
+    the workflow is not evidence, and a name inside a comment is not a step. Records
+    with no `ci.steps` make no claim and are skipped.
+
+    `texts` maps workflow file name -> content so the self-test never touches
+    .github/. Default None reads the live tree.
+    """
+    if texts is None:
+        texts = {}
+        if WORKFLOWS_DIR.is_dir():
+            for wf in _live_workflows(WORKFLOWS_DIR):
+                try:
+                    texts[wf.name] = wf.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+    out: list[str] = []
+    for g in gates:
+        if g.get("status") == "retired":
+            continue
+        ci = g.get("ci")
+        if not isinstance(ci, dict):
+            continue
+        wf, job, steps = ci.get("workflow"), ci.get("job"), ci.get("steps")
+        if not (isinstance(wf, str) and isinstance(job, str) and isinstance(steps, list)):
+            continue
+        text = texts.get(wf)
+        if text is None:
+            continue
+        body = job_body_from_text(text, job)
+        if body is None:
+            continue
+        declared = {
+            m.group(1).strip().strip("\"'")
+            for m in re.finditer(r"^\s*-?\s*name:\s*(.+?)\s*$", body, re.M)
+        }
+        for step in steps:
+            if not isinstance(step, str) or not step.strip():
+                continue
+            if step.strip().strip("\"'") not in declared:
+                out.append(
+                    f"gate '{g['id']}': ci.steps names '{step}', but no step in "
+                    f"{wf}#{job} carries that name -- it was either renamed or "
+                    f"moved to another job"
+                )
+    return out
+
+
 def unrecorded_active_gates(gates: list[dict]) -> list[str]:
     """Active gates that name no CI job and give no reason why not.
 
@@ -827,9 +920,12 @@ def self_test() -> int:
         check("the job grammar is declared once in check-gate-runners.py",
               (ROOT / "scripts" / "checks" / "check-gate-runners.py").read_text(
                   encoding="utf-8", errors="replace").count(grammar), 1)
-        check("... and applied at both of drift's job extractors",
+        check("... and applied at all of drift's job extractors",
               Path(__file__).read_text(
-                  encoding="utf-8", errors="replace").count(grammar), 2)
+                  encoding="utf-8", errors="replace").count(grammar), 3)
+        # Third extractor added 2026-12-22 (job_body_from_text, for the ci.steps
+        # check). It is a body reader, not a name reader, so it needs the same
+        # header grammar; this count is the witness that all three still agree.
 
         print("\n  hook_body_scripts")
         # A script named only in the step PROSE is not an invocation. This is the
@@ -945,6 +1041,53 @@ def self_test() -> int:
               dangling_ci_refs(mk(_note="local only"), LIVE, BAKS), [])
         check("an empty manifest reports nothing rather than everything",
               dangling_ci_refs([], LIVE, BAKS), [])
+
+        print("\n  ci_steps_inside_claimed_job")
+        # Fixtures: the claimed job runs one named step; a second job runs another.
+        STEP_WF = (
+            "name: fixtures\n"
+            "on: push\n"
+            "jobs:\n"
+            "  static-gates:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: Rendered artifacts are tracked\n"
+            "        run: python3 scripts/verify/verify-ftl-orphans.py\n"
+            "      # a COMMENT naming a step is not a step\n"
+            "  other-job:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: A step that lives elsewhere\n"
+            "        run: \"true\"\n"
+        )
+        STEP_DOCS = {"dev-ci.yml": STEP_WF}
+
+        def step_rec(steps, job="static-gates", wf="dev-ci.yml"):
+            return [dict({"id": "g", "label": "G", "status": "required",
+                          "ci": {"workflow": wf, "job": job, "steps": steps}})]
+
+        check("a step the claimed job runs resolves",
+              ci_steps_inside_claimed_job(
+                  step_rec(["Rendered artifacts are tracked"]), STEP_DOCS), [])
+        check("a renamed step is reported",
+              len(ci_steps_inside_claimed_job(
+                  step_rec(["Rendered artifacts were tracked"]), STEP_DOCS)), 1)
+        # Job scoping: the step exists, in a different job. A whole-file search
+        # would call this clean, which is the blind spot this check exists for.
+        check("a step that lives in a DIFFERENT job is still reported",
+              len(ci_steps_inside_claimed_job(
+                  step_rec(["A step that lives elsewhere"]), STEP_DOCS)), 1)
+        check("a record with no ci.steps makes no claim to check",
+              ci_steps_inside_claimed_job(step_rec([]), STEP_DOCS), [])
+        # Anti-duplication: a missing job is dangling_ci_refs' finding, not repeated
+        # here -- two checks disagreeing over one defect reads as noise.
+        check("a missing job is left to dangling_ci_refs",
+              ci_steps_inside_claimed_job(
+                  step_rec(["Rendered artifacts are tracked"], job="ghost"),
+                  STEP_DOCS), [])
+        # Control: the manifest as it stands makes no such claim.
+        check("current gates.json claims no step its job does not run",
+              ci_steps_inside_claimed_job(full), [])
 
         print("\n  unrecorded_active_gates")
         # Control: the manifest as it stands answers every active gate with either a
@@ -1432,6 +1575,10 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
     # Gates whose ci mapping NAMES a workflow/job that cannot run. The schema rules above
     # cannot express this: a well-formed mapping to a retired job still passes every one.
     dangling = dangling_ci_refs(gates)
+    # Gates whose ci.steps claims a step the claimed job does not run. One level
+    # below `dangling`: that one asks whether the job exists, this asks whether it
+    # still runs what the record says it runs.
+    unrun_steps = ci_steps_inside_claimed_job(gates)
     # Hook prose pointing at a workflow GitHub never runs.
     pointers = hook_workflow_pointers()
 
@@ -1740,6 +1887,19 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
         for d in dangling:
             print(f"    {d}")
         print()
+    if unrun_steps:
+        print(
+            f"  GATES CLAIMING A CI STEP THE JOB DOES NOT RUN — {len(unrun_steps)}:\n"
+            "    dangling_ci_refs proves the workflow and the job exist; ci.steps is\n"
+            "    what the rest of the tooling trusts when it says this gate runs in\n"
+            "    CI. A step renamed or moved inside its job leaves the record\n"
+            "    asserting coverage that no longer exists, and every schema rule\n"
+            "    still passes. Fix by correcting ci.steps to the workflow's step\n"
+            "    name, or by retargeting the record at the job that does run it."
+        )
+        for s in unrun_steps:
+            print(f"    {s}")
+        print()
     if pointers:
         print(
             f"  HOOK COMMENTS CITING A DEAD WORKFLOW — {len(pointers)}:\n"
@@ -1852,6 +2012,13 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
         # document. Arrives green -- every live gate here resolves today -- so it cannot be
         # dismissed as a gate written to be bypassed.
         + len(dangling)
+        # Blocking on the same grounds, and named as its own class because the fix
+        # differs: dangling is a renamed job, this is a renamed STEP inside a job
+        # that still exists. The existence check cannot see it, so without this the
+        # record keeps asserting a CI step nobody runs. Arrives green -- every
+        # ci.steps entry here resolves today -- so it cannot be dismissed as a gate
+        # written to be bypassed.
+        + len(unrun_steps)
         # Escalated from informational to blocking. It was informational while it
         # compared against ci.yml's jobs, i.e. while it could never find anything;
         # pointed at the live workflows it immediately found four undocumented
