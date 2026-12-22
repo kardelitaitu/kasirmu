@@ -9018,3 +9018,17 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 **Fix.** The tablet args now declare `#[serde(default)] pub balance_due: Option<MoneyDto>` and the initialiser forwards `args.balance_due.map(|b| b.to_money()).transpose()?`, so both shells print identical paper.
 
 **And it caught a HEAD-unbuildable regression.** Adding a field to `kasirmu_hal::drivers::receipt::SalesReceipt` in round 62 broke `cargo check -p kasirmu-mobile` with `E0063: missing field \`balance_due\`` (`apps/mobile-tauri/src/commands/hardware.rs:462`). It survived because pre-commit step 9 compiles **only the crates a commit stages** (AGENTS.md §2) and the staging named bridge/HAL/UI — the downstream app was not in the set. `bash scripts/check.sh` found it at its workspace-clippy step, which is the same class of failure step 9 was added for (HEAD sits unbuildable while every content gate is green). After the fix: `cargo clippy --workspace --all-targets -- -D warnings` exits 0 and `kasirmu-mobile --lib` is 809 passed.
+
+## `PG-RLS-PROBE-GRANTS-STALE-01` — the restricted-role test hand-maintained a grant list the writer outgrew (FIXED 2026-12-22 round 70)
+
+**Symptom.** `bash scripts/check.sh` step 59 (nextest workspace) failed at HEAD on `kasirmu-api pg::tests::pg_integration_rest_rls_non_owner` with `create_sale as restricted role: Db("db error")` on every retry. The message was the whole problem: `PgError::Db(e.to_string())` turns a tokio-postgres db error into the literal text `db error`, so the gate named a line and nothing else.
+
+**Cause.** Two tables `create_sale` had grown to touch were missing from the probe role's hand-written GRANT list (`crates/kasirmu-api/src/pg_tests.rs:699-702`): `sale_idempotency` (the COR-7 idempotency insert) and `product_recipes` (`crates/kasirmu-api/src/pg/sales.rs:198`, the batched BOM-cost join that fixed 4500-vs-0 COGS). A composed or idempotent sale therefore failed as the restricted role while the owner path stayed green — the test was measuring grants, not RLS.
+
+**Evidence.** Instrumenting the error mapping showed `SqlState(E42501) permission denied for table product_recipes`; adding `sale_idempotency` alone left the failure (reproduced, still `db error`), and after both grants the test PASSes standalone (`1 test run: 1 passed`).
+
+**Fix.** Grant `sale_idempotency` and `SELECT` on `product_recipes`, with the reason in the SQL comment. The probe role now covers what the writer reads and writes.
+
+**Same round, the rustdoc gate (step 12).** `RUSTDOCFLAGS="-D warnings"` was red for two crate-private intra-doc links: one introduced by round 67's public `validate_sale_charges` doc (`sales_crud.rs:105`, pointing at private `validate_sale_money`) and one pre-existing in `crates/kasirmu-core/src/db/tax/scopes.rs:89` pointing at `pub(crate) Store::create_user_in_tx`. Both became plain code spans; `cargo doc --workspace --no-deps` with `-D warnings` is now rc 0 (`174abe17d`'s neighbours: `8ce0e77e9`, `c2294d0fb`).
+
+**Matrix state after the fixes.** Steps 1-58 PASS with the PG container up (earlier runs died at 12 and 59). Step 59 then stopped on `kasirmu-core db::purchase_orders::tests::po_cannot_be_marked_received_without_receiving`, which belongs to another lane's **uncommitted** `purchase_orders.rs` work in this shared tree — not a HEAD defect and not touched here.
