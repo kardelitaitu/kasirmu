@@ -57,6 +57,7 @@ if (
 }
 
 import '@testing-library/jest-dom/vitest';
+import { createElement } from 'react';
 import { cleanup } from '@testing-library/react';
 import { beforeEach, afterEach, vi } from 'vitest';
 import type * as WorkspaceContextModule from '@/contexts/WorkspaceContext';
@@ -81,6 +82,27 @@ vi.mock('echarts-for-react', () => ({
         style: { ...(style as object), border: '1px dashed var(--color-border)' },
       },
     };
+  },
+}));
+
+// ── Global mock: echarts-for-react/lib/core (the minimal-bundle wrapper) ──
+// The chart components import THIS entry point (`echarts-for-react/lib/core`)
+// and pass the namespace from `echarts/core` explicitly, so the mock above for
+// `echarts-for-react` (the full-bundle entry) never sees them. Without this,
+// the real EChartsReactCore ran against the mocked `echarts/core` and threw
+// `No "getInstanceByDom" export` on update and `No "dispose" export` on
+// unmount — two unhandled errors per run, which made `npm run test` exit 1
+// nondeterministically (measured 2026-12-23; 3 consecutive runs, exit 1 each
+// time with all 854 files passing).
+vi.mock('echarts-for-react/lib/core', () => ({
+  default: ({ style, ...props }: Record<string, unknown>) => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { option, notMerge, lazyUpdate, onEvents, onChartReady, theme, echarts, ...rest } = props as Record<string, unknown>;
+    return createElement('div', {
+      ...(rest as Record<string, unknown>),
+      'data-testid': 'echarts-mock',
+      style: { ...(style as object), border: '1px dashed var(--color-border)' },
+    });
   },
 }));
 
