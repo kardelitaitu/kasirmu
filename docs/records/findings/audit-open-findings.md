@@ -8141,6 +8141,37 @@ assertions with convergence once the arm orders writes. The existing single-writ
 (`platform/sync/tests/settings_apply.rs`) stay green — this gap is specifically the concurrent
 case.
 
+## DAEMON-ANCHOR-CAN-REGRESS-01 — the SQLite daemon could move the pull anchor backwards (`FIXED 2026-12-22`, found 2026-12-22 round 45)
+
+**Status: FIXED** in `de58f645d` — measured, fixed, regressed.
+
+**Defect.** Three pull paths persist the durable anchor (`sync_pull_state.since`) and two of them
+take the later of the captured anchor and the page's newest `created_at`
+(`SyncEngine`'s loop in `platform/sync/src/lib.rs`, and the PostgreSQL daemon's
+`apply_pulled_page` in `platform/sync/src/pg_daemon.rs:1210`) — both carry a comment saying
+`.or()`/page-max alone "could regress the anchor when the remote returns rows older than `since`
+(clock skew / late delivery), which would re-fetch history on every cycle". The SQLite daemon
+(`platform/sync/src/daemon_tick.rs`, anchor persist) did exactly the anti-pattern the other two
+name: `page.max(created_at).or_else(prev)`. A page whose rows ALL predate the captured anchor
+therefore rewrites the anchor to the page's max, so every later cycle re-pulls from the older
+point while the ledger absorbs the replay — wasted bandwidth and server load, indefinitely.
+
+**Blast radius.** Non-convergence of the pull position (not data loss — the receipt ledger makes
+the replay safe). It also makes the three paths disagree about the anchor, so an incident review
+that checks one implementation cannot conclude anything about the others.
+
+**Fix.** One shared `daemon_tick::monotonic_anchor(prev, page)` — `max(prev, page's newest
+created_at)`, `None`-safe, ISO-8601 compared lexically — used by the SQLite tick and by
+`pg_daemon::apply_pulled_page`; the rule is now identical to `SyncEngine`'s. The helper lives
+beside the tick and the module is `pub(crate)` so the PostgreSQL daemon can reach it.
+
+**Regression tests** (`platform/sync/src/daemon_tick_tests.rs`):
+`an_older_page_never_rewinds_the_anchor` (RED when the helper takes the page max alone),
+`a_newer_page_advances_the_anchor`, `an_empty_page_keeps_the_anchor`,
+`the_first_page_of_a_fresh_install_uses_its_newest_row`, `an_equal_stamp_keeps_the_anchor`; the
+five existing PostgreSQL anchor tests keep passing through the shared helper. platform-sync 509
+lib passed, clippy clean.
+
 ---
 
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
