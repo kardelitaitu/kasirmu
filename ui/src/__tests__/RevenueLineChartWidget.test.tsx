@@ -199,3 +199,50 @@ describe('RevenueLineChartWidget', () => {
     expect(mockGetPrimaryLocationScoped).toHaveBeenCalled();
   });
 });
+
+describe('RevenueLineChartWidget currencies', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: 'UTC' });
+  });
+
+  it('draws one series per currency instead of two points under one label', async () => {
+    // get_daily_revenue emits a row per (date, currency). A single series drew
+    // both under the same "MM-DD" label and formatted the y-axis in the
+    // workspace code, so a USD 50 day was drawn as rupiah. Collapsing the
+    // grouping in place is what reddens the length assertion.
+    mockGetDailyRevenue.mockResolvedValue([
+      { date: '2026-08-01', total_minor: 100000, currency: 'IDR' },
+      { date: '2026-08-01', total_minor: 5000, currency: 'USD' },
+      { date: '2026-08-02', total_minor: 200000, currency: 'IDR' },
+    ]);
+    render(<RevenueLineChartWidget />);
+
+    const groups = await waitFor(() => {
+      const found = screen.getAllByTestId('revenue-series');
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    expect(groups.map((g) => g.getAttribute('data-currency'))).toEqual(['IDR', 'USD']);
+    const counts = groups.map((g) =>
+      g.querySelector('[data-testid="line-chart"]')?.getAttribute('data-count'),
+    );
+    expect(counts).toEqual(['2', '1']);
+  });
+
+  it('reports the header total once per currency', async () => {
+    mockGetDailyRevenue.mockResolvedValue([
+      { date: '2026-08-01', total_minor: 100000, currency: 'IDR' },
+      { date: '2026-08-01', total_minor: 5000, currency: 'USD' },
+    ]);
+    render(<RevenueLineChartWidget />);
+
+    await waitFor(() => {
+      const header = screen.getByText('Revenue (14d)').closest('.reporting-widget-header');
+      const text = header?.textContent ?? '';
+      expect(text).toContain('IDR');
+      expect(text).toContain('$');
+      expect(text).not.toMatch(/105[.,]000/);
+    });
+  });
+});
