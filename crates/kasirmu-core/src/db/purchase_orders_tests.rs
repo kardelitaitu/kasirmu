@@ -1578,3 +1578,125 @@ fn creating_a_po_with_an_unknown_sku_is_refused_before_it_can_wedge_receiving() 
         .unwrap();
     assert_eq!(lines, 0, "and no lines");
 }
+
+fn seed_location(conn: &Connection, id: &str, name: &str) {
+    conn.execute(
+        "INSERT INTO inventory_locations (id, name, type, created_at, updated_at)
+         VALUES (?1, ?2, 'store', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        params![id, name],
+    )
+    .unwrap();
+}
+
+fn stock_at(conn: &Connection, location_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE((SELECT qty FROM stock_summary WHERE item_id = 'prod-po' AND location_id = ?1), -1)",
+        params![location_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn approved_po_with_one_line(conn: &Connection) -> String {
+    seed_supplier(conn);
+    seed_product(conn);
+    let lines = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 5,
+        unit_cost_minor: 1000,
+    }];
+    let po = store(conn)
+        .create_purchase_order("PO-LOC", "sup-po", "2025-02-01", "", None, &lines)
+        .unwrap();
+    store(conn)
+        .update_po_status(&po.order.id, "approved")
+        .unwrap();
+    po.order.id
+}
+
+#[test]
+fn receiving_posts_the_stock_to_the_location_the_order_names() {
+    // PO-RECEIVE-IGNORES-LOCATION-01. Receipts always landed at the canonical
+    // default, so a second store received its delivery into the main store's stock
+    // and had to transfer it back — or never did, and the counts drifted.
+    let conn = fresh();
+    seed_location(&conn, "loc-b", "Store B");
+    let po_id = approved_po_with_one_line(&conn);
+
+    store(&conn)
+        .set_purchase_order_location(&po_id, Some("loc-b"))
+        .unwrap();
+    assert_eq!(
+        store(&conn)
+            .get_purchase_order(&po_id)
+            .unwrap()
+            .unwrap()
+            .order
+            .location_id,
+        Some("loc-b".to_string())
+    );
+
+    store(&conn).receive_purchase_order(&po_id).unwrap();
+
+    assert_eq!(stock_at(&conn, "loc-b"), 5, "the delivery lands at Store B");
+    assert_eq!(
+        stock_at(&conn, crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID),
+        10,
+        "and the main store keeps the 10 it had — the delivery never passed through it"
+    );
+}
+
+#[test]
+fn receiving_an_order_that_names_no_location_still_uses_the_canonical_default() {
+    let conn = fresh();
+    let po_id = approved_po_with_one_line(&conn);
+    store(&conn).receive_purchase_order(&po_id).unwrap();
+    assert_eq!(
+        stock_at(&conn, crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID),
+        15
+    );
+}
+
+#[test]
+fn set_purchase_order_location_refuses_an_unknown_location() {
+    let conn = fresh();
+    let po_id = approved_po_with_one_line(&conn);
+    let err = store(&conn)
+        .set_purchase_order_location(&po_id, Some("loc-nowhere"))
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "location_id");
+            assert!(message.contains("loc-nowhere"), "{message}");
+        }
+        other => panic!("expected a validation error, got {other:?}"),
+    }
+    assert_eq!(
+        store(&conn)
+            .get_purchase_order(&po_id)
+            .unwrap()
+            .unwrap()
+            .order
+            .location_id,
+        None
+    );
+}
+
+#[test]
+fn set_purchase_order_location_refuses_an_order_whose_stock_already_moved() {
+    let conn = fresh();
+    seed_location(&conn, "loc-b", "Store B");
+    let po_id = approved_po_with_one_line(&conn);
+    store(&conn).receive_purchase_order(&po_id).unwrap();
+    let err = store(&conn)
+        .set_purchase_order_location(&po_id, Some("loc-b"))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CoreError::Validation {
+            field: "status",
+            ..
+        }
+    ));
+}

@@ -29,6 +29,14 @@ pub struct PurchaseOrder {
     pub expected_date: String,
     /// ISO-8601 date the order was received (None until received).
     pub received_date: Option<String>,
+    /// The location a receipt of this order lands in.
+    ///
+    /// `None` means the canonical default location (ADR-18 / ADR-19); a receiving
+    /// store that is not the default must name its location here, or the stock
+    /// arrives at the main store instead. Written through
+    /// [`Store::set_purchase_order_location`](crate::db::Store::set_purchase_order_location);
+    /// read by both receive paths in `db/purchase_orders.rs`.
+    pub location_id: Option<String>,
     /// Subtotal in minor units (sum of line totals).
     pub subtotal_minor: i64,
     /// Tax amount in minor units.
@@ -128,6 +136,9 @@ impl PurchaseOrder {
             tax_minor: 0,
             total_minor: 0,
             notes: String::new(),
+            // Drafts start at the canonical default location; a store that is not the
+            // default names its own with `Store::set_purchase_order_location`.
+            location_id: None,
             created_by: None,
             created_at: String::new(),
             updated_at: String::new(),

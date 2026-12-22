@@ -20,7 +20,7 @@ impl Store<'_> {
             "SELECT po.id, po.po_number, po.supplier_id, po.status, po.order_date,
                     po.expected_date, po.received_date, po.subtotal_minor, po.tax_minor,
                     po.total_minor, po.notes, po.created_by, po.created_at, po.updated_at,
-                    s.name AS supplier_name
+                    po.location_id, s.name AS supplier_name
              FROM purchase_orders po
              LEFT JOIN suppliers s ON po.supplier_id = s.id
              ORDER BY po.created_at DESC",
@@ -40,6 +40,7 @@ impl Store<'_> {
                         tax_minor: row.get("tax_minor")?,
                         total_minor: row.get("total_minor")?,
                         notes: row.get("notes")?,
+                        location_id: row.get("location_id")?,
                         created_by: row.get("created_by")?,
                         created_at: row.get("created_at")?,
                         updated_at: row.get("updated_at")?,
@@ -95,7 +96,7 @@ impl Store<'_> {
             "SELECT po.id, po.po_number, po.supplier_id, po.status, po.order_date,
                     po.expected_date, po.received_date, po.subtotal_minor, po.tax_minor,
                     po.total_minor, po.notes, po.created_by, po.created_at, po.updated_at,
-                    s.name AS supplier_name
+                    po.location_id, s.name AS supplier_name
              FROM purchase_orders po
              LEFT JOIN suppliers s ON po.supplier_id = s.id
              WHERE po.id = ?1",
@@ -114,6 +115,7 @@ impl Store<'_> {
                     tax_minor: row.get("tax_minor")?,
                     total_minor: row.get("total_minor")?,
                     notes: row.get("notes")?,
+                    location_id: row.get("location_id")?,
                     created_by: row.get("created_by")?,
                     created_at: row.get("created_at")?,
                     updated_at: row.get("updated_at")?,
@@ -322,6 +324,10 @@ impl Store<'_> {
                 tax_minor: 0,
                 total_minor: subtotal,
                 notes: notes.to_owned(),
+                // A PO created through this door names no location; a store that is not
+                // the default sets it with `set_purchase_order_location` before sending
+                // it for approval, and both receive paths then honour it.
+                location_id: None,
                 created_by: created_by.map(std::borrow::ToOwned::to_owned),
                 created_at: now.clone(),
                 updated_at: now,
@@ -329,6 +335,57 @@ impl Store<'_> {
             lines: created_lines,
             supplier_name: None,
         })
+    }
+
+    /// Name the location this order's receipt lands in.
+    ///
+    /// `None` restores the canonical default location. Passing a location the
+    /// `inventory_locations` table does not know is refused here rather than at
+    /// receiving time, where the stock movement would already be half-done in the
+    /// caller's eyes. A received or cancelled order cannot be re-pointed: the stock
+    /// has already moved (or will never move).
+    pub fn set_purchase_order_location(
+        &self,
+        id: &str,
+        location_id: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let po = self
+            .get_purchase_order(id)?
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "purchase_order",
+                id: id.to_owned(),
+            })?;
+        if matches!(po.order.status.as_str(), "received" | "cancelled") {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: format!(
+                    "cannot change the receiving location of a {} purchase order",
+                    po.order.status
+                ),
+            });
+        }
+        if let Some(loc) = location_id {
+            let known: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM inventory_locations WHERE id = ?1",
+                    params![loc],
+                    |r| r.get(0),
+                )
+                .ok();
+            if known.is_none() {
+                return Err(CoreError::Validation {
+                    field: "location_id",
+                    message: format!("unknown location `{loc}`"),
+                });
+            }
+        }
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        self.conn.execute(
+            "UPDATE purchase_orders SET location_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![location_id, now, id],
+        )?;
+        Ok(())
     }
 
     /// Update the status of a purchase order.
@@ -481,8 +538,15 @@ impl Store<'_> {
             });
         }
 
-        let default_location = crate::inventory::LocationId::from(
-            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID.to_string(),
+        // PO-RECEIVE-IGNORES-LOCATION-01. The order's own location wins; only an
+        // order that names none falls back to the canonical default. Stock used to
+        // land at the default regardless, so a receiving store other than the main
+        // one had to move everything a second time.
+        let receipt_location = crate::inventory::LocationId::from(
+            po.order
+                .location_id
+                .clone()
+                .unwrap_or_else(|| crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID.to_string()),
         );
         for line in &po.lines {
             if !line.sku.is_empty() {
@@ -494,7 +558,7 @@ impl Store<'_> {
                     &tx,
                     &line.sku,
                     line.qty,
-                    &default_location,
+                    &receipt_location,
                     Some("purchase_order_receive"),
                     None,
                     None,
@@ -564,8 +628,15 @@ impl Store<'_> {
         }
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let default_location = crate::inventory::LocationId::from(
-            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID.to_string(),
+        // PO-RECEIVE-IGNORES-LOCATION-01. The order's own location wins; only an
+        // order that names none falls back to the canonical default. Stock used to
+        // land at the default regardless, so a receiving store other than the main
+        // one had to move everything a second time.
+        let receipt_location = crate::inventory::LocationId::from(
+            po.order
+                .location_id
+                .clone()
+                .unwrap_or_else(|| crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID.to_string()),
         );
 
         let tx = self.conn.unchecked_transaction()?;
@@ -647,7 +718,7 @@ impl Store<'_> {
                     &tx,
                     &line.sku,
                     received,
-                    &default_location,
+                    &receipt_location,
                     Some("purchase_order_receive"),
                     None,
                     None,
