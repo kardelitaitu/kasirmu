@@ -6270,4 +6270,6 @@ The typed producer already got this right — `platform/sync/src/pg_transport.rs
 
 **Second refuted lead:** `SnapshotProduct.is_active`'s `default_true` looked like "a retired product re-appears after a pull", but both backends always emit the key, so absence cannot occur in a shipped payload.
 
-**Remaining risks / follow-ups:** the PostgreSQL half of the fix is compile-verified only (the PG integration tests are gated on `OZ_TEST_PG_URL`). And nothing yet relates a producer's key set to `SnapshotTaxRate`'s field list, so the next producer that forgets a column flattens silently again — a key-set equality test is the durable guard, recorded and not built.
+**Durable guard:** `sqlite_tax_rate_projection_carries_every_contract_field` derives the expected key set from `platform_sync::transport::SnapshotTaxRate` (serialized) and compares it to what the projection emits. Detector proven by renaming the key: `projection drifted from the wire contract: missing ["rounding_mode"], unexpected [...]`, then restored. Commit `7053d61cd`.
+
+**Remaining risks / follow-ups:** the PostgreSQL half of the fix is compile-verified only (the PG integration tests are gated on `OZ_TEST_PG_URL`), and the guard covers the SQLite producer — extending it to `pg_snapshot_tax_rates` needs a live PG and belongs with that lane.

@@ -3199,4 +3199,6 @@ resolve, resolved", which is a floor, not a certificate.
 
 **Commit.** `9920ffb31` — fix(cloud): carry the statutory rounding mode in the tax-rate snapshot (3 files, +52/−4).
 
-**Next unit.** The durable guard for this class: a test that the cloud projection's key set equals `SnapshotTaxRate`'s field list, so the next producer that forgets a column fails instead of flattening silently. Then the register's `TOP-PIN-01` still needs the owner's ruling before any code moves.
+**Guard.** Built in the same round rather than recorded for later: `sqlite_tax_rate_projection_carries_every_contract_field` compares the projection's emitted keys to a serialized `platform_sync::transport::SnapshotTaxRate`, and was proven by renaming the key (Red: `missing ["rounding_mode"], unexpected [...]`). Commit `7053d61cd`; suite 431 passed / 0 failed.
+
+**Next unit.** Extending the key-set guard to `pg_snapshot_tax_rates` needs a live PostgreSQL (the PG lane, gated on `OZ_TEST_PG_URL`). Otherwise the register's `TOP-PIN-01` still needs the owner's ruling before any code moves, and the desktop/mobile `commands/updater.rs` pair has not been read as twins.
