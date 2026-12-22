@@ -9045,3 +9045,11 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 **Proof.** `run_inventory_adjust_zero_delta_is_refused` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the handler returned `Ok(())` and wrote a movement; GREEN after, qty unchanged and movement count unchanged. `cargo test -p kasirmu-cli --lib` → 197 passed; clippy clean; binary run exits 1 with the message.
 
 **Commit:** `a51204c74` — fix(cli): refuse a zero-delta inventory adjustment.
+
+## `PG-ERROR-DB-TEXT-LOSES-SQLSTATE-01` — every cloud backend failure logged as the literal `db error` (FIXED 2026-12-22 round 71)
+
+**What was wrong.** `PgError::Db(e.to_string())` was the mapping at **228** call sites in `crates/kasirmu-api/src/pg/`. For a server-side refusal, `tokio_postgres::Error`'s `Display` is the literal string `db error` — the same text for a missing table, a permission denial and a constraint violation. The sqlstate, message, detail and constraint live on `as_db_error()` and were dropped. Round 70 paid for this directly: a red gate read `Db("db error")` while PostgreSQL was saying `permission denied for table product_recipes`, and recovering that took an instrumented mapping.
+
+**Fix.** `db_detail` (`crates/kasirmu-api/src/pg/error.rs`) downcasts any `&dyn Error` to `tokio_postgres::Error`, and when the failure carries a `DbError` renders `SQLSTATE SEVERITY: message`, appending `detail:` and `constraint:` when present. Every one of the 228 sites now maps through it. This cannot leak to a client: `PgError::Db` still renders a fixed `internal error` body, and the enriched string is used only by the `tracing::error!` line.
+
+**Evidence.** `crates/kasirmu-api/src/pg_tests.rs::db_detail_names_the_sqlstate_and_statement` forces a real server error (`SELECT 1 FROM no_such_table_round_70`) and asserts the rendering contains `42P01` and the table name — it fails against the old `e.to_string()` rendering. Ran with `--features pg-tests`: 1 passed; `kasirmu-api --lib` 392 passed; clippy `-D warnings` clean; rustfmt applied (the staged-file gate refused the first commit, as designed).
