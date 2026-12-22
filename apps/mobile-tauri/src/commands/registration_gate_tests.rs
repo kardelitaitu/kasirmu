@@ -689,6 +689,21 @@ fn gated_bridge_stems() -> BTreeSet<String> {
         }
     }
 
+    // Two shell module names are served by ONE bridge module whose file stem is
+    // neither: `commands::currencies` and `commands::exchange_rates` both delegate
+    // to `crates/kasirmu-bridge/src/currency.rs`, the file that carries the
+    // `require_session_permission` calls. The delegation check asks
+    // `stems.contains(module)`, so without this alias both modules read as
+    // ungated the moment their bodies move into the bridge — measured 2026-12-23,
+    // the round that ported them: three sweep legs went red naming currency and
+    // exchange-rate commands that DO gate, one file away. The alias is
+    // deliberately narrow (only when the real stem carries permissions) so a
+    // bridge module that stops gating cannot hide behind it.
+    if stems.contains("currency") {
+        stems.insert("currencies".to_string());
+        stems.insert("exchange_rates".to_string());
+    }
+
     stems
 }
 
