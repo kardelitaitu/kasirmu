@@ -446,6 +446,7 @@ pub(crate) const EXPECTED_RLS_TABLES: &[&str] = &[
     "sale_lines",
     "sales",
     "sent_reports",
+    "snapshot_versions",
     "stripe_customers",
     "sync_conflicts",
     "sync_entity_vectors",
@@ -455,6 +456,7 @@ pub(crate) const EXPECTED_RLS_TABLES: &[&str] = &[
     "tenant_subscription",
     "users",
     "locations",
+    "webhook_endpoints",
 ];
 
 /// The facts that decide whether row-level security is actually in force on a

@@ -18,7 +18,7 @@ fn sqlite_in_memory_creates_db() {
 
 /// The cutover script's own PROSE counts must match its own ARRAY.
 ///
-/// WHY THIS EXISTS. `scripts/db/rls-cutover.sql` FORCEs a 22-table array in step 3,
+/// WHY THIS EXISTS. `scripts/db/rls-cutover.sql` FORCEs a 24-table array in step 3,
 /// but its rollback note claimed "all **19** tables" — three behind, exactly the
 /// drift `db_tests.rs`'s pg test records having found and fixed in ITS copy of the
 /// same list ("Was 19: the list here had drifted three tables behind the script it
@@ -34,8 +34,14 @@ fn sqlite_in_memory_creates_db() {
 fn rls_cutover_prose_counts_match_its_own_arrays() {
     const CUTOVER: &str = include_str!("../../../scripts/db/rls-cutover.sql");
 
-    let start = CUTOVER
+    // Step 2 (grants) also opens with a FOREACH, so anchor on the step-3
+    // banner first: the array this test grades is the one under `-- 3. FORCE`.
+    let step3 = CUTOVER
+        .find("-- 3. FORCE ROW LEVEL SECURITY")
+        .expect("rls-cutover.sql must keep its step-3 banner");
+    let start = CUTOVER[step3..]
         .find("FOREACH t IN ARRAY ARRAY[")
+        .map(|i| step3 + i)
         .expect("rls-cutover.sql must keep its step-3 FOREACH array");
     let rest = &CUTOVER[start..];
     let end = rest.find(']').expect("the FOREACH array must be closed");
@@ -73,7 +79,7 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 /// WHY THIS EXISTS. The documented post-cutover role (`oz_app`, see
 /// `scripts/db/rls-cutover.sql`) is a NON-owner: it reaches a table only when a
 /// GRANT names it. The protected set is the generator's curated RLS_TABLES
-/// (29 tables, pinned against the generator by
+/// (31 tables, pinned against the generator by
 /// `db_rls_tests.rs::rls_table_reference_count_is_pinned_against_the_generator_list`),
 /// and `rls-cutover.sql` step 2 claims in its own comment to grant "DML on
 /// every tenant-scoped table (same list as RLS_SQL in
@@ -82,7 +88,7 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 /// MEASURED 2026-12-10, that claim is false by SIX tables: the step-2 array holds
 /// 22 names, step 2b adds six (`sale_lines` and the five non-tenant tables the
 /// REST layer touches) and step 2e two (`processed_webhooks`, `payments`) —
-/// and of the 29 protected tables, `sale_idempotency`, `locations`,
+/// and of the 29 protected tables at the time, `sale_idempotency`, `locations`,
 /// `edc_terminals`, `receipt_number_counters`, `entity_index_cursors` and
 /// `entity_index_tombstones` appear in NO grant at all. The completion script
 /// (`scripts/db/rls-cutover-force-remaining.sql`) FORCEs those same tables but
@@ -1230,16 +1236,16 @@ async fn pg_integration_rls_force_blocks_owner() {
         .batch_execute(CUTOVER)
         .await
         .expect("cutover script must be idempotent");
-    // Count FORCEd tables among the 22 tables THIS script FORCEs (its step-3
+    // Count FORCEd tables among the 24 tables THIS script FORCEs (its step-3
     // loop, verbatim) only — a stray probe table must not skew the proof.
     //
     // Was 19: the list here had drifted three tables behind the script it
     // counts, so it silently ignored midtrans_transactions, sync_conflicts and
     // sync_entity_vectors — three tables the script does FORCE. The assertion
     // passed because it was measuring a subset of its own subject. Now it
-    // names all 22.
+    // names all 24.
     //
-    // NOT 29: the generator's RLS_TABLES list is 29, but this test executes
+    // NOT 31: the generator's RLS_TABLES list is 31, but this test executes
     // rls-cutover.sql ALONE (include_str! above). The remaining 7 are forced by
     // scripts/db/rls-cutover-force-remaining.sql, which this test does not run.
     let forced: i64 = client
@@ -1250,7 +1256,7 @@ async fn pg_integration_rls_force_blocks_owner() {
                                'product_bundles','product_taxes','product_variants',
                                'products','refunds','sales','sent_reports','stripe_customers',
                                'sync_conflicts','sync_entity_vectors','sync_terminals','tax_rates',
-                               'tenant_plans','tenant_subscription','users']) AS t(name)
+                               'tenant_plans','tenant_subscription','users','snapshot_versions','webhook_endpoints']) AS t(name)
                ON c.relname = t.name
              WHERE c.relforcerowsecurity",
             &[],
@@ -1259,7 +1265,7 @@ async fn pg_integration_rls_force_blocks_owner() {
         .expect("count should succeed")
         .get(0);
     assert_eq!(
-        forced, 22,
+        forced, 24,
         "the cutover must FORCE every tenant-scoped table"
     );
     client
@@ -1790,16 +1796,16 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         is_superuser,
         can_bypass_rls,
         forced_tables: forced,
-        protected_tables: 29,
-        expected_tables_present: 29,
-        tenant_scoped_policy_tables: 29,
-        rls_enabled_tables: 29,
-        granted_tables: 29,
+        protected_tables: 31,
+        expected_tables_present: 31,
+        tenant_scoped_policy_tables: 31,
+        rls_enabled_tables: 31,
+        granted_tables: 31,
     };
-    let superuser_verdict = RlsPosture::from_facts(&probe(true, false, 29));
-    let bypassrls_verdict = RlsPosture::from_facts(&probe(false, true, 29));
+    let superuser_verdict = RlsPosture::from_facts(&probe(true, false, 31));
+    let bypassrls_verdict = RlsPosture::from_facts(&probe(false, true, 31));
     let owner_verdict = RlsPosture::from_facts(&probe(false, false, 0));
-    let enforced_verdict = RlsPosture::from_facts(&probe(false, false, 29));
+    let enforced_verdict = RlsPosture::from_facts(&probe(false, false, 31));
     let empty_verdict = RlsPosture::from_facts(&RlsFacts {
         role: "probe".into(),
         is_superuser: false,
@@ -1813,14 +1819,14 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     });
     assert_eq!(
         superuser_verdict,
-        RlsPosture::BypassedBySuperuser { tables: 29 }
+        RlsPosture::BypassedBySuperuser { tables: 31 }
     );
     assert_eq!(
         bypassrls_verdict,
-        RlsPosture::BypassedByRoleAttribute { tables: 29 }
+        RlsPosture::BypassedByRoleAttribute { tables: 31 }
     );
-    assert_eq!(owner_verdict, RlsPosture::BypassedByOwnerRole { total: 29 });
-    assert_eq!(enforced_verdict, RlsPosture::Enforced { tables: 29 });
+    assert_eq!(owner_verdict, RlsPosture::BypassedByOwnerRole { total: 31 });
+    assert_eq!(enforced_verdict, RlsPosture::Enforced { tables: 31 });
     assert_eq!(empty_verdict, RlsPosture::NoProtectedTables);
     assert_ne!(
         superuser_verdict, owner_verdict,

@@ -3,8 +3,8 @@
 -- WHY THIS EXISTS
 -- ===============
 -- `scripts/db/rls-cutover.sql` is the primary cutover (roles + grants + FORCE). It
--- FORCEs 22 tables. The generated PG schema carries a `tenant_isolation` policy
--- on 29 (RLS_TABLES in scripts/db/generate-pg-migration.py, the documented source
+-- FORCEs 24 tables. The generated PG schema carries a `tenant_isolation` policy
+-- on 31 (RLS_TABLES in scripts/db/generate-pg-migration.py, the documented source
 -- of truth). Live production answers:
 --
 --     GET https://license.kasir.mu/health -> "rls_posture":"bypassed_by_owner_role"
@@ -12,7 +12,7 @@
 -- `bypassed_by_owner_role` means ZERO tables are FORCEd today, so tenant
 -- isolation is inert: the app connects as the table owner, and an owner bypasses
 -- its own policies unless FORCE is set. Running the 20261002 script as written
--- would move the posture to `partially_enforced` (22 of 29), NOT `enforced` —
+-- would move the posture to `partially_enforced` (24 of 31), NOT `enforced` —
 -- and `report_rls_posture` treats anything but `enforced` as an ERROR, so the
 -- alarm would still be red after a production schema change.
 --
@@ -74,8 +74,8 @@ BEGIN
 END $$;
 
 -- ── Verification ───────────────────────────────────────────────────────────
--- Expect 29 of 29 as (rowsecurity, forcerowsecurity) = (t, t).
--- The list is RLS_TABLES verbatim — the same 29 the generated schema creates
+-- Expect 31 of 31 as (rowsecurity, forcerowsecurity) = (t, t).
+-- The list is RLS_TABLES verbatim — the same 31 the generated schema creates
 -- policies for. (The 20261002 script's own verification query listed 21 and
 -- omitted midtrans_transactions; this one is the full set.)
 --
@@ -89,9 +89,9 @@ END $$;
 --        'product_variants','products','receipt_number_counters','refunds',
 --        'sale_idempotency','sale_lines','sales','sent_reports','stripe_customers',
 --        'sync_conflicts','sync_entity_vectors','sync_terminals','tax_rates',
---        'tenant_plans','tenant_subscription','users'])
+--        'tenant_plans','tenant_subscription','users','snapshot_versions','webhook_endpoints'])
 --    ORDER BY tablename;
 --
 -- After this file: /health must report "rls_posture":"enforced".
 -- If it reports "partially_enforced", compare the query above against the
--- expected 29 rows to find which table did not take FORCE.
+-- expected 31 rows to find which table did not take FORCE.

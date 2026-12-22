@@ -208,23 +208,23 @@ fn rls_gauges_follow_the_recorded_facts() {
         role: "oz_app".into(),
         is_superuser: false,
         can_bypass_rls: false,
-        forced_tables: 29,
-        protected_tables: 29,
-        expected_tables_present: 29,
-        tenant_scoped_policy_tables: 29,
-        rls_enabled_tables: 29,
-        granted_tables: 29,
+        forced_tables: 31,
+        protected_tables: 31,
+        expected_tables_present: 31,
+        tenant_scoped_policy_tables: 31,
+        rls_enabled_tables: 31,
+        granted_tables: 31,
     };
     record_rls_facts(&facts, true);
     assert_eq!(RLS_ENFORCED.get(), 1);
-    assert_eq!(RLS_PROTECTED_TABLES.get(), 29);
-    assert_eq!(RLS_FORCED_TABLES.get(), 29);
-    assert_eq!(RLS_GRANTED_TABLES.get(), 29);
-    assert_eq!(RLS_EXPECTED_POLICIES.get(), 29);
+    assert_eq!(RLS_PROTECTED_TABLES.get(), 31);
+    assert_eq!(RLS_FORCED_TABLES.get(), 31);
+    assert_eq!(RLS_GRANTED_TABLES.get(), 31);
+    assert_eq!(RLS_EXPECTED_POLICIES.get(), 31);
 
     let mut degraded = facts;
-    degraded.granted_tables = 28;
+    degraded.granted_tables = 30;
     record_rls_facts(&degraded, false);
     assert_eq!(RLS_ENFORCED.get(), 0, "a grant gap must clear enforced");
-    assert_eq!(RLS_GRANTED_TABLES.get(), 28);
+    assert_eq!(RLS_GRANTED_TABLES.get(), 30);
 }

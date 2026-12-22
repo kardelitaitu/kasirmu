@@ -53,7 +53,7 @@
 --
 -- Or reverse a committed cutover with:
 --
---     ALTER TABLE ... NO FORCE ROW LEVEL SECURITY  (all 22 tables — the
+--     ALTER TABLE ... NO FORCE ROW LEVEL SECURITY  (all 24 tables — the
 --       count matches step 3's array below; it read "19" while that array
 --       already held 22, the same three-table drift db_tests.rs:971 records
 --       having fixed in the TEST's copy of this list and left here)
@@ -219,7 +219,7 @@ END $$;
 --     Pinned by apps/cloud-server/src/db_tests.rs
 --     ::rls_cutover_grants_cover_every_protected_table, which parses every
 --     `GRANT ... TO oz_app` in this file and the completion script and
---     requires each of RLS_TABLES's 29 names to appear in one. It runs
+--     requires each of RLS_TABLES's 31 names to appear in one. It runs
 --     without PostgreSQL, so the drift is caught without a cluster.
 DO $$
 DECLARE
@@ -228,6 +228,33 @@ BEGIN
     FOREACH t IN ARRAY ARRAY['sale_idempotency','locations','edc_terminals',
                             'receipt_number_counters','entity_index_cursors',
                             'entity_index_tombstones']
+    LOOP
+        EXECUTE format(
+            'GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app', t
+        );
+    END LOOP;
+END $$;
+
+-- 2g. Tables promoted to RLS coverage on 2026-12-23 after an audit of
+--     RLS_EXEMPT found live PostgreSQL writers for both:
+--
+--       snapshot_versions  written by bump_snapshot_version
+--                          (crates/kasirmu-api/src/pg/helpers.rs) inside the
+--                          same GUC-scoped transaction as the reference-data
+--                          write, and read by snapshot_version (sync_store/
+--                          tenant.rs) which also sets `oz.tenant_id` first.
+--       webhook_endpoints  written and deleted by outbound_webhooks.rs; those
+--                          PG paths now open a transaction and set
+--                          `oz.tenant_id` before touching the table, so the
+--                          WITH CHECK side of the policy is satisfied.
+--
+--     Grants first, FORCE in step 3 (and in the completion script's header
+--     note); a grant is reachability, not a bypass question.
+DO $$
+DECLARE
+    t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['snapshot_versions','webhook_endpoints']
     LOOP
         EXECUTE format(
             'GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO oz_app', t
@@ -247,7 +274,7 @@ BEGIN
                             'products','refunds','sales','sent_reports','stripe_customers',
                             'sync_conflicts','sync_entity_vectors',
                             'sync_terminals','tax_rates','tenant_plans',
-                            'tenant_subscription','users']
+                            'tenant_subscription','users','snapshot_versions','webhook_endpoints']
     LOOP
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     END LOOP;

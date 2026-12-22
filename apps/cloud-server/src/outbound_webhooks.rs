@@ -319,15 +319,23 @@ pub async fn create_endpoint_pg(
     let secret = new_secret();
     let now = chrono::Utc::now().to_rfc3339();
     let events_json = serde_json::to_string(events).map_err(|e| e.to_string())?;
-    let client = pool.get().await.map_err(|e| e.to_string())?;
-    client
-        .execute(
-            "INSERT INTO webhook_endpoints (id, tenant_id, url, secret, events, active, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, 1, $6, $6)",
-            &[&id, &tenant_id, &url, &secret, &events_json, &now],
-        )
+    let mut client = pool.get().await.map_err(|e| e.to_string())?;
+    let tx = client.transaction().await.map_err(|e| e.to_string())?;
+    // webhook_endpoints is RLS-protected: the policy's WITH CHECK needs the
+    // tenant GUC set in THIS transaction, or a FORCEd cutover rejects the row.
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| format!("webhook endpoint insert failed: {e}"))?;
+        .map_err(|e| format!("webhook tenant scope failed: {e}"))?;
+    tx.execute(
+        "INSERT INTO webhook_endpoints (id, tenant_id, url, secret, events, active, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, 1, $6, $6)",
+        &[&id, &tenant_id, &url, &secret, &events_json, &now],
+    )
+    .await
+    .map_err(|e| format!("webhook endpoint insert failed: {e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("webhook endpoint commit failed: {e}"))?;
     Ok((
         WebhookEndpoint {
             id,
@@ -347,30 +355,39 @@ pub async fn list_endpoints_pg(
     pool: &deadpool_postgres::Pool,
     tenant_id: &str,
 ) -> Result<Vec<WebhookEndpoint>, String> {
-    let client = pool.get().await.map_err(|e| e.to_string())?;
+    let mut client = pool.get().await.map_err(|e| e.to_string())?;
+    let tx = client.transaction().await.map_err(|e| e.to_string())?;
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+        .await
+        .map_err(|e| format!("webhook tenant scope failed: {e}"))?;
     let sql = format!(
         "SELECT {ENDPOINT_COLUMNS} FROM webhook_endpoints WHERE tenant_id = $1 ORDER BY created_at"
     );
-    let rows = client
-        .query(&sql, &[&tenant_id])
+    let out: Vec<WebhookEndpoint> = {
+        let rows = tx
+            .query(&sql, &[&tenant_id])
+            .await
+            .map_err(|e| format!("webhook list query failed: {e}"))?;
+        rows.iter()
+            .map(|r| {
+                row_to_endpoint(
+                    r.get(0),
+                    r.get(1),
+                    r.get(2),
+                    r.get(3),
+                    r.get(4),
+                    r.get::<_, i64>(5),
+                    r.get(6),
+                    r.get(7),
+                )
+                .public()
+            })
+            .collect()
+    };
+    tx.commit()
         .await
-        .map_err(|e| format!("webhook list query failed: {e}"))?;
-    Ok(rows
-        .iter()
-        .map(|r| {
-            row_to_endpoint(
-                r.get(0),
-                r.get(1),
-                r.get(2),
-                r.get(3),
-                r.get(4),
-                r.get::<_, i64>(5),
-                r.get(6),
-                r.get(7),
-            )
-            .public()
-        })
-        .collect())
+        .map_err(|e| format!("webhook list commit failed: {e}"))?;
+    Ok(out)
 }
 
 /// Delete an endpoint (Postgres backend). Returns false when not found.
@@ -379,14 +396,21 @@ pub async fn delete_endpoint_pg(
     tenant_id: &str,
     id: &str,
 ) -> Result<bool, String> {
-    let client = pool.get().await.map_err(|e| e.to_string())?;
-    let n = client
+    let mut client = pool.get().await.map_err(|e| e.to_string())?;
+    let tx = client.transaction().await.map_err(|e| e.to_string())?;
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+        .await
+        .map_err(|e| format!("webhook tenant scope failed: {e}"))?;
+    let n = tx
         .execute(
             "DELETE FROM webhook_endpoints WHERE tenant_id = $1 AND id = $2",
             &[&tenant_id, &id],
         )
         .await
         .map_err(|e| format!("webhook delete failed: {e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("webhook delete commit failed: {e}"))?;
     Ok(n > 0)
 }
 
@@ -394,29 +418,38 @@ async fn active_endpoints_pg(
     pool: &deadpool_postgres::Pool,
     tenant_id: &str,
 ) -> Result<Vec<EndpointRow>, String> {
-    let client = pool.get().await.map_err(|e| e.to_string())?;
+    let mut client = pool.get().await.map_err(|e| e.to_string())?;
+    let tx = client.transaction().await.map_err(|e| e.to_string())?;
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+        .await
+        .map_err(|e| format!("webhook tenant scope failed: {e}"))?;
     let sql = format!(
         "SELECT {ENDPOINT_COLUMNS} FROM webhook_endpoints WHERE tenant_id = $1 AND active = 1"
     );
-    let rows = client
-        .query(&sql, &[&tenant_id])
+    let out: Vec<EndpointRow> = {
+        let rows = tx
+            .query(&sql, &[&tenant_id])
+            .await
+            .map_err(|e| format!("webhook fanout query failed: {e}"))?;
+        rows.iter()
+            .map(|r| {
+                row_to_endpoint(
+                    r.get(0),
+                    r.get(1),
+                    r.get(2),
+                    r.get(3),
+                    r.get(4),
+                    r.get::<_, i64>(5),
+                    r.get(6),
+                    r.get(7),
+                )
+            })
+            .collect()
+    };
+    tx.commit()
         .await
-        .map_err(|e| format!("webhook fanout query failed: {e}"))?;
-    Ok(rows
-        .iter()
-        .map(|r| {
-            row_to_endpoint(
-                r.get(0),
-                r.get(1),
-                r.get(2),
-                r.get(3),
-                r.get(4),
-                r.get::<_, i64>(5),
-                r.get(6),
-                r.get(7),
-            )
-        })
-        .collect())
+        .map_err(|e| format!("webhook fanout commit failed: {e}"))?;
+    Ok(out)
 }
 
 // ── Fan-out ───────────────────────────────────────────────────────────
