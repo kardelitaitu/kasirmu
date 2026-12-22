@@ -38,7 +38,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 /// WHAT "BASE TOTAL" COSTS, since the reason above is about currency and the
 /// consequence is about trust. `base_total_minor` is CLIENT-SUPPLIED
 /// (`CompleteSaleWithResolvedShortfallsArgs.base_total_minor`, copied straight
-/// in pos/checkout.rs:427) and no server read re-derives it -- the server
+/// in `crates/kasirmu-bridge/src/pos/checkout.rs:464`) and no server read re-derives it -- the server
 /// re-derives `sale.total` but not this. It is also stored faithfully: SQLite
 /// `INTEGER` is an AFFINITY, not a 32-bit cap, so an i64 round-trips exactly
 /// (verified against the real schema). So the earn basis is exactly what the
@@ -262,8 +262,9 @@ impl Store<'_> {
 
         // Resolve primary/default location once for non-resolution lines.
         //
-        // PROPAGATES rather than falling back, matching all four bridge callers
-        // (`bridge/pos/checkout.rs:441,572,764,822`, `bridge/pos/cart.rs:152,157`),
+        // PROPAGATES rather than falling back, matching every bridge caller
+        // (`crates/kasirmu-bridge/src/pos/checkout.rs:485`, `:629`, `:870`, `:940`, `:973`;
+        // `crates/kasirmu-bridge/src/pos/cart.rs:165` and `:170`),
         // `None` means LEGACY SINGLE-LOCATION, and the canonical default LOCATION is
         // the right answer for that — the same correction as the sibling in
         // `sales_checkout.rs`, and for the same reason. This used to substitute the

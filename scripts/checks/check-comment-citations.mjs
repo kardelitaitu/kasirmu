@@ -50,6 +50,8 @@ const HIST_VERBS = /\b(moved|was|were|formerly|previously|used to|at tip|deleted
 const HIST_PAST = /\b(built|constructed|interpolated|duplicated|hand-built)\b/i;
 /** A range pinned to a commit is counterfactual by construction. */
 const HIST_STAMP = /AS OF\s+[0-9a-f]{7,}|fix(?:ed)?\s+[0-9a-f]{7,}/i;
+/** A dated audit stamp's header line: `last audited 26-09-26 by DSH`. */
+const AUDIT_STAMP = /last audited\s+\d{2}-\d{2}-\d{2}/i;
 /** The block-wide stamp: `AS OF <sha>` anywhere in the comment block above the line. */
 const BLOCK_AS_OF = /as of/i;
 const BLOCK_HEX = /[0-9a-f]{7,}/;
@@ -178,6 +180,15 @@ function commentScan(relPath, text) {
  * claim about the past, and before this split it could not be marked at all: it
  * sat in the unresolved count forever with no way to say why.
  */
+function hasAuditStamp(lines, idx) {
+  const lo = Math.max(0, idx - 2);
+  const hi = Math.min(lines.length - 1, idx + 2);
+  for (let k = lo; k <= hi; k += 1) {
+    if (AUDIT_STAMP.test(lines[k] || '')) return true;
+  }
+  return false;
+}
+
 function hasPragma(lines, idx) {
   for (let k = Math.max(0, idx - 1); k <= Math.min(lines.length - 1, idx + 1); k += 1) {
     if ((lines[k] || '').includes(PRAGMA)) return true;
@@ -193,6 +204,7 @@ function isHistorical(lines, flags, idx) {
   const hi = Math.min(lines.length - 1, idx + 2);
   for (let k = lo; k <= hi; k += 1) {
     if (HIST_STAMP.test(lines[k] || '')) return true;
+    if (AUDIT_STAMP.test(lines[k] || '')) return true;
   }
   if (hasPragma(lines, idx)) return true;
   const block = [];
@@ -269,7 +281,7 @@ function analyse(root) {
     const resolved = resolveTarget(row.file, row.target, pathSet);
     if (resolved === null) {
       const citing = scan.get(row.file);
-      if (citing && hasPragma(citing.lines, row.line - 1)) { exempt += 1; continue; }
+      if (citing && (hasPragma(citing.lines, row.line - 1) || hasAuditStamp(citing.lines, row.line - 1))) { exempt += 1; continue; }
       unresolved += 1;
       unresolvedRows.push({ file: row.file, line: row.line, target: row.target });
       continue;
@@ -462,6 +474,16 @@ function selfTest() {
   fs.rmSync(r, { recursive: true, force: true });
   // 14. the ratchet, tested against the decision itself rather than through a repo
   // of 151 fixtures.
+  // 15. a dated audit stamp -- the repo's dominant provenance marker, and before
+  // this the one term the exemption vocabulary did not have. Its coordinates are
+  // as-of the stamp by construction, so they are provenance, not live claims.
+  r = makeFixture({
+    't/stamp.rs': lines('/*', 'last audited 26-09-26 by DSH', 'findings: state.rs:251 reads the ttl', '*/', 'pub fn a() {}'),
+  });
+  got = analyse(r);
+  rows.push(want('a citation inside a dated audit stamp is exempt', got.exempt, 1));
+  rows.push(want('and never a finding', got.findings.length, 0));
+  fs.rmSync(r, { recursive: true, force: true });
   rows.push(want('the ratchet reds one over baseline', ratchetVerdict({ unresolved: UNRESOLVED_BASELINE + 1, unresolvedRows: [] }).code, 1));
   rows.push(want('and stays green at baseline', ratchetVerdict({ unresolved: UNRESOLVED_BASELINE, unresolvedRows: [] }).code, 0));
   rows.push(want('and asks for a lower baseline under it', ratchetVerdict({ unresolved: 0, unresolvedRows: [] }).lines.length, 1));
@@ -482,18 +504,18 @@ function selfTest() {
 
 /**
  * The recorded size of the UNRESOLVABLE set, and the ratchet that keeps it from
- * growing. Measured 2026-12-22 at HEAD `b8ebd8e52`: 151 citations whose target the
- * resolver cannot turn into a path -- 89 an ambiguous basename (`lib.rs` alone has
- * 40 candidates), the rest naming nothing this tree has. None is a finding; all are
- * ungraded, and the count is where a regression hides: round 73 watched it grow to
- * 152 from a concurrent commit that added one vendored-crate path, with nothing to
- * say so.
+ * growing. Measured 2026-12-22: **137** citations whose target the resolver cannot
+ * turn into a path -- 79 an ambiguous basename (`lib.rs` alone has 40 candidates),
+ * 38 naming nothing this tree has, 20 a single match reachable only from another
+ * root (a `bridge/…` or `ui/…` prefix). None is a finding; all are ungraded, and
+ * the count is where a regression hides: round 73 watched it grow to 152 from a
+ * concurrent commit, with nothing to say so.
  *
  * LOWER this whenever a citation is qualified or marked, and carry the new number
  * here. RAISE it only with the reason beside the number -- a raise without one is
  * exactly the drift this line exists to stop.
  */
-const UNRESOLVED_BASELINE = 151;
+const UNRESOLVED_BASELINE = 137;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with
