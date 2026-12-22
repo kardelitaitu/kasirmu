@@ -56,19 +56,21 @@ every cli.rs coordinate on this page moved: `:40`→`:48`, `:109`→`:117`, `:74
 the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lines added inside the struct).
 
 **Re-pointed 2026-12-22.** `init-db` now seeds roles through the shared
-`Store::seed_default_roles` (`db.rs:129`) — six presets from `ROLE_PRESETS`, not
+`Store::seed_default_roles` (`db.rs:149`) — six presets from `ROLE_PRESETS`, not
 a hand-written three-row table — and the whole init runs in one transaction
-(`db.rs:41`); the currency seed at `crates/kasirmu-cli/src/commands/db.rs:79` holds
-39 currencies. The four `--preset` arms are at `crates/kasirmu-cli/src/commands/db.rs:54-62`.
+(`db.rs:62`); the currency seed at `crates/kasirmu-cli/src/commands/db.rs:99` holds
+39 currencies. The four `--preset` arms are at `crates/kasirmu-cli/src/commands/db.rs:74-77`.
+(The coordinates moved again when `init-db` became able to provision a fresh
+database: `d9c00b6e5` added 20 lines above them.)
 
 **The two guarded commands still refuse what they promise.**
 
 - `NON_DURABLE_REFUSAL` states the non-durable-keychain refusal before the check
-  at `crates/kasirmu-cli/src/commands/rekey.rs:150`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:151`.
 - `require_rekey_database` refuses a database path it would have to create
-  at `crates/kasirmu-cli/src/commands/rekey.rs:721`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:722`.
 - The keychain line prints `NOT DURABLE` right after `LONG_HELP`
-  at `crates/kasirmu-cli/src/commands/rekey.rs:763`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:771`.
 - `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
 and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:550`.
 
