@@ -262,29 +262,33 @@ impl Store<'_> {
                 ),
             });
         }
-        let new_status = PayableStatus::from_amounts(new_paid, payable.amount.minor_units);
         let paid_at = now_iso();
-        let settled_at = if new_status == PayableStatus::Paid {
-            Some(paid_at.clone())
-        } else {
-            None
-        };
         let payment_id = uuid::Uuid::now_v7().to_string();
         let currency = amount.currency.to_string();
 
         let tx = self.conn.unchecked_transaction()?;
+        // Relative and bounded, for the same reason as its receivable twin: the
+        // read above is outside this transaction, so an ABSOLUTE total lets two
+        // settlements both pass a bound they cannot both satisfy, leaving the
+        // payable under-recorded while `payable_payments` holds both rows. The
+        // refusal lives in the WHERE so it survives a stale snapshot, and
+        // `status`/`settled_at` are derived in SQL because every SET expression
+        // sees the OLD row - a Rust-side value would be the snapshot's answer.
         let changed = tx.execute(
             "UPDATE payables
-             SET paid_minor = ?2, status = ?3, settled_at = ?4, updated_at = ?5
-             WHERE tenant_id = ?1 AND id = ?6 AND status IN ('open','partial')",
-            params![
-                tenant_id,
-                new_paid,
-                new_status.as_str(),
-                settled_at,
-                paid_at,
-                payable_id
-            ],
+             SET paid_minor = paid_minor + ?2,
+                 status = CASE
+                     WHEN paid_minor + ?2 >= amount_minor THEN 'paid'
+                     WHEN paid_minor + ?2 > 0 THEN 'partial'
+                     ELSE 'open'
+                 END,
+                 settled_at = CASE WHEN paid_minor + ?2 >= amount_minor THEN ?3 ELSE NULL END,
+                 updated_at = ?3
+             WHERE tenant_id = ?1
+               AND id = ?4
+               AND status IN ('open','partial')
+               AND paid_minor + ?2 <= amount_minor",
+            params![tenant_id, amount.minor_units, paid_at, payable_id],
         )?;
         if changed == 0 {
             // The row left open/partial between the read and this write; drop

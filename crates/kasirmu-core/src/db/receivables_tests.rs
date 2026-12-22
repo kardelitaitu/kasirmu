@@ -309,3 +309,83 @@ fn a_second_partial_payment_is_accepted_not_refused() {
         "both payments were recorded; nothing collapsed them"
     );
 }
+
+// ── the balance bound lives in the statement, not in a stale read ─────────
+
+/// A delta that would over-collect is REFUSED BY THE DATABASE, even when the
+/// caller's snapshot said it was fine.
+///
+/// This is the stale-read shape `record_payment` is exposed to: `get_receivable`
+/// runs outside the transaction, so between its read and the write another
+/// collector can move `paid_minor`. The helper is driven directly here with a
+/// delta sized against the OLD snapshot (paid = 0), while the row already holds
+/// 60_000 of a 100_000 receivable - exactly what the second collector's write
+/// sees. The statement must change nothing.
+#[test]
+fn over_collecting_delta_is_refused_by_the_statement() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let r = s.create_receivable(&nr("cust-1", 100_000, None)).unwrap();
+    conn.execute(
+        "UPDATE receivables SET paid_minor = 60000, status = 'partial' WHERE id = ?1",
+        params![r.id],
+    )
+    .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let changed =
+        apply_paid_delta_in_tx(&tx, "default", &r.id, 60_000, "2026-12-22T00:00:00.000Z").unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(changed, 0, "an over-collecting delta must be refused");
+    let after = s.get_receivable("default", &r.id).unwrap().unwrap();
+    assert_eq!(
+        after.paid.minor_units, 60_000,
+        "the refused write must not move the total"
+    );
+    assert_eq!(after.status, ReceivableStatus::Partial);
+}
+
+/// The paid total and the payment ledger can never disagree, and a receivable
+/// never ends up collected past its amount.
+///
+/// The pre-fix statement wrote an ABSOLUTE total computed from a pre-transaction
+/// read, so two collectors could leave `paid_minor` at the first payment's value
+/// while `receivable_payments` held both - the invariant asserted here.
+#[test]
+fn paid_total_always_equals_the_payment_ledger() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let r = s.create_receivable(&nr("cust-1", 100_000, None)).unwrap();
+
+    s.record_receivable_payment("default", &r.id, money("IDR", 40_000), "cash", None, "")
+        .unwrap();
+    let refused =
+        s.record_receivable_payment("default", &r.id, money("IDR", 70_000), "cash", None, "");
+    assert!(
+        refused.is_err(),
+        "a payment past the outstanding balance must be refused"
+    );
+    s.record_receivable_payment("default", &r.id, money("IDR", 60_000), "cash", None, "")
+        .unwrap();
+
+    let after = s.get_receivable("default", &r.id).unwrap().unwrap();
+    let ledger: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(amount_minor), 0) FROM receivable_payments WHERE receivable_id = ?1",
+            params![r.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        ledger, 100_000,
+        "the ledger holds exactly the two accepted payments"
+    );
+    assert_eq!(
+        after.paid.minor_units, ledger,
+        "the stored total must equal the ledger"
+    );
+    assert_eq!(after.status, ReceivableStatus::Paid);
+}

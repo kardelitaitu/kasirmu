@@ -31,6 +31,46 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// Move a receivable's paid total by `delta` minor units inside the caller's
+/// transaction, refusing the write when it would leave the receivable
+/// over-collected.
+///
+/// Returns rows changed: `0` means refused - the receivable is no longer
+/// `open`/`partial`, or `paid_minor + delta` would exceed `amount_minor`. The
+/// refusal lives in the WHERE clause on purpose, so it holds against a snapshot
+/// a concurrent collector invalidated between the caller's read and this
+/// statement (see `record_payment`).
+///
+/// `status` and `settled_at` are derived in SQL, not passed in: inside one
+/// UPDATE's SET list every expression sees the OLD row, so `paid_minor + delta`
+/// is the same authoritative post-payment total the balance predicate is judged
+/// on, while a Rust-side value would be the stale snapshot's answer.
+fn apply_paid_delta_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    receivable_id: &str,
+    delta: i64,
+    paid_at: &str,
+) -> Result<usize, CoreError> {
+    let changed = tx.execute(
+        "UPDATE receivables
+         SET paid_minor = paid_minor + ?2,
+             status = CASE
+                 WHEN paid_minor + ?2 >= amount_minor THEN 'paid'
+                 WHEN paid_minor + ?2 > 0 THEN 'partial'
+                 ELSE 'open'
+             END,
+             settled_at = CASE WHEN paid_minor + ?2 >= amount_minor THEN ?3 ELSE NULL END,
+             updated_at = ?3
+         WHERE tenant_id = ?1
+           AND id = ?4
+           AND status IN ('open','partial')
+           AND paid_minor + ?2 <= amount_minor",
+        params![tenant_id, delta, paid_at, receivable_id],
+    )?;
+    Ok(changed)
+}
+
 impl Store<'_> {
     /// Create a receivable (money a customer owes the store). The id, timestamps,
     /// `status = open`, and `paid = 0` are assigned here; the caller supplies
@@ -287,35 +327,17 @@ impl Store<'_> {
                 ),
             });
         }
-        let new_status = ReceivableStatus::from_amounts(new_paid, receivable.amount.minor_units);
         let paid_at = now_iso();
-        let settled_at = if new_status == ReceivableStatus::Paid {
-            Some(paid_at.clone())
-        } else {
-            None
-        };
         let payment_id = uuid::Uuid::now_v7().to_string();
         let currency = amount.currency.to_string();
 
         let tx = self.conn.unchecked_transaction()?;
-        let changed = tx.execute(
-            "UPDATE receivables
-             SET paid_minor = ?2, status = ?3, settled_at = ?4, updated_at = ?5
-             WHERE tenant_id = ?1 AND id = ?6 AND status IN ('open','partial')",
-            params![
-                tenant_id,
-                new_paid,
-                new_status.as_str(),
-                settled_at,
-                paid_at,
-                receivable_id
-            ],
-        )?;
+        let changed =
+            apply_paid_delta_in_tx(&tx, tenant_id, receivable_id, amount.minor_units, &paid_at)?;
         if changed == 0 {
             return Err(CoreError::Validation {
                 field: "status",
-                message: "receivable was settled or written off concurrently; payment not recorded"
-                    .into(),
+                message: "receivable was settled, written off, or fully paid concurrently; payment not recorded".into(),
             });
         }
         tx.execute(
