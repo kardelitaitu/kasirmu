@@ -370,6 +370,36 @@ pub fn pre_restore_snapshot_path(db_path: &Path) -> PathBuf {
     db_path.with_file_name(format!("{name}{PRE_RESTORE_SUFFIX}"))
 }
 
+/// Whether two paths name the same file on disk.
+///
+/// `candidate == db_path` is a string comparison: `live.db` and `./live.db`
+/// passed it and then the restore proceeded against the live database itself.
+/// Canonicalize both sides when they exist; otherwise compare the canonical
+/// parent plus the file name, so a relative spelling of an existing file is
+/// still recognised. A path that cannot be resolved falls back to the plain
+/// textual equality the caller would have used.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return ca == cb;
+    }
+    let canon_dir = |p: &Path| {
+        let parent = p
+            .parent()
+            .filter(|q| !q.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::canonicalize(parent)
+            .ok()
+            .map(|d| (d, p.file_name().map(std::ffi::OsStr::to_os_string)))
+    };
+    match (canon_dir(a), canon_dir(b)) {
+        (Some((da, na)), Some((db, nb))) => da == db && na == nb,
+        _ => false,
+    }
+}
+
 /// Path of a sidecar (`-wal` / `-shm`) belonging to a database file.
 fn sidecar_path(db_path: &Path, extension: &str) -> PathBuf {
     let name = db_path
@@ -413,11 +443,18 @@ fn sidecar_path(db_path: &Path, extension: &str) -> PathBuf {
 pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport, CoreError> {
     let report = validate_candidate(candidate).into_result(candidate)?;
 
-    if candidate == db_path {
+    // Same file, not just same spelling: `--db live.db restore -i ./live.db`
+    // passed the string comparison below, then snapshotted the live database
+    // to `live.db.pre-restore.db`, deleted its sidecars and renamed a copy of
+    // itself over itself — a restore that destroys the WAL and only survives
+    // by accident when the checkpoint was complete. Resolve both paths and
+    // compare their parents + names when the candidate does not yet exist
+    // (it must exist here, validate_candidate accepted it).
+    if same_file(candidate, db_path) {
         return Err(CoreError::Validation {
             field: "restore candidate",
             message: format!(
-                "candidate and destination are the same path ('{}')",
+                "candidate and destination are the same file ('{}'); restore needs a different backup file",
                 db_path.display()
             ),
         });

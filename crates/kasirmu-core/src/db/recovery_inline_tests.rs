@@ -684,3 +684,52 @@ fn recovery_snapshot_of_an_unreadable_live_file_keeps_its_bytes() {
         "an unreadable live database must be preserved byte for byte"
     );
 }
+
+// ── candidate and destination are the same FILE, not the same string ──
+
+/// `live.db` and `./live.db` name one file. The old guard compared the two
+/// strings, let the restore proceed, and the restore then snapshotted the live
+/// database, deleted the sidecars running its uncheckpointed commits, and
+/// renamed a copy of the live file over itself.
+#[test]
+fn recovery_refuses_a_candidate_that_is_an_alias_of_the_live_database() {
+    let scratch = Scratch::new("alias-candidate");
+    let live = scratch.join("live.db");
+    live_db(&live, "live");
+    let before = sha256(&live);
+
+    let alias = live.parent().unwrap().join(".").join("live.db");
+    let err = restore_from(&alias, &live)
+        .expect_err("an alias of the live database must be refused as a candidate");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("same file"),
+        "the refusal must name the real cause: {msg}"
+    );
+    assert_eq!(
+        sha256(&live),
+        before,
+        "the live database must be byte-identical after the refusal"
+    );
+    assert!(
+        !pre_restore_snapshot_path(&live).exists(),
+        "a refused restore must not leave a pre-restore snapshot behind"
+    );
+}
+
+/// A destination spelled relative to the candidate's directory is the same
+/// mistake in the other direction.
+#[test]
+fn recovery_refuses_a_destination_spelled_differently_from_the_same_file() {
+    let scratch = Scratch::new("alias-destination");
+    let live = scratch.join("live.db");
+    live_db(&live, "live");
+    let before = sha256(&live);
+
+    let alias = live.parent().unwrap().join(".").join("live.db");
+    let err =
+        restore_from(&live, &alias).expect_err("an alias destination is still the live database");
+    assert!(err.to_string().contains("same file"), "{err}");
+    assert_eq!(sha256(&live), before);
+    assert!(!pre_restore_snapshot_path(&live).exists());
+}
