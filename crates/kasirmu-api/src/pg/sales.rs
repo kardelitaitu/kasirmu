@@ -503,8 +503,8 @@ pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<S
                     subtotal_minor, tax_total_minor, customer_id, version,
                     base_currency, base_total_minor, tender_rate_millionths,
                     tip_minor, service_charge_minor
-             FROM sales WHERE id = $1",
-            &[&id],
+             FROM sales WHERE id = $1 AND tenant_id = $2",
+            &[&id, &tenant_id],
         )
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
@@ -667,7 +667,10 @@ pub async fn update_sale_status(
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let current_str: Option<String> = tx
-        .query_opt("SELECT status FROM sales WHERE id = $1", &[&id])
+        .query_opt(
+            "SELECT status FROM sales WHERE id = $1 AND tenant_id = $2",
+            &[&id, &tenant_id],
+        )
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         .map(|r| r.get(0));
@@ -688,8 +691,8 @@ pub async fn update_sale_status(
     let updated = tx
         .execute(
             "UPDATE sales SET status = $1, updated_at = $2, version = version + 1 \
-                 WHERE id = $3 AND status = $4",
-            &[&to.as_stored_str(), &now, &id, &current_str],
+                 WHERE id = $3 AND status = $4 AND tenant_id = $5",
+            &[&to.as_stored_str(), &now, &id, &current_str, &tenant_id],
         )
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
@@ -698,7 +701,10 @@ pub async fn update_sale_status(
         // Lost the race to a concurrent transition — re-read to report the
         // status we actually saw, rather than silently succeeding.
         let now_str: Option<String> = tx
-            .query_opt("SELECT status FROM sales WHERE id = $1", &[&id])
+            .query_opt(
+                "SELECT status FROM sales WHERE id = $1 AND tenant_id = $2",
+                &[&id, &tenant_id],
+            )
             .await
             .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
             .map(|r| r.get(0));
