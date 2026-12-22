@@ -218,22 +218,33 @@ impl Store<'_> {
         // the delta — the whole class of silent stock loss.
         let current_qty = self.legacy_aware_location_qty(tx, &product_id, location_id.as_str())?;
 
-        let mut allow_negative = false;
-        if let Some(t_id) = terminal_id
-            && let Ok(ws_id) = tx.query_row(
+        // STOCK-ALLOW-NEGATIVE-IGNORED-01. With a terminal the flag is read
+        // through the terminal's workspace instance; WITHOUT one — stock counts,
+        // inventory transactions and transfers all pass `terminal_id: None` — the
+        // old code left `allow_negative` false and refused the negative, while the
+        // SQL trigger pair (`20261012`) accepted it, because that trigger is
+        // location-scoped. Two layers disagreeing about one question is the defect:
+        // the session-level reject made an opted-in location unusable from the back
+        // office. The terminal-less arm now asks the SAME question the trigger asks,
+        // so an opt-in means the same thing wherever the deduction came from.
+        let allow_negative = if let Some(t_id) = terminal_id {
+            let mut allowed = false;
+            if let Ok(ws_id) = tx.query_row(
                 "SELECT workspace_instance_id FROM terminals WHERE id = ?1",
                 rusqlite::params![t_id.as_str()],
                 |row| row.get::<_, String>(0),
-            )
-            && let Ok(allowed) = tx.query_row(
+            ) && let Ok(v) = tx.query_row(
                 "SELECT COALESCE(allow_negative_stock, 0) FROM workspace_inventory_locations \
                      WHERE instance_id = ?1 AND location_id = ?2",
                 rusqlite::params![ws_id, location_id.as_str()],
                 |row| row.get::<_, i64>(0),
-            )
-        {
-            allow_negative = allowed == 1;
-        }
+            ) {
+                allowed = v == 1;
+            }
+            allowed
+        } else {
+            crate::db::inventory_seam::location_opted_into_negative_in_tx(tx, location_id.as_str())?
+        };
 
         let new_qty = if allow_negative {
             current_qty

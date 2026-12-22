@@ -1591,3 +1591,149 @@ fn a_zero_quantity_line_is_refused_by_name_not_by_the_schema_check() {
         .unwrap();
     assert_eq!(sessions, 0, "a refused line writes no session header");
 }
+
+#[test]
+fn a_back_office_deduction_honours_the_locations_negative_stock_opt_in() {
+    // STOCK-ALLOW-NEGATIVE-IGNORED-01. A stock-count/inventory-transaction caller
+    // has no terminal, so the old flag read left `allow_negative` false and refused
+    // the deduction — while the location's own binding had opted in and the SQL
+    // trigger (`20261012`) would have accepted the same write. Back office and
+    // terminal now answer the question the same way.
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO inventory_locations (id, name, type, created_at, updated_at)
+         VALUES ('loc-neg', 'Neg Store', 'store', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_types (key, name) VALUES ('retail', 'Retail POS')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_instances (id, type_key, location_id, name)
+         VALUES ('ws-neg', 'retail', 'default', 'Neg Store')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_inventory_locations
+             (id, instance_id, location_id, is_primary, allow_negative_stock, sort_order)
+         VALUES ('b-neg', 'ws-neg', 'loc-neg', 0, 1, 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES ('r-neg', 'admin', '[\"stock:write\"]')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) VALUES ('staff-neg', 'neg', 'hash', 'Neg Staff', 'r-neg')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+         VALUES ('p-neg', 'SKU-NEG', 'Neg', 1000, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('p-neg', 'loc-neg', 10)",
+        [],
+    )
+    .unwrap();
+
+    let lines = vec![InventoryTransactionLineInput {
+        sku: "SKU-NEG".into(),
+        product_name: "Neg".into(),
+        qty: 15,
+        delta: -15,
+        barcode_scanned: None,
+    }];
+    s.create_inventory_transaction(
+        crate::inventory_transaction::InventoryTransactionType::ManualAdjustment,
+        "loc-neg",
+        "staff-neg",
+        "oversell by back office",
+        &lines,
+    )
+    .unwrap();
+
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'p-neg' AND location_id = 'loc-neg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        qty, -5,
+        "the opted-in location may go below zero from back office"
+    );
+}
+
+#[test]
+fn a_back_office_deduction_still_refuses_a_location_with_no_opt_in() {
+    // The counterpart of the opt-in test: aligning Layer 1 with the trigger predicate
+    // must NOT open every location. A location with no binding has no opt-out to
+    // violate, so it stays strict (the trigger's own rule).
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO inventory_locations (id, name, type, created_at, updated_at)
+         VALUES ('loc-plain', 'Plain', 'store', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES ('r-plain', 'admin', '[\"stock:write\"]')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) VALUES ('staff-plain', 'plain', 'hash', 'Plain', 'r-plain')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+         VALUES ('p-plain', 'SKU-PLAIN', 'Plain', 1000, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('p-plain', 'loc-plain', 10)",
+        [],
+    )
+    .unwrap();
+    let lines = vec![InventoryTransactionLineInput {
+        sku: "SKU-PLAIN".into(),
+        product_name: "Plain".into(),
+        qty: 15,
+        delta: -15,
+        barcode_scanned: None,
+    }];
+    let err = s
+        .create_inventory_transaction(
+            crate::inventory_transaction::InventoryTransactionType::ManualAdjustment,
+            "loc-plain",
+            "staff-plain",
+            "",
+            &lines,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::InsufficientStockAtLocation { .. }),
+        "expected the stock guard, got {err:?}"
+    );
+    let sessions: i64 = conn
+        .query_row("SELECT count(*) FROM inventory_transactions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sessions, 0, "the refused session rolls back its header");
+}

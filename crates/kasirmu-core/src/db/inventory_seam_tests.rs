@@ -176,3 +176,33 @@ fn allow_negative_reads_the_override() {
     let t = tx(&mut conn);
     assert!(allow_negative_at_in_tx(&t, "ws-neg", "loc-neg").unwrap());
 }
+
+#[test]
+fn location_opt_in_predicate_matches_the_trigger() {
+    // STOCK-ALLOW-NEGATIVE-IGNORED-01: the terminal-less predicate must answer the
+    // same question the `stock_summary_qty_nonnegative_*` triggers ask.
+    let mut conn = fresh();
+    seed_location(&conn, "loc-a");
+    seed_workspace_instance(&conn, "ws-a", "loc-a");
+    {
+        let t = tx(&mut conn);
+        assert!(
+            !location_opted_into_negative_in_tx(&t, "loc-a").unwrap(),
+            "a binding that did not opt in is strict"
+        );
+        assert!(
+            !location_opted_into_negative_in_tx(&t, "loc-none").unwrap(),
+            "a location with no binding has no opt-out to violate"
+        );
+    }
+    conn.execute(
+        "UPDATE workspace_inventory_locations SET allow_negative_stock = 1 WHERE location_id = 'loc-a'",
+        [],
+    )
+    .unwrap();
+    let t = tx(&mut conn);
+    assert!(
+        location_opted_into_negative_in_tx(&t, "loc-a").unwrap(),
+        "an opted-in binding allows the negative"
+    );
+}
