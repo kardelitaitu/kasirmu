@@ -321,26 +321,7 @@ async fn sqlite_snapshot_carries_tax_rate_scope_and_window() {
 /// flattening at a branch.
 #[tokio::test]
 async fn sqlite_tax_rate_projection_carries_every_contract_field() {
-    let contract_keys: std::collections::BTreeSet<String> = {
-        let sample = platform_sync::transport::SnapshotTaxRate {
-            id: "tax-keys".into(),
-            name: "Key Set Probe".into(),
-            rate_bps: 0,
-            is_default: false,
-            is_inclusive: false,
-            created_at: None,
-            updated_at: None,
-            legal_entity_id: None,
-            location_id: None,
-            effective_from: None,
-            effective_to: None,
-            rounding_mode: String::new(),
-        };
-        match serde_json::to_value(&sample).expect("the typed rate serializes") {
-            serde_json::Value::Object(map) => map.keys().cloned().collect(),
-            other => panic!("expected a JSON object, got {other:?}"),
-        }
-    };
+    let contract_keys = contract_keys_for_tax_rate();
 
     let conn = fresh_db();
     {
@@ -357,26 +338,171 @@ async fn sqlite_tax_rate_projection_carries_every_contract_field() {
     let store = SyncStore::sqlite(conn);
     let (_, tax_rates, _) = store.snapshot_all("tenant-keys").await.unwrap();
     assert_eq!(tax_rates.len(), 1);
-    let emitted: std::collections::BTreeSet<&str> = tax_rates[0]
-        .as_object()
-        .expect("a tax row is a JSON object")
-        .keys()
-        .map(String::as_str)
-        .collect();
+    assert_key_sets_match("tax rate", &tax_rates[0], &contract_keys);
+}
 
-    let missing: Vec<&str> = contract_keys
-        .iter()
-        .filter(|key| !emitted.contains(key.as_str()))
-        .map(String::as_str)
-        .collect();
-    let extra: Vec<&str> = emitted
-        .iter()
-        .copied()
-        .filter(|key| !contract_keys.contains(*key))
-        .collect();
+/// The key set the wire contract declares for a tax-rate row.
+fn contract_keys_for_tax_rate() -> std::collections::BTreeSet<String> {
+    let sample = platform_sync::transport::SnapshotTaxRate {
+        id: "tax-keys".into(),
+        name: "Key Set Probe".into(),
+        rate_bps: 0,
+        is_default: false,
+        is_inclusive: false,
+        created_at: None,
+        updated_at: None,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+        rounding_mode: String::new(),
+    };
+    keys_of(&serde_json::to_value(&sample).expect("the typed rate serializes"))
+}
+
+/// The product projection must carry exactly the keys the wire contract
+/// declares, for a row that HAS every optional value.
+///
+/// The tax-rate twin of this test found SYNC-ROUNDING-DROPPED-01 by hand-count;
+/// this is the same assertion for the widest section of the envelope. The
+/// optional columns are emitted only when non-null (`.ok()`-style omission is
+/// itself the shape SNAP-OPTIONAL-DECODE-01 repaired), so the fixture sets all
+/// seven: a NULL-keyed row would legitimately omit keys, and the drift this
+/// guards against is a key that never travels at all.
+#[tokio::test]
+async fn sqlite_product_projection_carries_every_contract_field() {
+    let contract_keys = contract_keys_for_product();
+
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        // The two FK targets have to exist: `category_id` and `store_id` are the
+        // only optional product columns with a foreign key, and a probe row that
+        // cannot be inserted proves nothing about the projection.
+        guard
+            .execute(
+                "INSERT INTO categories (id, name) VALUES ('cat-1', 'Probe Category')",
+                [],
+            )
+            .unwrap();
+        guard
+            .execute(
+                "INSERT INTO locations (id, name, tenant_id) \
+                 VALUES ('loc-1', 'Probe Store', 'tenant-keys')",
+                [],
+            )
+            .unwrap();
+        guard
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, category_id, \
+                                       barcode, store_id, brand, rack_location, notes, unit, \
+                                       track_serial, is_active, tenant_id) \
+                 VALUES ('prod-keys', 'KEY-1', 'Key Set Probe', 500, 'MUR', 'cat-1', \
+                         '5901234123457', 'loc-1', 'Brand', 'Rack A1', 'Notes', 'pcs', \
+                         1, 1, 'tenant-keys')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let store = SyncStore::sqlite(conn);
+    let (products, _, _) = store.snapshot_all("tenant-keys").await.unwrap();
+    assert_eq!(products.len(), 1);
+    assert_key_sets_match("product", &products[0], &contract_keys);
+}
+
+/// The user projection must carry exactly the keys the wire contract declares.
+///
+/// SYNC-06 rides on this one too: `SnapshotUser` deliberately has no credential
+/// field, and an unexpected key from the producer would be a payload the
+/// `deny_unknown_fields` client refuses wholesale.
+#[tokio::test]
+async fn sqlite_user_projection_carries_every_contract_field() {
+    let contract_keys = contract_keys_for_user();
+
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO roles (id, name) VALUES ('role-keys', 'Key Set Probe Role')",
+                [],
+            )
+            .unwrap();
+        guard
+            .execute(
+                "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, tenant_id) \
+                 VALUES ('user-keys', 'probe', '!probe!', 'Key Set Probe', 'role-keys', 1, 'tenant-keys')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let store = SyncStore::sqlite(conn);
+    let (_, _, users) = store.snapshot_all("tenant-keys").await.unwrap();
+    assert_eq!(users.len(), 1);
+    assert_key_sets_match("user", &users[0], &contract_keys);
+}
+
+/// The key set the wire contract declares for a product row, derived from the
+/// typed struct rather than typed out by hand.
+fn contract_keys_for_product() -> std::collections::BTreeSet<String> {
+    let sample = platform_sync::transport::SnapshotProduct {
+        id: "prod-keys".into(),
+        sku: "KEY-1".into(),
+        name: "Key Set Probe".into(),
+        price_minor: 500,
+        currency: "MUR".into(),
+        category_id: Some("cat-1".into()),
+        barcode: Some("5901234123457".into()),
+        created_at: None,
+        updated_at: None,
+        price_updated_at: None,
+        track_serial: true,
+        store_id: Some("loc-1".into()),
+        brand: Some("Brand".into()),
+        rack_location: Some("Rack A1".into()),
+        notes: Some("Notes".into()),
+        unit: Some("pcs".into()),
+        is_active: true,
+    };
+    keys_of(&serde_json::to_value(&sample).expect("the typed product serializes"))
+}
+
+/// The key set the wire contract declares for a user row.
+fn contract_keys_for_user() -> std::collections::BTreeSet<String> {
+    let sample = platform_sync::transport::SnapshotUser {
+        id: "user-keys".into(),
+        username: "probe".into(),
+        display_name: "Key Set Probe".into(),
+        role_id: "role-keys".into(),
+        is_active: true,
+        created_at: None,
+        updated_at: None,
+    };
+    keys_of(&serde_json::to_value(&sample).expect("the typed user serializes"))
+}
+
+/// The keys of a serialized contract struct, as a set.
+fn keys_of(value: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    match value {
+        serde_json::Value::Object(map) => map.keys().cloned().collect(),
+        other => panic!("expected a JSON object, got {other:?}"),
+    }
+}
+
+/// Assert an emitted row's keys equal the contract's exactly.
+fn assert_key_sets_match(
+    section: &str,
+    row: &serde_json::Value,
+    contract_keys: &std::collections::BTreeSet<String>,
+) {
+    let emitted = keys_of(row);
+    let missing: Vec<&String> = contract_keys.difference(&emitted).collect();
+    let extra: Vec<&String> = emitted.difference(contract_keys).collect();
     assert!(
         missing.is_empty() && extra.is_empty(),
-        "projection drifted from the wire contract: missing {missing:?}, unexpected {extra:?}"
+        "{section} projection drifted from the wire contract: missing {missing:?}, unexpected {extra:?}"
     );
 }
 
