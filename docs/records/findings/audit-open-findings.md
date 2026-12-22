@@ -6745,3 +6745,21 @@ let psk = platform_core::settings::Settings::get_lan_server_psk(&db)
 **What not to read into the code.** The tablet's `expected_sha256` is not "the desktop's signature check, ported". Nothing in `updater.rs` verifies the APK's signer against a key held in the app, so a future change that lets the manifest point at a *different* package id would install whatever that package ships. The comment at the digest compare should say corruption, not authenticity — it does not today.
 
 **Everything else checked identical**, so the pair is not a divergence hunt any more: progress clamped to 100% on both, no automatic install without a user action on both, both fail closed when the pre-update backup fails, neither validates the payload length against the advertised size.
+
+## CLI-READ-GHOST-01 — every read lane — and `backup` — created a ghost database at a mistyped path and reported on it (`CLOSED 2026-12-22`, landed in `5eb880ef3`, added 2026-12-22 round 2)
+
+**Defect.** `run()` opened the database BEFORE dispatching, through `open_db` for every command except the four guarded lanes (credential-deltas, stock-variance, rekey — and the never-dispatched `None` case). `open_db` calls `Connection::open(path)` plus `PRAGMA journal_mode=WAL`, so a mistyped or missing `--db` was CREATED (plus `-wal`/`-shm`) and the lane then ran against an empty file:
+
+- `kasir --db typo.db product list` (and product/category/inventory/sale/customer/user get/list, `export-csv`, `export`) left a 4 KiB `typo.db` behind and exited 1 with `no such table: products` — an error about a file the command had just made;
+- `kasir --db typo.db backup -o b.db` EXITED 0, reported `backup complete`, and wrote a 4 KiB "backup" of the empty ghost — the worst shape: a backup that looks valid and holds nothing;
+- bare `kasir` (no subcommand) created `var/kasir.db` and its parent directory just to print help.
+
+Measured on the built binary before the fix: each of the nine read/backup/export lanes left `typo.db` behind; the default-path run created `var/kasir.db`.
+
+**Fix.** `open_for_command(command, path)` in [commands/mod.rs](crates/kasirmu-cli/src/commands/mod.rs) makes the guard per-command and explicit: provisioning lanes (`migrate`, `init-db`, `restore`, `seed-demo`) call `open_db`; `credential-deltas`, `stock-variance`, `rekey` keep their bespoke guards; every other lane calls the new `open_store_existing(path, lane)` which refuses BEFORE the open when the path is not a file, naming the path, the `var/kasir.db` default, and that nothing was created — and `backup` gets the shorter "point --db at the live database file" hint. `run()` now prints help and returns BEFORE opening anything when there is no subcommand.
+
+**Proven** ([commands_tests.rs](crates/kasirmu-cli/src/commands_tests.rs):719): `read_lanes_refuse_a_missing_database_and_create_nothing` drives all nine command variants through `open_for_command` against a fresh temp dir and requires `Err` naming `typo.db` and the create refusal, plus `!path.exists()` and no `-wal`/`-shm`. Controlled RED against the old dispatch: `product must refuse a missing database` (the old path returned `Ok` and created the file). GREEN after the fix; end-to-end on the rebuilt binary: all nine lanes `exit=1 created=no`, bare `kasir` exits 0 and creates no `var/`.
+
+**Verification.** `cargo test -p kasirmu-cli --lib` → 181 passed / 0 failed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` clean; `cargo fmt -p kasirmu-cli -- --check` clean; pre-commit step 9 compiled `kasirmu-cli`.
+
+**Remaining risk / follow-up:** the refusal message says `--db defaults to var/kasir.db` (the live clap default); the three older guards' messages still say `./kasir.db` and were left untouched here. `import` still opens the database through the provisioning default (it writes rows, so a first-run target is legitimate) — its validation of the input happens after the open; not changed in this round.

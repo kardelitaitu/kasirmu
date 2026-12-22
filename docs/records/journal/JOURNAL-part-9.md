@@ -6316,3 +6316,13 @@ Using `AuditEntry::new` for both refund rows fixes it: the entry takes the write
 **Commit:** `e3de27e8a` — fix(core): route refund audit rows through the hash chain (3 files, +130/−33).
 
 **Left open on purpose:** `platform/sync/src/queue/appliers.rs:683` is still unchained. Replay writes a remote event with the event's own backdated timestamp — the one case the `(created_at, id)` ordering cannot represent. Chaining it would break the chain at its own row; today it is invisible instead, which is not a false alarm at least. It needs a ruling (reject backdated entries, or order the walk by insertion) before it can be repaired.
+
+## 2026-12-22 — CLI-READ-GHOST-01: read lanes created the ghost database they then reported on
+
+**Problem.** `run()` opened `--db` before dispatching, through `open_db` for every lane without a bespoke guard. `Connection::open` + WAL created a missing path, so a typo'd `--db` produced a 4 KiB empty database and the lane failed (or, for `backup`, SUCCEEDED with a 4 KiB snapshot of nothing) on a file the command had just made. Bare `kasir` created `var/kasir.db` just to print help.
+
+**Fix.** `open_for_command` in [commands/mod.rs](crates/kasirmu-cli/src/commands/mod.rs) with the new `open_store_existing(path, lane)` for every non-provisioning lane; `run()` checks for a subcommand before opening anything.
+
+**Proof.** `read_lanes_refuse_a_missing_database_and_create_nothing` (`commands_tests.rs:719`) covers nine variants and asserts absence, not just the message. RED: `product must refuse a missing database`; GREEN 181/181; binary re-run: all nine lanes exit 1 and create nothing; bare `kasir` creates no `var/`.
+
+**Commit:** `5eb880ef3` — fix(cli): refuse missing-store paths on read, backup and export lanes (2 files, +197/−38).
