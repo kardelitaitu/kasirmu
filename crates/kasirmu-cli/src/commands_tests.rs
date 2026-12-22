@@ -1249,3 +1249,41 @@ fn init_db_refuses_to_reseed_an_already_initialised_store() {
         "a refused init-db must leave the default currency untouched"
     );
 }
+
+/// CLI-RESTORE-GHOST-DB-01: restore provisions the destination database, so
+/// `open_db` used to create it before the candidate was validated. An invalid
+/// `--input` (missing, corrupt or newer schema) must therefore refuse BEFORE
+/// the destination or its sidecars come into existence.
+#[test]
+fn restore_with_an_invalid_candidate_creates_no_ghost_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-ghost");
+    let missing = dir.path().join("no-such-backup.db");
+    let destination = dir.path().join("ghost.db");
+    assert!(
+        !destination.exists(),
+        "precondition: no destination database"
+    );
+
+    let command = Command::Restore {
+        input: missing.to_string_lossy().into_owned(),
+    };
+    let err = match super::open_for_command(&command, destination.to_str().unwrap()) {
+        Ok(_) => panic!("restore from a missing candidate must refuse"),
+        Err(e) => e,
+    };
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a readable file"),
+        "the refusal must name the candidate problem: {rendered}"
+    );
+    assert!(
+        !destination.exists(),
+        "no destination database may be created for a rejected candidate"
+    );
+    for sidecar in ["ghost.db-wal", "ghost.db-shm"] {
+        assert!(
+            !dir.path().join(sidecar).exists(),
+            "no {sidecar} may be created for a rejected candidate"
+        );
+    }
+}

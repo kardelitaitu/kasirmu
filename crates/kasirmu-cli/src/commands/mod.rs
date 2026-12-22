@@ -207,9 +207,21 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
                 "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was created, migrated or written."
             );
         }
-        Command::Migrate | Command::InitDb(_) | Command::Restore { .. } | Command::SeedDemo(_) => {
+        // CLI-RESTORE-GHOST-DB-01: restore legitimately provisions the
+        // destination database, but only for a VALID backup. `open_db` ran
+        // first, so `restore --input /tmp/no-such-backup.db` left a fresh
+        // 4 KiB ghost database on disk even though the candidate was rejected
+        // as "not a readable file". Validate the candidate read-only BEFORE
+        // opening (and therefore creating) the destination; `restore_from`
+        // repeats the validation as its own line of defence.
+        Command::Restore { input } => {
+            let candidate = std::path::Path::new(input);
+            kasirmu_core::db::validate_candidate(candidate)
+                .into_result(candidate)
+                .map_err(anyhow::Error::from)?;
             open_db(path)
         }
+        Command::Migrate | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
         Command::CredentialDeltas(_) => open_store_for_credential_deltas(path),
         // A variance report over a file the command just created would read as a
         // clean ledger. Same footgun, same guard — see open_store_for_stock_variance.
