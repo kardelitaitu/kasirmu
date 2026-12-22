@@ -7255,3 +7255,41 @@ removed the test fails with `page ids = []` (the batch is undeliverable), with i
 restamps from the pre-transaction mark. That backend is embedded and single-process, and its
 rows are not the production sync path; the shape is the same, so a future SQLite multi-writer
 deployment needs the same `BEGIN IMMEDIATE` treatment.
+
+## NEGATIVE-CHARGE-UNDERCHARGE-01 — a negative tip or service charge reduced the amount collected (`FIXED 2026-12-22`, found 2026-12-22 round 29)
+
+**Status: FIXED** in `ce8f7c95c` — measured, fixed, regressed.
+
+**Defect.** `tip_minor` and `service_charge_minor` reach checkout as client args
+(`crates/kasirmu-bridge/src/pos/checkout.rs`, `sale.tip_minor = args.tip_minor.unwrap_or(0)`)
+with no sign check, and `compute_sale_tax_for_location` (`crates/kasirmu-core/src/db/sales_tax.rs`)
+**adds** them to the collectible total (`total + tip + service`). A negative value is
+therefore not cosmetic — it is a cashier-invisible discount on what the customer owes.
+Measured before the fix: a USD 10.00 cart with `tip_minor = -500` and
+`service_charge_minor = -300` settled at a stored `sales.total_minor = 200`; a 500 split
+was accepted against it. `discount_percent` had no range check either (documented 0-100;
+the bridge casts the client value with `as u8`, so a negative wraps).
+
+**Blast radius.** Under-collection on any sale whose checkout args carry negative
+surcharges — cash impact, stock still deducted, and reporting totals that disagree with
+the cart. Local IPC access is enough to drive it.
+
+**Fix.** One shared validator, `sales::validate_sale_charges`
+(`crates/kasirmu-core/src/db/sales_crud.rs`): tip and service must be non-negative,
+discount percent must be 0-100. Called from:
+- `validate_sale_money` (the `create_sale` lanes),
+- `complete_sale_deduction_core` (the single shared checkout body — covers both public
+  deduction doors, which insert the row directly and never run `validate_sale_money`),
+- `complete_sale_with_resolved_shortfalls_in_locations` (the shortfall door),
+- `compute_sale_tax_for_location`, at the point where a sign becomes a total, so the
+  preview path cannot render a negative total either.
+
+**Regression test.** `negative_surcharges_cannot_reduce_the_amount_collected`
+(`crates/kasirmu-core/src/db/sales_checkout_tests.rs`): tax step refuses a negative tip;
+settlement door refuses negative tip and negative service charge with nothing persisted
+and no stock deducted; discount 101 refused; a positive tip still settles. Proven red by
+removing the door guard. `sales::` 207 passed, `loyalty` 59 passed, clippy `-D warnings`
+clean.
+
+**Residual (unchanged).** An oversized POSITIVE tip is still believed — same class as
+`LOYALTY-SPEND-BASE-TRUST-01`: the sign is now bounded, the magnitude is not.
