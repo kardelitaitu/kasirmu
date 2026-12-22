@@ -1099,6 +1099,15 @@ against the workflow: 51 names across 34 records, and the manifest went from 55 
 spellings, and all five claims proved true on the first run, which puts **94 of 127 active
 records** under the rule and leaves 33 bare.
 
+**And the rest that provably resolve were named the same day.** A bare record's own
+`runners.check.sh` labels were traced through `scripts/check.sh` to the script paths that
+step runs, and a step in the claimed job whose body invokes one of those scripts is a step
+that job really runs for this gate -- provenance, not a name resemblance. That filled 12
+records, and it refused `local-matrix-checkers`, whose labels resolve to five different
+steps (provenance too diffuse to assert one). The manifest now carries **106 of 127 active
+records** under the rule, with 21 bare: the cargo/npm jobs that name no script, plus the
+diffuse one.
+
 **Still open from GI-5:** the second half of its own text is unchanged — `verify-ftl-orphans.py`
 `--staged-only` has no CI representation by construction (CI runs `--self-test` and `--census`,
 `dev-ci.yml:332, 339`). GI-5 stays OPEN; this note records that its most checkable leg can no
