@@ -86,6 +86,47 @@ export type DecimalSeparator = 'dot' | 'comma' | 'none';
  * separators, as it does on paper, so the knob only diverges where an
  * exp-0 currency is rendered against a finer request — which is the cap below.
  */
+/**
+ * The symbol the PRINTED receipt puts in front of an amount.
+ *
+ * PREVIEW-CURRENCY-PREFIX-01: `formatPrice` used to prefix `${currency} `, so an SGD
+ * store previewed `SGD 35000.00` while the paper prints `$35.00`. This mirrors
+ * `currency_symbol` (kasirmu-hal/src/drivers/receipt.rs:403-421) arm for arm — the
+ * test `receiptPreviewPrintAgreement` reads that function's source and fails if the
+ * two tables drift. Note it is deliberately NOT `formatMoney`'s table (domain.ts:594):
+ * the printer maps SGD and HKD to `$`, and the preview's job is to match the paper.
+ *
+ * An unknown code falls back to the code itself, exactly as the printer does.
+ */
+export function receiptCurrencySymbol(currency: string | null | undefined): string {
+  switch ((currency ?? '').toUpperCase()) {
+    case 'USD':
+    case 'SGD':
+    case 'HKD':
+      return '$';
+    case 'EUR':
+      return '€';
+    case 'GBP':
+      return '£';
+    case 'JPY':
+      return '¥';
+    case 'IDR':
+      return 'Rp';
+    case 'MYR':
+      return 'RM';
+    case 'PHP':
+      return '₱';
+    case 'THB':
+      return '฿';
+    case 'KRW':
+      return '₩';
+    case 'BRL':
+      return 'R$';
+    default:
+      return (currency ?? '').toUpperCase();
+  }
+}
+
 export const formatPrice = (
   amount: number,
   showCurrency: boolean,
@@ -96,7 +137,7 @@ export const formatPrice = (
 ): string => {
   const negative = amount < 0;
   const rawMajor = Math.abs(Math.trunc(amount)).toString();
-  const isIdr = (currency || 'IDR') === 'IDR';
+
   const sep = decimalSeparator === 'comma' ? ',' : '.';
   const thousandChar = sep === ',' ? '.' : ',';
   const major = showThousandsSeparator
@@ -121,7 +162,10 @@ export const formatPrice = (
   const effectiveDigits = Math.min(fractionDigits, exponent);
   const showFrac = decimalSeparator !== 'none' && effectiveDigits > 0;
   const fraction = showFrac ? `${sep}${'0'.repeat(effectiveDigits)}` : '';
-  const prefix = showCurrency ? (isIdr ? 'Rp ' : `${currency || 'IDR'} `) : '';
+  // The paper prefixes the symbol and no space (`Rp109.000`); the preview keeps one
+  // space for legibility, which is the ONE difference this formatter still owns.
+  // An empty code keeps the screen's long-standing IDR default.
+  const prefix = showCurrency ? `${receiptCurrencySymbol(currency || 'IDR')} ` : '';
   return `${negative ? '-' : ''}${prefix}${major}${fraction}`;
 };
 

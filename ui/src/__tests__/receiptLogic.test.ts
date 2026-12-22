@@ -103,9 +103,13 @@ describe('formatPrice', () => {
     expect(formatPrice(85255, true, '')).toBe('Rp 85255'); // empty currency defaults to IDR
   });
 
-  it('prefixes other currencies with the code + space', () => {
-    expect(formatPrice(85255, true, 'USD')).toBe('USD 85255');
-    expect(formatPrice(85255, true, 'SGD')).toBe('SGD 85255');
+  it('prefixes other currencies with the symbol the receipt prints', () => {
+    // PREVIEW-CURRENCY-PREFIX-01: the paper prefixes `currency_symbol`
+    // (receipt.rs:403-421) — `$` for USD/SGD/HKD, the code itself for an unknown one.
+    // The preview used to print the raw code, so an SGD store previewed `SGD 35000`
+    // for a receipt that prints `$350`.
+    expect(formatPrice(85255, true, 'USD')).toBe('$ 85255');
+    expect(formatPrice(85255, true, 'SGD')).toBe('$ 85255');
   });
 
   it('handles zero', () => {
@@ -120,10 +124,10 @@ describe('formatPrice', () => {
     expect(formatPrice(85255, true, 'IDR', 'dot', 2)).toBe('Rp 85255');
     expect(formatPrice(85255, true, 'IDR', 'comma', 2)).toBe('Rp 85255');
     expect(formatPrice(85255, true, 'IDR', 'none', 2)).toBe('Rp 85255');
-    expect(formatPrice(85255, true, 'USD', 'dot', 2)).toBe('USD 85255.00');
-    expect(formatPrice(85255, true, 'USD', 'comma', 2)).toBe('USD 85255,00');
+    expect(formatPrice(85255, true, 'USD', 'dot', 2)).toBe('$ 85255.00');
+    expect(formatPrice(85255, true, 'USD', 'comma', 2)).toBe('$ 85255,00');
     // whole minor units render identically under dot/comma
-    expect(formatPrice(85255, true, 'USD', 'comma')).toBe('USD 85255');
+    expect(formatPrice(85255, true, 'USD', 'comma')).toBe('$ 85255');
   });
 
   it('renders a negative amount with a leading minus', () => {

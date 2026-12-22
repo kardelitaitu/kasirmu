@@ -27,7 +27,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { formatPrice } from '@/features/restaurant/screens/receiptLogic';
+import { formatPrice, receiptCurrencySymbol } from '@/features/restaurant/screens/receiptLogic';
 
 /**
  * A path from the repo root, for citing a file this test does not own.
@@ -197,3 +197,43 @@ describe('receipt preview/print agreement (IDR)', () => {
     ).toBe(false);
   });
 });
+
+describe('preview currency symbols match the printer\'s table', () => {
+  // PREVIEW-CURRENCY-PREFIX-01. `formatPrice` used to render `${currency} `, so an
+  // SGD store previewed "SGD 35000.00" while the paper prints "$35.00" — a different
+  // symbol AND a different magnitude. The symbol half is fixable here; the table is
+  // read out of `currency_symbol` (receipt.rs:403-421) so the two cannot drift.
+  const printerSource = fs.readFileSync(
+    path.resolve(process.cwd(), '../crates/kasirmu-hal/src/drivers/receipt.rs'),
+    'utf-8',
+  );
+
+  // Parse the Rust match arms rather than hard-coding them: `"USD" | "SGD" | "HKD" =>
+  // "$",` and `_ => code,` are the two shapes `currency_symbol` uses.
+  const printerSymbols = ((): Map<string, string> => {
+    const start = printerSource.indexOf('fn currency_symbol');
+    const body = printerSource.slice(start, printerSource.indexOf('fn truncate', start));
+    const table = new Map<string, string>();
+    for (const line of body.split('\n')) {
+      const arrow = line.indexOf('=>');
+      if (arrow === -1) continue;
+      const symbol = /^\s*"([^"]+)"/.exec(line.slice(arrow + 2));
+      if (!symbol?.[1]) continue;
+      for (const match of line.slice(0, arrow).matchAll(/"([A-Z]{3})"/g)) {
+        if (match[1]) table.set(match[1], symbol[1]);
+      }
+    }
+    return table;
+  })();
+
+  it.each(['USD', 'SGD', 'HKD', 'EUR', 'GBP', 'JPY', 'IDR', 'MYR', 'PHP', 'THB', 'KRW', 'BRL', 'CHF', 'INR'])(
+    'renders %s with the symbol the receipt prints',
+    (code) => {
+      const rendered = formatPrice(350, true, code);
+      expect(rendered.startsWith(`${receiptCurrencySymbol(code)} `)).toBe(true);
+      // Unknown codes fall back to the code itself in BOTH implementations.
+      expect(receiptCurrencySymbol(code)).toBe(printerSymbols.get(code) ?? code);
+    },
+  );
+});
+
