@@ -3623,3 +3623,17 @@ Next unit: the analytics cards still on the list (`PaymentsCard.tsx:29`, `Revenu
 `analytics-data.ts:447-477`) mostly need the bucket-or-convert ruling, BUT the ones that merely SUM rows already
 carrying a currency have the same plain answer as the last three rounds: group per currency and label each group.
 Triage each with one read: if the surface reduces `currency`-bearing rows, it is fixable without the ruling.
+
+### Round 112 — REPORT-MIXED-CURRENCY-SUMS-01 (DebtRemindersCard member fixed)
+
+Applied round 111's triage rule: `PaymentsCard.tsx:29` computes shares (`largestRemainderPcts`) over a mixed
+total — a different question from a displayed sum, stays on the ruling list. `DebtRemindersCard.tsx:93,108` was
+the plain case and is fixed (`41a00f3e5`): receivables and payables "Outstanding" are now one total per currency.
+RED proof by reverting the receivables render: `toContain('$')` failed against "Outstanding: Rp 105.000".
+
+Next unit: the AR/AP aging blocks behind the same card's exports. `DebtRemindersCard.tsx:136-150` formats
+`report.summary.totalOutstandingMinor` and per-bucket `totalMinor` with the workspace currency, and
+`ReceivableAgingBucket` (`ui/src/api/receivables.ts:111-118`) has no currency field — read
+`get_ar_aging_report` in `crates/kasirmu-core/src/db/receivables.rs` (or its report twin) to decide whether the
+buckets are already summed across currencies; if they are, the defect is in the SQL and the export is its first
+victim.

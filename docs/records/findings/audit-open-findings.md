@@ -8188,6 +8188,8 @@ into one number stamped with a single currency — a wrong total, not a styling 
   currency (`salesReportPrint.ts`); see `REPORT-PRINT-SUMMED-CURRENCIES-01`.
 - `ui/src/features/analytics/analytics-data.ts:643-647` buckets by day only; `RevenueCard.tsx:27,39` and
   `RevenueTrendChart.tsx:26` then sum the buckets into a workspace-currency KPI.
+- `ui/src/features/reports/DebtRemindersCard.tsx` — FIXED in round 112 (`41a00f3e5`): receivables and payables
+  outstanding totals are per currency (each balance carries its own code).
 - `ui/src/features/sales/widgets/DailyTotalWidget.tsx` — FIXED in round 111 (`309f87d39`): one total per
   currency (`@/utils/moneyByCurrency`), blank-currency rows attributed to the day's first real code.
 - `ui/src/features/reports/DashboardScreen.tsx` — FIXED in round 110 (`b9c8a10a2`): the category donut's centre
@@ -8196,7 +8198,7 @@ into one number stamped with a single currency — a wrong total, not a styling 
 - `ui/src/features/analytics/cards/PaymentsCard.tsx:29`,
   `RevenueLineChartWidget.tsx:81-84,127-133`,
   `CategoryPieChartWidget.tsx:122-129`, `HourlyHeatmapWidget.tsx:124-131`, `analytics-data.ts:447-477` and
-  `:669-694` (AOV blended before `Math.round`), `DebtRemindersCard.tsx:93,108`.
+  `:669-694`.
 - Verified clean in the same pass: `ui/src/types/domain.ts`, `ui/src/features/reports/revenueTotals.ts`,
   `MenuEngineeringScreen.tsx`, `InventoryReportScreen.tsx`, `shared/useMoney.ts`, `CategoryCard.tsx`,
   `PiutangCollectionsCard.tsx`, `RefundsCard.tsx`, `utils/analyticsCardCsv.ts`; no float money or
@@ -8215,6 +8217,9 @@ would change printed totals, so the list is recorded with file:line.
 **Proof.** `init_db_refuses_to_reseed_an_already_initialised_store` in `crates/kasirmu-cli/src/commands_tests.rs` — RED: the second run returned `Ok` and reset the name/currency; GREEN after, leaving both untouched. `cargo test -p kasirmu-cli --lib` → 193 passed; clippy clean; rustfmt clean.
 
 **Commit:** `be3dec251` — fix(cli): refuse to re-seed an already initialised store (2 files, +59).
+
+**Update (round 112):** `DebtRemindersCard.tsx` no longer belongs on this list — it summed balances across
+currencies and stamped them with the workspace code (proven RED by reverting the render: one "Rp 105.000").
 
 **Update (round 111):** `DailyTotalWidget.tsx` no longer belongs on this list — it printed IDR 100 000 + USD 5 000
 as one "Rp 105.000" (proven RED by reverting the render in place) and now joins one label per currency.

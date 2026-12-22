@@ -6835,3 +6835,22 @@ empty string` fail — real money was being dropped to satisfy a naming rule. Th
 code to the day's first real currency (USD when there is none), and the shared helper keeps skipping blanks so
 the reports callers stay strict. `fix(ui)` `309f87d39`, 13 widget tests + 6 helper tests green, typecheck and
 eslint clean.
+
+## Round 112 (2026-12-23, ~00:50 +07) — debt reminders that added rupiah to dollars
+
+Triage by the round-111 rule (one read per card): `PaymentsCard` computes *shares* over a mixed total
+(`largestRemainderPcts(rows.map(...), total)`), which is a different question from a displayed sum and stays on
+the ruling list. `DebtRemindersCard` was the plain case — each receivable/payable carries
+`balance.currency` (`ui/src/api/receivables.ts:10-26`), and the card reduced them into one number formatted with
+the workspace code: IDR 100 000 + USD 5 000 of debt rendered as one "Rp 105.000" outstanding.
+
+Both panels now join one total per currency. RED proof by reverting the receivables render: the assertion
+`toContain('$')` failed on a text that read "Outstanding: Rp 105.000". `fix(ui)` `41a00f3e5`, 13/13 card tests
+green (the 12 pre-existing ones untouched — the single-currency rendering is byte-identical), typecheck and
+eslint clean.
+
+Noticed while editing, deliberately NOT fixed here: the AR/AP aging exports on this card format
+`report.summary.totalOutstandingMinor` and each bucket's `totalMinor` with the workspace code
+(`DebtRemindersCard.tsx:136-150`), and `ReceivableAgingBucket` carries no currency field at all — so whether the
+aging buckets are already summed across currencies is a backend question I have not read yet. Next unit starts
+there, because if the buckets are mixed then the export *and* the aging report share the defect.
