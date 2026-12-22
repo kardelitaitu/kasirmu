@@ -398,10 +398,27 @@ impl Store<'_> {
         // is responsible for BEGIN IMMEDIATE atomicity).
         let tx = self.conn.unchecked_transaction()?;
 
-        tx.execute(
-            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 WHERE id=?3",
+        // The transition is CONDITIONAL on the state the check above read.
+        //
+        // The check runs on a row read before this transaction opens, so an
+        // unconditional `SET status='received'` lets a second receive that read
+        // `approved` too overwrite the first and adjust the same lines twice -
+        // the classic double-receive, and the shape COR-25 fixed in refunds. The
+        // `AND status='approved'` predicate moves the guard into the statement,
+        // where it holds against whatever the first receive committed in the
+        // window; zero rows changed means the caller's snapshot was stale.
+        let changed = tx.execute(
+            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 \
+             WHERE id=?3 AND status='approved'",
             params![now, now, id],
         )?;
+        if changed == 0 {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "purchase order was received or cancelled concurrently; no stock adjusted"
+                    .into(),
+            });
+        }
 
         let default_location = crate::inventory::LocationId::from(
             crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID.to_string(),
@@ -476,10 +493,27 @@ impl Store<'_> {
 
         let tx = self.conn.unchecked_transaction()?;
 
-        tx.execute(
-            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 WHERE id=?3",
+        // The transition is CONDITIONAL on the state the check above read.
+        //
+        // The check runs on a row read before this transaction opens, so an
+        // unconditional `SET status='received'` lets a second receive that read
+        // `approved` too overwrite the first and adjust the same lines twice -
+        // the classic double-receive, and the shape COR-25 fixed in refunds. The
+        // `AND status='approved'` predicate moves the guard into the statement,
+        // where it holds against whatever the first receive committed in the
+        // window; zero rows changed means the caller's snapshot was stale.
+        let changed = tx.execute(
+            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 \
+             WHERE id=?3 AND status='approved'",
             params![now, now, id],
         )?;
+        if changed == 0 {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "purchase order was received or cancelled concurrently; no stock adjusted"
+                    .into(),
+            });
+        }
 
         // Index the input by line id for O(1) lookup.
         let by_line: std::collections::HashMap<&str, &ReceivePoLineInput> =

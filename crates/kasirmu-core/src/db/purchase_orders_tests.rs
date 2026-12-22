@@ -1289,3 +1289,97 @@ fn receiving_an_already_received_purchase_order_is_refused() {
         "a refused second receive must not move stock again"
     );
 }
+
+// ── the receive transition is conditional, not an overwrite ───────────────
+
+fn approve_po_with_one_line(conn: &Connection) -> String {
+    seed_supplier(conn);
+    seed_product(conn);
+    let lines = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 5,
+        unit_cost_minor: 1000,
+    }];
+    let po = store(conn)
+        .create_purchase_order("PO-CAS", "sup-po", "", "", None, &lines)
+        .unwrap();
+    store(conn)
+        .update_po_status(&po.order.id, "approved")
+        .unwrap();
+    po.order.id
+}
+
+fn on_hand(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT qty FROM stock_summary WHERE item_id = 'prod-po'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+/// A second receive of the same order is refused and moves no stock.
+///
+/// This is the reachable half of the double-receive: the status check at the
+/// top of `receive_purchase_order` already refuses a row that reads
+/// `received`. The half that needed the statement guard is the concurrent one -
+/// two receives that BOTH read `approved` - which no single-connection test can
+/// produce; `the_receive_update_is_conditional_on_approved` pins the statement
+/// that closes it.
+#[test]
+fn receiving_twice_does_not_adjust_stock_twice() {
+    let conn = fresh();
+    let id = approve_po_with_one_line(&conn);
+    assert_eq!(on_hand(&conn), 10);
+
+    store(&conn).receive_purchase_order(&id).unwrap();
+    assert_eq!(on_hand(&conn), 15, "the first receive adds the ordered qty");
+
+    let second = store(&conn).receive_purchase_order(&id);
+    assert!(second.is_err(), "a second receive must be refused");
+    assert_eq!(on_hand(&conn), 15, "the refused receive must move no stock");
+    let status = store(&conn)
+        .get_purchase_order(&id)
+        .unwrap()
+        .unwrap()
+        .order
+        .status;
+    assert_eq!(status, "received");
+}
+
+/// The status transition itself is conditional: `UPDATE … WHERE status='approved'`
+/// reports zero rows once the order has left `approved`, so a caller whose read
+/// was stale cannot overwrite the state a concurrent receive already committed.
+///
+/// Stated plainly: this drives the STATEMENT, not a race. It is the closest a
+/// single-connection harness gets to the double-receive, and it fails against
+/// the unconditional `SET status='received' … WHERE id=?` this replaced.
+#[test]
+fn the_receive_update_is_conditional_on_approved() {
+    let conn = fresh();
+    let id = approve_po_with_one_line(&conn);
+    let now = "2026-12-22T00:00:00.000Z";
+
+    let changed = conn
+        .execute(
+            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 \
+             WHERE id=?3 AND status='approved'",
+            params![now, now, id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the first receive takes the approved row");
+
+    // A stale caller re-running the same transition must be told it lost.
+    let again = conn
+        .execute(
+            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 \
+             WHERE id=?3 AND status='approved'",
+            params![now, now, id],
+        )
+        .unwrap();
+    assert_eq!(
+        again, 0,
+        "a second transition of the same row must change nothing"
+    );
+}

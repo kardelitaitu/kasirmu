@@ -279,14 +279,20 @@ impl Store<'_> {
             });
         }
         // C18 P1.10: the guard read above and this UPDATE are one unit of work.
+        //
+        // CORRECTION (2026-12-22, round 94): they were NOT. The read ran before
+        // the transaction opened, so the statement below could still overwrite a
+        // count another session had just completed or cancelled. The status
+        // predicate now sits in the WHERE, which is where "one unit of work"
+        // actually has to be enforced for a single-connection harness.
         let tx = if self.conn.is_autocommit() {
             Some(self.conn.unchecked_transaction()?)
         } else {
             None
         };
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE stock_counts SET status = ?1, count_type = ?2, notes = ?3, counted_by = ?4, completed_at = ?5, updated_at = ?6
-             WHERE id = ?7",
+             WHERE id = ?7 AND status NOT IN ('completed','cancelled')",
             params![
                 count.status.as_str(),
                 count.count_type.as_str(),
@@ -297,6 +303,12 @@ impl Store<'_> {
                 count.id,
             ],
         )?;
+        if changed == 0 {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "completed or cancelled stock counts cannot be modified".into(),
+            });
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }
