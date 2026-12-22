@@ -219,12 +219,12 @@ function analyse(root) {
   let error = null;
   const paths = headPaths(root);
   if (paths === null) {
-    return { error: 'cannot read HEAD in ' + root + ' (not a git repository, or git is unavailable)', scanned: 0, citations: 0, unresolved: 0, exempt: 0, blank: 0, findings: [] };
+    return { error: 'cannot read HEAD in ' + root + ' (not a git repository, or git is unavailable)', scanned: 0, citations: 0, unresolved: 0, unreadable: 0, unresolvedRows: [], exempt: 0, blank: 0, findings: [] };
   }
   const pathSet = new Set(paths);
   const scope = citingScope(paths);
   if (scope.length === 0) {
-    return { error: 'no comment-bearing source files in scope under ' + root, scanned: 0, citations: 0, unresolved: 0, exempt: 0, blank: 0, findings: [] };
+    return { error: 'no comment-bearing source files in scope under ' + root, scanned: 0, citations: 0, unresolved: 0, unreadable: 0, unresolvedRows: [], exempt: 0, blank: 0, findings: [] };
   }
   const first = headContents(root, scope);
   const rows = [];
@@ -246,15 +246,28 @@ function analyse(root) {
   for (const [k, v] of first) contents.set(k, v);
   for (const [k, v] of second) contents.set(k, v);
   const findings = [];
+  const unresolvedRows = [];
   let citations = 0;
   let unresolved = 0;
+  let unreadable = 0;
   let exempt = 0;
   for (const row of rows) {
     citations += 1;
     const resolved = resolveTarget(row.file, row.target, pathSet);
-    if (resolved === null) { unresolved += 1; continue; }
+    if (resolved === null) {
+      unresolved += 1;
+      unresolvedRows.push({ file: row.file, line: row.line, target: row.target });
+      continue;
+    }
     const targetText = contents.get(resolved);
-    if (targetText === null || targetText === undefined) continue;
+    if (targetText === null || targetText === undefined) {
+      // The target RESOLVED to a HEAD path but its blob could not be read (a
+      // gitlink, or a failed batch read). Counting it keeps it visible: a bare
+      // `continue` here leaves such a citation ungraded AND unreported, which
+      // is the one shape this gate must never have.
+      unreadable += 1;
+      continue;
+    }
     const src = scan.get(row.file);
     if (isHistorical(src.lines, src.flags, row.line - 1)) { exempt += 1; continue; }
     const n = lineCount(targetText);
@@ -275,7 +288,7 @@ function analyse(root) {
     }
     if (allBlank) findings.push(Object.assign({}, row, { resolved, lines: n, kind: 'blank-target' }));
   }
-  return { error, scanned: scope.length, citations, unresolved, exempt, blank: findings.length, findings };
+  return { error, scanned: scope.length, citations, unresolved, unreadable, unresolvedRows, exempt, blank: findings.length, findings };
 }
 
 /** One finding, one line, one obvious repair. */
@@ -287,6 +300,9 @@ function report(res) {
     return out.join(NL);
   }
   out.push('comment-citations: ' + res.citations + ' comment citation(s) in ' + res.scanned + ' file(s) at HEAD; ' + res.findings.length + ' cannot reach what they name (' + res.exempt + ' historical, ' + res.unresolved + ' unresolvable)');
+  if (res.unreadable > 0) {
+    out.push('  ' + res.unreadable + ' citation(s) resolved to a HEAD path whose blob could not be read (a gitlink, or a failed batch read) -- counted, never dropped');
+  }
   if (res.findings.length === 0) out.push('comment citations: no findings');
   for (const f of res.findings) {
     const span = f.to === null ? String(f.from) : String(f.from) + '-' + String(f.to);
@@ -402,6 +418,23 @@ function selfTest() {
     't/cite10.rs': lines('// see nowhere.rs:12 for the shape', 'pub fn a() {}'),
   });
   rows.push(want('an unresolvable target is not a finding', analyse(r).findings.length, 0));
+  // ... and it is LISTED, so the next round can census the set without patching
+  // this file: a count with no names is how 157 citations sat unexamined.
+  got = analyse(r);
+  rows.push(want('an unresolvable target is listed', got.unresolvedRows.length, 1));
+  rows.push(want('with the target it named', got.unresolvedRows.length > 0 ? got.unresolvedRows[0].target : '-', 'nowhere.rs'));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 12. a target that RESOLVES but cannot be read is counted, never dropped.
+  // A gitlink is the cheapest real shape: `git ls-tree -r` lists it as a path,
+  // and `cat-file --batch` answers `commit`, so there is no blob to grade. Before
+  // this case existed the loop `continue`d and the citation landed in NO bucket --
+  // counted on the summary line, absent from every one of its parts.
+  r = makeFixture({
+    't/cite12.rs': lines('// t/sub.rs:1 holds the shape', 'pub fn a() {}'),
+  });
+  git(r, ['update-index', '--add', '--cacheinfo', '160000,1111111111111111111111111111111111111111,t/sub.rs']);
+  git(r, ['commit', '-m', 'gitlink target']);
+  rows.push(want('a target with no readable blob is counted', analyse(r).unreadable, 1));
   fs.rmSync(r, { recursive: true, force: true });
   for (const c of cleanup) fs.rmSync(c, { recursive: true, force: true });
   const pass = rows.filter((x) => x.ok).length;
@@ -416,8 +449,11 @@ function selfTest() {
 }
 
 /**
- * Flags: --self-test runs the ladder; --json emits the machine shape; --root <dir>
- * grades another checkout. No flag grades this repo. Exit 0 clean, 1 findings,
+ * Flags: --self-test runs the ladder; --json emits the machine shape, INCLUDING
+ * `unresolvedRows` (file, line, target for every citation the resolver could not
+ * turn into a path) so the unresolvable set can be censused without patching this
+ * file; --root <dir> grades another checkout. No flag grades this repo. Exit 0
+ * clean, 1 findings,
  * 2 the census could not run (a git failure or an empty population) -- an empty scan
  * must never read as a pass.
  */
@@ -429,7 +465,7 @@ function main() {
   const root = rootFlag >= 0 && argv[rootFlag + 1] ? argv[rootFlag + 1] : process.cwd();
   if (selfFlag) {
     const code = selfTest();
-    if (code === 0) console.log('SELF-TEST OK (10 cases: graded classes, exemption vocabulary, the HEAD round trip)');
+    if (code === 0) console.log('SELF-TEST OK (13 cases: graded classes, exemption vocabulary, the HEAD round trip, the unresolved listing, the unreadable-target count)');
     return code;
   }
   let res;
@@ -441,7 +477,7 @@ function main() {
     return 2;
   }
   if (asJson) {
-    console.log(JSON.stringify({ scanned: res.scanned, citations: res.citations, unresolved: res.unresolved, exempt: res.exempt, findings: res.findings }, null, 2));
+    console.log(JSON.stringify({ scanned: res.scanned, citations: res.citations, unresolved: res.unresolved, unresolvedRows: res.unresolvedRows, unreadable: res.unreadable, exempt: res.exempt, findings: res.findings }, null, 2));
   } else {
     console.log(report(res));
   }
